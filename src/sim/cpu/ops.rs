@@ -143,9 +143,6 @@ pub const IMPLEMENTED: [Code; 128] = [
     Code::Xadd_rm64_r64,
 ];
 
-#[cfg(test)]
-pub const PROBED_THROUGH_THE_KERNEL: [Code; 1] = [Code::Int3];
-
 const SET_ON_CONDITION: [Mnemonic; 16] = [
     Mnemonic::Seto,
     Mnemonic::Setno,

@@ -23,6 +23,9 @@ use crate::agent::{
 const KEY: &str = "mse_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaasnb47oni";
 const BOOT: &str = "0c4f8e57-2b8a-4d3e-9f61-0d2c5a1b7e93";
 
+/// The host's wall clock in these tests, so every time sent is exact.
+const WALL: i64 = 1_800_000_000;
+
 #[derive(Clone, Debug)]
 struct Seen {
     path: String,
@@ -135,7 +138,25 @@ fn refused(status: StatusCode, error: &str) -> (StatusCode, Value) {
 }
 
 fn client(fake: &Fake) -> Client {
-    Client::new(Server::parse(&fake.origin).unwrap().0, None).unwrap()
+    let mut client = Client::new(Server::parse(&fake.origin).unwrap().0, None).unwrap();
+    client.wall = || WALL;
+    client
+}
+
+fn clock(server_time: i64) -> (StatusCode, Value) {
+    (
+        StatusCode::UNAUTHORIZED,
+        json!({ "error": "clock", "message": "skew", "time": server_time }),
+    )
+}
+
+fn sent_times(fake: &Fake) -> Vec<i64> {
+    fake.seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|seen| seen.body["time"].as_i64().unwrap())
+        .collect()
 }
 
 fn pair() -> KeyPair {
@@ -182,7 +203,7 @@ fn enrollment_is_signed_by_the_new_key_and_carries_the_enrollment_key() {
         seen.body["previous"],
         json!({ "agent_id": 3, "reason": "duplicate" })
     );
-    assert!((seen.body["time"].as_i64().unwrap() - super::unix_now()).abs() <= 2);
+    assert_eq!(seen.body["time"], WALL);
     assert_eq!(
         seen.body["inventory_hash"],
         crate::agent::wire::inventory_hash(inventory)
@@ -219,33 +240,100 @@ fn a_refresh_sends_the_inventory_only_when_asked() {
 }
 
 #[test]
-fn a_wrong_clock_is_corrected_once_from_the_servers_time() {
+fn a_clock_refusal_is_retried_once_with_the_servers_time_and_the_correction_is_kept() {
     let pair = pair();
-    let server_time = super::unix_now() + 3600;
-    let clock = (
-        StatusCode::UNAUTHORIZED,
-        json!({ "error": "clock", "message": "skew", "time": server_time }),
-    );
+    let ahead = WALL + 3600;
     let fake = fake(
         public(&pair),
-        vec![clock.clone(), token(7), clock.clone(), clock],
+        vec![clock(ahead), token(7), clock(ahead), token(7), token(7)],
     );
     let mut client = client(&fake);
+    let key = EnrollKey::parse(KEY).unwrap();
+
+    let enrolled = client.enroll(&pair, &key, BOOT, b"{}", None);
+    assert!(matches!(enrolled, Reply::Token(_)), "{enrolled:?}");
+    assert_eq!(sent_times(&fake), [WALL, ahead]);
+
+    // A fresh client learns the server's time from a refresh just the same.
+    let mut fresh = self::client(&fake);
+    let refreshed = fresh.refresh(&pair, 7, BOOT, b"{}", None);
+    assert!(matches!(refreshed, Reply::Token(_)), "{refreshed:?}");
+    let refreshed = fresh.refresh(&pair, 7, BOOT, b"{}", None);
+    assert!(matches!(refreshed, Reply::Token(_)), "{refreshed:?}");
+    assert_eq!(sent_times(&fake), [WALL, ahead, WALL, ahead, ahead]);
+    assert!(fake.seen.lock().unwrap().iter().all(|seen| seen.verified));
+}
+
+#[test]
+fn a_request_is_retried_for_the_clock_at_most_once() {
+    let pair = pair();
+    let fake = fake(public(&pair), vec![clock(WALL + 3600), clock(WALL + 7200)]);
+    let mut client = client(&fake);
+
+    let reply = client.refresh(&pair, 7, BOOT, b"{}", None);
+    assert!(
+        matches!(&reply, Reply::Refused { status: 401, error: Some(error), .. } if error.error == ErrorCode::Clock),
+        "{reply:?}"
+    );
+    assert_eq!(sent_times(&fake), [WALL, WALL + 3600]);
+}
+
+#[test]
+fn only_a_time_outside_the_servers_window_is_corrected() {
+    let pair = pair();
+    let window = crate::agent::wire::CLOCK_WINDOW_SECS;
+    for (server_time, retried) in [
+        (WALL + window, false),
+        (WALL - window, false),
+        (WALL + window + 1, true),
+        (WALL - window - 1, true),
+    ] {
+        let script = if retried {
+            vec![clock(server_time), token(7)]
+        } else {
+            vec![clock(server_time)]
+        };
+        let fake = fake(public(&pair), script);
+        let reply = client(&fake).refresh(&pair, 7, BOOT, b"{}", None);
+
+        let expected: &[i64] = if retried {
+            &[WALL, server_time]
+        } else {
+            &[WALL]
+        };
+        assert_eq!(sent_times(&fake), expected, "server at {server_time}");
+        assert_eq!(
+            matches!(reply, Reply::Token(_)),
+            retried,
+            "server at {server_time}: {reply:?}"
+        );
+    }
+}
+
+#[test]
+fn a_clock_that_ticks_between_requests_does_not_retry_a_corrected_request_again() {
+    static TICKS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(WALL);
+    let pair = pair();
+    let ahead = WALL + 3600;
+    // The second refresh reads the clock a third time, so it sends ahead + 2,
+    // and the server refuses that for a reason correcting cannot fix.
+    let fake = fake(
+        public(&pair),
+        vec![clock(ahead), token(7), clock(ahead + 2)],
+    );
+    let mut client = client(&fake);
+    client.wall = || TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     assert!(matches!(
         client.refresh(&pair, 7, BOOT, b"{}", None),
         Reply::Token(_)
     ));
-    assert!((client.clock_offset() - 3600).abs() <= 2);
-    let seen = fake.seen.lock().unwrap().clone();
-    assert!((seen[1].body["time"].as_i64().unwrap() - server_time).abs() <= 2);
-
     let reply = client.refresh(&pair, 7, BOOT, b"{}", None);
     assert!(
         matches!(reply, Reply::Refused { status: 401, .. }),
         "{reply:?}"
     );
-    assert_eq!(fake.seen.lock().unwrap().len(), 3);
+    assert_eq!(sent_times(&fake), [WALL, ahead + 1, ahead + 2]);
 }
 
 #[test]

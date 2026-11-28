@@ -4152,19 +4152,22 @@ mod tests {
     }
 
     fn recorded_stacks() -> Vec<u8> {
+        let source = perf::Source::Clock {
+            period: std::time::Duration::from_millis(1),
+        };
+        recorded("profile-stacks-gcc-o2-nofp", &["30000000"], source)
+    }
+
+    fn recorded(fixture: &str, arguments: &[&str], source: perf::Source) -> Vec<u8> {
         let options = perf::EventOptions {
-            source: perf::Source::Clock {
-                period: std::time::Duration::from_millis(1),
-            },
+            source,
             stack_bytes: 16 * 1024,
             kernel: false,
             ring_pages: 256,
             switches: false,
         };
-        let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("build/test-programs/profile-stacks-gcc-o2-nofp");
-        let mut command = std::process::Command::new(program);
-        command.arg("30000000");
+        let mut command = std::process::Command::new(test_program(fixture));
+        command.args(arguments);
         let perf::Launched {
             events, exit, gate, ..
         } = perf::launch(
@@ -4187,6 +4190,90 @@ mod tests {
         let mut records = Vec::new();
         events.drain(&mut records);
         records
+    }
+
+    fn test_program(fixture: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("build/test-programs")
+            .join(fixture)
+    }
+
+    /// The fixture's unnamed leaf, found by decoding the call in
+    /// `described_caller`, and the address of each of its instructions.
+    fn undescribed_leaf(program: &std::path::Path) -> (u64, Vec<u64>) {
+        use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
+
+        let data = std::fs::read(program).expect("read the fixture");
+        let file = object::File::parse(data.as_slice()).expect("parse the fixture");
+        let text = file.section_by_name(".text").expect("a .text section");
+        let code = text.data().expect("the text's bytes");
+        let decode = |address: u64| {
+            let offset = usize::try_from(address - text.address()).expect("an offset");
+            iced_x86::Decoder::with_ip(64, &code[offset..], address, iced_x86::DecoderOptions::NONE)
+        };
+
+        let caller = file
+            .symbols()
+            .find(|symbol| symbol.name() == Ok("described_caller"))
+            .expect("described_caller");
+        let leaf = decode(caller.address())
+            .into_iter()
+            .take_while(|instruction| instruction.ip() < caller.address() + caller.size())
+            .find(|instruction| instruction.mnemonic() == iced_x86::Mnemonic::Call)
+            .expect("described_caller calls the leaf")
+            .near_branch_target();
+        assert!(
+            file.symbols().all(|symbol| symbol.address() != leaf),
+            "the leaf has no symbol"
+        );
+
+        let mut instructions = Vec::new();
+        for instruction in decode(leaf) {
+            instructions.push(instruction.ip());
+            if instruction.mnemonic() == iced_x86::Mnemonic::Ret {
+                break;
+            }
+        }
+        (leaf, instructions)
+    }
+
+    /// Samples undescribed code at every instruction, through a real perf
+    /// breakpoint that takes one sample each time the instruction runs, so the
+    /// test needs no clock and no particular vDSO.
+    #[test]
+    fn a_stack_in_code_with_no_symbol_or_unwind_information_goes_on_to_its_callers() {
+        let program = test_program("profile-undescribed");
+        let (leaf, instructions) = undescribed_leaf(&program);
+        assert_eq!(instructions.len(), 6, "push, mov, lea, imul, pop, ret");
+        let expected = format!("<unnamed profile-undescribed+{leaf:#x}>");
+
+        for address in instructions {
+            let source = perf::Source::Breakpoint { address, period: 1 };
+            let mut processor = Processor::new(DebugFileSearch::default(), 64);
+            processor.ingest(&recorded("profile-undescribed", &[], source), None);
+            let stacks = super::super::Profile::from_capture(processor.finish()).stacks();
+
+            let context = format!("at {address:#x}: {stacks:#?}");
+            assert_eq!(stacks.len(), 1, "the leaf runs once; {context}");
+            let stack = &stacks[0];
+            assert_eq!(
+                stack.ending,
+                super::super::StackEnding::Complete,
+                "{context}"
+            );
+            assert_eq!(
+                stack.functions,
+                [
+                    expected.as_str(),
+                    "described_caller",
+                    "main",
+                    "__libc_start_call_main",
+                    "__libc_start_main",
+                    "_start",
+                ],
+                "{context}"
+            );
+        }
     }
 
     #[test]

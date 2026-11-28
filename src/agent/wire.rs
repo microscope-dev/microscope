@@ -11,6 +11,8 @@ use ring::{
 use serde::{Deserialize, Serialize};
 
 pub const SIGNATURE_HEADER: &str = "microscope-signature";
+/// How far, in seconds, the server takes an agent's time to be from its own.
+pub const CLOCK_WINDOW_SECS: i64 = 120;
 pub const FLUSH_HEADER: &str = "x-microscope-flush";
 pub const ENROLL_PATH: &str = "/api/agent/v1/enroll";
 pub const REFRESH_PATH: &str = "/api/agent/v1/refresh";

@@ -7,9 +7,8 @@
 
 mod flags;
 mod ops;
-
 #[cfg(test)]
-pub use ops::{IMPLEMENTED, PROBED_THROUGH_THE_KERNEL};
+mod oracle;
 
 use iced_x86::{
     Decoder, DecoderOptions, FlowControl, Formatter as _, GasFormatter, Instruction, Mnemonic,

@@ -9,10 +9,10 @@ use microscope_data::sanitize::EncodedPost;
 use super::{
     machine::Outcome,
     wire::{
-        ENROLL_PATH, EnrollKey, ErrorBody, ErrorCode, FLUSH_HEADER, GOODBYE_PATH, INGEST_PATH,
-        INGEST_SYMBOLS_PATH, IngestResponse, KeyPair, POLL_PATH, PollRequest, PollResponse,
-        PreviousRun, REFRESH_PATH, SIGNATURE_HEADER, SYMBOL_BUILD_ID_HEADER,
-        SYMBOL_ENCODING_HEADER, SYMBOL_PART_HEADER, SYMBOL_PROJECT_HEADER,
+        CLOCK_WINDOW_SECS, ENROLL_PATH, EnrollKey, ErrorBody, ErrorCode, FLUSH_HEADER,
+        GOODBYE_PATH, INGEST_PATH, INGEST_SYMBOLS_PATH, IngestResponse, KeyPair, POLL_PATH,
+        PollRequest, PollResponse, PreviousRun, REFRESH_PATH, SIGNATURE_HEADER,
+        SYMBOL_BUILD_ID_HEADER, SYMBOL_ENCODING_HEADER, SYMBOL_PART_HEADER, SYMBOL_PROJECT_HEADER,
         SYMBOL_PROJECT_ID_HEADER, SYMBOL_SERVICE_HEADER, SYMBOL_SHA256_HEADER,
         SYMBOL_TOTAL_BYTES_HEADER, SYMBOL_TOTAL_PARTS_HEADER, SYMBOL_UPLOAD_ID_HEADER, Server,
         SymbolUploadResponse, TokenResponse, inventory_hash,
@@ -161,6 +161,7 @@ pub struct Client {
     goodbye: ureq::Agent,
     server: Server,
     offset: i64,
+    wall: fn() -> i64,
 }
 
 fn agent(timeout: Duration, ca_file: Option<&Path>) -> Result<ureq::Agent> {
@@ -209,6 +210,7 @@ impl Client {
             goodbye: agent(GOODBYE_TIMEOUT, ca_file)?,
             server,
             offset: 0,
+            wall: unix_now,
         })
     }
 
@@ -402,7 +404,7 @@ impl Client {
 
     #[must_use]
     pub fn now(&self) -> i64 {
-        unix_now().saturating_add(self.offset)
+        (self.wall)().saturating_add(self.offset)
     }
 
     fn post(
@@ -458,7 +460,10 @@ impl Client {
         }
     }
 
-    fn adjusted_clock(&mut self, reply: &Reply) -> bool {
+    /// Corrects the clock from a clock refusal of a request that sent `sent`.
+    /// It decides from the time sent rather than reading the clock again, so
+    /// a clock that ticks between requests cannot make it retry again.
+    const fn adjusted_clock(&mut self, reply: &Reply, sent: i64) -> bool {
         let Reply::Refused {
             error:
                 Some(ErrorBody {
@@ -471,17 +476,13 @@ impl Client {
         else {
             return false;
         };
-        let offset = server_time.saturating_sub(unix_now());
-        if offset == self.offset {
+        // The server would have taken what we sent, so it refused for another
+        // reason, such as its own clock moving, and correcting ours cannot help.
+        if server_time.abs_diff(sent) <= CLOCK_WINDOW_SECS.unsigned_abs() {
             return false;
         }
-        self.offset = offset;
+        self.offset = self.offset.saturating_add(server_time.saturating_sub(sent));
         true
-    }
-
-    #[must_use]
-    pub const fn clock_offset(&self) -> i64 {
-        self.offset
     }
 
     pub fn enroll(
@@ -498,10 +499,10 @@ impl Client {
         });
         let mut clock_retried = false;
         loop {
+            let sent = self.now();
             let body = format!(
-                r#"{{"public_key":{},"time":{},"boot_id":{},"inventory_hash":{},"inventory":{}{previous}}}"#,
+                r#"{{"public_key":{},"time":{sent},"boot_id":{},"inventory_hash":{},"inventory":{}{previous}}}"#,
                 json(&key.public_key()),
-                self.now(),
                 json(boot_id),
                 json(&inventory_hash(inventory)),
                 String::from_utf8_lossy(inventory),
@@ -513,7 +514,7 @@ impl Client {
                 Some(key),
                 Some(&authorization),
             );
-            if !clock_retried && self.adjusted_clock(&reply) {
+            if !clock_retried && self.adjusted_clock(&reply, sent) {
                 clock_retried = true;
                 continue;
             }
@@ -540,9 +541,9 @@ impl Client {
             } else {
                 String::new()
             };
+            let sent = self.now();
             let body = format!(
-                r#"{{"agent_id":{agent_id},"time":{},"boot_id":{},"inventory_hash":{}{inventory_field}{previous_run}}}"#,
-                self.now(),
+                r#"{{"agent_id":{agent_id},"time":{sent},"boot_id":{},"inventory_hash":{}{inventory_field}{previous_run}}}"#,
                 json(boot_id),
                 json(&inventory_hash(inventory)),
             );
@@ -552,7 +553,7 @@ impl Client {
                 with_inventory = true;
                 continue;
             }
-            if !clock_retried && self.adjusted_clock(&reply) {
+            if !clock_retried && self.adjusted_clock(&reply, sent) {
                 clock_retried = true;
                 continue;
             }

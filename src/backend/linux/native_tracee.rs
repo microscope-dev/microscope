@@ -454,15 +454,6 @@ impl NativeTracee {
     pub fn maps(&self, thread: Tid) -> Option<String> {
         std::fs::read_to_string(format!("/proc/{thread}/maps")).ok()
     }
-
-    #[must_use]
-    pub fn read_memory(&self, process: Tid, address: u64, length: usize) -> Option<Vec<u8>> {
-        use std::os::unix::fs::FileExt as _;
-        let file = std::fs::File::open(format!("/proc/{process}/mem")).ok()?;
-        let mut bytes = vec![0; length];
-        file.read_exact_at(&mut bytes, address).ok()?;
-        Some(bytes)
-    }
 }
 
 fn errno_of(error: Error) -> Errno {
