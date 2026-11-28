@@ -12,7 +12,7 @@ afterEach(cleanup);
 
 async function mountFrame() {
   const server = await fakeServer();
-  const history = createMemoryHistory("/");
+  const history = createMemoryHistory(`/app/debug/s/${stoppedState().session}`);
   render(() => (
     <SessionContext value={server.session}>
       <AppRouter history={history} />

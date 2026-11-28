@@ -2,7 +2,7 @@ import { afterEach, expect, it } from "vitest";
 import { commands, page, userEvent } from "vitest/browser";
 
 import { KIND, single } from "../src/documents";
-import { debugLayout, misplaced, profileLayout, startLayout } from "../src/ui/panes";
+import { debugLayout, fleetOverviewLayout, misplaced, profileLayout } from "../src/ui/panes";
 import { type KindId, type Layout, open } from "../src/workbench/layout";
 import { closePage, openPage } from "./driver/fast";
 import { readGroups } from "./driver/layout";
@@ -88,17 +88,17 @@ it("keeps this browser's layout across a reload, and says once when it can't", a
   await first.user.chooseTab("Registers");
   await first.user.press("Alt+Enter");
 
-  const kept = localStorage.getItem("microscope-layout");
+  const kept = localStorage.getItem("microscope-layout-debug");
 
   await first.user.expectGroups([["*Registers"]]);
   closePage();
-  localStorage.setItem("microscope-layout", kept ?? "");
+  localStorage.setItem("microscope-layout-debug", kept ?? "");
 
   const second = await openPage(kvstore(source));
   await second.user.expectGroups([["*Registers"]]);
   closePage();
 
-  localStorage.setItem("microscope-layout", '{"version":1,"layout":{"root":"split"}}');
+  localStorage.setItem("microscope-layout-debug", '{"version":1,"layout":{"root":"split"}}');
   await openPage(kvstore(source));
   await expect.poll(() => readGroups()).toHaveLength(8);
   await expect
@@ -118,22 +118,22 @@ it("shows one group at a time in a narrow window, and any pane from its list", a
 
 const plus = (layout: Layout, kind: KindId) => open(layout, single(kind), layout.focused).layout;
 
-it("starts the layout over when it is wrong for the address", () => {
-  expect(misplaced(debugLayout(), "start")).toBe(true);
-  expect(misplaced(plus(debugLayout(), KIND.settings), "start")).toBe(true);
-  expect(misplaced(plus(debugLayout(), KIND.connect), "start")).toBe(true);
-  expect(misplaced(plus(startLayout(), KIND.settings), "start")).toBe(false);
+it("starts the layout over when it is wrong for the workspace", () => {
+  expect(misplaced(debugLayout(), "fleet")).toBe(true);
+  expect(misplaced(debugLayout(), "capture")).toBe(true);
+  expect(misplaced(debugLayout(), "debug")).toBe(false);
 
-  const empty = { ...startLayout(), panes: {} };
-  expect(misplaced(empty, "start")).toBe(true);
-  expect(misplaced(empty, "session")).toBe(true);
-  expect(misplaced(debugLayout(), "session")).toBe(false);
+  const empty = { ...debugLayout(), panes: {} };
+  expect(misplaced(empty, "debug")).toBe(true);
+  expect(misplaced(empty, "fleet")).toBe(true);
+  expect(misplaced(empty, "capture")).toBe(true);
 
-  expect(misplaced(startLayout(), "session")).toBe(true);
-  expect(misplaced(plus(startLayout(), KIND.variables), "session")).toBe(false);
-  expect(misplaced(startLayout(), "start")).toBe(false);
+  expect(misplaced(fleetOverviewLayout(), "fleet")).toBe(false);
+  expect(misplaced(fleetOverviewLayout(), "debug")).toBe(true);
+  expect(misplaced(plus(fleetOverviewLayout(), KIND.variables), "fleet")).toBe(true);
 
-  expect(misplaced(profileLayout("ab", "spin.usprof", {}), "start")).toBe(false);
+  expect(misplaced(profileLayout("ab", "spin.usprof", {}), "capture")).toBe(false);
+  expect(misplaced(profileLayout("ab", "spin.usprof", {}), "debug")).toBe(true);
 });
 
 const firsts = () => readGroups().map((group) => group[0]);

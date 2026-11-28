@@ -6,12 +6,13 @@ import {
   activeView,
   dashboardsApi,
   formatBytes,
-  openDashboards,
   type PinEstimate,
   useActiveView,
 } from "../../dashboards";
 import { day } from "../../fleet";
+import { toHref } from "../../history";
 import { formatCount, formatDuration } from "../../profile/paint";
+import { profilerPath } from "../../routes";
 import { flash } from "../../tab";
 
 export function CaptureSessionBar() {
@@ -148,10 +149,9 @@ export function CaptureSessionBar() {
         data-testid="capture-session-bar"
       >
         <div class="scope-bar-group">
-          <button
-            type="button"
+          <a
+            href={toHref(profilerPath("sessions"))}
             class="scope-title-btn"
-            onClick={() => openDashboards("sessions")}
             title="View all sessions"
           >
             <span class="scope-title-name">{capture()?.name || title() || "Capture"}</span>
@@ -159,7 +159,7 @@ export function CaptureSessionBar() {
             <Show when={pinStatus() === "pinned"}>
               <span class="scope-badge scope-badge-pin">pinned</span>
             </Show>
-          </button>
+          </a>
 
           <Show when={capture()}>
             {(meta) => (

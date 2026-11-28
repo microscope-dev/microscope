@@ -7,12 +7,12 @@ import {
   type Detail,
   ENVIRONMENT,
   fleetApi,
-  HOME,
-  lookHash,
   memory,
   otherTags,
   sharedText,
 } from "../../fleet";
+import { toHref } from "../../history";
+import { machinesPath, profilerDashboardPath } from "../../routes";
 import { Loading, useLoaded } from "../Orgs";
 import { Ask, Dot, OwnerButton, STATE_LABEL, WARNING_LABEL } from "./parts";
 
@@ -257,11 +257,18 @@ function Actions(props: { detail: Detail; owner: boolean; changed: () => void })
     props.changed();
   };
   const copy = () => {
-    const link = `${window.location.origin}${window.location.pathname}${window.location.search}#${lookHash({ ...HOME, view: "list", machine: props.detail.id })}`;
+    const link = `${window.location.origin}${toHref(machinesPath("list"), { machine: props.detail.id })}`;
     void copyText(link).then(setCopied);
   };
   return (
     <div class="actions">
+      <a
+        href={toHref(profilerDashboardPath("one-machine"), { machine: props.detail.hostname })}
+        class="button primary"
+        data-testid="profile-this-machine"
+      >
+        Profile this machine →
+      </a>
       <Show when={props.detail.state !== "revoked"}>
         <OwnerButton owner={props.owner} class="button danger" onClick={revoke}>
           Revoke

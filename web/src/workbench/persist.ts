@@ -3,31 +3,25 @@ import type { Layout } from "./layout";
 import { type Loaded, loadLayout, saveLayout } from "./saved";
 import { workbench } from "./store";
 
-const CURRENT = "microscope-layout";
-const ASIDE = "microscope-layout-session";
+export type LayoutSlot = "debug" | "fleet" | "capture";
+
 const NAMED = "microscope-layouts";
 
-export function lastLayout(kinds: Kinds<string>): Loaded | null {
-  const text = get(CURRENT);
+function slotKey(slot: LayoutSlot): string {
+  return `microscope-layout-${slot}`;
+}
+
+export function lastLayout(kinds: Kinds<string>, slot: LayoutSlot = "debug"): Loaded | null {
+  const text = get(slotKey(slot));
   return text === null ? null : known(loadLayout(text), kinds);
 }
 
-export function keepSaving(): () => void {
+export function keepSaving(slot: LayoutSlot = "debug"): () => void {
   return workbench.subscribe((state, previous) => {
     if (state.layout !== previous.layout) {
-      set(CURRENT, saveLayout(state.layout));
+      set(slotKey(slot), saveLayout(state.layout));
     }
   });
-}
-
-export function setAside(layout: Layout): void {
-  set(ASIDE, saveLayout(layout));
-}
-
-export function setAsideLayout(kinds: Kinds<string>): Layout | null {
-  const text = get(ASIDE);
-  const loaded = text === null ? null : known(loadLayout(text), kinds);
-  return loaded?.ok ? loaded.layout : null;
 }
 
 export function layoutNames(): string[] {

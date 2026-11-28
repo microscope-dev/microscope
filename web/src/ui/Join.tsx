@@ -40,7 +40,7 @@ export function Join() {
           return;
         }
         connection.start();
-        navigate(isPagePath(target) ? toHref(target) : toHref("/"), { replace: true });
+        navigate(isPagePath(target) ? toHref(target) : toHref("/app"), { replace: true });
       };
       attempt().catch(() => setFailed("unreachable"));
     },

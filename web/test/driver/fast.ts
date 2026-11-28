@@ -25,7 +25,7 @@ export async function openPage(
   const server = await fakeServer();
   forgetting(server.session.store);
   const scripted = new ScriptedDebugger(server, script);
-  const history = createMemoryHistory("/");
+  const history = createMemoryHistory("/app/debug");
 
   await page.viewport(1440, 900);
   const container = document.createElement("div");

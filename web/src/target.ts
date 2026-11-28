@@ -54,10 +54,11 @@ export function parseJoinLink(text: string): (Remote & { to: string }) | null {
   if (!["http:", "https:"].includes(url.protocol) || !url.pathname.endsWith("/join") || !token) {
     return null;
   }
+  const suffix = url.pathname.endsWith("/app/join") ? "app/join" : "join";
   return {
-    server: `${url.origin}${url.pathname.slice(0, -"join".length)}`,
+    server: `${url.origin}${url.pathname.slice(0, -suffix.length)}`,
     token,
-    to: url.searchParams.get("to") ?? "/",
+    to: url.searchParams.get("to") ?? "/app",
   };
 }
 

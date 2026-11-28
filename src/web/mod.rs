@@ -241,10 +241,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         public: args.public_url.clone(),
     });
 
-    let link = session.join_link(
-        Role::Control,
-        &profile.map_or_else(|| "/".to_owned(), |id| format!("/profile/{id}")),
-    );
+    let link = session.join_link(Role::Control, &initial_path(profile.as_deref()));
     let keys = if terminal::interactive() {
         match terminal::start_opener() {
             Ok(opener) => Some(terminal::Keys::listen(link.clone(), opener)?),
@@ -310,6 +307,13 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     drop(keys);
 
     served
+}
+
+fn initial_path(profile: Option<&str>) -> String {
+    profile.map_or_else(
+        || "/app".to_owned(),
+        |id| format!("/app/profiler/captures/{id}"),
+    )
 }
 
 fn router(app: Arc<App>) -> Router {

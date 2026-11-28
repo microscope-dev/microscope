@@ -305,13 +305,13 @@ impl Session {
     }
 
     pub fn join_link(&self, role: Role, to: &str) -> String {
-        let to = if to == "/" || to.is_empty() {
+        let to = if to == "/" || to == "/app" || to.is_empty() {
             String::new()
         } else {
             format!("?to={}", escape_query(to))
         };
 
-        format!("{}join{to}#{}", self.link_base, self.tokens.token(role))
+        format!("{}app/join{to}#{}", self.link_base, self.tokens.token(role))
     }
 
     pub fn join(&self, role: Role) -> Joined {

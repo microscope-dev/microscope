@@ -21,9 +21,8 @@ import {
   type PaneId,
   paneOf,
 } from "../workbench/layout";
-import { lastLayout } from "../workbench/persist";
+import { type LayoutSlot, lastLayout } from "../workbench/persist";
 import { change, useLayout, useLink, workbench } from "../workbench/store";
-import { AccountBody, ConnectBody } from "./Account";
 import { Breakpoints, BreakpointsBadge } from "./Breakpoints";
 import { Console } from "./Console";
 import { BreakdownPane } from "./dashboards/BreakdownPane";
@@ -41,17 +40,13 @@ import {
   showView,
 } from "./Documents";
 import { Drawings } from "./Drawings";
-import { ExplorerBody } from "./Explorer";
 import { Memory } from "./Memory";
-import { OrgBody, orgName, ProjectsBody } from "./Orgs";
 import { Output, OutputBadge } from "./Output";
 import { fileName } from "./paths";
-import { StartBody } from "./Picker";
 import { Processes, ProcessesBadge } from "./Processes";
 import { overview, paneParams, profileOf, showOverview, viewOf } from "./profile/link";
 import { ProfilePaneBody } from "./profile/ProfilePage";
 import { Registers, RegistersBadge } from "./Registers";
-import { KeysBody, SettingsBody } from "./Settings";
 import { Modules, Signals } from "./Signals";
 import { Stack, StackBadge } from "./Stack";
 import { Stops } from "./StatusBar";
@@ -86,7 +81,19 @@ function view(
   };
 }
 
-export const KINDS = kinds<Need>([
+function profileKind(id: KindId, title: Kind["title"]): Kind {
+  return {
+    id,
+    title,
+    Body: deferred(() => ProfilePaneBody),
+    ...(id === KIND.profile ? {} : { Badge: deferred(() => ProfileBadge) }),
+    needs: "connection",
+    keepAlive: false,
+    closable: () => true,
+  };
+}
+
+const DEBUG_SPEC: readonly Kind[] = [
   view(KIND.threads, "Threads", () => Threads, {
     Badge: deferred(() => ThreadsBadge),
   }),
@@ -110,7 +117,6 @@ export const KINDS = kinds<Need>([
     tooltip: (pane) => pane.key,
     Body: deferred(() => SourceBody),
     needs: "session",
-
     keepAlive: false,
     closable: (pane) => pane.key !== "",
     chosen: (pane) => (pane.key === "" ? showView("source") : showDocument(pane.key)),
@@ -126,35 +132,22 @@ export const KINDS = kinds<Need>([
   }),
   view(KIND.drawings, "Drawings", () => Drawings, {
     Badge: deferred(() => DrawingsBadge),
-
     keepAlive: false,
     chosen: () => showView("drawings"),
     close: closesView("drawings"),
   }),
-  view(KIND.explorer, "Explorer", () => ExplorerBody, { needs: null }),
-  view(KIND.connect, "Connect", () => ConnectBody, { needs: null }),
-  view(KIND.account, "Account", () => AccountBody, { needs: null }),
-  view(KIND.projects, "Projects", () => ProjectsBody, { needs: null }),
-  {
-    id: KIND.org,
-    title: (pane) => orgName(pane) || "Organization",
-    Body: deferred(() => OrgBody),
-    needs: null,
-    keepAlive: true,
-    closable: () => true,
-  },
-  view(KIND.launch, "Launch", () => StartBody, { needs: "control" }),
-  view(KIND.attach, "Attach", () => StartBody, { needs: "control" }),
-  view(KIND.core, "Core dump", () => StartBody, { needs: "control" }),
-  view(KIND.record, "Record", () => StartBody, { needs: "control" }),
-  view(KIND.settings, "Settings", () => SettingsBody, { needs: null }),
-  view(KIND.keys, "Keyboard shortcuts", () => KeysBody, { needs: null }),
+];
+
+const FLEET_SPEC: readonly Kind[] = [
   view(KIND.fleetOverTime, "Over time", () => OverTimePane, { needs: null }),
   view(KIND.fleetFlame, "Flame graph", () => FleetFlamePane, { needs: null }),
   view(KIND.fleetTree, "Call tree", () => FleetTreePane, { needs: null }),
   view(KIND.fleetFunctions, "Functions", () => FleetFunctionsPane, { needs: null }),
   view(KIND.fleetByMachine, "By machine", () => ByMachinePane, { needs: null }),
   view(KIND.fleetBreakdown, "Breakdown", () => BreakdownPane, { needs: null }),
+];
+
+const CAPTURE_SPEC: readonly Kind[] = [
   profileKind(KIND.profile, (pane) => fileName(paneParams(pane).name) || "Profile"),
   profileKind(KIND.profileFlame, () => "Flame graph"),
   profileKind(KIND.profileTree, () => "Call tree"),
@@ -162,19 +155,23 @@ export const KINDS = kinds<Need>([
   profileKind(KIND.profileKernel, () => "Kernel"),
   profileKind(KIND.profileZones, () => "Zones"),
   profileKind(KIND.profileDetails, () => "File details"),
-]);
+];
 
-function profileKind(id: KindId, title: Kind["title"]): Kind {
-  return {
-    id,
-    title,
-    Body: deferred(() => ProfilePaneBody),
-    ...(id === KIND.profile ? {} : { Badge: deferred(() => ProfileBadge) }),
-    needs: "connection",
+export const DEBUG_KINDS = kinds<Need>(DEBUG_SPEC);
+export const FLEET_PROFILER_KINDS = kinds<Need>(FLEET_SPEC);
+export const CAPTURE_PROFILER_KINDS = kinds<Need>(CAPTURE_SPEC);
 
-    keepAlive: false,
-    closable: () => true,
-  };
+export const KINDS = kinds<Need>([...DEBUG_SPEC, ...FLEET_SPEC, ...CAPTURE_SPEC]);
+
+export function kindsFor(slot: LayoutSlot) {
+  switch (slot) {
+    case "debug":
+      return DEBUG_KINDS;
+    case "fleet":
+      return FLEET_PROFILER_KINDS;
+    case "capture":
+      return CAPTURE_PROFILER_KINDS;
+  }
 }
 
 function ProfileBadge(props: PaneProps) {
@@ -223,7 +220,7 @@ export function useMissing(need: () => string | null, pane?: () => Pane): () => 
         ? null
         : currentLink === "unauthorized"
           ? standalone && !remote()
-            ? "Not connected to a microscope. Connect with a join link from the File menu."
+            ? "Not connected to a microscope. Connect with a join link from Debugger."
             : "microscope refused this page's link. Open a new join link."
           : currentLink === "incompatible"
             ? "This page is from another version of microscope. Reload to update it."
@@ -238,8 +235,8 @@ export function useMissing(need: () => string | null, pane?: () => Pane): () => 
         return (
           connection ??
           (debugging()
-            ? "Open the session from Explorer to see this."
-            : "Nothing is being debugged. Launch, attach, or open a core dump from the File menu.")
+            ? "Return to the active debug session to see this."
+            : "Nothing is being debugged. Launch, attach, or open a core dump from Debugger.")
         );
       case "connection":
         return hostedCapture() ? null : connection;
@@ -274,20 +271,6 @@ export function showProfile(id: string, name: string): void {
   change(
     (layout) => showOverview(layout, id, name, documentsGroup(layout, tab.getState().files)).layout,
   );
-}
-
-export function showOrg(id: number, name: string): void {
-  const before = workbench.getState().layout;
-  const found = paneOf(before, KIND.org, String(id));
-  const opened = found
-    ? { layout: before, pane: found }
-    : open(
-        before,
-        { kind: KIND.org, key: String(id), params: { name } },
-        documentsGroup(before, tab.getState().files),
-      );
-  change(() => activate(opened.layout, opened.pane));
-  requestAnimationFrame(() => focusPane(opened.pane));
 }
 
 export function debugLayout(): Layout {
@@ -348,47 +331,10 @@ export function debugLayout(): Layout {
 
 export function applyLayout(layout: Layout): void {
   workbench.setState({ layout });
-  // Clone `files` so Documents re-reconciles open file tabs against the newly applied layout.
   tab.setState((state) => ({ files: [...state.files] }));
 }
 
-export function startLayout(): Layout {
-  return standalone
-    ? build({
-        axis: "row",
-        children: [
-          [0.6, [single(KIND.account)]],
-          [0.4, [single(KIND.connect), single(KIND.explorer)]],
-        ],
-      })
-    : build({
-        axis: "row",
-        children: [
-          [
-            0.68,
-            [
-              single(KIND.account),
-              single(KIND.launch),
-              single(KIND.attach),
-              single(KIND.core),
-              single(KIND.record),
-            ],
-          ],
-          [0.32, [single(KIND.explorer)]],
-        ],
-      });
-}
-
-export type Wants = "session" | "start" | "fleet" | "capture";
-
-const FLEET_KINDS: ReadonlySet<KindId> = new Set([
-  KIND.fleetOverTime,
-  KIND.fleetFlame,
-  KIND.fleetTree,
-  KIND.fleetFunctions,
-  KIND.fleetByMachine,
-  KIND.fleetBreakdown,
-]);
+export type Wants = "debug" | "fleet" | "capture";
 
 export function fleetOverviewLayout(): Layout {
   return build({
@@ -409,31 +355,22 @@ export function fleetOverviewLayout(): Layout {
   });
 }
 
-/**
- * Returns true when the current dock layout belongs to a different route mode than `wants`
- * (e.g. a debug layout left over on the start page or a capture layout on a fleet dashboard).
- */
 export function misplaced(layout: Layout, wants: Wants): boolean {
   const panes = Object.values(layout.panes);
   if (panes.length === 0) {
     return true;
   }
-  const session = panes.some((pane) => KINDS.get(pane.kind).needs === "session");
-  const hasCapture = panes.some((pane) => isCaptureProfile(profileOf(layout, pane)));
-  if (wants === "fleet") {
-    return session || hasCapture || !panes.some((pane) => FLEET_KINDS.has(pane.kind));
-  }
-  if (wants === "capture") {
-    return session || !panes.some((pane) => viewOf(pane) !== undefined);
-  }
-  return wants === "session" ? !session : session || hasCapture;
+  const allowed = kindsFor(wants);
+  return panes.some((pane) => !allowed.has(pane.kind));
 }
 
-export function restoreLayout(): string | null {
-  if (Object.keys(workbench.getState().layout.panes).length > 0) {
+export function restoreLayout(slot: LayoutSlot): string | null {
+  const allowed = kindsFor(slot);
+  const current = workbench.getState().layout;
+  if (Object.keys(current.panes).length > 0 && !misplaced(current, slot)) {
     return null;
   }
-  const kept = lastLayout(KINDS);
+  const kept = lastLayout(allowed, slot);
   if (kept?.ok) {
     workbench.setState({ layout: kept.layout });
   }
@@ -443,14 +380,5 @@ export function restoreLayout(): string | null {
 export function profileLayout(id: string, name: string, look: ProfileLook): Layout {
   const link = "l0" as LinkId;
   const { pane, value } = overview(id, name, look, link);
-  return build(
-    {
-      axis: "row",
-      children: [
-        [0.78, [pane]],
-        [0.22, [single(KIND.explorer), single(KIND.account)]],
-      ],
-    },
-    { [link]: value },
-  );
+  return build({ axis: "row", children: [[1, [pane]]] }, { [link]: value });
 }

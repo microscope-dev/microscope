@@ -40,7 +40,10 @@ export function standalonePage(api: Handler, host?: string): Promise<Served> {
       return;
     }
 
-    const file = url.pathname.startsWith("/assets/") ? url.pathname : "/index.html";
+    const file =
+      url.pathname.startsWith("/assets/") || url.pathname === "/favicon.svg"
+        ? url.pathname
+        : "/index.html";
     try {
       const body = await readFile(path.join(dir, path.normalize(file)));
       response.writeHead(200, {
@@ -48,7 +51,9 @@ export function standalonePage(api: Handler, host?: string): Promise<Served> {
           ? "text/javascript"
           : file.endsWith(".css")
             ? "text/css"
-            : "text/html",
+            : file.endsWith(".svg")
+              ? "image/svg+xml"
+              : "text/html",
       });
       response.end(body);
     } catch {
@@ -300,7 +305,7 @@ export async function startServices(
       "--email-from",
       "Microscope <noreply@microscope.dev>",
       "--public-url",
-      `${page.origin}/`,
+      `${page.origin}/app/`,
       "--totp-kms-key",
       KMS_KEY,
       "--totp-kms-api-url",

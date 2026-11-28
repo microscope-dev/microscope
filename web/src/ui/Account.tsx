@@ -55,7 +55,7 @@ function refused(): string | null {
 
 function disconnect() {
   setRemote(null);
-  window.location.assign("/");
+  window.location.assign("/app");
 }
 
 export function ConnectBody() {
@@ -159,7 +159,7 @@ function ConnectForm() {
     }
     setRemote({ server: joined.server, token: joined.token });
 
-    window.location.assign(isPagePath(joined.to) ? joined.to : "/");
+    window.location.assign(isPagePath(joined.to) ? joined.to : "/app");
   };
   const edit = (event: InputEvent & { currentTarget: HTMLInputElement }) => {
     setLink(event.currentTarget.value);

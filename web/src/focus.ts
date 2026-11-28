@@ -191,7 +191,7 @@ export function stopPath(session: string, at: At): string {
     `a task's focus at stop ${at.stop} names thread ${at.thread}`,
   );
   const who = at.task ? `task/${taskSegment(at.task)}` : `t/${at.thread}`;
-  return `/s/${session}/stop/${at.stop}/${who}/f/${at.frame}`;
+  return `/app/debug/s/${session}/stop/${at.stop}/${who}/f/${at.frame}`;
 }
 
 export function isU64(text: string): boolean {

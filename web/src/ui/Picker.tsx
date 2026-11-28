@@ -45,7 +45,8 @@ interface Pending {
   send(replace: boolean): Promise<unknown>;
 }
 
-const done = (pane: PaneId) => change((layout) => close(layout, pane));
+const done = (pane: PaneId) =>
+  change((layout) => (layout.panes[pane] ? close(layout, pane) : layout));
 
 export function StartBody(props: PaneProps) {
   const navigate = useNavigate();
@@ -69,8 +70,8 @@ export function StartBody(props: PaneProps) {
       setBusy(null);
       done(props.id);
 
-      if (!location.pathname.startsWith("/s/")) {
-        navigate(toHref("/"));
+      if (!location.pathname.startsWith("/app/debug/s/")) {
+        navigate(toHref("/app/debug"));
       }
     } catch (failure) {
       if (failure instanceof RequestError && failure.kind === "busy") {

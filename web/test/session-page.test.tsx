@@ -12,7 +12,7 @@ afterEach(cleanup);
 it("says a session it never saw is not here, not that it ended", async () => {
   const server = await fakeServer();
   server.send({ type: "state", ...stoppedState() });
-  const history = createMemoryHistory("/s/deadbeef");
+  const history = createMemoryHistory("/app/debug/s/deadbeef");
   render(() => (
     <SessionContext value={server.session}>
       <AppRouter history={history} />

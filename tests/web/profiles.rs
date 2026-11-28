@@ -307,7 +307,7 @@ async fn a_profile_is_served_as_trees_functions_and_a_timeline() {
     assert_eq!(listed["profiles"][0]["name"], "calls.usprof");
     assert_eq!(
         web.link_to.as_deref(),
-        Some(format!("/profile/{id}").as_str())
+        Some(format!("/app/profiler/captures/{id}").as_str())
     );
 
     let summary = tab.ok("profile", json!({"profile": id})).await;

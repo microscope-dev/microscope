@@ -1,14 +1,15 @@
+import { createRouter, defineRoutes, useParams } from "@solidjs/router";
+import type { JSX } from "@solidjs/web";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Locator, page, userEvent } from "vitest/browser";
 
 import { account, checkAccount, type User } from "../src/account";
-import { KIND } from "../src/documents";
+import { createMemoryHistory, HistoryContext } from "../src/history";
 import { directory, type Member, type Org, type Project } from "../src/orgs";
 import { proving } from "../src/sso";
 import { AccountBody } from "../src/ui/Account";
-import { OrgBody, ProjectsBody } from "../src/ui/Orgs";
+import { OrgView, ProjectsBody } from "../src/ui/Orgs";
 import { OrgLink, orgLink } from "../src/ui/SingleSignOn";
-import type { PaneId } from "../src/workbench/layout";
 import { mountPane, unmountPane } from "./pane";
 import { render } from "./render";
 
@@ -82,9 +83,44 @@ const inAcme = { id: 7, name: "acme" };
 
 const text = (locator: Locator) => locator.query()?.textContent ?? "";
 
-const orgPane = (org: Org) => () => (
-  <OrgBody id={"p1" as PaneId} pane={{ kind: KIND.org, key: String(org.id), params: null }} />
-);
+const withRouter =
+  (node: () => JSX.Element, initial = "/app/account/projects") =>
+  () => {
+    const history = createMemoryHistory(initial);
+    const Router = createRouter({
+      history,
+      routes: defineRoutes([{ path: "*", component: node }]),
+    });
+    return (
+      <HistoryContext value={history}>
+        <Router />
+      </HistoryContext>
+    );
+  };
+
+const orgPane = (org: Org) => () => {
+  const history = createMemoryHistory(`/app/orgs/${org.id}/members`);
+  const OrgRouteWrapper = () => {
+    const params = useParams();
+    return <OrgView orgId={org.id} section={params.section ?? "members"} />;
+  };
+  const Router = createRouter({
+    history,
+    routes: defineRoutes([
+      { path: "/app/orgs/:org/:section", component: OrgRouteWrapper },
+      {
+        path: "/app/orgs/:org/data/:tab",
+        component: () => <OrgView orgId={org.id} section="data" />,
+      },
+      { path: "*", component: OrgRouteWrapper },
+    ]),
+  });
+  return (
+    <HistoryContext value={history}>
+      <Router />
+    </HistoryContext>
+  );
+};
 
 const members: Member[] = [
   { id: 1, username: "ana", role: "member" },
@@ -101,7 +137,7 @@ it("lists the person's own projects first, then each organization's, with their 
     "GET /api/projects": [200, projects],
     "GET /api/users/me/invitations": [200, []],
   });
-  render(() => <ProjectsBody />);
+  render(withRouter(() => <ProjectsBody />));
   const own = page.getByRole("list", { name: "Your projects" });
   await expect.poll(() => text(own)).toMatch(/mine\s*Admin/u);
   await expect.element(own.getByRole("button", { name: "Rename" })).toBeVisible();
@@ -125,7 +161,7 @@ it("asks an owner whose new project it is, and shows services' reason when it re
         ? [409, { error: "a project of that name exists" }]
         : [201, { id: 3, name: "x", org: null, permission: "admin" }],
   });
-  render(() => <ProjectsBody />);
+  render(withRouter(() => <ProjectsBody />));
   await expect.element(page.getByText("None of your own yet.")).toBeVisible();
   await userEvent.click(page.getByRole("button", { name: "New project" }));
   await expect.element(page.getByLabelText("Owner")).toHaveValue("");
@@ -582,7 +618,7 @@ it("says what went wrong when services cannot be asked", async () => {
     "GET /api/projects": [200, []],
     "GET /api/users/me/invitations": [200, []],
   });
-  render(() => <ProjectsBody />);
+  render(withRouter(() => <ProjectsBody />));
   await expect
     .element(page.getByRole("alert"))
     .toHaveTextContent("Could not load your projects: database is down.");
@@ -624,7 +660,7 @@ it("shows the next person only their own projects, even while the last person's 
     }),
   );
   account.setState({ now: { kind: "in", user: ME }, notice: null });
-  render(() => <ProjectsBody />);
+  render(withRouter(() => <ProjectsBody />));
   await vi.waitFor(() => expect(held.length).toBeGreaterThan(0));
 
   await checkAccount();

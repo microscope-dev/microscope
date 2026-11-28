@@ -103,7 +103,7 @@ describe("places and paths", () => {
 
   it("names a task by its runtime and number, and reads it back", () => {
     const at = { stop: 7, thread: 0, task: { runtime: 2, number: "31" }, frame: 3 };
-    expect(stopPath("k7q2", at)).toBe("/s/k7q2/stop/7/task/2.31/f/3");
+    expect(stopPath("k7q2", at)).toBe("/app/debug/s/k7q2/stop/7/task/2.31/f/3");
     expect(parseAt({ stop: "7", task: "2.31", frame: "3" })).toEqual(at);
     const read = ["2", "2.x", "2.31.4", "", ".31", "2.+31", "2.031", "2."].filter(
       (task) => parseAt({ stop: "7", task, frame: "0" }) !== null,
@@ -115,7 +115,7 @@ describe("places and paths", () => {
     const job = "4611686018429272115";
     const next = "4611686018429272116";
     const at = { stop: 7, thread: 0, task: { runtime: 2, number: job }, frame: 0 };
-    expect(stopPath("k7q2", at)).toBe(`/s/k7q2/stop/7/task/2.${job}/f/0`);
+    expect(stopPath("k7q2", at)).toBe(`/app/debug/s/k7q2/stop/7/task/2.${job}/f/0`);
     expect(parseAt({ stop: "7", task: `2.${job}`, frame: "0" })).toEqual(at);
     expect(parseAt({ stop: "7", task: `2.${next}`, frame: "0" })?.task?.number).toBe(next);
     expect(parseAt({ stop: "7", task: "2.18446744073709551615", frame: "0" })?.task?.number).toBe(

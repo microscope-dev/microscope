@@ -142,7 +142,7 @@ async fn a_viewer_watches_but_cannot_control_or_share_control() {
     let mut owner = web.control("owner").await;
     let link = owner.ok("share", json!({"role": "view", "to": "/"})).await;
     let link = link["url"].as_str().expect("a link");
-    assert!(link.contains("/join#v-"), "{link}");
+    assert!(link.contains("/app/join#v-"), "{link}");
 
     let mut viewer = web.joining("viewer", link).await;
     let hello = viewer.next().await;
@@ -313,7 +313,7 @@ async fn a_public_url_serves_everything_under_its_path_to_its_proxy_and_nothing_
     assert!(
         link["url"]
             .as_str()
-            .is_some_and(|url| url.starts_with("https://proxy.example/debug/7/join?to=")),
+            .is_some_and(|url| url.starts_with("https://proxy.example/debug/7/app/join?to=")),
         "{link}"
     );
     drop(client);

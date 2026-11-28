@@ -12,8 +12,6 @@ export const MENUS: readonly Menu[] = [
   "File",
   "Edit",
   "View",
-  "Dashboards",
-  "Machines",
   "Go",
   "Run",
   "Debug",
@@ -23,6 +21,7 @@ export const MENUS: readonly Menu[] = [
 
 interface Props<Id extends string> {
   readonly registry: Registry<Id, never>;
+  readonly allowed?: readonly Menu[];
   availability(id: Id): Availability;
   run(id: Id): void;
 }
@@ -32,9 +31,12 @@ export const MENU_BAR = "menu-bar";
 export function MenuBar<Id extends string>(props: Props<Id>) {
   const [open, setOpen] = createSignal<Menu | null>(null);
   let bar: HTMLDivElement | undefined;
-  const menus = createMemo(() =>
-    MENUS.filter((menu) => props.registry.ids.some((id) => props.registry.get(id).menu === menu)),
-  );
+  const menus = createMemo(() => {
+    const pool = props.allowed ?? MENUS;
+    return pool.filter((menu) =>
+      props.registry.ids.some((id) => props.registry.get(id).menu === menu),
+    );
+  });
 
   const pointer = (event: PointerEvent) => {
     if (!bar?.contains(event.target as Node)) {

@@ -94,12 +94,10 @@ export function ProfilePaneBody(props: PaneProps) {
   const location = useLocation();
 
   const pathname = createMemo(() => withinBase(location.pathname));
-  const inSession = createMemo(() => pathname().startsWith("/s/"));
+  const inSession = createMemo(() => pathname().startsWith("/app/debug/s/"));
   const hosted = createMemo(() => isCaptureProfile(profile()));
-  const addressed = createMemo(() => pathname() === `/profile/${profile()}`);
+  const addressed = createMemo(() => pathname() === `/app/profiler/captures/${profile()}`);
   const focused = useLayout((layout) => leadingPane(layout) === props.id);
-  // Only the focused standalone profile pane mirrors its `ProfileLook` into the
-  // browser URL; `/s/...` sessions and hosted captures own the URL themselves.
   const leads = createMemo(() => focused() && !inSession() && !hosted());
 
   const search = createMemo(() => (leads() ? parseSearch(location.search) : null));
@@ -113,11 +111,11 @@ export function ProfilePaneBody(props: PaneProps) {
     const next = by(now);
     const leading =
       leadingPane(layout) === props.id &&
-      !withinBase(location.pathname).startsWith("/s/") &&
+      !withinBase(location.pathname).startsWith("/app/debug/s/") &&
       !isCaptureProfile(profile());
     change((each) => storeLook(each, props.id, next, carry).layout);
     if (leading) {
-      navigate(toHref(`/profile/${profile()}`, next as Record<string, unknown>), {
+      navigate(toHref(`/app/profiler/captures/${profile()}`, next as Record<string, unknown>), {
         replace: !push,
       });
     }
@@ -151,9 +149,12 @@ export function ProfilePaneBody(props: PaneProps) {
       const stale = took && !sameLook(kept, currentLook);
       if (isLeading && (!isAddressed || stale || dropped)) {
         const shown = !isAddressed || took ? currentLook : kept;
-        navigate(toHref(`/profile/${currentProfile}`, shown as Record<string, unknown>), {
-          replace: true,
-        });
+        navigate(
+          toHref(`/app/profiler/captures/${currentProfile}`, shown as Record<string, unknown>),
+          {
+            replace: true,
+          },
+        );
       }
     },
   );

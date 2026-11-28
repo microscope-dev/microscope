@@ -21,7 +21,7 @@ async function failedLaunch() {
       threads: [],
     }),
   });
-  const history = createMemoryHistory("/pick");
+  const history = createMemoryHistory("/app/debug/start?tab=launch");
   render(() => (
     <SessionContext value={server.session}>
       <AppRouter history={history} />

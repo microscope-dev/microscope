@@ -15,7 +15,6 @@ import {
 } from "../src/fleet";
 import { directory } from "../src/orgs";
 import { type AppHistory, createMemoryHistory, HistoryContext } from "../src/router";
-import { COMMANDS } from "../src/ui/commands";
 import { MachinesWindow } from "../src/ui/machines/MachinesWindow";
 import { cleanup, render } from "./render";
 
@@ -853,19 +852,14 @@ it("shows members everything, with the owners' buttons greyed and saying why", a
   expect(asked.some((one) => one.route.startsWith("POST"))).toBe(false);
 });
 
-it("closes when its person signs out, and its menu greys out with the reason", async () => {
+it("closes when its person signs out", async () => {
   services({ "GET /api/fleet": [200, overview()] });
   mount();
   openMachines({});
   await expect.element(machines()).toBeVisible();
-  expect(COMMANDS.get("machines").available({} as never)).toEqual({ state: "ready" });
 
   account.setState({ now: { kind: "out" } });
   await expect.poll(() => machines().query()).toBeNull();
-  expect(COMMANDS.get("addMachines").available({} as never)).toEqual({
-    state: "blocked",
-    why: "Sign in to see your machines",
-  });
 });
 
 it("opens a pasted link after sign-in, and Back closes it", async () => {

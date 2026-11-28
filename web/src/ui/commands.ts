@@ -4,19 +4,13 @@ import { account } from "../account";
 import { type ActionName, action } from "../actions";
 import { breakpointAt, toggleBreakpoint } from "../breakpoints";
 import type { Connection } from "../connection";
-import {
-  activeView,
-  type DashboardsTab,
-  ensureSessionUrl,
-  openDashboards,
-  openSaveDashboardDialog,
-} from "../dashboards";
-import { openData } from "../dataPolicy";
+import { activeView, ensureSessionUrl, openSaveDashboardDialog } from "../dashboards";
 import { documentsGroup, KIND } from "../documents";
-import { type Look, openMachines } from "../fleet";
 import { type At, inView, stringifySearch, type View, watching } from "../focus";
+import { toHref } from "../history";
 import type { Model } from "../model";
 import type { ProfileView } from "../profile/look";
+import { accountPath, appPath, debugPath, orgsPath, profilerPath } from "../routes";
 import { useConnection, useStoreApi } from "../store";
 import { flash, type TabState, tab } from "../tab";
 import { setRemote, standalone } from "../target";
@@ -64,7 +58,7 @@ import { change, workbench } from "../workbench/store";
 import { chooseTab, closeTab, reopenTab } from "../workbench/tabs";
 import { go } from "./navigation";
 import { asked } from "./Orgs";
-import { applyLayout, debugLayout, KINDS, showPane, startLayout } from "./panes";
+import { applyLayout, debugLayout, fleetOverviewLayout, KINDS, showPane } from "./panes";
 import { duplicate, leadingPane, showView } from "./profile/link";
 
 interface Context {
@@ -172,41 +166,23 @@ function duplicatePane(apart: boolean, label: string): Spec {
   };
 }
 
-function pane(
-  kind: KindId,
+function navCommand(
+  path: string,
   label: string,
   menu: "File" | "View" | "Help",
   keys: Chord[] = [],
+  available: Spec["available"] = always,
 ): Spec {
-  return { label, menu, keys, available: always, run: () => showPane(kind) };
-}
-
-function focusedPane(): { id: PaneId; group: Group } | null {
-  const layout = workbench.getState().layout;
-  const group = groups(layout).find((candidate) => candidate.id === layout.focused);
-  return group?.active ? { id: group.active, group } : null;
-}
-
-function nextTab(by: 1 | -1): Spec {
   return {
-    label: by === 1 ? "Next tab" : "Previous tab",
-    menu: "Window",
-    keys: [{ key: by === 1 ? "]" : "[", alt: true }],
-    available: () => ((focusedPane()?.group.tabs.length ?? 0) > 1 ? READY : ABSENT),
-    run: () => {
-      const focused = focusedPane();
-      if (!focused) {
-        return;
-      }
-      const { tabs } = focused.group;
-      const next = tabs[(tabs.indexOf(focused.id) + by + tabs.length) % tabs.length] as PaneId;
-      chooseTab(KINDS, next);
-      focusTab(next);
-    },
+    label,
+    menu,
+    keys,
+    available,
+    run: ({ navigate }) => navigate(toHref(path)),
   };
 }
 
-function start(kind: KindId, label: string): Spec {
+function start(tabName: "launch" | "attach" | "core", label: string): Spec {
   return {
     label,
     menu: "File",
@@ -217,7 +193,7 @@ function start(kind: KindId, label: string): Spec {
         : model.hello
           ? blocked("this link can only view the session")
           : ABSENT,
-    run: () => showPane(kind),
+    run: ({ navigate }) => navigate(toHref(debugPath("start"), { tab: tabName })),
   };
 }
 
@@ -303,39 +279,34 @@ function breakpoint(edit: boolean): Spec {
   };
 }
 
+function focusedPane(): { id: PaneId; group: Group } | null {
+  const layout = workbench.getState().layout;
+  const group = groups(layout).find((candidate) => candidate.id === layout.focused);
+  return group?.active ? { id: group.active, group } : null;
+}
+
+function nextTab(by: 1 | -1): Spec {
+  return {
+    label: by === 1 ? "Next tab" : "Previous tab",
+    menu: "Window",
+    keys: [{ key: by === 1 ? "]" : "[", alt: true }],
+    available: () => ((focusedPane()?.group.tabs.length ?? 0) > 1 ? READY : ABSENT),
+    run: () => {
+      const focused = focusedPane();
+      if (!focused) {
+        return;
+      }
+      const { tabs } = focused.group;
+      const next = tabs[(tabs.indexOf(focused.id) + by + tabs.length) % tabs.length] as PaneId;
+      chooseTab(KINDS, next);
+      focusTab(next);
+    },
+  };
+}
+
 const always = (): Availability => READY;
 
 const signedIn = (): Availability => (account.getState().now.kind === "in" ? READY : ABSENT);
-
-function machines(label: string, look: Partial<Look>, keys: Chord[] = []): Spec {
-  return {
-    label,
-    menu: standalone ? "Machines" : null,
-    keys,
-    available: () =>
-      standalone
-        ? account.getState().now.kind === "in"
-          ? READY
-          : blocked("Sign in to see your machines")
-        : ABSENT,
-    run: () => openMachines({ machine: null, ...look }),
-  };
-}
-
-function dashboardCommand(label: string, tabKind: DashboardsTab, keys: Chord[] = []): Spec {
-  return {
-    label,
-    menu: standalone ? "Dashboards" : null,
-    keys,
-    available: () =>
-      standalone
-        ? account.getState().now.kind === "in"
-          ? READY
-          : blocked("Sign in to view recorded dashboards")
-        : ABSENT,
-    run: () => openDashboards(tabKind),
-  };
-}
 
 async function copySessionUrl(): Promise<void> {
   try {
@@ -478,7 +449,9 @@ export const COMMANDS = registry({
   palette: palette("all", "Command palette", "View", "k"),
   files: palette("files", "Open file", "Go", "p"),
   line: palette("line", "Go to line", "Go", "g"),
-  help: pane(KIND.keys, "Keyboard shortcuts", "Help", [{ key: "?", shift: true }]),
+  help: navCommand(accountPath("preferences"), "Keyboard shortcuts", "Help", [
+    { key: "?", shift: true },
+  ]),
   back: {
     label: "Back to source",
     menu: "Go",
@@ -506,11 +479,16 @@ export const COMMANDS = registry({
   viewDisassembly: show("disassembly", "Show disassembly", "d"),
   viewMemory: show("memory", "Show memory", "m"),
   viewDrawings: show("drawings", "Show drawings", "v"),
-  launch: start(KIND.launch, "Launch a program…"),
-  attach: start(KIND.attach, "Attach to a process…"),
-  core: start(KIND.core, "Open a core dump…"),
-  record: start(KIND.record, "Record a profile…"),
-  explorer: pane(KIND.explorer, "Explorer", "View"),
+  launch: start("launch", "Launch a program…"),
+  attach: start("attach", "Attach to a process…"),
+  core: start("core", "Open a core dump…"),
+  record: navCommand(profilerPath("record"), "Record a profile…", "File", [], ({ model }) =>
+    model.hello?.role === "control"
+      ? READY
+      : model.hello
+        ? blocked("this link can only view the session")
+        : ABSENT,
+  ),
   profileOverview: profileView(null, "Profile overview"),
   profileFlame: profileView("flame", "Flame graph"),
   profileTree: profileView("tree", "Call tree"),
@@ -522,71 +500,49 @@ export const COMMANDS = registry({
   duplicateApart: duplicatePane(true, "Copy to a new selection"),
 
   connect: {
-    ...pane(KIND.connect, "Connect…", "File"),
+    label: "Connect…",
+    menu: "File",
+    keys: [],
     available: () => (standalone ? READY : ABSENT),
-  },
-  account: {
-    ...pane(KIND.account, "Account", "File"),
-    available: () => (standalone ? READY : ABSENT),
-  },
-
-  projects: {
-    ...pane(KIND.projects, "Projects", "File"),
-    available: signedIn,
+    run: ({ navigate }) => navigate(toHref(debugPath("start"), { tab: "connect" })),
   },
   newProject: {
-    ...pane(KIND.projects, "New project…", "File"),
+    label: "New project…",
+    menu: "File",
+    keys: [],
     available: signedIn,
-    run: () => {
+    run: ({ navigate }) => {
       asked.setState({ form: "project" });
-      showPane(KIND.projects);
+      navigate(toHref(accountPath("projects")));
     },
   },
   newOrganization: {
-    ...pane(KIND.account, "New organization…", "File"),
-    available: signedIn,
-    run: () => {
-      asked.setState({ form: "org" });
-      showPane(KIND.account);
-    },
-  },
-  machines: machines("Machines", { view: "overview" }, [{ key: "m", alt: true, shift: true }]),
-  findMachine: machines("Find a machine…", { view: "list" }),
-  addMachines: machines("Add machines…", { view: "add" }),
-  enrollmentKeys: machines("Enrollment keys", { view: "keys" }),
-  dashboards: dashboardCommand("Dashboards…", "dashboards", [{ key: "d", alt: true, shift: true }]),
-  sessions: dashboardCommand("Sessions…", "sessions"),
-  data: {
-    label: "Data…",
-    menu: standalone ? "Dashboards" : null,
+    label: "New organization…",
+    menu: "File",
     keys: [],
     available: signedIn,
-    run: () => openData("services"),
+    run: ({ navigate }) => {
+      asked.setState({ form: "org" });
+      navigate(toHref(orgsPath()));
+    },
   },
   saveDashboard: {
     label: "Save as dashboard…",
-    menu: standalone ? "Dashboards" : null,
+    menu: "File",
     keys: [],
     available: () =>
-      standalone
+      standalone && activeView.getState().active
         ? account.getState().now.kind === "in"
-          ? activeView.getState().active
-            ? READY
-            : blocked("Open a dashboard or session first")
+          ? READY
           : blocked("Sign in to save dashboards")
         : ABSENT,
     run: () => openSaveDashboardDialog(),
   },
   copySessionLink: {
     label: "Copy link to this session",
-    menu: standalone ? "Dashboards" : null,
+    menu: "File",
     keys: [],
-    available: () =>
-      standalone
-        ? activeView.getState().active
-          ? READY
-          : blocked("Open a dashboard or session first")
-        : ABSENT,
+    available: () => (standalone && activeView.getState().active ? READY : ABSENT),
     run: () => {
       void copySessionUrl();
     },
@@ -604,7 +560,7 @@ export const COMMANDS = registry({
     available: ({ model }) => (model.link === "open" && model.hello ? READY : ABSENT),
     run: () => tab.setState((state) => ({ share: !state.share })),
   },
-  settings: pane(KIND.settings, "Settings", "File"),
+  settings: navCommand(accountPath("preferences"), "Preferences", "File"),
   disconnect: {
     label: "Disconnect",
     menu: "File",
@@ -612,7 +568,7 @@ export const COMMANDS = registry({
     available: () => (standalone ? READY : ABSENT),
     run: () => {
       setRemote(null);
-      window.location.assign("/");
+      window.location.assign(appPath());
     },
   },
   themeSystem: theme("system", "Theme: the system's"),
@@ -730,7 +686,7 @@ export const COMMANDS = registry({
     menu: "Window",
     keys: [],
     available: always,
-    run: ({ current }) => applyLayout(current.session ? debugLayout() : startLayout()),
+    run: ({ current }) => applyLayout(current.session ? debugLayout() : fleetOverviewLayout()),
   },
   saveLayout: {
     label: "Save layout as…",

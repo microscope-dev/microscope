@@ -406,7 +406,7 @@ describe("CliLogin route", () => {
     );
 
     const server = await fakeServer();
-    const history = createMemoryHistory("/cli-login?code=ABCD-1234");
+    const history = createMemoryHistory("/app/cli-login?code=ABCD-1234");
     const { container } = render(() => (
       <SessionContext value={server.session}>
         <AppRouter history={history} />

@@ -19,13 +19,12 @@ import {
   useActiveView,
   type ViewScope,
 } from "../../dashboards";
-import { KIND } from "../../documents";
-import { openMachines } from "../../fleet";
+import { toHref } from "../../history";
+import { accountPath, machinesPath } from "../../routes";
 import { flash } from "../../tab";
 import type { Json, Pane, PaneId } from "../../workbench/layout";
 import { change } from "../../workbench/store";
 import { useDismiss } from "../dialog";
-import { showPane } from "../panes";
 
 export function updatePaneParams(id: PaneId, patch: Record<string, Json | undefined>): void {
   change((layout) => {
@@ -335,23 +334,14 @@ export function PaneLockedState() {
   );
 }
 
-function openAddMachines() {
-  openMachines({ view: "add" });
-}
-
-function openAccountSignIn() {
-  void checkAccount();
-  showPane(KIND.account);
-}
-
 export function PaneEmptyState(props: { message?: string }) {
   return (
     <div class="empty muted fleet-empty">
       <p>{props.message ?? "No recorded data in this scope yet."}</p>
       <div class="actions">
-        <button type="button" class="link-button" onClick={openAddMachines}>
+        <a href={toHref(machinesPath("add"))} class="link-button">
           Add machines…
-        </button>
+        </a>
       </div>
     </div>
   );
@@ -369,9 +359,13 @@ export function PaneAuthGate(props: { children: () => JSX.Element }) {
               <>
                 <p>Sign in to view recorded fleet data.</p>
                 <div class="actions">
-                  <button type="button" class="button" onClick={openAccountSignIn}>
+                  <a
+                    href={toHref(accountPath())}
+                    class="button"
+                    onClick={() => void checkAccount()}
+                  >
                     Sign in
-                  </button>
+                  </a>
                 </div>
               </>
             }

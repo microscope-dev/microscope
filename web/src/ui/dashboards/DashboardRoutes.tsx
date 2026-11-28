@@ -14,11 +14,11 @@ import {
   setPendingSessionCreation,
   useActiveView,
 } from "../../dashboards";
-import { KIND } from "../../documents";
 import { toHref } from "../../history";
+import { accountPath, profilerSessionPath } from "../../routes";
 import { loadLayout, saveLayout } from "../../workbench/saved";
 import { workbench } from "../../workbench/store";
-import { fleetOverviewLayout, showPane } from "../panes";
+import { fleetOverviewLayout } from "../panes";
 import { Workbench } from "../Workspace";
 
 let applyingLayout = false;
@@ -48,7 +48,7 @@ function useViewLifecycle(preserveOnSessionMove: boolean) {
   onCleanup(
     registerViewHooks({
       moveToSession: (sessionId) => {
-        navigate(toHref(`/s/${sessionId}`), { replace: false });
+        navigate(toHref(profilerSessionPath(sessionId)), { replace: false });
       },
       serializeLayout: () => JSON.parse(saveLayout(workbench.getState().layout)) as unknown,
     }),
@@ -172,24 +172,21 @@ export function DashboardRoute() {
     <Show
       when={now().kind === "in"}
       fallback={
-        <Workbench focus={null} wants="start">
-          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- styled notice */}
-          <div class="workbench-notice" role="status">
-            <Show
-              when={now().kind === "checking"}
-              fallback={
-                <>
-                  Sign in to view recorded dashboards.{" "}
-                  <button type="button" class="link-button" onClick={() => showPane(KIND.account)}>
-                    Sign in
-                  </button>
-                </>
-              }
-            >
-              Checking whether you are signed in…
-            </Show>
-          </div>
-        </Workbench>
+        <div class="page">
+          <Show
+            when={now().kind === "checking"}
+            fallback={
+              <p class="muted">
+                Sign in to view recorded dashboards.{" "}
+                <a href={toHref(accountPath())} class="link-button">
+                  Sign in
+                </a>
+              </p>
+            }
+          >
+            <p class="muted">Checking whether you are signed in…</p>
+          </Show>
+        </div>
       }
     >
       <Workbench focus={null} wants="fleet" start={fleetOverviewLayout}>
@@ -203,6 +200,12 @@ export function DashboardRoute() {
       </Workbench>
     </Show>
   );
+}
+
+export function RecordedSessionPageRoute() {
+  const params = useParams();
+  const id = createMemo(() => Number(params.session ?? "0"));
+  return <RecordedSessionRoute sessionId={id()} />;
 }
 
 export function RecordedSessionRoute(props: { sessionId: number }) {
@@ -299,24 +302,21 @@ export function RecordedSessionRoute(props: { sessionId: number }) {
     <Show
       when={now().kind === "in"}
       fallback={
-        <Workbench focus={null} wants="start">
-          {/* oxlint-disable-next-line jsx-a11y/prefer-tag-over-role -- styled notice */}
-          <div class="workbench-notice" role="status">
-            <Show
-              when={now().kind === "checking"}
-              fallback={
-                <>
-                  Sign in to open this session.{" "}
-                  <button type="button" class="link-button" onClick={() => showPane(KIND.account)}>
-                    Sign in
-                  </button>
-                </>
-              }
-            >
-              Checking whether you are signed in…
-            </Show>
-          </div>
-        </Workbench>
+        <div class="page">
+          <Show
+            when={now().kind === "checking"}
+            fallback={
+              <p class="muted">
+                Sign in to open this session.{" "}
+                <a href={toHref(accountPath())} class="link-button">
+                  Sign in
+                </a>
+              </p>
+            }
+          >
+            <p class="muted">Checking whether you are signed in…</p>
+          </Show>
+        </div>
       }
     >
       <Workbench

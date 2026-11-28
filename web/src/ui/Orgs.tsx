@@ -1,3 +1,4 @@
+import { useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import {
   createEffect,
@@ -13,7 +14,8 @@ import {
 } from "solid-js";
 
 import { type Account, checkAccount, useAccount } from "../account";
-import { KIND } from "../documents";
+import type { DataTab } from "../dataPolicy";
+import { toHref } from "../history";
 import {
   acceptInvitation,
   addToTeam,
@@ -60,11 +62,9 @@ import {
   updateOrg,
   useDirectory,
 } from "../orgs";
+import { accountPath, orgsPath } from "../routes";
 import { createState, useSelector } from "../state";
-import type { PaneProps } from "../workbench/kinds";
-import { close, type Json, type Pane, type PaneId, setParams } from "../workbench/layout";
-import { change } from "../workbench/store";
-import { showOrg, showPane } from "./panes";
+import { DataPolicyPanel } from "./data/DataPolicyPanel";
 import { OrgSingleSignOn } from "./SingleSignOn";
 
 export const asked = createState<{ form: "project" | "org" | null }>(() => ({ form: null }));
@@ -81,16 +81,6 @@ function useAsked(form: "project" | "org", open: () => void): void {
     },
   );
 }
-
-function orgParams(pane: Pane): { name: string; section: Section } {
-  const params = (pane.params ?? {}) as { name?: unknown; section?: unknown };
-  return {
-    name: typeof params.name === "string" ? params.name : "",
-    section: SECTIONS.find((each) => each === params.section) ?? "members",
-  };
-}
-
-export const orgName = (pane: Pane): string => orgParams(pane).name;
 
 type Run = { kind: "idle" } | { kind: "working"; id: number } | { kind: "failed"; error: Error };
 
@@ -196,15 +186,12 @@ export function useLoaded<T>(
   return { data, error, again };
 }
 
-function showAccount() {
-  showPane(KIND.account);
-}
-
 const NO_ORGS: readonly Org[] = [];
 const NO_PROJECTS: readonly Project[] = [];
 const NO_MEMBERS: readonly Member[] = [];
 
 function SignedOut(props: { now: Account; what: string }) {
+  const navigate = useNavigate();
   const unavailable = createMemo(() => (props.now.kind === "unavailable" ? props.now : null));
   return (
     <Show when={props.now.kind !== "in"}>
@@ -217,7 +204,11 @@ function SignedOut(props: { now: Account; what: string }) {
                 account.
               </p>
               <div class="actions">
-                <button type="button" class="button" onClick={showAccount}>
+                <button
+                  type="button"
+                  class="button"
+                  onClick={() => navigate(toHref(accountPath()))}
+                >
                   Sign in
                 </button>
               </div>
@@ -524,7 +515,8 @@ function ShowOrgButton(props: {
   label?: string;
   children: JSX.Element;
 }) {
-  const onClick = () => showOrg(props.org.id, props.org.name);
+  const navigate = useNavigate();
+  const onClick = () => navigate(toHref(orgsPath(props.org.id, "members")));
   return (
     <button type="button" class={props.class} aria-label={props.label} onClick={onClick}>
       {props.children}
@@ -789,6 +781,7 @@ function GrantRow(props: {
 }
 
 export function Organizations() {
+  const navigate = useNavigate();
   const directory = useDirectory();
   const [creating, setCreating] = createSignal(false);
   const startCreating = () => setCreating(true);
@@ -860,18 +853,16 @@ export function Organizations() {
           label="Organization name"
           verb="Create organization"
           note="You will be its owner. Only people you invite can see it."
-          send={makeOrg}
+          send={async (name) => {
+            const made = await createOrg(name);
+            await reload();
+            navigate(toHref(orgsPath(made.id, "members")));
+          }}
           done={stopCreating}
         />
       </Show>
     </>
   );
-}
-
-async function makeOrg(name: string) {
-  const made = await createOrg(name);
-  await reload();
-  showOrg(made.id, made.name);
 }
 
 function InvitationRow(props: {
@@ -917,46 +908,42 @@ function InvitationRow(props: {
   );
 }
 
-const SECTIONS = ["members", "projects", "teams", "settings"] as const;
+const SECTIONS = ["members", "teams", "projects", "data", "settings"] as const;
 type Section = (typeof SECTIONS)[number];
 const SECTION_LABEL: Record<Section, string> = {
   members: "Members",
-  projects: "Projects",
   teams: "Teams",
+  projects: "Projects",
+  data: "Data Policy",
   settings: "Settings",
 };
 
-export function OrgBody(props: PaneProps) {
-  const orgId = createMemo(() => Number(props.pane.key));
+export function OrgView(props: { orgId: number; section: string; dataTab?: DataTab }) {
+  const navigate = useNavigate();
   const now = useAccount();
   const directory = useDirectory();
-  const params = createMemo(() => orgParams(props.pane));
 
-  const [section, setSection] = createSignal(() => params().section);
-  const keep = (changes: Partial<ReturnType<typeof orgParams>>) =>
-    change((layout) => setParams(layout, props.id, { ...untrack(params), ...changes } as Json));
+  const section = createMemo<Section>(
+    () => SECTIONS.find((each) => each === props.section) ?? "members",
+  );
   const pick = (each: Section) => {
-    setSection(each);
-    keep({ section: each });
+    navigate(
+      toHref(
+        each === "data"
+          ? orgsPath(props.orgId, "data", props.dataTab ?? "services")
+          : orgsPath(props.orgId, each),
+      ),
+    );
   };
-  const org = createMemo(() => directory().orgs?.find((each) => each.id === orgId()));
+  const leaveOrg = () => navigate(toHref(orgsPath()), { replace: true });
+  const org = createMemo(() => directory().orgs?.find((each) => each.id === props.orgId));
   onSettled(() => {
     void checkAccount();
   });
-  const hasOrg = createMemo(() => org() !== undefined);
   const label = createMemo(() => {
     const current = org();
     return current ? orgLabel(current, directory().orgs) : "";
   });
-
-  createEffect(
-    () => [hasOrg(), label(), params().name] as const,
-    ([present, nextLabel, currentName]) => {
-      if (present && nextLabel !== currentName) {
-        keep({ name: nextLabel });
-      }
-    },
-  );
 
   const signedIn = createMemo(() => {
     const current = now();
@@ -972,10 +959,7 @@ export function OrgBody(props: PaneProps) {
             <div class="pane-body pane-text">
               <Switch
                 fallback={
-                  <p class="muted">
-                    {orgName(props.pane) || "This organization"} is gone, or you are no longer in
-                    it.
-                  </p>
+                  <p class="muted">This organization is gone, or you are no longer in it.</p>
                 }
               >
                 <Match when={directory().error}>
@@ -989,7 +973,7 @@ export function OrgBody(props: PaneProps) {
           }
         >
           {(currentOrg) => (
-            <div class="pane-body pane-text org">
+            <div class="pane-body pane-text org" data-testid="org-view">
               <div class="org-head">
                 <h1>{label()}</h1>
                 <span class="muted">
@@ -1004,9 +988,9 @@ export function OrgBody(props: PaneProps) {
                   )}
                 </For>
               </fieldset>
-              <Switch fallback={<Settings org={currentOrg()} pane={props.id} />}>
+              <Switch fallback={<Settings org={currentOrg()} onLeave={leaveOrg} />}>
                 <Match when={section() === "members"}>
-                  <Members org={currentOrg()} me={currentUser().user.id} pane={props.id} />
+                  <Members org={currentOrg()} me={currentUser().user.id} onLeave={leaveOrg} />
                 </Match>
                 <Match when={section() === "projects"}>
                   <OrgProjects
@@ -1017,6 +1001,9 @@ export function OrgBody(props: PaneProps) {
                 </Match>
                 <Match when={section() === "teams"}>
                   <Teams org={currentOrg()} />
+                </Match>
+                <Match when={section() === "data"}>
+                  <DataPolicyPanel org={currentOrg().id} tab={props.dataTab ?? "services"} />
                 </Match>
               </Switch>
             </div>
@@ -1040,11 +1027,7 @@ function SectionButton(props: {
   );
 }
 
-function leave(pane: PaneId): void {
-  change((layout) => (layout.panes[pane] ? close(layout, pane) : layout));
-}
-
-function Members(props: { org: Org; me: number; pane: PaneId }) {
+function Members(props: { org: Org; me: number; onLeave: () => void }) {
   const owner = createMemo(() => props.org.role === "owner");
   const members = useLoaded(
     () => listMembers(props.org.id),
@@ -1057,7 +1040,7 @@ function Members(props: { org: Org; me: number; pane: PaneId }) {
   const changed = async (member: Member, left: boolean) => {
     if (left) {
       await reload();
-      leave(props.pane);
+      props.onLeave();
       return;
     }
     members.again();
@@ -1570,7 +1553,7 @@ function TeamMemberRow(props: {
   );
 }
 
-function Settings(props: { org: Org; pane: PaneId }) {
+function Settings(props: { org: Org; onLeave: () => void }) {
   const [renaming, setRenaming] = createSignal(false);
   const rename = async (name: string) => {
     await updateOrg(props.org.id, { name });
@@ -1579,7 +1562,7 @@ function Settings(props: { org: Org; pane: PaneId }) {
   const remove = async () => {
     await deleteOrg(props.org.id);
     await reload();
-    leave(props.pane);
+    props.onLeave();
   };
   const startRenaming = () => setRenaming(true);
   const stopRenaming = () => setRenaming(false);

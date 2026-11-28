@@ -10,7 +10,6 @@ import {
   ensureSessionUrl,
   formatDimensionLabel,
   formatTimeShort,
-  openDashboards,
   openDashboardStream,
   openSaveDashboardDialog,
   RANGE_PRESETS,
@@ -26,6 +25,8 @@ import {
 } from "../../dashboards";
 import { KIND } from "../../documents";
 import { ago } from "../../fleet";
+import { toHref } from "../../history";
+import { profilerPath } from "../../routes";
 import { flash } from "../../tab";
 import type { Layout, Pane } from "../../workbench/layout";
 import { useLayout } from "../../workbench/store";
@@ -590,10 +591,9 @@ export function ScopeBar() {
     <Show when={isActive()}>
       <section class="scope-bar" aria-label="Scope bar" data-testid="scope-bar">
         <div class="scope-bar-group">
-          <button
-            type="button"
+          <a
+            href={toHref(mode() === "session" ? profilerPath("sessions") : profilerPath())}
             class="scope-title-btn"
-            onClick={() => openDashboards(mode() === "session" ? "sessions" : "dashboards")}
             title="Switch dashboard or session"
           >
             <span class="scope-title-name">{title() || "Dashboard"}</span>
@@ -603,7 +603,7 @@ export function ScopeBar() {
             <Show when={pinStatus() === "pinned"}>
               <span class="scope-badge scope-badge-pin">pinned</span>
             </Show>
-          </button>
+          </a>
 
           <select
             class="scope-select"

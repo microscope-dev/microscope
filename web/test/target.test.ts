@@ -4,15 +4,22 @@ import { parseJoinLink, remote, setRemote } from "../src/target";
 
 describe("a join link", () => {
   it("names the server, its path, the token, and the page it opens", () => {
+    expect(parseJoinLink(" http://127.0.0.1:7341/app/join#c-12ab ")).toEqual({
+      server: "http://127.0.0.1:7341/",
+      token: "c-12ab",
+      to: "/app",
+    });
     expect(parseJoinLink(" http://127.0.0.1:7341/join#c-12ab ")).toEqual({
       server: "http://127.0.0.1:7341/",
       token: "c-12ab",
-      to: "/",
+      to: "/app",
     });
-    expect(parseJoinLink("https://proxy.example/debug/7/join?to=%2Fs%2Fk7#v-9")).toEqual({
+    expect(
+      parseJoinLink("https://proxy.example/debug/7/app/join?to=%2Fapp%2Fdebug%2Fs%2Fk7#v-9"),
+    ).toEqual({
       server: "https://proxy.example/debug/7/",
       token: "v-9",
-      to: "/s/k7",
+      to: "/app/debug/s/k7",
     });
   });
 

@@ -30,7 +30,8 @@ const session = createSession(
 forgetting(session.store);
 leaveWhileCached(session.connection, window);
 
-if (withinBase(window.location.pathname) !== "/join") {
+const initialPath = withinBase(window.location.pathname);
+if (initialPath !== "/app/join" && initialPath !== "/join") {
   session.connection.start();
 }
 
