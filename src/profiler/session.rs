@@ -1017,6 +1017,8 @@ fn drive(
         if !finished {
             let mut wait = if walker.is_some() && begun.elapsed() < EARLY_DRAINS {
                 Duration::from_millis(1)
+            } else if !watched && options.budget.is_some() {
+                Duration::from_millis(250)
             } else {
                 Duration::from_millis(100)
             }

@@ -355,6 +355,15 @@ impl SharedBpfEngine {
         self.load_failed.load(Ordering::Relaxed)
     }
 
+    #[must_use]
+    pub fn session(&self) -> Option<u32> {
+        self.engine
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(bpf::Engine::session)
+    }
+
     pub fn load(stack_copy: bool) -> Result<Self, bpf::BpfError> {
         let trace = TraceOptions {
             calls: CallSet::all(),
@@ -365,6 +374,7 @@ impl SharedBpfEngine {
         };
         let engine = BpfOptions {
             count_only: true,
+            thread_stats: false,
             stack_copy,
             exceptions: None,
             streamed_per_second: None,
@@ -631,6 +641,7 @@ impl SyscallTrace {
         };
         let engine = BpfOptions {
             count_only: !streams,
+            thread_stats: streams,
             stack_copy,
             exceptions: Some(Exceptions {
                 slow: options

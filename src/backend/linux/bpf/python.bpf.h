@@ -198,7 +198,19 @@ __noinline u64 py_find(const struct py_layout *layout, u64 native)
 
 
 
-__noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u64 known)
+static __always_inline u64 py_resolve_state(const struct py_layout *layout, u64 known)
+{
+	if (!layout)
+		return 0;
+	u64 native = py_native(layout), named = 0;
+	if (!native)
+		return 0;
+	if (known && !py_word(known + layout->thread_native_id, &named) && named == native)
+		return known;
+	return py_find(layout, native);
+}
+
+__noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u64 state)
 {
 	if (!layout || !stack)
 		return 0;
@@ -209,10 +221,7 @@ __noinline int py_walk(const struct py_layout *layout, struct py_stack *stack, u
 	header->frames = 0;
 	header->gil = PY_GIL_UNKNOWN;
 
-	u64 native = py_native(layout), named = 0, state = known;
-	if (!state || py_word(state + layout->thread_native_id, &named) || named != native)
-		state = py_find(layout, native);
-	if (!native || !state) {
+	if (!state) {
 		header->end = PY_END_NO_THREAD;
 		return 0;
 	}

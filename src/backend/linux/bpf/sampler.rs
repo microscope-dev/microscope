@@ -356,10 +356,23 @@ pub fn v8_layout(layout: &V8Layout) -> Result<RawV8Layout, &'static str> {
     })
 }
 
+#[repr(C)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
+)]
+struct RawShareConfig {
+    threshold: u64,
+    boundary: u64,
+    guard: u64,
+    enabled: u32,
+    pad: u32,
+}
+
 type Bytes<const N: usize> = [u8; N];
 const LAYOUT_BYTES: usize = size_of::<RawPyLayout>();
 const V8_LAYOUT_BYTES: usize = size_of::<RawV8Layout>();
 const THREAD_BYTES: usize = size_of::<RawPyThread>();
+const SHARE_BYTES: usize = size_of::<RawShareConfig>();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StackEnd {
@@ -655,6 +668,20 @@ pub fn verified_instructions(kernel: bool) -> Result<u64, SamplerError> {
         .ok_or_else(|| load_error("the kernel reports no verified_insns"))
 }
 
+#[cfg(feature = "tools")]
+pub fn verified_thin_instructions() -> Result<u64, SamplerError> {
+    let mut ebpf = object(false)?;
+    let program: &mut PerfEvent = ebpf
+        .program_mut("thin_sample")
+        .ok_or_else(|| load_error("the object has no thin_sample program"))?
+        .try_into()
+        .map_err(load_error)?;
+    program.load().map_err(load_error)?;
+    let fd = program.fd().map_err(load_error)?;
+    super::super::syscalls::bpf::fdinfo(fd.as_fd(), "verified_insns:")
+        .ok_or_else(|| load_error("the kernel reports no verified_insns"))
+}
+
 /// Controls in-kernel probabilistic sample thinning across two alternating 1-bit epochs.
 ///
 /// Rotating `boundary` ahead by a `guard` window lets userspace read exact per-epoch
@@ -662,10 +689,11 @@ pub fn verified_instructions(kernel: bool) -> Result<u64, SamplerError> {
 pub struct Thin {
     _ebpf: Option<Ebpf>,
     maps: ThinMaps,
+    state: RawShareConfig,
 }
 
 struct ThinMaps {
-    share: Array<MapData, u64>,
+    share: Array<MapData, Bytes<SHARE_BYTES>>,
     counts: PerCpuArray<MapData, u64>,
 }
 
@@ -725,24 +753,29 @@ impl Thin {
         Ok(Self {
             _ebpf: Some(ebpf),
             maps,
+            state: RawShareConfig::default(),
         })
+    }
+
+    fn write_state(&mut self) -> Result<(), SamplerError> {
+        let mut raw = [0; SHARE_BYTES];
+        raw.copy_from_slice(self.state.as_bytes());
+        self.maps.share.set(0, raw, 0).map_err(load_error)
     }
 
     pub fn keep(&mut self, share: f64) -> Result<(), SamplerError> {
         debug_assert!(share > 0.0 && share <= 1.0, "a share of {share}");
-        self.maps
-            .share
-            .set(0, u64::from(threshold(share)), 0)
-            .map_err(load_error)
+        self.state.threshold = u64::from(threshold(share));
+        self.state.enabled = 1;
+        self.write_state()
     }
 
     pub fn close(&mut self, epoch: Epoch, boundary: u64, guard: u64) -> Result<(), SamplerError> {
         let next = u64::from(epoch.next().0);
-        self.maps
-            .share
-            .set(2, guard, 0)
-            .and_then(|()| self.maps.share.set(1, (boundary & !1) | next, 0))
-            .map_err(load_error)
+        self.state.guard = guard;
+        self.state.boundary = (boundary & !1) | next;
+        self.state.enabled = 1;
+        self.write_state()
     }
 
     pub fn shared(&self, epoch: Epoch) -> Result<Shared, SamplerError> {
@@ -882,7 +915,11 @@ impl Sampler {
     }
 
     pub fn thin(&mut self) -> Option<Thin> {
-        self.thin.take().map(|maps| Thin { _ebpf: None, maps })
+        self.thin.take().map(|maps| Thin {
+            _ebpf: None,
+            maps,
+            state: RawShareConfig::default(),
+        })
     }
 
     pub fn set_layout(&mut self, tgid: u32, layout: &RawPyLayout) -> Result<(), SamplerError> {
@@ -1141,7 +1178,17 @@ mod tests {
                 "v8_stack_record",
                 [header, frames, end, isolate_read, pad, isolate]
             ),
+            (
+                RawShareConfig,
+                "share_config",
+                [threshold, boundary, guard, enabled, pad]
+            ),
         );
+    }
+
+    #[test]
+    fn sampler_bpf_object_obeys_static_safety_invariants() {
+        crate::backend::linux::bpf::assert_object_safe("sampler.bpf.o", OBJECT);
     }
 
     fn v8_record(isolate_read: u8, isolate: u64) -> Vec<u8> {

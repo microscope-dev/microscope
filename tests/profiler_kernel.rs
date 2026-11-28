@@ -285,3 +285,107 @@ fn samples_during_calls_and_calls_as_leaves_account_for_each_others_time() {
         drawn.iter().map(|(_, weight)| weight).sum::<u64>()
     );
 }
+
+#[test]
+#[ignore = "needs CAP_BPF and CAP_PERFMON; use MICROSCOPE_BPF_LAUNCHER"]
+fn shared_bpf_engine_resets_cleanly_across_multiple_sessions() {
+    use microscope::profiler::{Preset, RecordOptions, SharedBpfEngine, record};
+
+    if std::env::var_os("MICROSCOPE_IN_BPF_WRAPPER").is_none() {
+        let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER").expect("the BPF launcher");
+        let exe = std::env::current_exe().expect("test executable");
+        let output = Command::new(launcher)
+            .arg(exe)
+            .args([
+                "--exact",
+                "shared_bpf_engine_resets_cleanly_across_multiple_sessions",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("MICROSCOPE_IN_BPF_WRAPPER", "1")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run test inside BPF wrapper");
+        assert!(
+            output.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    let shared = SharedBpfEngine::load(true).expect("load shared BPF engine");
+    assert_eq!(shared.session(), Some(1));
+
+    let mut options = RecordOptions::preset(Preset::Production);
+    options.syscalls.shared_bpf = Some(shared.clone());
+
+    let run_exceptions = |getppids: &str, bad_closes: &str| -> Profile {
+        let mut command = Command::new(Scenario::fixture("syscall-exceptions"));
+        command.args([getppids, bad_closes, "0"]);
+        let recorded = record(command, &options).expect("record with shared BPF engine");
+        assert!(recorded.status.success());
+        recorded.profile
+    };
+
+    let first = run_exceptions("250", "25");
+    assert!(!shared.load_failed());
+    assert_eq!(
+        shared.session(),
+        Some(3),
+        "engine persisted across first reset"
+    );
+
+    let second = run_exceptions("75", "0");
+    assert!(!shared.load_failed());
+    assert_eq!(
+        shared.session(),
+        Some(5),
+        "engine persisted across second reset"
+    );
+
+    let third = run_exceptions("120", "25");
+    assert!(!shared.load_failed());
+    assert_eq!(
+        shared.session(),
+        Some(7),
+        "engine persisted across third reset"
+    );
+
+    let count_of = |profile: &Profile, name: &str| -> (u64, u64) {
+        profile
+            .syscalls()
+            .stats()
+            .per_call()
+            .into_iter()
+            .find(|(call, _)| call.name() == Some(name))
+            .map_or((0, 0), |(_, s)| (s.calls, s.errors))
+    };
+    assert_eq!(count_of(&first, "getppid"), (250, 0));
+    assert_eq!(count_of(&first, "close").1, 25);
+
+    assert_eq!(
+        count_of(&second, "getppid"),
+        (75, 0),
+        "stale STATS must not leak from session 1"
+    );
+    assert_eq!(
+        count_of(&second, "close").1,
+        0,
+        "stale ERRNOS must not leak from session 1"
+    );
+
+    assert_eq!(count_of(&third, "getppid"), (120, 0));
+    assert_eq!(count_of(&third, "close").1, 25);
+    let third_examples = third
+        .syscalls()
+        .events
+        .iter()
+        .filter(|e| matches!(&e.event, TraceEvent::Call(c) if c.call.name() == Some("close")))
+        .count();
+    assert!(
+        (10..=20).contains(&third_examples),
+        "EXAMPLES session tag must admit fresh examples in session 3, got {third_examples}"
+    );
+}

@@ -107,7 +107,8 @@ impl Preset {
     #[must_use]
     pub const fn ring_pages(self) -> usize {
         match self {
-            Self::Production | Self::Development => 128,
+            Self::Production => 32,
+            Self::Development => 128,
             Self::Maximum => 1024,
         }
     }

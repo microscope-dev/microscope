@@ -154,10 +154,18 @@ while IFS= read -r hit; do
     failed=1
   fi
 done < <(
+  existing() {
+    while IFS= read -r -d '' f; do
+      [[ -f "$f" ]] && printf '%s\0' "$f"
+    done
+  }
+
   git ls-files -z --cached --others --exclude-standard -- tests web/test web/e2e editors ':!:tests/fixtures/build/' \
+    | existing \
     | xargs -0 grep -nHE "$pattern" || true
 
   git ls-files -z --cached --others --exclude-standard -- 'src/**.rs' 'crates/**.rs' 'sdk/**.rs' \
+    | existing \
     | xargs -0 awk '
       FNR == 1 { whole = FILENAME ~ /(^|\/)tests(\/|\.rs$)/; armed = 0; depth = 0 }
       /^[[:space:]]*#\[cfg\(test\)\][[:space:]]*$/ { armed = 1; next }

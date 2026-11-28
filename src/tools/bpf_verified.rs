@@ -13,6 +13,10 @@ pub fn measure(filter: &str) -> Result<BTreeMap<String, u64>> {
     let mut verified: BTreeMap<String, u64> =
         bpf::verified_instructions(calls)?.into_iter().collect();
     verified.insert(
+        "thin_sample".to_owned(),
+        sampler::verified_thin_instructions()?,
+    );
+    verified.insert(
         "python_sample".to_owned(),
         sampler::verified_instructions(false)?,
     );

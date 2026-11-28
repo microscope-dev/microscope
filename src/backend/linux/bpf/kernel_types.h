@@ -122,11 +122,14 @@ struct k_sigaction;
 
 struct seq_file;
 
+// BPF iterator context ABI (`kernel/bpf/task_iter.c`): fixed `PTR_TO_CTX` layout, not
+// `BPF_PROBE_MEM`, so the verifier preserves `trusted_ptr_` tags for `bpf_task_storage_get`
+// and `bpf_seq_write`.
 struct bpf_iter_meta {
 	struct seq_file *seq;
-} __kernel_preserve;
+};
 
 struct bpf_iter__task {
 	struct bpf_iter_meta *meta;
 	struct task_struct *task;
-} __kernel_preserve;
+};
