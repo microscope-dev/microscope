@@ -363,6 +363,11 @@ pub(super) fn execute(
 
                 cpu.write(0, result)?;
                 cpu.set_status(status);
+            } else if instruction.op0_kind() == OpKind::Register {
+                // A count of 0 still writes the register, so a 32-bit one
+                // loses its upper half.
+                let unchanged = cpu.read(0)?;
+                cpu.write(0, unchanged)?;
             }
         }
         Mnemonic::Shld => {
