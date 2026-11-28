@@ -977,7 +977,10 @@ impl Controller<CoreTarget> {
             .into_iter()
             .map(|(range, writable)| super::modules::AnonymousCode { range, writable })
             .collect();
-        self.observe_code_copies_with(selected, &anonymous, |_, _| Some(()));
+        // Cores usually omit file-backed code, so a copy of a file's code is
+        // readable, and so provable, only where a verified file backs it.
+        let file_code = self.ptrace.memory.backed_files();
+        self.observe_code_copies_with(selected, &anonymous, &file_code, |_, _| Some(()));
 
         let presentation = self.presentation_for_thread(selected, Some(reason))?;
         self.session

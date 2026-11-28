@@ -959,6 +959,7 @@ impl Stacks {
         self.anonymous.remove(&process);
 
         let mut modules = Vec::new();
+        let mut unplaced = Vec::new();
         for mapping in &mappings {
             let mmap = decode::Mmap {
                 pid: process,
@@ -971,14 +972,22 @@ impl Stacks {
                 time: 0,
             };
 
-            modules.extend(self.module(&mmap));
+            match self.module(&mmap) {
+                Some(mapped) => modules.push(mapped),
+                // A file's code that no segment places, such as V8's builtins
+                // remapped from the binary beside its code range.
+                None if mapping.executable && mapping.path.starts_with(b"/") => {
+                    unplaced.push(mapping);
+                }
+                None => {}
+            }
         }
 
         let anonymous: Vec<&perf::Mapped> = mappings
             .iter()
             .filter(|mapping| perf::is_anonymous(mapping))
             .collect();
-        self.runtime_code(process, &mut modules, &anonymous);
+        self.runtime_code(process, &mut modules, &anonymous, &unplaced);
         let previous = self.processes.remove(&process).unwrap_or_default();
         modules.extend(Arc::unwrap_or_clone(previous).into_iter().filter(|mapped| {
             mapped.anonymous
@@ -995,6 +1004,7 @@ impl Stacks {
         process: Pid,
         modules: &mut Vec<Mapped>,
         anonymous: &[&perf::Mapped],
+        unplaced: &[&perf::Mapped],
     ) {
         let v8 = modules.iter().any(|mapped| {
             mapped
@@ -1003,7 +1013,7 @@ impl Stacks {
                 .as_ref()
                 .is_some_and(|info| crate::debug_info::v8::is_v8(&info.image))
         });
-        if !v8 || anonymous.is_empty() {
+        if !v8 || (anonymous.is_empty() && unplaced.is_empty()) {
             return;
         }
 
@@ -1027,18 +1037,24 @@ impl Stacks {
             .collect();
         let found: Vec<_> = anonymous
             .iter()
-            .map(|mapping| {
+            .map(|mapping| (mapping, true))
+            .chain(unplaced.iter().map(|mapping| (mapping, false)))
+            .map(|(mapping, anonymous)| {
                 let range = mapping.start..mapping.end;
                 let copy = (!mapping.writable)
                     .then(|| perf::copy_of(process.get(), &range, &sources))
                     .flatten()
                     .map(|proven| (proven.source, proven.image_start, proven.length));
-                (range, copy)
+                (range, copy, anonymous)
             })
             .collect();
         drop(sources);
 
-        for (range, copy) in found {
+        for (range, copy, anonymous) in found {
+            // Only anonymous memory can hold V8's generated code.
+            if copy.is_none() && !anonymous {
+                continue;
+            }
             let id = ModuleId::new(self.next_module);
             self.next_module += 1;
             let mapped = if let Some((source, image_start, length)) = copy {

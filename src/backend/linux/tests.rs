@@ -1089,6 +1089,7 @@ impl LinuxTraceOps for FakeTrace {
             headers: Vec::new(),
             vdso: None,
             anonymous_code: Vec::new(),
+            file_code: Vec::new(),
         })
     }
 

@@ -1,5 +1,11 @@
-//! Detects anonymous executable mappings that are verbatim copies of code from a
-//! loaded module (e.g. V8 remapping embedded builtins) or JIT-generated code.
+//! Detects executable mappings that are verbatim copies of code from a loaded
+//! module (e.g. V8 remapping embedded builtins, into anonymous memory or from
+//! the file again) or JIT-generated code.
+//!
+//! V8 calls its builtins with pc-relative calls, which reach 2 GiB. When its
+//! code range lands out of reach of the binary, it maps the builtins' pages
+//! again beside the code range. Where the range lands varies by machine, so
+//! one machine shows copies and another none.
 //!
 //! When a runtime copies a code page that already has a software breakpoint
 //! installed, this module scrubs the copied trap byte and rewinds any thread
@@ -45,8 +51,13 @@ pub(super) struct CopiedTrap {
 }
 
 impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn observe_code_copies(&mut self, pid: Pid, anonymous: &[AnonymousCode]) {
-        self.observe_code_copies_with(pid, anonymous, |controller, traps| {
+    pub(super) fn observe_code_copies(
+        &mut self,
+        pid: Pid,
+        anonymous: &[AnonymousCode],
+        file_code: &[Range<u64>],
+    ) {
+        self.observe_code_copies_with(pid, anonymous, file_code, |controller, traps| {
             controller.restore_copied_traps(pid, traps)
         });
     }
@@ -117,12 +128,26 @@ impl<P: InspectionOps> Controller<P> {
         &mut self,
         pid: Pid,
         anonymous: &[AnonymousCode],
+        file_code: &[Range<u64>],
         scrub: impl Fn(&Self, &[CopiedTrap]) -> Option<()>,
     ) {
+        // A file's code mapped where no module places it is a copy, such as
+        // V8's remapped builtins. It holds the file's bytes, so it never
+        // carries a copied trap.
+        let file_copies = file_code
+            .iter()
+            .filter(|range| !self.placed_in_module(range.start))
+            .cloned()
+            .map(|range| AnonymousCode {
+                range,
+                writable: false,
+            })
+            .collect::<Vec<_>>();
         let mut known = std::mem::take(&mut self.code_copies);
         known.retain(|mapping, copy| {
             let current = anonymous
                 .iter()
+                .chain(&file_copies)
                 .any(|code| code.range == (mapping.0..mapping.1));
             match *copy {
                 Copy::Of { module, source } => {
@@ -147,7 +172,11 @@ impl<P: InspectionOps> Controller<P> {
             .values()
             .any(|module| crate::debug_info::v8::is_v8(&module.image));
         let stored = self.stored_code(pid);
-        for code in anonymous {
+        let codes = anonymous
+            .iter()
+            .map(|code| (code, true))
+            .chain(file_copies.iter().map(|code| (code, false)));
+        for (code, anonymous) in codes {
             let mapping = &code.range;
             if known.contains_key(&(mapping.start, mapping.end)) {
                 continue;
@@ -163,8 +192,10 @@ impl<P: InspectionOps> Controller<P> {
                         source: proven.source,
                     })
                 })
+                // Only anonymous memory can hold V8's generated code. A file
+                // mapping that is no copy is some other file's code.
                 .or_else(|| {
-                    runtime
+                    (runtime && anonymous)
                         .then(|| self.register_runtime_code(mapping))
                         .flatten()
                         .map(|module| Copy::Runtime { module })
@@ -174,6 +205,16 @@ impl<P: InspectionOps> Controller<P> {
         }
 
         self.code_copies = known;
+    }
+
+    fn placed_in_module(&self, address: u64) -> bool {
+        self.modules.values().any(|module| {
+            module.loaded.window.is_none()
+                && module
+                    .loaded
+                    .image_address(VirtualAddress::new(address))
+                    .is_ok_and(|image| module.image.contains_address(image))
+        })
     }
 
     pub(super) fn anonymous_code_modules(&self) -> BTreeSet<ModuleId> {

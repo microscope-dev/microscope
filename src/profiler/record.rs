@@ -1076,16 +1076,20 @@ impl Processor {
         );
 
         let Some((image, bias)) = image else {
+            let carries_v8 = state
+                .mapped
+                .iter()
+                .any(|mapped| image_of(&self.images, mapped.image).v8);
             if perf::jit::is_anonymous_code(mmap) {
-                let carries_v8 = state
-                    .mapped
-                    .iter()
-                    .any(|mapped| image_of(&self.images, mapped.image).v8);
                 if carries_v8 {
-                    self.v8_code(mmap.pid, mmap.time, mmap.start..end);
+                    self.v8_code(mmap.pid, mmap.time, mmap.start..end, true);
                 } else {
                     state.before_v8.push(mmap.start..end);
                 }
+            } else if mmap.executable && carries_v8 {
+                // A file's code that no segment places, such as V8's builtins
+                // remapped from the binary beside its code range.
+                self.v8_code(mmap.pid, mmap.time, mmap.start..end, false);
             }
             return;
         };
@@ -1121,7 +1125,7 @@ impl Processor {
         let carries_v8 = !state.before_v8.is_empty() && is_v8;
         if carries_v8 {
             for code in std::mem::take(&mut state.before_v8) {
-                self.v8_code(mmap.pid, mmap.time, code);
+                self.v8_code(mmap.pid, mmap.time, code, true);
             }
         }
     }
@@ -1432,7 +1436,7 @@ impl Processor {
         self.loading += self.own_cpu().saturating_sub(began);
     }
 
-    fn v8_code(&mut self, pid: Pid, time: u64, code: std::ops::Range<u64>) {
+    fn v8_code(&mut self, pid: Pid, time: u64, code: std::ops::Range<u64>, generated: bool) {
         let Some(process) = self.processes.get(&pid) else {
             return;
         };
@@ -1486,7 +1490,11 @@ impl Processor {
         drop(v8);
 
         let Some((source, image_start, length)) = copy else {
-            self.generated_module(pid, time, code.start, code, &[]);
+            // `generated` is false for file mappings, which cannot hold V8's
+            // generated code.
+            if generated {
+                self.generated_module(pid, time, code.start, code, &[]);
+            }
             return;
         };
 
@@ -1843,21 +1851,9 @@ impl Processor {
             return false;
         }
 
-        let mut mappings: Vec<perf::Mapped> = Vec::new();
-        for &address in &unseen {
-            if mappings
-                .iter()
-                .any(|mapping| (mapping.start..mapping.end).contains(&address))
-            {
-                continue;
-            }
-            match perf::mapping_at(pid.get(), address) {
-                Ok(Some(mapping)) => mappings.push(mapping),
-                Ok(None) => {}
-                Err(_) => return false,
-            }
-        }
-
+        let Ok(mut mappings) = perf::mappings_at(pid.get(), &unseen) else {
+            return false;
+        };
         mappings.sort_by_key(|mapping| mapping.start);
 
         let mut mapped = false;

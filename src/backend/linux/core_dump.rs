@@ -845,6 +845,7 @@ struct FileSegment {
     file_size: u64,
     memory_size: u64,
     writable: bool,
+    executable: bool,
 }
 
 pub(super) fn verify_image(
@@ -883,6 +884,7 @@ pub(super) fn verify_image(
                 file_size,
                 memory_size: header.p_memsz(endian),
                 writable: header.p_flags(endian) & elf::PF_W != 0,
+                executable: header.p_flags(endian) & elf::PF_X != 0,
             }),
             elf::PT_NOTE => notes.push((header.p_vaddr(endian), file_offset, file_size)),
             _ => {}
@@ -905,12 +907,15 @@ pub(super) fn verify_image(
     };
 
     let image = &whole_image(core, image, &segments, load_bias);
+    let copies = copied_code(image, &segments, load_bias);
     let verified = |evidence| {
+        let mut read_only = read_only_ranges(&segments, load_bias);
+        read_only.extend(copies.iter().map(|copy| copy.start..copy.end));
         Ok(ImageVerification::Placed {
             image: image.clone(),
             load_bias,
             evidence,
-            read_only: read_only_ranges(&segments, load_bias),
+            read_only,
         })
     };
 
@@ -920,7 +925,16 @@ pub(super) fn verify_image(
         ));
     }
 
-    if let Some(detail) = placement_mismatch(image, &segments, load_bias) {
+    let placed = ImageMappings {
+        path: image.path.clone(),
+        mappings: image
+            .mappings
+            .iter()
+            .filter(|mapping| !copies.contains(mapping))
+            .cloned()
+            .collect(),
+    };
+    if let Some(detail) = placement_mismatch(&placed, &segments, load_bias) {
         return verified(ImageEvidence::Mismatch(detail));
     }
 
@@ -946,17 +960,7 @@ fn whole_image(
     segments: &[FileSegment],
     load_bias: LoadBias,
 ) -> ImageMappings {
-    let extent_end = segments
-        .iter()
-        .filter_map(|segment| {
-            load_bias
-                .load(ImageAddress::new(segment.address))
-                .map(VirtualAddress::get)?
-                .checked_add(segment.memory_size)?
-                .checked_next_multiple_of(PAGE_SIZE)
-        })
-        .max()
-        .unwrap_or(0);
+    let extent_end = extent_end(segments, load_bias);
     let mut mappings = image.mappings.clone();
     mappings.extend(
         core.files
@@ -974,6 +978,57 @@ fn whole_image(
         path: image.path.clone(),
         mappings,
     }
+}
+
+fn extent_end(segments: &[FileSegment], load_bias: LoadBias) -> u64 {
+    segments
+        .iter()
+        .filter_map(|segment| {
+            load_bias
+                .load(ImageAddress::new(segment.address))
+                .map(VirtualAddress::get)?
+                .checked_add(segment.memory_size)?
+                .checked_next_multiple_of(PAGE_SIZE)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Mappings of the file's code outside the extent its segments give the image,
+/// such as V8's embedded builtins remapped beside its code range. They are
+/// copies, not a different layout.
+fn copied_code(
+    image: &ImageMappings,
+    segments: &[FileSegment],
+    load_bias: LoadBias,
+) -> Vec<CoreFileMapping> {
+    let extent_end = extent_end(segments, load_bias);
+    let in_code = |mapping: &CoreFileMapping| {
+        let length = mapping.end - mapping.start;
+        segments.iter().any(|segment| {
+            // Mappings are whole pages, so a copy of a segment's last page
+            // runs past the segment's end in the file.
+            let file_end = segment
+                .file_offset
+                .checked_add(segment.file_size)
+                .and_then(|end| end.checked_next_multiple_of(PAGE_SIZE));
+            segment.executable
+                && segment.file_offset & !(PAGE_SIZE - 1) <= mapping.file_offset
+                && mapping
+                    .file_offset
+                    .checked_add(length)
+                    .zip(file_end)
+                    .is_some_and(|(end, file_end)| end <= file_end)
+        })
+    };
+
+    image
+        .mappings
+        .iter()
+        .filter(|mapping| mapping.end <= image.start() || extent_end <= mapping.start)
+        .filter(|mapping| in_code(mapping))
+        .cloned()
+        .collect()
 }
 
 fn read_only_ranges(segments: &[FileSegment], load_bias: LoadBias) -> Vec<Range<u64>> {
@@ -1206,6 +1261,15 @@ impl CoreMemory {
 
     pub(super) const fn core(&self) -> &Arc<CoreDump> {
         &self.core
+    }
+
+    /// The file mappings that verified files back, including copies of their
+    /// code outside their images.
+    pub(super) fn backed_files(&self) -> Vec<Range<u64>> {
+        self.backings
+            .iter()
+            .map(|backing| backing.start..backing.end)
+            .collect()
     }
 
     pub(super) fn read(&self, address: u64, buffer: &mut [u8]) -> Result<(), CoreMemoryError> {
@@ -1995,6 +2059,7 @@ mod tests {
                 file_size: 0x1e_6a7c,
                 memory_size: 0x1e_6a7c,
                 writable: false,
+                executable: true,
             },
             FileSegment {
                 address: 0x3e_7618,
@@ -2002,6 +2067,7 @@ mod tests {
                 file_size: 0x5248,
                 memory_size: 0x94c8,
                 writable: true,
+                executable: false,
             },
         ];
         let mismatch = |extra: &[(u64, u64, u64)]| {

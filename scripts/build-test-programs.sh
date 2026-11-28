@@ -2763,6 +2763,8 @@ done
 
 generate_core "$output_dir/code-copy.core" 6 "$default_core_filter" \
     "$output_dir/code-copy" "$output_dir/code-copy" abort
+generate_core "$output_dir/code-copy-file.core" 6 "$default_core_filter" \
+    "$output_dir/code-copy" "$output_dir/code-copy" abort file
 generate_core "$output_dir/crash-gcc-o0-headerless.core" 11 "$headerless_core_filter" \
     "$output_dir/crash-gcc-o0 $output_dir/libcrash.so" "$output_dir/crash-gcc-o0" segv
 generate_core "$output_dir/crash-gcc-o0-headers-only.core" 11 "$headers_only_core_filter" \

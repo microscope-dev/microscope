@@ -1577,26 +1577,59 @@ pub fn mappings(pid: u32) -> std::io::Result<Vec<Mapped>> {
 }
 
 pub fn mapping_at(pid: u32, address: u64) -> std::io::Result<Option<Mapped>> {
+    Ok(mappings_at(pid, &[address])?.pop())
+}
+
+/// The executable mappings that hold any of `addresses`, each once. Kernels
+/// before 6.11 lack `PROCMAP_QUERY`, so there it reads the maps once for all.
+pub fn mappings_at(pid: u32, addresses: &[u64]) -> std::io::Result<Vec<Mapped>> {
     let maps = std::fs::File::open(format!("/proc/{pid}/maps"))?;
-    match sys::executable_vma(&maps, address) {
-        Ok(vma) => Ok(vma.map(|vma| Mapped {
-            start: vma.start,
-            end: vma.end,
-            file_offset: vma.offset,
-            inode: vma.inode,
-            executable: true,
-            writable: vma.writable,
-            path: if vma.name.is_empty() {
-                b"//anon".to_vec()
-            } else {
-                vma.name
-            },
-        })),
-        Err(error) if error.raw_os_error() == Some(nix::libc::ENOTTY) => Ok(mappings(pid)?
-            .into_iter()
-            .find(|mapped| (mapped.start..mapped.end).contains(&address))),
-        Err(error) => Err(error),
+    let mut listed: Option<Vec<Mapped>> = None;
+    let mut found: Vec<Mapped> = Vec::new();
+
+    for &address in addresses {
+        let holds = |mapped: &Mapped| (mapped.start..mapped.end).contains(&address);
+        if found.iter().any(holds) {
+            continue;
+        }
+
+        if listed.is_none() {
+            match sys::executable_vma(&maps, address) {
+                Ok(vma) => {
+                    found.extend(vma.map(|vma| Mapped {
+                        start: vma.start,
+                        end: vma.end,
+                        file_offset: vma.offset,
+                        inode: vma.inode,
+                        executable: true,
+                        writable: vma.writable,
+                        path: if vma.name.is_empty() {
+                            b"//anon".to_vec()
+                        } else {
+                            vma.name
+                        },
+                    }));
+                    continue;
+                }
+                Err(error) if error.raw_os_error() == Some(nix::libc::ENOTTY) => {
+                    listed = Some(mappings(pid)?);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        let all = listed.as_deref().unwrap_or_default();
+        let after = all.partition_point(|mapped| mapped.start <= address);
+        found.extend(
+            after
+                .checked_sub(1)
+                .and_then(|index| all.get(index))
+                .filter(|mapped| holds(mapped))
+                .cloned(),
+        );
     }
+
+    Ok(found)
 }
 
 pub fn is_anonymous(mapping: &Mapped) -> bool {
@@ -1919,6 +1952,18 @@ mod tests {
             mapping_at(pid, (&raw const stack).addr() as u64).expect("query"),
             None
         );
+
+        let listed: Vec<Mapped> = all
+            .into_iter()
+            .filter(|mapped| mapped.path != b"[vsyscall]")
+            .collect();
+        let mut addresses = vec![(&raw const stack).addr() as u64];
+        addresses.extend(
+            listed
+                .iter()
+                .flat_map(|mapped| [mapped.end - 1, mapped.start]),
+        );
+        assert_eq!(mappings_at(pid, &addresses).expect("query"), listed);
     }
 
     #[test]

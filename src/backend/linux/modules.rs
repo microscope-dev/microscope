@@ -220,7 +220,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .ok_or_else(|| Error::internal("the main module is registered"))?;
         main.loaded = main_loaded;
         self.locate_tls_modules(&link_maps);
-        self.observe_code_copies(pid, &anonymous_code);
+        self.observe_code_copies(pid, &anonymous_code, &mappings.file_code);
         Ok(lost_locations)
     }
 }
@@ -504,6 +504,11 @@ pub(super) struct ProcessMappings {
     pub(super) vdso: Option<Range<u64>>,
 
     pub(super) anonymous_code: Vec<AnonymousCode>,
+
+    /// Every executable file-backed range. Most hold a module's own segments,
+    /// but a runtime may map a file's code again elsewhere, as V8 does when it
+    /// remaps its embedded builtins beside its code range.
+    pub(super) file_code: Vec<Range<u64>>,
 }
 
 pub(super) fn process_mappings_in(maps: &str) -> Result<ProcessMappings> {
@@ -516,7 +521,28 @@ pub(super) fn process_mappings_in(maps: &str) -> Result<ProcessMappings> {
         headers,
         vdso: vdso_mapping(maps),
         anonymous_code: anonymous_code(maps),
+        file_code: file_code(maps),
     })
+}
+
+fn file_code(maps: &str) -> Vec<Range<u64>> {
+    maps.lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(6, char::is_whitespace);
+            let range = fields.next()?;
+            let permissions = fields.next()?;
+            let inode = fields.nth(2)?;
+            let name = fields.next().map_or("", str::trim_start);
+            if inode == "0"
+                || !name.starts_with('/')
+                || permissions.as_bytes().get(2) != Some(&b'x')
+            {
+                return None;
+            }
+            let (start, end) = range.split_once('-')?;
+            Some(u64::from_str_radix(start, 16).ok()?..u64::from_str_radix(end, 16).ok()?)
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

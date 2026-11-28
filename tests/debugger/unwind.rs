@@ -258,12 +258,28 @@ async fn backtraces_unwind_through_shared_libraries_and_libc() {
     }
 }
 
+fn copy_launch(arguments: &[&str]) -> LaunchOptions {
+    LaunchOptions {
+        arguments: arguments.iter().map(Into::into).collect(),
+        ..LaunchOptions::default()
+    }
+}
+
 #[tokio::test]
 async fn backtraces_unwind_through_a_copy_of_the_programs_code() {
+    backtrace_through_a_copy(&[]).await;
+}
+
+#[tokio::test]
+async fn backtraces_unwind_through_a_copy_mapped_again_from_the_programs_file() {
+    backtrace_through_a_copy(&["file"]).await;
+}
+
+async fn backtrace_through_a_copy(arguments: &[&str]) {
     let mut scenario = Scenario::launch("code-copy");
     scenario.add_breakpoint("copy_callback").await;
     assert!(matches!(
-        scenario.run_to_stop().await,
+        scenario.run_with_to_stop(copy_launch(arguments)).await,
         StopReason::Breakpoint { .. }
     ));
 
@@ -324,9 +340,18 @@ async fn backtraces_unwind_through_a_copy_of_the_programs_code() {
 
 #[tokio::test]
 async fn a_cores_backtrace_unwinds_through_a_copy_of_the_programs_code() {
+    core_backtrace_through_a_copy("code-copy.core").await;
+}
+
+#[tokio::test]
+async fn a_cores_backtrace_unwinds_through_a_copy_mapped_again_from_the_programs_file() {
+    core_backtrace_through_a_copy("code-copy-file.core").await;
+}
+
+async fn core_backtrace_through_a_copy(core: &str) {
     let scenario = Scenario::open_core(
-        "code-copy.core",
-        &microscope::CoreDumpOptions::new(Scenario::fixture("code-copy.core")),
+        core,
+        &microscope::CoreDumpOptions::new(Scenario::fixture(core)),
     );
     let modules = scenario
         .operation("modules", scenario.handle().loaded_modules())
