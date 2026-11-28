@@ -668,6 +668,11 @@ pub fn tally(profile: &Profile, looping: &BTreeMap<u64, Looping>) -> Tally {
         for &time in &times {
             let ran = took.get(&time).copied().unwrap_or(STRESS_EVERY);
             let ended = time.saturating_add(i64::try_from(ran.as_nanos()).unwrap_or(i64::MAX));
+            // A read still running when the thread's loop ends can find it past
+            // the loop, at none of its sites.
+            if ended > until {
+                continue;
+            }
             let current = thread
                 .phases
                 .iter()
