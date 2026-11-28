@@ -2,7 +2,7 @@
   "version": 1,
   "jobs": {
     "check": {
-      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just check",
+      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just check test-bpf",
       "on": ["push", "pull_request"],
       "timeout_minutes": 120
     },
