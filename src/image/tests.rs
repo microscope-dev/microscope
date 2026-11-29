@@ -2449,6 +2449,98 @@ fn locations_read_back_as_they_were_pooled() {
     );
 }
 
+/// A list as a test writes it: each entry's range, if any, and the row of the
+/// expression it names.
+type ListSketch = Vec<(Option<(u64, u64)>, usize)>;
+
+fn list_sketch() -> impl proptest::strategy::Strategy<Value = ListSketch> {
+    proptest::collection::vec(
+        (proptest::option::of((0_u64..4, 1_u64..3)), 0_usize..8),
+        0..3,
+    )
+}
+
+/// Adds `lists` to `pool`, naming the expressions in `ids`.
+fn pool_lists(
+    pool: &mut super::locations::LocationsBuilder,
+    ids: &[super::locations::ExpressionId],
+    lists: &[ListSketch],
+) -> Vec<super::locations::LocationListId> {
+    lists
+        .iter()
+        .map(|list| {
+            let entries = list
+                .iter()
+                .map(|(range, row)| {
+                    let range = range
+                        .map(|(start, length)| super::sample::range(start * 4, start * 4 + length));
+                    (range, ids[row % ids.len()])
+                })
+                .collect::<Vec<_>>();
+            pool.list(&entries).unwrap()
+        })
+        .collect()
+}
+
+proptest::proptest! {
+    /// Absorbing units pools what adding their expressions and lists to one
+    /// builder pools, under the same IDs, and later lookups still find it.
+    #[test]
+    fn absorbing_pools_as_adding_each_does(
+        units in proptest::collection::vec(
+            (
+                proptest::collection::vec(0_u8..6, 1..6),
+                proptest::collection::vec(list_sketch(), 0..6),
+            ),
+            0..6,
+        ),
+        lookups in proptest::collection::vec(list_sketch(), 0..40),
+    ) {
+        use super::locations::{ExpressionId, LocationsBuilder};
+
+        let expression = |pool: &mut LocationsBuilder, byte: u8| {
+            pool.expression(&[0x30 + byte], 0, ENCODING, &[], &[]).unwrap()
+        };
+        let mut merged = LocationsBuilder::default();
+        let mut each = LocationsBuilder::default();
+
+        for (bytes, lists) in &units {
+            let mut unit = LocationsBuilder::default();
+            let unit_ids = bytes.iter().map(|byte| expression(&mut unit, *byte)).collect::<Vec<_>>();
+            let unit_lists = pool_lists(&mut unit, &unit_ids, lists);
+            let (expressions, absorbed) = merged.absorb(&unit).unwrap();
+
+            let ids = bytes.iter().map(|byte| expression(&mut each, *byte)).collect::<Vec<_>>();
+            let added = pool_lists(&mut each, &ids, lists);
+            proptest::prop_assert_eq!(
+                unit_ids.iter().map(|id| expressions[id.0 as usize]).collect::<Vec<_>>(),
+                ids
+            );
+            proptest::prop_assert_eq!(
+                unit_lists.iter().map(|id| absorbed[id.0 as usize]).collect::<Vec<_>>(),
+                added
+            );
+        }
+
+        let ids = (0..merged.counts().0)
+            .map(|row| ExpressionId(u32::try_from(row).unwrap()))
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            proptest::prop_assert_eq!(
+                pool_lists(&mut merged, &ids, &lookups),
+                pool_lists(&mut each, &ids, &lookups)
+            );
+        }
+
+        proptest::prop_assert_eq!(merged.counts(), each.counts());
+        let (expressions, lists) = merged.counts();
+        proptest::prop_assert_eq!(
+            read_locations(merged.tables(), expressions, lists),
+            read_locations(each.tables(), expressions, lists)
+        );
+    }
+}
+
 #[test]
 #[expect(clippy::too_many_lines, reason = "one check for each field and query")]
 fn validation_rejects_locations_that_disagree() {

@@ -171,6 +171,13 @@ pub struct LocationsBuilder {
     base_types: Vec<BaseTypeRecord>,
     pooled_expressions: super::strings::Pooled,
     pooled_lists: super::strings::Pooled,
+
+    /// Lists below this row are in `pooled_lists`. `absorb` appends lists no
+    /// earlier list can equal without hashing them, and `list` indexes
+    /// them only when it has to look one up.
+    indexed_lists: usize,
+    scanned_lists: usize,
+    empty_list: Option<LocationListId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -182,6 +189,13 @@ fn index(length: usize) -> Result<u32, TooLarge> {
         .ok()
         .filter(|index| *index != NONE)
         .ok_or(TooLarge)
+}
+
+/// Lookups may scan this many times the pool's lists before indexing it.
+const SCAN_BUDGET: usize = 4;
+
+fn list_hash(entries: &[(Option<AddressRange<ImageAddress>>, ExpressionId)]) -> u64 {
+    foldhash::fast::FixedState::default().hash_one(entries)
 }
 
 impl LocationsBuilder {
@@ -293,7 +307,11 @@ impl LocationsBuilder {
         &mut self,
         entries: &[(Option<AddressRange<ImageAddress>>, ExpressionId)],
     ) -> Result<LocationListId, TooLarge> {
-        let hash = foldhash::fast::FixedState::default().hash_one(entries);
+        if entries.is_empty() {
+            return self.empty_list.map_or_else(|| self.push_list(entries), Ok);
+        }
+
+        let hash = list_hash(entries);
         let same = |tables: LocationTables<'_>, id: u32| {
             tables
                 .list(LocationListId(id))
@@ -306,7 +324,43 @@ impl LocationsBuilder {
             return Ok(LocationListId(id));
         }
 
-        let id = index(self.lists.len())?;
+        let unindexed = self.indexed_lists..self.lists.len();
+        if !unindexed.is_empty() {
+            // Scanning a row costs far less than hashing it in, so a rare
+            // lookup scans, up to a budget that keeps many from going quadratic.
+            if self.scanned_lists + unindexed.len() <= SCAN_BUDGET * self.lists.len() {
+                self.scanned_lists += unindexed.len();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "`push_list` checks every row fits"
+                )]
+                if let Some(row) = unindexed
+                    .map(|row| row as u32)
+                    .find(|row| same(self.tables(), *row))
+                {
+                    return Ok(LocationListId(row));
+                }
+
+                return self.push_list(entries);
+            }
+
+            self.index_lists();
+            if let Some(id) = self.pooled_lists.find(hash, |id| same(self.tables(), id)) {
+                return Ok(LocationListId(id));
+            }
+        }
+
+        let id = self.push_list(entries)?;
+        self.pooled_lists.insert(hash, id.0);
+        self.indexed_lists = self.lists.len();
+        Ok(id)
+    }
+
+    fn push_list(
+        &mut self,
+        entries: &[(Option<AddressRange<ImageAddress>>, ExpressionId)],
+    ) -> Result<LocationListId, TooLarge> {
+        let id = LocationListId(index(self.lists.len())?);
         self.lists.push(LocationListRecord {
             entries: Span::new(index(self.entries.len())?, index(entries.len())?),
         });
@@ -321,8 +375,34 @@ impl LocationsBuilder {
                 }),
         );
         index(self.entries.len())?;
-        self.pooled_lists.insert(hash, id);
-        Ok(LocationListId(id))
+
+        if entries.is_empty() && self.empty_list.is_none() {
+            self.empty_list = Some(id);
+        }
+
+        Ok(id)
+    }
+
+    /// Adds the lists `absorb` appended to `pooled_lists`.
+    fn index_lists(&mut self) {
+        let mut entries = Vec::new();
+        for row in self.indexed_lists..self.lists.len() {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "`push_list` checks every row fits"
+            )]
+            let id = LocationListId(row as u32);
+            entries.clear();
+            entries.extend(
+                self.tables()
+                    .list(id)
+                    .entries()
+                    .map(|(range, expression)| (range, expression.id())),
+            );
+            self.pooled_lists.insert(list_hash(&entries), id.0);
+        }
+
+        self.indexed_lists = self.lists.len();
     }
 
     pub const fn counts(&self) -> (usize, usize) {
@@ -353,6 +433,7 @@ impl LocationsBuilder {
         other: &Self,
     ) -> Result<(Vec<ExpressionId>, Vec<LocationListId>), TooLarge> {
         let tables = other.tables();
+        let expressions_before = self.expressions.len();
         let mut expressions = Vec::with_capacity(other.expressions.len());
         let mut lists = Vec::<LocationListId>::with_capacity(other.lists.len());
         let mut procedures = Vec::new();
@@ -400,7 +481,17 @@ impl LocationsBuilder {
                 list.entries()
                     .map(|(range, expression)| (range, pooled(expression))),
             );
-            lists.push(self.list(&entries)?);
+
+            // Earlier lists name only earlier expressions, and `other`'s lists
+            // differ from each other, so a list naming a new expression is new.
+            let new = entries
+                .iter()
+                .any(|(_, id)| id.0 as usize >= expressions_before);
+            lists.push(if new {
+                self.push_list(&entries)?
+            } else {
+                self.list(&entries)?
+            });
         }
 
         Ok((expressions, lists))
