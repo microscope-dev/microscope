@@ -5,11 +5,13 @@
 
 use crate::debug_info::dwarf::DwarfSet;
 use crate::image::lines::Files;
+use crate::image::paged::Paged;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
 use foldhash::{HashMap, HashMapExt};
 use gimli::RunTimeEndian;
+use rayon::prelude::*;
 
 use crate::debug_info::{
     Accessed, CallSite, CallSiteId, EntryParameter, Located, ObjectKey, ObjectStorage, PlannedStep,
@@ -435,11 +437,11 @@ pub(super) fn load_variable_info<'data>(
         names: _,
     } = walked;
 
-    for function in &mut functions {
+    functions.par_iter_mut().for_each(|function| {
         function
             .objects
             .sort_by_key(|index| objects.get(*index as usize).map(variable_order_key));
-    }
+    });
 
     drop(phase);
     let phase = crate::span!("variables.constants_and_members");
@@ -516,12 +518,13 @@ pub(super) fn load_variable_info<'data>(
             coroutine_bodies.insert(instance, coroutine);
 
             if let Some(object) = object {
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "an unnamed parameter's object is the index the walk pushed it at, \
-                              which `absorb_walked` renumbers with the objects"
-                )]
-                let future = &mut objects[object];
+                let Some(future) = objects.get_mut(object) else {
+                    debug_assert!(
+                        false,
+                        "an unnamed parameter's object is where the walk put it"
+                    );
+                    continue;
+                };
                 future.name = "$future".into();
                 future.type_info = TypeResolution::Resolved(coroutine);
                 future.escaped = Some(ty);
@@ -611,7 +614,7 @@ struct WalkContext<'w, 'data> {
 
 #[derive(Default)]
 struct Walked {
-    objects: Vec<DataObject>,
+    objects: Paged<DataObject>,
     functions: Vec<Function>,
     calls: call_sites::CallSiteBuilder,
     procedures: Vec<(u64, Metadata<LocationListId>)>,
@@ -1335,16 +1338,24 @@ fn walk_unit<'data>(
     Ok(())
 }
 
-fn remap_catalog(remap: &dedup::Remap, objects: &mut [DataObject], functions: &mut [Function]) {
-    for object in objects {
-        remap.resolution(&mut object.type_info);
-        for ty in [&mut object.escaped, &mut object.coroutine]
-            .into_iter()
-            .flatten()
-        {
-            *ty = remap.id(*ty);
-        }
-    }
+fn remap_catalog(
+    remap: &dedup::Remap,
+    objects: &mut Paged<DataObject>,
+    functions: &mut [Function],
+) {
+    objects
+        .pages_mut()
+        .par_iter_mut()
+        .flatten()
+        .for_each(|object| {
+            remap.resolution(&mut object.type_info);
+            for ty in [&mut object.escaped, &mut object.coroutine]
+                .into_iter()
+                .flatten()
+            {
+                *ty = remap.id(*ty);
+            }
+        });
 
     for function in functions {
         if let Ok(captures) = &mut function.captures {
@@ -1367,7 +1378,7 @@ struct ConcreteRoutine {
 }
 
 struct AbstractTargets<'a, 'data, 'units> {
-    objects: &'a mut Vec<DataObject>,
+    objects: &'a mut Paged<DataObject>,
     functions: &'a mut Vec<Function>,
     order: &'a mut u64,
     names: &'a mut Names,

@@ -12,6 +12,7 @@ pub mod index;
 pub mod lines;
 pub mod locations;
 pub mod packages;
+pub mod paged;
 pub mod python;
 pub mod resumes;
 mod schema;

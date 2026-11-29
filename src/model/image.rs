@@ -1814,7 +1814,8 @@ mod tests {
                     objects: vec![
                         object(0, TypeResolution::Resolved(TypeId::new(0))),
                         object(1, TypeResolution::Malformed("no type".into())),
-                    ],
+                    ]
+                    .into(),
                     globals: vec![
                         global(0, "left::shared", "_ZL11left_shared"),
                         global(1, "right::shared", "_ZL12right_shared"),

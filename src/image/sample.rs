@@ -999,7 +999,7 @@ pub(super) fn sample_variables() -> Variables {
     ];
 
     Variables {
-        objects,
+        objects: objects.into(),
         functions,
         globals: vec![variables::Global {
             object: 2,

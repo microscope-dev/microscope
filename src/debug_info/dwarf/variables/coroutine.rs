@@ -177,12 +177,10 @@ pub(in crate::debug_info) fn held_ranges(
 
             for point in points.points.iter() {
                 for &id in &function.objects {
-                    #[expect(
-                        clippy::indexing_slicing,
-                        reason = "the variables were just built from DWARF, and a function's \
-                                  objects index its variables' objects"
-                    )]
-                    let object = &variables.objects[id as usize];
+                    let Some(object) = variables.objects.get(id as usize) else {
+                        debug_assert!(false, "a function's objects index its variables' objects");
+                        continue;
+                    };
 
                     let (Some(offset), None, None, None) = (
                         object.debug_info_offset,

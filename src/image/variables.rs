@@ -10,6 +10,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::functions::{LocationRecord, language_code, language_of, valid_language};
 use super::locations::LocationListId;
+use super::paged::Paged;
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::types::Item;
 use super::{Builder, Image, NONE, Record, SharedRecord, Span, TableKind};
@@ -137,7 +138,7 @@ pub struct Global {
 
 #[derive(Debug, Default)]
 pub struct Variables {
-    pub objects: Vec<DataObject>,
+    pub objects: Paged<DataObject>,
     pub functions: Vec<Function>,
 
     pub globals: Vec<Global>,
@@ -759,7 +760,7 @@ pub fn add_to(
     );
     let offsets = keyed(
         (0_u32..)
-            .zip(&variables.objects)
+            .zip(variables.objects.iter())
             .filter_map(|(index, object)| Some((object.debug_info_offset?, index))),
     );
     let mut procedures = Vec::<DwarfProcedureRecord>::new();

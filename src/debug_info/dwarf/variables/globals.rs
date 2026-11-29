@@ -142,7 +142,7 @@ impl DefinitionIndex {
 pub(super) fn load_globals<'data>(
     dwarf: &DwarfSet<'data>,
     units: &Units<'data>,
-    objects: &mut Vec<DataObject>,
+    objects: &mut crate::image::paged::Paged<DataObject>,
     order: &mut u64,
     files: &mut Files,
     types: &mut TypeArenaBuilder<'_, 'data>,
@@ -315,11 +315,10 @@ pub(super) fn load_globals<'data>(
                 let existing = &mut globals[existing_global];
                 let existing_object = existing.object;
 
-                #[expect(
-                    clippy::indexing_slicing,
-                    reason = "a global's object is the index it was pushed to `objects` at"
-                )]
-                let previous = &mut objects[existing_object as usize];
+                let Some(previous) = objects.get_mut(existing_object as usize) else {
+                    debug_assert!(false, "a global's object is the index it was pushed at");
+                    continue;
+                };
 
                 if value_rank(&object.value) > value_rank(&previous.value) {
                     *previous = object;

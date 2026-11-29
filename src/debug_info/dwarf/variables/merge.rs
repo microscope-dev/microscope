@@ -713,7 +713,7 @@ fn absorb_walked(
         Some(())
     };
 
-    for mut object in unit.objects.drain(..) {
+    for object in unit.objects.iter_mut() {
         types.resolution(&mut object.type_info);
         for id in [&mut object.escaped, &mut object.coroutine]
             .into_iter()
@@ -733,8 +733,9 @@ fn absorb_walked(
         pooled.value(&mut object.value);
         pooled.frame_base(&mut object.frame_base);
         object.order = order.checked_add(object.order)?;
-        into.objects.push(object);
     }
+
+    into.objects.append(&mut unit.objects);
 
     into.functions
         .extend(unit.functions.drain(..).map(|mut function| {
