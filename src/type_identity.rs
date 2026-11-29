@@ -13,8 +13,8 @@ use rayon::prelude::*;
 
 use crate::eval::types::c_type_key_of_name;
 use crate::{
-    ArrayOrdering, IntegerValue, ModuleImageId, SourceLanguage, TypeArgument, TypeId, TypeInfo,
-    TypeKind, TypeModifier, TypeNode, TypeReference,
+    ArrayOrdering, IntegerValue, ModuleImageId, SourceLanguage, TypeArgument, TypeId, TypeIdentity,
+    TypeInfo, TypeKind, TypeModifier, TypeNode, TypeReference,
 };
 
 pub const ANONYMOUS_NAMESPACE: &str = "(anonymous namespace)";
@@ -543,11 +543,38 @@ fn argument_matches<'t>(
 pub struct TypeIndex {
     image: Option<ModuleImageId>,
 
-    by_base: HashMap<Arc<str>, Vec<TypeId>>,
+    by_base: HashMap<Arc<str>, BaseTypes>,
 
     by_name: HashMap<Arc<str>, Vec<TypeId>>,
 
     keys: Vec<Arc<str>>,
+}
+
+/// The types with one base name, also kept by the last segment of their path,
+/// so that a qualified search reads only the types its path could name.
+#[derive(Debug, Default)]
+struct BaseTypes {
+    all: Vec<TypeId>,
+
+    by_last_segment: HashMap<Arc<str>, Vec<TypeId>>,
+
+    /// Types with inline namespaces, which a search's path may leave out, so
+    /// every qualified search reads them.
+    inline: Vec<TypeId>,
+}
+
+impl BaseTypes {
+    fn add(&mut self, id: TypeId, identity: &TypeIdentity) {
+        self.all.push(id);
+        if !identity.inline_namespaces.is_empty() {
+            self.inline.push(id);
+        } else if let Some(last) = identity.path.last() {
+            self.by_last_segment
+                .entry(Arc::clone(last))
+                .or_default()
+                .push(id);
+        }
+    }
 }
 
 impl TypeIndex {
@@ -622,7 +649,29 @@ impl NameIndex for TypeIndex {
     }
 
     fn by_base(&self, base: &str) -> Vec<TypeId> {
-        self.by_base.get(base).cloned().unwrap_or_default()
+        self.by_base
+            .get(base)
+            .map(|types| types.all.clone())
+            .unwrap_or_default()
+    }
+
+    /// A type without inline namespaces is named under a nonempty `path` only
+    /// if its own path ends with the same segment, so only those are read.
+    fn by_base_under(&self, base: &str, path: &[&str]) -> Vec<TypeId> {
+        let Some(types) = self.by_base.get(base) else {
+            return Vec::new();
+        };
+
+        let Some(last) = path.last() else {
+            return types.all.clone();
+        };
+
+        let mut found = types.inline.clone();
+        if let Some(ids) = types.by_last_segment.get(*last) {
+            found.extend_from_slice(ids);
+        }
+
+        found
     }
 }
 
@@ -632,6 +681,11 @@ pub trait NameIndex {
     fn by_name(&self, name: &str) -> Vec<TypeId>;
 
     fn by_base(&self, base: &str) -> Vec<TypeId>;
+
+    /// The types `by_base` finds, less some that `path` cannot name.
+    fn by_base_under(&self, base: &str, _path: &[&str]) -> Vec<TypeId> {
+        self.by_base(base)
+    }
 
     fn reference(&self, id: TypeId) -> Option<TypeReference> {
         self.image().map(|image| TypeReference { image, id })
@@ -679,9 +733,9 @@ pub trait NameIndex {
             let parses = Parses::new(syntax);
             let pattern = TypeName::parse(text, syntax);
             let key = c_type_key_of_name(pattern.base);
-            let mut candidates = self.by_base(pattern.base);
+            let mut candidates = self.by_base_under(pattern.base, &pattern.path);
             if let Some(key) = key.as_deref() {
-                candidates.extend(self.by_base(key));
+                candidates.extend(self.by_base_under(key, &pattern.path));
             }
 
             crate::count!("type_name_candidates", candidates.len());
@@ -713,11 +767,8 @@ fn names_by_base<'a>(
     count: usize,
     searchable: &impl Fn(usize) -> bool,
     info: &impl Fn(usize) -> Option<&'a TypeInfo>,
-) -> (
-    HashMap<Arc<str>, Vec<TypeId>>,
-    HashMap<Arc<str>, Vec<TypeId>>,
-) {
-    let mut by_base = HashMap::<Arc<str>, Vec<TypeId>>::new();
+) -> (HashMap<Arc<str>, BaseTypes>, HashMap<Arc<str>, Vec<TypeId>>) {
+    let mut by_base = HashMap::<Arc<str>, BaseTypes>::new();
     let mut by_name = HashMap::<Arc<str>, Vec<TypeId>>::new();
 
     for index in 0..count {
@@ -735,12 +786,12 @@ fn names_by_base<'a>(
             by_base
                 .entry(Arc::clone(&identity.base))
                 .or_default()
-                .push(id);
+                .add(id, identity);
 
             if let Some(key) = c_type_key_of_name(&identity.base)
                 && key != identity.base.as_ref()
             {
-                by_base.entry(Arc::from(key)).or_default().push(id);
+                by_base.entry(Arc::from(key)).or_default().add(id, identity);
             }
         }
     }
