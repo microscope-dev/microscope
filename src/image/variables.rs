@@ -431,71 +431,149 @@ fn resolution(
 
 #[derive(Default)]
 struct Encoder {
-    ranges: Vec<CodeRange>,
-
-    pooled_ranges: foldhash::HashMap<u64, (u32, u32)>,
-    collided_ranges: Vec<(u32, u32)>,
-    scopes: Vec<ScopeRecord>,
-    pooled_scopes: foldhash::HashMap<ScopeRecord, u32>,
     constants: Vec<ConstantRecord>,
     constant_bytes: Vec<u8>,
 }
 
-impl Encoder {
-    fn ranges(
-        &mut self,
-        ranges: &[AddressRange<ImageAddress>],
-    ) -> Result<Span<CodeRange>, TooMany> {
-        let count = number(ranges.len())?;
-        let hash = std::hash::BuildHasher::hash_one(&foldhash::fast::FixedState::default(), ranges);
-        let same = |(first, pooled): (u32, u32)| {
-            pooled == count
-                && self
-                    .ranges
-                    .get(first as usize..)
-                    .and_then(|rest| rest.get(..ranges.len()))
-                    .is_some_and(|rows| {
-                        rows.iter()
-                            .zip(ranges)
-                            .all(|(row, range)| row.get() == *range)
-                    })
-        };
-        let pooled = self.pooled_ranges.get(&hash).copied();
-        if let Some((first, _)) = pooled.filter(|entry| same(*entry)).or_else(|| {
-            self.collided_ranges
+/// For each key, the position of the first key equal to it: the answer one
+/// pass in order gives, found on the pool by sharding keys on their hashes.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "every index is a key's position, below `keys.len()`, or a shard below `SHARDS`"
+)]
+fn first_occurrences<K: std::hash::Hash + Eq + Sync>(keys: &[K]) -> Vec<u32> {
+    use rayon::prelude::*;
+    const SHARDS: usize = 64;
+    const CHUNK: usize = 1 << 14;
+
+    assert!(
+        u32::try_from(keys.len()).is_ok(),
+        "keys are numbered by u32"
+    );
+    let state = foldhash::fast::FixedState::default();
+    let hashes = keys
+        .par_iter()
+        .map(|key| std::hash::BuildHasher::hash_one(&state, key))
+        .collect::<Vec<u64>>();
+    let shard = |hash: u64| (hash >> 58) as usize;
+
+    let chunks = hashes
+        .par_chunks(CHUNK)
+        .enumerate()
+        .map(|(chunk, hashes)| {
+            let mut shards = vec![Vec::new(); SHARDS];
+            for (offset, hash) in hashes.iter().enumerate() {
+                #[expect(clippy::cast_possible_truncation, reason = "asserted above")]
+                shards[shard(*hash)].push((chunk * CHUNK + offset) as u32);
+            }
+            shards
+        })
+        .collect::<Vec<_>>();
+
+    let firsts = (0..SHARDS)
+        .into_par_iter()
+        .map(|which| {
+            let mut first = foldhash::HashMap::<u64, u32>::default();
+            let mut collided = Vec::<u32>::new();
+            chunks
                 .iter()
-                .copied()
-                .find(|entry| same(*entry))
-        }) {
-            return Ok(Span::new(first, count));
-        }
+                .map(|shards| {
+                    shards[which]
+                        .iter()
+                        .map(|&index| {
+                            let (hash, key) = (hashes[index as usize], &keys[index as usize]);
+                            match first.get(&hash) {
+                                None => {
+                                    first.insert(hash, index);
+                                    index
+                                }
+                                Some(&earlier) if keys[earlier as usize] == *key => earlier,
+                                Some(_) => collided
+                                    .iter()
+                                    .copied()
+                                    .find(|&earlier| {
+                                        hashes[earlier as usize] == hash
+                                            && keys[earlier as usize] == *key
+                                    })
+                                    .unwrap_or_else(|| {
+                                        collided.push(index);
+                                        index
+                                    }),
+                            }
+                        })
+                        .collect::<Vec<u32>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
 
-        let first = number(self.ranges.len())?;
-        self.ranges.extend(ranges.iter().map(|range| CodeRange {
-            start: range.start.get().into(),
-            end: range.end.get().into(),
-        }));
-        number(self.ranges.len())?;
-        if pooled.is_some() {
-            self.collided_ranges.push((first, count));
+    let mut out = vec![0; keys.len()];
+    out.par_chunks_mut(CHUNK)
+        .enumerate()
+        .for_each(|(chunk, out)| {
+            let mut cursors = [0_usize; SHARDS];
+            for (offset, slot) in out.iter_mut().enumerate() {
+                let which = shard(hashes[chunk * CHUNK + offset]);
+                *slot = firsts[which][chunk][cursors[which]];
+                cursors[which] += 1;
+            }
+        });
+
+    debug_assert!(
+        out.iter()
+            .enumerate()
+            .all(|(index, &first)| first as usize <= index),
+        "a key's first occurrence comes after it"
+    );
+    out
+}
+
+/// Pools equal range lists, in the order one pass would add them.
+fn pool_ranges(
+    lists: &[&[AddressRange<ImageAddress>]],
+) -> Result<(Vec<CodeRange>, Vec<Span<CodeRange>>), TooMany> {
+    let firsts = first_occurrences(lists);
+    let mut rows = Vec::new();
+    let mut spans = Vec::<Span<CodeRange>>::with_capacity(lists.len());
+
+    for (index, (list, first)) in lists.iter().zip(&firsts).enumerate() {
+        let span = if *first as usize == index {
+            let span = Span::new(number(rows.len())?, number(list.len())?);
+            rows.extend(list.iter().map(|range| CodeRange {
+                start: range.start.get().into(),
+                end: range.end.get().into(),
+            }));
+            number(rows.len())?;
+            span
         } else {
-            self.pooled_ranges.insert(hash, (first, count));
-        }
-
-        Ok(Span::new(first, count))
+            *spans.get(*first as usize).ok_or(TooMany)?
+        };
+        spans.push(span);
     }
 
-    fn scope(&mut self, scope: ScopeRecord) -> Result<U32, TooMany> {
-        if let Some(id) = self.pooled_scopes.get(&scope) {
-            return Ok((*id).into());
-        }
+    Ok((rows, spans))
+}
 
-        let id = number(self.scopes.len())?;
-        self.scopes.push(scope);
-        self.pooled_scopes.insert(scope, id);
-        Ok(id.into())
+/// Pools equal scopes, in the order one pass would add them.
+fn pool_scopes(scopes: &[ScopeRecord]) -> Result<(Vec<ScopeRecord>, Vec<U32>), TooMany> {
+    let firsts = first_occurrences(scopes);
+    let mut unique = Vec::new();
+    let mut ids = Vec::<U32>::with_capacity(scopes.len());
+
+    for (index, (scope, first)) in scopes.iter().zip(&firsts).enumerate() {
+        let id = if *first as usize == index {
+            unique.push(*scope);
+            number(unique.len() - 1)?.into()
+        } else {
+            *ids.get(*first as usize).ok_or(TooMany)?
+        };
+        ids.push(id);
     }
 
+    Ok((unique, ids))
+}
+
+impl Encoder {
     fn constant(&mut self, constant: &ConstantValue) -> Result<U32, TooMany> {
         let split = |value: u128| {
             let [
@@ -626,27 +704,50 @@ pub fn add_to(
     strings: &mut StringsBuilder,
     variables: &Variables,
 ) -> Result<(), TooMany> {
-    let mut encoder = Encoder::default();
-    encoder
-        .pooled_ranges
-        .reserve(variables.objects.len() + variables.functions.len());
-    encoder.pooled_scopes.reserve(variables.objects.len());
-    let mut objects = Vec::with_capacity(variables.objects.len());
+    use rayon::prelude::*;
 
-    for object in &variables.objects {
-        objects.push(encode_object(&mut encoder, strings, object)?);
-    }
+    let mut encoder = Encoder::default();
+    let lists_of_ranges = variables
+        .objects
+        .iter()
+        .map(|object| &*object.ranges)
+        .chain(variables.functions.iter().map(|function| &*function.ranges))
+        .collect::<Vec<_>>();
+    let (pooled, ids) = rayon::join(
+        || pool_ranges(&lists_of_ranges),
+        || {
+            variables
+                .objects
+                .iter()
+                .map(|object| object_strings(&mut encoder, strings, object))
+                .collect::<Result<Vec<_>, TooMany>>()
+        },
+    );
+    let (ranges, spans) = pooled?;
+    let ids = ids?;
+    let (object_spans, function_spans) = spans.split_at(variables.objects.len());
+
+    let scopes = variables
+        .objects
+        .par_iter()
+        .zip(object_spans)
+        .zip(&ids)
+        .map(|((object, span), ids)| object_scope(object, *span, ids))
+        .collect::<Vec<_>>();
+    let (scopes, scope_ids) = pool_scopes(&scopes)?;
+    let objects = variables
+        .objects
+        .par_iter()
+        .zip(scope_ids)
+        .zip(&ids)
+        .map(|((object, scope), ids)| object_record(object, scope, ids))
+        .collect::<Vec<_>>();
 
     let mut functions = Vec::with_capacity(variables.functions.len());
     let mut lists = FunctionLists::default();
 
-    for function in &variables.functions {
-        functions.push(encode_function(
-            &mut encoder,
-            strings,
-            &mut lists,
-            function,
-        )?);
+    for (function, span) in variables.functions.iter().zip(function_spans) {
+        functions.push(encode_function(strings, &mut lists, function, *span)?);
     }
 
     let starts = function_starts(&variables.functions)?;
@@ -692,8 +793,8 @@ pub fn add_to(
         .collect::<Result<Vec<_>, TooMany>>()?;
 
     builder
-        .owned_table(encoder.ranges)
-        .owned_table(encoder.scopes)
+        .owned_table(ranges)
+        .owned_table(scopes)
         .owned_table(objects)
         .owned_table(encoder.constants)
         .bytes(TableKind::ConstantBytes, encoder.constant_bytes)
@@ -716,12 +817,11 @@ struct FunctionLists {
 }
 
 fn encode_function(
-    encoder: &mut Encoder,
     strings: &mut StringsBuilder,
     lists: &mut FunctionLists,
     function: &Function,
+    ranges: Span<CodeRange>,
 ) -> Result<VariableFunctionRecord, TooMany> {
-    let ranges = encoder.ranges(&function.ranges)?;
     let first = number(lists.objects.len())?;
     lists
         .objects
@@ -900,13 +1000,61 @@ fn keyed(pairs: impl Iterator<Item = (u64, u32)>) -> Vec<Keyed> {
         .collect()
 }
 
-fn encode_object(
+/// An object's string and constant ids, which depend on the order objects are
+/// encoded in, so they are taken in one pass before the rest is built apart.
+struct ObjectStrings {
+    frame_base_kind: u8,
+    frame_base: U32,
+    ty: U32,
+    ty_malformed: bool,
+    value_kind: u8,
+    value: U32,
+    name: U32,
+    malformed: U32,
+}
+
+fn object_strings(
     encoder: &mut Encoder,
     strings: &mut StringsBuilder,
     object: &DataObject,
-) -> Result<ObjectRecord, TooMany> {
-    let ranges = encoder.ranges(&object.ranges)?;
+) -> Result<ObjectStrings, TooMany> {
     let (frame_base_kind, frame_base) = location(strings, &object.frame_base)?;
+    let (ty, ty_malformed) = resolution(strings, &object.type_info)?;
+    let (value_kind, value) = encoder.value(strings, &object.value)?;
+    let name = text(strings, &object.name)?;
+    let malformed = match &object.malformed {
+        Some(why) => text(strings, why)?,
+        None => NONE.into(),
+    };
+
+    Ok(ObjectStrings {
+        frame_base_kind,
+        frame_base,
+        ty,
+        ty_malformed,
+        value_kind,
+        value,
+        name,
+        malformed,
+    })
+}
+
+fn object_scope(object: &DataObject, ranges: Span<CodeRange>, ids: &ObjectStrings) -> ScopeRecord {
+    let go_instance = object
+        .go_declaration
+        .as_ref()
+        .and_then(|declared| declared.instance.map(CodeInstanceId::get));
+    ScopeRecord {
+        ranges,
+        instance: optional(object.instance.map(CodeInstanceId::get)),
+        go_instance: optional(go_instance),
+        lexical_depth: object.lexical_depth.into(),
+        frame_base: ids.frame_base,
+        frame_base_kind: ids.frame_base_kind,
+    }
+}
+
+fn object_record(object: &DataObject, scope: U32, ids: &ObjectStrings) -> ObjectRecord {
     let mut flags = 0;
     if let Some(declared) = &object.go_declaration {
         assert_eq!(
@@ -917,20 +1065,7 @@ fn encode_object(
         flags |= object_flags::GO_DECLARED;
     }
 
-    let go_instance = object
-        .go_declaration
-        .as_ref()
-        .and_then(|declared| declared.instance.map(CodeInstanceId::get));
-    let scope = encoder.scope(ScopeRecord {
-        ranges,
-        instance: optional(object.instance.map(CodeInstanceId::get)),
-        go_instance: optional(go_instance),
-        lexical_depth: object.lexical_depth.into(),
-        frame_base,
-        frame_base_kind,
-    })?;
-    let (ty, malformed) = resolution(strings, &object.type_info)?;
-    if malformed {
+    if ids.ty_malformed {
         flags |= object_flags::TYPE_MALFORMED;
     }
 
@@ -942,28 +1077,23 @@ fn encode_object(
         flags |= object_flags::OFFSET;
     }
 
-    let (value_kind, value) = encoder.value(strings, &object.value)?;
-
-    Ok(ObjectRecord {
-        name: text(strings, &object.name)?,
+    ObjectRecord {
+        name: ids.name,
         declaration: LocationRecord::of(object.declaration.as_ref()),
         scope,
-        ty,
+        ty: ids.ty,
         escaped: optional(object.escaped.map(TypeId::get)),
         coroutine: optional(object.coroutine.map(TypeId::get)),
-        value,
-        malformed: match &object.malformed {
-            Some(why) => text(strings, why)?,
-            None => NONE.into(),
-        },
+        value: ids.value,
+        malformed: ids.malformed,
         debug_info_offset: object.debug_info_offset.unwrap_or(0).into(),
         kind: {
             debug_assert!(VARIABLE_KINDS.contains(&object.kind), "{:?}", object.kind);
             variable_kind(object.kind)
         },
-        value_kind,
+        value_kind: ids.value_kind,
         flags,
-    })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
