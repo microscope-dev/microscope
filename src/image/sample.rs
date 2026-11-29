@@ -1252,7 +1252,7 @@ pub(super) fn seal(tables: &LineTables, files: &lines::Files) -> Result<Image, I
     )
     .unwrap();
     locations.add_to(&mut builder);
-    variables::add_to(&mut builder, &mut strings, &sample_variables()).unwrap();
+    variables::add_to(&mut builder, &mut strings, sample_variables()).unwrap();
     calls::add_to(&mut builder, &mut strings, &sample_calls()).unwrap();
     type_facts::add_to(&mut builder, &mut strings, &sample_type_facts()).unwrap();
     resumes::add_to(&mut builder, &mut strings, &sample_resumes()).unwrap();

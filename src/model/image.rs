@@ -417,13 +417,8 @@ fn encode_strings_before_types<'a>(
         },
     )?;
     let phase = crate::span!("image.encode_variables");
-    crate::image::variables::add_to(builder, strings, &variables)?;
+    crate::image::variables::add_to(builder, strings, variables)?;
     drop(phase);
-    let records = variables.objects.len()
-        + variables.functions.len()
-        + variables.globals.len()
-        + variables.procedures.len();
-    free(variables, records);
     crate::image::calls::add_to(builder, strings, &metadata.calls)?;
     crate::image::type_facts::add_to(builder, strings, &metadata.type_facts)?;
     crate::image::resumes::add_to(builder, strings, &metadata.resumes)?;

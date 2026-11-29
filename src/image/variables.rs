@@ -703,10 +703,8 @@ const VARIABLE_KINDS: [VariableKind; 5] = [
 pub fn add_to(
     builder: &mut Builder<'_>,
     strings: &mut StringsBuilder,
-    variables: &Variables,
+    mut variables: Variables,
 ) -> Result<(), TooMany> {
-    use rayon::prelude::*;
-
     let mut encoder = Encoder::default();
     let lists_of_ranges = variables
         .objects
@@ -724,31 +722,27 @@ pub fn add_to(
                 .collect::<Result<Vec<_>, TooMany>>()
         },
     );
-    let (ranges, spans) = pooled?;
+    drop(lists_of_ranges);
+    let (ranges, mut spans) = pooled?;
     let ids = ids?;
-    let (object_spans, function_spans) = spans.split_at(variables.objects.len());
+    let function_spans = spans.split_off(variables.objects.len());
 
-    let scopes = variables
-        .objects
-        .par_iter()
-        .zip(object_spans)
-        .zip(&ids)
-        .map(|((object, span), ids)| object_scope(object, *span, ids))
-        .collect::<Vec<_>>();
-    let (scopes, scope_ids) = pool_scopes(&scopes)?;
-    let objects = variables
-        .objects
-        .par_iter()
-        .zip(scope_ids)
-        .zip(&ids)
-        .map(|((object, scope), ids)| object_record(object, scope, ids))
-        .collect::<Vec<_>>();
+    let (scopes, objects) = object_records(&variables.objects, spans, ids)?;
+    let offsets = keyed(
+        (0_u32..)
+            .zip(variables.objects.iter())
+            .filter_map(|(index, object)| Some((object.debug_info_offset?, index))),
+    );
+
+    // Every object is encoded now, and the rest of the seal reads none of them.
+    let records = variables.objects.len();
+    crate::model::free(std::mem::take(&mut variables.objects), records);
 
     let mut functions = Vec::with_capacity(variables.functions.len());
     let mut lists = FunctionLists::default();
 
     for (function, span) in variables.functions.iter().zip(function_spans) {
-        functions.push(encode_function(strings, &mut lists, function, *span)?);
+        functions.push(encode_function(strings, &mut lists, function, span)?);
     }
 
     let starts = function_starts(&variables.functions)?;
@@ -757,11 +751,6 @@ pub fn add_to(
             .go_entries
             .iter()
             .map(|(address, function)| (address.get(), *function)),
-    );
-    let offsets = keyed(
-        (0_u32..)
-            .zip(variables.objects.iter())
-            .filter_map(|(index, object)| Some((object.debug_info_offset?, index))),
     );
     let mut procedures = Vec::<DwarfProcedureRecord>::new();
     let mut sorted = variables.procedures.iter().rev().collect::<Vec<_>>();
@@ -808,7 +797,37 @@ pub fn add_to(
         .owned_table(procedures)
         .owned_table(globals);
 
+    let records = variables.functions.len() + variables.globals.len() + variables.procedures.len();
+    crate::model::free(variables, records);
     Ok(())
+}
+
+/// Encodes each object's scope and record, pooling equal scopes. Takes the
+/// spans and strings so they are freed as soon as the records are built.
+fn object_records(
+    objects: &Paged<DataObject>,
+    spans: Vec<Span<CodeRange>>,
+    ids: Vec<ObjectStrings>,
+) -> Result<(Vec<ScopeRecord>, Vec<ObjectRecord>), TooMany> {
+    use rayon::prelude::*;
+
+    let unpooled = objects
+        .par_iter()
+        .zip(spans)
+        .zip(&ids)
+        .map(|((object, span), ids)| object_scope(object, span, ids))
+        .collect::<Vec<_>>();
+    let (scopes, scope_ids) = pool_scopes(&unpooled)?;
+    drop(unpooled);
+
+    let records = objects
+        .par_iter()
+        .zip(scope_ids)
+        .zip(&ids)
+        .map(|((object, scope), ids)| object_record(object, scope, ids))
+        .collect();
+    drop(ids);
+    Ok((scopes, records))
 }
 
 #[derive(Default)]

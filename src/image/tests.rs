@@ -2732,7 +2732,15 @@ fn functions_are_found_where_their_code_holds_the_address(
     let index = input.function_index().unwrap();
     let mut builder = Builder::new(TARGET);
     let mut strings = StringsBuilder::default();
-    add_to(&mut builder, &mut strings, &input).unwrap();
+    add_to(
+        &mut builder,
+        &mut strings,
+        Variables {
+            functions: functions.clone(),
+            ..Variables::default()
+        },
+    )
+    .unwrap();
     builder.bytes(TableKind::Strings, strings.into_bytes());
 
     let empty = functions
