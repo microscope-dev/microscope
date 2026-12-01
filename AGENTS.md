@@ -48,11 +48,11 @@ Rust workspace (`src/`, `crates/microscope-data/`, `crates/microscope-test-strat
 - `src/unwind/`: stack unwinding
 - `src/profiler/`: sampling profiler
 - `crates/microscope-data/src/`: capture files (`capture/`), columnar object storage (`object/`), profile queries/diffs (`analysis/`), syscall tables (`syscalls/`, `*.gen.rs` are generated), sanitization (`sanitize/`), symbols (`symbols/`), shared view queries (`view/`)
-- Frontends: `src/cli/` (REPL), `src/dap/` (Debug Adapter Protocol), `src/web/` (server for `web/`), `src/present/` (shared formatting)
+- Frontends: `src/cli/` (REPL), `src/dap/` (Debug Adapter Protocol), `src/present/` (shared formatting)
 - `src/agent/`: remote machine agent, cloud, inventory, wire protocol
 - `src/group.rs`: multi-process groups; `src/model.rs`: core newtypes (`Pid`, `Tid`, ...); `src/protocol.rs`: shared query types
 - `src/sim/`: deterministic simulation (`just sim`); `src/tools/` + `src/bin/`: internal tools
-- `web/src/` UI, `web/test/` unit tests, `web/e2e/` Playwright
-- `tests/`: integration tests by area (`debugger/`, `dap/`, `go/`, `python/`, `node/`, `tokio/`, `web/`, `golden/`); `tests/fixtures/<lang>/` debuggee programs; `tests/support/` harness helpers
+- `web/src/` UI
+- `tests/`: integration tests by area (`debugger/`, `dap/`, `go/`, `python/`, `node/`, `tokio/`, `golden/`); `tests/fixtures/<lang>/` debuggee programs; `tests/support/` harness helpers
 - `fuzz/`, `loom/`, `proptest-regressions/`, `bench/`: fuzz targets, loom models, saved proptest cases, benchmarks
 - `sdk/`: in-process probe SDKs per language; `editors/`: VS Code and Neovim integrations; `docs/`: user docs (VitePress)

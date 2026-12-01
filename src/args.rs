@@ -5,7 +5,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 use crate::cli::DisassemblySyntax;
 use crate::cli::terminal::ColorChoice;
-use crate::{cli, dap, web};
+use crate::{cli, dap};
 
 const COMMON_FORMS: &str = "\
 Common forms:
@@ -256,9 +256,6 @@ pub enum Tool {
 
     /// Check and explain how views present program types.
     Views(ViewsArgs),
-
-    /// Serve a debugger to web browsers.
-    Web(Box<web::WebArgs>),
 
     /// Show, check, and create settings files, and trust projects.
     Config(ConfigArgs),

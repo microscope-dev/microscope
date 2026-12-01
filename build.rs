@@ -1,5 +1,4 @@
 use std::ffi::OsString;
-use std::fmt::Write as _;
 use std::hash::Hasher as _;
 use std::path::{Path, PathBuf};
 
@@ -9,32 +8,11 @@ fn main() {
     sources_digest(&manifest);
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
     bpf_programs(&manifest, &out);
-    let root = manifest.join("build/web");
-    let mut files = Vec::new();
-    if std::env::var("PROFILE").as_deref() == Ok("release") {
-        println!("cargo::rerun-if-changed={}", root.display());
-        collect(&root, &root, &mut files);
-        files.sort();
-    }
-
-    let mut table = String::from("&[\n");
-
-    for (name, path) in files {
-        writeln!(
-            table,
-            "    ({name:?}, include_bytes!({path:?}).as_slice()),"
-        )
-        .expect("writing to a string");
-    }
-
-    table.push(']');
-
-    std::fs::write(out.join("web_assets.rs"), table).expect("write the asset table");
 }
 
 fn sources_digest(manifest: &Path) {
     let mut files = Vec::new();
-    let binary_only = ["bin", "cli", "dap", "main.rs", "present", "web"];
+    let binary_only = ["bin", "cli", "dap", "main.rs", "present"];
     let mut roots = vec!["Cargo.lock".to_owned()];
 
     for entry in std::fs::read_dir(manifest.join("src"))

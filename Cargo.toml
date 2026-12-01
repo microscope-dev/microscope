@@ -106,7 +106,6 @@ serde_path_to_error = "0.1"
 thiserror = "2.0"
 wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 toml = "1.1"
 mimalloc = { version = "0.1", default-features = false }
 foldhash = "0.2"
@@ -151,17 +150,15 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 rustc-demangle = "0.1"
 
 [dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 microscope-data = { path = "crates/microscope-data", features = ["testing"] }
 microscope-test-strategies = { path = "crates/microscope-test-strategies" }
 expectrl = "0.9"
-futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 jsonschema = { version = "0.58", default-features = false }
 
 
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"
-tokio-tungstenite = "0.29"
-ts-rs = { version = "12.0.1", features = ["serde-json-impl"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }

@@ -2,7 +2,7 @@
 
 Microscope is an all-in-one observability tool for Linux `x86-64`.
 
-It combines interactive debugging, core-dump analysis, sampling profiling, and syscall tracing in a single binary. You can use it from the terminal, a browser UI, or your editor over DAP. More observability techniques are coming soon!
+It combines interactive debugging, core-dump analysis, sampling profiling, and syscall tracing in a single binary. You can use it from the terminal or your editor over DAP. More observability techniques are coming soon!
 
 ## Goals
 
@@ -14,7 +14,7 @@ It combines interactive debugging, core-dump analysis, sampling profiling, and s
 ## Support
 
 - **Platform:** Linux `x86-64`. Kernel 5.15+ with BTF is required for eBPF profiling and non-stopping syscall tracing; `ptrace` is available as an unprivileged fallback on local dev machines only (ptrace is not safe in production).
-- **Interfaces:** CLI REPL, embedded web UI (`microscope web`), and Debug Adapter Protocol (`microscope dap`) for VS Code and Neovim.
+- **Interfaces:** CLI REPL and Debug Adapter Protocol (`microscope dap`) for VS Code and Neovim.
 - **Languages and runtimes:** C, C++, Rust (with Tokio), Go, Zig, Python (CPython), and JavaScript/TypeScript (Node.js/V8), plus DWARF support for Odin, Fortran, D, Nim, and Ada.
 
 ## License
@@ -33,14 +33,12 @@ Development uses a pinned Nix shell (`./scripts/dev.sh`) and [`just`](https://gi
 
 ```sh
 ./scripts/dev.sh
-just web-build
 cargo build --release --bin microscope
 ```
 
-This builds `./target/release/microscope` with the web UI embedded. To build a static `musl` binary instead:
+This builds `./target/release/microscope`. To build a static `musl` binary instead:
 
 ```sh
-just web-build
 just build-static release
 ```
 
@@ -128,41 +126,17 @@ microscope -p 1234                 # attach by PID or process name
 microscope --core core.1234 ./target/debug/rg
 ```
 
-#### Browser UI
-
-Open the web workbench on a program:
-
-```sh
-microscope web ./target/debug/rg -- -j1 "fn search" crates/core/main.rs
-```
-
-![Step debugger in microscope web](docs/public/images/step-debugger.png)
-
-Inspect program data with built-in or custom visualizers defined in `.views` files (for example, rendering a C++ `Mesh` from memory):
-
-```sh
-microscope web --views tests/fixtures/cpp/mesh/mesh.views build/test-programs/mesh
-```
-
-![3D mesh visualizer in microscope web](docs/public/images/visualizer-mesh.png)
-
 #### Profiling and syscalls
 
-Record a CPU/off-CPU profile and explore the thread lanes and flame graph:
+Record a CPU/off-CPU profile and inspect the call tree:
 
 ```sh
 microscope record -o rg.usprof -- ./target/debug/rg "fn search" crates/
 microscope report rg.usprof --tree
-microscope web rg.usprof
 ```
 
-![CPU and off-CPU profile in microscope web](docs/public/images/profile.png)
-
-Record syscalls and open the **Kernel** tab to inspect call summaries, timelines, and latency heatmaps:
+Record syscalls:
 
 ```sh
 microscope record --syscalls calls -o rg-syscalls.usprof -- ./target/debug/rg "fn search" crates/
-microscope web rg-syscalls.usprof
 ```
-
-![Syscall summary and latency heatmap in microscope web](docs/public/images/syscalls-heatmap.png)

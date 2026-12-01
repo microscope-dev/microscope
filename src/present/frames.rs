@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use microscope::{
-    Backtrace, CodeRole, FrameKind, ModuleImage, SourceLanguage, StackFrame, StackSegment,
-};
+use microscope::{Backtrace, CodeRole, FrameKind, ModuleImage, StackFrame, StackSegment};
 
 use crate::cli::format;
 
@@ -86,30 +84,6 @@ pub fn unfollowed(note: &microscope::Unfollowed, driver: &str) -> String {
             note.reason
         ),
     }
-}
-
-pub fn language(frame: &StackFrame) -> Option<(&'static str, &'static str)> {
-    let language = frame
-        .recorded
-        .as_ref()
-        .map(|recorded| recorded.language)
-        .or_else(|| frame.function.as_ref().map(|function| function.language))?;
-    Some(match language {
-        SourceLanguage::C => ("c", "C"),
-        SourceLanguage::Cpp => ("c++", "C++"),
-        SourceLanguage::Rust => ("rs", "Rust"),
-        SourceLanguage::Go => ("go", "Go"),
-        SourceLanguage::Zig => ("zig", "Zig"),
-        SourceLanguage::Odin => ("odin", "Odin"),
-        SourceLanguage::Fortran => ("f", "Fortran"),
-        SourceLanguage::D => ("d", "D"),
-        SourceLanguage::Nim => ("nim", "Nim"),
-        SourceLanguage::Ada => ("ada", "Ada"),
-        SourceLanguage::Python => ("py", "Python"),
-        SourceLanguage::JavaScript => ("js", "JavaScript"),
-        SourceLanguage::TypeScript => ("ts", "TypeScript"),
-        _ => return None,
-    })
 }
 
 #[expect(

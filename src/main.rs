@@ -16,7 +16,6 @@ mod cli;
 mod dap;
 mod present;
 mod termination;
-mod web;
 
 use std::process::ExitCode;
 
@@ -48,13 +47,6 @@ fn main() -> ExitCode {
         .is_some_and(|command| command == "dap-launcher")
     {
         return dap::launcher::run(std::env::args_os().skip(1));
-    }
-
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|command| command == web::terminal::HELPER)
-    {
-        return web::terminal::run_helper(std::env::args_os().skip(2));
     }
 
     if std::env::args_os()
@@ -113,10 +105,6 @@ fn start_flight_recording() {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "dispatches CLI subcommands and runs the interactive debugger session"
-)]
 async fn async_main() -> ExitCode {
     let args = parse_args();
     if let Err(error) =
@@ -128,17 +116,6 @@ async fn async_main() -> ExitCode {
     match &args.tool {
         Some(Tool::Dap(dap_args)) => {
             let code = match dap::run(dap_args).await {
-                Ok(()) => 0,
-                Err(error) => {
-                    eprintln!("error: {error:#}");
-                    1
-                }
-            };
-
-            std::process::exit(code);
-        }
-        Some(Tool::Web(web_args)) => {
-            let code = match web::run(web_args).await {
                 Ok(()) => 0,
                 Err(error) => {
                     eprintln!("error: {error:#}");

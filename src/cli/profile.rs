@@ -138,8 +138,8 @@ pub struct RecordArgs {
 
     /// Record without end into DIR, as a segment file every --segment,
     /// each a complete profile of its span, deleting segments older than
-    /// --keep. SIGUSR2 ends a segment early. `microscope report DIR` and
-    /// `microscope web DIR` read them as one profile.
+    /// --keep. SIGUSR2 ends a segment early. `microscope report DIR` reads
+    /// them as one profile.
     #[arg(long, value_name = "DIR", conflicts_with_all = ["window", "output"])]
     continuous: Option<PathBuf>,
 
@@ -269,14 +269,12 @@ pub struct ReportArgs {
     #[arg(long)]
     lines: bool,
 
-    /// Count each inlined function as part of the function it was inlined
-    /// into, as the web UI's "functions, inlines folded" does.
+    /// Count each inlined function as part of the function it was inlined into.
     #[arg(long, conflicts_with = "lines")]
     fold_inlines: bool,
 
     /// With --tree, nest each function's callers under it, out to the
-    /// outermost frame, as the web UI's "Inverted" does: with --focus, the
-    /// callers of that function only.
+    /// outermost frame: with --focus, the callers of that function only.
     #[arg(long, requires = "tree", conflicts_with = "base")]
     invert: bool,
 

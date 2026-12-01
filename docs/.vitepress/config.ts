@@ -26,7 +26,6 @@ export default defineConfig({
         items: [
           { text: "Getting started", link: "/getting-started" },
           { text: "Debugging", link: "/debugging" },
-          { text: "Browser", link: "/browser" },
           { text: "Editors", link: "/editors" },
           { text: "Profiling", link: "/profiling" },
         ],

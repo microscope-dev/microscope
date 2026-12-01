@@ -51,8 +51,6 @@ settle   src/backend/linux/tracer.rs                  thread::sleep(std::time::D
 poll     src/profiler/collector.rs                    std::thread::sleep(std::time::Duration::from_millis(1));
 poll     src/profiler/session.rs                      std::thread::sleep(Duration::from_micros(100));
 workload src/profiler/session.rs                      std::thread::sleep(Duration::from_millis(30));
-parked   src/web/picker.rs                            .any(|process| process.pid == pid && process.command == "sleep 30")
-parked   src/web/picker.rs                            assert_eq!(found.command, "sleep 30");
 poll     tests/agent.rs                               std::thread::sleep(Duration::from_millis(50));
 poll     tests/debugger/group.rs                      std::thread::sleep(Duration::from_millis(1));
 poll     tests/debugger/group.rs                      tokio::time::sleep(Duration::from_millis(1)).await;
@@ -113,19 +111,10 @@ poll     tests/python/session.rs                      tokio::time::sleep(Duratio
 poll     tests/python/session.rs                      tokio::time::sleep(Duration::from_millis(20)).await;
 poll     tests/support/mod.rs                         std::thread::sleep(Duration::from_millis(1));
 poll     tests/support/mod.rs                         tokio::time::sleep(Duration::from_millis(1)).await;
-poll     tests/support/web.rs                         std::thread::sleep(Duration::from_millis(10));
 poll     tests/syscalls.rs                            std::thread::sleep(Duration::from_millis(10));
 workload tests/syscalls.rs                            std::thread::sleep(Duration::from_millis(200));
 workload tests/syscalls.rs                            std::thread::sleep(Duration::from_millis(250));
 poll     tests/tokio/soak.rs                          tokio::time::sleep(Duration::from_millis(5)).await;
-poll     tests/web/terminal.rs                        std::thread::sleep(Duration::from_millis(10));
-deadline web/e2e/server.ts                            const timer = setTimeout(
-deadline web/e2e/services.ts                          const timer = setTimeout(() => reject(new Error(`mock-idp never listened: ${log}`)), 10_000);
-deadline web/e2e/services.ts                          const timer = setTimeout(() => reject(new Error(`services never listened: ${log}`)), 10_000);
-poll     web/e2e/services.ts                          setTimeout(wake, left);
-workload web/test/live.test.tsx                       setTimeout(() => {
-workload web/test/sandbox.test.tsx                    "microscope.draw(() => { setTimeout(() => { throw new Error('later'); }); return new Promise(() => {}); });",
-workload web/test/sandbox.test.tsx                    "microscope.draw((input) => new Promise((resolve) => setTimeout(() => resolve(microscope.picture({ width: 1, height: 1, shapes: [] })), 300)));",
 LIST
 
 failed=0
@@ -160,7 +149,7 @@ done < <(
     done
   }
 
-  git ls-files -z --cached --others --exclude-standard -- tests web/test web/e2e editors ':!:tests/fixtures/build/' \
+  git ls-files -z --cached --others --exclude-standard -- tests editors ':!:tests/fixtures/build/' \
     | existing \
     | xargs -0 grep -nHE "$pattern" || true
 

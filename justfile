@@ -8,13 +8,13 @@ test_features := "tools,ring-lease,bpf-faults"
 
 decoding_fuzz_targets := "disassembly dispatch elf-symbols dwarf-load jit-code runtime-go runtime-tokio runtime-python runtime-node"
 
-js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
+js_files := "web/src web/*.ts web/*.json editors/vscode views/visualizers"
 
 default: check
 
-check: lint test miri loom web-test docs
+check: lint test miri loom web-lint docs
 
-all: check props fuzz-replay (miri-seeds "0..64") (loom "4") loom-mutants web-props web-e2e stress sim bench-smoke (audit-bin "debug") test-bpf-if-installed
+all: check props fuzz-replay (miri-seeds "0..64") (loom "4") loom-mutants stress sim bench-smoke (audit-bin "debug") test-bpf-if-installed
 
 [script("bash", "-euo", "pipefail")]
 dev *ARGS="":
@@ -41,7 +41,7 @@ build-debug *ARGS="":
     cargo build --profile test --config 'profile.test.package.microscope.debug=2' {{ARGS}}
 
 [script]
-build-static PROFILE="debug" *ARGS: web-build
+build-static PROFILE="debug" *ARGS:
     unset RUSTFLAGS
     cargo auditable build --target x86_64-unknown-linux-musl --bin microscope \
         --profile "$([[ "$1" == debug ]] && echo dev || echo "$1")" "${@:2}"
@@ -256,29 +256,13 @@ web-build: web-deps
     find build/web -mindepth 1 -type d -empty -delete
     rm -rf build/web-next
 
-web-test *ARGS: web-lint
-    cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web && ./node_modules/.bin/vitest run "$@"
-
 web-lint: web-deps
     web/node_modules/.bin/oxlint {{ js_files }}
     web/node_modules/.bin/oxfmt --check {{ js_files }}
+    cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web
 
 web-fmt: web-deps
     web/node_modules/.bin/oxfmt {{ js_files }}
-
-web-watch: web-deps
-    cd web && ./node_modules/.bin/vitest --project unit --project browser
-
-web-props CASES="10000": web-deps
-    cd web && PROPTEST_CASES="$1" ./node_modules/.bin/vitest run --project unit
-    cd web && PROPTEST_CASES="$(( $1 / 5 ))" ./node_modules/.bin/vitest run --project browser test/docking.test.tsx
-
-web-e2e *ARGS: web-build build-test-programs
-    cargo build --quiet --profile test --features {{test_features}}
-    cd web && MICROSCOPE_CACHE_DIR="$PWD/../target/image-cache" ./node_modules/.bin/playwright test "$@"
-
-web-transcripts: build-test-programs
-    MICROSCOPE_WEB_TRANSCRIPTS="$PWD/web/test/transcripts" cargo nextest run --features {{test_features}} --test web
 
 golden-record NAME:
     ./scripts/golden.sh record "$1"
@@ -394,15 +378,3 @@ uat-nvim NVIM_DAP DIR="target/uat": build
     rm -f "$2"/nvim-*.log
     PATH="$PWD/target/debug:$PATH" nvim --headless --clean -l editors/nvim/uat.lua "$1" "$PWD" "$2"
     sed -i "s#$PWD#\${root}#g" "$2"/nvim-*.log
-
-web-shot *PROGRAM: web-build build-test-programs
-    cargo build --quiet --profile test
-    cd web && node e2e/shots.ts "$@"
-
-web-bench ROUNDS="5": web-build build-test-programs
-    cargo build --quiet --release
-    cd web && MICROSCOPE_WEB_BINARY="$PWD/../target/release/microscope" MICROSCOPE_CACHE_DIR="$PWD/../target/image-cache" node e2e/bench.ts "{{ROUNDS}}"
-
-web-probe PROGRAM *STEPS: web-build
-    cargo build --quiet --profile test
-    cd web && MICROSCOPE_CACHE_DIR="$PWD/../target/image-cache" node e2e/probe.ts "$(realpath "../$1")" "${@:2}"

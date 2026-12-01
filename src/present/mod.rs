@@ -3,7 +3,6 @@ pub mod complete;
 mod completing;
 pub mod debug_information;
 pub mod frames;
-pub mod python_files;
 pub mod syscalls;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,22 +67,12 @@ pub struct Details {
 
     pub memory: Option<u64>,
 
-    pub memory_bytes: Option<u64>,
-
-    pub stored: bool,
-
-    pub text_bytes: Option<u64>,
-
     pub editable: bool,
     pub constant: bool,
 
     pub text_view: bool,
 
     pub aggregate: bool,
-
-    pub drawings: Vec<Arc<str>>,
-
-    pub detail: Option<Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -110,18 +99,6 @@ pub enum Listed {
     Truncated(String),
 }
 
-#[must_use]
-pub fn drawings(presentation: &microscope::Presentation) -> Vec<Arc<str>> {
-    let mut names = Vec::<Arc<str>>::new();
-    for visualizer in presentation.visualizers.iter() {
-        if !names.contains(&visualizer.renderer.name) {
-            names.push(Arc::clone(&visualizer.renderer.name));
-        }
-    }
-
-    names
-}
-
 #[derive(Debug, Clone, Copy)]
 pub struct Window {
     pub start: u64,
@@ -137,12 +114,6 @@ pub enum Filter {
 }
 
 impl Window {
-    pub const ALL: Self = Self {
-        start: 0,
-        count: u64::MAX,
-        filter: None,
-    };
-
     pub fn slice<T>(self, items: impl Iterator<Item = T>) -> impl Iterator<Item = T> {
         items
             .skip(usize::try_from(self.start).unwrap_or(usize::MAX))
@@ -213,7 +184,6 @@ impl Presenter<'_> {
                 value,
                 dereference,
                 children,
-                text,
                 presentation,
                 ..
             } => {
@@ -244,33 +214,12 @@ impl Presenter<'_> {
                     _ => None,
                 };
 
-                let stored_bytes = match (value, source) {
-                    (VariableValue::Address(_), _) => None,
-                    (_, VariableValueSource::Memory(_)) => {
-                        item.type_info.and_then(|info| info.byte_size)
-                    }
-                    _ => None,
-                };
-                let memory_bytes = match value {
-                    VariableValue::Address(_) => text.as_deref().and_then(|text| text.extent),
-                    _ => stored_bytes,
-                };
-
-                let text_bytes = stored_bytes.and_then(|size| {
-                    text.as_deref()
-                        .and_then(|text| text.extent)
-                        .filter(|extent| *extent < size)
-                });
-
                 let whole = item.path.as_ref().is_some_and(Expression::is_name);
 
                 Some(Details {
                     expand,
                     code,
                     memory,
-                    memory_bytes,
-                    stored: stored_bytes.is_some(),
-                    text_bytes,
                     editable: editable(source, value, context, whole, item.path.is_some()),
                     constant: matches!(source, VariableValueSource::Constant),
                     text_view: presented
@@ -281,8 +230,6 @@ impl Presenter<'_> {
                             | VariableValue::Union
                             | VariableValue::Variant { .. }
                     ),
-                    drawings: presented.map_or_else(Vec::new, drawings),
-                    detail: presented.and_then(|presentation| presentation.detail.clone()),
                 })
             }
             _ => None,
@@ -708,14 +655,6 @@ pub const SCOPES: [(VariableKind, &str); 6] = [
     (VariableKind::Global, "Global"),
     (VariableKind::Unnamed, "Unnamed locals"),
 ];
-
-pub fn unnamed_reason(snapshot: &VariableSnapshot, kind: VariableKind) -> Option<&str> {
-    snapshot
-        .variables
-        .iter()
-        .filter(|variable| in_scope(kind, variable.kind))
-        .find_map(|variable| variable.unnamed.as_deref())
-}
 
 pub fn in_scope(scope: VariableKind, kind: VariableKind) -> bool {
     kind == scope

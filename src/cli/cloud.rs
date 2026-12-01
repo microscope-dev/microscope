@@ -13,20 +13,12 @@ use serde::{Deserialize, Serialize};
 
 use super::auth::http_agent;
 
-pub const DEFAULT_SERVER: &str = "https://microscope.dev";
 pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
 pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct WhoamiResponse {
-    pub username: String,
-    pub email: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct OrgRef {
     pub id: i64,
-    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -34,9 +26,6 @@ pub struct ApiProject {
     pub id: i64,
     pub name: String,
     pub org: Option<OrgRef>,
-    pub permission: String,
-    #[serde(default)]
-    pub is_unassigned: bool,
 }
 
 impl ApiProject {
@@ -44,23 +33,6 @@ impl ApiProject {
     pub fn org_id(&self) -> Option<i64> {
         self.org.as_ref().map(|o| o.id)
     }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DeviceLoginStart {
-    pub poll_token: String,
-    pub user_code: String,
-    pub verify_url: String,
-    pub expires_in_secs: u64,
-    pub poll_interval_ms: u64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct DeviceLoginPoll {
-    pub status: String,
-    pub token: Option<String>,
-    pub username: Option<String>,
-    pub email: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -128,15 +100,6 @@ struct CommitRequest<'a> {
     name: &'a str,
 }
 
-#[must_use]
-pub fn default_server_url() -> String {
-    std::env::var(credentials::SERVER_ENV)
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_SERVER.to_owned())
-}
-
 pub fn resolve_target(
     server_arg: Option<&str>,
     token_arg: Option<&str>,
@@ -201,20 +164,6 @@ pub fn resolve_target_with(
     Ok((server, token.trim().to_owned()))
 }
 
-pub fn fetch_whoami(agent: &ureq::Agent, server: &Server, token: &str) -> Result<WhoamiResponse> {
-    let mut resp = agent
-        .get(server.url("/api/cli/whoami"))
-        .header("authorization", &format!("Bearer {token}"))
-        .call()
-        .context("could not reach Microscope server")?;
-    let status = resp.status().as_u16();
-    let text = read_body(&mut resp, 64 * 1024);
-    if status != 200 {
-        bail!("authentication failed ({status}): {}", extract_error(&text));
-    }
-    serde_json::from_str(&text).context("unexpected /api/cli/whoami response")
-}
-
 pub fn fetch_projects(
     agent: &ureq::Agent,
     server: &Server,
@@ -234,73 +183,6 @@ pub fn fetch_projects(
         );
     }
     serde_json::from_str(&text).context("unexpected /api/projects response")
-}
-
-pub fn start_device_login(agent: &ureq::Agent, server: &Server) -> Result<DeviceLoginStart> {
-    #[derive(Serialize)]
-    struct StartReq {
-        label: String,
-    }
-    let hostname = std::fs::read_to_string("/etc/hostname")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "workstation".to_owned());
-    let body = serde_json::to_vec(&StartReq { label: hostname })?;
-    let mut resp = agent
-        .post(server.url("/api/cli/login/start"))
-        .header("content-type", "application/json")
-        .send(&body)
-        .context("could not start sign-in")?;
-    let status = resp.status().as_u16();
-    let text = read_body(&mut resp, 64 * 1024);
-    if status != 200 && status != 201 {
-        bail!(
-            "server refused sign-in ({status}): {}",
-            extract_error(&text)
-        );
-    }
-    let mut started: DeviceLoginStart =
-        serde_json::from_str(&text).context("unexpected login start response")?;
-    if started.verify_url.starts_with('/') {
-        started.verify_url = server.url(&started.verify_url);
-    }
-    Ok(started)
-}
-
-pub fn poll_device_login(
-    agent: &ureq::Agent,
-    server: &Server,
-    poll_token: &str,
-) -> Result<DeviceLoginPoll> {
-    #[derive(Serialize)]
-    struct PollReq<'a> {
-        poll_token: &'a str,
-    }
-    let body = serde_json::to_vec(&PollReq { poll_token })?;
-    let mut resp = agent
-        .post(server.url("/api/cli/login/poll"))
-        .header("content-type", "application/json")
-        .send(&body)
-        .context("could not check sign-in status")?;
-    let status = resp.status().as_u16();
-    let text = read_body(&mut resp, 64 * 1024);
-    if status != 200 {
-        bail!("sign-in check failed ({status}): {}", extract_error(&text));
-    }
-    let polled: DeviceLoginPoll =
-        serde_json::from_str(&text).context("unexpected login poll response")?;
-    if polled.status == "approved"
-        && let Some(token) = polled.token.clone()
-    {
-        credentials::save(&Credentials {
-            server: server.origin().to_owned(),
-            token,
-            username: polled.username.clone(),
-            email: polled.email.clone(),
-        })?;
-    }
-    Ok(polled)
 }
 
 pub fn build_sanitizer(policy: &SanitizerPolicyDirective, project_name: &str) -> Result<Sanitizer> {

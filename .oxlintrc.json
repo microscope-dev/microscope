@@ -23,7 +23,6 @@
     "reportUnusedDisableDirectives": "error"
   },
   "env": { "es2024": true },
-  "ignorePatterns": ["web/src/protocol.gen.ts", "web/src/vendor/"],
   "rules": {
     "eqeqeq": "error",
     "no-console": "error",
@@ -45,39 +44,12 @@
   },
   "overrides": [
     { "files": ["web/src/**"], "env": { "browser": true } },
-    {
-      "files": ["web/test/**", "web/e2e/**", "web/*.ts"],
-      "env": { "browser": true, "node": true }
-    },
-    {
-      "files": ["web/test/**", "web/e2e/**", "editors/vscode/test/**"],
-      "rules": {
-
-        "no-await-in-loop": "off"
-      }
-    },
-    {
-
-      "files": [
-        "web/e2e/bench.ts",
-        "web/e2e/probe.ts",
-        "web/e2e/shots.ts",
-        "editors/vscode/test/uat.js"
-      ],
-      "rules": { "no-console": "off" }
-    },
-    {
-      "files": ["web/test/**"],
-      "plugins": ["vitest"],
-      "rules": {
-
-
-        "vitest/no-conditional-in-test": "off"
-      }
-    },
+    { "files": ["web/*.ts"], "env": { "browser": true, "node": true } },
+    { "files": ["editors/vscode/test/**"], "rules": { "no-await-in-loop": "off" } },
+    { "files": ["editors/vscode/test/uat.js"], "rules": { "no-console": "off" } },
     { "files": ["editors/vscode/**"], "env": { "node": true, "commonjs": true } },
     {
-      "files": ["views/visualizers/**", "web/e2e/visualizers/**"],
+      "files": ["views/visualizers/**"],
       "env": { "worker": true },
       "globals": { "microscope": "readonly" }
     }

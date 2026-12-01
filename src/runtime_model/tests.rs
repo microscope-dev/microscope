@@ -123,7 +123,6 @@ fn languages_stay_at_their_seams() {
         "cli",
         "dap",
         "eval",
-        "web",
         "present",
         "runtime_model",
         "unwind",
