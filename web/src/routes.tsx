@@ -7,6 +7,10 @@ import { useRuntime } from "./runtime";
 // Each product area is its own chunk, so the shell's first load stays inside the JS budget.
 const ProfilerHub = lazy(() => import("./pages/ProfilerHub"), { export: "ProfilerHub" });
 const WorkspaceFrame = lazy(() => import("./pages/Workspace"), { export: "WorkspaceFrame" });
+const DebugWorkspace = lazy(() => import("./debugger/DebugWorkspace"), {
+  export: "DebugWorkspace",
+});
+const StartPage = lazy(() => import("./debugger/StartPage"), { export: "StartPage" });
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();
@@ -27,7 +31,7 @@ const page = (title: string, epic: number) => () => <Placeholder title={title} e
 
 function DebugSession() {
   const params = useParams<{ session: string }>();
-  return <WorkspaceFrame kind="debugger" title={`Debug session ${params.session}`} />;
+  return <DebugWorkspace session={params.session} />;
 }
 
 function ProfilerWorkspace(props: { what: string }) {
@@ -59,7 +63,7 @@ export const routes = defineRoutes([
   { path: "/app/join", component: page("Join a session", 6) },
 
   { path: "/app/debug", component: () => <Redirect to="/app/debug/start" /> },
-  { path: "/app/debug/start", component: page("Start debugging", 3) },
+  { path: "/app/debug/start", component: StartPage },
   { path: "/app/debug/s/:session", component: DebugSession },
 
   { path: "/app/profiler", component: ProfilerHub },

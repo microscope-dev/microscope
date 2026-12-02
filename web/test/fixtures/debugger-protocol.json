@@ -8,6 +8,7 @@
       "capabilities": { "supportsReadMemoryRequest": true },
       "status": "stopped",
       "stop": { "reason": "breakpoint", "threadId": 1 },
+      "process": { "name": "/bin/app", "startMethod": "launch", "systemProcessId": 42 },
       "links": {
         "control": "http://127.0.0.1:7341/app/debug/s/local?token=c-1",
         "view": "http://127.0.0.1:7341/app/debug/s/local?token=v-2"
@@ -21,6 +22,7 @@
       "capabilities": null,
       "status": "idle",
       "stop": null,
+      "process": null,
       "links": null
     },
     "success": {

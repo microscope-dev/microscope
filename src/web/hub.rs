@@ -101,6 +101,8 @@ struct State {
     capabilities: Value,
     status: Status,
     stop: Value,
+    /// The last `process` event, so pages that join later know what runs.
+    process: Value,
 }
 
 #[derive(Clone)]
@@ -119,6 +121,7 @@ impl Hub {
             capabilities: Value::Null,
             status: Status::Idle,
             stop: Value::Null,
+            process: Value::Null,
         })));
         hub.with(|state| hub.begin_session(state));
         hub
@@ -142,6 +145,7 @@ impl Hub {
         state.routes.insert(seq, Route::Capabilities);
         state.status = Status::Idle;
         state.stop = Value::Null;
+        state.process = Value::Null;
         state.capabilities = Value::Null;
         // Queued at once, so no request can reach the session before it.
         let _ = session.queue(seq, "initialize", initialize());
@@ -178,8 +182,8 @@ impl Hub {
         Ok(answered)
     }
 
-    /// Loads the program given on the command line, leaving it for a page's
-    /// `configurationDone` to run. Fails if it cannot be loaded.
+    /// Loads a program, leaving it for a page's `configurationDone` to run.
+    /// Fails if it cannot be loaded.
     pub async fn load(&self, command: &str, arguments: Value) -> Result<()> {
         let mut loaded = self.ask(command, arguments).await?;
         // A load that works is not answered until `configurationDone`; one
@@ -198,8 +202,46 @@ impl Hub {
             Ok(Ok(_)) | Err(oneshot::error::TryRecvError::Empty) => {}
         }
 
-        self.with(|state| state.status = Status::Loaded);
+        self.with(|state| {
+            state.status = Status::Loaded;
+            broadcast(
+                state,
+                &event("microscope/status", &json!({"status": Status::Loaded})),
+            );
+        });
+
+        // A process or core already exists, so there is nothing to start: run the
+        // configuration, which stops an attached process (with stopOnEntry) or
+        // reports a core's signal, and pages land on a program to inspect.
+        if command == "attach" {
+            let done = self.ask("configurationDone", json!({})).await?;
+            done.await
+                .map_err(|_| anyhow!("the debug session ended while attaching"))?
+                .map_err(|message| anyhow!(message))?;
+        }
         Ok(())
+    }
+
+    /// A page's launch or attach. DAP answers those only after
+    /// `configurationDone`, so the page could not tell a slow load from one
+    /// that worked; the hub answers once the program is loaded instead, the
+    /// way it loads one given on the command line.
+    async fn start(&self, client: u64, id: u32, command: &str, arguments: Value) {
+        let Some(role) = self.with(|state| state.pages.get(&client).map(|page| page.role)) else {
+            return;
+        };
+        let answer = match permitted(role, command, &arguments) {
+            Err(reason) => failure(id, command, "refused", &reason),
+            Ok(()) => match self.load(command, arguments).await {
+                Ok(()) => success(id, command, &json!({}), None),
+                Err(error) => failure(id, command, "failed", &format!("{error:#}")),
+            },
+        };
+        self.with(|state| {
+            if let Some(page) = state.pages.get_mut(&client) {
+                send(page, Frame::Text(answer.to_string()));
+            }
+        });
     }
 
     async fn pump(&self, mut messages: mpsc::Receiver<Outgoing>, refuser: Refuser) {
@@ -267,6 +309,13 @@ impl Hub {
                     session.cancel(*seq);
                 }
             }),
+            FromPage::Request {
+                id,
+                command,
+                arguments,
+            } if command == "launch" || command == "attach" => {
+                self.start(client, id, &command, arguments).await;
+            }
             FromPage::Request {
                 id,
                 command,
@@ -360,9 +409,17 @@ fn route(state: &mut State, message: Outgoing) {
                     state.status = Status::Stopped;
                     state.stop = body.clone();
                 }
-                "continued" | "process" => {
+                "continued" => {
                     state.status = Status::Running;
                     state.stop = Value::Null;
+                }
+                // A core dump's process never runs; it stays stopped at its signal.
+                "process" => {
+                    state.process = body.clone();
+                    if body.get("coreDump") != Some(&Value::Bool(true)) {
+                        state.status = Status::Running;
+                        state.stop = Value::Null;
+                    }
                 }
                 "exited" | "terminated" => {
                     state.status = Status::Ended;
@@ -473,6 +530,7 @@ fn hello(client: u64, role: Role, version: &str, state: &State, links: Value) ->
         "capabilities": state.capabilities,
         "status": state.status,
         "stop": state.stop,
+        "process": state.process,
         "links": if role == Role::Control { links } else { Value::Null },
     })
 }
@@ -652,6 +710,7 @@ mod tests {
             capabilities: Value::Null,
             status: Status::Idle,
             stop: Value::Null,
+            process: Value::Null,
         }
     }
 
@@ -674,6 +733,7 @@ mod tests {
         state.capabilities = json!({"supportsReadMemoryRequest": true});
         state.status = Status::Stopped;
         state.stop = json!({"reason": "breakpoint", "threadId": 1});
+        state.process = server["hello"]["process"].clone();
         let links = server["hello"]["links"].clone();
 
         let (sender, mut control) = mpsc::channel(QUEUE);
@@ -687,6 +747,7 @@ mod tests {
         state.capabilities = Value::Null;
         state.status = Status::Idle;
         state.stop = Value::Null;
+        state.process = Value::Null;
         let (sender, mut viewer) = mpsc::channel(QUEUE);
         join(&mut state, Role::View, links, "0.1.0", sender);
         assert_eq!(texts(&mut viewer)[0], server["viewerHello"]);

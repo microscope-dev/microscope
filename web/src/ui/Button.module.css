@@ -20,8 +20,11 @@
   background: var(--bg-hover);
 }
 
+/* Every variant, primary included, drops its fill so it does not look clickable. */
 .button:disabled,
 .button[aria-disabled="true"] {
+  border-color: var(--border-subtle);
+  background: var(--bg-surface);
   color: var(--ink-subtle);
   cursor: not-allowed;
 }

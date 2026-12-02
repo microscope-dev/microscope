@@ -1304,6 +1304,12 @@ impl Session {
         if let Some(process) = process.filter(|_| target.handle.core_dump().is_none()) {
             body["systemProcessId"] = process.get().into();
         }
+        // Not DAP: tells microscope web the program can be read but never run.
+        if target.handle.core_dump().is_some()
+            && let Some(fields) = body.as_object_mut()
+        {
+            fields.insert("coreDump".into(), true.into());
+        }
 
         self.client.event("process", body).await?;
 

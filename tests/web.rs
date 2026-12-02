@@ -609,18 +609,54 @@ fn the_launcher_starts_a_program_and_starts_over_when_it_ends() {
     let mut page = web.control();
     assert_eq!(page.hello["status"], "idle");
 
-    // A launch is answered once configuration is done.
-    let launch = page.send("launch", json!({"program": fixture("basic")}));
+    // A launch is answered once the program is loaded, before it runs, and every page hears it.
+    let mut viewer = web.page(&web.view.clone());
+    page.ok("launch", json!({"program": fixture("basic")}));
+    let loaded = viewer.event("microscope/status", |_| true);
+    assert_eq!(loaded["body"]["status"], "loaded");
+    assert_eq!(web.control().hello["status"], "loaded");
     page.stop_in("breakpoint_target");
-    assert_eq!(page.answer(launch)["success"], true);
 
     page.ok("disconnect", json!({"terminateDebuggee": true}));
     page.event("microscope/sessionEnded", |_| true);
 
-    // A fresh session takes the next program.
-    let launch = page.send("launch", json!({"program": fixture("basic")}));
+    // A fresh session takes the next program, and a bad one fails at once with the reason.
+    let missing = page.send("launch", json!({"program": "/no/such/program"}));
+    let failed = page.answer(missing);
+    assert_eq!(failed["success"], false);
+    assert!(
+        failed["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("/no/such/program")),
+        "{failed}"
+    );
+    page.ok("launch", json!({"program": fixture("basic")}));
     page.stop_in("breakpoint_target");
-    assert_eq!(page.answer(launch)["success"], true);
+
+    // A viewer may not start anything.
+    let refused = viewer.send("launch", json!({"program": fixture("basic")}));
+    assert_eq!(viewer.answer(refused)["error"], "refused");
+}
+
+#[test]
+fn only_controllers_list_processes_to_attach_to() {
+    let web = Web::start(&[]);
+    let host = web.host().to_owned();
+    let control = web.cookie(&web.control.clone());
+    let view = web.cookie(&web.view.clone());
+
+    let listed = get(&host, "/api/processes", &[("Cookie", &control)]);
+    assert!(listed.starts_with("HTTP/1.1 200"), "{listed}");
+    let body: Value =
+        serde_json::from_str(listed.split("\r\n\r\n").nth(1).expect("a body")).expect("JSON");
+    assert!(
+        body["processes"]
+            .as_array()
+            .is_some_and(|all| !all.is_empty())
+    );
+
+    assert!(get(&host, "/api/processes", &[("Cookie", &view)]).starts_with("HTTP/1.1 403"));
+    assert!(get(&host, "/api/processes", &[]).starts_with("HTTP/1.1 403"));
 }
 
 #[test]

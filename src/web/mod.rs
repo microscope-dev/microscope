@@ -4,6 +4,7 @@
 mod assets;
 mod auth;
 mod hub;
+mod processes;
 mod target;
 
 use std::ffi::OsString;
@@ -164,6 +165,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         .route("/api/ws", get(socket))
         .route("/api/captures/{index}", get(capture))
         .route("/api/source/{*path}", get(source))
+        .route("/api/processes", get(list_processes))
         .fallback(page)
         .with_state(app);
 
@@ -231,7 +233,7 @@ fn load_request(target: &Target) -> Result<Option<(&'static str, Value)>> {
             }
             Some(("launch", arguments))
         }
-        Target::Attach(pid) => Some(("attach", json!({"pid": pid}))),
+        Target::Attach(pid) => Some(("attach", json!({"pid": pid, "stopOnEntry": true}))),
         Target::Core { core, executable } => {
             let mut arguments = json!({"coreFile": utf8(core.as_os_str(), "the core dump")?});
             if let Some(executable) = executable
@@ -373,6 +375,30 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
     }
 
     app.hub.leave(client);
+}
+
+/// Lists processes to attach to. Only a controller may, since attaching is theirs to do.
+async fn list_processes(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !app.known_host(&headers) {
+        return plain(StatusCode::MISDIRECTED_REQUEST, UNKNOWN_HOST);
+    }
+    if app.role(&headers) != Some(Role::Control) {
+        return plain(
+            StatusCode::FORBIDDEN,
+            "only the link that controls the session can attach",
+        );
+    }
+    match tokio::task::spawn_blocking(processes::list).await {
+        Ok(Ok(found)) => json_response(StatusCode::OK, &json!({ "processes": found })),
+        Ok(Err(error)) => plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("could not list processes: {error}"),
+        ),
+        Err(_) => plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "listing processes failed",
+        ),
+    }
 }
 
 async fn capture(

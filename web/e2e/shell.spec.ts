@@ -184,8 +184,11 @@ test.describe("local mode", () => {
     // The drawer is taller than a phone, so its last item must be reachable by scrolling.
     const last = drawer.getByRole("button", { name: "Density: Comfortable" });
     await drawer.hover();
-    await page.mouse.wheel(0, 2000);
-    await expect(last).toBeInViewport({ ratio: 1 });
+    // Firefox caps how far one wheel event scrolls, so keep scrolling as a person would.
+    await expect(async () => {
+      await page.mouse.wheel(0, 600);
+      await expect(last).toBeInViewport({ ratio: 1, timeout: 200 });
+    }).toPass();
 
     await drawer.getByRole("link", { name: "Profiler" }).click();
     await expect(page).toHaveURL(`${local.origin}/app/profiler`);
