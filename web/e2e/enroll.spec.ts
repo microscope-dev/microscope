@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test } from "./accounts";
-import { fleetOfOne, oneMachine, runAgent } from "./agents";
+import { fleetOfOne, keyByApi, oneMachine, overviewLoaded, runAgent } from "./agents";
 import { join, orgByApi, someoneElse } from "./orgs";
 import {
   expectAccessible,
@@ -17,9 +17,12 @@ test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run
 
 const COMMAND = /^MICROSCOPE_ENROLL='(http:\/\/mse_[a-z0-9]+@[^']+)' microscope agent run$/u;
 
+const commandOf = (page: Page) =>
+  page.getByRole("group", { name: "Enroll command" }).locator("code").first();
+
 /** The MICROSCOPE_ENROLL value out of the command the page shows. */
 async function enrollFromPage(page: Page): Promise<string> {
-  const command = (await page.getByLabel("Command", { exact: true }).textContent()) ?? "";
+  const command = (await commandOf(page).textContent()) ?? "";
   const enroll = COMMAND.exec(command.trim())?.[1];
   expect(enroll, command).toBeDefined();
   return enroll ?? "";
@@ -70,6 +73,14 @@ test("add a machine: make a key, run the command, see it connect, revoke the key
       "href",
       /^\/app\/machines\/\d+$/u,
     );
+
+    // A second key waits for its own first machine, not the one that just connected.
+    await form.getByLabel("Key name").fill(unique("key "));
+    await form.getByRole("button", { name: "Make key and show the command" }).click();
+    await expect.poll(() => enrollFromPage(page)).not.toBe(enroll);
+    // Read once, not retried: the old key's state must not show even for a moment.
+    expect(await status.textContent()).toBe("Waiting for the first heartbeat…");
+    await expect(enrolled).toBeHidden();
 
     // The machine got the key's environment and tags.
     const machines = (await (
@@ -156,7 +167,12 @@ test("enrollment keys: presets from the fleet, mistakes explained, revoke with i
     await form.getByRole("button", { name: "Make key" }).click();
     await expect(page.getByRole("group", { name: "Enroll command" })).toBeVisible();
     await expect(keys).toHaveCount(2);
-    await expect(keys.first()).toContainText(/^prod \d{4}-\d\d-\d\d \d\d:\d\d:\d\d/u);
+    await form.getByRole("button", { name: "Make key" }).click();
+    await expect(keys).toHaveCount(3);
+    await expect(form.getByRole("alert")).toBeHidden();
+    const unnamed = /^prod \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [0-9a-f]{4}$/u;
+    await expect(keys.nth(0)).toHaveAttribute("aria-label", unnamed);
+    await expect(keys.nth(1)).toHaveAttribute("aria-label", unnamed);
     await expectAccessible(page);
     await page.setViewportSize(VIEWPORTS.phone);
     await expectNoHorizontalOverflow(page);
@@ -184,14 +200,25 @@ test("enrollment keys: presets from the fleet, mistakes explained, revoke with i
   }
 });
 
-test("a member cannot make keys or add machines", async ({ page, auth, browser }) => {
+test("a member cannot make, revoke, or add machines with keys", async ({ page, auth, browser }) => {
   const org = await ownedOrg(page, auth);
+  const key = await keyByApi(page, auth, org);
   const other = await someoneElse(browser, auth);
   try {
     await join(page, other.page, auth, org, other.who.username);
+    const role = overviewLoaded(other.page);
     await other.page.goto(`${auth.origin}/app/machines/keys?owner=${org}`);
+    await role;
     await expect(other.page.getByText("Only owners can make or revoke keys.")).toBeVisible();
     await expect(other.page.getByRole("form", { name: "New enrollment key" })).toBeHidden();
+    const row = other.page.locator(`#key-${key.id}`);
+    await expect(row).toBeVisible();
+    await expect(row.getByRole("button", { name: /^Revoke /u })).toBeHidden();
+    const refused = await other.page.request.post(
+      `${auth.origin}/api/fleet/keys/${key.id}/revoke`,
+      { data: { machines: true } },
+    );
+    expect(refused.status()).toBe(403);
     await other.page.goto(`${auth.origin}/app/machines/add?owner=${org}`);
     await expect(other.page.getByText(/^Only owners of .+ can add machines/u)).toBeVisible();
     const denied = await other.page.request.post(`${auth.origin}/api/fleet/keys`, {
@@ -215,4 +242,66 @@ test("add a machine to your own account, the default owner", async ({ page, auth
   await page.setViewportSize(VIEWPORTS.phone);
   await expectNoHorizontalOverflow(page);
   await expectAccessible(page);
+});
+
+test("a new key's command leaves with its owner, and once the key is revoked", async ({
+  page,
+  auth,
+}) => {
+  const org = await ownedOrg(page, auth);
+  const command = page.getByRole("group", { name: "Enroll command" });
+  for (const [path, submit] of [
+    ["keys", "Make key"],
+    ["add", "Make key and show the command"],
+  ] as const) {
+    await page.goto(`${auth.origin}/app/machines/${path}`);
+    await page.getByLabel("Owner").selectOption(String(org));
+    await expect(page).toHaveURL(`${auth.origin}/app/machines/${path}?owner=${org}`);
+    await page.getByRole("button", { name: submit }).click();
+    await expect(command).toBeVisible();
+    // Back and Forward switch owners without the picker, and the secret still goes.
+    await page.goBack();
+    await expect(page).toHaveURL(`${auth.origin}/app/machines/${path}`);
+    await expect(command).toBeHidden();
+    await page.goForward();
+    await expect(page.getByRole("button", { name: submit })).toBeVisible();
+    await expect(command).toBeHidden();
+  }
+
+  await page.goto(`${auth.origin}/app/machines/keys?owner=${org}`);
+  const name = unique("key ");
+  await page.getByLabel("Key name").fill(name);
+  await page.getByRole("button", { name: "Make key" }).click();
+  await expect(command).toContainText("mse_");
+  await page.getByRole("button", { name: `Revoke ${name}` }).click();
+  await page
+    .getByRole("dialog", { name: `Revoke ${name}?` })
+    .getByRole("button", {
+      name: "Revoke key",
+    })
+    .click();
+  await expect(page.getByRole("listitem", { name })).toContainText("revoked");
+  await expect(command).toBeHidden();
+});
+
+test("keys and add pages: back to an org you are not in after your own", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  for (const [path, own] of [
+    ["keys", page.getByRole("region", { name: "New key" })],
+    ["add", page.getByRole("form", { name: "New enrollment key" })],
+  ] as const) {
+    await page.goto(`${auth.origin}/app/machines/${path}?owner=999999999`);
+    const gone = page.getByText("You are not in this organization");
+    await expect(gone).toBeVisible();
+    // The picker names the org rather than claiming Personal, so Personal is a change.
+    await expect(page.getByLabel("Owner")).toHaveValue("999999999");
+    await page.getByLabel("Owner").selectOption("0");
+    await expect(page).toHaveURL(`${auth.origin}/app/machines/${path}`);
+    await expect(own).toBeVisible();
+    await expect(gone).toBeHidden();
+    // Your own page loaded last; it must not stand in for the org you are not in.
+    await page.goBack();
+    await expect(gone).toBeVisible();
+    await expect(own).toBeHidden();
+  }
 });

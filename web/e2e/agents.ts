@@ -99,6 +99,23 @@ export async function keyByApi(
   return { id: body.id, enroll: body.enroll_url };
 }
 
+/**
+ * Resolves once the page has read /api/fleet, which says whether you own the org, and drawn
+ * the answer. Start it before the navigation that loads it.
+ */
+export async function overviewLoaded(page: Page): Promise<void> {
+  const answer = await page.waitForResponse(
+    (response) => new URL(response.url()).pathname === "/api/fleet",
+  );
+  await answer.finished();
+  await page.evaluate(
+    () =>
+      new Promise((done) => {
+        requestAnimationFrame(done);
+      }),
+  );
+}
+
 export interface ListedMachine {
   id: number;
   hostname: string;

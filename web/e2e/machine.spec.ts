@@ -4,7 +4,7 @@ import { arch, release } from "node:os";
 import type { Page } from "@playwright/test";
 
 import { expect, signedIn, test } from "./accounts";
-import { fleetOfOne } from "./agents";
+import { fleetOfOne, overviewLoaded } from "./agents";
 import { join, someoneElse } from "./orgs";
 import { expectAccessible, expectNoHorizontalOverflow, skipServices, VIEWPORTS } from "./support";
 
@@ -34,7 +34,7 @@ test("a machine: its host, network, and capabilities, a crash event, and a link 
   auth,
 }) => {
   await page.setViewportSize(VIEWPORTS.desktop);
-  const { node, agent, machine } = await fleetOfOne(page, auth);
+  const { org, key, node, agent, machine } = await fleetOfOne(page, auth);
   try {
     const detail = (await (
       await page.request.get(`${auth.origin}/api/fleet/machines/${machine.id}`)
@@ -79,18 +79,33 @@ test("a machine: its host, network, and capabilities, a crash event, and a link 
 
     // A crash shows up as an event once the agent comes back.
     await agent.crashAndRestart();
-    await expect(async () => {
-      await page.reload();
-      await expect(page.getByRole("list", { name: "Agent events" })).toContainText(
-        "The agent stopped without saying goodbye",
-        { timeout: 500 },
-      );
-    }).toPass({ timeout: 10_000 });
+    await expect
+      .poll(
+        async () => {
+          const answer = await page.request.get(`${auth.origin}/api/fleet/machines/${machine.id}`);
+          return ((await answer.json()) as { events: { kind: string }[] }).events.map(
+            (each) => each.kind,
+          );
+        },
+        { timeout: 10_000 },
+      )
+      .toContain("agent_died");
+    await page.reload();
+    await expect(page.getByRole("list", { name: "Agent events" })).toContainText(
+      "The agent stopped without saying goodbye",
+    );
 
     await page.setViewportSize(VIEWPORTS.phone);
     await expectNoHorizontalOverflow(page);
     await expectAccessible(page);
     await page.setViewportSize(VIEWPORTS.desktop);
+
+    // The key link opens the keys of the machine's org, not your own.
+    const keyLink = fact(page, "Enrollment", "Key").getByRole("link");
+    await expect(keyLink).toHaveAttribute("href", `/app/machines/keys?owner=${org}#key-${key.id}`);
+    await keyLink.click();
+    await expect(page.locator(`#key-${key.id}`)).toBeVisible();
+    await page.goBack();
 
     await page.getByRole("link", { name: "View profiles" }).click();
     await expect(page).toHaveURL(
@@ -149,20 +164,39 @@ test("revoking a machine: confirmed, kept after a reload, and the agent is refus
   }
 });
 
-test("a member sees a machine but cannot revoke it", async ({ page, auth, browser }) => {
+test("a member sees a machine but cannot revoke it, and loses it on leaving", async ({
+  page,
+  auth,
+  browser,
+}) => {
   const { org, agent, machine } = await fleetOfOne(page, auth);
   const other = await someoneElse(browser, auth);
   try {
     await join(page, other.page, auth, org, other.who.username);
+    await other.page.clock.install();
+    const role = overviewLoaded(other.page);
     await other.page.goto(`${auth.origin}/app/machines/${machine.id}`);
     await expect(other.page.getByRole("heading", { level: 1 })).toHaveText(machine.hostname);
     await expect(other.page.getByRole("link", { name: "View profiles" })).toBeVisible();
+    // Revoke shows only once the role is known, so wait for it before checking it is absent.
+    await role;
     await expect(other.page.getByRole("button", { name: "Revoke", exact: true })).toBeHidden();
     const denied = await other.page.request.post(
       `${auth.origin}/api/fleet/machines/${machine.id}/revoke`,
     );
     expect(denied.status()).toBe(403);
     expect(await agent.state()).toBe("enrolled");
+
+    // Removed from the org, the next refresh says the machine is gone instead of showing it.
+    const members = (await (
+      await page.request.get(`${auth.origin}/api/orgs/${org}/members`)
+    ).json()) as { id: number; username: string }[];
+    const id = members.find((each) => each.username === other.who.username)?.id;
+    const removed = await page.request.delete(`${auth.origin}/api/orgs/${org}/members/${id}`);
+    expect(removed.status(), await removed.text()).toBe(204);
+    await other.page.clock.fastForward(10_000);
+    await expect(other.page.getByText("No such machine")).toBeVisible();
+    await expect(other.page.getByRole("region", { name: "Host" })).toBeHidden();
   } finally {
     await other.close();
     await agent.stop();
