@@ -289,6 +289,9 @@ pub enum Tool {
 
     /// Register this host with a Microscope server.
     Agent(microscope::agent::AgentArgs),
+
+    /// Open the web UI to debug a program or explore captures.
+    Web(crate::web::WebArgs),
 }
 
 pub fn parse_environment_variable(text: &str) -> std::result::Result<(OsString, OsString), String> {

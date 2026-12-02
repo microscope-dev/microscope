@@ -5,10 +5,10 @@ use microscope::{
 use serde_json::{Map, Value, json};
 
 use super::protocol::{
-    self, DisassembleArguments, ErrorBody, ReadMemoryArguments, WriteMemoryArguments,
+    self, Binary, DisassembleArguments, ErrorBody, ReadMemoryArguments, WriteMemoryArguments,
 };
 
-use super::session::{Session, error, parse};
+use super::session::{Answer, Session, error, parse};
 
 const MAX_READ: u64 = 1024 * 1024;
 
@@ -23,7 +23,7 @@ impl Session {
         clippy::indexing_slicing,
         reason = "the body is a JSON object built here, and indexing an object by key inserts"
     )]
-    pub(super) async fn read_memory(&self, arguments: Value) -> Result<Value, ErrorBody> {
+    pub(super) async fn read_memory(&self, arguments: Value) -> Result<Answer, ErrorBody> {
         let arguments = parse::<ReadMemoryArguments>(arguments, "readMemory arguments")?;
         self.current_stop()?;
         let address = reference(&arguments.memory_reference, arguments.offset)?;
@@ -49,12 +49,18 @@ impl Session {
             }
         }
 
-        let mut body = json!({"address": format!("{address:#x}"), "data": base64(&bytes)});
+        let mut body = json!({"address": format!("{address:#x}")});
         if unreadable != 0 {
             body["unreadableBytes"] = unreadable.into();
         }
 
-        Ok(body)
+        Ok(Answer {
+            body,
+            binary: Some(Binary {
+                field: "data",
+                bytes,
+            }),
+        })
     }
 
     pub(super) async fn write_memory(&mut self, arguments: Value) -> Result<Value, ErrorBody> {
@@ -466,7 +472,7 @@ fn unbase64(text: &str) -> Option<Vec<u8>> {
     clippy::indexing_slicing,
     reason = "each index is masked to six bits, which index the 64-letter alphabet"
 )]
-fn base64(bytes: &[u8]) -> String {
+pub(super) fn base64(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
 

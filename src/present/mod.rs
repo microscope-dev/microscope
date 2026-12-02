@@ -73,6 +73,9 @@ pub struct Details {
     pub text_view: bool,
 
     pub aggregate: bool,
+
+    /// The renderers that can draw the value, each named once.
+    pub drawings: Vec<Arc<str>>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +94,17 @@ pub enum Expand {
 pub struct Counts {
     pub indexed: Option<u64>,
     pub named: Option<u64>,
+}
+
+fn drawings(presentation: &microscope::Presentation) -> Vec<Arc<str>> {
+    let mut names = Vec::<Arc<str>>::new();
+    for visualizer in presentation.visualizers.iter() {
+        if !names.contains(&visualizer.renderer.name) {
+            names.push(Arc::clone(&visualizer.renderer.name));
+        }
+    }
+
+    names
 }
 
 #[derive(Debug, Clone)]
@@ -230,6 +244,7 @@ impl Presenter<'_> {
                             | VariableValue::Union
                             | VariableValue::Variant { .. }
                     ),
+                    drawings: presented.map_or_else(Vec::new, drawings),
                 })
             }
             _ => None,

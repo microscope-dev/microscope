@@ -58,7 +58,7 @@ criteria = "safe-to-deploy"
 
 [[exemptions.atomic-waker]]
 version = "1.1.2"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.autocfg]]
 version = "1.5.1"
@@ -66,11 +66,11 @@ criteria = "safe-to-deploy"
 
 [[exemptions.axum]]
 version = "0.8.9"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.axum-core]]
 version = "0.5.6"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.aya]]
 version = "0.14.0"
@@ -242,15 +242,19 @@ criteria = "safe-to-run"
 
 [[exemptions.futures-core]]
 version = "0.3.34"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
+
+[[exemptions.futures-sink]]
+version = "0.3.34"
+criteria = "safe-to-deploy"
 
 [[exemptions.futures-task]]
 version = "0.3.34"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.futures-util]]
 version = "0.3.34"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.generic-array]]
 version = "0.14.7"
@@ -286,11 +290,11 @@ criteria = "safe-to-deploy"
 
 [[exemptions.http-body]]
 version = "1.1.0"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.http-body-util]]
 version = "0.1.5"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.httparse]]
 version = "1.10.1"
@@ -298,11 +302,11 @@ criteria = "safe-to-deploy"
 
 [[exemptions.hyper]]
 version = "1.12.0"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.hyper-util]]
 version = "0.1.21"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.iced-x86]]
 version = "1.21.0"
@@ -366,7 +370,7 @@ criteria = "safe-to-deploy"
 
 [[exemptions.matchit]]
 version = "0.8.4"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.memchr]]
 version = "2.8.3"
@@ -386,7 +390,7 @@ criteria = "safe-to-deploy"
 
 [[exemptions.mime]]
 version = "0.3.17"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.miniz_oxide]]
 version = "0.8.9"
@@ -638,7 +642,7 @@ criteria = "safe-to-deploy"
 
 [[exemptions.slab]]
 version = "0.4.12"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.socket2]]
 version = "0.6.5"
@@ -696,6 +700,10 @@ criteria = "safe-to-deploy"
 version = "2.7.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.tokio-tungstenite]]
+version = "0.29.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.toml]]
 version = "1.1.6+spec-1.1.0"
 criteria = "safe-to-deploy"
@@ -710,15 +718,15 @@ criteria = "safe-to-deploy"
 
 [[exemptions.tower]]
 version = "0.5.3"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.tower-layer]]
 version = "0.3.3"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.tower-service]]
 version = "0.3.3"
-criteria = "safe-to-run"
+criteria = "safe-to-deploy"
 
 [[exemptions.tungstenite]]
 version = "0.29.0"

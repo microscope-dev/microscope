@@ -106,6 +106,7 @@ serde_path_to_error = "0.1"
 thiserror = "2.0"
 wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 toml = "1.1"
 mimalloc = { version = "0.1", default-features = false }
 foldhash = "0.2"
@@ -150,7 +151,6 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 rustc-demangle = "0.1"
 
 [dev-dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 microscope-data = { path = "crates/microscope-data", features = ["testing"] }
 microscope-test-strategies = { path = "crates/microscope-test-strategies" }
 expectrl = "0.9"

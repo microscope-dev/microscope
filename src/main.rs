@@ -16,6 +16,7 @@ mod cli;
 mod dap;
 mod present;
 mod termination;
+mod web;
 
 use std::process::ExitCode;
 
@@ -105,6 +106,20 @@ fn start_flight_recording() {
     }
 }
 
+/// Exits rather than returns, like `microscope dap`, so a debuggee the
+/// session still holds cannot keep the process alive.
+async fn run_web(args: &web::WebArgs) -> ! {
+    let code = match web::run(args).await {
+        Ok(()) => 0,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            1
+        }
+    };
+
+    std::process::exit(code);
+}
+
 async fn async_main() -> ExitCode {
     let args = parse_args();
     if let Err(error) =
@@ -144,6 +159,7 @@ async fn async_main() -> ExitCode {
         Some(Tool::Login(login)) => return cli::auth::run_login(login),
         Some(Tool::Logout(logout)) => return cli::auth::run_logout(logout),
         Some(Tool::Whoami) => return cli::auth::run_whoami(),
+        Some(Tool::Web(web_args)) => run_web(web_args).await,
         Some(Tool::Agent(_)) => {
             eprintln!("error: internal: the agent runs before the async runtime starts");
             return ExitCode::FAILURE;

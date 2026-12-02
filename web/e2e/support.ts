@@ -80,33 +80,53 @@ export interface App {
   stop(): Promise<void>;
 }
 
-/** Stands in for `microscope web` until epic 3 builds its server: it answers /api/local only. */
-export async function localApp(): Promise<App> {
-  const served = await serveBuild((request, response) => {
-    if (request.url === "/api/local") {
-      json(response, 200, { mode: "local", version: "e2e" });
-    } else {
-      json(response, 404, { error: "not found" });
-    }
+export const microscopeBinary =
+  process.env.MICROSCOPE_BINARY ?? path.join(root, "target", "debug", "microscope");
+
+export interface LocalApp extends App {
+  /** The links `microscope web` printed: one that controls the session, one that only views. */
+  control: string;
+  view: string;
+  /** Whether the server process is still running. */
+  running(): boolean;
+}
+
+/** Runs the real `microscope web` on a free port, serving build/web from disk. */
+export async function localApp(args: readonly string[] = []): Promise<LocalApp> {
+  const child = spawn(microscopeBinary, ["web", "--no-open", "--port", "0", ...args], {
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, MICROSCOPE_CACHE_DIR: path.join(root, "target", "image-cache") },
+  });
+  const log: string[] = [];
+  createInterface({ input: child.stderr }).on("line", (line) => log.push(line));
+  const links = await new Promise<{ control: string; view: string }>((resolve, reject) => {
+    let control = "";
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (line.startsWith("Open ")) {
+        control = line.slice("Open ".length);
+      } else if (line.startsWith("View-only link: ")) {
+        resolve({ control, view: line.slice("View-only link: ".length) });
+      }
+    });
+    child.on("exit", (code) => reject(new Error(`microscope web exited with ${code}: ${log}`)));
+    child.on("error", reject);
   });
   return {
-    origin: served.origin,
-    stop: () =>
-      new Promise((done) => {
-        served.server.close(() => done());
-        // close() waits for idle keep-alive sockets, which an open page may hold.
-        served.server.closeAllConnections();
-      }),
+    origin: new URL(links.control).origin,
+    ...links,
+    running: () => child.exitCode === null && child.signalCode === null,
+    // SIGTERM, so microscope ends a program it launched instead of leaving it behind.
+    stop: () => stopChild(child, "SIGTERM"),
   };
 }
 
-function stopChild(child: ChildProcess): Promise<void> {
+function stopChild(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
     child.on("exit", () => resolve());
-    child.kill("SIGKILL");
+    child.kill(signal);
   });
 }
 
@@ -254,7 +274,7 @@ export const VIEWPORTS = {
   phone: { width: 390, height: 844 },
 } as const;
 
-export const test = base.extend<{ local: App }, { cloud: App }>({
+export const test = base.extend<{ local: LocalApp }, { cloud: App }>({
   local: async ({}, use) => {
     const app = await localApp();
     await use(app);

@@ -41,7 +41,7 @@ build-debug *ARGS="":
     cargo build --profile test --config 'profile.test.package.microscope.debug=2' {{ARGS}}
 
 [script]
-build-static PROFILE="debug" *ARGS:
+build-static PROFILE="debug" *ARGS: web-build
     unset RUSTFLAGS
     cargo auditable build --target x86_64-unknown-linux-musl --bin microscope \
         --profile "$([[ "$1" == debug ]] && echo dev || echo "$1")" "${@:2}"
@@ -274,6 +274,7 @@ web-props CASES="10000": web-deps
 # Firefox. Cloud-mode specs run the services binary, so build services and `just up` there first,
 # or set MICROSCOPE_E2E_SKIP_SERVICES=1.
 web-e2e *ARGS: web-build
+    cargo build --quiet --profile test --bin microscope
     node web/bundle-size.ts
     cd web && ./node_modules/.bin/playwright test "$@"
 

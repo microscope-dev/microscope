@@ -6,12 +6,18 @@ use crate::cli::format::register_bytes;
 use crate::present::{Expand, Row};
 
 #[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each is an independent client capability"
+)]
 pub struct Options {
     pub types: bool,
 
     pub memory: bool,
 
     pub hex: bool,
+
+    pub drawings: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -107,6 +113,17 @@ pub fn variable(
 
         if details.text_view {
             attributes.push("rawString");
+        }
+
+        if options.drawings && !details.drawings.is_empty() {
+            variable.insert(
+                "microscopeDrawings".to_owned(),
+                details
+                    .drawings
+                    .iter()
+                    .map(|name| Value::from(&**name))
+                    .collect(),
+            );
         }
 
         let kind = if details.aggregate { "class" } else { "data" };

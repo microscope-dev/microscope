@@ -115,7 +115,15 @@ describe("runtime answers", () => {
   });
 
   test("reads the local server's answer", () => {
-    expect(parseLocal({ mode: "local", version: "0.1.0" })).toEqual({ version: "0.1.0" });
+    expect(parseLocal({ mode: "local", version: "0.1.0" })).toEqual({
+      version: "0.1.0",
+      role: null,
+    });
+    expect(parseLocal({ mode: "local", version: "0.1.0", role: "view" })).toEqual({
+      version: "0.1.0",
+      role: "view",
+    });
     expect(() => parseLocal({ mode: "cloud", version: "0.1.0" })).toThrow();
+    expect(() => parseLocal({ mode: "local", version: "0.1.0", role: "admin" })).toThrow();
   });
 });

@@ -632,7 +632,7 @@ impl Session {
         Ok(json!({"scopes": scopes}))
     }
 
-    fn frame_context(&self, frame: i64) -> Result<StopContext, ErrorBody> {
+    pub(super) fn frame_context(&self, frame: i64) -> Result<StopContext, ErrorBody> {
         self.current_stop()?;
         self.references
             .frame_context(frame)
@@ -836,6 +836,7 @@ impl Session {
         Options {
             types: support.variable_type,
             memory: support.memory_references,
+            drawings: support.drawings,
             hex: format
                 .and_then(|format| format.hex)
                 .unwrap_or(self.display.hex),

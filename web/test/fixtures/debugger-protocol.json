@@ -1,0 +1,76 @@
+{
+  "server": {
+    "hello": {
+      "type": "hello",
+      "client": 3,
+      "role": "control",
+      "version": "0.1.0",
+      "capabilities": { "supportsReadMemoryRequest": true },
+      "status": "stopped",
+      "stop": { "reason": "breakpoint", "threadId": 1 },
+      "links": {
+        "control": "http://127.0.0.1:7341/app/debug/s/local?token=c-1",
+        "view": "http://127.0.0.1:7341/app/debug/s/local?token=v-2"
+      }
+    },
+    "viewerHello": {
+      "type": "hello",
+      "client": 4,
+      "role": "view",
+      "version": "0.1.0",
+      "capabilities": null,
+      "status": "idle",
+      "stop": null,
+      "links": null
+    },
+    "success": {
+      "type": "response",
+      "id": 7,
+      "command": "threads",
+      "success": true,
+      "body": { "threads": [{ "id": 1, "name": "main" }] }
+    },
+    "successWithBytes": {
+      "type": "response",
+      "id": 4294967295,
+      "command": "readMemory",
+      "success": true,
+      "body": { "address": "0x1000" },
+      "binary": "data"
+    },
+    "failure": {
+      "type": "response",
+      "id": 8,
+      "command": "evaluate",
+      "success": false,
+      "error": "notStopped",
+      "message": "the program is running; {braces} stay as written"
+    },
+    "event": { "type": "event", "event": "stopped", "body": { "reason": "step", "threadId": 1 } },
+    "presence": {
+      "type": "event",
+      "event": "microscope/presence",
+      "body": {
+        "pages": [
+          { "client": 3, "role": "control" },
+          { "client": 4, "role": "view" }
+        ],
+        "notice": "Viewer 4 joined",
+        "client": 4
+      }
+    }
+  },
+  "page": {
+    "request": {
+      "type": "request",
+      "id": 9,
+      "command": "readMemory",
+      "arguments": { "memoryReference": "0x1000", "count": 8 }
+    },
+    "cancel": { "type": "cancel", "id": 9 }
+  },
+  "binaryFrame": {
+    "id": 4294967295,
+    "hex": "ffffffff8877665544332211"
+  }
+}

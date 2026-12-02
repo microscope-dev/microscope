@@ -1,5 +1,6 @@
 mod breakpoints;
 mod config;
+mod draw;
 mod group;
 mod handles;
 mod inspect;
@@ -31,7 +32,8 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::SignalKind;
 use tokio::sync::mpsc;
 
-use protocol::{Incoming, MessageError, Outgoing};
+pub use protocol::{Binary, ErrorBody, Outgoing};
+use protocol::{Incoming, MessageError};
 use session::{Client, Inbound, Session};
 
 /// Serves the Debug Adapter Protocol for one client at a time.
@@ -203,6 +205,98 @@ async fn listen(address: SocketAddr, log: Log) -> Result<()> {
         log.record("--", &format!("client {peer} disconnected"));
         if interrupted {
             return Ok(());
+        }
+    }
+}
+
+/// A session served to a client in this process, as `microscope web` serves
+/// its pages: requests go in and messages come out over channels, with no
+/// wire framing, so bulk bytes stay binary.
+#[derive(Clone)]
+pub struct Embedded {
+    requests: mpsc::Sender<Inbound>,
+    cancelled: session::Cancelled,
+    responses: Arc<Mutex<session::Responses>>,
+}
+
+/// The session is gone, so it takes no more requests.
+#[derive(Debug, Clone, Copy, thiserror::Error)]
+#[error("the debug session ended")]
+pub struct Ended;
+
+impl Embedded {
+    /// Starts a session. It ends when every `Embedded` handle is dropped or
+    /// `shutdown` finishes, after which the returned messages close.
+    pub fn start(
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> (Self, mpsc::Receiver<Outgoing>) {
+        let (outgoing, messages) = mpsc::channel(256);
+        let client = Client::new(outgoing);
+        let responses = client.responses();
+        let (requests, inbox) = mpsc::channel(64);
+        let cancelled = session::Cancelled::default();
+        let session = Session::new(client, cancelled.clone()).serving(None, Log::default());
+        tokio::spawn(async move {
+            Box::pin(session.run(inbox, shutdown)).await;
+        });
+
+        (
+            Self {
+                requests,
+                cancelled,
+                responses,
+            },
+            messages,
+        )
+    }
+
+    /// Sends request `seq`, whose response names it as its `request_seq`.
+    pub async fn request(&self, seq: u64, command: String, arguments: Value) -> Result<(), Ended> {
+        self.requests
+            .send(Inbound::Request {
+                seq: seq.into(),
+                command,
+                arguments,
+            })
+            .await
+            .map_err(|_| Ended)
+    }
+
+    /// Queues request `seq` without waiting, failing if the session has no
+    /// room. Used for a fresh session's first request.
+    pub fn queue(&self, seq: u64, command: &str, arguments: Value) -> Result<(), Ended> {
+        self.requests
+            .try_send(Inbound::Request {
+                seq: seq.into(),
+                command: command.to_owned(),
+                arguments,
+            })
+            .map_err(|_| Ended)
+    }
+
+    /// Cancels request `seq`: it answers `cancelled` if the session has not
+    /// finished it yet.
+    pub fn cancel(&self, seq: u64) {
+        if let Ok(mut cancelled) = self.cancelled.lock() {
+            cancelled.insert(seq.to_string());
+        }
+    }
+
+    /// What refuses the requests the session sends its client. It does not
+    /// keep the session alive.
+    pub fn refuser(&self) -> Refuser {
+        Refuser(Arc::clone(&self.responses))
+    }
+}
+
+pub struct Refuser(Arc<Mutex<session::Responses>>);
+
+impl Refuser {
+    /// Refuses a request the session sent the client, such as
+    /// `runInTerminal`, which an embedded client never runs.
+    pub fn refuse(&self, ticket: u64) {
+        if let Ok(mut responses) = self.0.lock() {
+            responses.refuse(ticket);
         }
     }
 }

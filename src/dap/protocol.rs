@@ -92,6 +92,8 @@ pub enum Outgoing {
         request_seq: Value,
         command: String,
         result: Result<Value, ErrorBody>,
+
+        binary: Option<Binary>,
     },
     Event {
         event: &'static str,
@@ -105,13 +107,37 @@ pub enum Outgoing {
     },
 }
 
+/// Bulk bytes a response carries beside its JSON body. A DAP client reads
+/// them as base64 in the body's `field`; `microscope web` sends them as a
+/// binary WebSocket frame instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Binary {
+    pub field: &'static str,
+    pub bytes: Vec<u8>,
+}
+
 impl Outgoing {
     pub fn to_json(&self, seq: u64) -> Value {
+        let mut json = self.json(seq);
+        if let Self::Response {
+            result: Ok(_),
+            binary: Some(binary),
+            ..
+        } = self
+        {
+            json["body"][binary.field] = super::memory::base64(&binary.bytes).into();
+        }
+
+        json
+    }
+
+    fn json(&self, seq: u64) -> Value {
         match self {
             Self::Response {
                 request_seq,
                 command,
                 result: Ok(body),
+                ..
             } => json!({
                 "seq": seq,
                 "type": "response",
@@ -124,6 +150,7 @@ impl Outgoing {
                 request_seq,
                 command,
                 result: Err(error),
+                ..
             } => json!({
                 "seq": seq,
                 "type": "response",
@@ -222,6 +249,8 @@ pub struct InitializeArguments {
 
     #[serde(rename = "supportsANSIStyling")]
     pub supports_ansi_styling: Option<bool>,
+
+    pub supports_microscope_drawings: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -554,6 +583,7 @@ mod tests {
             request_seq: json!(2),
             command: "evaluate".to_owned(),
             result: Err(ErrorBody::new("no member {x}")),
+            binary: None,
         }
         .to_json(9);
         assert_eq!(

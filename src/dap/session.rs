@@ -19,7 +19,7 @@ use super::config::{self, Configuration, Start};
 use super::handles::References;
 use super::output;
 use super::protocol::{
-    self, ErrorBody, GotoArguments, Outgoing, SetBreakpointsArguments,
+    self, Binary, ErrorBody, GotoArguments, Outgoing, SetBreakpointsArguments,
     SetExceptionBreakpointsArguments, SetFunctionBreakpointsArguments, ThreadArguments,
 };
 use super::run::{News, Run, Stop};
@@ -65,6 +65,12 @@ impl Responses {
     pub fn settle(&mut self, seq: u64, response: Response) {
         if let Some(caller) = self.sent.remove(&seq) {
             let _ = caller.send(response);
+        }
+    }
+
+    pub fn refuse(&mut self, ticket: u64) {
+        if let Some(caller) = self.unsent.remove(&ticket) {
+            let _ = caller.send(Err("the client cannot do that".to_owned()));
         }
     }
 
@@ -137,11 +143,25 @@ impl Client {
         request: &Header,
         result: Result<Value, ErrorBody>,
     ) -> Result<(), Closed> {
+        self.answer(request, result.map(Answer::from)).await
+    }
+
+    async fn answer(
+        &self,
+        request: &Header,
+        result: Result<Answer, ErrorBody>,
+    ) -> Result<(), Closed> {
+        let (result, binary) = match result {
+            Ok(answer) => (Ok(answer.body), answer.binary),
+            Err(error) => (Err(error), None),
+        };
+
         self.outgoing
             .send(Outgoing::Response {
                 request_seq: request.seq.clone(),
                 command: request.command.clone(),
                 result,
+                binary,
             })
             .await
             .map_err(|_| Closed)
@@ -168,6 +188,18 @@ impl Client {
 }
 
 pub type Cancelled = Arc<Mutex<HashSet<String>>>;
+
+/// A successful response: its JSON body and any bulk bytes beside it.
+pub(super) struct Answer {
+    pub body: Value,
+    pub binary: Option<Binary>,
+}
+
+impl From<Value> for Answer {
+    fn from(body: Value) -> Self {
+        Self { body, binary: None }
+    }
+}
 
 #[derive(Debug)]
 pub enum Inbound {
@@ -208,6 +240,9 @@ pub(super) struct ClientSupport {
     pub memory_events: bool,
     pub run_in_terminal: bool,
     pub start_debugging: bool,
+
+    /// The client draws values with renderers, as `microscope web` does.
+    pub drawings: bool,
 }
 
 impl ClientSupport {
@@ -222,6 +257,7 @@ impl ClientSupport {
         memory_events: false,
         run_in_terminal: false,
         start_debugging: false,
+        drawings: false,
     };
 }
 
@@ -533,7 +569,7 @@ impl Session {
         };
 
         match self.dispatch(&header, arguments).await {
-            Ok(Some(body)) => self.client.respond(&header, Ok(body)).await,
+            Ok(Some(answer)) => self.client.answer(&header, Ok(answer)).await,
             Ok(None) => Ok(()),
             Err(error) => self.client.respond(&header, Err(error)).await,
         }
@@ -543,7 +579,7 @@ impl Session {
         &mut self,
         header: &Header,
         arguments: Value,
-    ) -> Result<Option<Value>, ErrorBody> {
+    ) -> Result<Option<Answer>, ErrorBody> {
         let command = header.command.as_str();
         if matches!(self.phase, Phase::New) && command != "initialize" {
             return Err(ErrorBody::new(format!(
@@ -552,10 +588,30 @@ impl Session {
         }
 
         let body = match command {
-            "initialize" => return self.initialize(header, arguments).await,
-            "launch" => return self.launch(header, arguments).await,
-            "attach" => return self.attach(header, arguments).await,
-            "configurationDone" => return self.configuration_done(header).await,
+            "initialize" => {
+                return self
+                    .initialize(header, arguments)
+                    .await
+                    .map(|body| body.map(Answer::from));
+            }
+            "launch" => {
+                return self
+                    .launch(header, arguments)
+                    .await
+                    .map(|body| body.map(Answer::from));
+            }
+            "attach" => {
+                return self
+                    .attach(header, arguments)
+                    .await
+                    .map(|body| body.map(Answer::from));
+            }
+            "configurationDone" => {
+                return self
+                    .configuration_done(header)
+                    .await
+                    .map(|body| body.map(Answer::from));
+            }
             "disconnect" => self.disconnect(arguments).await?,
             "terminate" => self.terminate().await?,
             "restart" => self.restart(arguments).await?,
@@ -582,7 +638,7 @@ impl Session {
             "setFunctionBreakpoints" => self.set_function_breakpoints(arguments).await?,
             "setExceptionBreakpoints" => self.set_exception_breakpoints(arguments).await?,
             "setInstructionBreakpoints" => self.set_instruction_breakpoints(arguments).await?,
-            "readMemory" => self.read_memory(arguments).await?,
+            "readMemory" => return self.read_memory(arguments).await.map(Some),
             "writeMemory" => self.write_memory(arguments).await?,
             "setVariable" => self.set_variable(arguments).await?,
             "setExpression" => self.set_expression(arguments).await?,
@@ -597,6 +653,9 @@ impl Session {
             "disassemble" => self.disassemble(arguments).await?,
             "locations" => self.locations(arguments)?,
             "microscope/setValueFormat" => self.set_value_format(arguments).await?,
+            "microscope/renderers" => self.renderers().await?,
+            "microscope/renderer" => self.renderer(arguments).await?,
+            "microscope/draw" => return self.draw(arguments).await.map(Some),
             "source" => {
                 return Err(ErrorBody::new(
                     "source contents are not available from the debugger; open the file locally",
@@ -609,7 +668,7 @@ impl Session {
             }
         };
 
-        Ok(Some(body))
+        Ok(Some(body.into()))
     }
 
     async fn initialize(
@@ -633,6 +692,7 @@ impl Session {
             memory_events: arguments.supports_memory_event.unwrap_or(false),
             run_in_terminal: arguments.supports_run_in_terminal_request.unwrap_or(false),
             start_debugging: arguments.supports_start_debugging_request.unwrap_or(false),
+            drawings: arguments.supports_microscope_drawings.unwrap_or(false),
         };
         self.phase = Phase::Initialized { configured: false };
         self.client.respond(header, Ok(capabilities())).await?;

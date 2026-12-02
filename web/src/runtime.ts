@@ -14,6 +14,8 @@ export interface Features {
 /** What `microscope web` serves, from GET /api/local. */
 export interface LocalInfo {
   version: string;
+  /** What this page's link lets it do, or null when it was opened without one. */
+  role: "control" | "view" | null;
 }
 
 /**
@@ -50,10 +52,16 @@ export function parseFeatures(body: unknown): Features {
 }
 
 export function parseLocal(body: unknown): LocalInfo {
-  if (!isRecord(body) || body.mode !== "local" || typeof body.version !== "string") {
+  const role = body !== null && typeof body === "object" ? (body as { role?: unknown }).role : null;
+  if (
+    !isRecord(body) ||
+    body.mode !== "local" ||
+    typeof body.version !== "string" ||
+    !(role === undefined || role === null || role === "control" || role === "view")
+  ) {
     throw new Error("GET /api/local answered with an unexpected shape");
   }
-  return { version: body.version };
+  return { version: body.version, role: role ?? null };
 }
 
 /**

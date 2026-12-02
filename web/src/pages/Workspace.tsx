@@ -1,3 +1,7 @@
+import { Show } from "solid-js";
+
+import { type Connection, useLocalConnection } from "../debugger/connection";
+import { ConnectionBar } from "../debugger/ConnectionBar";
 import { createDock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
 import { useRuntime } from "../runtime";
@@ -9,6 +13,20 @@ import styles from "./pages.module.css";
 const copyLink = () => {
   navigator.clipboard.writeText(window.location.href).then(
     () => toast({ message: "Link copied", tone: "ok" }),
+    () => toast({ message: "Could not copy the link", tone: "err" }),
+  );
+};
+
+/** Copies the link that lets someone on the network watch without controlling. */
+const copyViewLink = (connection: Connection) => () => {
+  const state = connection.state();
+  const link = state.kind === "open" ? state.hello.links?.view : undefined;
+  if (link === undefined) {
+    toast({ message: "Only the person controlling the session can share it", tone: "err" });
+    return;
+  }
+  navigator.clipboard.writeText(link).then(
+    () => toast({ message: "View-only link copied", tone: "ok" }),
     () => toast({ message: "Could not copy the link", tone: "err" }),
   );
 };
@@ -156,6 +174,9 @@ export function WorkspaceFrame(props: { kind: "debugger" | "profiler"; title: st
   const runtime = useRuntime();
   const cloud = runtime.mode === "cloud";
   const debug = props.kind === "debugger";
+  // The cloud relay joins in epic 10; until then only the local server has a session.
+  const connection =
+    debug && runtime.mode === "local" ? useLocalConnection(runtime.local.role) : null;
   const dock = createDock(
     debug
       ? { workspace: "debugger", panes: DEBUG_PANES, presets: DEBUG_PRESETS }
@@ -172,6 +193,16 @@ export function WorkspaceFrame(props: { kind: "debugger" | "profiler"; title: st
           label: "File",
           items: [
             { kind: "item", id: "copy-link", label: "Copy link", run: copyLink },
+            ...(connection
+              ? [
+                  {
+                    kind: "item" as const,
+                    id: "copy-view-link",
+                    label: "Copy view-only link",
+                    run: copyViewLink(connection),
+                  },
+                ]
+              : []),
             soon("new-session", "New debug session…", "Ctrl+N"),
             soon("attach", "Attach to process…"),
           ],
@@ -204,6 +235,7 @@ export function WorkspaceFrame(props: { kind: "debugger" | "profiler"; title: st
   return (
     <div class={styles.workspace}>
       <h1 class="visually-hidden">{props.title}</h1>
+      <Show when={connection}>{(live) => <ConnectionBar connection={live()} />}</Show>
       <DockView dock={dock} label={`${props.title} panes`} />
     </div>
   );

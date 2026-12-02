@@ -2,7 +2,7 @@ import { stat } from "node:fs/promises";
 import { connect } from "node:net";
 import * as path from "node:path";
 
-import { root, servicesBinary, skipServices } from "./support";
+import { microscopeBinary, root, servicesBinary, skipServices } from "./support";
 
 const SKIP = "or set MICROSCOPE_E2E_SKIP_SERVICES=1 to skip the tests that run services";
 
@@ -22,6 +22,9 @@ function reachable(host: string, port: number): Promise<boolean> {
 export default async function setup() {
   if (!(await stat(path.join(root, "build", "web", "index.html")).catch(() => null))) {
     throw new Error("build/web is missing; run `just web-e2e`, which builds it first");
+  }
+  if (!(await stat(microscopeBinary).catch(() => null))) {
+    throw new Error(`microscope is not built at ${microscopeBinary}; run \`just web-e2e\``);
   }
   if (skipServices) {
     return;

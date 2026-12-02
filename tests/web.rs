@@ -1,0 +1,777 @@
+//! `microscope web` end to end: the real binary, real fixtures, and a
+//! WebSocket client that speaks to it the way the page does.
+
+mod support;
+
+use std::collections::BTreeMap;
+use std::io::{BufRead as _, BufReader};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tungstenite::client::IntoClientRequest as _;
+use tungstenite::{Message, WebSocket};
+
+use support::{Scenario, ScratchDir};
+
+const DEADLINE: Duration = Duration::from_secs(30);
+
+struct Web {
+    child: Option<Child>,
+    origin: String,
+    control: String,
+    view: String,
+}
+
+impl Web {
+    fn start(arguments: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_microscope"))
+            .args(["web", "--no-open", "--port", "0"])
+            .args(arguments)
+            .env("MICROSCOPE_CACHE_DIR", cache_dir())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .expect("start microscope web");
+        let mut lines = BufReader::new(child.stdout.take().expect("stdout")).lines();
+        let mut link = |prefix: &str| {
+            let line = lines
+                .next()
+                .unwrap_or_else(|| panic!("microscope web exited before printing {prefix}"))
+                .expect("read stdout");
+            line.strip_prefix(prefix)
+                .unwrap_or_else(|| panic!("{line:?} does not start with {prefix:?}"))
+                .to_owned()
+        };
+        let control = link("Open ");
+        let view = link("View-only link: ");
+        let origin = control.split('/').take(3).collect::<Vec<_>>().join("/");
+
+        Self {
+            child: Some(child),
+            origin,
+            control,
+            view,
+        }
+    }
+
+    fn host(&self) -> &str {
+        self.origin.trim_start_matches("http://")
+    }
+
+    /// Follows a link the way a browser does and returns its cookie.
+    fn cookie(&self, link: &str) -> String {
+        let response = get(self.host(), link.trim_start_matches(&self.origin), &[]);
+        assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+        let cookie = header(&response, "set-cookie").expect("a cookie");
+        cookie.split(';').next().expect("a pair").to_owned()
+    }
+
+    fn page(&self, link: &str) -> Page {
+        let cookie = self.cookie(link);
+        Page::connect(self.host(), Some(&cookie), Some(&self.origin)).expect("the page connects")
+    }
+
+    fn control(&self) -> Page {
+        self.page(&self.control.clone())
+    }
+
+    fn stop(mut self) -> std::process::ExitStatus {
+        let mut child = self.child.take().expect("running");
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(i32::try_from(child.id()).expect("a pid")),
+            nix::sys::signal::Signal::SIGTERM,
+        )
+        .expect("signal microscope web");
+        let (exited, exit) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = exited.send(child.wait());
+            child
+        });
+        exit.recv_timeout(DEADLINE)
+            .expect("microscope web exits on SIGTERM")
+            .expect("wait")
+    }
+}
+
+impl Drop for Web {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn cache_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/image-cache")
+}
+
+/// A plain HTTP/1.1 GET to `address`, naming `host`, returning the head and body as text.
+fn get_as(address: &str, host: &str, path: &str, headers: &[(&str, &str)]) -> String {
+    use std::io::{Read as _, Write as _};
+
+    let mut stream = TcpStream::connect(address).expect("connect");
+    stream.set_read_timeout(Some(DEADLINE)).expect("timeout");
+    let mut request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.extend([name, ": ", value, "\r\n"]);
+    }
+    request.push_str("\r\n");
+    stream.write_all(request.as_bytes()).expect("send");
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).expect("read");
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+fn get(host: &str, path: &str, headers: &[(&str, &str)]) -> String {
+    get_as(host, host, path, headers)
+}
+
+fn raw_get(address: &str, host: &str, path: &str) -> String {
+    get_as(address, host, path, &[])
+}
+
+fn header<'a>(response: &'a str, name: &str) -> Option<&'a str> {
+    response.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+
+struct Page {
+    socket: WebSocket<TcpStream>,
+    hello: Value,
+    events: Vec<Value>,
+    responses: BTreeMap<u64, Value>,
+    binaries: BTreeMap<u32, Vec<u8>>,
+    next: u32,
+}
+
+impl Page {
+    fn connect(host: &str, cookie: Option<&str>, origin: Option<&str>) -> Result<Self, u16> {
+        let mut request = format!("ws://{host}/api/ws")
+            .into_client_request()
+            .expect("a request");
+        if let Some(cookie) = cookie {
+            request
+                .headers_mut()
+                .insert("Cookie", cookie.parse().expect("a header"));
+        }
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("Origin", origin.parse().expect("a header"));
+        }
+
+        let stream = TcpStream::connect(host).expect("connect");
+        stream.set_read_timeout(Some(DEADLINE)).expect("timeout");
+        let (socket, _) = match tungstenite::client(request, stream) {
+            Ok(connected) => connected,
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(response))) => {
+                return Err(response.status().as_u16());
+            }
+            Err(error) => panic!("the handshake failed: {error}"),
+        };
+
+        let mut page = Self {
+            socket,
+            hello: Value::Null,
+            events: Vec::new(),
+            responses: BTreeMap::new(),
+            binaries: BTreeMap::new(),
+            next: 1,
+        };
+        page.hello = page.read().expect("a hello");
+        assert_eq!(page.hello["type"], "hello", "{}", page.hello);
+        Ok(page)
+    }
+
+    /// Reads the next text frame, keeping binary frames by their id.
+    fn read(&mut self) -> Option<Value> {
+        loop {
+            match self.socket.read() {
+                Ok(Message::Text(text)) => {
+                    return Some(serde_json::from_str(text.as_str()).expect("JSON"));
+                }
+                Ok(Message::Binary(bytes)) => {
+                    let (id, rest) = bytes.split_at(4);
+                    let id = u32::from_le_bytes(id.try_into().expect("four bytes"));
+                    assert!(
+                        self.binaries.insert(id, rest.to_vec()).is_none(),
+                        "two binary frames for {id}"
+                    );
+                }
+                Ok(Message::Close(_))
+                | Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                    return None;
+                }
+                Ok(_) => {}
+                Err(error) => panic!("reading the socket failed: {error}"),
+            }
+        }
+    }
+
+    fn pump(&mut self) {
+        let message = self.read().expect("the socket closed");
+        match message["type"].as_str() {
+            Some("event") => self.events.push(message),
+            Some("response") => {
+                let id = message["id"].as_u64().expect("an id");
+                assert!(self.responses.insert(id, message).is_none(), "two answers");
+            }
+            _ => panic!("an unexpected message: {message}"),
+        }
+    }
+
+    fn send(&mut self, command: &str, arguments: impl Into<Value>) -> u32 {
+        let arguments: Value = arguments.into();
+        let id = self.next;
+        self.next += 1;
+        self.send_raw(
+            &json!({"type": "request", "id": id, "command": command, "arguments": arguments}),
+        );
+        id
+    }
+
+    fn send_raw(&mut self, message: &Value) {
+        self.socket
+            .send(Message::Text(message.to_string().into()))
+            .expect("send");
+    }
+
+    fn answer(&mut self, id: u32) -> Value {
+        while !self.responses.contains_key(&u64::from(id)) {
+            self.pump();
+        }
+        self.responses.remove(&u64::from(id)).expect("just seen")
+    }
+
+    fn ok(&mut self, command: &str, arguments: Value) -> Value {
+        let id = self.send(command, arguments);
+        let answer = self.answer(id);
+        assert_eq!(answer["success"], true, "{command}: {answer}");
+        answer["body"].clone()
+    }
+
+    /// Waits for an event, skipping the ones before it.
+    fn event(&mut self, name: &str, matches: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            if let Some(index) = self
+                .events
+                .iter()
+                .position(|event| event["event"] == name && matches(&event["body"]))
+            {
+                return self.events.drain(..=index).next_back().expect("one");
+            }
+            self.pump();
+        }
+    }
+
+    /// Breaks at `function` and runs the program to it, returning the
+    /// stopped thread's top frame.
+    fn stop_in(&mut self, function: &str) -> (i64, i64) {
+        self.ok(
+            "setFunctionBreakpoints",
+            json!({"breakpoints": [{"name": function}]}),
+        );
+        self.ok("configurationDone", json!({}));
+        self.top_frame()
+    }
+
+    fn top_frame(&mut self) -> (i64, i64) {
+        let stopped = self.event("stopped", |_| true);
+        let thread = stopped["body"]["threadId"].as_i64().expect("a thread");
+        let trace = self.ok("stackTrace", json!({"threadId": thread, "levels": 1}));
+        (
+            thread,
+            trace["stackFrames"][0]["id"].as_i64().expect("a frame"),
+        )
+    }
+}
+
+fn fixture(name: &str) -> String {
+    Scenario::fixture(name).display().to_string()
+}
+
+#[test]
+fn concurrent_requests_each_get_their_own_answer_and_bytes() {
+    let web = Web::start(&[&fixture("basic")]);
+    let mut page = web.control();
+    assert_eq!(page.hello["role"], "control");
+    assert_eq!(page.hello["status"], "loaded");
+    assert!(
+        page.hello["links"]["view"].as_str().is_some(),
+        "{}",
+        page.hello
+    );
+
+    let (thread, frame) = page.stop_in("breakpoint_target");
+    let value = page.ok(
+        "evaluate",
+        json!({"expression": "microscope_value", "frameId": frame, "context": "watch"}),
+    );
+    let address = value["memoryReference"]
+        .as_str()
+        .expect("an address")
+        .to_owned();
+
+    // Every request goes out before any answer is read. Reads of different
+    // lengths make bytes that land with the wrong request fail.
+    let reads = [8_u32, 4, 2, 1, 7];
+    let ids = reads
+        .iter()
+        .map(|count| {
+            page.send(
+                "readMemory",
+                json!({"memoryReference": address, "count": count}),
+            )
+        })
+        .collect::<Vec<_>>();
+    let threads = page.send("threads", json!({}));
+    let trace = page.send("stackTrace", json!({"threadId": thread}));
+    let wrong = page.send("evaluate", json!({"expression": "1 +", "frameId": frame}));
+
+    assert!(
+        page.answer(threads)["body"]["threads"]
+            .as_array()
+            .is_some_and(|threads| !threads.is_empty())
+    );
+    assert_eq!(
+        page.answer(trace)["body"]["stackFrames"][0]["name"],
+        "breakpoint_target"
+    );
+    let wrong = page.answer(wrong);
+    assert_eq!(wrong["success"], false, "{wrong}");
+    assert!(
+        wrong["message"]
+            .as_str()
+            .is_some_and(|message| !message.is_empty()),
+        "{wrong}"
+    );
+
+    let value = 0x1122_3344_5566_7788_u64.to_le_bytes();
+    for (id, count) in ids.into_iter().zip(reads) {
+        let answer = page.answer(id);
+        assert_eq!(answer["success"], true, "{answer}");
+        assert_eq!(answer["binary"], "data", "{answer}");
+        assert!(
+            answer["body"].get("data").is_none(),
+            "bytes stay out of JSON: {answer}"
+        );
+        let bytes = page.binaries.remove(&id).expect("the bytes came first");
+        assert_eq!(bytes, value[..count as usize], "request {id}");
+    }
+    assert!(page.binaries.is_empty(), "{:?}", page.binaries.keys());
+}
+
+#[test]
+fn a_drawing_brings_its_buffer_as_one_binary_frame() {
+    let web = Web::start(&[&fixture("life")]);
+    let mut page = web.control();
+    page.ok(
+        "setBreakpoints",
+        json!({
+            "source": {"path": Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life/life.c")},
+            "breakpoints": [{"line": 59}],
+        }),
+    );
+    page.ok("configurationDone", json!({}));
+    let (_, frame) = page.top_frame();
+
+    let renderers = page.ok("microscope/renderers", json!({}));
+    let heatmap = renderers["renderers"]
+        .as_array()
+        .expect("renderers")
+        .iter()
+        .find(|renderer| renderer["name"] == "heatmap")
+        .expect("the built-in heatmap")
+        .clone();
+    let source = page.ok("microscope/renderer", json!({"digest": heatmap["digest"]}));
+    assert!(
+        source["source"]
+            .as_str()
+            .is_some_and(|source| source.contains("microscope.draw"))
+    );
+
+    let draw = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "life.cells", "renderer": "heatmap"}),
+    );
+    let drawing = page.answer(draw);
+    assert_eq!(drawing["binary"], "data", "{drawing}");
+    let rows = drawing["body"]["inputs"][0]["value"]["items"]
+        .as_array()
+        .expect("rows");
+    assert_eq!(rows.len(), 48);
+    assert_eq!(
+        rows[47],
+        json!({"t": "numbers", "kind": "u8", "offset": 47 * 64, "count": 64})
+    );
+    assert_eq!(
+        page.binaries.remove(&draw).expect("bytes"),
+        life_step(&life_seed())
+    );
+
+    let missing = page.send(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "life", "renderer": "nowhere"}),
+    );
+    let missing = page.answer(missing);
+    assert_eq!(missing["success"], false);
+    assert!(
+        missing["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("nowhere")),
+        "{missing}"
+    );
+}
+
+#[test]
+fn a_viewer_watches_and_the_controller_sees_who_is_here() {
+    let web = Web::start(&[&fixture("basic")]);
+    let mut control = web.control();
+    let mut viewer = web.page(&web.view.clone());
+    assert_eq!(viewer.hello["role"], "view");
+    assert_eq!(
+        viewer.hello["links"],
+        Value::Null,
+        "a viewer never sees the control link"
+    );
+    control.event("microscope/presence", |body| {
+        body["notice"]
+            .as_str()
+            .is_some_and(|notice| notice.starts_with("Viewer"))
+            && body["pages"]
+                .as_array()
+                .is_some_and(|pages| pages.len() == 2)
+    });
+
+    for (command, arguments) in [
+        ("configurationDone", json!({})),
+        ("continue", json!({"threadId": 1})),
+        (
+            "evaluate",
+            json!({"expression": "x = 1", "context": "repl"}),
+        ),
+        (
+            "writeMemory",
+            json!({"memoryReference": "0x1000", "data": "AA=="}),
+        ),
+    ] {
+        let id = viewer.send(command, arguments);
+        let answer = viewer.answer(id);
+        assert_eq!(answer["error"], "refused", "{command}: {answer}");
+    }
+
+    control.stop_in("breakpoint_target");
+    viewer.event("stopped", |_| true);
+    let (_, frame) = viewer.top_frame_after_stop();
+    viewer.ok(
+        "evaluate",
+        json!({"expression": "microscope_value", "frameId": frame}),
+    );
+
+    drop(viewer);
+    control.event("microscope/presence", |body| {
+        body["pages"]
+            .as_array()
+            .is_some_and(|pages| pages.len() == 1)
+    });
+}
+
+impl Page {
+    fn top_frame_after_stop(&mut self) -> (i64, i64) {
+        let threads = self.ok("threads", json!({}));
+        let thread = threads["threads"][0]["id"].as_i64().expect("a thread");
+        let trace = self.ok("stackTrace", json!({"threadId": thread, "levels": 1}));
+        (
+            thread,
+            trace["stackFrames"][0]["id"].as_i64().expect("a frame"),
+        )
+    }
+}
+
+#[test]
+fn only_this_servers_own_pages_may_connect() {
+    let web = Web::start(&[]);
+    let cookie = web.cookie(&web.control.clone());
+    let host = web.host().to_owned();
+    let origin = web.origin.clone();
+
+    assert_eq!(
+        Page::connect(&host, None, Some(&origin)).err(),
+        Some(403),
+        "no cookie"
+    );
+    assert_eq!(
+        Page::connect(&host, Some(&cookie), None).err(),
+        Some(403),
+        "no Origin"
+    );
+    for elsewhere in [
+        "http://evil.example",
+        "http://127.0.0.1:1",
+        "https://127.0.0.1",
+    ] {
+        assert_eq!(
+            Page::connect(&host, Some(&cookie), Some(elsewhere)).err(),
+            Some(403),
+            "{elsewhere}"
+        );
+    }
+    assert_eq!(
+        Page::connect(&host, Some("microscope-1=c-guess"), Some(&origin)).err(),
+        Some(403),
+        "a guessed token"
+    );
+    assert!(Page::connect(&host, Some(&cookie), Some(&origin)).is_ok());
+
+    // DNS rebinding: a page on evil.example that resolves to this server.
+    for path in ["/api/local", "/app/debug/start", "/api/captures/0"] {
+        let rebound = raw_get(&host, "evil.example:7341", path);
+        assert!(
+            rebound.starts_with("HTTP/1.1 421") || rebound.starts_with("HTTP/1.1 403"),
+            "{path}: {rebound}"
+        );
+    }
+}
+
+#[test]
+fn the_app_and_its_routes_are_served_and_the_token_leaves_the_address_bar() {
+    let web = Web::start(&[]);
+    let host = web.host().to_owned();
+
+    let link = web.control.trim_start_matches(&web.origin).to_owned();
+    let redirect = raw_get(&host, &host, &link);
+    assert_eq!(
+        header(&redirect, "location"),
+        Some("/app/debug/start"),
+        "{redirect}"
+    );
+    let cookie = header(&redirect, "set-cookie").expect("a cookie");
+    assert!(
+        cookie.ends_with("; Path=/; HttpOnly; SameSite=Strict"),
+        "{cookie}"
+    );
+    let kept = raw_get(&host, &host, "/app/debug/s/local?frame=0&token=v-x&line=3");
+    assert!(
+        kept.starts_with("HTTP/1.1 403"),
+        "a wrong token is refused: {kept}"
+    );
+
+    let index =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("build/web/index.html"));
+    for route in [
+        "/",
+        "/app",
+        "/app/debug/start",
+        "/app/profiler/local",
+        "/app/no/such/page",
+    ] {
+        let page = raw_get(&host, &host, route);
+        assert!(page.starts_with("HTTP/1.1 200"), "{route}: {page}");
+        assert_eq!(
+            header(&page, "content-type"),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(header(&page, "cache-control"), Some("no-store"));
+        if let Ok(index) = &index {
+            assert!(page.ends_with(index.as_str()), "{route} is the app");
+        }
+    }
+
+    for missing in [
+        "/elsewhere",
+        "/assets/nothing.js",
+        "/api/nothing",
+        "/../Cargo.toml",
+    ] {
+        let answer = raw_get(&host, &host, missing);
+        assert!(answer.starts_with("HTTP/1.1 404"), "{missing}: {answer}");
+    }
+
+    let local = raw_get(&host, &host, "/api/local");
+    let body: Value =
+        serde_json::from_str(local.split("\r\n\r\n").nth(1).expect("a body")).expect("JSON");
+    assert_eq!(body["mode"], "local");
+    assert_eq!(body["target"], "launcher");
+    assert_eq!(body["page"], "/app/debug/start");
+    assert_eq!(body["role"], Value::Null, "no cookie, no role");
+}
+
+#[test]
+fn the_launcher_starts_a_program_and_starts_over_when_it_ends() {
+    let web = Web::start(&[]);
+    let mut page = web.control();
+    assert_eq!(page.hello["status"], "idle");
+
+    // A launch is answered once configuration is done.
+    let launch = page.send("launch", json!({"program": fixture("basic")}));
+    page.stop_in("breakpoint_target");
+    assert_eq!(page.answer(launch)["success"], true);
+
+    page.ok("disconnect", json!({"terminateDebuggee": true}));
+    page.event("microscope/sessionEnded", |_| true);
+
+    // A fresh session takes the next program.
+    let launch = page.send("launch", json!({"program": fixture("basic")}));
+    page.stop_in("breakpoint_target");
+    assert_eq!(page.answer(launch)["success"], true);
+}
+
+#[test]
+fn malformed_messages_are_answered_and_binary_ones_close_the_page() {
+    let web = Web::start(&[]);
+    let mut page = web.control();
+    page.send_raw(&json!({"type": "nonsense"}));
+    let notice = page.event("microscope/notice", |_| true);
+    assert!(
+        notice["body"]["message"]
+            .as_str()
+            .is_some_and(|text| text.contains("malformed")),
+        "{notice}"
+    );
+    let initialize = page.send("initialize", json!({}));
+    assert_eq!(page.answer(initialize)["error"], "refused");
+
+    page.socket
+        .send(Message::Binary(vec![1, 2, 3].into()))
+        .expect("send");
+    while page.read().is_some() {}
+}
+
+#[test]
+fn stopping_the_server_ends_the_program_it_launched() {
+    let web = Web::start(&[&fixture("basic")]);
+    let mut page = web.control();
+    page.ok(
+        "setFunctionBreakpoints",
+        json!({"breakpoints": [{"name": "breakpoint_target"}]}),
+    );
+    page.ok("configurationDone", json!({}));
+    let process = page.event("process", |_| true)["body"]["systemProcessId"]
+        .as_i64()
+        .expect("the process id");
+    page.event("stopped", |_| true);
+    let alive = Path::new("/proc").join(process.to_string());
+    assert!(alive.exists());
+
+    let status = web.stop();
+    assert!(status.success(), "{status}");
+    assert!(!alive.exists(), "the debuggee outlived microscope web");
+}
+
+#[test]
+fn captures_are_served_by_number_to_pages_with_a_link() {
+    let scratch = ScratchDir::new("web-captures");
+    let mut bytes = microscope::object::OBJECT_MAGIC.to_vec();
+    bytes.extend(b"rest of the capture");
+    let capture = scratch.path().join("a.usprof");
+    std::fs::write(&capture, &bytes).expect("write a capture");
+
+    let web = Web::start(&[&capture.display().to_string()]);
+    assert!(
+        web.control.contains("/app/profiler/local?token="),
+        "{}",
+        web.control
+    );
+    let cookie = web.cookie(&web.control.clone());
+    let host = web.host().to_owned();
+
+    let served = get(&host, "/api/captures/0", &[("Cookie", &cookie)]);
+    assert!(served.starts_with("HTTP/1.1 200"), "{served}");
+    assert!(served.as_bytes().ends_with(&bytes));
+    assert!(get(&host, "/api/captures/0", &[]).starts_with("HTTP/1.1 403"));
+    assert!(get(&host, "/api/captures/1", &[("Cookie", &cookie)]).starts_with("HTTP/1.1 404"));
+}
+
+#[test]
+fn bad_targets_fail_at_once_with_a_clear_message() {
+    let scratch = ScratchDir::new("web-errors");
+    let text = scratch.path().join("notes.txt");
+    std::fs::write(&text, "hello").expect("write");
+    let missing = scratch.path().join("missing");
+
+    for (arguments, says) in [
+        (
+            vec![missing.display().to_string()],
+            "missing does not exist",
+        ),
+        (
+            vec![text.display().to_string()],
+            "is not a program, a core dump, or a .usprof capture",
+        ),
+        (vec!["-p".to_owned(), "0".to_owned()], "positive process id"),
+        (
+            vec!["--stop-at-entry".to_owned()],
+            "--stop-at-entry applies",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+            .args(["web", "--no-open", "--port", "0"])
+            .args(&arguments)
+            .output()
+            .expect("run microscope web");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+        assert!(stderr.contains(says), "{arguments:?}: {stderr}");
+        assert!(output.stdout.is_empty(), "no link for a target that fails");
+    }
+
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = taken.local_addr().expect("address").port().to_string();
+    let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+        .args(["web", "--no-open", "--port", &port])
+        .output()
+        .expect("run microscope web");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains(&format!("failed to listen on 127.0.0.1:{port}")),
+        "{stderr}"
+    );
+}
+
+fn life_step(cells: &[u8]) -> Vec<u8> {
+    let (rows, columns) = (48_usize, 64_usize);
+    let mut next = vec![0; cells.len()];
+    for row in 0..rows {
+        for column in 0..columns {
+            let mut around = 0;
+            for dr in [rows - 1, 0, 1] {
+                for dc in [columns - 1, 0, 1] {
+                    if (dr, dc) != (0, 0) {
+                        around += cells[(row + dr) % rows * columns + (column + dc) % columns];
+                    }
+                }
+            }
+
+            let alive = cells[row * columns + column] == 1;
+            next[row * columns + column] = u8::from(around == 3 || (around == 2 && alive));
+        }
+    }
+
+    next
+}
+
+fn life_seed() -> Vec<u8> {
+    let mut cells = vec![0; 48 * 64];
+    for (row, column) in [
+        (1, 2),
+        (2, 3),
+        (3, 1),
+        (3, 2),
+        (3, 3),
+        (20, 30),
+        (20, 31),
+        (20, 32),
+    ] {
+        cells[row * 64 + column] = 1;
+    }
+
+    cells
+}
