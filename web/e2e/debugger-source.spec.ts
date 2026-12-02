@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
@@ -5,7 +6,10 @@ import type { Page } from "@playwright/test";
 import { expect, expectAccessible, localApp, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
-const basicSource = path.join(root, "tests", "fixtures", "c", "basic.c");
+/** Where the test programs were built: their debug info names sources there, not in a worktree. */
+const built =
+  /^checkout=(.+)$/mu.exec(readFileSync(`${fixture("basic")}.command`, "utf8"))?.[1] ?? root;
+const basicSource = path.join(built, "tests", "fixtures", "c", "basic.c");
 
 const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Run controls" });
 const button = (page: Page, name: string) =>
@@ -68,19 +72,46 @@ test.describe("debugger source and breakpoints", () => {
     }
   });
 
-  test("a disabled breakpoint is skipped and a false condition never stops", async ({ page }) => {
+  test("a disabled breakpoint is skipped", async ({ page }) => {
     const app = await localApp([fixture("basic")]);
     try {
       await openBasic(page, app.control);
       await clickGutter(page, 6);
+      await expect(page.locator(".ms-bp-bound")).toHaveCount(1);
       await page.getByRole("tab", { name: "Breakpoints" }).click();
-      const condition = page.getByRole("textbox", { name: "Condition for basic.c:6" });
-      await condition.fill("microscope_value == 0");
-      await condition.press("Enter");
-      await condition.blur();
-      await expect(page.locator(".ms-bp-conditional")).toHaveCount(1);
+      await page.getByRole("checkbox", { name: "Enable basic.c:6" }).uncheck();
+      await expect(page.locator(".ms-bp-off")).toHaveCount(1);
 
       await button(page, "Start").click();
+      await expect(status(page)).toContainText("Program ended");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("a breakpoint stops only where its condition holds", async ({ page }) => {
+    const app = await localApp([fixture("basic")]);
+    try {
+      await openBasic(page, app.control);
+      await clickGutter(page, 6);
+      await clickGutter(page, 11);
+      await expect(page.locator(".ms-bp-bound")).toHaveCount(2);
+      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      for (const [line, holds] of [
+        [6, "microscope_value == 0"],
+        [11, "first == microscope_value"],
+      ] as const) {
+        const condition = page.getByRole("textbox", { name: `Condition for basic.c:${line}` });
+        await condition.fill(holds);
+        await condition.press("Enter");
+        await condition.blur();
+      }
+      await expect(page.locator(".ms-bp-conditional")).toHaveCount(2);
+
+      // Line 6 runs first, but its condition is false; line 11's is true.
+      await button(page, "Start").click();
+      await expect(stack(page).getByRole("button").first()).toContainText("main · basic.c:11");
+      await button(page, "Continue").click();
       await expect(status(page)).toContainText("Program ended");
     } finally {
       await app.stop();
@@ -105,6 +136,7 @@ test.describe("debugger source and breakpoints", () => {
         .locator("[aria-current='true']");
       await expect(current).toBeInViewport();
       const before = await current.locator("span").nth(1).textContent();
+      expect(before).toMatch(/^0x/u);
 
       await toolbar(page).getByLabel("By instruction").check();
       await button(page, "Step over").click();
@@ -115,12 +147,107 @@ test.describe("debugger source and breakpoints", () => {
     }
   });
 
+  test("an instruction breakpoint stops at its address, and a deleted one does not", async ({
+    page,
+  }) => {
+    const app = await localApp([fixture("basic")]);
+    try {
+      await page.goto(app.control);
+      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await page.getByRole("textbox", { name: "Function to break in" }).fill("main");
+      await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
+      await button(page, "Start").click();
+      await expect(stack(page).getByRole("button").first()).toContainText("main · basic.c:10");
+
+      await page.getByRole("tab", { name: "Disassembly" }).click();
+      const listing = page.getByRole("list", { name: "Instructions" });
+      const current = listing.locator("[aria-current='true']");
+      await expect(current).toBeVisible();
+      // A few instructions on, still before the first call returns to main.
+      const later = current.locator("xpath=following-sibling::li[button][3]");
+      const address = (await later.locator("span").nth(1).textContent()) ?? "";
+      expect(address).toMatch(/^0x/u);
+      await later.getByRole("button", { name: `Breakpoint at ${address}` }).click();
+      const list = page.getByRole("list", { name: "Breakpoints" });
+      await expect(list).toContainText(address);
+
+      await button(page, "Continue").click();
+      await expect(current.locator("span").nth(1)).toHaveText(address);
+
+      await list.getByRole("button", { name: `Delete ${address}` }).click();
+      await expect(list).not.toContainText(address);
+      await list.getByRole("button", { name: "Delete main" }).click();
+      await expect(list.getByRole("listitem")).toHaveCount(0);
+      await button(page, "Continue").click();
+      await expect(status(page)).toContainText("Program ended");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("a watchpoint stops where its value is written", async ({ page }) => {
+    const app = await localApp([fixture("watch-gcc-o0")]);
+    try {
+      await page.goto(app.control);
+      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await page.getByRole("textbox", { name: "Function to break in" }).fill("main");
+      await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
+      await button(page, "Start").click();
+      await expect(stack(page).getByRole("button").first()).toContainText("main");
+
+      await page.getByRole("textbox", { name: "Expression to watch" }).fill("watch_i32");
+      await page.getByRole("button", { name: "Watch", exact: true }).click();
+      const list = page.getByRole("list", { name: "Breakpoints" });
+      await expect(list).toContainText("watch_i32");
+      await expect(list).not.toContainText("not bound yet");
+
+      await button(page, "Continue").click();
+      await expect(stack(page).getByRole("button").first()).toContainText("scalar_stores");
+      await page.getByRole("tab", { name: "Stops" }).click();
+      await expect(
+        page.getByRole("list", { name: "Stop history" }).getByRole("listitem").first(),
+      ).toContainText("Watchpoint");
+      await expect(list).toContainText("hit 1×");
+
+      await list.getByRole("button", { name: "Delete watch watch_i32" }).click();
+      await expect(list).not.toContainText("watch_i32");
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("picking a caller's frame shows its line and its values", async ({ page }) => {
+    const app = await localApp([fixture("basic")]);
+    try {
+      await page.goto(app.control);
+      await page.getByRole("tab", { name: "Breakpoints" }).click();
+      await page.getByRole("textbox", { name: "Function to break in" }).fill("breakpoint_target");
+      await page.getByRole("textbox", { name: "Function to break in" }).press("Enter");
+      await button(page, "Start").click();
+      await expect(pcLine(page)).toContainText("return microscope_value;");
+
+      await stack(page).getByRole("button").nth(1).click();
+      await expect(stack(page).getByRole("button").nth(1)).toHaveAttribute("aria-current", "true");
+      await expect(pcLine(page)).toContainText("uint64_t first = breakpoint_target();");
+      await expect(page).toHaveURL(/[?&]line=10(&|$)/u);
+      await page.getByRole("tab", { name: "Variables", exact: true }).click();
+      await expect(page.getByRole("group", { name: "Variables" })).toContainText("second");
+
+      // Shift+F11 steps out of the call, back to the line in main.
+      await stack(page).getByRole("button").first().click();
+      await page.keyboard.press("Shift+F11");
+      await expect(stack(page).getByRole("button").first()).toContainText("main · basic.c:10");
+    } finally {
+      await app.stop();
+    }
+  });
+
   test("a shared link opens the same file and line, and breakpoints survive a reload", async ({
     page,
     browser,
   }) => {
     // Viewers read only sources under the directory microscope web started in.
-    const app = await localApp([fixture("basic")], { cwd: root });
+    const app = await localApp([fixture("basic")], { cwd: built });
     try {
       await openBasic(page, app.control);
       await clickGutter(page, 6);

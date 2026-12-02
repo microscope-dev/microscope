@@ -93,7 +93,26 @@ function quoted(bytes: readonly number[]): string {
 }
 
 export function base64(bytes: readonly number[]): string {
-  return btoa(String.fromCodePoint(...bytes));
+  // Spreading a long array into one call overflows the stack, so build the text a byte at a time.
+  let text = "";
+  for (const byte of bytes) {
+    text += String.fromCodePoint(byte);
+  }
+  return btoa(text);
+}
+
+/** Bytes per readMemory ask: 1 KiB, which divides a 4 KiB page, so no ask spans two pages. */
+export const BLOCK_BYTES = 1024;
+
+/**
+ * The first address the hex view shows for a target: `before` bytes back, on a block boundary.
+ * A read stops at the first page it cannot read, so a block that started in an unmapped page
+ * would hide the readable bytes after it.
+ */
+export function viewBase(target: bigint, before: number): bigint {
+  const back = BigInt(before);
+  const start = target > back ? target - back : 0n;
+  return start - (start % BigInt(BLOCK_BYTES));
 }
 
 /** Reads bytes typed as hex pairs, spaces allowed: `de ad be ef`. Null when they are not. */

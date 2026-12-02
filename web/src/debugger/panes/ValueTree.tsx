@@ -6,6 +6,7 @@ import {
   createSignal,
   For,
   Show,
+  untrack,
   useContext,
 } from "solid-js";
 
@@ -17,6 +18,8 @@ import own from "./ValueTree.module.css";
 
 /** Children load this many at a time; arrays of a million elements page in on request. */
 export const PAGE = 100;
+/** The debugger answers at most 1024 children per ask (MAX_CHILDREN in src/dap/inspect.rs). */
+const MOST_PER_ASK = 1000;
 
 export interface TreeHost {
   session: DebugSession;
@@ -120,13 +123,15 @@ export function ValueRow(props: {
   depth: number;
   /** Shown in place of the value, such as why a watch expression failed. */
   error?: string | undefined;
+  /** A placeholder while the value is read; it is not a value to remember. */
+  pending?: boolean | undefined;
   actions?: JSX.Element;
 }) {
   const tree = useTree();
   const open = () => props.row.ref > 0 && tree.isOpen(props.id);
   const stop = () => tree.session.stops()[0]?.seq ?? 0;
   const was = createMemo(() =>
-    props.error ? undefined : tree.recall.note(stop(), props.id, props.row.value),
+    props.error || props.pending ? undefined : tree.recall.note(stop(), props.id, props.row.value),
   );
   const changed = () => was() !== undefined && was() !== props.row.value;
   // The history grows when the row is noted, so it is read after `was`.
@@ -217,6 +222,9 @@ function ValueText(props: {
   const [editing, setEditing] = createSignal(false);
   const [error, setError] = createSignal("");
   const [busy, setBusy] = createSignal(false);
+  let shown: HTMLButtonElement | undefined;
+  // Focus goes back to the value once the form closes, not to the page.
+  let refocus = false;
 
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
@@ -224,18 +232,24 @@ function ValueText(props: {
     if (typeof input !== "string" || input.trim() === "" || !tree.set) {
       return;
     }
+    const set = tree.set;
     setBusy(true);
     setError("");
-    tree
-      .set(props.row, props.parentRef, input.trim())
-      .then(
-        () => setEditing(false),
-        (failure: unknown) =>
-          setError(failure instanceof Error ? failure.message : String(failure)),
-      )
-      .finally(() => setBusy(false));
+    const send = async () => {
+      try {
+        await set(props.row, props.parentRef, input.trim());
+        refocus = true;
+        setEditing(false);
+      } catch (failure) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      } finally {
+        setBusy(false);
+      }
+    };
+    send().catch(() => {});
   };
-  const cancel = () => {
+  const cancel = (keepFocus: boolean) => {
+    refocus = keepFocus;
     setEditing(false);
     setError("");
   };
@@ -246,7 +260,7 @@ function ValueText(props: {
 
   return (
     <Show
-      when={editing()}
+      when={editing() && props.editable}
       fallback={
         <Show
           when={props.editable}
@@ -257,6 +271,13 @@ function ValueText(props: {
           }
         >
           <button
+            ref={(node) => {
+              shown = node;
+              if (refocus) {
+                refocus = false;
+                queueMicrotask(() => shown?.focus());
+              }
+            }}
             type="button"
             class={[own.value, own.editable, { [own.changed ?? ""]: props.changed }]}
             aria-label={`${props.row.name} = ${props.row.value}. Press Enter to change it`}
@@ -282,16 +303,22 @@ function ValueText(props: {
           aria-invalid={error() ? "true" : undefined}
           value={props.row.value}
           disabled={busy()}
-          ref={(node) => queueMicrotask(() => node.select())}
+          ref={(node) =>
+            queueMicrotask(() => {
+              node.focus();
+              node.select();
+            })
+          }
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.stopPropagation();
-              cancel();
+              cancel(true);
             }
           }}
           onBlur={() => {
-            if (!error() && !busy()) {
-              cancel();
+            // Closing by Escape or a commit removes the field, which can blur it too.
+            if (!refocus && !error() && !busy()) {
+              cancel(false);
             }
           }}
         />
@@ -335,43 +362,65 @@ function Sparkline(props: { points: readonly number[] }) {
   );
 }
 
-/** A value's children, a page at a time, fetched again at every stop while it is open. */
+/**
+ * A value's children, a page at a time. They are read again when the parent is: a parent read
+ * at a new stop, or after a change, brings a new reference. A console result is never read
+ * again, so its children stay what they were when it was evaluated.
+ */
 function Children(props: { parent: Value; id: string; depth: number }) {
   const tree = useTree();
-  const [pages, setPages] = createSignal(1);
   const [rows, setRows] = createSignal<Value[] | null>(null);
   const [failure, setFailure] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
   const total = () =>
     props.parent.indexed !== null || props.parent.named !== null
       ? (props.parent.indexed ?? 0) + (props.parent.named ?? 0)
       : null;
+  // The reference the rows are for; an answer for an older one is dropped.
+  let reading = 0;
 
-  createEffect(
-    () => [props.parent.ref, pages(), tree.session.epoch()] as const,
-    ([ref, shown]) => {
-      let current = true;
-      const count = shown * PAGE;
-      const load = async () => {
-        try {
-          const reply = await tree.session.request("variables", {
-            variablesReference: ref,
-            start: 0,
-            count,
-          });
-          if (current) {
-            setRows(parseValues(reply.body));
-            setFailure("");
-          }
-        } catch (error) {
-          if (current) {
-            setFailure(error instanceof Error ? error.message : String(error));
-          }
+  /** Reads `count` rows from `start`, in as many asks as the debugger's limit per ask needs. */
+  const read = (ref: number, start: number, count: number) => {
+    setBusy(true);
+    const load = async () => {
+      try {
+        const offsets: number[] = [];
+        for (let at = 0; at < count; at += MOST_PER_ASK) {
+          offsets.push(at);
         }
-      };
-      load().catch(() => {});
-      return () => {
-        current = false;
-      };
+        const replies = await Promise.all(
+          offsets.map((at) =>
+            tree.session.request("variables", {
+              variablesReference: ref,
+              start: start + at,
+              count: Math.min(MOST_PER_ASK, count - at),
+            }),
+          ),
+        );
+        const got = replies.flatMap((reply) => parseValues(reply.body));
+        if (ref === reading) {
+          setRows((now) => (start === 0 ? got : [...(now ?? []), ...got]));
+          setFailure("");
+        }
+      } catch (error) {
+        if (ref === reading) {
+          setFailure(error instanceof Error ? error.message : String(error));
+        }
+      } finally {
+        if (ref === reading) {
+          setBusy(false);
+        }
+      }
+    };
+    load().catch(() => {});
+  };
+
+  // A new reference reads again as many rows as were shown, so an open list keeps its place.
+  createEffect(
+    () => props.parent.ref,
+    (ref) => {
+      reading = ref;
+      read(ref, 0, Math.max(PAGE, untrack(rows)?.length ?? 0));
     },
   );
 
@@ -379,6 +428,11 @@ function Children(props: { parent: Value; id: string; depth: number }) {
     const all = total();
     const have = rows()?.length ?? 0;
     return all !== null && have < all ? Math.min(PAGE, all - have) : 0;
+  };
+  const showMore = () => {
+    if (!busy()) {
+      read(reading, rows()?.length ?? 0, PAGE);
+    }
   };
 
   return (
@@ -401,7 +455,8 @@ function Children(props: { parent: Value; id: string; depth: number }) {
           type="button"
           class={own.more}
           style={{ "margin-left": `calc(${props.depth} * var(--space-3) + var(--space-4))` }}
-          onClick={() => setPages((now) => now + 1)}
+          disabled={busy()}
+          onClick={showMore}
         >
           Show {more()} more of {total()?.toLocaleString()}
         </button>

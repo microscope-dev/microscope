@@ -110,6 +110,7 @@ export function ModulesPane(props: { session: DebugSession }) {
     ([status]) => {
       if (status === "idle" || status === "ended") {
         setRows([]);
+        setFailure("");
         return;
       }
       let current = true;
@@ -135,11 +136,17 @@ export function ModulesPane(props: { session: DebugSession }) {
   return (
     <div class={styles.pane}>
       <Show when={failure()}>
-        <p class={[styles.empty, styles.error]}>{failure()}</p>
+        <p class={[styles.empty, styles.error]} role="alert">
+          {failure()}
+        </p>
       </Show>
       <Show
         when={rows().length > 0}
-        fallback={<p class={styles.empty}>Modules show once a program is loaded.</p>}
+        fallback={
+          <Show when={!failure()}>
+            <p class={styles.empty}>Modules show once a program is loaded.</p>
+          </Show>
+        }
       >
         <Table label="Modules" rows={rows()} columns={COLUMNS} exportName="modules" />
       </Show>

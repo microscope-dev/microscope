@@ -15,7 +15,8 @@ export interface Focus {
 
 /** Reads a file through the local server; the error says why it cannot be shown. */
 export async function fetchSource(path: string, signal?: AbortSignal): Promise<string> {
-  const url = `/api/source${path
+  // The server reads every path from the root, so a relative one needs its slash too.
+  const url = `/api/source${path.startsWith("/") ? "" : "/"}${path
     .split("/")
     .map((part) => encodeURIComponent(part))
     .join("/")}`;
@@ -83,6 +84,8 @@ export function SourcePane(props: {
   const [locals, setLocals] = createSignal<ReadonlyMap<string, string>>(new Map());
   const [known, setKnown] = createSignal<readonly SourceRef[]>([]);
   let host: HTMLDivElement | undefined;
+  // The line a click or the keyboard put the cursor on; the view is already there.
+  let picked: Focus | null = null;
 
   const framePath = () => s.frame()?.source?.path ?? "";
   const path = () => props.focus().src || framePath();
@@ -106,7 +109,10 @@ export function SourcePane(props: {
             s.toggleLine(source(), line);
           }
         },
-        onCursor: (line) => props.setFocus({ src: path(), line }),
+        onCursor: (line) => {
+          picked = { src: path(), line };
+          props.setFocus(picked);
+        },
       });
       setEditor(editorNow);
     };
@@ -245,11 +251,17 @@ export function SourcePane(props: {
     },
   );
 
-  // Bring the stopped line or a linked line into view when either changes.
+  // Bring the stopped line or a linked line into view when either changes, but not a line the
+  // cursor moved to: the person is looking at it, and centering it would jump the view.
   createEffect(
-    () => [editor(), text(), pc() ?? props.focus().line] as const,
-    ([view, loaded, line]) => {
-      if (view && loaded && line > 0) {
+    () => {
+      const stopped = pc();
+      const focus = stopped === null ? props.focus() : null;
+      const own = focus !== null && focus.src === picked?.src && focus.line === picked.line;
+      return [editor(), text(), stopped ?? focus?.line ?? 0, own] as const;
+    },
+    ([view, loaded, line, own]) => {
+      if (view && loaded && line > 0 && !own) {
         view.reveal(line);
       }
     },

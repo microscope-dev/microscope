@@ -10,7 +10,6 @@ export interface Instruction {
   address: string;
   bytes: string;
   text: string;
-  symbol: string;
   /** Set on the first instruction of each source line, so the listing shows where code came from. */
   where: string | null;
 }
@@ -37,7 +36,6 @@ export function parseInstructions(body: unknown): Instruction[] {
       address: each.address,
       bytes: typeof each.instructionBytes === "string" ? each.instructionBytes : "",
       text: typeof each.instruction === "string" ? each.instruction : "",
-      symbol: typeof each.symbol === "string" ? each.symbol : "",
       where: key !== "" && key !== lastKey ? key : null,
     });
     if (key !== "") {
@@ -60,6 +58,7 @@ export function DisassemblyPane(props: { session: DebugSession }) {
   const s = props.session;
   const [rows, setRows] = createSignal<Instruction[]>([]);
   const [failure, setFailure] = createSignal("");
+  const [loading, setLoading] = createSignal(false);
   let list: HTMLOListElement | undefined;
 
   const pc = () => (s.status() === "stopped" ? (s.frame()?.pc ?? null) : null);
@@ -70,9 +69,11 @@ export function DisassemblyPane(props: { session: DebugSession }) {
       setFailure("");
       if (address === null) {
         setRows([]);
+        setLoading(false);
         return;
       }
       let current = true;
+      setLoading(true);
       const load = async () => {
         try {
           const reply = await s.request("disassemble", {
@@ -88,6 +89,10 @@ export function DisassemblyPane(props: { session: DebugSession }) {
           if (current) {
             setRows([]);
             setFailure(error instanceof Error ? error.message : String(error));
+          }
+        } finally {
+          if (current) {
+            setLoading(false);
           }
         }
       };
@@ -109,6 +114,16 @@ export function DisassemblyPane(props: { session: DebugSession }) {
   });
   onSettled(() => () => seen.disconnect());
 
+  // Interpreted and awaited frames have no program counter, so no instructions to show.
+  const empty = () => {
+    if (s.status() === "stopped") {
+      return loading() || s.frame() === null
+        ? "Loading instructions…"
+        : "No instructions to show for this frame.";
+    }
+    return "Stop the program to see its instructions.";
+  };
+
   const marked = (address: string) =>
     s.instructions().find((each) => sameAddress(each.address, address));
 
@@ -123,16 +138,16 @@ export function DisassemblyPane(props: { session: DebugSession }) {
         when={rows().length > 0}
         fallback={
           <Show when={!failure()}>
-            <p class={styles.empty}>
-              {s.status() === "stopped"
-                ? "Loading instructions…"
-                : "Stop the program to see its instructions."}
-            </p>
+            <p class={styles.empty}>{empty()}</p>
           </Show>
         }
       >
         <ol
           ref={(element) => {
+            // The list is made again at every stop; watch only the one on the page.
+            if (list) {
+              seen.unobserve(list);
+            }
             list = element;
             seen.observe(element);
           }}

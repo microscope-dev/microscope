@@ -60,6 +60,8 @@ export function parseScopes(body: unknown): Scope[] {
 
 /** How many points the Plot column keeps per value. */
 export const HISTORY = 32;
+/** How many values keep a plot at once. */
+export const MOST_PLOTS = 2_000;
 
 /** Reads a shown value as a number for the Plot column: decimal, hex, or float. */
 export function plotNumber(text: string): number | null {
@@ -70,7 +72,9 @@ export function plotNumber(text: string): number | null {
     return negative ? -magnitude : magnitude;
   }
   if (/^-?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/iu.test(trimmed)) {
-    return Number(trimmed);
+    // 1e400 reads as Infinity, which has no place on a plot.
+    const number = Number(trimmed);
+    return Number.isFinite(number) ? number : null;
   }
   return null;
 }
@@ -104,7 +108,14 @@ export function createRecall() {
         } else {
           const points = history.get(key) ?? [];
           points.push(number);
+          // Last used goes last, so the first is the one to forget when there are too many,
+          // such as old console results and locals long out of scope.
+          history.delete(key);
           history.set(key, points.slice(-HISTORY));
+          const oldest = history.keys().next();
+          if (history.size > MOST_PLOTS && !oldest.done) {
+            history.delete(oldest.value);
+          }
         }
       }
       return before.get(key);

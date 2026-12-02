@@ -70,6 +70,35 @@ test.describe("debugger execution", () => {
     );
   });
 
+  test("what the program prints shows in Output, and a C program has no tasks", async ({
+    page,
+  }) => {
+    // It prints READY, then finds no byte on its input and ends.
+    const app = await localApp(["--stop-at-entry", fixture("attach")]);
+    try {
+      await page.goto(app.control);
+      await button(page, "Start").click();
+      await expect(stack(page)).toContainText("_start");
+      await page.getByRole("tab", { name: "Tasks" }).click();
+      await expect(page.getByRole("tabpanel", { name: "Tasks" })).toContainText(
+        "No runtime tasks.",
+      );
+
+      await button(page, "Continue").click();
+      await expect(status(page)).toContainText("Program ended");
+      await page.getByRole("tab", { name: "Output" }).click();
+      const output = page.getByRole("log", { name: "Program output" });
+      await expect(output).toContainText("READY");
+      await page
+        .getByRole("tabpanel", { name: "Output" })
+        .getByRole("button", { name: "Clear" })
+        .click();
+      await expect(output).not.toContainText("READY");
+    } finally {
+      await app.stop();
+    }
+  });
+
   test("a program that crashes stops at the signal and then ends", async ({ page, local }) => {
     await launchFromStartPage(page, local.control, fixture("crash-gcc-o0"));
     await button(page, "Start").click();
@@ -104,12 +133,14 @@ test.describe("debugger execution", () => {
   test("attach to a running process from the picker", async ({ page, local }) => {
     const target = spawn(fixture("attach"), [], { stdio: ["pipe", "pipe", "ignore"] });
     try {
-      await new Promise<void>((ready) => {
+      await new Promise<void>((ready, failed) => {
         createInterface({ input: target.stdout }).on("line", (line) => {
           if (line === "READY") {
             ready();
           }
         });
+        target.on("error", failed);
+        target.on("exit", (code) => failed(new Error(`attach exited with ${code} before READY`)));
       });
       await page.goto(local.control);
       await page.getByRole("tab", { name: "Attach to a process" }).click();
@@ -167,6 +198,10 @@ test.describe("debugger execution", () => {
     test(`${name} start page and workspace have no sideways scroll`, async ({ page, local }) => {
       await page.setViewportSize(size);
       await page.goto(local.control);
+      await expectNoHorizontalOverflow(page);
+      await expectAccessible(page);
+      await page.goto(`${local.origin}/app/debug/s/local`);
+      await expect(status(page)).toContainText("No program loaded");
       await expectNoHorizontalOverflow(page);
       await expectAccessible(page);
     });

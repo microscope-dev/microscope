@@ -6,7 +6,6 @@ import { group, split } from "../dock/layout";
 import { AppPage } from "../pages/Placeholder";
 import { useRuntime } from "../runtime";
 import { useWorkspaceChrome, type WorkspaceMenu } from "../shell/chrome";
-import type { Command } from "../ui/commands";
 import { toast } from "../ui/Toast";
 import { int, text } from "../url";
 import { useQuery } from "../useQuery";
@@ -147,56 +146,50 @@ export const DEBUG_PRESETS: readonly Preset[] = [
   },
 ];
 
-const control = (id: string, label: string, shortcut: string, run: () => void) => ({
+/** A Debug menu item, dimmed while it cannot run. */
+const control = (
+  id: string,
+  label: string,
+  shortcut: string,
+  allowed: () => boolean,
+  run: () => void,
+) => ({
   kind: "item" as const,
   id,
   label,
   shortcut,
+  // Read when the menu and palette draw, so they follow the session.
+  get disabled() {
+    return !allowed();
+  },
   run,
 });
 
+/**
+ * F5, F6, F10, F11 and their Shift and Ctrl forms, as in other debuggers. They work from text
+ * fields too, since they type nothing; a key that does nothing now stays the browser's, so F5
+ * still reloads a page with nothing to continue.
+ */
 function runKeys(session: DebugSession) {
   const onKey = (event: KeyboardEvent) => {
-    // A viewer's keys would only be refused, so leave them to the page.
-    if (
-      !session.canControl() ||
-      event.altKey ||
-      event.metaKey ||
-      (event.ctrlKey && event.key !== "F5")
-    ) {
+    if (event.defaultPrevented || event.altKey || event.metaKey) {
       return;
     }
-    const stopped = session.status() === "stopped";
-    let handled = true;
-    switch (event.key) {
-      case "F5":
-        if (event.ctrlKey && event.shiftKey) {
-          session.run.restart();
-        } else if (event.shiftKey) {
-          session.run.stop();
-        } else if (session.status() === "loaded") {
-          session.run.start();
-        } else if (stopped) {
-          session.run.continue();
-        }
-        break;
-      case "F6":
-        session.run.pause();
-        break;
-      case "F10":
-        if (stopped) {
-          session.run.step("next");
-        }
-        break;
-      case "F11":
-        if (stopped) {
-          session.run.step(event.shiftKey ? "stepOut" : "stepIn");
-        }
-        break;
-      default:
-        handled = false;
+    const { run } = session;
+    const shift = event.shiftKey;
+    let ran = false;
+    if (event.ctrlKey) {
+      ran = event.key === "F5" && shift && run.restart();
+    } else if (event.key === "F5") {
+      ran = shift ? run.stop() : session.status() === "loaded" ? run.start() : run.continue();
+    } else if (event.key === "F6" && !shift) {
+      ran = run.pause();
+    } else if (event.key === "F10" && !shift) {
+      ran = run.step("next");
+    } else if (event.key === "F11") {
+      ran = run.step(shift ? "stepOut" : "stepIn");
     }
-    if (handled) {
+    if (ran) {
       event.preventDefault();
     }
   };
@@ -214,22 +207,28 @@ function LocalDebugger(props: { title: string; role: "control" | "view" | null }
   const focus = (): Focus => query();
   const setFocus = (next: Focus) => setQuery(next, { replace: true });
   // Each stop or frame pick moves the view to it, except the first: a shared link opened on a
-  // stopped program keeps the place it points at.
+  // stopped program keeps the place it points at. Frames exist only while stopped, so running,
+  // and values changing in place, move nothing.
   let keepLink = untrack(() => query().src !== "");
+  let followed: string | null = null;
   createEffect(
     () => {
       const frame = session.frame();
-      return frame ? { key: `${session.epoch()}:${frame.id}`, frame } : null;
+      const stop = session.stops()[0]?.seq ?? 0;
+      return frame ? `${stop}:${session.threadId()}:${frame.id}` : null;
     },
-    (now) => {
-      if (now === null) {
+    (key) => {
+      // A stop's details filling in later runs this again, but it is not a new place to go.
+      const frame = untrack(session.frame);
+      if (key === null || key === followed || frame === null) {
         return;
       }
+      followed = key;
       if (keepLink) {
         keepLink = false;
         return;
       }
-      setFocus({ src: now.frame.source?.path ?? "", line: now.frame.line });
+      setFocus({ src: frame.source?.path ?? "", line: frame.line });
     },
   );
   // The dock is made below; Mem buttons only run after it exists.
@@ -281,48 +280,22 @@ function LocalDebugger(props: { title: string; role: "control" | "view" | null }
     {
       label: "Debug",
       items: [
-        control("continue", "Continue", "F5", session.run.continue),
-        control("pause", "Pause", "F6", session.run.pause),
-        control("step-over", "Step over", "F10", () => session.run.step("next")),
-        control("step-into", "Step into", "F11", () => session.run.step("stepIn")),
-        control("step-out", "Step out", "Shift+F11", () => session.run.step("stepOut")),
-        control("restart", "Restart", "Ctrl+Shift+F5", session.run.restart),
-        control("stop", "Stop", "Shift+F5", session.run.stop),
+        control("start", "Start", "F5", session.can.start, session.run.start),
+        control("continue", "Continue", "F5", session.can.continue, session.run.continue),
+        control("pause", "Pause", "F6", session.can.pause, session.run.pause),
+        control("step-over", "Step over", "F10", session.can.step, () => session.run.step("next")),
+        control("step-into", "Step into", "F11", session.can.step, () =>
+          session.run.step("stepIn"),
+        ),
+        control("step-out", "Step out", "Shift+F11", session.can.step, () =>
+          session.run.step("stepOut"),
+        ),
+        control("restart", "Restart", "Ctrl+Shift+F5", session.can.restart, session.run.restart),
+        control("stop", "Stop", "Shift+F5", session.can.stop, session.run.stop),
       ],
     },
   ];
-  const commands: Command[] = [
-    {
-      id: "dbg-continue",
-      title: "Continue",
-      group: "Debug",
-      shortcut: "F5",
-      run: session.run.continue,
-    },
-    { id: "dbg-pause", title: "Pause", group: "Debug", shortcut: "F6", run: session.run.pause },
-    {
-      id: "dbg-step-over",
-      title: "Step over",
-      group: "Debug",
-      shortcut: "F10",
-      run: () => session.run.step("next"),
-    },
-    {
-      id: "dbg-step-into",
-      title: "Step into",
-      group: "Debug",
-      shortcut: "F11",
-      run: () => session.run.step("stepIn"),
-    },
-    {
-      id: "dbg-step-out",
-      title: "Step out",
-      group: "Debug",
-      shortcut: "Shift+F11",
-      run: () => session.run.step("stepOut"),
-    },
-  ];
-  useWorkspaceChrome({ menus, commands });
+  useWorkspaceChrome({ menus });
 
   return (
     <div class={pages.workspace}>

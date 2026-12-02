@@ -54,7 +54,7 @@ test.describe("debugger values", () => {
       const input = page.getByRole("combobox", { name: "Console input" });
       await input.fill("record->inner.signed_value");
       await input.press("Enter");
-      await expect(page.getByRole("log")).toContainText("-9");
+      await expect(page.getByRole("log", { name: "Console output" })).toContainText("-9");
 
       await tab(page, "Variables");
       await variables(page)
@@ -89,10 +89,12 @@ test.describe("debugger values", () => {
       await expect(watch.locator("li").first()).toContainText("9");
       await expect(watch.locator("li").nth(1)).toContainText("expected an operand");
 
-      // The list lasts a reload.
+      // The list lasts a reload, and is evaluated again at the stop.
       await page.reload();
       await tab(page, "Watch");
       await expect(watch.locator("li")).toHaveCount(2);
+      await expect(watch.locator("li").first()).toContainText("uint32_t");
+      await expect(watch.locator("li").nth(1)).toContainText("expected an operand");
       await page.getByRole("button", { name: "Remove nope +" }).click();
       await expect(watch.locator("li")).toHaveCount(1);
     } finally {
@@ -216,6 +218,15 @@ test.describe("debugger values", () => {
         ).toHaveCount(0);
         await tab(viewer, "Console");
         await expect(viewer.getByRole("combobox", { name: "Console input" })).toBeDisabled();
+        // Memory reads, but offers no write.
+        await variables(viewer)
+          .getByRole("button", { name: "Memory of record", exact: true })
+          .click();
+        await expect(viewer.locator(`[data-address='${RECORD}']`)).toContainText("f9ffffff");
+        await expect(viewer.getByRole("textbox", { name: "Bytes to write" })).toHaveCount(0);
+        await tab(viewer, "Breakpoints");
+        await expect(viewer.getByRole("textbox", { name: "Function to break in" })).toBeDisabled();
+        await expect(viewer.getByRole("textbox", { name: "Expression to watch" })).toBeDisabled();
         // The controller's signal choice reached this page.
         await tab(viewer, "Signals");
         await expect(viewer.getByRole("checkbox", { name: "Routine signals" })).toBeChecked();

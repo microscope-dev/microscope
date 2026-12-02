@@ -5,6 +5,7 @@ import { Button } from "../../ui/Button";
 import { toast } from "../../ui/Toast";
 import {
   base64,
+  BLOCK_BYTES,
   dumpRows,
   END,
   hex,
@@ -14,6 +15,7 @@ import {
   readAs,
   ROW,
   rowStart,
+  viewBase,
 } from "../memory";
 import type { DebugSession } from "../session";
 
@@ -22,8 +24,8 @@ import own from "./Memory.module.css";
 
 /** Rows above and below the target the view can scroll through: 64 KiB in all. */
 const SPAN = 2048;
-/** Rows fetched per request: 1 KiB. */
-const BLOCK = 64;
+/** Rows fetched per request. */
+const BLOCK = BLOCK_BYTES / ROW;
 const OVERSCAN = 8;
 const STEPS: Record<string, number> = {
   ArrowLeft: -1,
@@ -32,7 +34,8 @@ const STEPS: Record<string, number> = {
   ArrowDown: ROW,
 };
 
-type Block = { loading: true } | { bytes: Uint8Array } | { error: string };
+/** A read that failed has no bytes, and its rows show as unreadable. */
+type Block = { loading: true } | { bytes: Uint8Array };
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -85,23 +88,25 @@ export function MemoryPane(props: { session: DebugSession }) {
   /** The first row the view can show, so the target sits SPAN rows in where it can. */
   const base = createMemo(() => {
     const at = target();
-    if (at === null) {
-      return 0n;
-    }
-    const row = rowStart(at);
-    const back = BigInt(SPAN * ROW);
-    return row > back ? row - back : 0n;
+    return at === null ? 0n : viewBase(at, SPAN * ROW);
   });
   const total = createMemo(() => {
     const room = (END - base()) / BigInt(ROW);
     return Number(room < BigInt(SPAN * 2) ? room : BigInt(SPAN * 2));
   });
 
+  // The latest place asked for; an expression that resolves after a newer ask is dropped.
+  let asked = 0;
   const go = (text: string) => {
     setFailure("");
+    asked += 1;
+    const mine = asked;
     const load = async () => {
       try {
         const at = await resolve(s, text);
+        if (mine !== asked) {
+          return;
+        }
         setTarget(at);
         setSelected(at);
         setBlocks(new Map());
@@ -114,7 +119,9 @@ export function MemoryPane(props: { session: DebugSession }) {
           }
         });
       } catch (error) {
-        setFailure(message(error));
+        if (mine === asked) {
+          setFailure(message(error));
+        }
       }
     };
     load().catch(() => {});
@@ -157,8 +164,7 @@ export function MemoryPane(props: { session: DebugSession }) {
         s.request("readMemory", { memoryReference: hex(start), count: BLOCK * ROW }).then(
           (reply) =>
             setBlocks((now) => new Map(now).set(start, { bytes: reply.bytes ?? new Uint8Array() })),
-          (error: unknown) =>
-            setBlocks((now) => new Map(now).set(start, { error: message(error) })),
+          () => setBlocks((now) => new Map(now).set(start, { bytes: new Uint8Array() })),
         );
       }
     },
@@ -239,8 +245,19 @@ export function MemoryPane(props: { session: DebugSession }) {
     }
     event.preventDefault();
     const next = at + BigInt(step);
-    if (next >= base() && next < base() + BigInt(total() * ROW)) {
-      setSelected(next);
+    if (next < base() || next >= base() + BigInt(total() * ROW)) {
+      return;
+    }
+    setSelected(next);
+    // Keep the selected byte on screen, or its row is not drawn and nothing is announced.
+    if (scroller) {
+      const height = rowHeight();
+      const top = Number((rowStart(next) - base()) / BigInt(ROW)) * height;
+      if (top < scroller.scrollTop) {
+        scroller.scrollTop = top;
+      } else if (top + height > scroller.scrollTop + scroller.clientHeight) {
+        scroller.scrollTop = top + height - scroller.clientHeight;
+      }
     }
   };
 
@@ -343,7 +360,8 @@ export function MemoryPane(props: { session: DebugSession }) {
                         return at !== null && address() >= at && address() < at + BigInt(width());
                       };
                       return (
-                        // The grid takes the keys; a click only picks a byte.
+                        // The grid keeps focus and takes the keys; a click only picks a byte.
+                        // A cell that took focus would lose it once scrolled out and unmade.
                         // oxlint-disable-next-line jsx-a11y/click-events-have-key-events
                         <span
                           id={`mem-${address().toString(16)}`}
@@ -354,7 +372,11 @@ export function MemoryPane(props: { session: DebugSession }) {
                             { [own.chosen ?? ""]: chosen(), [own.unread ?? ""]: byte === null },
                           ]}
                           aria-selected={chosen() ? "true" : "false"}
-                          onClick={() => setSelected(address())}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => {
+                            setSelected(address());
+                            scroller?.focus();
+                          }}
                         >
                           {byte === null
                             ? row().loading

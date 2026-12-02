@@ -122,13 +122,28 @@ export function ConsolePane(props: { session: DebugSession }) {
     setCompletions([]);
   };
 
+  // The latest completions ask. Typing, sending the line, or leaving the field makes it stale.
+  let asked = 0;
+  const forget = () => {
+    asked += 1;
+    setCompletions([]);
+  };
+
   const suggest = () => {
     if (!input) {
       return;
     }
-    const line = input.value;
-    const column = (input.selectionStart ?? line.length) + 1;
+    const field = input;
+    const line = field.value;
+    const column = (field.selectionStart ?? line.length) + 1;
     const frame = s.frame();
+    asked += 1;
+    const mine = asked;
+    // Only an answer for the text and cursor still there may change them.
+    const current = () =>
+      mine === asked &&
+      field.value === line &&
+      (field.selectionStart ?? field.value.length) + 1 === column;
     const ask = async () => {
       try {
         const reply = await s.request("completions", {
@@ -136,6 +151,9 @@ export function ConsolePane(props: { session: DebugSession }) {
           column,
           ...(frame ? { frameId: frame.id } : {}),
         });
+        if (!current()) {
+          return;
+        }
         const found = parseCompletions(reply.body, column);
         const only = found[0];
         if (found.length === 1 && only) {
@@ -145,7 +163,9 @@ export function ConsolePane(props: { session: DebugSession }) {
           setCompletions(found);
         }
       } catch {
-        setCompletions([]);
+        if (current()) {
+          setCompletions([]);
+        }
       }
     };
     ask().catch(() => {});
@@ -194,6 +214,7 @@ export function ConsolePane(props: { session: DebugSession }) {
     event.preventDefault();
     const line = input?.value.trim() ?? "";
     if (line !== "" && completions().length === 0) {
+      forget();
       run(line);
       if (input) {
         input.value = "";
@@ -271,7 +292,7 @@ export function ConsolePane(props: { session: DebugSession }) {
           aria-label="Console input"
           role="combobox"
           aria-expanded={completions().length > 0 ? "true" : "false"}
-          aria-controls={listId}
+          aria-controls={completions().length > 0 ? listId : undefined}
           aria-autocomplete="list"
           aria-activedescendant={completions().length > 0 ? `${listId}-${active()}` : undefined}
           autocomplete="off"
@@ -281,7 +302,8 @@ export function ConsolePane(props: { session: DebugSession }) {
             s.canControl() ? "Expression or command" : "Only the person in control can type here"
           }
           onKeyDown={onKey}
-          onInput={() => setCompletions([])}
+          onInput={forget}
+          onBlur={forget}
         />
         <Show when={completions().length > 0}>
           <div id={listId} class={own.completions} role="listbox" aria-label="Completions">

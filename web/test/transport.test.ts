@@ -1,13 +1,17 @@
 import * as fc from "fast-check";
+import { createEffect, createRoot, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
+import { type Connection, statusAfter } from "../src/debugger/connection";
 import {
   encodeCancel,
   encodeRequest,
   parseBinaryFrame,
   parsePresence,
   parseServerMessage,
+  type SessionStatus,
 } from "../src/debugger/protocol";
+import { createDebugSession, type DebugSession } from "../src/debugger/session";
 import {
   type ConnectionState,
   DebuggerError,
@@ -16,6 +20,14 @@ import {
   type SocketLike,
 } from "../src/debugger/transport";
 import contract from "./fixtures/debugger-protocol.json" with { type: "json" };
+
+// Node resolves solid-js to its server build, whose effects never run; the session needs them.
+// @ts-expect-error -- the browser build is typed through solid-js itself, not by its path
+vi.mock("solid-js", async () => await import("../node_modules/solid-js/dist/solid.js"));
+const toasted = vi.hoisted(() => [] as string[]);
+vi.mock("../src/ui/Toast", () => ({
+  toast: (options: { message: string }) => toasted.push(options.message),
+}));
 
 /** Stands in for a browser WebSocket; the test plays the server. */
 class FakeSocket implements SocketLike {
@@ -352,5 +364,323 @@ describe("LocalWsTransport", () => {
     socket().text({ ...contract.server.successWithBytes, id: 1 });
     await reply;
     expect(log).toEqual(["<-", "->", "<-", "<-"]);
+  });
+});
+
+/** Lets answered requests and the effects they start run to the end. */
+async function settle() {
+  for (let round = 0; round < 20; round += 1) {
+    flush();
+    await Promise.resolve();
+  }
+  flush();
+}
+
+/** A session over a fake socket; the test plays microscope web. */
+function playSession(hello: Record<string, unknown> = {}) {
+  const { transport, socket, sockets } = connect({ initialDelayMs: 10 });
+  const [status, setStatus] = createSignal<SessionStatus>("idle");
+  transport.onState((state) => {
+    if (state.kind === "open") {
+      setStatus(state.hello.status);
+    }
+  });
+  transport.onEvent((event, body) => {
+    const next = statusAfter(event, body);
+    if (next !== undefined) {
+      setStatus(next);
+    }
+  });
+  const connection: Connection = {
+    transport: () => transport,
+    state: () => transport.state(),
+    status,
+    presence: () => null,
+  };
+  let session: DebugSession | undefined;
+  const dispose = createRoot((done) => {
+    session = createDebugSession(connection);
+    return done;
+  });
+  const s = session as DebugSession;
+  const answered = new Set<number>();
+  const play = {
+    s,
+    socket,
+    sockets,
+    dispose,
+    accept: (more: Record<string, unknown> = {}) =>
+      socket().accept({ ...contract.server.hello, ...hello, ...more }),
+    event: (event: string, body: unknown = {}) => socket().text({ type: "event", event, body }),
+    /** The requests sent for a command, oldest first. */
+    sent: (command: string) =>
+      socket()
+        .requests()
+        .filter((each) => each.command === command),
+    /** Answers the oldest unanswered request for a command. */
+    answer: (command: string, body: unknown) => {
+      const request = play.sent(command).find((each) => !answered.has(each.id));
+      if (!request) {
+        throw new Error(`no ${command} is waiting for an answer`);
+      }
+      answered.add(request.id);
+      socket().text({ type: "response", id: request.id, command, success: true, body });
+    },
+  };
+  return play;
+}
+
+const stack = (...ids: number[]) => ({
+  stackFrames: ids.map((id) => ({ id, name: `f${id}`, line: 1, column: 1 })),
+});
+
+describe("the debug session", () => {
+  test("a stop shows no frame until its own stack is read, and an older stack is dropped", async () => {
+    const play = playSession();
+    const { s } = play;
+    // What panes see: every epoch with the frame they would read at it.
+    const seen: [number, number | null][] = [];
+    createRoot(() =>
+      createEffect(
+        () => [s.epoch(), s.frame()?.id ?? null] as const,
+        ([epoch, frame]) => {
+          seen.push([epoch, frame]);
+        },
+      ),
+    );
+    play.accept();
+    await settle();
+    play.answer("threads", { threads: [{ id: 1, name: "main" }] });
+    play.answer("stackTrace", stack(10));
+    await settle();
+    expect(s.frame()?.id).toBe(10);
+
+    // A stop can follow a stop with no continued between, as when another thread stops.
+    play.event("stopped", { reason: "step", threadId: 1 });
+    await settle();
+    const stopped = s.epoch();
+    // The frames of the stop before are gone with it, so no pane reads them at this epoch.
+    expect(seen.filter(([epoch]) => epoch === stopped).map(([, frame]) => frame)).toEqual([null]);
+
+    // Picking another thread before the stack comes makes that stack stale.
+    s.selectThread(2);
+    play.answer("stackTrace", stack(20));
+    await settle();
+    expect(s.frame()).toBeNull();
+    play.answer("stackTrace", stack(30));
+    await settle();
+    expect(s.frame()?.id).toBe(30);
+    play.dispose();
+  });
+
+  test("a program that exits leaves no threads or frames behind", async () => {
+    for (const event of ["exited", "terminated"]) {
+      const play = playSession();
+      play.accept();
+      await settle();
+      play.answer("threads", { threads: [{ id: 1, name: "main" }] });
+      play.answer("stackTrace", stack(10));
+      await settle();
+      expect(play.s.frame()?.id).toBe(10);
+      const before = play.s.epoch();
+
+      play.event(event, { exitCode: 0 });
+      await settle();
+      expect(play.s.frame()).toBeNull();
+      expect(play.s.threads()).toEqual([]);
+      expect(play.s.threadId()).toBeNull();
+      expect(play.s.epoch()).toBeGreaterThan(before);
+      play.dispose();
+    }
+  });
+
+  test("a status the hub sends and capabilities that come late both count", async () => {
+    expect(statusAfter("microscope/status", { status: "loaded" })).toBe("loaded");
+    expect(statusAfter("microscope/status", { status: "nonsense" })).toBeUndefined();
+    expect(statusAfter("process", { coreDump: true })).toBeUndefined();
+    expect(statusAfter("process", {})).toBe("running");
+
+    const play = playSession({ status: "idle", stop: null, capabilities: null });
+    play.accept();
+    await settle();
+    expect(play.s.filters()).toEqual([]);
+    play.event("capabilities", {
+      capabilities: { exceptionBreakpointFilters: [{ filter: "fatal", label: "Fatal" }] },
+    });
+    await settle();
+    expect(play.s.filters().map((each) => each.filter)).toEqual(["fatal"]);
+    play.dispose();
+  });
+
+  test("Stop lets the debugger decide whether the program ends", async () => {
+    const play = playSession();
+    play.accept();
+    await settle();
+    expect(play.s.run.stop()).toBe(true);
+    // Without terminateDebuggee, it ends a program it launched and leaves one it attached to.
+    expect(play.sent("disconnect").map((each) => each.arguments)).toEqual([{}]);
+    play.dispose();
+  });
+
+  test("run controls do only what the page and the program allow", async () => {
+    const viewer = playSession({ role: "view", links: null });
+    viewer.accept();
+    await settle();
+    for (const allowed of Object.values(viewer.s.can)) {
+      expect(allowed()).toBe(false);
+    }
+    expect(viewer.s.run.continue()).toBe(false);
+    expect(viewer.s.run.stop()).toBe(false);
+    expect(
+      viewer
+        .socket()
+        .requests()
+        .map((each) => each.command),
+    ).not.toContain("continue");
+    viewer.dispose();
+
+    const core = playSession({ process: { coreDump: true } });
+    core.accept();
+    await settle();
+    core.answer("threads", { threads: [{ id: 1, name: "main" }] });
+    core.answer("stackTrace", stack(10));
+    await settle();
+    expect(core.s.run.step("next")).toBe(false);
+    expect(core.s.run.continue()).toBe(false);
+    expect(core.s.can.stop()).toBe(true);
+    core.dispose();
+
+    const running = playSession({ status: "running", stop: null });
+    running.accept();
+    await settle();
+    expect(running.s.run.continue()).toBe(false);
+    expect(running.s.run.step("next")).toBe(false);
+    expect(running.s.run.pause()).toBe(true);
+    expect(running.sent("pause")).toHaveLength(1);
+    running.dispose();
+  });
+
+  test("breakpoint answers bind to what was sent, and only the latest answer counts", async () => {
+    const play = playSession({ status: "idle", stop: null });
+    const { s } = play;
+    play.accept();
+    await settle();
+    // Three clicks, each its own task.
+    for (const address of ["0x10", "0x20", "0x10"]) {
+      s.toggleInstruction(address);
+      flush();
+    }
+    await settle();
+    expect(play.sent("setInstructionBreakpoints")).toHaveLength(3);
+    // Every list the page publishes, so other pages never see 0x20 with 0x10's id.
+    const published = () =>
+      play
+        .sent("microscope/breakpoints")
+        .flatMap(
+          (each) =>
+            (each.arguments as { instructions: { address: string; id: number }[] }).instructions,
+        );
+    play.answer("setInstructionBreakpoints", { breakpoints: [{ id: 1, verified: true }] });
+    await settle();
+    play.answer("setInstructionBreakpoints", {
+      breakpoints: [
+        { id: 1, verified: true },
+        { id: 2, verified: true },
+      ],
+    });
+    await settle();
+    for (const each of [...s.instructions(), ...published()]) {
+      expect(each.id === null || (each.address === "0x20" && each.id === 2)).toBe(true);
+    }
+    play.answer("setInstructionBreakpoints", { breakpoints: [{ id: 2, verified: true }] });
+    await settle();
+    expect(s.instructions()).toMatchObject([{ address: "0x20", id: 2, verified: true }]);
+    expect(published().at(-1)).toMatchObject({ address: "0x20", id: 2 });
+
+    // A breakpoint event reaches every kind, not only line breakpoints.
+    play.event("breakpoint", { reason: "changed", breakpoint: { id: 2, verified: false } });
+    await settle();
+    expect(s.instructions()).toMatchObject([{ address: "0x20", id: 2, verified: false }]);
+    play.dispose();
+
+    const viewer = playSession({ role: "view", links: null });
+    viewer.accept();
+    await settle();
+    viewer.s.addFunction("main");
+    viewer.s.toggleInstruction("0x10");
+    await settle();
+    expect(viewer.s.functions()).toEqual([]);
+    expect(viewer.s.instructions()).toEqual([]);
+    expect(viewer.sent("setFunctionBreakpoints")).toEqual([]);
+    viewer.dispose();
+  });
+
+  test("a failed watchpoint change says why, and a request can be cancelled", async () => {
+    const play = playSession();
+    play.accept();
+    await settle();
+    play.answer("threads", { threads: [{ id: 1, name: "main" }] });
+    play.answer("stackTrace", stack(10));
+    await settle();
+    const watched = play.s.watch("x");
+    play.answer("dataBreakpointInfo", { dataId: "x@1", description: "x" });
+    await settle();
+    play.answer("setDataBreakpoints", { breakpoints: [{ id: 3, verified: true }] });
+    await settle();
+    play.answer("microscope/breakpoints", {});
+    await watched;
+    await settle();
+    expect(play.s.watchpoints()).toMatchObject([{ dataId: "x@1", id: 3 }]);
+
+    toasted.length = 0;
+    play.s.unwatch("x@1");
+    const [, removing] = play.sent("setDataBreakpoints");
+    play.socket().text({
+      type: "response",
+      id: removing?.id,
+      command: "setDataBreakpoints",
+      success: false,
+      error: "failed",
+      message: "the watchpoint could not be removed",
+    });
+    await settle();
+    expect(toasted).toEqual(["the watchpoint could not be removed"]);
+
+    const abort = new AbortController();
+    const asked = play.s.request("threads", {}, { signal: abort.signal }).catch((error) => error);
+    abort.abort();
+    expect(await asked).toMatchObject({ code: "cancelled" });
+    expect(play.socket().requests().at(-1)).toMatchObject({ type: "cancel" });
+    play.dispose();
+  });
+
+  test("reconnecting to the same stop counts it once", async () => {
+    const play = playSession({
+      stop: { reason: "breakpoint", threadId: 1, hitBreakpointIds: [5] },
+    });
+    play.accept();
+    await settle();
+    expect(play.s.hits().get(5)).toBe(1);
+    expect(play.s.stops()).toHaveLength(1);
+
+    play.socket().drop();
+    vi.advanceTimersByTime(10);
+    play.accept();
+    await settle();
+    expect(play.s.hits().get(5)).toBe(1);
+    expect(play.s.stops()).toHaveLength(1);
+    // Its stack is read again: frame ids from before the drop may be gone.
+    expect(play.sent("stackTrace")).toHaveLength(1);
+
+    // Back to a program that runs now: what it showed stopped is gone.
+    play.answer("threads", { threads: [{ id: 1, name: "main" }] });
+    play.answer("stackTrace", stack(10));
+    await settle();
+    play.socket().drop();
+    vi.advanceTimersByTime(20);
+    play.accept({ status: "running", stop: null });
+    await settle();
+    expect(play.s.frame()).toBeNull();
+    play.dispose();
   });
 });

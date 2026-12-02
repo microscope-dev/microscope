@@ -125,17 +125,32 @@ export function StartPage() {
   const [processError, setProcessError] = createSignal<unknown>(null);
   const [search, setSearch] = createSignal("");
 
+  // Only the latest listing lands; an older one, or one for a page that has gone, is dropped.
+  let listing: AbortController | null = null;
   const loadProcesses = () => {
+    listing?.abort();
+    const mine = new AbortController();
+    listing = mine;
     setProcessError(null);
-    getJson("/api/processes").then(
-      (body) => setProcesses(parseProcesses(body)),
-      (failure: unknown) => setProcessError(failure),
-    );
+    const load = async () => {
+      try {
+        const body = await getJson("/api/processes", { signal: mine.signal });
+        if (!mine.signal.aborted) {
+          setProcesses(parseProcesses(body));
+        }
+      } catch (failure) {
+        if (!mine.signal.aborted) {
+          setProcessError(failure);
+        }
+      }
+    };
+    load().catch(() => {});
   };
   onSettled(() => {
     if (role === "control") {
       loadProcesses();
     }
+    return () => listing?.abort();
   });
 
   const shown = createMemo(() => {
@@ -309,20 +324,20 @@ export function StartPage() {
                 </label>
                 <Button onClick={loadProcesses}>Refresh</Button>
               </div>
+              <Show when={processError()}>
+                {(failure) => (
+                  <ErrorState
+                    title="Could not list processes"
+                    error={failure()}
+                    onRetry={loadProcesses}
+                  />
+                )}
+              </Show>
               <Show
                 when={processes()}
                 fallback={
-                  <Show
-                    when={processError()}
-                    fallback={<LoadingState label="Listing processes…" />}
-                  >
-                    {(failure) => (
-                      <ErrorState
-                        title="Could not list processes"
-                        error={failure()}
-                        onRetry={loadProcesses}
-                      />
-                    )}
+                  <Show when={!processError()}>
+                    <LoadingState label="Listing processes…" />
                   </Show>
                 }
               >

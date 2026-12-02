@@ -1,8 +1,17 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
-import { base64, dumpRows, parseAddress, parseBytes, readAs } from "../src/debugger/memory";
+import {
+  base64,
+  BLOCK_BYTES,
+  dumpRows,
+  parseAddress,
+  parseBytes,
+  readAs,
+  viewBase,
+} from "../src/debugger/memory";
 import { complete, parseCompletions } from "../src/debugger/panes/Console";
-import { createRecall, HISTORY, parseValue, plotNumber } from "../src/debugger/values";
+import { fetchSource } from "../src/debugger/panes/Source";
+import { createRecall, HISTORY, MOST_PLOTS, parseValue, plotNumber } from "../src/debugger/values";
 
 describe("memory helpers", () => {
   test("little-endian bytes read as signed and unsigned", () => {
@@ -39,6 +48,40 @@ describe("memory helpers", () => {
     expect(parseAddress("record")).toBeNull();
     expect(parseAddress("0x10000000000000000")).toBeNull();
   });
+
+  test("a long write encodes without overflowing the stack", () => {
+    // Past what one call takes as arguments, which is about 125 000 in V8.
+    const bytes = Array.from({ length: 200_000 }, (_, at) => at % 256);
+    expect(Buffer.from(base64(bytes), "base64").equals(Buffer.from(bytes))).toBe(true);
+  });
+
+  test("the view starts on a block boundary, so no read spans two pages", () => {
+    for (const target of [0x10n, 0x1234n, 0x7ffd_0000_0010n, 0x5555_5555_8010n]) {
+      const base = viewBase(target, 32_768);
+      expect(base % BigInt(BLOCK_BYTES)).toBe(0n);
+      expect(base <= target - 32_768n || base === 0n).toBe(true);
+      expect(target - base < 32_768n + BigInt(BLOCK_BYTES)).toBe(true);
+      // 4 KiB pages hold whole blocks.
+      expect(4096 % BLOCK_BYTES).toBe(0);
+    }
+  });
+});
+
+describe("source files", () => {
+  test("a relative path is read from the root, not glued to the route", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      asked.push(url);
+      return Promise.resolve(new Response("text"));
+    });
+    try {
+      await fetchSource("src/main rs.c");
+      await fetchSource("/abs/x.c");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(asked).toEqual(["/api/source/src/main%20rs.c", "/api/source/abs/x.c"]);
+  });
 });
 
 describe("value rows", () => {
@@ -65,6 +108,9 @@ describe("value rows", () => {
     expect(plotNumber("1.5e3")).toBe(1500);
     expect(plotNumber("{<2 fields>}")).toBeNull();
     expect(plotNumber("0x")).toBeNull();
+    // Too big for a double: no point at all beats one at Infinity, which draws as NaN.
+    expect(plotNumber("1e400")).toBeNull();
+    expect(plotNumber("-1e400")).toBeNull();
   });
 
   test("a value is changed against the stop before, not the first time it is seen", () => {
@@ -81,6 +127,22 @@ describe("value rows", () => {
     expect(recall.note(5, "c", "1")).toBeUndefined();
     expect(recall.note(6, "b", "2")).toBeUndefined();
     expect(recall.points("a")).toEqual([1, 2, 3]);
+  });
+
+  test("plots are kept for the values used last, not for every value ever shown", () => {
+    const recall = createRecall();
+    let stop = 1;
+    for (let at = 0; at < MOST_PLOTS + 10; at++) {
+      recall.note(stop, `console/${at}`, "1");
+      // A value shown at every stop stays among the latest.
+      if (at % 100 === 0) {
+        stop += 1;
+        recall.note(stop, "kept", String(stop));
+      }
+    }
+    expect(recall.points("console/0")).toEqual([]);
+    expect(recall.points(`console/${MOST_PLOTS + 9}`)).toEqual([1]);
+    expect(recall.points("kept").length).toBeGreaterThan(1);
   });
 
   test("the plot keeps only the latest points", () => {

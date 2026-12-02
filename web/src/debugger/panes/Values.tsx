@@ -66,12 +66,13 @@ function useScopes(session: DebugSession) {
   return { scopes, failure };
 }
 
+/** A scope's values. Scopes are read again at every stop and change, each with a new reference. */
 function ScopeRows(props: { session: DebugSession; scope: Scope }) {
   const [rows, setRows] = createSignal<Value[] | null>(null);
   const [failure, setFailure] = createSignal("");
   createEffect(
-    () => [props.scope.ref, props.session.epoch()] as const,
-    ([ref]) => {
+    () => props.scope.ref,
+    (ref) => {
       let current = true;
       const load = async () => {
         try {
@@ -159,8 +160,12 @@ export function VariablesPane(props: ValuePaneProps) {
               <Show when={failure()}>
                 <p class={[styles.empty, styles.error]}>{failure()}</p>
               </Show>
-              <For each={list().filter((each) => !each.registers && each.ref > 0)}>
-                {(scope) => <ScopeSection session={s} scope={scope} />}
+              {/* Keyed by name, so an open scope, and a value being edited, last a new read. */}
+              <For
+                each={list().filter((each) => !each.registers && each.ref > 0)}
+                keyed={(scope) => scope.name}
+              >
+                {(scope) => <ScopeSection session={s} scope={scope()} />}
               </For>
             </ValueTree>
           )}
@@ -312,6 +317,7 @@ export function WatchPane(props: ValuePaneProps) {
                       parentRef={0}
                       depth={0}
                       error={result()?.error || undefined}
+                      pending={result() === undefined}
                       actions={
                         <>
                           <Show

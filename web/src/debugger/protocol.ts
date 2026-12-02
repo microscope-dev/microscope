@@ -70,7 +70,13 @@ export interface Presence {
 }
 
 const ROLES: ReadonlySet<string> = new Set(["control", "view"]);
-const STATUSES: ReadonlySet<string> = new Set(["idle", "loaded", "running", "stopped", "ended"]);
+export const STATUSES: ReadonlySet<string> = new Set([
+  "idle",
+  "loaded",
+  "running",
+  "stopped",
+  "ended",
+]);
 
 const isId = (value: unknown): value is number =>
   typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffff_ffff;

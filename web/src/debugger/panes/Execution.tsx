@@ -22,47 +22,35 @@ const reasonText = (reason: string) => REASONS[reason] ?? reason;
 /** Continue, pause, and step. Keys follow the usual debuggers: F5, F6, F10, F11, Shift+F11. */
 export function RunToolbar(props: { session: DebugSession }) {
   const s = props.session;
-  const stopped = () => s.status() === "stopped";
-  const running = () => s.status() === "running";
-  const loaded = () => s.status() === "loaded";
-  // A core dump cannot run, so only Stop (which closes it) stays on.
-  const off = () => !s.canControl() || s.core();
+  const { can } = s;
   return (
     <div class={styles.toolbar} role="toolbar" aria-label="Run controls">
-      <Show when={loaded()}>
-        <Button variant="primary" disabled={off()} onClick={s.run.start}>
+      <Show when={s.status() === "loaded"}>
+        <Button variant="primary" disabled={!can.start()} onClick={s.run.start}>
           Start
         </Button>
       </Show>
-      <Show when={!loaded()}>
+      <Show when={s.status() !== "loaded"}>
         <Button
           variant="primary"
-          disabled={off() || !stopped()}
+          disabled={!can.continue()}
           onClick={s.run.continue}
           title="Continue (F5)"
         >
           Continue
         </Button>
       </Show>
-      <Button disabled={off() || !running()} onClick={s.run.pause} title="Pause (F6)">
+      <Button disabled={!can.pause()} onClick={s.run.pause} title="Pause (F6)">
         Pause
       </Button>
-      <Button
-        disabled={off() || !stopped()}
-        onClick={() => s.run.step("next")}
-        title="Step over (F10)"
-      >
+      <Button disabled={!can.step()} onClick={() => s.run.step("next")} title="Step over (F10)">
         Step over
       </Button>
-      <Button
-        disabled={off() || !stopped()}
-        onClick={() => s.run.step("stepIn")}
-        title="Step into (F11)"
-      >
+      <Button disabled={!can.step()} onClick={() => s.run.step("stepIn")} title="Step into (F11)">
         Step into
       </Button>
       <Button
-        disabled={off() || !stopped()}
+        disabled={!can.step()}
         onClick={() => s.run.step("stepOut")}
         title="Step out (Shift+F11)"
       >
@@ -75,6 +63,7 @@ export function RunToolbar(props: { session: DebugSession }) {
         <input
           type="checkbox"
           checked={s.granularity() === "instruction"}
+          disabled={!s.canControl() || s.core()}
           onChange={(event) =>
             s.setGranularity(event.currentTarget.checked ? "instruction" : "line")
           }
@@ -83,18 +72,13 @@ export function RunToolbar(props: { session: DebugSession }) {
       </label>
       <Button
         variant="ghost"
-        disabled={off() || s.status() === "idle"}
+        disabled={!can.restart()}
         onClick={s.run.restart}
         title="Restart (Ctrl+Shift+F5)"
       >
         Restart
       </Button>
-      <Button
-        variant="danger"
-        disabled={!s.canControl() || s.status() === "idle"}
-        onClick={s.run.stop}
-        title="Stop (Shift+F5)"
-      >
+      <Button variant="danger" disabled={!can.stop()} onClick={s.run.stop} title="Stop (Shift+F5)">
         Stop
       </Button>
     </div>

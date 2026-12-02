@@ -1,7 +1,8 @@
 import { createSignal, onSettled } from "solid-js";
 
+import { isRecord } from "../api";
 import { toast } from "../ui/Toast";
-import type { Presence, SessionStatus } from "./protocol";
+import { type Presence, type SessionStatus, STATUSES } from "./protocol";
 import {
   type ConnectionState,
   type DebuggerTransport,
@@ -24,6 +25,15 @@ const STATUS_EVENTS: Record<string, SessionStatus> = {
   terminated: "ended",
   "microscope/sessionEnded": "idle",
 };
+
+/** The session's status after an event, or undefined when the event does not change it. */
+export function statusAfter(event: string, body: unknown): SessionStatus | undefined {
+  if (event === "microscope/status") {
+    const next = isRecord(body) ? body.status : undefined;
+    return typeof next === "string" && STATUSES.has(next) ? (next as SessionStatus) : undefined;
+  }
+  return event === "process" && isCoreDump(body) ? undefined : STATUS_EVENTS[event];
+}
 
 /** A core dump's process event: its program can be read but never runs. */
 export const isCoreDump = (process: unknown) =>
@@ -73,8 +83,7 @@ export function useLocalConnection(role: "control" | "view" | null): Connection 
       }
     });
     local.onEvent((event, body) => {
-      const core = event === "process" && isCoreDump(body);
-      const next = core ? undefined : STATUS_EVENTS[event];
+      const next = statusAfter(event, body);
       if (next !== undefined) {
         setStatus(next);
       }

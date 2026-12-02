@@ -4,7 +4,7 @@ import { isRecord } from "../api";
 import { toast } from "../ui/Toast";
 import { type Connection, isCoreDump } from "./connection";
 import type { SessionStatus } from "./protocol";
-import { DebuggerError, type Reply } from "./transport";
+import { DebuggerError, type Reply, type RequestOptions } from "./transport";
 
 export interface Source {
   name?: string;
@@ -236,6 +236,9 @@ export function parseShared(value: unknown): SharedBreakpoints | null {
   };
 }
 
+const failed = (error: unknown) =>
+  toast({ message: error instanceof Error ? error.message : String(error), tone: "err" });
+
 const WATCH_KEY = "microscope.debug.watch";
 
 function loadWatches(): string[] {
@@ -325,10 +328,14 @@ export function createDebugSession(connection: Connection) {
   const [instructions, setInstructions] = createSignal<readonly InstructionBreakpoint[]>([]);
   const [exceptions, setExceptions] = createSignal<readonly ExceptionChoice[] | null>(null);
   const [watches, setWatches] = createSignal<readonly string[]>(loadWatches());
+  const [capabilities, setCapabilities] = createSignal<unknown>(null);
   // Every ask moves the Memory pane, even to the address it already shows.
   const [memoryAt, setMemoryAt] = createSignal("", { equals: false });
   let stopSeq = 0;
   let outputSeq = 0;
+  // The latest stack and thread asks; an answer to an older one is stale and dropped.
+  let framesAsked = 0;
+  let threadsAsked = 0;
 
   const status = (): SessionStatus => connection.status();
   const canControl = () => {
@@ -336,48 +343,65 @@ export function createDebugSession(connection: Connection) {
     return state.kind === "open" && state.hello.role === "control";
   };
 
-  const request = (command: string, args?: unknown): Promise<Reply> => {
+  const request = (command: string, args?: unknown, options?: RequestOptions): Promise<Reply> => {
     const transport = connection.transport();
     if (!transport) {
       return Promise.reject(new DebuggerError("closed", "not connected to the debug session"));
     }
-    return transport.request(command, args);
+    return transport.request(command, args, options);
   };
 
   /** Runs a request for a button or key; failures show as a toast rather than throw. */
   const act = (command: string, args?: unknown) => {
-    request(command, args).catch((error: unknown) => {
-      toast({ message: error instanceof Error ? error.message : String(error), tone: "err" });
-    });
+    request(command, args).catch(failed);
   };
 
   const frame = (): Frame | null => frames()[frameIndex()] ?? null;
 
-  const loadFrames = async (thread: number) => {
-    const reply = await request("stackTrace", { threadId: thread, levels: 200 });
-    if (threadId() === thread) {
-      setFrames(parseFrames(reply.body));
+  /** Loads a thread's stack, unless another load starts first. Null when this one is stale. */
+  const loadFrames = async (thread: number): Promise<Frame[] | null> => {
+    framesAsked += 1;
+    const mine = framesAsked;
+    let list: Frame[] = [];
+    try {
+      list = parseFrames((await request("stackTrace", { threadId: thread, levels: 200 })).body);
+    } catch {
+      // An empty stack says it could not be read.
     }
+    if (mine !== framesAsked) {
+      return null;
+    }
+    setFrames(list);
+    return list;
   };
 
   const selectThread = (thread: number, index = 0) => {
     setThreadId(thread);
     setFrameIndex(index);
     setFrames([]);
-    loadFrames(thread).catch(() => setFrames([]));
+    loadFrames(thread).catch(() => {});
   };
 
   const refreshThreads = async () => {
-    setThreads(parseThreads((await request("threads")).body));
+    threadsAsked += 1;
+    const mine = threadsAsked;
+    const list = parseThreads((await request("threads")).body);
+    if (mine === threadsAsked) {
+      setThreads(list);
+    }
   };
 
-  const onStopped = async (body: unknown) => {
+  /**
+   * The program stopped. Frames from before are gone, so panes see no frame until the new
+   * stack arrives, and then read it once. A replay, on reconnecting, is a stop already counted.
+   */
+  const onStopped = async (body: unknown, replay = false) => {
     const event = isRecord(body) ? body : {};
     const thread = typeof event.threadId === "number" ? event.threadId : threadId();
     const ids = Array.isArray(event.hitBreakpointIds)
       ? event.hitBreakpointIds.filter((id): id is number => typeof id === "number")
       : [];
-    if (ids.length > 0) {
+    if (ids.length > 0 && !replay) {
       setHits((now) => {
         const next = new Map(now);
         for (const id of ids) {
@@ -386,37 +410,54 @@ export function createDebugSession(connection: Connection) {
         return next;
       });
     }
-    stopSeq += 1;
-    const stop: Stop = {
-      seq: stopSeq,
-      reason: str(event.reason, "pause"),
-      threadId: thread,
-      description: str(event.description) || str(event.text),
-      hitBreakpointIds: ids,
-      where: "",
-      at: new Date(),
-    };
-    setStops((now) => [stop, ...now].slice(0, MOST_STOPS));
+    let stop: Stop | null = null;
+    if (!replay || stops().length === 0) {
+      stopSeq += 1;
+      stop = {
+        seq: stopSeq,
+        reason: str(event.reason, "pause"),
+        threadId: thread,
+        description: str(event.description) || str(event.text),
+        hitBreakpointIds: ids,
+        where: "",
+        at: new Date(),
+      };
+      const added = stop;
+      setStops((now) => [added, ...now].slice(0, MOST_STOPS));
+    }
+    setFrames([]);
+    setThreadId(thread);
+    setFrameIndex(0);
     setEpoch((now) => now + 1);
-    await refreshThreads().catch(() => {});
-    if (thread !== null) {
-      setThreadId(thread);
-      setFrameIndex(0);
-      await loadFrames(thread).catch(() => setFrames([]));
-      const top = frames()[0];
-      if (top) {
-        setStops((now) =>
-          now.map((each) => (each.seq === stop.seq ? { ...each, where: frameWhere(top) } : each)),
-        );
-      }
+    const [, list] = await Promise.all([
+      refreshThreads().catch(() => {}),
+      thread === null ? null : loadFrames(thread),
+    ]);
+    const top = list?.[0];
+    if (top && stop) {
+      const seq = stop.seq;
+      setStops((now) =>
+        now.map((each) => (each.seq === seq ? { ...each, where: frameWhere(top) } : each)),
+      );
     }
   };
 
-  const clearProgramState = () => {
+  /**
+   * The program runs: its threads and frames no longer exist. The epoch moves at the next stop,
+   * so it counts stops and changes, not runs.
+   */
+  const forgetStop = () => {
+    framesAsked += 1;
+    threadsAsked += 1;
     setThreads([]);
     setFrames([]);
     setThreadId(null);
     setFrameIndex(0);
+  };
+
+  /** The program is gone, or another took its place. */
+  const clearProgramState = () => {
+    forgetStop();
     setEpoch((now) => now + 1);
   };
 
@@ -441,10 +482,17 @@ export function createDebugSession(connection: Connection) {
           setCore(isCoreDump(body));
           setEpoch((now) => now + 1);
           break;
-        // An assignment from any page changes what every value pane shows.
         case "continued":
+          forgetStop();
+          break;
+        // An assignment from any page changes what every value pane shows; frames stay.
         case "invalidated":
           setEpoch((now) => now + 1);
+          break;
+        case "capabilities":
+          if (isRecord(body)) {
+            setCapabilities(body.capabilities);
+          }
           break;
         case "thread":
           if (status() === "stopped") {
@@ -463,6 +511,8 @@ export function createDebugSession(connection: Connection) {
           break;
         case "exited":
         case "terminated":
+          clearProgramState();
+          break;
         case "microscope/breakpoints": {
           // Our own publish comes back too; it is what we already have.
           const self = transport.state();
@@ -482,14 +532,20 @@ export function createDebugSession(connection: Connection) {
       }
     });
     // A page that opens on a stopped program, or reconnects to one, shows where it is.
+    let greeted = false;
     const catchUp = (state: ReturnType<typeof transport.state>) => {
-      if (state.kind === "open") {
-        setCore(isCoreDump(state.hello.process));
-        adopt(parseShared(state.hello.breakpoints));
+      if (state.kind !== "open") {
+        return;
       }
-      if (state.kind === "open" && state.hello.status === "stopped") {
-        onStopped(state.hello.stop).catch(() => {});
+      setCore(isCoreDump(state.hello.process));
+      setCapabilities(state.hello.capabilities);
+      adopt(parseShared(state.hello.breakpoints));
+      if (state.hello.status === "stopped") {
+        onStopped(state.hello.stop, greeted).catch(() => {});
+      } else if (greeted) {
+        clearProgramState();
       }
+      greeted = true;
     };
     const offState = transport.onState(catchUp);
     catchUp(transport.state());
@@ -534,10 +590,7 @@ export function createDebugSession(connection: Connection) {
     setExceptions(shared.exceptions);
   };
 
-  const filters = (): ExceptionFilter[] => {
-    const state = connection.state();
-    return state.kind === "open" ? parseFilters(state.hello.capabilities) : [];
-  };
+  const filters = (): ExceptionFilter[] => parseFilters(capabilities());
 
   /** The choices in force: the page's own, or the debugger's defaults. */
   const exceptionChoices = (): readonly ExceptionChoice[] =>
@@ -550,7 +603,17 @@ export function createDebugSession(connection: Connection) {
       message: "",
     }));
 
+  // Each kind's latest send. The debugger answers in order, so an older answer is for a list
+  // that a newer send has replaced; binding it would show, and publish, the wrong ids.
+  const sends = new Map<string, number>();
+  const ticket = (kind: string) => {
+    const mine = (sends.get(kind) ?? 0) + 1;
+    sends.set(kind, mine);
+    return () => sends.get(kind) === mine;
+  };
+
   const sendExceptions = async (all: readonly ExceptionChoice[]) => {
+    const current = ticket("exceptions");
     const active = all.filter((each) => each.enabled);
     const reply = await request("setExceptionBreakpoints", {
       filters: [],
@@ -559,19 +622,31 @@ export function createDebugSession(connection: Connection) {
         ...(each.condition ? { condition: each.condition } : {}),
       })),
     });
+    if (!current()) {
+      return;
+    }
     const answered = answers(reply);
-    setExceptions(
-      all.map((each) => {
+    // Bound by filter into the list as it is now, which may have changed meanwhile.
+    setExceptions((now) =>
+      (now ?? all).map((each): ExceptionChoice => {
         const result = answered[active.findIndex((sent) => sent.filter === each.filter)];
-        return isRecord(result)
-          ? { ...each, verified: result.verified !== false, message: str(result.message) }
-          : { ...each, verified: true, message: "" };
+        const ok = isRecord(result);
+        return {
+          filter: each.filter,
+          enabled: each.enabled,
+          condition: each.condition,
+          verified: ok ? result.verified !== false : true,
+          message: ok ? str(result.message) : "",
+        };
       }),
     );
     await publish();
   };
 
   const editException = (filter: string, change: Partial<ExceptionChoice>) => {
+    if (!canControl()) {
+      return;
+    }
     const next = [...exceptionChoices()];
     const at = next.findIndex((each) => each.filter === filter);
     const found = next[at];
@@ -579,9 +654,7 @@ export function createDebugSession(connection: Connection) {
       next[at] = { ...found, ...change };
     }
     setExceptions(next);
-    sendExceptions(next).catch((error: unknown) =>
-      toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
-    );
+    sendExceptions(next).catch(failed);
   };
 
   const saveWatches = (next: readonly string[]) => {
@@ -594,12 +667,11 @@ export function createDebugSession(connection: Connection) {
   };
 
   // Solid applies a signal write at the next flush, not at once, so every sender takes the list
-  // it sends rather than reading back a signal it just set.
+  // it sends rather than reading back a signal it just set. Answers come in the order sent, and
+  // each binds to the breakpoint it was sent for; disabled ones were not sent and stay unbound.
   const sendLines = async (source: Source, all: readonly LineBreakpoint[]) => {
     const key = sourceKey(source);
-    if (!canControl()) {
-      return;
-    }
+    const current = ticket(`lines:${key}`);
     const active = all.filter((each) => each.enabled);
     const reply = await request("setBreakpoints", {
       source,
@@ -609,8 +681,10 @@ export function createDebugSession(connection: Connection) {
         ...(each.hitCondition ? { hitCondition: each.hitCondition } : {}),
       })),
     });
+    if (!current()) {
+      return;
+    }
     const answered = answers(reply);
-    // Answers come in the order sent; disabled ones were not sent and stay unbound.
     const resultFor = (each: LineBreakpoint) =>
       answered[active.findIndex((sent) => sent.line === each.line)];
     setLines((now) =>
@@ -626,13 +700,14 @@ export function createDebugSession(connection: Connection) {
     source: Source,
     change: (now: readonly LineBreakpoint[]) => LineBreakpoint[],
   ) => {
+    if (!canControl()) {
+      return;
+    }
     const key = sourceKey(source);
     const next = change(lines().get(key) ?? []);
     setSources((now) => (now.has(key) ? now : new Map(now).set(key, source)));
     setLines((now) => new Map(now).set(key, next));
-    sendLines(source, next).catch((error: unknown) =>
-      toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
-    );
+    sendLines(source, next).catch(failed);
   };
 
   const toggleLine = (source: Source, line: number) =>
@@ -650,6 +725,7 @@ export function createDebugSession(connection: Connection) {
     );
 
   const sendFunctions = async (all: readonly FunctionBreakpoint[]) => {
+    const current = ticket("functions");
     const active = all.filter((each) => each.enabled);
     const reply = await request("setFunctionBreakpoints", {
       breakpoints: active.map((each) => ({
@@ -657,6 +733,9 @@ export function createDebugSession(connection: Connection) {
         ...(each.condition ? { condition: each.condition } : {}),
       })),
     });
+    if (!current()) {
+      return;
+    }
     const answered = answers(reply);
     const resultFor = (each: FunctionBreakpoint) =>
       answered[active.findIndex((sent) => sent.name === each.name)];
@@ -667,44 +746,63 @@ export function createDebugSession(connection: Connection) {
   const changeFunctions = (
     change: (now: readonly FunctionBreakpoint[]) => FunctionBreakpoint[],
   ) => {
+    if (!canControl()) {
+      return;
+    }
     const next = change(functions());
     setFunctions(next);
-    sendFunctions(next).catch((error: unknown) =>
-      toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
-    );
+    sendFunctions(next).catch(failed);
   };
 
   const sendWatchpoints = async (all: readonly Watchpoint[]) => {
+    const current = ticket("watchpoints");
     const reply = await request("setDataBreakpoints", {
       breakpoints: all.map((each) => ({ dataId: each.dataId, accessType: each.accessType })),
     });
+    if (!current()) {
+      return;
+    }
     const answered = answers(reply);
-    setWatchpoints((now) => now.map((each, at) => bind(each, answered[at])));
+    setWatchpoints((now) =>
+      now.map((each) => bind(each, answered[all.findIndex((sent) => sent.dataId === each.dataId)])),
+    );
     await publish();
   };
 
   const sendInstructions = async (all: readonly InstructionBreakpoint[]) => {
+    const current = ticket("instructions");
     const reply = await request("setInstructionBreakpoints", {
       breakpoints: all.map((each) => ({ instructionReference: each.address })),
     });
+    if (!current()) {
+      return;
+    }
     const answered = answers(reply);
-    setInstructions((now) => now.map((each, at) => bind(each, answered[at])));
+    setInstructions((now) =>
+      now.map((each) =>
+        bind(each, answered[all.findIndex((sent) => sent.address === each.address)]),
+      ),
+    );
     await publish();
   };
 
   const toggleInstruction = (address: string) => {
+    if (!canControl()) {
+      return;
+    }
     const now = instructions();
     const next = now.some((each) => each.address === address)
       ? now.filter((each) => each.address !== address)
       : [...now, { address, id: null, verified: false, message: "" }];
     setInstructions(next);
-    sendInstructions(next).catch((error: unknown) =>
-      toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
-    );
+    sendInstructions(next).catch(failed);
   };
 
   /** Asks the debugger whether an expression can be watched, then watches it. */
   const watch = async (expression: string, accessType: Watchpoint["accessType"] = "write") => {
+    if (!canControl()) {
+      throw new DebuggerError("refused", "Only the person in control can set watchpoints");
+    }
     const current = frame();
     const info = await request("dataBreakpointInfo", {
       name: expression,
@@ -724,9 +822,12 @@ export function createDebugSession(connection: Connection) {
   };
 
   const unwatch = (dataId: string) => {
+    if (!canControl()) {
+      return;
+    }
     const next = watchpoints().filter((each) => each.dataId !== dataId);
     setWatchpoints(next);
-    sendWatchpoints(next).catch(() => {});
+    sendWatchpoints(next).catch(failed);
   };
 
   /** A `breakpoint` event: one bound later, such as when a library it lives in loads. */
@@ -734,43 +835,63 @@ export function createDebugSession(connection: Connection) {
     if (typeof changed.id !== "number") {
       return;
     }
-    const found = [...lines()].find(([, list]) => list.some((each) => each.id === changed.id));
-    if (!found) {
-      return;
-    }
-    const [key, list] = found;
-    const update = (each: LineBreakpoint): LineBreakpoint =>
+    const update = <T extends Bound>(each: T): T =>
       each.id === changed.id
         ? bind(each, { ...changed, message: changed.message ?? each.message })
         : each;
-    setLines((now) =>
-      new Map(now).set(
-        key,
-        list.map((each) => update(each)),
-      ),
-    );
+    const has = (list: readonly Bound[]) => list.some((each) => each.id === changed.id);
+    if ([...lines().values()].some((list) => has(list))) {
+      setLines(
+        (now) => new Map([...now].map(([key, list]) => [key, list.map((each) => update(each))])),
+      );
+    }
+    if (has(functions())) {
+      setFunctions((now) => now.map((each) => update(each)));
+    }
+    if (has(instructions())) {
+      setInstructions((now) => now.map((each) => update(each)));
+    }
+    if (has(watchpoints())) {
+      setWatchpoints((now) => now.map((each) => update(each)));
+    }
   }
 
-  const thread = () => threadId();
+  // What each run control may do now. A core dump cannot run, so only Stop, which closes it,
+  // works on one; a viewer can do none of it.
+  const live = () => canControl() && !core();
+  const can = {
+    start: () => live() && status() === "loaded",
+    continue: () => live() && status() === "stopped",
+    pause: () => live() && status() === "running",
+    step: () => live() && status() === "stopped" && threadId() !== null,
+    restart: () => live() && status() !== "idle",
+    stop: () => canControl() && status() !== "idle",
+  };
+
+  /** Sends a run request if it is allowed now, and says whether it did. */
+  const runIf = (allowed: () => boolean, command: string, args: () => unknown) => () => {
+    if (!allowed()) {
+      return false;
+    }
+    act(command, args());
+    return true;
+  };
 
   const run = {
-    continue: () => {
-      const id = thread();
-      act("continue", id === null ? {} : { threadId: id });
-    },
-    pause: () => {
-      const id = thread() ?? threads()[0]?.id;
-      act("pause", id === undefined ? {} : { threadId: id });
-    },
-    step: (kind: "next" | "stepIn" | "stepOut") => {
-      const id = thread();
-      if (id !== null) {
-        act(kind, { threadId: id, granularity: granularity() });
-      }
-    },
-    restart: () => act("restart", {}),
-    stop: () => act("disconnect", { terminateDebuggee: true }),
-    start: () => act("configurationDone", {}),
+    continue: runIf(can.continue, "continue", () => {
+      const id = threadId();
+      return id === null ? {} : { threadId: id };
+    }),
+    pause: runIf(can.pause, "pause", () => {
+      const id = threadId() ?? threads()[0]?.id;
+      return id === undefined ? {} : { threadId: id };
+    }),
+    step: (kind: "next" | "stepIn" | "stepOut") =>
+      runIf(can.step, kind, () => ({ threadId: threadId(), granularity: granularity() }))(),
+    restart: runIf(can.restart, "restart", () => ({})),
+    // The debugger decides: it ends a program it launched and lets go of one it attached to.
+    stop: runIf(can.stop, "disconnect", () => ({})),
+    start: runIf(can.start, "configurationDone", () => ({})),
   };
 
   return {
@@ -792,17 +913,10 @@ export function createDebugSession(connection: Connection) {
     stops,
     output,
     clearOutput: () => setOutput([]),
-    pushOutput,
     lines,
     sources,
     toggleLine,
     editLine,
-    removeLines: (key: string) => {
-      const source = sources().get(key);
-      if (source) {
-        changeLines(source, () => []);
-      }
-    },
     functions,
     addFunction: (name: string, condition = "") =>
       changeFunctions((now) =>
@@ -839,6 +953,7 @@ export function createDebugSession(connection: Connection) {
     hits,
     granularity,
     setGranularity,
+    can,
     run,
   };
 }
