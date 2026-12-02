@@ -52,12 +52,8 @@
   min-height: 0;
 }
 
-.workspaceBody {
-  display: grid;
-  flex: 1;
-  place-items: center;
-  padding: var(--space-4);
-  background: var(--bg-sunken);
+.paneNote {
+  margin: 0;
+  padding: var(--space-3);
   color: var(--ink-muted);
-  text-align: center;
 }

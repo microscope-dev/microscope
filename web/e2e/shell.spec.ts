@@ -109,7 +109,7 @@ test.describe("local mode", () => {
     await menus.getByRole("button", { name: "File" }).click();
     await expect(page.getByRole("menuitem", { name: "Copy link" })).toBeFocused();
     await page.keyboard.press("ArrowRight");
-    await expect(page.getByRole("menuitem", { name: "Reset layout" })).toBeFocused();
+    await expect(page.getByRole("menuitem", { name: "Layout: Runtime first" })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(menus.getByRole("button", { name: "View" })).toBeFocused();
 
