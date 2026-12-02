@@ -864,8 +864,9 @@ export function createDebugSession(connection: Connection) {
     continue: () => live() && status() === "stopped",
     pause: () => live() && status() === "running",
     step: () => live() && status() === "stopped" && threadId() !== null,
-    restart: () => live() && status() !== "idle",
-    stop: () => canControl() && status() !== "idle",
+    // A remote program is not ours to restart or end; Detach lets go of it instead.
+    restart: () => live() && !connection.remote && status() !== "idle",
+    stop: () => canControl() && !connection.remote && status() !== "idle",
   };
 
   /** Sends a run request if it is allowed now, and says whether it did. */

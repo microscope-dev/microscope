@@ -1,8 +1,9 @@
 import { createSignal, onSettled } from "solid-js";
 
-import { isRecord } from "../api";
+import { getJson, isRecord } from "../api";
 import { toast } from "../ui/Toast";
 import { type Presence, type SessionStatus, STATUSES } from "./protocol";
+import { CloudRelayTransport, endedBecause, relaySocketUrl } from "./relay";
 import {
   type ConnectionState,
   type DebuggerTransport,
@@ -15,6 +16,8 @@ export interface Connection {
   state: () => ConnectionState;
   status: () => SessionStatus;
   presence: () => Presence | null;
+  /** A session on another machine, reached through services. */
+  remote?: boolean;
 }
 
 const STATUS_EVENTS: Record<string, SessionStatus> = {
@@ -50,6 +53,41 @@ function wireLogger(): ((direction: "->" | "<-", message: string) => void) | und
   return (direction: "->" | "<-", message: string) => console.debug(direction, message);
 }
 
+interface Setters {
+  setState: (state: ConnectionState) => void;
+  setStatus: (status: SessionStatus) => void;
+  setPresence: (presence: Presence | null) => void;
+}
+
+/** Keeps a connection's signals in step with its transport. */
+function watch(transport: DebuggerTransport, to: Setters): void {
+  transport.onState((next) => {
+    to.setState(next);
+    to.setPresence(transport.presence());
+    if (next.kind === "open") {
+      to.setStatus(next.hello.status);
+    }
+  });
+  transport.onEvent((event, body) => {
+    const next = statusAfter(event, body);
+    if (next !== undefined) {
+      to.setStatus(next);
+    }
+    if (event === "microscope/presence") {
+      const now = transport.presence();
+      to.setPresence(now);
+      const self = transport.state();
+      if (now && !(self.kind === "open" && now.client === self.hello.client)) {
+        toast({ message: now.notice, tone: "info" });
+      }
+    }
+    if (event === "microscope/notice" && typeof body === "object" && body !== null) {
+      const { message } = body as { message?: unknown };
+      toast({ message: String(message), tone: "err" });
+    }
+  });
+}
+
 /**
  * Connects to the local `microscope web` session while the calling component is mounted, and
  * keeps the connection's state, the session's status, and who else is here as signals.
@@ -59,6 +97,7 @@ export function useLocalConnection(role: "control" | "view" | null): Connection 
   const [state, setState] = createSignal<ConnectionState>({ kind: "connecting" });
   const [status, setStatus] = createSignal<SessionStatus>("idle");
   const [presence, setPresence] = createSignal<Presence | null>(null);
+  const setters = { setState, setStatus, setPresence };
 
   onSettled(() => {
     // The server refuses a socket without the cookie a link sets, and a browser cannot see why,
@@ -75,34 +114,71 @@ export function useLocalConnection(role: "control" | "view" | null): Connection 
       url: localSocketUrl(window.location),
       ...(log ? { log } : {}),
     });
-    local.onState((next) => {
-      setState(next);
-      setPresence(local.presence());
-      if (next.kind === "open") {
-        setStatus(next.hello.status);
-      }
-    });
-    local.onEvent((event, body) => {
-      const next = statusAfter(event, body);
-      if (next !== undefined) {
-        setStatus(next);
-      }
-      if (event === "microscope/presence") {
-        const now = local.presence();
-        setPresence(now);
-        const self = local.state();
-        if (now && !(self.kind === "open" && now.client === self.hello.client)) {
-          toast({ message: now.notice, tone: "info" });
-        }
-      }
-      if (event === "microscope/notice" && typeof body === "object" && body !== null) {
-        const { message } = body as { message?: unknown };
-        toast({ message: String(message), tone: "err" });
-      }
-    });
+    watch(local, setters);
     setTransport(local);
     return () => local.close();
   });
 
   return { transport, state, status, presence };
+}
+
+export interface CloudConnection extends Connection {
+  /** The best recent round trip to the machine, in milliseconds. */
+  rtt: () => number | null;
+}
+
+/** Whether services says the session is over, and why; null while it runs or is unknown. */
+async function endedReason(session: string): Promise<string | null> {
+  try {
+    const body = await getJson(`/api/debug/sessions/${encodeURIComponent(session)}`);
+    if (isRecord(body) && body.state === "ended") {
+      return endedBecause(typeof body.reason === "string" ? body.reason : "it is over");
+    }
+  } catch {
+    // Unknown: the transport keeps trying, and gives up on its own.
+  }
+  return null;
+}
+
+/** Connects to a remote session through services while the calling component is mounted. */
+export function useCloudConnection(session: string): CloudConnection {
+  const [transport, setTransport] = createSignal<DebuggerTransport | null>(null);
+  const [state, setState] = createSignal<ConnectionState>({ kind: "connecting" });
+  const [status, setStatus] = createSignal<SessionStatus>("idle");
+  const [presence, setPresence] = createSignal<Presence | null>(null);
+  const [rtt, setRtt] = createSignal<number | null>(null);
+
+  onSettled(() => {
+    const log = wireLogger();
+    const relay = new CloudRelayTransport({
+      url: relaySocketUrl(window.location, session),
+      ...(log ? { log } : {}),
+    });
+    let over: string | null = null;
+    watch(relay, {
+      setState: (next) => setState(over === null ? next : { kind: "closed", reason: over }),
+      setStatus,
+      setPresence,
+    });
+    relay.onRtt(setRtt);
+    // services refuses the socket of an ended session, and a browser cannot see why, so ask.
+    relay.onState((next) => {
+      if (next.kind !== "reconnecting" || over !== null) {
+        return;
+      }
+      endedReason(session)
+        .then((reason) => {
+          if (reason !== null && over === null) {
+            over = reason;
+            relay.close();
+          }
+          return reason;
+        })
+        .catch(() => {});
+    });
+    setTransport(relay);
+    return () => relay.close();
+  });
+
+  return { transport, state, status, presence, rtt, remote: true };
 }

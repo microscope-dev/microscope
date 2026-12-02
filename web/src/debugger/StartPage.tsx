@@ -1,14 +1,18 @@
 import { useNavigate } from "@solidjs/router";
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
 
 import { getJson, isRecord } from "../api";
+import { errorMessage } from "../auth/errors";
 import { AppPage } from "../pages/Placeholder";
+import { createLoad, shown as loadedValue } from "../profiler/async";
 import { useRuntime } from "../runtime";
 import { Button } from "../ui/Button";
-import { ErrorState, LoadingState } from "../ui/States";
+import { EmptyState, ErrorState, LoadingState } from "../ui/States";
 import { Tabs } from "../ui/Tabs";
 import { useLocalConnection } from "./connection";
 import { ConnectionBar } from "./ConnectionBar";
+import { fetchReadyMachines } from "./remote";
+import { RemoteStartForm } from "./RemoteStart";
 
 import styles from "./panes.module.css";
 import page from "./StartPage.module.css";
@@ -101,8 +105,64 @@ const megabytes = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
 
 type Mode = "launch" | "attach" | "core";
 
-/** /app/debug/start: launch a program, attach to a process, or open a core dump. */
+/** /app/debug/start: attach to a process on a machine through services. */
+function CloudStart() {
+  const machines = createLoad(
+    () => true,
+    () => fetchReadyMachines(),
+  );
+  return (
+    <AppPage title="Start debugging">
+      <p class={page.notice}>
+        Attach a debugger to a process on one of your machines. Machines show here once their agent
+        has opted in to remote debugging.
+      </p>
+      <Switch>
+        <Match when={machines().kind === "error" && machines()}>
+          {(failed) => (
+            <ErrorState
+              title="Could not list machines"
+              error={new Error(errorMessage((failed() as { error: unknown }).error))}
+            />
+          )}
+        </Match>
+        <Match when={loadedValue(machines())}>
+          {(ready) => (
+            <Show
+              when={ready().length > 0}
+              fallback={
+                <EmptyState title="No machine is ready for remote debugging">
+                  <p>
+                    Run the agent with <code>MICROSCOPE_DEBUG_ALLOW=true</code> and CAP_SYS_PTRACE,
+                    then come back. <a href="/app/machines">See your machines</a>.
+                  </p>
+                </EmptyState>
+              }
+            >
+              <RemoteStartForm machines={ready()} />
+            </Show>
+          )}
+        </Match>
+        <Match when>
+          <LoadingState label="Finding machines…" />
+        </Match>
+      </Switch>
+    </AppPage>
+  );
+}
+
+/** /app/debug/start: in microscope web, launch, attach, or open a core; in the cloud, remote. */
 export function StartPage() {
+  const runtime = useRuntime();
+  return (
+    <Show when={runtime.mode === "local"} fallback={<CloudStart />}>
+      <LocalStart />
+    </Show>
+  );
+}
+
+/** Launch a program, attach to a process, or open a core dump, through microscope web. */
+function LocalStart() {
   const runtime = useRuntime();
   const navigate = useNavigate();
   const role = runtime.mode === "local" ? runtime.local.role : null;

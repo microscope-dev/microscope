@@ -3,13 +3,19 @@ import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 
-import { type AuthApp, authApp, expect, test } from "./accounts";
+import { type AuthApp, expect, test } from "./accounts";
 import { fleetOfOne } from "./agents";
 import { fixture } from "./drawings";
-import { projectByApi } from "./orgs";
-import { expectAccessible, skipServices, unique } from "./support";
+import { join, projectByApi, someoneElse } from "./orgs";
+import {
+  expectAccessible,
+  expectNoHorizontalOverflow,
+  skipServices,
+  unique,
+  VIEWPORTS,
+} from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
@@ -45,21 +51,6 @@ test("an opted-in machine says it is ready", async ({ page, auth }) => {
     await agent.stop();
   }
 });
-
-/**
- * A services with remote debug timeouts short enough to wait out in a test. Only the idle test
- * wants a short idle timeout; the others would detach while a slow step runs.
- */
-function quickApp(idleSecs = 60) {
-  return authApp([
-    "--remote-debug-idle-secs",
-    String(idleSecs),
-    "--remote-debug-grace-secs",
-    "1",
-    "--remote-debug-silence-secs",
-    "2",
-  ]);
-}
 
 /** The `attach` test program, waiting on stdin for its release byte. */
 async function target(): Promise<ChildProcessByStdio<Writable, Readable, null>> {
@@ -166,8 +157,9 @@ const stops = async (page: Page) =>
 
 test("a remote session steps, reads values, streams bytes, and detaches when its page closes", async ({
   page,
+  auth,
 }) => {
-  const app = await quickApp();
+  const app = auth;
   const program = await target();
   const { agent, machine, project } = await optedIn(page, app);
   try {
@@ -236,12 +228,16 @@ test("a remote session steps, reads values, streams bytes, and detaches when its
   } finally {
     program.kill("SIGKILL");
     await agent.stop();
-    await app.stop();
   }
 });
 
-test("a remote session no one uses detaches and leaves the program running", async ({ page }) => {
-  const app = await quickApp(3);
+test("a remote session no one uses detaches and leaves the program running", async ({
+  page,
+  auth,
+}) => {
+  // The worker's services detaches after 8 idle seconds.
+  test.setTimeout(30_000);
+  const app = auth;
   const program = await target();
   const { agent, machine, project } = await optedIn(page, app);
   try {
@@ -249,7 +245,7 @@ test("a remote session no one uses detaches and leaves the program running", asy
     await page.goto(`${app.origin}/app`);
     await openSocket(page, `${app.origin.replace("http", "ws")}/api/debug/sessions/${session}/ws`);
     await expect
-      .poll(async () => (await wire(page)).closed, { timeout: 10_000 })
+      .poll(async () => (await wire(page)).closed, { timeout: 15_000 })
       .toContain("no one sent a request");
     await expect.poll(() => tracer(program.pid ?? 0), { timeout: 10_000 }).toBe("0");
     expect(program.exitCode).toBeNull();
@@ -263,6 +259,210 @@ test("a remote session no one uses detaches and leaves the program running", asy
   } finally {
     program.kill("SIGKILL");
     await agent.stop();
-    await app.stop();
+  }
+});
+
+const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Run controls" });
+const runButton = (page: Page, name: string) =>
+  toolbar(page).getByRole("button", { name, exact: true });
+const banner = (page: Page) => page.getByRole("region", { name: "Remote session" });
+const stackList = (page: Page) => page.getByRole("list", { name: "Call stack" });
+
+/** Starts a session from the machine page, as a person would, and returns its page URL. */
+async function startFromMachinePage(page: Page, app: AuthApp, machine: number, pid: number) {
+  await page.goto(`${app.origin}/app/machines/${machine}`);
+  const section = page.getByRole("region", { name: "Remote debugging" });
+  await section.getByRole("textbox", { name: "Process id" }).fill(String(pid));
+  await section.getByRole("button", { name: "Start remote debug" }).click();
+  await expect(page).toHaveURL(/\/app\/debug\/s\/\d+$/u, { timeout: 15_000 });
+  return page.url();
+}
+
+/** A second person in the org, with the org's base access: read. */
+async function reader(browser: Browser, page: Page, app: AuthApp, org: number) {
+  const other = await someoneElse(browser, app);
+  await join(page, other.page, app, org, other.who.username);
+  return other;
+}
+
+test("start from the machine page, break, read a value, share it view only, and detach", async ({
+  page,
+  browser,
+  auth,
+}) => {
+  test.setTimeout(60_000);
+  const app = auth;
+  const program = await target();
+  const pid = program.pid ?? 0;
+  const { agent, machine, org } = await optedIn(page, app);
+  try {
+    const url = await startFromMachinePage(page, app, machine.id, pid);
+    await expect(banner(page)).toContainText(machine.hostname);
+    await expect(banner(page)).toContainText(String(pid));
+    await expect(banner(page).getByTestId("remote-rtt")).toContainText(/Round trip \d+ ms/u);
+    await expect(page.locator("main output").first()).toContainText("Stopped");
+
+    await page.getByRole("tab", { name: "Breakpoints" }).click();
+    const fn = page.getByRole("textbox", { name: "Function to break in" });
+    await fn.fill("attach_breakpoint");
+    await fn.press("Enter");
+    await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText(
+      "attach_breakpoint()",
+    );
+    // Remote programs are not ours to restart or end.
+    await expect(runButton(page, "Restart")).toBeDisabled();
+    await expect(runButton(page, "Stop")).toBeDisabled();
+    await runButton(page, "Continue").click();
+    await expect(page.locator("main output").first()).toContainText("Running");
+    program.stdin.write("x");
+    await expect(stackList(page).getByRole("button").first()).toContainText("attach_breakpoint", {
+      timeout: 15_000,
+    });
+    // Source files stay on the machine; the pane says so instead of failing to fetch them.
+    await page.getByRole("tab", { name: "Source", exact: true }).click();
+    await expect(page.getByText("stays on the remote machine")).toBeVisible();
+
+    await page.getByRole("tab", { name: "Watch", exact: true }).click();
+    const add = page.getByRole("textbox", { name: "Watch expression" });
+    await add.fill("attach_value");
+    await add.press("Enter");
+    await expect(page.getByRole("group", { name: "Watch" })).toContainText(
+      /1234605616436508552|0x1122334455667788/u,
+    );
+    await expectAccessible(page);
+
+    // Someone else in the org opens the same address and only watches.
+    const other = await reader(browser, page, app, org);
+    try {
+      await other.page.goto(url);
+      await expect(other.page.getByText("View only", { exact: true })).toBeVisible();
+      await expect(banner(other.page)).toContainText(machine.hostname);
+      await expect(banner(other.page).getByRole("button", { name: "Detach" })).toHaveCount(0);
+      await expect(stackList(other.page).getByRole("button").first()).toContainText(
+        "attach_breakpoint",
+      );
+      await expect(runButton(other.page, "Continue")).toBeDisabled();
+      await expect(page.locator("main output").first()).toContainText("2 people watching");
+      // Services refuses their detach as well.
+      const id = /\/(\d+)$/u.exec(url)?.[1];
+      const refused = await other.page.request.post(`${app.origin}/api/debug/sessions/${id}/end`);
+      expect(refused.status()).toBe(403);
+
+      const exited = new Promise<number | null>((done) => {
+        program.on("exit", done);
+      });
+      await banner(page).getByRole("button", { name: "Detach" }).click();
+      // Detached, not killed: the program returns from its breakpoint and exits normally.
+      expect(await exited).toBe(23);
+      await expect(page.getByRole("alert").first()).toContainText("The remote session ended");
+      await expect(other.page.getByRole("alert").first()).toContainText("The remote session ended");
+
+      // Opened later, the address says the session is over.
+      await other.page.goto(url);
+      await expect(other.page.getByText("This debug session has ended")).toBeVisible();
+      await expectAccessible(other.page);
+    } finally {
+      await other.close();
+    }
+
+    const audit = (await (
+      await page.request.get(`${app.origin}/api/debug/sessions?machine=${machine.id}`)
+    ).json()) as { kind: string; role: string | null }[];
+    expect(audit.map((row) => row.kind)).toEqual(["end", "join", "join", "start"]);
+    expect(audit[1]?.role).toBe("view");
+  } finally {
+    program.kill("SIGKILL");
+    await agent.stop();
+  }
+});
+
+test("someone without access to the project is refused", async ({ page, browser, auth }) => {
+  const app = auth;
+  const program = await target();
+  const { agent, machine, project } = await optedIn(page, app);
+  const stranger = await someoneElse(browser, app);
+  try {
+    const refused = await stranger.page.request.post(`${app.origin}/api/debug/sessions`, {
+      data: { machine: machine.id, project, pid: program.pid },
+    });
+    expect(refused.status()).toBe(404);
+
+    const session = await startByApi(page, app, machine.id, project, program.pid ?? 0);
+    await stranger.page.goto(`${app.origin}/app/debug/s/${session}`);
+    await expect(stranger.page.getByText("Could not open this debug session")).toBeVisible();
+    await expect(stranger.page.getByText("No such debug session.")).toBeVisible();
+    await expect(banner(stranger.page)).toHaveCount(0);
+    // The start page offers them no machine.
+    await stranger.page.goto(`${app.origin}/app/debug/start`);
+    await expect(stranger.page.getByText("No machine is ready for remote debugging")).toBeVisible();
+  } finally {
+    await stranger.close();
+    program.kill("SIGKILL");
+    await agent.stop();
+  }
+});
+
+test("the start page lists ready machines, and an agent going away ends the session", async ({
+  page,
+  auth,
+}) => {
+  const app = auth;
+  const program = await target();
+  const pid = program.pid ?? 0;
+  const { agent, machine } = await optedIn(page, app);
+  let stopped = false;
+  try {
+    await page.goto(`${app.origin}/app/debug/start`);
+    const form = page.getByRole("form", { name: "Start remote debug" });
+    await form.getByRole("textbox", { name: "Process id" }).fill(String(pid));
+    await expectAccessible(page);
+    await form.getByRole("button", { name: "Start remote debug" }).click();
+    await expect(page).toHaveURL(/\/app\/debug\/s\/\d+$/u, { timeout: 15_000 });
+    await expect(banner(page)).toContainText(machine.hostname);
+    await expect(page.locator("main output").first()).toContainText("Stopped");
+
+    await agent.stop();
+    stopped = true;
+    await expect(page.getByRole("alert").first()).toContainText(
+      "The remote session ended: the machine stopped answering",
+      { timeout: 15_000 },
+    );
+    await expect(banner(page).getByRole("button", { name: "Detach" })).toHaveCount(0);
+    // The agent let go on its way out; the program still runs.
+    expect(await tracer(pid)).toBe("0");
+    expect(program.exitCode).toBeNull();
+    program.stdin.write("x");
+    expect(
+      await new Promise((done) => {
+        program.on("exit", done);
+      }),
+    ).toBe(23);
+  } finally {
+    program.kill("SIGKILL");
+    if (!stopped) {
+      await agent.stop();
+    }
+  }
+});
+
+test("the remote workspace fits a phone", async ({ page, auth }) => {
+  const app = auth;
+  const program = await target();
+  const { agent, machine, project } = await optedIn(page, app);
+  try {
+    const session = await startByApi(page, app, machine.id, project, program.pid ?? 0);
+    for (const viewport of [VIEWPORTS.desktop, VIEWPORTS.phone]) {
+      await page.setViewportSize(viewport);
+      await page.goto(`${app.origin}/app/machines/${machine.id}`);
+      await expect(page.getByRole("region", { name: "Remote debugging" })).toContainText("Ready:");
+      await expectNoHorizontalOverflow(page);
+      await page.goto(`${app.origin}/app/debug/s/${session}`);
+      await expect(banner(page).getByRole("button", { name: "Detach" })).toBeVisible();
+      await expectNoHorizontalOverflow(page);
+      await expectAccessible(page);
+    }
+  } finally {
+    program.kill("SIGKILL");
+    await agent.stop();
   }
 });

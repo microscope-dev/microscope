@@ -159,7 +159,13 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
           <CapabilityBadges capabilities={inventory().capabilities} />
         </Section>
         <Section title="Remote debugging">
-          <RemoteDebug debug={inventory().debug} machine={props.detail.id} />
+          <RemoteDebug
+            debug={inventory().debug}
+            machine={props.detail.id}
+            hostname={props.detail.hostname}
+            org={props.detail.org_id}
+            running={props.detail.state === "live" || props.detail.state === "quiet"}
+          />
         </Section>
         <Section title="Cloud">
           <Show

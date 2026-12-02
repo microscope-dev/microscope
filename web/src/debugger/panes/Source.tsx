@@ -161,6 +161,14 @@ export function SourcePane(props: {
     if (text()?.path === now) {
       return;
     }
+    // Files on a remote machine are not sent to the browser; only the debugger's answers are.
+    if (s.connection.remote) {
+      setText(null);
+      setFailure(
+        `${now} stays on the remote machine, so its text is not shown. The Disassembly pane shows the code that runs.`,
+      );
+      return;
+    }
     const abort = new AbortController();
     setFailure("");
     const load = async () => {
