@@ -42,8 +42,10 @@ function Policies(props: { owner: Owner; data: Recording; onChanged: () => Promi
   return (
     <Section title="Recording policy">
       <p class={styles.muted}>
-        How much detail agents record for each project in each environment. About{" "}
-        {bytes(props.data.totalEstimatedBytesPerDay)} a day at these settings.
+        How much detail agents record for each project in each environment.{" "}
+        {props.data.machines.length === 0
+          ? "No machines are running yet, so nothing is recorded."
+          : `About ${bytes(props.data.totalEstimatedBytesPerDay)} a day at these settings.`}
       </p>
       <For each={props.data.limitWarnings}>
         {(warning) => <Message tone="info">{warning}</Message>}

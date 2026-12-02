@@ -70,3 +70,12 @@ export async function projectByApi(
   expect(made.status(), await made.text()).toBe(201);
   return ((await made.json()) as { id: number }).id;
 }
+
+/** How many lines a table row header's name wraps onto. */
+export function linesOf(page: Page, rowHeader: string): Promise<number> {
+  return page.getByRole("rowheader", { name: rowHeader, exact: true }).evaluate((cell) => {
+    const range = document.createRange();
+    range.selectNodeContents(cell.firstChild ?? cell);
+    return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
+  });
+}

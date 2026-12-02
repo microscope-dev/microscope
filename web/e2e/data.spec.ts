@@ -6,7 +6,7 @@ import * as path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test } from "./accounts";
-import { join, orgByApi, projectByApi, someoneElse } from "./orgs";
+import { join, linesOf, orgByApi, projectByApi, someoneElse } from "./orgs";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -330,6 +330,7 @@ for (const name of ["desktop", "phone"] as const) {
   test(`${name}: every data tab fits and passes axe`, async ({ page, auth }) => {
     await page.setViewportSize(VIEWPORTS[name]);
     const { org } = await orgWithProject(page, auth);
+    await projectByApi(page, auth, org, "payments");
     await page.request.post(`${auth.origin}/api/data/rules`, {
       data: {
         orgId: org,
@@ -347,6 +348,10 @@ for (const name of ["desktop", "phone"] as const) {
     ] as const) {
       await page.goto(dataPage(auth, org, tab));
       await expect(page.getByRole("region", { name: ready })).toBeVisible();
+      if (tab === "recording") {
+        expect(await linesOf(page, "payments")).toBe(1);
+        await expect(page.getByText("No machines are running yet")).toBeVisible();
+      }
       await expectAccessible(page);
       await expectNoHorizontalOverflow(page);
     }

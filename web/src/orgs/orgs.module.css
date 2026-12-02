@@ -206,9 +206,10 @@
   font-weight: 600;
 }
 
+/* break-word, not anywhere: names stay whole words and the table scrolls inside its box. */
 .table th[scope="row"] {
   color: var(--ink-primary);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .ok {
@@ -244,4 +245,11 @@
   width: 100%;
   max-width: 24em;
   height: var(--space-3);
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding-top: var(--space-3);
 }

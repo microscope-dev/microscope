@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test } from "./accounts";
-import { join, orgByApi, projectByApi, someoneElse } from "./orgs";
+import { join, linesOf, orgByApi, projectByApi, someoneElse } from "./orgs";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -192,12 +192,15 @@ for (const name of ["desktop", "phone"] as const) {
       await page.request.post(`${auth.origin}/api/orgs/${org}/teams`, { data: { name: each } });
     }
     await projectByApi(page, auth, org, unique("A project with a long name "));
+    await projectByApi(page, auth, org, "payments");
     await page.goto(`${auth.origin}/app/orgs/${org}/teams`);
     await expect(page.getByRole("region", { name: "Gamma team" })).toBeVisible();
     await expectAccessible(page);
     await expectNoHorizontalOverflow(page);
     await page.goto(`${auth.origin}/app/orgs/${org}/projects`);
     await expect(page.getByRole("table", { name: "Team access" })).toBeVisible();
+    // A one-word name never breaks mid-word; the table scrolls in its box instead.
+    expect(await linesOf(page, "payments")).toBe(1);
     await expectAccessible(page);
     await expectNoHorizontalOverflow(page);
   });

@@ -14,6 +14,8 @@ import { ServicesTab } from "./ServicesTab";
 import { StorageTab } from "./StorageTab";
 import { SymbolsTab } from "./SymbolsTab";
 
+import styles from "../orgs/orgs.module.css";
+
 const isTab = (raw: string | undefined): raw is DataTab =>
   (TABS as readonly (string | undefined)[]).includes(raw);
 
@@ -27,23 +29,25 @@ function DataTabs(props: { owner: Owner; tab: DataTab; base: string }) {
       selected={props.tab}
       onSelect={(id) => navigate(`${props.base}/${id}`)}
     >
-      <Switch>
-        <Match when={props.tab === "services"}>
-          <ServicesTab owner={props.owner} />
-        </Match>
-        <Match when={props.tab === "recording"}>
-          <RecordingTab owner={props.owner} />
-        </Match>
-        <Match when={props.tab === "privacy"}>
-          <PrivacyTab owner={props.owner} />
-        </Match>
-        <Match when={props.tab === "storage"}>
-          <StorageTab owner={props.owner} />
-        </Match>
-        <Match when={props.tab === "symbols"}>
-          <SymbolsTab owner={props.owner} />
-        </Match>
-      </Switch>
+      <div class={styles.stack}>
+        <Switch>
+          <Match when={props.tab === "services"}>
+            <ServicesTab owner={props.owner} />
+          </Match>
+          <Match when={props.tab === "recording"}>
+            <RecordingTab owner={props.owner} />
+          </Match>
+          <Match when={props.tab === "privacy"}>
+            <PrivacyTab owner={props.owner} />
+          </Match>
+          <Match when={props.tab === "storage"}>
+            <StorageTab owner={props.owner} />
+          </Match>
+          <Match when={props.tab === "symbols"}>
+            <SymbolsTab owner={props.owner} />
+          </Match>
+        </Switch>
+      </div>
     </Tabs>
   );
 }
