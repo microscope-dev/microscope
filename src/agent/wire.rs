@@ -465,6 +465,9 @@ pub struct PollResponse {
     pub bursts: Vec<BurstDirective>,
     #[serde(default)]
     pub poll_after_ms: u64,
+    /// Remote debug sessions services wants this agent to attach to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub debug: Vec<super::debug::wire::Directive>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

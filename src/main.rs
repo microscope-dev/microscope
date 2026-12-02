@@ -55,7 +55,7 @@ fn main() -> ExitCode {
         .any(|argument| argument == "agent")
         && let Some(Tool::Agent(agent)) = parse_args().tool
     {
-        return microscope::agent::main(&agent);
+        return microscope::agent::main(&agent, Some(web::remote::launcher()));
     }
 
     #[cfg(debug_assertions)]

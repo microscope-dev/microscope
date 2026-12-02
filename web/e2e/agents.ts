@@ -151,7 +151,7 @@ export async function oneMachine(
 }
 
 /** An org with a real agent enrolled in it, tagged so a test can find it by tag and node. */
-export async function fleetOfOne(page: Page, app: AuthApp) {
+export async function fleetOfOne(page: Page, app: AuthApp, env: Record<string, string> = {}) {
   await signedIn(page, app);
   const org = await orgByApi(page, app, unique("Fleet "));
   const key = await keyByApi(page, app, org, { environment: "prod", team: "search" });
@@ -159,6 +159,7 @@ export async function fleetOfOne(page: Page, app: AuthApp) {
   const agent = await runAgent(key.enroll, {
     MICROSCOPE_TAGS: "cluster=lab-1",
     MICROSCOPE_NODE_NAME: node,
+    ...env,
   });
   const machine = await oneMachine(page, app, org, agent).catch(async (error: unknown) => {
     await agent.stop();

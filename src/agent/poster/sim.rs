@@ -463,6 +463,7 @@ fn run_control_and_poster_seed(seed: u64) {
                         policy: None,
                         bursts: Vec::new(),
                         poll_after_ms: 500,
+                        debug: Vec::new(),
                     }))
                 };
                 for effect in control.on(outcome, now, rng.next_f64()) {
@@ -644,6 +645,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
             }),
             bursts: Vec::new(),
             poll_after_ms: 0,
+            debug: Vec::new(),
         })),
         t0,
         0.0,
@@ -683,6 +685,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
             }),
             bursts: Vec::new(),
             poll_after_ms: 0,
+            debug: Vec::new(),
         })),
         t0,
         0.0,
@@ -715,6 +718,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
             }),
             bursts: Vec::new(),
             poll_after_ms: 0,
+            debug: Vec::new(),
         })),
         t0,
         0.0,
@@ -733,6 +737,7 @@ fn control_machine_resets_after_revocation_and_delays_policy_ack_until_applied()
             policy: None,
             bursts: Vec::new(),
             poll_after_ms: 0,
+            debug: Vec::new(),
         })),
         t0,
         0.0,

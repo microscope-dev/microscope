@@ -21,6 +21,7 @@ import {
   revokeMachine,
 } from "./api";
 import { CapabilityBadges, Fact, MachinesFrame, StateBadge, useOrgs } from "./parts";
+import { RemoteDebug } from "./RemoteDebug";
 
 import styles from "./machines.module.css";
 
@@ -156,6 +157,9 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
         </Section>
         <Section title="Capabilities">
           <CapabilityBadges capabilities={inventory().capabilities} />
+        </Section>
+        <Section title="Remote debugging">
+          <RemoteDebug debug={inventory().debug} machine={props.detail.id} />
         </Section>
         <Section title="Cloud">
           <Show

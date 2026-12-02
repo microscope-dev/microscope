@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use super::auth::Role;
@@ -26,6 +26,20 @@ use crate::dap::{Binary, Embedded, ErrorBody, Outgoing, Refuser};
 /// Frames a page has not taken yet. A page this far behind is dropped
 /// rather than let it hold up the debugger for everyone else.
 const QUEUE: usize = 1024;
+
+/// Requests no page may send to a remote session: they would start or kill a program on
+/// someone else's machine, or read files there. Detaching goes through services instead.
+const REMOTE_REFUSED: &[&str] = &[
+    "launch",
+    "attach",
+    "restart",
+    "terminate",
+    "terminateThreads",
+    "disconnect",
+    "runInTerminal",
+    "startDebugging",
+    "microscope/reloadViews",
+];
 
 /// Requests a viewer may send: they read the program and change nothing.
 const VIEWER_COMMANDS: &[&str] = &[
@@ -109,6 +123,9 @@ struct State {
     breakpoints: Value,
     /// `--views`: given to every program the session loads.
     views: Option<ViewsDir>,
+    /// Set for a remote session, which serves one attach and says when it ends rather than
+    /// starting another.
+    remote: Option<watch::Sender<bool>>,
 }
 
 #[derive(Clone)]
@@ -116,6 +133,16 @@ pub struct Hub(Arc<Mutex<State>>);
 
 impl Hub {
     pub fn new(views: Option<ViewsDir>) -> Self {
+        Self::with_mode(views, None)
+    }
+
+    /// A hub for one remote session. The receiver turns true when the session ends.
+    pub fn remote() -> (Self, watch::Receiver<bool>) {
+        let (ended, ending) = watch::channel(false);
+        (Self::with_mode(None, Some(ended)), ending)
+    }
+
+    fn with_mode(views: Option<ViewsDir>, remote: Option<watch::Sender<bool>>) -> Self {
         let hub = Self(Arc::new(Mutex::new(State {
             session: None,
             pump: None,
@@ -130,6 +157,7 @@ impl Hub {
             process: Value::Null,
             breakpoints: Value::Null,
             views,
+            remote,
         })));
         hub.with(|state| hub.begin_session(state));
         hub
@@ -247,7 +275,8 @@ impl Hub {
         let Some(role) = self.with(|state| state.pages.get(&client).map(|page| page.role)) else {
             return;
         };
-        let answer = match permitted(role, command, &arguments) {
+        let remote = self.with(|state| state.remote.is_some());
+        let answer = match permitted(role, remote, command, &arguments) {
             Err(reason) => failure(id, command, "refused", &reason),
             Ok(()) => match self.load(command, arguments).await {
                 Ok(()) => success(id, command, &json!({}), None),
@@ -285,7 +314,9 @@ impl Hub {
         }
 
         broadcast(state, &event("microscope/sessionEnded", &json!({})));
-        if !state.closing {
+        if let Some(remote) = &state.remote {
+            remote.send_replace(true);
+        } else if !state.closing {
             self.begin_session(state);
         }
     }
@@ -355,8 +386,9 @@ impl Hub {
         let routed = self.with(|state| {
             let next = state.next_seq;
             let session = state.session.clone();
+            let remote = state.remote.is_some();
             let page = state.pages.get_mut(&client)?;
-            let refused = permitted(page.role, &command, &arguments)
+            let refused = permitted(page.role, remote, &command, &arguments)
                 .err()
                 .or_else(|| {
                     page.in_flight
@@ -634,10 +666,11 @@ const VIEWS_CHANGED: &str = "microscope/viewsChanged";
 const BREAKPOINTS: &str = "microscope/breakpoints";
 
 fn share_breakpoints(state: &mut State, client: u64, id: u32, list: Value) {
+    let remote = state.remote.is_some();
     let Some(page) = state.pages.get_mut(&client) else {
         return;
     };
-    if let Err(reason) = permitted(page.role, BREAKPOINTS, &list) {
+    if let Err(reason) = permitted(page.role, remote, BREAKPOINTS, &list) {
         send(
             page,
             Frame::Text(failure(id, BREAKPOINTS, "refused", &reason).to_string()),
@@ -670,9 +703,14 @@ fn initialize() -> Value {
     })
 }
 
-fn permitted(role: Role, command: &str, arguments: &Value) -> Result<(), String> {
+fn permitted(role: Role, remote: bool, command: &str, arguments: &Value) -> Result<(), String> {
     if command == "initialize" {
         return Err("microscope web initializes the session itself".to_owned());
+    }
+    if remote && REMOTE_REFUSED.contains(&command) {
+        return Err(format!(
+            "a remote session cannot send {command}; use Detach to end it"
+        ));
     }
 
     let reads = VIEWER_COMMANDS.contains(&command)
@@ -812,6 +850,7 @@ mod tests {
             process: Value::Null,
             breakpoints: Value::Null,
             views: None,
+            remote: None,
         }
     }
 
@@ -996,19 +1035,37 @@ mod tests {
             "disconnect",
         ] {
             assert!(
-                permitted(Role::View, command, &json!({})).is_err(),
+                permitted(Role::View, false, command, &json!({})).is_err(),
                 "{command}"
             );
             assert!(
-                permitted(Role::Control, command, &json!({})).is_ok(),
+                permitted(Role::Control, false, command, &json!({})).is_ok(),
                 "{command}"
             );
         }
-        assert!(permitted(Role::View, "evaluate", &repl).is_err());
-        assert!(permitted(Role::View, "evaluate", &watch).is_ok());
-        assert!(permitted(Role::View, "evaluate", &json!({})).is_ok());
-        assert!(permitted(Role::View, "readMemory", &json!({})).is_ok());
-        assert!(permitted(Role::Control, "initialize", &json!({})).is_err());
-        assert!(permitted(Role::View, "initialize", &json!({})).is_err());
+        assert!(permitted(Role::View, false, "evaluate", &repl).is_err());
+        assert!(permitted(Role::View, false, "evaluate", &watch).is_ok());
+        assert!(permitted(Role::View, false, "evaluate", &json!({})).is_ok());
+        assert!(permitted(Role::View, false, "readMemory", &json!({})).is_ok());
+        assert!(permitted(Role::Control, false, "initialize", &json!({})).is_err());
+        assert!(permitted(Role::View, false, "initialize", &json!({})).is_err());
+    }
+
+    #[test]
+    fn a_remote_session_refuses_what_would_start_or_kill_a_program() {
+        for command in REMOTE_REFUSED {
+            assert!(
+                permitted(Role::Control, true, command, &json!({})).is_err(),
+                "{command}"
+            );
+        }
+        for command in ["continue", "next", "setVariable", "evaluate", "pause"] {
+            assert!(
+                permitted(Role::Control, true, command, &json!({"context": "repl"})).is_ok(),
+                "{command}"
+            );
+        }
+        assert!(permitted(Role::View, true, "next", &json!({})).is_err());
+        assert!(permitted(Role::View, true, "threads", &json!({})).is_ok());
     }
 }

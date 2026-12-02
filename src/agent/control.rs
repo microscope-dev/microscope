@@ -273,6 +273,7 @@ mod tests {
             policy: None,
             bursts: Vec::new(),
             poll_after_ms: 1000,
+            debug: Vec::new(),
         }
     }
 

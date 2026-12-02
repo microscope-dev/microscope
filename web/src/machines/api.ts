@@ -120,6 +120,7 @@ const inventory = record({
   ),
   capabilities: optional(list(str)),
   container: optional(record({ runtime: str, host_pids: bool })),
+  debug: optional(record({ ready: bool, ptrace: optional(str), reason: optional(str) })),
 });
 export type Inventory = Checked<typeof inventory>;
 

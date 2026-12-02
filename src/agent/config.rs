@@ -43,6 +43,14 @@ struct File {
     sanitize: SanitizeFile,
     #[serde(default)]
     symbols: SymbolsFile,
+    #[serde(default)]
+    debug: DebugFile,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DebugFile {
+    allow: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -218,6 +226,9 @@ pub struct Config {
     pub record: Option<RecordConfig>,
     pub sanitize: SanitizeConfig,
     pub symbols: SymbolsConfig,
+    /// Whether authorized people may attach a debugger here through the server. Off unless
+    /// the operator turns it on; even then it needs ptrace rights (see `debug::readiness`).
+    pub debug_allow: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -443,6 +454,7 @@ pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, Config
         record,
         sanitize,
         symbols,
+        debug_allow: boolean_or(env, "MICROSCOPE_DEBUG_ALLOW", file.debug.allow, false)?,
     })
 }
 
@@ -653,8 +665,17 @@ fn boolean(
     name: &'static str,
     file: Option<bool>,
 ) -> Result<bool, ConfigError> {
+    boolean_or(env, name, file, true)
+}
+
+fn boolean_or(
+    env: &dyn Environment,
+    name: &'static str,
+    file: Option<bool>,
+    default: bool,
+) -> Result<bool, ConfigError> {
     match env.get(name).as_deref() {
-        None => Ok(file.unwrap_or(true)),
+        None => Ok(file.unwrap_or(default)),
         Some("true" | "1") => Ok(true),
         Some("false" | "0") => Ok(false),
         Some(value) => Err(ConfigError::Bool {
