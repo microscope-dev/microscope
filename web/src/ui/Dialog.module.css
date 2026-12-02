@@ -1,0 +1,71 @@
+.dialog {
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  box-shadow: var(--shadow-elevated);
+}
+
+.dialog::backdrop {
+  background: var(--bg-scrim);
+}
+
+.center {
+  width: min(480px, calc(100vw - 2 * var(--space-4)));
+}
+
+.top {
+  width: min(560px, calc(100vw - 2 * var(--space-4)));
+  margin-top: max(56px, 10vh);
+}
+
+.drawer {
+  width: var(--drawer-w);
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  border-width: 0 1px 0 0;
+  border-radius: 0;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4);
+}
+
+.top .body {
+  padding: 0;
+  gap: 0;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.title {
+  font-size: 1.1em;
+  font-weight: 600;
+}
+
+.close {
+  min-width: var(--control-h);
+  min-height: var(--control-h);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 1.3em;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--bg-hover);
+}

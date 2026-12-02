@@ -37,6 +37,8 @@
 
     "jsx-a11y/no-autofocus": ["error", { "ignoreNonDOM": true }],
     "jsx-a11y/label-has-associated-control": "off",
+    // prefer-tag-over-role flags ARIA widgets with no native element: menus, combobox listboxes, popover dialogs.
+    "jsx-a11y/prefer-tag-over-role": "off",
 
     "max-lines": "off",
     "max-lines-per-function": "off",
@@ -45,6 +47,11 @@
   "overrides": [
     { "files": ["web/src/**"], "env": { "browser": true } },
     { "files": ["web/*.ts"], "env": { "browser": true, "node": true } },
+    {
+      "files": ["web/test/**"],
+      "env": { "browser": true },
+      "rules": { "unicorn/consistent-function-scoping": "off", "no-await-in-loop": "off" }
+    },
     { "files": ["editors/vscode/test/**"], "rules": { "no-await-in-loop": "off" } },
     { "files": ["editors/vscode/test/uat.js"], "rules": { "no-console": "off" } },
     { "files": ["editors/vscode/**"], "env": { "node": true, "commonjs": true } },

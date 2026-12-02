@@ -8,13 +8,13 @@ test_features := "tools,ring-lease,bpf-faults"
 
 decoding_fuzz_targets := "disassembly dispatch elf-symbols dwarf-load jit-code runtime-go runtime-tokio runtime-python runtime-node"
 
-js_files := "web/src web/*.ts web/*.json editors/vscode views/visualizers"
+js_files := "web/src web/test web/*.ts web/*.json editors/vscode views/visualizers"
 
 default: check
 
-check: lint test miri loom web-lint docs
+check: lint test miri loom web-test docs
 
-all: check props fuzz-replay (miri-seeds "0..64") (loom "4") loom-mutants stress sim bench-smoke (audit-bin "debug") test-bpf-if-installed
+all: check props fuzz-replay (miri-seeds "0..64") (loom "4") loom-mutants web-props stress sim bench-smoke (audit-bin "debug") test-bpf-if-installed
 
 [script("bash", "-euo", "pipefail")]
 dev *ARGS="":
@@ -260,6 +260,15 @@ web-lint: web-deps
     web/node_modules/.bin/oxlint {{ js_files }}
     web/node_modules/.bin/oxfmt --check {{ js_files }}
     cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web
+
+web-test *ARGS: web-lint
+    cd web && ./node_modules/.bin/vitest run "$@"
+
+web-watch: web-deps
+    cd web && ./node_modules/.bin/vitest --project unit --project browser
+
+web-props CASES="10000": web-deps
+    cd web && PROPTEST_CASES="$1" ./node_modules/.bin/vitest run --project unit
 
 web-fmt: web-deps
     web/node_modules/.bin/oxfmt {{ js_files }}

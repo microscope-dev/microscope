@@ -1,0 +1,79 @@
+/*
+ * Layer 1: primitives. Raw colors and font stacks. Only semantic.css may read these; components
+ * use semantic and density tokens so a theme swap never touches component CSS.
+ */
+:root {
+  --p-neutral-0: #ffffff;
+  --p-neutral-25: #f5f6f8;
+  --p-neutral-50: #eef1f5;
+  --p-neutral-100: #e4e9f0;
+  --p-neutral-150: #dce1e8;
+  --p-neutral-200: #c0c8d4;
+  --p-neutral-300: #a5b0c0;
+  --p-neutral-400: #788496;
+  --p-neutral-500: #5d6879;
+  --p-neutral-600: #475264;
+  --p-neutral-700: #394352;
+  --p-neutral-800: #28303c;
+  --p-neutral-850: #242b36;
+  --p-neutral-900: #1c222b;
+  --p-neutral-920: #161d29;
+  --p-neutral-930: #151920;
+  --p-neutral-950: #0f1217;
+
+  --p-blue-50: #e3eafc;
+  --p-blue-300: #7aa2ff;
+  --p-blue-600: #2750c4;
+  --p-blue-900: #1f2e50;
+  --p-blue-950: #0b142c;
+
+  --p-green-50: #dbf2e4;
+  --p-green-400: #4cc27e;
+  --p-green-700: #177842;
+  --p-green-950: #163020;
+
+  --p-amber-50: #fff5dc;
+  --p-amber-300: #f3c969;
+  --p-amber-800: #825400;
+  --p-amber-950: #2d2612;
+
+  --p-red-50: #fde7e7;
+  --p-red-300: #ff8484;
+  --p-red-700: #b82525;
+  --p-red-950: #3b1a1c;
+
+  /* Categorical chart palette, distinguishable in both themes. */
+  --p-cat-1: #4e79a7;
+  --p-cat-2: #f28e2b;
+  --p-cat-3: #e15759;
+  --p-cat-4: #76b7b2;
+  --p-cat-5: #59a14f;
+  --p-cat-6: #edc948;
+  --p-cat-7: #b07aa1;
+  --p-cat-8: #ff9da7;
+
+  /* Sequential heatmap ramp (viridis), low to high. */
+  --p-seq-0: #440154;
+  --p-seq-1: #443983;
+  --p-seq-2: #31688e;
+  --p-seq-3: #21918c;
+  --p-seq-4: #35b779;
+  --p-seq-5: #90d743;
+  --p-seq-6: #fde725;
+
+  /* Diverging diff ramp: improvement blue, regression red. */
+  --p-div-improve-3: #2868b8;
+  --p-div-improve-2: #5b9bf0;
+  --p-div-improve-1: #b5cff5;
+  --p-div-regress-1: #f5b5b5;
+  --p-div-regress-2: #e05c5c;
+  --p-div-regress-3: #c93b3b;
+
+  --p-shadow-light: rgb(16 24 40 / 12%);
+  --p-shadow-dark: rgb(0 0 0 / 50%);
+  --p-scrim-light: rgb(10 14 22 / 42%);
+  --p-scrim-dark: rgb(0 0 0 / 60%);
+
+  --p-font-sans: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --p-font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}

@@ -1,0 +1,46 @@
+/*
+ * Layer 3: density and layout. Compact is the desktop default and comfortable is a user
+ * preference. Below 1024px everything switches to touch sizes so tap targets are at least 44px.
+ */
+:root {
+  --topbar-h: 36px;
+  --row-h: 24px;
+  --control-h: 26px;
+  --font-ui: 13px;
+  --font-code: 12px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --motion-fast: 120ms;
+  --page-max-w: 1120px;
+  --drawer-w: min(320px, 86vw);
+}
+
+:root[data-density="comfortable"] {
+  --topbar-h: 40px;
+  --row-h: 30px;
+  --control-h: 32px;
+  --font-ui: 14px;
+  --font-code: 13px;
+}
+
+@media (width < 1024px) {
+  :root,
+  :root[data-density] {
+    --topbar-h: 44px;
+    --row-h: 44px;
+    --control-h: 44px;
+    --font-ui: 15px;
+    --font-code: 13px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-fast: 0ms;
+  }
+}

@@ -1,6 +1,7 @@
 import solid from "@solidjs/vite-plugin";
+import { playwright } from "@vitest/browser-playwright";
 import type { ProxyOptions } from "vite";
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 
 import { fromServices, toServices } from "./dev-cookies.ts";
 
@@ -39,5 +40,36 @@ export default defineConfig({
       "/api": { target: services, changeOrigin: true, configure: devCookie },
       "/buildid": { target: services, changeOrigin: true, configure: devCookie },
     },
+  },
+  test: {
+    provide: { proptestCases: process.env.PROPTEST_CASES ?? "" },
+    expect: { poll: { interval: 2 } },
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "unit",
+          include: ["test/**/*.test.ts"],
+          setupFiles: ["test/props.ts"],
+          environment: "node",
+        },
+      },
+      {
+        extends: true,
+        optimizeDeps: { include: ["fast-check", "axe-core"] },
+        test: {
+          name: "browser",
+          include: ["test/**/*.test.tsx"],
+          setupFiles: ["test/props.ts", "test/browser-setup.ts"],
+          browser: {
+            enabled: true,
+            headless: true,
+            provider: playwright(),
+            instances: [{ browser: "chromium" }],
+            screenshotFailures: false,
+          },
+        },
+      },
+    ],
   },
 });

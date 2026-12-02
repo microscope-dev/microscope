@@ -1,0 +1,242 @@
+import type { JSX } from "@solidjs/web";
+import { createContext, createSignal, For, onSettled, Show, useContext } from "solid-js";
+
+import { aria, place, type Placement, uniqueId } from "./focus";
+
+import styles from "./Menu.module.css";
+
+export type MenuEntry =
+  | {
+      kind: "item";
+      id: string;
+      label: string;
+      shortcut?: string;
+      disabled?: boolean;
+      run: () => void;
+    }
+  | { kind: "radio"; id: string; label: string; checked: boolean; run: () => void }
+  | { kind: "separator"; id: string };
+
+interface Opener {
+  trigger: HTMLElement;
+  open: (focus: "first" | "last") => void;
+}
+
+/** Lets Left and Right arrows move between neighboring menus, like a desktop menu bar. */
+const MenuGroupContext = createContext<{ members: Set<Opener> } | null>(null);
+
+export function MenuGroup(props: { label: string; children: JSX.Element; class?: string }) {
+  return (
+    <MenuGroupContext value={{ members: new Set() }}>
+      <div role="group" aria-label={props.label} class={props.class}>
+        {props.children}
+      </div>
+    </MenuGroupContext>
+  );
+}
+
+export interface MenuProps {
+  /** Visible trigger content. */
+  label: JSX.Element;
+  /** Accessible name when the visible label is not text, such as an icon. */
+  ariaLabel?: string;
+  items: readonly MenuEntry[];
+  placement?: Placement;
+  triggerClass?: string;
+}
+
+export function Menu(props: MenuProps) {
+  const id = uniqueId("menu");
+  const group = useContext(MenuGroupContext);
+  const [open, setOpen] = createSignal(false);
+  let trigger: HTMLButtonElement | undefined;
+  let panel: HTMLDivElement | undefined;
+  let pendingFocus: "first" | "last" = "first";
+
+  const items = () => [...(panel?.querySelectorAll<HTMLElement>("[data-menu-item]") ?? [])];
+
+  const focusAt = (index: number) => {
+    const all = items();
+    const count = all.length;
+    if (count > 0) {
+      all[((index % count) + count) % count]?.focus();
+    }
+  };
+
+  const show = (focus: "first" | "last") => {
+    pendingFocus = focus;
+    if (panel && !panel.matches(":popover-open")) {
+      panel.showPopover();
+    }
+    focusAt(focus === "first" ? 0 : -1);
+  };
+
+  const hide = (restore: boolean) => {
+    if (panel?.matches(":popover-open")) {
+      panel.hidePopover();
+    }
+    if (restore) {
+      trigger?.focus();
+    }
+  };
+
+  const opener: Opener = {
+    get trigger() {
+      return trigger as HTMLElement;
+    },
+    open: (focus) => show(focus),
+  };
+
+  onSettled(() => {
+    group?.members.add(opener);
+    return () => group?.members.delete(opener);
+  });
+
+  const neighbor = (step: 1 | -1) => {
+    if (!group) {
+      return;
+    }
+    const members = [...group.members].toSorted((a, b) =>
+      a.trigger.compareDocumentPosition(b.trigger) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
+    const at = members.indexOf(opener);
+    const target = members[(at + step + members.length) % members.length];
+    if (target && target !== opener) {
+      hide(false);
+      target.trigger.focus();
+      target.open("first");
+    }
+  };
+
+  const onTriggerKey = (event: KeyboardEvent) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      show(event.key === "ArrowDown" ? "first" : "last");
+    }
+  };
+
+  const onPanelKey = (event: KeyboardEvent) => {
+    const all = items();
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault();
+        focusAt(at + 1);
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        focusAt(at - 1);
+        break;
+      case "Home":
+        event.preventDefault();
+        focusAt(0);
+        break;
+      case "End":
+        event.preventDefault();
+        focusAt(-1);
+        break;
+      case "ArrowRight":
+        event.preventDefault();
+        neighbor(1);
+        break;
+      case "ArrowLeft":
+        event.preventDefault();
+        neighbor(-1);
+        break;
+      case "Escape":
+        event.preventDefault();
+        hide(true);
+        break;
+      case "Tab":
+        hide(false);
+        break;
+      default:
+        if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          const key = event.key.toLowerCase();
+          const order = [...all.slice(at + 1), ...all.slice(0, at + 1)];
+          order.find((item) => item.textContent?.trim().toLowerCase().startsWith(key))?.focus();
+        }
+    }
+  };
+
+  const activate = (entry: MenuEntry) => {
+    if (entry.kind === "separator" || (entry.kind === "item" && entry.disabled)) {
+      return;
+    }
+    hide(true);
+    entry.run();
+  };
+
+  const bindPanel = (element: HTMLDivElement) => {
+    panel = element;
+    element.addEventListener("beforetoggle", (event) => {
+      if ((event as ToggleEvent).newState === "open" && trigger) {
+        place(element, trigger, props.placement ?? "bottom-start");
+      }
+    });
+    element.addEventListener("toggle", (event) => {
+      const opened = (event as ToggleEvent).newState === "open";
+      setOpen(opened);
+      if (opened && !element.contains(document.activeElement)) {
+        focusAt(pendingFocus === "first" ? 0 : -1);
+      }
+      pendingFocus = "first";
+    });
+  };
+
+  return (
+    <>
+      <button
+        ref={(element) => {
+          trigger = element;
+        }}
+        type="button"
+        id={`${id}-trigger`}
+        class={[styles.trigger, props.triggerClass]}
+        aria-haspopup="menu"
+        aria-expanded={aria(open())}
+        aria-controls={id}
+        aria-label={props.ariaLabel}
+        popovertarget={id}
+        onKeyDown={onTriggerKey}
+      >
+        {props.label}
+      </button>
+      <div
+        ref={bindPanel}
+        id={id}
+        popover="auto"
+        role="menu"
+        tabindex="-1"
+        aria-labelledby={`${id}-trigger`}
+        class={styles.panel}
+        onKeyDown={onPanelKey}
+      >
+        <For each={props.items}>
+          {(entry) => (
+            <Show when={entry.kind !== "separator"} fallback={<hr class={styles.separator} />}>
+              <button
+                type="button"
+                data-menu-item
+                tabindex="-1"
+                role={entry.kind === "radio" ? "menuitemradio" : "menuitem"}
+                aria-checked={entry.kind === "radio" ? aria(entry.checked) : undefined}
+                aria-disabled={entry.kind === "item" && entry.disabled ? "true" : undefined}
+                class={styles.item}
+                onClick={() => activate(entry)}
+              >
+                <span class={styles.check} aria-hidden="true">
+                  {entry.kind === "radio" && entry.checked ? "✓" : ""}
+                </span>
+                <span class={styles.label}>{"label" in entry ? entry.label : ""}</span>
+                <Show when={entry.kind === "item" && entry.shortcut}>
+                  {(shortcut) => <kbd class={styles.shortcut}>{shortcut()}</kbd>}
+                </Show>
+              </button>
+            </Show>
+          )}
+        </For>
+      </div>
+    </>
+  );
+}

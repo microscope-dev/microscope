@@ -1,0 +1,74 @@
+/*
+ * Layer 2: semantic tokens. Each token is light-dark(light, dark), so the theme is just the
+ * root's color-scheme: system by default, or forced by data-theme.
+ */
+:root {
+  color-scheme: light dark;
+
+  --bg-canvas: light-dark(var(--p-neutral-25), var(--p-neutral-950));
+  --bg-surface: light-dark(var(--p-neutral-0), var(--p-neutral-930));
+  --bg-sunken: light-dark(var(--p-neutral-50), var(--p-neutral-900));
+  --bg-elevated: light-dark(var(--p-neutral-0), var(--p-neutral-900));
+  --bg-hover: light-dark(var(--p-neutral-100), var(--p-neutral-850));
+  --bg-selected: light-dark(var(--p-blue-50), var(--p-blue-900));
+  --bg-scrim: light-dark(var(--p-scrim-light), var(--p-scrim-dark));
+
+  --border-subtle: light-dark(var(--p-neutral-150), var(--p-neutral-800));
+  --border-strong: light-dark(var(--p-neutral-200), var(--p-neutral-700));
+
+  --ink-primary: light-dark(var(--p-neutral-920), var(--p-neutral-50));
+  --ink-muted: light-dark(var(--p-neutral-600), var(--p-neutral-300));
+  --ink-subtle: light-dark(var(--p-neutral-500), var(--p-neutral-400));
+
+  --accent: light-dark(var(--p-blue-600), var(--p-blue-300));
+  --accent-fg: light-dark(var(--p-neutral-0), var(--p-blue-950));
+  --accent-soft: light-dark(var(--p-blue-50), var(--p-blue-900));
+  --focus-ring: light-dark(var(--p-blue-600), var(--p-blue-300));
+
+  --status-ok: light-dark(var(--p-green-700), var(--p-green-400));
+  --status-ok-bg: light-dark(var(--p-green-50), var(--p-green-950));
+  --status-warn: light-dark(var(--p-amber-800), var(--p-amber-300));
+  --status-warn-bg: light-dark(var(--p-amber-50), var(--p-amber-950));
+  --status-err: light-dark(var(--p-red-700), var(--p-red-300));
+  --status-err-bg: light-dark(var(--p-red-50), var(--p-red-950));
+
+  --chart-grid: light-dark(var(--p-neutral-150), var(--p-neutral-800));
+  --chart-axis: light-dark(var(--p-neutral-600), var(--p-neutral-300));
+  --chart-series-1: var(--p-cat-1);
+  --chart-series-2: var(--p-cat-2);
+  --chart-series-3: var(--p-cat-3);
+  --chart-series-4: var(--p-cat-4);
+  --chart-series-5: var(--p-cat-5);
+  --chart-series-6: var(--p-cat-6);
+  --chart-series-7: var(--p-cat-7);
+  --chart-series-8: var(--p-cat-8);
+  --chart-heat-0: var(--p-seq-0);
+  --chart-heat-1: var(--p-seq-1);
+  --chart-heat-2: var(--p-seq-2);
+  --chart-heat-3: var(--p-seq-3);
+  --chart-heat-4: var(--p-seq-4);
+  --chart-heat-5: var(--p-seq-5);
+  --chart-heat-6: var(--p-seq-6);
+  --diff-improve-3: var(--p-div-improve-3);
+  --diff-improve-2: var(--p-div-improve-2);
+  --diff-improve-1: var(--p-div-improve-1);
+  --diff-neutral: light-dark(var(--p-neutral-100), var(--p-neutral-850));
+  --diff-regress-1: var(--p-div-regress-1);
+  --diff-regress-2: var(--p-div-regress-2);
+  --diff-regress-3: var(--p-div-regress-3);
+
+  --shadow-elevated:
+    0 1px 2px light-dark(var(--p-shadow-light), var(--p-shadow-dark)),
+    0 10px 28px light-dark(var(--p-shadow-light), var(--p-shadow-dark));
+
+  --font-sans: var(--p-font-sans);
+  --font-mono: var(--p-font-mono);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}

@@ -10,6 +10,8 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-sans": "5.3.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.3",
     "solid-js": "2.0.3"
@@ -20,6 +22,7 @@
     "@types/node": "24.19.1",
     "@vitest/browser": "5.0.3",
     "@vitest/browser-playwright": "5.0.3",
+    "axe-core": "4.14.1",
     "fast-check": "4.10.2",
     "oxfmt": "0.74.0",
     "oxlint": "1.89.0",
