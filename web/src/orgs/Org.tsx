@@ -4,7 +4,9 @@ import { Match, Show, Switch } from "solid-js";
 import { NotFound, Placeholder } from "../pages/Placeholder";
 import { SignedIn } from "./Frame";
 import { MembersPage } from "./Members";
+import { ProjectsPage } from "./Projects";
 import { SettingsPage } from "./Settings";
+import { TeamsPage } from "./Teams";
 
 /** An org ID from the URL, or null for anything that is not a positive integer. */
 export function orgId(raw: string | undefined): number | null {
@@ -30,7 +32,13 @@ export function OrgPage() {
             <Match when={section() === "settings"}>
               <SettingsPage id={id} />
             </Match>
-            <Match when={section() === "teams" || section() === "projects" || section() === "sso"}>
+            <Match when={section() === "teams"}>
+              <TeamsPage id={id} />
+            </Match>
+            <Match when={section() === "projects"}>
+              <ProjectsPage id={id} />
+            </Match>
+            <Match when={section() === "sso"}>
               <Placeholder title="Organization" epic={7} />
             </Match>
           </Switch>
