@@ -77,7 +77,7 @@ export function areaOf(pathname: string): Area {
 }
 
 /** Fleet profiling needs services; only /app/profiler/local works offline. */
-const FLEET = /^\/app\/profiler\/(dashboards|sessions|captures)(\/|$)/u;
+const FLEET = /^\/app\/profiler\/(dashboards|sessions|captures|live)(\/|$)/u;
 
 /** The area a path shows in a mode. Under `microscope web`, cloud-only pages do not exist. */
 export function areaIn(pathname: string, mode: "local" | "cloud"): Area {
@@ -89,7 +89,7 @@ export function areaIn(pathname: string, mode: "local" | "cloud"): Area {
 const WORKSPACES = [
   /^\/app\/debug\/s\/[^/]+$/u,
   /^\/app\/profiler\/(dashboards|sessions|captures)\/[^/]+$/u,
-  /^\/app\/profiler\/local$/u,
+  /^\/app\/profiler\/(local|live)$/u,
 ];
 
 /** Workspaces are rearrangeable multi-pane sessions; everything else is a normal App Page. */
