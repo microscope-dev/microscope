@@ -94,6 +94,8 @@ export async function localApp(): Promise<App> {
     stop: () =>
       new Promise((done) => {
         served.server.close(() => done());
+        // close() waits for idle keep-alive sockets, which an open page may hold.
+        served.server.closeAllConnections();
       }),
   };
 }
@@ -151,6 +153,8 @@ export async function cloudApp(): Promise<App & { log: string[] }> {
     await stopChild(child);
     await new Promise<void>((done) => {
       served.server.close(() => done());
+      // close() waits for idle keep-alive sockets, which an open page may hold.
+      served.server.closeAllConnections();
     });
   };
 
@@ -206,6 +210,14 @@ interface AxeViolation {
 
 /** Fails on any serious or critical WCAG 2.1 A or AA violation on the page. */
 export async function expectAccessible(page: Page): Promise<void> {
+  // A theme switch animates colors; check the settled ones, not a frame mid-transition.
+  await page.evaluate(() => {
+    for (const animation of document.getAnimations()) {
+      if (animation.effect?.getComputedTiming().iterations !== Infinity) {
+        animation.finish();
+      }
+    }
+  });
   await page.addScriptTag({ path: axeSource });
   const violations = await page.evaluate(async () => {
     const found = await (

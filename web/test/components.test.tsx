@@ -89,6 +89,7 @@ describe("Menu", () => {
     await press("{ArrowLeft}");
     expect(focused()?.textContent).toContain("Debug Alpha");
     expect(document.querySelectorAll(":popover-open")).toHaveLength(1);
+    await expectAccessible();
   });
 
   test("stays inside a phone-sized viewport when opened at the right edge", async () => {
@@ -233,6 +234,7 @@ describe("the rest of the kit", () => {
     await userEvent.click(trigger);
     flush();
     expect(focused()?.textContent).toBe("Last hour");
+    await expectAccessible();
     await press("{Escape}");
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(focused()).toBe(trigger);
@@ -257,6 +259,7 @@ describe("the rest of the kit", () => {
     await userEvent.click(main);
     flush();
     expect(main.element().getAttribute("aria-pressed")).toBe("false");
+    await expectAccessible();
     await userEvent.click(page.getByRole("button", { name: "Remove filter env=prod" }));
     expect(removed).toBe(true);
   });
@@ -266,6 +269,7 @@ describe("the rest of the kit", () => {
     act(() => toast({ message: "Link copied", tone: "ok", timeout: 0 }));
     const region = document.querySelector('[aria-live="polite"]');
     expect(region?.textContent).toContain("Link copied");
+    await expectAccessible();
     await userEvent.click(page.getByRole("button", { name: "Dismiss notification" }));
     flush();
     expect(region?.textContent).not.toContain("Link copied");
@@ -287,6 +291,22 @@ describe("the rest of the kit", () => {
 });
 
 describe("tokens", () => {
+  test("every button variant is accessible in both themes", async () => {
+    render(() => (
+      <main>
+        <Button>Default</Button>
+        <Button variant="primary">Primary</Button>
+        <Button variant="ghost">Ghost</Button>
+        <Button variant="danger">Danger</Button>
+        <Button disabled>Disabled</Button>
+      </main>
+    ));
+    for (const each of ["light", "dark"] as const) {
+      act(() => setTheme(each));
+      await expectAccessible();
+    }
+  });
+
   test("theme and density change the look through tokens alone", () => {
     render(() => <Button>Plain</Button>);
     const button = page.getByRole("button", { name: "Plain" }).element();
