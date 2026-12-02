@@ -43,11 +43,11 @@ export function Timeline(props: TimelineProps) {
   const zoomer = createXZoom({
     full,
     view: () => props.view,
-    onView: props.onView,
+    onView: () => props.onView,
     plotLeft: () => GUTTER,
     plotWidth: () => Math.max(1, size().width - GUTTER),
     onHover: () => {},
-    onBrush: props.onSelect,
+    onBrush: () => props.onSelect,
   });
 
   let canvas: HTMLCanvasElement | undefined;

@@ -26,14 +26,14 @@ export interface XZoomOptions {
   full: () => View | null;
   /** The committed window; pass with onView to keep it in the URL. */
   view?: () => View | null | undefined;
-  onView?: ((view: View | null) => void) | undefined;
+  onView?: () => ((view: View | null) => void) | undefined;
   /** Where the plot area sits inside the element, in CSS pixels. */
   plotLeft: () => number;
   plotWidth: () => number;
   /** The data x under the pointer, or null when it leaves. Taps report here too. */
   onHover: (x: number | null) => void;
   /** Called with a brushed range instead of zooming to it. */
-  onBrush?: ((range: View) => void) | undefined;
+  onBrush?: () => ((range: View) => void) | undefined;
 }
 
 /**
@@ -45,8 +45,15 @@ export function createXZoom(options: XZoomOptions) {
   const [own, setOwn] = createSignal<View | null>(null);
   const [live, setLive] = createSignal<View | null | undefined>();
   const [brush, setBrush] = createSignal<readonly [number, number] | null>(null);
-  const committed = () => (options.onView ? (options.view?.() ?? null) : own());
-  const setView = (next: View | null) => (options.onView ? options.onView(next) : setOwn(next));
+  const committed = () => (options.onView?.() ? (options.view?.() ?? null) : own());
+  const setView = (next: View | null) => {
+    const onView = options.onView?.();
+    if (onView) {
+      onView(next);
+    } else {
+      setOwn(next);
+    }
+  };
 
   const view = createMemo((): View | null => {
     const extent = options.full();
@@ -123,7 +130,8 @@ export function createXZoom(options: XZoomOptions) {
     if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
       event.preventDefault();
       startPan(event.pointerId, x);
-    } else if (event.button === 0) {
+    } else if (event.button === 0 && inside(x)) {
+      // Brushes start on the plot, not in the label gutter.
       gesture = { kind: "brush", pointer: event.pointerId, from: x, to: x };
     }
   };
@@ -140,7 +148,11 @@ export function createXZoom(options: XZoomOptions) {
       return;
     }
     if (gesture.kind === "brush" && event.pointerId === gesture.pointer) {
-      gesture.to = x;
+      // Dragging past either edge stops at the edge.
+      gesture.to = Math.min(
+        Math.max(x, options.plotLeft()),
+        options.plotLeft() + options.plotWidth(),
+      );
       setBrush(Math.abs(gesture.to - gesture.from) >= DRAG ? [gesture.from, gesture.to] : null);
       options.onHover(valueAt(x));
     } else if (gesture.kind === "pan" && event.pointerId === gesture.pointer) {
@@ -181,8 +193,12 @@ export function createXZoom(options: XZoomOptions) {
           x0: Math.max(valueAt(Math.min(done.from, done.to)), extent.x0),
           x1: Math.min(valueAt(Math.max(done.from, done.to)), extent.x1),
         };
-        if (options.onBrush) {
-          options.onBrush(range);
+        const onBrush = options.onBrush?.();
+        if (range.x1 <= range.x0) {
+          return;
+        }
+        if (onBrush) {
+          onBrush(range);
         } else {
           setView(clampView(range, extent));
         }

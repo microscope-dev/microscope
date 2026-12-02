@@ -4,13 +4,13 @@ import { page, userEvent } from "vitest/browser";
 
 import { nextFrame } from "../src/charts/canvas";
 import { Heatmap } from "../src/charts/Heatmap";
-import { drawHeatmap, type HeatGrid } from "../src/charts/heatmap";
+import { drawHeatmap, type HeatGrid, hitHeatmap } from "../src/charts/heatmap";
 import { chartColors } from "../src/charts/theme";
 import { buildLane, type Lane, type Span } from "../src/charts/timeline/data";
 import { drawTimeline, hitTimeline } from "../src/charts/timeline/render";
 import { Timeline } from "../src/charts/timeline/Timeline";
 import type { View } from "../src/charts/timeseries";
-import { setTheme } from "../src/prefs";
+import { setDensity, setTheme } from "../src/prefs";
 import type { Column, SortKey } from "../src/table/rows";
 import { Table } from "../src/table/Table";
 import { expectAccessible, render, settleTransitions } from "./render";
@@ -201,6 +201,53 @@ describe("virtualized table", () => {
     expect(firstName()).not.toBe("fn_000000");
   });
 
+  test("sort headers work from the keyboard, and Enter on a header sorts instead of opening a row", async () => {
+    await page.viewport(1000, 700);
+    const { sort, opened } = mountTable(functions(50));
+    (grid().element() as HTMLElement).focus();
+    flush();
+    await userEvent.keyboard("{ArrowDown}");
+    (page.getByRole("button", { name: "Total" }).element() as HTMLElement).focus();
+    await userEvent.keyboard("{Enter}");
+    flush();
+    expect(sort()).toEqual([{ column: "total", dir: "asc" }]);
+    expect(opened).toEqual([]);
+    // Headers are in the tab order.
+    (page.getByRole("button", { name: "Function" }).element() as HTMLElement).focus();
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement?.textContent).toContain("Module");
+  });
+
+  test("row positions follow a density switch, and the cursor survives the list shrinking", async () => {
+    await page.viewport(1440, 900);
+    const [rows, setRows] = createSignal(functions(500));
+    render(() => (
+      <div style={{ width: "700px", height: "400px" }}>
+        <Table label="Top functions" rows={rows()} columns={COLUMNS} />
+      </div>
+    ));
+    flush();
+    const gap = () => {
+      const [first, second] = [...domRows()];
+      return (second?.getBoundingClientRect().top ?? 0) - (first?.getBoundingClientRect().top ?? 0);
+    };
+    expect(gap()).toBe(24);
+    setDensity("comfortable");
+    await expect.poll(() => (flush(), gap())).toBe(30);
+    expect(domRows()[0]?.getBoundingClientRect().height).toBe(30);
+
+    (grid().element() as HTMLElement).focus();
+    await userEvent.keyboard("{End}");
+    flush();
+    setRows(functions(10));
+    flush();
+    const active = grid().element().getAttribute("aria-activedescendant") ?? "";
+    expect(document.querySelector(`#${CSS.escape(active)}`)?.textContent).toBe("fn_000009");
+    setRows([]);
+    flush();
+    expect(grid().element().getAttribute("aria-activedescendant")).toBeNull();
+  });
+
   for (const [name, width, height] of [
     ["tablet", 820, 1180],
     ["phone", 390, 844],
@@ -353,6 +400,31 @@ describe("heatmap", () => {
     for (let at = 0; at < block.length; at += 4) {
       expect([block[at], block[at + 1], block[at + 2]]).toEqual(hot.slice(0, 3));
     }
+  });
+
+  test("an empty grid draws without errors and has no cells to hit", () => {
+    const empty: HeatGrid = {
+      rows: 0,
+      cols: 0,
+      values: new Float64Array(),
+      rowLabels: [],
+      x0: START,
+      step: 0,
+    };
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("no 2d context");
+    }
+    drawHeatmap(ctx, {
+      width: 300,
+      height: 100,
+      dpr: 1,
+      grid: empty,
+      colors: chartColors(),
+      log: false,
+    });
+    expect(hitHeatmap(empty, 300, 100, 200, 50)).toBeNull();
   });
 
   test("matches the latency golden in light and dark", async () => {

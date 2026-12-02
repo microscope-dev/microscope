@@ -31,6 +31,16 @@ type Op =
   | { op: "resize"; pick: number; handle: number; delta: number };
 
 const pane = fc.constantFrom(...PANES);
+
+/** Where each run starts: one tab group, or every pane spread over nested splits. */
+const anyStart = fc.constantFrom<Layout>(
+  group(["a"]),
+  split("row", [
+    group(["a", "b"]),
+    split("column", [group(["c"]), split("row", [group(["d"]), group(["e", "f"])])], [0.3, 0.7]),
+    group(["g"]),
+  ]),
+);
 const anyOp: fc.Arbitrary<Op> = fc.oneof(
   fc.record({ op: fc.constant("open" as const), pane, near: pane }),
   fc.record({ op: fc.constant("close" as const), pane }),
@@ -92,7 +102,10 @@ function apply(layout: Layout, open_: Set<string>, step: Op): Layout {
     case "resize": {
       const paths = splitPaths(layout);
       const path = paths[step.pick % Math.max(1, paths.length)];
-      return path ? resize(layout, path, step.handle, step.delta) : layout;
+      const node = path ? nodeAt(layout, path) : null;
+      // Pick a real boundary, so every resize op exercises the clamp.
+      const handles = node?.kind === "split" ? node.children.length - 1 : 1;
+      return path ? resize(layout, path, step.handle % handles, step.delta) : layout;
     }
   }
 }
@@ -100,9 +113,9 @@ function apply(layout: Layout, open_: Set<string>, step: Op): Layout {
 describe("dock layout", () => {
   test("random split, move, resize, and close sequences keep the tree valid", () => {
     fc.assert(
-      fc.property(fc.array(anyOp, { maxLength: 60 }), (ops) => {
-        let layout: Layout = group(["a"]);
-        const model = new Set(["a"]);
+      fc.property(anyStart, fc.array(anyOp, { maxLength: 60 }), (start, ops) => {
+        let layout: Layout = start;
+        const model = new Set(panesOf(start));
         for (const step of ops) {
           const before = layout;
           layout = apply(layout, model, step);
@@ -132,9 +145,9 @@ describe("dock layout", () => {
   test("stored layouts round-trip, and any stored JSON parses to a valid layout or null", () => {
     const known = new Set<string>(PANES);
     fc.assert(
-      fc.property(fc.array(anyOp, { maxLength: 30 }), (ops) => {
-        let layout: Layout = group(["a"]);
-        const model = new Set(["a"]);
+      fc.property(anyStart, fc.array(anyOp, { maxLength: 30 }), (start, ops) => {
+        let layout: Layout = start;
+        const model = new Set(panesOf(start));
         for (const step of ops) {
           layout = apply(layout, model, step);
         }
@@ -210,6 +223,8 @@ describe("dock layout", () => {
       "0.200000000",
       "0.500000000",
     ]);
+    const squeezed = resize(row, [], 0, -1);
+    expect(squeezed?.kind === "split" && squeezed.sizes[0]).toBeCloseTo(MIN_SIZE);
     const pinned = resize(row, [], 1, 5);
     expect(pinned?.kind === "split" && pinned.sizes[1]).toBeCloseTo(0.75);
     expect(pinned?.kind === "split" && pinned.sizes[2]).toBeCloseTo(MIN_SIZE);

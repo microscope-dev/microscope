@@ -1,5 +1,6 @@
-import { createMemo, createSignal, For, onSettled, Repeat, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Repeat, Show } from "solid-js";
 
+import { themeVersion } from "../charts/theme";
 import { Button } from "../ui/Button";
 import { uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
@@ -45,6 +46,21 @@ export function Table<Row>(props: TableProps<Row>) {
   const [active, setActive] = createSignal(-1);
   const [anchor, setAnchor] = createSignal(-1);
   let scroller: HTMLDivElement | undefined;
+  let measure: (() => void) | undefined;
+
+  // A density switch changes --row-h without resizing the grid, so the observer misses it.
+  createEffect(themeVersion, () => measure?.());
+
+  // A shorter row list, such as after filtering, must not leave the cursor on a missing row.
+  createEffect(
+    () => props.rows.length,
+    (length) => {
+      setActive((at) => Math.min(at, length - 1));
+      setAnchor((at) => Math.min(at, length - 1));
+      // The browser clamps scrollTop to the shorter content, maybe without a scroll event.
+      setScrollTop(scroller?.scrollTop ?? 0);
+    },
+  );
 
   const count = () => props.rows.length;
   const first = createMemo(() => Math.max(0, Math.floor(scrollTop() / rowHeight()) - OVERSCAN));
@@ -67,7 +83,7 @@ export function Table<Row>(props: TableProps<Row>) {
     if (!element) {
       return;
     }
-    const measure = () => {
+    measure = () => {
       // Row height follows the density tokens, which change at breakpoints.
       const height = Number(
         getComputedStyle(element).getPropertyValue("--row-h").replace("px", ""),
@@ -75,7 +91,7 @@ export function Table<Row>(props: TableProps<Row>) {
       setRowHeight(Number.isFinite(height) && height > 0 ? height : 24);
       setViewport(element.clientHeight);
     };
-    measure();
+    measure?.();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
@@ -114,7 +130,8 @@ export function Table<Row>(props: TableProps<Row>) {
     link.href = url;
     link.download = `${props.exportName ?? "table"}.csv`;
     link.click();
-    URL.revokeObjectURL(url);
+    // Firefox and Safari read the blob after click returns, so release it a little later.
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
   const moveTo = (position: number, extend: boolean) => {
@@ -138,7 +155,8 @@ export function Table<Row>(props: TableProps<Row>) {
   };
 
   const onKey = (event: KeyboardEvent) => {
-    if (count() === 0) {
+    // Header buttons handle their own keys: Enter and Space sort.
+    if (count() === 0 || (event.target as Element).closest("[role='columnheader']")) {
       return;
     }
     const page = Math.max(1, Math.floor(viewport() / rowHeight()) - 1);
@@ -229,7 +247,6 @@ export function Table<Row>(props: TableProps<Row>) {
               >
                 <button
                   type="button"
-                  tabindex="-1"
                   class={styles.sort}
                   onClick={(event) => sortBy(column.id, event.shiftKey)}
                 >

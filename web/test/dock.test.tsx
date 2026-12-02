@@ -2,6 +2,7 @@ import { flush } from "solid-js";
 import { describe, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
+import { nextFrame } from "../src/charts/canvas";
 import { createDock, type Dock, DockView, type PaneSpec } from "../src/dock/Dock";
 import { group, panesOf, split } from "../src/dock/layout";
 import { act, expectAccessible, render } from "./render";
@@ -38,6 +39,7 @@ function mount(width: number, height = 700): Dock {
 }
 
 const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+const tabElement = (name: string) => tab(name).element();
 const visiblePanels = () =>
   [...document.querySelectorAll<HTMLElement>("[data-pane]")]
     .filter((each) => !each.hidden)
@@ -128,6 +130,9 @@ describe("Dock", () => {
     await press("{ArrowRight}");
     expect(document.activeElement?.textContent).toContain("Pane B");
     expect(visiblePanels()).toEqual(["b", "c", "d"]);
+    expect(JSON.parse(localStorage.getItem("microscope-dock:test") ?? "{}").layout).toEqual(
+      dock.layout(),
+    );
 
     await press("{F6}");
     expect((document.activeElement as HTMLElement).dataset.pane).toBe("b");
@@ -159,6 +164,68 @@ describe("Dock", () => {
     await userEvent.click(page.getByRole("button", { name: "Reset layout" }));
     flush();
     expect(dock.layout()).toEqual(PRESETS[0]?.layout);
+  });
+
+  test("tablet tabs switch from the keyboard, are 44px tall, and a chosen tab is saved", async () => {
+    await page.viewport(820, 1180);
+    const dock = mount(800, 900);
+    const strips = page.getByRole("tablist", { name: "Panes" });
+    const left = strips.nth(0).getByRole("tab", { name: "Pane A" }).element() as HTMLElement;
+    expect(left.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+    left.focus();
+    await press("{ArrowRight}");
+    expect(document.activeElement?.textContent).toContain("Pane B");
+    expect(visiblePanels()).toEqual(["b", "c"]);
+    await press("{End}");
+    expect(document.activeElement?.textContent).toContain("Pane D");
+    // D moves to the left; the right shows the first group's visible tab, now B.
+    expect(visiblePanels()).toEqual(["b", "d"]);
+    // Switching tabs is part of the layout, so it survives a reload.
+    expect(JSON.parse(localStorage.getItem("microscope-dock:test") ?? "{}").layout).toEqual(
+      dock.layout(),
+    );
+    expect(dock.layout()).not.toEqual(PRESETS[0]?.layout);
+  });
+
+  test("resizing keeps the tab DOM and stays under 4ms a frame", async () => {
+    await page.viewport(1440, 900);
+    mount(1200);
+    const before = tabElement("Pane A");
+    const handle = page.getByRole("separator", { name: "Resize Pane A and Pane C, Pane D" });
+    const box = handle.element().getBoundingClientRect();
+    const element = handle.element() as HTMLElement;
+    const at = (x: number) =>
+      new PointerEvent("pointermove", {
+        pointerId: 1,
+        clientX: x,
+        clientY: box.top + 50,
+        bubbles: true,
+      });
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        pointerId: 1,
+        button: 0,
+        clientX: box.left,
+        clientY: box.top + 50,
+        bubbles: true,
+      }),
+    );
+    const times: number[] = [];
+    for (let step = 1; step <= 60; step += 1) {
+      const started = performance.now();
+      element.dispatchEvent(at(box.left + (step % 2 === 0 ? step : -step) * 3));
+      flush();
+      void document.querySelector("[data-pane='c']")?.getBoundingClientRect();
+      times.push(performance.now() - started);
+    }
+    element.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, bubbles: true }));
+    flush();
+    await nextFrame();
+    // The same button: resizing moved its frame without rebuilding its tabs.
+    expect(tabElement("Pane A")).toBe(before);
+    times.sort((a, b) => a - b);
+    const p95 = times[Math.floor(times.length * 0.95)] ?? Number.POSITIVE_INFINITY;
+    expect(p95, `p95 ${p95.toFixed(2)}ms`).toBeLessThan(4);
   });
 
   test("tablet shows two panes side by side and swaps them from either tab strip", async () => {

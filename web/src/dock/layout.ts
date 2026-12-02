@@ -96,7 +96,8 @@ export function groupOf(layout: Layout, pane: PaneId): Group | null {
 
 function scale(sizes: readonly number[]): number[] {
   const sum = sizes.reduce((total, size) => total + size, 0);
-  return sizes.map((size) => size / sum);
+  // Sizes that already sum to 1 stay as they are, so loading a saved layout is exact.
+  return Math.abs(sum - 1) < 1e-9 ? [...sizes] : sizes.map((size) => size / sum);
 }
 
 /**

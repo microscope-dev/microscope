@@ -135,6 +135,40 @@ describe("time series", () => {
     await expectAccessible();
   });
 
+  test("a drag that starts in the label gutter does not zoom", async () => {
+    await page.viewport(1000, 700);
+    const { view } = mountChart();
+    await nextFrames();
+    await userEvent.dragAndDrop(chart(), chart(), {
+      sourcePosition: { x: 4, y: 100 },
+      targetPosition: { x: MARGIN.left + 300, y: 100 },
+    });
+    flush();
+    expect(view()).toBeNull();
+  });
+
+  test("the readout swatch wraps past 8 series like the lines do", async () => {
+    await page.viewport(1000, 700);
+    const xs = [START, START + 1000];
+    mountChart({
+      series: Array.from({ length: 9 }, (_, at) => ({
+        id: `s${at}`,
+        label: `s${at}`,
+        xs,
+        ys: [at, at],
+      })),
+    });
+    await nextFrames();
+    await userEvent.hover(chart(), { position: { x: 300, y: 100 } });
+    flush();
+    const swatches = [
+      ...document.querySelectorAll<HTMLElement>("canvas ~ div[aria-hidden='true'] span"),
+    ]
+      .map((each) => each.style.background)
+      .filter((each) => each.startsWith("var("));
+    expect(swatches.at(-1)).toBe("var(--chart-series-1)");
+  });
+
   test("touch: one finger pans, two fingers pinch-zoom around their midpoint, a tap reads out", async () => {
     await page.viewport(390, 844);
     const { view } = mountChart({ width: 360 });

@@ -249,6 +249,15 @@ interface Drag {
 
 const FULL: Rect = { x: 0, y: 0, w: 1, h: 1 };
 
+interface StripProps {
+  panes: readonly PaneId[];
+  active: PaneId;
+  tabId: (pane: PaneId) => string;
+  onPick: (pane: PaneId) => void;
+  /** Desktop tabs drag, close, and move with Alt+Shift+Arrow; tablet tabs only switch. */
+  desktop: boolean;
+}
+
 /** Flushes Solid's queue so the DOM is current, then focuses an element by id. */
 function focusAfter(elementId: string): void {
   flush();
@@ -323,7 +332,7 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
     document.querySelector<HTMLElement>(`#${CSS.escape(`${id}-pane-${pane}`)}`);
 
   const select = (pane: PaneId) => {
-    props.dock.setLayout(activate(layout(), pane));
+    props.dock.commit(activate(layout(), pane));
     props.dock.setFocus(pane);
   };
 
@@ -367,19 +376,20 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
     }
   };
 
-  const onTabKey = (event: KeyboardEvent, panes: readonly PaneId[], pane: PaneId) => {
+  const onTabKey = (event: KeyboardEvent, strip: StripProps, pane: PaneId) => {
     const heading = HEADINGS[event.key];
-    if (heading && event.altKey && event.shiftKey) {
+    if (strip.desktop && heading && event.altKey && event.shiftKey) {
       // Alt+Shift+Arrow moves the pane to its neighbor that way, or splits it out at the edge.
       event.preventDefault();
       change(nudge(layout(), pane, heading), pane);
       return;
     }
-    if (event.key === "Delete") {
+    if (strip.desktop && event.key === "Delete") {
       event.preventDefault();
       closePane(pane);
       return;
     }
+    const { panes } = strip;
     const at = panes.indexOf(pane);
     let next: number | null = null;
     if (event.key === "ArrowRight") {
@@ -394,8 +404,8 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
     const target = next === null ? undefined : panes[next];
     if (target !== undefined) {
       event.preventDefault();
-      select(target);
-      focusAfter(`${id}-tab-${target}`);
+      strip.onPick(target);
+      focusAfter(strip.tabId(target));
     }
   };
 
@@ -525,40 +535,36 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
     );
   };
 
-  const tabStrip = (
-    panes: readonly PaneId[],
-    active: PaneId,
-    tabId: (pane: PaneId) => string,
-    onPick: (pane: PaneId) => void,
-    desktop: boolean,
-  ) => (
+  // A component rather than a helper call, so resizing, which changes only a group's rect,
+  // updates the frame's style and leaves the tabs' DOM alone.
+  const TabStrip = (strip: StripProps) => (
     <div role="tablist" aria-label="Panes" class={styles.strip}>
-      <For each={panes}>
+      <For each={strip.panes}>
         {(pane) => (
           <button
             type="button"
             role="tab"
-            id={tabId(pane)}
-            aria-selected={aria(pane === active)}
+            id={strip.tabId(pane)}
+            aria-selected={aria(pane === strip.active)}
             aria-controls={`${id}-pane-${pane}`}
-            tabindex={pane === active ? 0 : -1}
+            tabindex={pane === strip.active ? 0 : -1}
             class={styles.tab}
             data-dragging={drag()?.pane === pane && drag()?.moving ? "" : undefined}
             onClick={(event) => {
               if ((event.target as Element).closest("[data-close]")) {
                 closePane(pane);
               } else {
-                onPick(pane);
+                strip.onPick(pane);
               }
             }}
-            onKeyDown={(event) => (desktop ? onTabKey(event, panes, pane) : undefined)}
-            onPointerDown={(event) => (desktop ? onTabPointerDown(event, pane) : undefined)}
+            onKeyDown={(event) => onTabKey(event, strip, pane)}
+            onPointerDown={(event) => (strip.desktop ? onTabPointerDown(event, pane) : undefined)}
             onPointerMove={onTabPointerMove}
             onPointerUp={(event) => endDrag(event, true)}
             onPointerCancel={(event) => endDrag(event, false)}
           >
             <span class={styles.tabLabel}>{title(pane)}</span>
-            <Show when={desktop}>
+            <Show when={strip.desktop}>
               <span data-close aria-hidden="true" class={styles.close} title="Close (Delete)">
                 ×
               </span>
@@ -583,7 +589,7 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
         props.dock.setFocus(right);
       }
     }
-    props.dock.setLayout(activate(layout(), pane));
+    props.dock.commit(activate(layout(), pane));
   };
 
   return (
@@ -632,13 +638,13 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
                     height: pct(placed().rect.h),
                   }}
                 >
-                  {tabStrip(
-                    placed().group.panes,
-                    placed().group.active,
-                    (pane) => `${id}-tab-${pane}`,
-                    select,
-                    true,
-                  )}
+                  <TabStrip
+                    panes={placed().group.panes}
+                    active={placed().group.active}
+                    tabId={(pane) => `${id}-tab-${pane}`}
+                    onPick={select}
+                    desktop
+                  />
                 </div>
               )}
             </For>
@@ -692,13 +698,13 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
                           height: "100%",
                         }}
                       >
-                        {tabStrip(
-                          openPanes(),
-                          pane(),
-                          (each) => `${id}-s${slot}-tab-${each}`,
-                          (each) => pickTablet(slot, each),
-                          false,
-                        )}
+                        <TabStrip
+                          panes={openPanes()}
+                          active={pane()}
+                          tabId={(each) => `${id}-s${slot}-tab-${each}`}
+                          onPick={(each) => pickTablet(slot, each)}
+                          desktop={false}
+                        />
                       </div>
                     )}
                   </Show>

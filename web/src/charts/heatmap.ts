@@ -146,6 +146,9 @@ export function drawHeatmap(ctx: CanvasRenderingContext2D, frame: HeatFrame): vo
   }
 
   const x1 = grid.x0 + grid.cols * grid.step;
+  if (!(x1 > grid.x0)) {
+    return;
+  }
   const target = Math.max(2, Math.floor(width / dpr / 100));
   const tick = timeStep(x1 - grid.x0, target);
   ctx.fillStyle = colors.axis;
@@ -170,7 +173,15 @@ export function hitHeatmap(
 ) {
   const width = cssWidth - HEAT_GUTTER;
   const height = cssHeight - HEAT_AXIS;
-  if (x < HEAT_GUTTER || y < 0 || x >= cssWidth || y >= height || width <= 0) {
+  if (
+    grid.rows <= 0 ||
+    grid.cols <= 0 ||
+    x < HEAT_GUTTER ||
+    y < 0 ||
+    x >= cssWidth ||
+    y >= height ||
+    width <= 0
+  ) {
     return null;
   }
   return {

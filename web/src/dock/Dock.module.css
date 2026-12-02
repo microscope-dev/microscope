@@ -1,5 +1,6 @@
 .dock {
-  --dock-strip: var(--control-h);
+  /* The strip's 1px bottom border sits below a full control-height tab. */
+  --dock-strip: calc(var(--control-h) + 1px);
   --dock-switcher: 44px;
 
   display: flex;
@@ -32,7 +33,7 @@
 .strip {
   display: flex;
   flex-shrink: 0;
-  height: calc(var(--dock-strip) - 1px);
+  height: var(--dock-strip);
   overflow-x: auto;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-sunken);

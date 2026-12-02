@@ -48,8 +48,9 @@ export function TimeSeries(props: TimeSeriesProps) {
 
   const [size, setSize] = createSignal({ width: 0, height: 0 });
   const [hover, setHover] = createSignal<number | null>(null);
-  const shared = props.sync ? syncGroup(props.sync) : createSignal<Cursor | null>(null);
-  const cursor = createMemo(() => hover() ?? shared[0]()?.x ?? null);
+  const local = createSignal<Cursor | null>(null);
+  const shared = () => (props.sync ? syncGroup(props.sync) : local);
+  const cursor = createMemo(() => hover() ?? shared()[0]()?.x ?? null);
   const [said, setSaid] = createSignal("");
 
   let canvas: HTMLCanvasElement | undefined;
@@ -62,13 +63,13 @@ export function TimeSeries(props: TimeSeriesProps) {
   const point = (x: number | null) => {
     pointed = x;
     setHover(x);
-    shared[1](x === null ? null : { x, source: me });
+    shared()[1](x === null ? null : { x, source: me });
   };
 
   const zoomer = createXZoom({
     full,
     view: () => props.view,
-    onView: props.onView,
+    onView: () => props.onView,
     plotLeft: () => MARGIN.left,
     plotWidth: () => Math.max(1, size().width - MARGIN.left - MARGIN.right),
     onHover: point,
@@ -124,8 +125,9 @@ export function TimeSeries(props: TimeSeriesProps) {
     return () => {
       observer.disconnect();
       cancelAnimationFrame(pending);
-      if (shared[0]()?.source === me) {
-        shared[1](null);
+      const [current, setCurrent] = shared();
+      if (current()?.source === me) {
+        setCurrent(null);
       }
     };
   });
@@ -146,7 +148,8 @@ export function TimeSeries(props: TimeSeriesProps) {
         return {
           id: series.id,
           label: series.label,
-          color: series.color ?? index + 1,
+          // Lines wrap through the 8 series colors, so the swatch must too.
+          color: (((series.color ?? index + 1) - 1) % 8) + 1,
           value: Number.isNaN(y) ? "no data" : format(y),
         };
       }),
@@ -167,7 +170,7 @@ export function TimeSeries(props: TimeSeriesProps) {
       return;
     }
     const span = shown.x1 - shown.x0;
-    const at = pointed ?? shared[0]()?.x ?? (shown.x0 + shown.x1) / 2;
+    const at = pointed ?? shared()[0]()?.x ?? (shown.x0 + shown.x1) / 2;
     const step = span / (event.shiftKey ? 10 : 50);
     let handled = true;
     switch (event.key) {

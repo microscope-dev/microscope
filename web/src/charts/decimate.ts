@@ -74,11 +74,20 @@ export function decimate(
     return { xs: outX, ys: outY, length: Math.max(0, count), merged: false };
   }
 
-  // At most four points per column plus a gap marker on each side.
-  const outX = new Float64Array(width * 6 + 8);
-  const outY = new Float64Array(width * 6 + 8);
+  // Usually at most four points per column. Gaps can add more, so the buffers grow on demand
+  // instead of dropping points past the end.
+  let outX = new Float64Array(width * 6 + 8);
+  let outY = new Float64Array(width * 6 + 8);
   let length = 0;
   const push = (column: number, y: number) => {
+    if (length === outX.length) {
+      const grownX = new Float64Array(outX.length * 2);
+      const grownY = new Float64Array(outY.length * 2);
+      grownX.set(outX);
+      grownY.set(outY);
+      outX = grownX;
+      outY = grownY;
+    }
     outX[length] = column;
     outY[length] = y;
     length += 1;
@@ -124,7 +133,10 @@ export function decimate(
     const at = Math.min(width, Math.max(-1, Math.floor((x - x0) * scale)));
     if (Number.isNaN(y)) {
       flush();
-      push(at, Number.NaN);
+      // One marker per gap: a long run of missing samples breaks the line once.
+      if (length === 0 || !Number.isNaN(outY[length - 1] ?? 0)) {
+        push(at, Number.NaN);
+      }
       column = Number.NaN;
       continue;
     }

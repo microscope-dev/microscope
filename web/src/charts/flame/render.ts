@@ -200,6 +200,10 @@ export function drawFlame(ctx: CanvasRenderingContext2D, frame: FlameFrame): Fla
     }
     const depth = data.depth[at] ?? 0;
     const inside = depth < (data.depth[focus] ?? 0);
+    // Above the focus only its own ancestors are drawn; another branch's frame is off screen.
+    if (inside && !lineage(data, focus).includes(at)) {
+      return;
+    }
     const left = inside ? 0 : Math.max(0, ((data.start[at] ?? 0) - x0) * scale);
     const right = inside
       ? frame.width

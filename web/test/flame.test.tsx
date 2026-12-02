@@ -186,6 +186,37 @@ describe("flamegraph", () => {
     expect(focus()).toBeNull();
   });
 
+  test("a selected frame on another branch is not outlined over the zoomed frame's ancestors", () => {
+    const data = profile();
+    const draw = (selected: number) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 600;
+      canvas.height = 120;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) {
+        throw new Error("no 2d context");
+      }
+      drawFlame(ctx, {
+        width: 600,
+        height: 120,
+        dpr: 1,
+        data,
+        focus: frameAt(data, "main;serve;parse_json"),
+        orientation: "icicle",
+        rowHeight: 18,
+        scroll: 0,
+        colors: chartColors(),
+        hits: null,
+        hover: -1,
+        selected,
+      });
+      return [...ctx.getImageData(0, 0, 600, 120).data];
+    };
+    // gc sits at depth 2 like serve, but on another branch: nothing of it is on screen.
+    expect(draw(frameAt(data, "main;gc"))).toEqual(draw(-1));
+    expect(draw(frameAt(data, "main;serve"))).not.toEqual(draw(-1));
+  });
+
   test("50k frames render in under 10ms and hit-test in under 0.2ms", () => {
     const data = large();
     expect(data.count).toBeGreaterThan(50_000);

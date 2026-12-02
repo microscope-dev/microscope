@@ -84,6 +84,31 @@ describe("decimate", () => {
     );
   });
 
+  test("long gaps and gaps inside one column keep every later point", () => {
+    const xs = Array.from({ length: 20_000 }, (_, at) => at);
+    // 15k missing samples, then data: the last point must survive.
+    const late = decimate(
+      xs,
+      xs.map((x) => (x < 15_000 ? Number.NaN : 5)),
+      0,
+      19_999,
+      100,
+    );
+    expect(late.ys.subarray(0, late.length).filter((y) => y === 5).length).toBeGreaterThan(0);
+    expect(late.ys[late.length - 1]).toBe(5);
+    // The gap is one break, so the output stays a few points per column.
+    expect(late.length).toBeLessThanOrEqual(100 * 4 + 8);
+    // Every other sample missing, 200 per column.
+    const ragged = decimate(
+      xs,
+      xs.map((x) => (x % 2 === 0 ? Number.NaN : x)),
+      0,
+      19_999,
+      100,
+    );
+    expect(ragged.ys[ragged.length - 1]).toBe(19_999);
+  });
+
   test("a NaN gap inside the window stays a break in the line", () => {
     const xs = Array.from({ length: 10_000 }, (_, at) => at);
     const ys = xs.map((x) => (x === 5_000 ? Number.NaN : Math.sin(x)));
