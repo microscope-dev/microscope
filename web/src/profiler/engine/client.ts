@@ -78,6 +78,12 @@ export class EngineClient {
     return this.#call<boolean>({ type: "close", slot });
   }
 
+  /** Resolves once the Worker has loaded the engine, so a page can go offline after. */
+  async ready(): Promise<void> {
+    // Closing a slot nobody uses is a no-op the Worker answers only once the engine is loaded.
+    await this.#call<boolean>({ type: "close", slot: 0xff_ff });
+  }
+
   terminate() {
     this.#worker.terminate();
     this.#fail(new CaptureError("failed", "the capture engine was closed"));

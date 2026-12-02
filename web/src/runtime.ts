@@ -16,6 +16,8 @@ export interface LocalInfo {
   version: string;
   /** What this page's link lets it do, or null when it was opened without one. */
   role: "control" | "view" | null;
+  /** File names of the captures `microscope web a.usprof [b.usprof]` serves, by number. */
+  captures: readonly string[];
 }
 
 /**
@@ -61,7 +63,11 @@ export function parseLocal(body: unknown): LocalInfo {
   ) {
     throw new Error("GET /api/local answered with an unexpected shape");
   }
-  return { version: body.version, role: role ?? null };
+  const captures = body.captures ?? [];
+  if (!Array.isArray(captures) || !captures.every((name) => typeof name === "string")) {
+    throw new Error("GET /api/local answered with an unexpected shape");
+  }
+  return { version: body.version, role: role ?? null, captures };
 }
 
 /**

@@ -38,7 +38,10 @@ export function ProfilerHub() {
   const runtime = useRuntime();
   return runtime.mode === "local" ? (
     <AppPage title="Profiler">
-      <p class={styles.note}>Opening a .usprof capture arrives in epic 5.</p>
+      <p class={styles.note}>
+        <a href="/app/profiler/local">Open a .usprof capture</a> to explore it, or two to compare
+        them. Captures open in this browser.
+      </p>
     </AppPage>
   ) : (
     <FleetHub />

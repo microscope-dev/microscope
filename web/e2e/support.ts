@@ -321,3 +321,34 @@ export const test = base.extend<{ local: LocalApp }, { cloud: App }>({
     { scope: "worker" },
   ],
 });
+
+/** A committed fixture capture, from web/test/fixtures/captures. */
+export const capture = (name: string) =>
+  path.join(import.meta.dirname, "..", "test", "fixtures", "captures", name);
+
+interface Dropped {
+  name: string;
+  bytes: Uint8Array;
+  lastModified?: number;
+}
+
+/** Drops files on the workspace the way a person dragging them from a file manager does. */
+export async function drop(page: Page, files: readonly Dropped[]) {
+  const transfer = await page.evaluateHandle(
+    (list) => {
+      const data = new DataTransfer();
+      for (const file of list) {
+        data.items.add(
+          new File([new Uint8Array(file.bytes)], file.name, { lastModified: file.lastModified }),
+        );
+      }
+      return data;
+    },
+    files.map((file, at) => ({
+      name: file.name,
+      bytes: [...file.bytes],
+      lastModified: file.lastModified ?? 1_000 + at,
+    })),
+  );
+  await page.locator("[data-engine]").dispatchEvent("drop", { dataTransfer: transfer });
+}

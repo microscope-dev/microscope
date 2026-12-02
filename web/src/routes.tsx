@@ -27,6 +27,7 @@ const OrgsPage = lazy(() => import("./orgs/List"), { export: "OrgsPage" });
 const OrgPage = lazy(() => import("./orgs/Org"), { export: "OrgPage" });
 const OrgDataPage = lazy(() => import("./data/DataPage"), { export: "OrgDataPage" });
 const AccountDataPage = lazy(() => import("./data/DataPage"), { export: "AccountDataPage" });
+const LocalProfiler = lazy(() => import("./profiler/Workspace"), { export: "LocalProfiler" });
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();
@@ -89,7 +90,7 @@ export const routes = defineRoutes([
   },
   { path: "/app/profiler/sessions/:id", component: () => <ProfilerWorkspace what="Session" /> },
   { path: "/app/profiler/captures/:id", component: () => <ProfilerWorkspace what="Capture" /> },
-  { path: "/app/profiler/local", component: () => <ProfilerWorkspace what="Local capture" /> },
+  { path: "/app/profiler/local", component: LocalProfiler },
 
   { path: "/app/machines", component: page("Machines", 8) },
   { path: "/app/machines/add", component: page("Add a machine", 8) },
