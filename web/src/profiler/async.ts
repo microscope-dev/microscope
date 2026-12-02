@@ -9,10 +9,11 @@ export type Loaded<T> =
  * Loads a value for a JSON-able key, again whenever the key changes. An answer for a key that
  * has since changed is dropped, so a slow query never overwrites a newer one. The last value
  * stays available while the next loads, so panes keep showing data instead of flashing empty.
+ * The signal aborts once the answer can no longer be shown, so long loads can stop early.
  */
 export function createLoad<K, T>(
   key: () => K | null,
-  load: (key: K) => Promise<T>,
+  load: (key: K, signal: AbortSignal) => Promise<T>,
 ): () => Loaded<T> {
   const [state, setState] = createSignal<Loaded<T>>({ kind: "loading", last: null });
   const text = createMemo(() => {
@@ -29,9 +30,10 @@ export function createLoad<K, T>(
       return;
     }
     setState((current) => ({ kind: "loading", last: last(current) }));
+    const abort = new AbortController();
     const run = async () => {
       try {
-        const value = await load(JSON.parse(raw) as K);
+        const value = await load(JSON.parse(raw) as K, abort.signal);
         if (mine === generation) {
           setState({ kind: "ready", value });
         }
@@ -42,6 +44,7 @@ export function createLoad<K, T>(
       }
     };
     void run();
+    return () => abort.abort();
   });
   return state;
 }

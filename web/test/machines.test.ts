@@ -1,6 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { ago, enrollCommand, parseTags } from "../src/machines/api";
+import { ago, enrollCommand, everyPage, type Look, parseTags } from "../src/machines/api";
 
 describe("parseTags", () => {
   test("reads pairs split by commas, trimming around each part", () => {
@@ -37,4 +37,66 @@ test("ago rounds down to the largest unit", () => {
   expect(ago(now / 1000 - 3 * 86_400, now)).toBe("3 days ago");
   // A clock a little ahead of services' never says "in the future".
   expect(ago(now / 1000 + 10, now)).toBe("just now");
+});
+
+describe("everyPage", () => {
+  const look: Look = {
+    org: null,
+    q: "",
+    state: "any",
+    capability: null,
+    environment: null,
+    tags: "",
+    key: null,
+    after: null,
+    limit: 1,
+  };
+  const machine = (id: number) => ({
+    id,
+    hostname: `host-${id}`,
+    state: "live",
+    primary_ip: null,
+    tags: {},
+    agent_version: "1.0.0",
+    created_at: 0,
+    last_seen_at: 0,
+    key: null,
+    capabilities: null,
+    region: null,
+    node: null,
+    warnings: [],
+  });
+
+  /** Answers one machine a page, with a cursor while more remain, and counts the asks. */
+  function fleet(size: number, onPage: () => void = () => {}) {
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = new URL(String(input), "http://test");
+      asked.push(url.searchParams.get("after") ?? "");
+      onPage();
+      const at = Number(url.searchParams.get("after") ?? "0");
+      const body = { machines: [machine(at)], next: at + 1 < size ? String(at + 1) : null };
+      return Promise.resolve(new Response(JSON.stringify(body)));
+    });
+    return asked;
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  test("follows the cursor up to the most it may show", async () => {
+    const asked = fleet(10);
+    const all = await everyPage(look, 3, new AbortController().signal);
+    expect(all.machines.map((each) => each.id)).toEqual([0, 1, 2]);
+    expect(all.more).toBe(true);
+    expect(asked).toEqual(["", "1", "2"]);
+  });
+
+  test("stops asking once nobody wants the answer", async () => {
+    const abort = new AbortController();
+    const asked = fleet(10, () => abort.abort());
+    await everyPage(look, 100, abort.signal);
+    expect(asked).toEqual([""]);
+  });
 });

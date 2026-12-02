@@ -1,8 +1,9 @@
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { expect, test } from "vitest";
 
 import { Loaded, useLoad } from "../src/account/Frame";
-import { render } from "./render";
+import { createLoad } from "../src/profiler/async";
+import { act, cleanup, render } from "./render";
 
 function deferred() {
   let resolve: (value: string) => void = () => {
@@ -53,4 +54,21 @@ test("useLoad keeps the latest answer when an older one arrives after it", async
   // The older reload still resolves, once the newer one has landed.
   await older;
   expect(calls).toBe(3);
+});
+
+test("createLoad aborts a load once its answer cannot be shown", () => {
+  const signals: AbortSignal[] = [];
+  const [key, setKey] = createSignal(1);
+  render(() => {
+    createLoad(key, (_each, signal) => {
+      signals.push(signal);
+      return new Promise<never>(() => {});
+    });
+    return null;
+  });
+  expect(signals.map((each) => each.aborted)).toEqual([false]);
+  act(() => setKey(2));
+  expect(signals.map((each) => each.aborted)).toEqual([true, false]);
+  cleanup();
+  expect(signals.map((each) => each.aborted)).toEqual([true, true]);
 });

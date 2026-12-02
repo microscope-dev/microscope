@@ -17,7 +17,7 @@ import {
   CAPABILITY_LABEL,
   type Capability,
   ENVIRONMENT,
-  fetchMachines,
+  everyPage,
   fetchOverview,
   type Look,
   type Machine,
@@ -54,19 +54,6 @@ const PAGE = 500;
 const MOST = 5_000;
 /** How often the list and counts are asked again, so machines coming and going show up. */
 const REFRESH_MS = 10_000;
-
-/** Follows services' cursor page by page; each page needs the one before it. */
-async function everyPage(
-  look: Look,
-  machines: Machine[] = [],
-): Promise<{ machines: Machine[]; more: boolean }> {
-  const page = await fetchMachines(look);
-  machines.push(...page.machines);
-  if (page.next === null || machines.length >= MOST) {
-    return { machines, more: page.next !== null };
-  }
-  return everyPage({ ...look, after: page.next }, machines);
-}
 
 const tagText = (machine: Machine) =>
   Object.entries(machine.tags)
@@ -134,7 +121,7 @@ function Fleet() {
   );
   const list = createLoad(
     () => ({ look: look(), tick: tick() }),
-    (key) => everyPage(key.look),
+    (key, signal) => everyPage(key.look, MOST, signal),
   );
   const filtered = () =>
     query().q.trim() !== "" ||

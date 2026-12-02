@@ -205,6 +205,24 @@ export const fetchMachines = (look: Look) =>
     machineList,
   );
 
+/**
+ * Follows services' cursor page by page, since each page needs the one before it. Stops at
+ * `most` machines, or early once the signal aborts because nobody will see the answer.
+ */
+export async function everyPage(
+  look: Look,
+  most: number,
+  signal: AbortSignal,
+  machines: Machine[] = [],
+): Promise<{ machines: Machine[]; more: boolean }> {
+  const page = await fetchMachines(look);
+  machines.push(...page.machines);
+  if (page.next === null || machines.length >= most || signal.aborted) {
+    return { machines, more: page.next !== null };
+  }
+  return everyPage({ ...look, after: page.next }, most, signal, machines);
+}
+
 export const fetchMachine = (id: number) => get(`/api/fleet/machines/${id}`, detail);
 
 export const revokeMachine = async (id: number) => {
