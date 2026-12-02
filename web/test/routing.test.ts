@@ -1,0 +1,104 @@
+import { describe, expect, test } from "vitest";
+
+import { areaOf, isWorkspace } from "../src/areas";
+import { parseFeatures, parseLocal } from "../src/runtime";
+import { matchCommands, type Command } from "../src/ui/commands";
+
+describe("areas", () => {
+  test.each([
+    ["/app", "home"],
+    ["/app/", "home"],
+    ["/app/debug", "debugger"],
+    ["/app/debug/s/local", "debugger"],
+    ["/app/profiler/sessions/9f2a", "profiler"],
+    ["/app/machines/add", "machines"],
+    ["/app/orgs/3/data/privacy", "orgs"],
+    ["/app/account/security", "account"],
+    ["/app/login", "auth"],
+    ["/app/cli-login", "auth"],
+    ["/app/metrics/cpu", "metrics"],
+    ["/app/debugger", "missing"],
+    ["/app/machinesx", "missing"],
+    ["/app/login/extra", "missing"],
+    ["/", "missing"],
+    ["/machines", "missing"],
+  ] as const)("%s is in %s", (path, area) => {
+    expect(areaOf(path)).toBe(area);
+  });
+
+  test("only active sessions are workspaces", () => {
+    expect(isWorkspace("/app/debug/s/local")).toBe(true);
+    expect(isWorkspace("/app/profiler/dashboards/7/")).toBe(true);
+    expect(isWorkspace("/app/profiler/local")).toBe(true);
+    expect(isWorkspace("/app/debug/start")).toBe(false);
+    expect(isWorkspace("/app/debug/s")).toBe(false);
+    expect(isWorkspace("/app/debug/s/a/b")).toBe(false);
+    expect(isWorkspace("/app/profiler")).toBe(false);
+    expect(isWorkspace("/app/machines/7")).toBe(false);
+  });
+});
+
+describe("command search", () => {
+  const command = (title: string, group = "Go to", keywords?: string): Command => ({
+    id: title,
+    title,
+    group,
+    ...(keywords ? { keywords } : {}),
+    run: () => {},
+  });
+  const all = [
+    command("Machines"),
+    command("Use dark theme", "Theme", "appearance color"),
+    command("Debugger"),
+    command("Step over", "Debug"),
+    command("Organizations"),
+  ];
+  const titles = (query: string) => matchCommands(all, query).map((each) => each.title);
+
+  test("an empty query lists everything in order", () => {
+    expect(titles("")).toEqual(all.map((each) => each.title));
+  });
+
+  test("ranks title prefixes over word starts over inner text", () => {
+    expect(titles("de")).toEqual(["Debugger", "Step over", "Use dark theme"]);
+  });
+
+  test("needs every word to match", () => {
+    expect(titles("dark color")).toEqual(["Use dark theme"]);
+    expect(titles("dark machines")).toEqual([]);
+  });
+
+  test("matches letters in order as a last resort", () => {
+    expect(titles("orgs")).toEqual(["Organizations"]);
+    expect(titles("sgro")).toEqual([]);
+  });
+});
+
+describe("runtime answers", () => {
+  const features = {
+    email: true,
+    totp: false,
+    passkeys: true,
+    agents: false,
+    sso: { google: true, github: false, saml: true },
+  };
+
+  test("reads what services says it offers", () => {
+    expect(parseFeatures({ ...features, extra: 1 })).toEqual(features);
+  });
+
+  test.each([
+    null,
+    [],
+    { ...features, email: "yes" },
+    { ...features, sso: null },
+    { ...features, sso: { google: true, github: false } },
+  ])("refuses a malformed features answer: %j", (body) => {
+    expect(() => parseFeatures(body)).toThrow(/unexpected shape/u);
+  });
+
+  test("reads the local server's answer", () => {
+    expect(parseLocal({ mode: "local", version: "0.1.0" })).toEqual({ version: "0.1.0" });
+    expect(() => parseLocal({ mode: "cloud", version: "0.1.0" })).toThrow();
+  });
+});

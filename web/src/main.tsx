@@ -1,8 +1,17 @@
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/ibm-plex-sans/700.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "./styles/palette.css";
+import "./styles/semantic.css";
+import "./styles/density.css";
+import "./styles/base.css";
 import { render } from "@solidjs/web";
 
-function App() {
-  return <main>Hello, world!</main>;
-}
+import { App } from "./App";
+import { applyPrefs } from "./prefs";
+
+applyPrefs();
 
 const root = document.querySelector("#root");
 if (root) {

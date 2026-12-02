@@ -1,0 +1,187 @@
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--topbar-h);
+  min-width: 0;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 var(--space-2) 0 var(--space-1);
+  color: var(--ink-primary);
+  font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.mark {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 13px;
+}
+
+.nav,
+.menus {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.menus {
+  padding-left: var(--space-1);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.navLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--ink-muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.navLink:hover {
+  background: var(--bg-hover);
+  color: var(--ink-primary);
+}
+
+.navLink[aria-current="page"] {
+  background: var(--accent-soft);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+.spacer {
+  flex: 1;
+}
+
+.title {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search,
+.icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.icon {
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-primary);
+  font-size: 1.2em;
+}
+
+.search:hover,
+.icon:hover {
+  background: var(--bg-hover);
+}
+
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.signIn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.phoneOnly {
+  display: none;
+}
+
+/* Text that leaves the screen on narrow widths but keeps naming its control. */
+@media (width < 1200px) {
+  .wideText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@media (width < 640px) {
+  .phoneText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+@media (width < 1024px) {
+  .desktopOnly {
+    display: none;
+  }
+}
+
+@media (width < 1200px) {
+  .wideOnly {
+    display: none;
+  }
+}
+
+@media (width < 640px) {
+  .phoneOnly {
+    display: inline-flex;
+  }
+
+  .title {
+    flex: 1;
+  }
+
+  .notPhone,
+  .spacer {
+    display: none;
+  }
+}

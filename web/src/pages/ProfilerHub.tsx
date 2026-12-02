@@ -1,0 +1,100 @@
+import { createSignal, For } from "solid-js";
+
+import { Button } from "../ui/Button";
+import { FilterChip } from "../ui/FilterChip";
+import { filters, type TimeRange, timeRange } from "../url";
+import { useQuery } from "../useQuery";
+import { AppPage } from "./Placeholder";
+
+import styles from "./pages.module.css";
+
+const RANGES: readonly { label: string; seconds: number }[] = [
+  { label: "Last 15 minutes", seconds: 900 },
+  { label: "Last hour", seconds: 3_600 },
+  { label: "Last 6 hours", seconds: 21_600 },
+  { label: "Last day", seconds: 86_400 },
+];
+
+const SCHEMA = {
+  range: timeRange({ kind: "relative", seconds: 3_600 }),
+  filter: filters(),
+};
+
+const describe = (range: TimeRange) =>
+  range.kind === "relative"
+    ? (RANGES.find((each) => each.seconds === range.seconds)?.label ?? `Last ${range.seconds}s`)
+    : `${new Date(range.startMs).toISOString()} to ${new Date(range.endMs).toISOString()}`;
+
+/**
+ * The Profiler hub. Its scope bar is the first page state that lives in the URL: the time range
+ * and filters survive reloads, Back, and copied links. Epic 9 adds the fleet data under it.
+ */
+export function ProfilerHub() {
+  const [query, setQuery] = useQuery(SCHEMA);
+  const [draft, setDraft] = createSignal("");
+
+  const addFilter = (event: SubmitEvent) => {
+    event.preventDefault();
+    const [key, ...rest] = draft().split("=");
+    const value = rest.join("=").trim();
+    if (key?.trim() && value) {
+      setQuery({ filter: [...query().filter, { key: key.trim(), value }] });
+      setDraft("");
+    }
+  };
+
+  return (
+    <AppPage title="Profiler">
+      <form class={styles.scope} aria-label="Scope" onSubmit={addFilter}>
+        <label class={styles.field}>
+          Time range
+          <select
+            value={(() => {
+              const range = query().range;
+              return range.kind === "relative" ? String(range.seconds) : "custom";
+            })()}
+            onChange={(event) =>
+              setQuery({ range: { kind: "relative", seconds: Number(event.currentTarget.value) } })
+            }
+          >
+            <For each={RANGES}>
+              {(range) => <option value={String(range.seconds)}>{range.label}</option>}
+            </For>
+            {query().range.kind === "absolute" ? <option value="custom">Custom</option> : null}
+          </select>
+        </label>
+        <For each={query().filter}>
+          {(each, index) => (
+            <FilterChip
+              name={each.key}
+              value={each.value}
+              onRemove={() =>
+                setQuery({ filter: query().filter.filter((_, at) => at !== index()) })
+              }
+            />
+          )}
+        </For>
+        <label class={styles.field}>
+          <span class="visually-hidden">New filter</span>
+          <input
+            type="text"
+            placeholder="key=value"
+            value={draft()}
+            onInput={(event) => setDraft(event.currentTarget.value)}
+          />
+        </label>
+        <Button type="submit">Add filter</Button>
+      </form>
+      <p class={styles.note} aria-live="polite">
+        Showing {describe(query().range)}
+        {query().filter.length > 0
+          ? ` where ${query()
+              .filter.map((each) => `${each.key}=${each.value}`)
+              .join(" and ")}`
+          : ""}
+        .
+      </p>
+      <p class={styles.note}>Fleet dashboards, sessions, and captures arrive in epics 5 and 9.</p>
+    </AppPage>
+  );
+}
