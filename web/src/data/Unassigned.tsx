@@ -1,6 +1,6 @@
 import { For, Show } from "solid-js";
 
-import { FormError, formValues, useAction } from "../auth/forms";
+import { FormError, formValues } from "../auth/forms";
 import { Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
@@ -12,6 +12,7 @@ import {
   stopUnassigned,
   type Unassigned,
 } from "./api";
+import { useDataAction } from "./parts";
 
 import styles from "../orgs/orgs.module.css";
 
@@ -26,11 +27,14 @@ export function UnassignedInbox(props: {
   onChanged: () => Promise<void>;
 }) {
   const targets = () => props.projects.filter((each) => !each.isUnassigned);
-  const assign = useAction(async (program: Unassigned, projectId: number, service: string) => {
-    await assignUnassigned(props.owner, program, projectId, service);
-    await props.onChanged();
-  });
-  const stop = useAction(async (program: string) => {
+  const assign = useDataAction(
+    props.onChanged,
+    async (program: Unassigned, projectId: number, service: string) => {
+      await assignUnassigned(props.owner, program, projectId, service);
+      await props.onChanged();
+    },
+  );
+  const stop = useDataAction(props.onChanged, async (program: string) => {
     await stopUnassigned(props.owner, program);
     await props.onChanged();
   });

@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test } from "./accounts";
-import { join, linesOf, orgByApi, projectByApi, someoneElse } from "./orgs";
+import { join, linesOf, orgByApi, projectByApi, roleByApi, someoneElse } from "./orgs";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -81,6 +81,37 @@ test("teams: create, rename, add and remove members, delete", async ({ page, aut
   }
 });
 
+test("making a team keeps the other teams as they are", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  const org = await orgByApi(page, auth, unique("Org "));
+  for (const each of ["Alpha", "Beta"]) {
+    const made = await page.request.post(`${auth.origin}/api/orgs/${org}/teams`, {
+      data: { name: each },
+    });
+    expect(made.status(), await made.text()).toBe(201);
+  }
+  await page.goto(`${auth.origin}/app/orgs/${org}/teams`);
+  await expect(page.getByText("Nobody is on this team yet.")).toHaveCount(2);
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    if (/\/teams\/\d+\/members$/u.test(request.url())) {
+      asked.push(request.url());
+    }
+  });
+  // An open rename in one card survives another team being made.
+  const alpha = page.getByRole("region", { name: "Alpha" });
+  await alpha.getByRole("button", { name: "Rename Alpha" }).click();
+  await alpha.getByLabel("Team name").fill("Half typed");
+
+  const form = page.getByRole("region", { name: "New team" });
+  await form.getByLabel("Team name").fill("Gamma");
+  await form.getByRole("button", { name: "Create team" }).click();
+  await expect(page.getByText("Nobody is on this team yet.")).toHaveCount(3);
+  await expect(alpha.getByLabel("Team name")).toHaveValue("Half typed");
+  // Only the new team's members are fetched.
+  expect(asked).toHaveLength(1);
+});
+
 test("granting and revoking a team's access changes what a member can see and do", async ({
   page,
   auth,
@@ -132,7 +163,11 @@ test("granting and revoking a team's access changes what a member can see and do
 
     // Admin: they may rename it, and see the grant matrix for it.
     await access.selectOption("admin");
-    await expect(access).toHaveValue("admin");
+    await expect
+      .poll(async () =>
+        (await page.request.get(`${auth.origin}/api/projects/${project}/teams`)).json(),
+      )
+      .toEqual([{ team: { id: team.id, name: team.name }, permission: "admin" }]);
     await other.page.reload();
     await expect(projectRows(other.page)).toContainText("Your access: Admin");
     await expect(other.page.getByRole("table", { name: "Team access" })).toBeVisible();
@@ -157,6 +192,69 @@ test("granting and revoking a team's access changes what a member can see and do
     await expect(other.page.getByText("No projects you can see")).toBeVisible();
     const denied = await other.page.request.get(`${auth.origin}/api/projects/${project}`);
     expect(denied.status()).toBe(404);
+  } finally {
+    await other.close();
+  }
+});
+
+test("team access catches up when a project admin loses it or an owner is demoted", async ({
+  page,
+  auth,
+  browser,
+}) => {
+  await signedIn(page, auth);
+  const org = await closedOrg(page, auth);
+  const projectName = unique("Project ");
+  const project = await projectByApi(page, auth, org, projectName);
+  const other = await someoneElse(browser, auth);
+  try {
+    await join(page, other.page, auth, org, other.who.username);
+    const team = (await (
+      await page.request.post(`${auth.origin}/api/orgs/${org}/teams`, {
+        data: { name: unique("Team ") },
+      })
+    ).json()) as { id: number; name: string };
+    const members = (await (
+      await page.request.get(`${auth.origin}/api/orgs/${org}/members`)
+    ).json()) as { id: number; username: string }[];
+    const memberId = members.find((each) => each.username === other.who.username)?.id;
+    const added = await page.request.put(
+      `${auth.origin}/api/orgs/${org}/teams/${team.id}/members/${memberId}`,
+    );
+    expect(added.status()).toBe(204);
+    const grant = (permission: string) =>
+      page.request.put(`${auth.origin}/api/projects/${project}/teams/${team.id}`, {
+        data: { permission },
+      });
+    expect((await grant("admin")).status()).toBe(200);
+
+    // A project admin, not an owner, sees the grant matrix.
+    await other.page.goto(`${auth.origin}/app/orgs/${org}/projects`);
+    const matrix = other.page.getByRole("table", { name: "Team access" });
+    await expect(matrix).toBeVisible();
+
+    // Their team drops to read while the page is open; their next change is refused.
+    expect((await grant("read")).status()).toBe(200);
+    await other.page.getByLabel(`${team.name} access to ${projectName}`).selectOption("write");
+    await expect(other.page.getByText(`Your access to ${projectName} has changed.`)).toBeVisible();
+    await expect(matrix).toBeHidden();
+    await expect(projectRows(other.page)).toContainText("Your access: Read");
+
+    // Made an owner, they admin every project.
+    await roleByApi(page, auth, org, other.who.username, "owner");
+    await other.page.reload();
+    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Owner");
+    await expect(matrix).toBeVisible();
+
+    // Made a member again while the page is open: a refused change hides what owners get.
+    await roleByApi(page, auth, org, other.who.username, "member");
+    const form = other.page.getByRole("region", { name: "New project" });
+    await form.getByLabel("Project name").fill(unique("Project "));
+    await form.getByRole("button", { name: "Create project" }).click();
+    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");
+    await expect(form).toBeHidden();
+    await expect(matrix).toBeHidden();
+    await expect(projectRows(other.page)).toContainText("Your access: Read");
   } finally {
     await other.close();
   }

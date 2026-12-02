@@ -51,14 +51,23 @@ function Invitations(props: { invitations: () => MyInvitation[]; onChanged: () =
                     variant="primary"
                     aria-label={`Join ${each.org.name}`}
                     aria-disabled={aria(busy())}
-                    onClick={() => void accept.start(each.org.id)}
+                    onClick={() => {
+                      // One answer per invitation: never join and decline at once.
+                      if (!busy()) {
+                        void accept.start(each.org.id);
+                      }
+                    }}
                   >
                     Join
                   </Button>
                   <Button
                     aria-label={`Decline ${each.org.name}`}
                     aria-disabled={aria(busy())}
-                    onClick={() => void decline.start(each.org.id)}
+                    onClick={() => {
+                      if (!busy()) {
+                        void decline.start(each.org.id);
+                      }
+                    }}
                   >
                     Decline
                   </Button>

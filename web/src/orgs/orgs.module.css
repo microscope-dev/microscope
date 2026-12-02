@@ -212,14 +212,6 @@
   overflow-wrap: break-word;
 }
 
-.ok {
-  color: var(--status-ok);
-}
-
-.warn {
-  color: var(--status-warn);
-}
-
 .checks {
   display: flex;
   flex-wrap: wrap;

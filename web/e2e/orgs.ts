@@ -79,3 +79,22 @@ export function linesOf(page: Page, rowHeader: string): Promise<number> {
     return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
   });
 }
+
+/** Changes someone's role in an org through the API, as another owner would. */
+export async function roleByApi(
+  owner: Page,
+  app: AuthApp,
+  org: number,
+  username: string,
+  role: "member" | "owner",
+): Promise<void> {
+  const members = (await (
+    await owner.request.get(`${app.origin}/api/orgs/${org}/members`)
+  ).json()) as { id: number; username: string }[];
+  const id = members.find((each) => each.username === username)?.id;
+  expect(id).toBeDefined();
+  const changed = await owner.request.patch(`${app.origin}/api/orgs/${org}/members/${id}`, {
+    data: { role },
+  });
+  expect(changed.status(), await changed.text()).toBe(200);
+}

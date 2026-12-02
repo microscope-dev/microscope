@@ -126,6 +126,7 @@ export type Preset = (typeof PRESETS)[number];
 const policy = record({
   projectId: num,
   projectName: str,
+  canWrite: bool,
   environment: str,
   preset: str,
   timeUnit: str,
@@ -163,7 +164,7 @@ export const fetchRecording = (owner: Owner) =>
   get(`/api/data/recording${query(owner)}`, recording);
 export const setPolicy = async (
   owner: Owner,
-  change: { projectId: number; environment: string; preset: Preset },
+  change: { projectId: number; environment: string; preset: Preset; machines: number | null },
 ) => {
   await sendJson("PUT", "/api/data/recording/policy", { ...orgField(owner), ...change });
 };

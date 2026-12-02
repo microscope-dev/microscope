@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, signedIn, test } from "./accounts";
-import { inviteByUi, makeOrg, someoneElse } from "./orgs";
+import { inviteByUi, join, makeOrg, someoneElse } from "./orgs";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -56,13 +56,95 @@ test("create an org, invite someone, they join, and roles change", async ({
     await expect(other.page.getByRole("region", { name: "Invitations" })).toBeVisible();
 
     // And back to member.
+    const demoted = page.waitForResponse(
+      (answer) => answer.request().method() === "PATCH" && answer.url().includes("/members/"),
+    );
     await page.getByLabel(`Role for ${other.who.username}`).selectOption("member");
+    expect((await demoted).status()).toBe(200);
     await other.page.reload();
     await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");
     await expect(other.page.getByRole("region", { name: "Invitations" })).toBeHidden();
   } finally {
     await other.close();
   }
+});
+
+test("changing a role from the keyboard keeps focus on that select", async ({
+  page,
+  auth,
+  browser,
+}) => {
+  await signedIn(page, auth);
+  const id = await makeOrg(page, auth, unique("Org "));
+  const other = await someoneElse(browser, auth);
+  try {
+    await join(page, other.page, auth, id, other.who.username);
+    await page.reload();
+    const role = page.getByLabel(`Role for ${other.who.username}`);
+    // Marks this element, so a row drawn again in its place shows up.
+    await role.evaluate((element) => {
+      element.dataset.first = "";
+    });
+    await role.focus();
+    const saved = page.waitForResponse(
+      (answer) => answer.request().method() === "PATCH" && answer.url().includes("/members/"),
+    );
+    await role.press("ArrowDown");
+    expect((await saved).status()).toBe(200);
+    await expect(role).toHaveValue("owner");
+    await expect(role).toBeEnabled();
+    await expect(role).toHaveAttribute("data-first", "");
+    await expect(role).toBeFocused();
+  } finally {
+    await other.close();
+  }
+});
+
+test("someone removed while the org is open is told they are no longer in it", async ({
+  page,
+  auth,
+  browser,
+}) => {
+  await signedIn(page, auth);
+  const id = await makeOrg(page, auth, unique("Org "));
+  const other = await someoneElse(browser, auth);
+  try {
+    await join(page, other.page, auth, id, other.who.username);
+    await other.page.goto(`${auth.origin}/app/orgs/${id}`);
+    const leave = other.page.getByRole("button", { name: "Leave organization" });
+    await expect(leave).toBeVisible();
+
+    await page.reload();
+    const removed = page.waitForResponse(
+      (answer) => answer.request().method() === "DELETE" && answer.url().includes("/members/"),
+    );
+    await page.getByRole("button", { name: `Remove ${other.who.username}` }).click();
+    expect((await removed).status()).toBe(204);
+
+    // services answers 404 for an org they are not in, and the page catches up.
+    await leave.click();
+    await expect(other.page.getByText("You are not in this organization")).toBeVisible();
+  } finally {
+    await other.close();
+  }
+});
+
+test("a refused choice puts the select back", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  const id = await makeOrg(page, auth, unique("Org "));
+  await page.goto(`${auth.origin}/app/orgs/${id}/settings`);
+  const base = page.getByRole("combobox", { name: "Base permission" });
+  await expect(base).toHaveValue("read");
+  await page.route(`**/api/orgs/${id}`, (route) =>
+    route.request().method() === "PATCH"
+      ? route.fulfill({ status: 500, body: "" })
+      : route.fallback(),
+  );
+  await base.selectOption("write");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "The server had a problem." }),
+  ).toBeVisible();
+  await expect(base).toHaveValue("read");
 });
 
 test("a declined invitation goes away for both sides", async ({ page, auth, browser }) => {
@@ -79,6 +161,42 @@ test("a declined invitation goes away for both sides", async ({ page, auth, brow
     await page.reload();
     await expect(page.getByText("No invitations are waiting.")).toBeVisible();
     await expect(memberRows(page)).toHaveCount(1);
+  } finally {
+    await other.close();
+  }
+});
+
+test("declining while joining sends nothing more", async ({ page, auth, browser }) => {
+  await signedIn(page, auth);
+  const name = unique("Org ");
+  await makeOrg(page, auth, name);
+  const other = await someoneElse(browser, auth);
+  try {
+    await inviteByUi(page, other.who.username, "Member");
+    await other.page.goto(`${auth.origin}/app/orgs`);
+    // Holds the join so it is still in flight when Decline is pressed.
+    let release: () => void = () => {
+      throw new Error("the join was never sent");
+    };
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const sent: string[] = [];
+    await other.page.route("**/api/invitations/*/*", async (route) => {
+      sent.push(route.request().url());
+      if (route.request().url().endsWith("/accept")) {
+        await held;
+      }
+      await route.continue();
+    });
+    await other.page.getByRole("button", { name: `Join ${name}` }).click();
+    await expect.poll(() => sent.length).toBe(1);
+    // It is only marked disabled, so a click still lands; force it like a person would.
+    await other.page.getByRole("button", { name: `Decline ${name}` }).click({ force: true });
+    release();
+    await expect(other.page.getByRole("heading", { level: 1 })).toContainText(name);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/\/accept$/u);
   } finally {
     await other.close();
   }

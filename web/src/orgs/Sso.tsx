@@ -14,10 +14,13 @@ import { readMetadata } from "./metadata";
 import styles from "./orgs.module.css";
 
 function copy(label: string, value: string) {
-  navigator.clipboard.writeText(value).then(
-    () => toast({ message: `Copied the ${label}.`, tone: "ok" }),
-    () => toast({ message: `Could not copy the ${label}.`, tone: "err" }),
-  );
+  // The clipboard is missing outside secure contexts, which a throw inside then() catches.
+  Promise.resolve()
+    .then(() => navigator.clipboard.writeText(value))
+    .then(
+      () => toast({ message: `Copied the ${label}.`, tone: "ok" }),
+      () => toast({ message: `Could not copy the ${label}.`, tone: "err" }),
+    );
 }
 
 /** A value to give the identity provider, with a button that copies it. */
@@ -126,7 +129,10 @@ function ProviderForm(props: { settings: SamlSettings; onSaved: (next: SamlSetti
             void save.start({
               entityId: value("entityId"),
               ssoUrl: value("ssoUrl"),
-              certificates: [value("certificate")],
+              // Blank boxes are left out; services wants one or two.
+              certificates: [value("certificate"), value("certificate2")].filter(
+                (each) => each.trim() !== "",
+              ),
             });
           }}
         >
@@ -137,6 +143,12 @@ function ProviderForm(props: { settings: SamlSettings; onSaved: (next: SamlSetti
             name="certificate"
             value={current()?.certificates[0] ?? ""}
             hint="PEM, starting with -----BEGIN CERTIFICATE-----."
+          />
+          <Textarea
+            label="Second signing certificate"
+            name="certificate2"
+            value={current()?.certificates[1] ?? ""}
+            hint="Only while your identity provider rotates its key."
           />
           <Button type="submit" variant="primary" aria-disabled={aria(save.busy())}>
             Save

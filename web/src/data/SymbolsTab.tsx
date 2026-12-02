@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 
 import { day } from "../account/api";
 import { Loaded, useLoad } from "../account/Frame";
-import { FormError, useAction } from "../auth/forms";
+import { FormError } from "../auth/forms";
 import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
@@ -17,7 +17,7 @@ import {
   type Symbols,
   type SymbolToken,
 } from "./api";
-import { Input } from "./parts";
+import { Input, useDataAction } from "./parts";
 
 import styles from "../orgs/orgs.module.css";
 
@@ -65,12 +65,15 @@ function Inventory(props: { data: Symbols }) {
   );
 }
 
-function NewToken(props: { token: Minted; server: string }) {
+function NewToken(props: { token: Minted; server: string; onDone: () => void }) {
   const copy = () => {
-    navigator.clipboard.writeText(props.token.token).then(
-      () => toast({ message: "Copied the token.", tone: "ok" }),
-      () => toast({ message: "Could not copy the token.", tone: "err" }),
-    );
+    // The clipboard is missing outside secure contexts, which a throw inside then() catches.
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(props.token.token))
+      .then(
+        () => toast({ message: "Copied the token.", tone: "ok" }),
+        () => toast({ message: "Could not copy the token.", tone: "err" }),
+      );
   };
   return (
     <div class={styles.section} role="group" aria-label="New upload token">
@@ -82,6 +85,7 @@ function NewToken(props: { token: Minted; server: string }) {
       </code>
       <div class={styles.actions}>
         <Button onClick={copy}>Copy token</Button>
+        <Button onClick={() => props.onDone()}>Done</Button>
       </div>
       <p class={styles.muted}>In CI, upload a build's symbols with:</p>
       <code class={styles.code}>
@@ -93,10 +97,15 @@ function NewToken(props: { token: Minted; server: string }) {
 
 function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<void> }) {
   const writable = () => props.data.projects.filter((each) => each.canWrite);
-  const [project, setProject] = createSignal(String(writable()[0]?.id ?? ""));
+  const [picked, setPicked] = createSignal("");
+  // The first project until one is picked, and again if a reload takes the picked one away.
+  const project = () => {
+    const ids = writable().map((each) => String(each.id));
+    return ids.includes(picked()) ? picked() : (ids[0] ?? "");
+  };
   const [name, setName] = createSignal("");
   const [minted, setMinted] = createSignal<Minted | null>(null);
-  const mint = useAction(async () => {
+  const mint = useDataAction(props.onChanged, async () => {
     if (project() === "") {
       throw new Error("Choose a project.");
     }
@@ -104,7 +113,7 @@ function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<v
     setName("");
     await props.onChanged();
   });
-  const revoke = useAction(async (token: SymbolToken) => {
+  const revoke = useDataAction(props.onChanged, async (token: SymbolToken) => {
     await revokeSymbolToken(token.id);
     if (minted()?.id === token.id) {
       setMinted(null);
@@ -133,7 +142,7 @@ function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<v
             label="Project"
             value={project()}
             options={writable().map((each) => ({ value: String(each.id), label: each.name }))}
-            onChange={setProject}
+            onChange={setPicked}
           />
           <Button type="submit" variant="primary" aria-disabled={aria(mint.busy())}>
             Make token
@@ -142,7 +151,9 @@ function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<v
         </form>
       </Show>
       <Show when={minted()}>
-        {(token) => <NewToken token={token()} server={props.data.serverUrl} />}
+        {(token) => (
+          <NewToken token={token()} server={props.data.serverUrl} onDone={() => setMinted(null)} />
+        )}
       </Show>
       <Show
         when={props.data.tokens.length > 0}

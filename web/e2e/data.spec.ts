@@ -6,7 +6,7 @@ import * as path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test } from "./accounts";
-import { join, linesOf, orgByApi, projectByApi, someoneElse } from "./orgs";
+import { join, linesOf, orgByApi, projectByApi, roleByApi, someoneElse } from "./orgs";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -54,15 +54,20 @@ async function startAgent(page: Page, app: AuthApp, org: number) {
     stdio: ["ignore", "ignore", "pipe"],
   });
   child.stderr?.on("data", (chunk: Buffer) => log.push(chunk.toString()));
-  await expect
-    .poll(
-      async () => {
-        const answer = await page.request.get(`${app.origin}/api/data/recording?org=${org}`);
-        return ((await answer.json()) as { machines: unknown[] }).machines.length;
-      },
-      { timeout: 10_000, message: `agent never went live: ${log.join("")}` },
-    )
-    .toBe(1);
+  try {
+    await expect
+      .poll(
+        async () => {
+          const answer = await page.request.get(`${app.origin}/api/data/recording?org=${org}`);
+          return ((await answer.json()) as { machines: unknown[] }).machines.length;
+        },
+        { timeout: 10_000 },
+      )
+      .toBe(1);
+  } catch (error) {
+    // The log is only worth reading once the wait is over.
+    throw new Error(`agent never went live: ${log.join("")}`, { cause: error });
+  }
   return {
     stop: async () => {
       if (child.exitCode === null && child.signalCode === null) {
@@ -141,6 +146,114 @@ test("services and privacy: a member reads but cannot change", async ({ page, au
     await expect(other.page).toHaveURL(dataPage(auth, org, "privacy"));
     await expect(other.page.getByText("Only owners can add rules")).toBeVisible();
     await expect(other.page.getByRole("button", { name: "Add rule" })).toBeHidden();
+    // They may try a rule on sample text; Enter there must not try to save it.
+    const saves: string[] = [];
+    other.page.on("request", (request) => {
+      if (request.method() === "POST" && request.url().endsWith("/api/data/privacy/rules")) {
+        saves.push(request.url());
+      }
+    });
+    await other.page.getByLabel("Rule name").fill("mine");
+    await other.page.getByLabel("Regex").fill("cust_[0-9]+");
+    await other.page.getByLabel("Sample text").fill("cust_1");
+    await expect(other.page.getByText(/^Matched mine \(1\)\.$/u)).toBeVisible();
+    await other.page.getByLabel("Sample text").press("Enter");
+    // A later preview round trip means any save from Enter would have been sent by now.
+    await other.page.getByLabel("Sample text").fill("cust_1 cust_2");
+    await expect(other.page.getByText(/^Matched mine \(2\)\.$/u)).toBeVisible();
+    await expect(other.page.getByRole("alert").filter({ hasText: /./u })).toHaveCount(0);
+    expect(saves).toEqual([]);
+  } finally {
+    await other.close();
+  }
+});
+
+test("recording: a new preset keeps the policy's machine cap", async ({ page, auth }) => {
+  const { org, project, projectName } = await orgWithProject(page, auth);
+  const capped = await page.request.put(`${auth.origin}/api/data/recording/policy`, {
+    data: { orgId: org, projectId: project, environment: "prod", preset: "dev", machines: 2 },
+  });
+  expect(capped.status(), await capped.text()).toBe(204);
+  await page.goto(dataPage(auth, org, "recording"));
+  const saved = page.waitForResponse(
+    (answer) => answer.request().method() === "PUT" && answer.url().endsWith("/recording/policy"),
+  );
+  await page.getByLabel(`Detail for ${projectName} in prod`).selectOption("max");
+  expect((await saved).status()).toBe(204);
+  const answer = await page.request.get(`${auth.origin}/api/data/recording?org=${org}`);
+  const found = (await answer.json()) as {
+    policies: { preset: string; machines: number | null }[];
+  };
+  expect(found.policies[0]).toMatchObject({ preset: "max", machines: 2 });
+});
+
+test("recording, storage, symbols: a reader sees no forms they cannot use", async ({
+  page,
+  auth,
+  browser,
+}) => {
+  const { org, projectName } = await orgWithProject(page, auth);
+  const other = await someoneElse(browser, auth);
+  try {
+    // New orgs give members read access.
+    await join(page, other.page, auth, org, other.who.username);
+    await other.page.goto(dataPage(auth, org, "recording"));
+    await expect(other.page.getByLabel(`Detail for ${projectName} in prod`)).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await expect(
+      other.page.getByText("Starting a burst needs write access to a project."),
+    ).toBeVisible();
+    await expect(other.page.getByRole("button", { name: "Start burst" })).toBeHidden();
+
+    await other.page.getByRole("tab", { name: "Storage" }).click();
+    await expect(other.page.getByText("Only owners can change retention.")).toBeVisible();
+    await expect(other.page.getByRole("button", { name: "Save retention" })).toBeHidden();
+
+    await other.page.getByRole("tab", { name: "Symbols" }).click();
+    await expect(other.page.getByText("You cannot write to any project here.")).toBeVisible();
+    await expect(other.page.getByRole("button", { name: "Make token" })).toBeHidden();
+  } finally {
+    await other.close();
+  }
+});
+
+test("a data tab catches up when an owner is made a member while it is open", async ({
+  page,
+  auth,
+  browser,
+}) => {
+  const { org } = await orgWithProject(page, auth);
+  const other = await someoneElse(browser, auth);
+  try {
+    await join(page, other.page, auth, org, other.who.username);
+    await roleByApi(page, auth, org, other.who.username, "owner");
+    await other.page.goto(dataPage(auth, org, "services"));
+    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Owner");
+    await expect(other.page.getByRole("link", { name: "Single sign-on" })).toBeVisible();
+
+    await roleByApi(page, auth, org, other.who.username, "member");
+    await other.page.getByLabel("Pattern").fill(unique("late-"));
+    await other.page.getByRole("button", { name: "Add rule" }).click();
+    await expect(
+      other.page
+        .getByRole("region", { name: "Notifications" })
+        .getByText("Your access may have changed."),
+    ).toBeVisible();
+    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");
+    await expect(other.page.getByRole("link", { name: "Single sign-on" })).toBeHidden();
+    await expect(other.page.getByText("Only owners can change routing rules.")).toBeVisible();
+    await expect(other.page.getByRole("button", { name: "Add rule" })).toBeHidden();
+
+    // Storage keeps its own copy of the settings; it catches up too.
+    await roleByApi(page, auth, org, other.who.username, "owner");
+    await other.page.goto(dataPage(auth, org, "storage"));
+    await expect(other.page.getByRole("button", { name: "Save retention" })).toBeVisible();
+    await roleByApi(page, auth, org, other.who.username, "member");
+    await other.page.getByRole("button", { name: "Save retention" }).click();
+    await expect(other.page.getByText("Only owners can change retention.")).toBeVisible();
+    await expect(other.page.getByRole("button", { name: "Save retention" })).toBeHidden();
   } finally {
     await other.close();
   }
@@ -242,6 +355,9 @@ test("privacy: the preview redacts live, a bad regex is explained, rules save", 
 
   await page.getByRole("button", { name: "Delete rule customer IDs" }).click();
   await expect(page.getByText("No rules of your own yet.")).toBeVisible();
+  // The preview runs again without the deleted rule.
+  await expect(page.getByText("No rule matched.")).toBeVisible();
+  await expect(sanitized).toHaveText("cust_1 and cust_2");
 });
 
 test("storage: retention saves, and out-of-range values are refused", async ({ page, auth }) => {
@@ -298,15 +414,40 @@ test("symbols: make a CI upload token, see it once, revoke it", async ({ page, a
   await expect(tokens).toContainText(projectName);
   // The list shows only a prefix of the secret.
   await expect(tokens).not.toContainText(secret);
-
-  await page.reload();
+  // Done takes the secret off the page.
+  await page.getByRole("button", { name: "Done" }).click();
   await expect(page.getByLabel("Upload token", { exact: true })).toBeHidden();
+  await expect(page.locator("body")).not.toContainText(secret);
+
   await page.getByRole("button", { name: `Revoke ${name}` }).click();
   await expect(page.getByText("No upload tokens.")).toBeVisible();
   const listed = (await (
     await page.request.get(`${auth.origin}/api/data/symbols?org=${org}`)
   ).json()) as { tokens: unknown[] };
   expect(listed.tokens).toEqual([]);
+});
+
+test("symbols: a project deleted under the page is dropped from the picker", async ({
+  page,
+  auth,
+}) => {
+  const { org, projectName } = await orgWithProject(page, auth);
+  const goneName = unique("Gone ");
+  const gone = await projectByApi(page, auth, org, goneName);
+  await page.goto(dataPage(auth, org, "symbols"));
+  const picker = page.getByLabel("Project", { exact: true });
+  await picker.selectOption({ label: goneName });
+  const deleted = await page.request.delete(`${auth.origin}/api/projects/${gone}`);
+  expect(deleted.status(), await deleted.text()).toBe(204);
+
+  await page.getByLabel("Token name").fill(unique("CI "));
+  await page.getByRole("button", { name: "Make token" }).click();
+  await expect(page.getByText("Your access may have changed.")).toBeVisible();
+  await expect(picker.getByRole("option")).toHaveText([projectName]);
+  // The next try goes to the project the picker shows.
+  await page.getByRole("button", { name: "Make token" }).click();
+  await expect(page.getByLabel("Upload token", { exact: true })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Upload tokens" })).toContainText(projectName);
 });
 
 test("your own account has the same data pages", async ({ page, auth }) => {

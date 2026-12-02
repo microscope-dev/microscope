@@ -1,9 +1,37 @@
 import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
 
+import { errorMessage, isStatus } from "../auth/errors";
+import { useAction } from "../auth/forms";
+import { useOrgIfAny } from "../orgs/Frame";
 import { uniqueId } from "../ui/focus";
+import { toast } from "../ui/Toast";
 
 import styles from "../orgs/orgs.module.css";
+
+/**
+ * useAction for a data tab. A 403 or 404 means this person's role or access changed under the
+ * page, so the tab, and the org around it if there is one, load again to show what they can do.
+ */
+export function useDataAction<A extends unknown[]>(
+  reload: () => Promise<void>,
+  run: (...args: A) => Promise<void>,
+) {
+  const org = useOrgIfAny();
+  return useAction(async (...args: A) => {
+    try {
+      await run(...args);
+    } catch (error) {
+      if (isStatus(error, 403) || isStatus(error, 404)) {
+        // The reload may hide the form that failed along with its error, so say it here too.
+        toast({ message: `${errorMessage(error)} Your access may have changed.`, tone: "err" });
+        void reload();
+        void org?.reload();
+      }
+      throw error;
+    }
+  });
+}
 
 /** A labelled text input whose value the page keeps in a signal. */
 export function Input(props: {

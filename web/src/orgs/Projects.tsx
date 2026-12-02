@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { isStatus } from "../auth/errors";
@@ -34,13 +34,14 @@ const ACCESS_OPTIONS = PERMISSIONS.map((value) => ({ value, label: PERMISSION_LA
 
 /**
  * Runs a change to one project. When services refuses because this person's access changed
- * underneath the page, the list loads again so it shows what they can do now.
+ * underneath the page, the list and the org load again so it shows what they can do now.
  */
 function useProjectAction<A extends unknown[]>(
   project: () => Project,
   onChanged: () => Promise<void>,
   run: (...args: A) => Promise<void>,
 ) {
+  const view = useOrg();
   return useAction(async (...args: A) => {
     try {
       await run(...args);
@@ -49,6 +50,8 @@ function useProjectAction<A extends unknown[]>(
         // The row may vanish with the reload, taking its error with it, so say it here too.
         toast({ message: `Your access to ${project().name} has changed.`, tone: "err" });
         void onChanged();
+        // They may have been an owner a moment ago.
+        void view.reload();
       }
       throw error;
     }
@@ -116,7 +119,13 @@ function ProjectRow(props: { project: Project; onChanged: () => Promise<void> })
             void rename.start(value("name"));
           }}
         >
-          <Field label="Project name" name="name" value={props.project.name} maxLength={64} />
+          {/* The name as the form opened, so a reload does not wipe what is typed. */}
+          <Field
+            label="Project name"
+            name="name"
+            value={untrack(() => props.project.name)}
+            maxLength={64}
+          />
           <Button type="submit" variant="primary" aria-disabled={aria(rename.busy())}>
             Save
           </Button>
@@ -134,15 +143,19 @@ const current = (found: ProjectTeam[], team: Team): Grant | "none" =>
 /** One project's row in the grant matrix: a select per team. */
 function GrantRow(props: { project: Project; teams: Team[]; onChanged: () => Promise<void> }) {
   const grants = useLoad(() => fetchProjectTeams(props.project.id));
-  const change = useOrgAction(async (team: Team, to: Permission) => {
-    if (to === "none") {
-      await revokeTeam(props.project.id, team.id);
-    } else {
-      await grantTeam(props.project.id, team.id, to);
-    }
-    await grants.reload();
-    await props.onChanged();
-  });
+  const change = useProjectAction(
+    () => props.project,
+    props.onChanged,
+    async (team: Team, to: Permission) => {
+      if (to === "none") {
+        await revokeTeam(props.project.id, team.id);
+      } else {
+        await grantTeam(props.project.id, team.id, to);
+      }
+      await grants.reload();
+      await props.onChanged();
+    },
+  );
   return (
     <tr>
       <th scope="row">
@@ -201,9 +214,10 @@ function GrantMatrix(props: {
               </tr>
             </thead>
             <tbody>
-              <For each={props.projects}>
+              {/* Keyed by ID, so a reload keeps each row and its grants. */}
+              <For each={props.projects} keyed={(each) => each.id}>
                 {(project) => (
-                  <GrantRow project={project} teams={props.teams} onChanged={props.onChanged} />
+                  <GrantRow project={project()} teams={props.teams} onChanged={props.onChanged} />
                 )}
               </For>
             </tbody>
@@ -267,6 +281,15 @@ function ProjectsBody() {
   const view = useOrg();
   const all = useLoad(fetchProjects);
   const teams = useLoad(() => fetchTeams(view.org().id));
+  // An owner may admin every project, so a change of role changes which they can admin.
+  createEffect(
+    () => view.org().role,
+    (role, before) => {
+      if (before !== undefined && role !== before) {
+        void all.reload();
+      }
+    },
+  );
   const mine = (projects: Project[]) =>
     projects.filter((each) => each.org?.id === view.org().id && each.is_unassigned !== true);
   return (
@@ -283,8 +306,8 @@ function ProjectsBody() {
               }
             >
               <ul class={styles.list} aria-label="Projects">
-                <For each={mine(found())}>
-                  {(project) => <ProjectRow project={project} onChanged={all.reload} />}
+                <For each={mine(found())} keyed={(each) => each.id}>
+                  {(project) => <ProjectRow project={project()} onChanged={all.reload} />}
                 </For>
               </ul>
             </Show>

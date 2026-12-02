@@ -1,8 +1,8 @@
-import { createEffect, createSignal, For, Show, untrack } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { errorMessage } from "../auth/errors";
-import { FormError, useAction } from "../auth/forms";
+import { FormError } from "../auth/forms";
 import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
@@ -20,7 +20,7 @@ import {
   type PrivacyRule,
   setBuiltins,
 } from "./api";
-import { Checks, Input, ReadOnly } from "./parts";
+import { Checks, Input, ReadOnly, useDataAction } from "./parts";
 
 import styles from "../orgs/orgs.module.css";
 
@@ -35,12 +35,13 @@ const ACTION_LABEL: Record<Action, string> = {
 /** How long typing must pause before the preview asks services again. */
 const PREVIEW_DELAY_MS = 250;
 
-function Builtins(props: { owner: Owner; data: Privacy }) {
-  // Shows a choice at once and puts it back if services refuses it.
-  const [chosen, setChosen] = createSignal(
-    untrack(() => props.data.builtins.filter((each) => each.enabled).map((each) => each.name)),
+function Builtins(props: { owner: Owner; data: Privacy; onChanged: () => Promise<void> }) {
+  // Shows a choice at once and puts it back if services refuses it. A reload shows what
+  // services has again.
+  const [chosen, setChosen] = createSignal(() =>
+    props.data.builtins.filter((each) => each.enabled).map((each) => each.name),
   );
-  const save = useAction(async (next: string[], before: string[]) => {
+  const save = useDataAction(props.onChanged, async (next: string[], before: string[]) => {
     setChosen(next);
     try {
       await setBuiltins(props.owner, next);
@@ -48,6 +49,7 @@ function Builtins(props: { owner: Owner; data: Privacy }) {
       setChosen(before);
       throw error;
     }
+    await props.onChanged();
   });
   return (
     <Section title="Built-in rules">
@@ -72,7 +74,7 @@ function Builtins(props: { owner: Owner; data: Privacy }) {
 }
 
 function RuleList(props: { rules: PrivacyRule[]; owner: boolean; onChanged: () => Promise<void> }) {
-  const remove = useAction(async (id: number) => {
+  const remove = useDataAction(props.onChanged, async (id: number) => {
     await deletePrivacyRule(id);
     await props.onChanged();
   });
@@ -161,7 +163,8 @@ function RuleEditor(props: { owner: Owner; data: Privacy; onMade: () => Promise<
 
   let asked = 0;
   createEffect(
-    () => ({ text: sample(), field: field(), draft: draft() }),
+    // The saved rules and built-ins come with the data, so a reload previews again.
+    () => ({ text: sample(), field: field(), draft: draft(), rules: props.data }),
     (input) => {
       asked += 1;
       const mine = asked;
@@ -173,7 +176,11 @@ function RuleEditor(props: { owner: Owner; data: Privacy; onMade: () => Promise<
       const timer = setTimeout(() => {
         void (async () => {
           try {
-            const found = await previewPrivacy(props.owner, input);
+            const found = await previewPrivacy(props.owner, {
+              field: input.field,
+              text: input.text,
+              draft: input.draft,
+            });
             if (mine === asked) {
               setPreview(found);
               setPreviewError(null);
@@ -190,7 +197,7 @@ function RuleEditor(props: { owner: Owner; data: Privacy; onMade: () => Promise<
     },
   );
 
-  const add = useAction(async () => {
+  const add = useDataAction(props.onMade, async () => {
     const made = draft();
     if (made === null || name().trim() === "") {
       throw new Error("Give the rule a name and a pattern.");
@@ -250,7 +257,7 @@ export function PrivacyTab(props: { owner: Owner }) {
     <Loaded load={load} what="privacy rules">
       {(data) => (
         <>
-          <Builtins owner={props.owner} data={data()} />
+          <Builtins owner={props.owner} data={data()} onChanged={load.reload} />
           <Section title="Your rules">
             <RuleList rules={data().rules} owner={data().isOwner} onChanged={load.reload} />
             <Show when={!data().isOwner}>

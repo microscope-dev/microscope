@@ -1,7 +1,7 @@
 import { createSignal, For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
-import { FormError, useAction } from "../auth/forms";
+import { FormError } from "../auth/forms";
 import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
@@ -16,7 +16,7 @@ import {
   type RuleKind,
   type RoutingRule,
 } from "./api";
-import { Input, ReadOnly } from "./parts";
+import { Input, ReadOnly, useDataAction } from "./parts";
 import { UnassignedInbox } from "./Unassigned";
 
 import styles from "../orgs/orgs.module.css";
@@ -41,7 +41,7 @@ function describe(rule: RoutingRule): string {
 }
 
 function RuleList(props: { rules: RoutingRule[]; owner: boolean; onChanged: () => Promise<void> }) {
-  const remove = useAction(async (id: number) => {
+  const remove = useDataAction(props.onChanged, async (id: number) => {
     await deleteRule(id);
     await props.onChanged();
   });
@@ -88,7 +88,7 @@ function RuleForm(props: { owner: Owner; projects: DataProject[]; onMade: () => 
   const [project, setProject] = createSignal(ANY);
   const [service, setService] = createSignal("");
   const targets = () => props.projects.filter((each) => !each.isUnassigned);
-  const add = useAction(async () => {
+  const add = useDataAction(props.onMade, async () => {
     const record = action() === "record";
     await createRule(props.owner, {
       kind: kind(),

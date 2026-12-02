@@ -53,39 +53,45 @@ function MemberList(props: { members: () => Member[]; onChanged: () => Promise<v
   return (
     <>
       <ul class={styles.list} aria-label="Members">
-        <For each={props.members()}>
+        {/* Keyed by ID, so a reload keeps each row and the focus in it. */}
+        <For each={props.members()} keyed={(each) => each.id}>
           {(member) => {
-            const me = () => member.username === session.account()?.username;
+            const me = () => member().username === session.account()?.username;
             return (
               <li class={styles.row}>
                 <span class={styles.grow}>
                   <span>
-                    {member.username}
+                    {member().username}
                     {me() ? " (you)" : ""}
                   </span>
                   <Show when={!view.owner()}>
-                    <span class={styles.muted}>{ROLE_LABEL[member.role]}</span>
+                    <span class={styles.muted}>{ROLE_LABEL[member().role]}</span>
                   </Show>
-                  <Show when={view.owner() && lastOwner(member)}>
+                  <Show when={view.owner() && lastOwner(member())}>
                     <span class={styles.muted}>The only owner</span>
                   </Show>
                 </span>
                 <Show when={view.owner()}>
                   <Select
-                    label={`Role for ${member.username}`}
+                    label={`Role for ${member().username}`}
                     hideLabel
-                    value={member.role}
+                    value={member().role}
                     options={ROLE_OPTIONS}
-                    disabled={busy() || lastOwner(member)}
-                    onChange={(to) => void change.start(member, to)}
+                    disabled={busy() || lastOwner(member())}
+                    onChange={(to) => void change.start(member(), to)}
                   />
                 </Show>
-                <Show when={(view.owner() || me()) && !lastOwner(member)}>
+                <Show when={(view.owner() || me()) && !lastOwner(member())}>
                   <Button
                     variant="danger"
-                    aria-label={me() ? "Leave organization" : `Remove ${member.username}`}
+                    aria-label={me() ? "Leave organization" : `Remove ${member().username}`}
                     aria-disabled={aria(busy())}
-                    onClick={() => void remove.start(member)}
+                    onClick={() => {
+                      // Never remove someone while their role is still changing.
+                      if (!busy()) {
+                        void remove.start(member());
+                      }
+                    }}
                   >
                     {me() ? "Leave" : "Remove"}
                   </Button>

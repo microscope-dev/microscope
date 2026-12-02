@@ -52,6 +52,13 @@ test("configure SAML from metadata, then a new person signs in and joins the org
   await page.reload();
   await expect(page.getByText(`On, with ${auth.idp.entityId}.`)).toBeVisible();
 
+  // Plain http on another host has no clipboard; copying says so instead of failing silently.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+  });
+  await page.getByRole("button", { name: "Copy Sign-in link" }).click();
+  await expect(page.getByText("Could not copy the Sign-in link.")).toBeVisible();
+
   const context = await browser.newContext();
   const visitor = await context.newPage();
   try {
@@ -109,7 +116,7 @@ test("bad metadata and bad certificates are refused with a reason", async ({ pag
   await page.getByRole("button", { name: "Enter the details by hand" }).click();
   await page.getByLabel("Provider entity ID").fill(auth.idp.entityId);
   await page.getByLabel("Sign-in URL").fill("http://idp.example/sso");
-  await page.getByLabel("Signing certificate").fill("x");
+  await page.getByLabel("Signing certificate", { exact: true }).fill("x");
   await save.click();
   await expect(alert).toHaveText("The SSO URL must be an https:// URL.");
 
@@ -120,6 +127,61 @@ test("bad metadata and bad certificates are refused with a reason", async ({ pag
     idp: unknown;
   };
   expect(saved.idp).toBeNull();
+});
+
+/** A second, unrelated certificate, as during an identity provider's key rotation. */
+const ROTATED = `-----BEGIN CERTIFICATE-----
+MIIBqTCCAU+gAwIBAgIUDa4QeChYBClX2zloPyDvOXQvPrQwCgYIKoZIzj0EAwIw
+KTEnMCUGA1UEAwweTWljcm9zY29wZSBTQU1MIHRlc3QgRUNEU0Ega2V5MCAXDTI2
+MTEwMzE0MzczOFoYDzIxMjYxMDEwMTQzNzM4WjApMScwJQYDVQQDDB5NaWNyb3Nj
+b3BlIFNBTUwgdGVzdCBFQ0RTQSBrZXkwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC
+AATTcXlqrGDm9jI3ONOVSQTnwkoFEBVaA8kVCv9kCJaSqcyWqyDnbk0Dbv5xZQBh
+mmK0gxCTvjD0c5f8G6YpdgSZo1MwUTAdBgNVHQ4EFgQUDWpXNhcD+CMgGir7vc0b
+PRONoY8wHwYDVR0jBBgwFoAUDWpXNhcD+CMgGir7vc0bPRONoY8wDwYDVR0TAQH/
+BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiBzpm3NZk/+lUZIWgithz5PazoAsdC4
+wTQO0HBiFwpt4AIhAPO6Vn+DNPJvpMPUdYvjCOG7/vWJtFOlHC7BV81qeJvP
+-----END CERTIFICATE-----
+`;
+
+test("editing by hand keeps both certificates while the provider rotates", async ({
+  page,
+  auth,
+}) => {
+  await signedIn(page, auth);
+  const org = await orgByApi(page, auth, unique("Org "));
+  expect((await page.request.post(`${auth.origin}/api/orgs/${org}/sso`)).status()).toBe(201);
+  const current = await (await page.request.get(`${auth.idp.base}/saml/certificate.pem`)).text();
+  const configured = await page.request.put(`${auth.origin}/api/orgs/${org}/sso`, {
+    data: {
+      idp_entity_id: auth.idp.entityId,
+      idp_sso_url: auth.idp.ssoUrl,
+      certificates: [current, ROTATED],
+    },
+  });
+  expect(configured.status(), await configured.text()).toBe(200);
+
+  await page.goto(ssoPage(auth, org));
+  await page.getByRole("button", { name: "Enter the details by hand" }).click();
+  await expect(page.getByLabel("Second signing certificate")).toHaveValue(/BEGIN CERTIFICATE/u);
+  const saved = page.waitForResponse(
+    (answer) => answer.request().method() === "PUT" && answer.url().endsWith(`/orgs/${org}/sso`),
+  );
+  await page.getByRole("button", { name: "Save" }).click();
+  expect((await saved).status()).toBe(200);
+  const after = (await (await page.request.get(`${auth.origin}/api/orgs/${org}/sso`)).json()) as {
+    idp: { certificates: string[] };
+  };
+  expect(after.idp.certificates).toHaveLength(2);
+
+  // Rotation done: clearing the second box keeps just the first.
+  await page.getByLabel("Second signing certificate").fill("");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect
+    .poll(async () => {
+      const answer = await page.request.get(`${auth.origin}/api/orgs/${org}/sso`);
+      return ((await answer.json()) as { idp: { certificates: string[] } }).idp.certificates.length;
+    })
+    .toBe(1);
 });
 
 test("turning SAML off stops its link working", async ({ page, auth, browser }) => {

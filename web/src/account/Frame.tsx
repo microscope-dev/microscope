@@ -75,19 +75,38 @@ export function Section(props: { title: string; children: JSX.Element }) {
 
 /**
  * Loads something once the page has mounted. `reload` fetches again after a change; the old
- * value stays on screen until the new one arrives.
+ * value stays on screen until the new one arrives. Only the latest fetch is kept, so answers
+ * that arrive out of order never put older data back, and every reload resolves once the
+ * latest one has landed.
  */
 export function useLoad<T>(fetch: () => Promise<T>) {
   const [value, setValue] = createSignal<{ data: T } | null>(null);
   const [error, setError] = createSignal<unknown>(null);
-  const reload = async () => {
-    try {
-      const data = await fetch();
-      setValue({ data });
-      setError(null);
-    } catch (failure) {
-      setError(failure);
+  let asked = 0;
+  let latest: Promise<void> = Promise.resolve();
+  const settled = async (waited: Promise<void>): Promise<void> => {
+    await waited;
+    if (waited !== latest) {
+      await settled(latest);
     }
+  };
+  const reload = async () => {
+    asked += 1;
+    const mine = asked;
+    latest = (async () => {
+      try {
+        const data = await fetch();
+        if (mine === asked) {
+          setValue({ data });
+          setError(null);
+        }
+      } catch (failure) {
+        if (mine === asked) {
+          setError(failure);
+        }
+      }
+    })();
+    await settled(latest);
   };
   onSettled(() => {
     void reload();

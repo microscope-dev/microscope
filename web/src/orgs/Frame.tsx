@@ -55,7 +55,8 @@ export interface OrgView {
   reload: () => Promise<void>;
 }
 
-const OrgContext = createContext<OrgView>();
+// Null outside an org; Solid throws on reading a context nobody set, so it needs a default.
+const OrgContext = createContext<OrgView | null>(null);
 
 export function useOrg(): OrgView {
   const view = useContext(OrgContext);
@@ -65,10 +66,13 @@ export function useOrg(): OrgView {
   return view;
 }
 
+/** The org a page is about, or null on a page that is not about one. */
+export const useOrgIfAny = (): OrgView | null => useContext(OrgContext);
+
 /**
  * useAction for org pages. A 403 means services thinks this person can no longer do that, such
- * as when another owner just made them a member, so the org is loaded again and the page hides
- * what they cannot do.
+ * as when another owner just made them a member, and a 404 that they are no longer in the org,
+ * so the org is loaded again and the page hides what they cannot do.
  */
 export function useOrgAction<A extends unknown[]>(run: (...args: A) => Promise<void>) {
   const view = useOrg();
@@ -76,9 +80,11 @@ export function useOrgAction<A extends unknown[]>(run: (...args: A) => Promise<v
     try {
       await run(...args);
     } catch (error) {
-      if (isStatus(error, 403)) {
+      if (isStatus(error, 403) || isStatus(error, 404)) {
         // The reload may hide the form that failed along with its error, so say it here too.
-        toast({ message: `${errorMessage(error)} Your role may have changed.`, tone: "err" });
+        const why =
+          error.status === 403 ? "Your role may have changed." : "The page was out of date.";
+        toast({ message: `${errorMessage(error)} ${why}`, tone: "err" });
         void view.reload();
       }
       throw error;
@@ -186,18 +192,38 @@ export function Select<T extends string>(props: {
   onChange?: (value: T) => void;
 }) {
   const id = uniqueId("select");
+  let select: HTMLSelectElement | undefined;
+  // A page that saves a choice disables the select meanwhile. If services refuses it, the value
+  // does not change, so nothing else would move the select back off the refused choice.
+  createEffect(
+    () => ({ value: props.value, disabled: props.disabled ?? false }),
+    (now) => {
+      if (select && !now.disabled) {
+        select.value = now.value;
+      }
+    },
+  );
   return (
     <span class={styles.field}>
       <label for={id} class={props.hideLabel ? styles.hidden : undefined}>
         {props.label}
       </label>
       <select
+        ref={(element) => {
+          select = element;
+        }}
         id={id}
         name={props.name}
         class={styles.select}
+        // Not the disabled attribute: that drops keyboard focus while a choice saves.
         aria-disabled={aria(props.disabled ?? false)}
-        disabled={props.disabled}
-        onChange={(event) => props.onChange?.(event.currentTarget.value as T)}
+        onChange={(event) => {
+          if (props.disabled) {
+            event.currentTarget.value = props.value;
+            return;
+          }
+          props.onChange?.(event.currentTarget.value as T);
+        }}
       >
         <For each={props.options}>
           {(option) => (

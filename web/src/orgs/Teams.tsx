@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createSignal, For, Show, untrack } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { Field, FormError, formValues } from "../auth/forms";
@@ -138,7 +138,13 @@ function TeamCard(props: { team: Team; members: () => Member[]; onChanged: () =>
               void rename.start(value("name"));
             }}
           >
-            <Field label="Team name" name="name" value={props.team.name} maxLength={64} />
+            {/* The name as the form opened, so a reload does not wipe what is typed. */}
+            <Field
+              label="Team name"
+              name="name"
+              value={untrack(() => props.team.name)}
+              maxLength={64}
+            />
             <Button type="submit" variant="primary" aria-disabled={aria(rename.busy())}>
               Save
             </Button>
@@ -197,8 +203,9 @@ function TeamsBody() {
           <Loaded load={teams} what="teams">
             {(found) => (
               <Show when={found().length > 0} fallback={<EmptyState title="No teams yet" />}>
-                <For each={found()}>
-                  {(team) => <TeamCard team={team} members={everyone} onChanged={teams.reload} />}
+                {/* Keyed by ID, so a reload keeps each card, its members, and any edit in it. */}
+                <For each={found()} keyed={(each) => each.id}>
+                  {(team) => <TeamCard team={team()} members={everyone} onChanged={teams.reload} />}
                 </For>
               </Show>
             )}

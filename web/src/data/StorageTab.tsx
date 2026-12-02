@@ -1,13 +1,13 @@
 import { createSignal, Show, untrack } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
-import { FormError, useAction } from "../auth/forms";
+import { FormError } from "../auth/forms";
 import { Section } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { toast } from "../ui/Toast";
 import { fetchStorage, type Owner, type Storage, updateStorage } from "./api";
-import { bytes, Input, ReadOnly } from "./parts";
+import { bytes, Input, ReadOnly, useDataAction } from "./parts";
 
 import styles from "../orgs/orgs.module.css";
 
@@ -20,11 +20,16 @@ function wholeIn(label: string, raw: string, min: number, max: number): number {
   return value;
 }
 
-function Retention(props: { owner: Owner; data: Storage; onSaved: (next: Storage) => void }) {
+function Retention(props: {
+  owner: Owner;
+  data: Storage;
+  onSaved: (next: Storage) => void;
+  onRefused: () => Promise<void>;
+}) {
   const [detail, setDetail] = createSignal(untrack(() => String(props.data.detailDays)));
   const [sums, setSums] = createSignal(untrack(() => String(props.data.sumsMonths)));
   const [sessions, setSessions] = createSignal(untrack(() => String(props.data.sessionDays)));
-  const save = useAction(async () => {
+  const save = useDataAction(props.onRefused, async () => {
     const next = await updateStorage(props.owner, {
       detailDays: wholeIn("Detail retention", detail(), 1, 365),
       sumsMonths: wholeIn("Summary retention", sums(), 1, 60),
@@ -127,10 +132,16 @@ export function StorageTab(props: { owner: Owner }) {
     <Loaded load={load} what="storage settings">
       {(data) => {
         // Saving answers with the new settings, so the page shows them without asking again.
-        const [current, setCurrent] = createSignal(untrack(data));
+        // A reload replaces them with what services has.
+        const [current, setCurrent] = createSignal(data);
         return (
           <>
-            <Retention owner={props.owner} data={current()} onSaved={setCurrent} />
+            <Retention
+              owner={props.owner}
+              data={current()}
+              onSaved={setCurrent}
+              onRefused={load.reload}
+            />
             <Usage data={current()} />
           </>
         );
