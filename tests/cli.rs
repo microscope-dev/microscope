@@ -5961,8 +5961,9 @@ fn stack_copies_reach_past_large_frames_or_say_how_far_to_copy() {
     assert!(short.contains("[stack copy exhausted]"), "{short}");
     assert!(
         short.lines().any(|line| line.ends_with(
-            "ran out of copied stack (4096 bytes); record with --stack-bytes 8192 to see \
-             their outermost frames."
+            "ran out of copied stack (4096 bytes); record with --stack-bytes 8192 (or build \
+             with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) \
+             to see their outermost frames."
         )),
         "{short}"
     );
