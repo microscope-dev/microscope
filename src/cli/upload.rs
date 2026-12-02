@@ -1,11 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result};
 use clap::Args;
+use microscope::agent::wire::Server;
 use microscope::profiler::Profile;
 
-use super::cloud::{UploadCaptureOptions, resolve_target, upload_capture};
+use super::cloud::{UploadCaptureOptions, UploadCaptureResult, resolve_target, upload_capture};
 
 #[derive(Args)]
 pub struct UploadArgs {
@@ -54,47 +55,14 @@ pub fn run(args: &UploadArgs) -> ExitCode {
 
 fn upload(args: &UploadArgs) -> Result<()> {
     let (server, token) = resolve_target(args.server.as_deref(), args.token.as_deref())?;
-    let read = Profile::read(&args.file)
-        .with_context(|| format!("could not read capture {}", args.file.display()))?;
-    if read.truncated {
-        eprintln!(
-            "warning: {} was cut short; uploading the complete part",
-            args.file.display()
-        );
-    }
-
-    let default_name = args.file.file_name().map_or_else(
-        || args.file.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    let name = args
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or(default_name, str::to_owned);
-
-    let (project_id, project) = args
-        .project
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map_or((None, None), |raw| {
-            raw.parse::<i64>()
-                .map_or_else(|_| (None, Some(raw.to_owned())), |id| (Some(id), None))
-        });
-
-    let result = upload_capture(
+    let result = upload_file(
         &server,
         &token,
         args.ca_file.as_deref(),
-        read.profile.into_capture(),
-        &UploadCaptureOptions {
-            project_id,
-            project,
-            org_id: args.org,
-            name,
-        },
+        &args.file,
+        args.project.as_deref(),
+        args.org,
+        args.name.as_deref(),
     )?;
 
     if args.json {
@@ -123,6 +91,58 @@ fn upload(args: &UploadArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Reads a capture and uploads it. `project` is a name or a numeric id, and
+/// `name` defaults to the file's name.
+pub fn upload_file(
+    server: &Server,
+    token: &str,
+    ca_file: Option<&Path>,
+    file: &Path,
+    project: Option<&str>,
+    org: Option<i64>,
+    name: Option<&str>,
+) -> Result<UploadCaptureResult> {
+    let read = Profile::read(file)
+        .with_context(|| format!("could not read capture {}", file.display()))?;
+    if read.truncated {
+        eprintln!(
+            "warning: {} was cut short; uploading the complete part",
+            file.display()
+        );
+    }
+
+    let default_name = file.file_name().map_or_else(
+        || file.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let name = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or(default_name, str::to_owned);
+
+    let (project_id, project) =
+        project
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map_or((None, None), |raw| {
+                raw.parse::<i64>()
+                    .map_or_else(|_| (None, Some(raw.to_owned())), |id| (Some(id), None))
+            });
+
+    upload_capture(
+        server,
+        token,
+        ca_file,
+        read.profile.into_capture(),
+        &UploadCaptureOptions {
+            project_id,
+            project,
+            org_id: org,
+            name,
+        },
+    )
 }
 
 #[expect(

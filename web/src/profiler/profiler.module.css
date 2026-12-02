@@ -324,3 +324,20 @@
   padding: var(--space-1) var(--space-2) var(--space-1) calc(var(--space-2) + 2em);
   overflow-wrap: anywhere;
 }
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-width: 32rem;
+}
+
+.formField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.formField input {
+  min-height: var(--control-h);
+}

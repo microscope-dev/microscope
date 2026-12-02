@@ -10,6 +10,7 @@ import { FilterChip } from "../ui/FilterChip";
 import { ErrorState, LoadingState } from "../ui/States";
 import { toast } from "../ui/Toast";
 import { useQuery } from "../useQuery";
+import { openCloud } from "./cloud";
 import { EngineClient } from "./engine/client";
 import { formatWeight } from "./model";
 import { FlamePane } from "./panes/FlamePane";
@@ -23,6 +24,7 @@ import { createSession, type Session } from "./session";
 import { type Capture, type Input, OpenError, openInEngine } from "./source";
 import { localSources, NO_SOURCES } from "./sources";
 import { describeTransform, GRANULARITIES, SCHEMA, transformsOf } from "./state";
+import { UploadDialog } from "./Upload";
 
 import styles from "./profiler.module.css";
 
@@ -33,7 +35,10 @@ type Phase =
   | { kind: "error"; error: unknown };
 
 /** Where a workspace's captures come from before anyone drops a file. */
-export type Origin = { kind: "local" } | { kind: "inputs"; inputs: () => Promise<Input[]> };
+export type Origin =
+  | { kind: "local" }
+  | { kind: "inputs"; inputs: () => Promise<Input[]> }
+  | { kind: "cloud"; id: string };
 
 const PANES: readonly { id: string; title: string; render: (session: Session) => JSX.Element }[] = [
   { id: "flamegraph", title: "Flamegraph", render: (session) => <FlamePane session={session} /> },
@@ -99,7 +104,7 @@ export function fileInputs(files: readonly File[]): Input[] {
     .map((file) => ({ name: file.name, bytes: () => file.arrayBuffer() }));
 }
 
-async function served(index: number, name: string): Promise<ArrayBuffer> {
+async function download(index: number, name: string): Promise<ArrayBuffer> {
   const response = await fetch(`/api/captures/${index}`, { credentials: "same-origin" });
   if (response.status === 403) {
     throw new Error("This page cannot read the capture. Open the link microscope web printed.");
@@ -144,27 +149,55 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
 
   /** The inputs now open, so Compare with… can reopen the head beside a new base. */
   let current: readonly Input[] = [];
+  /** Why services answers the open capture's queries, when it does. */
+  const [remote, setRemote] = createSignal<string | null>(null);
+  /** The served capture that is open, by microscope web's number, so it can be uploaded. */
+  const [served, setServed] = createSignal<number | null>(null);
+  const [uploading, setUploading] = createSignal(false);
 
-  const open = async (inputs: readonly Input[]) => {
+  const show = (captures: readonly Capture[]) => {
+    setSession(createSession(captures, url, (pane) => dock.show(pane), sources));
+    setPhase({ kind: "open", captures });
+    for (const capture of captures.filter((each) => each.file.truncated)) {
+      toast({
+        message: `${capture.name} was cut short; showing its ${capture.file.chunks} complete chunks`,
+        tone: "info",
+      });
+    }
+  };
+
+  const open = async (inputs: readonly Input[], servedIndex: number | null = null) => {
     if (inputs.length === 0) {
       return;
     }
     setSession(null);
+    setRemote(null);
+    setServed(null);
     setPhase({ kind: "opening", names: inputs.map((each) => each.name) });
     try {
       const captures = await openInEngine(engine, inputs, slots);
       slots = Math.max(slots, inputs.length);
       current = inputs;
-      setSession(createSession(captures, url, (pane) => dock.show(pane), sources));
-      setPhase({ kind: "open", captures });
-      for (const capture of captures.filter((each) => each.file.truncated)) {
-        toast({
-          message: `${capture.name} was cut short; showing its ${capture.file.chunks} complete chunks`,
-          tone: "info",
-        });
-      }
+      setServed(servedIndex);
+      show(captures);
     } catch (error) {
       setPhase({ kind: "error", error });
+    }
+  };
+
+  const openFromCloud = async (id: string) => {
+    setPhase({ kind: "opening", names: [`capture ${id}`] });
+    try {
+      const opened = await openCloud(id, url[0]().engine === "server");
+      if (opened.where === "browser") {
+        await open([opened.input]);
+        return;
+      }
+      current = [];
+      setRemote(opened.reason);
+      show([opened.capture]);
+    } catch (error) {
+      setPhase({ kind: "error", error: new OpenError(`capture ${id}`, error) });
     }
   };
 
@@ -199,7 +232,12 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
     );
     if (props.origin.kind === "local" && runtime.mode === "local") {
       const names = runtime.local.captures;
-      void open(names.map((name, index) => ({ name, bytes: () => served(index, name) })));
+      void open(
+        names.map((name, index) => ({ name, bytes: () => download(index, name) })),
+        names.length - 1,
+      );
+    } else if (props.origin.kind === "cloud") {
+      void openFromCloud(props.origin.id);
     } else if (props.origin.kind === "inputs") {
       props.origin.inputs().then(
         (inputs) => open(inputs),
@@ -215,6 +253,25 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
       items: [
         { kind: "item", id: "copy-link", label: "Copy link", run: copyLink },
         { kind: "item", id: "open-capture", label: "Open capture…", run: () => pick(false) },
+        ...(runtime.mode === "local" && runtime.local.role === "control"
+          ? [
+              {
+                kind: "item" as const,
+                id: "upload-capture",
+                label: "Upload to microscope.dev…",
+                run: () => {
+                  if (served() === null) {
+                    toast({
+                      message: "Only a capture microscope web was started with can be uploaded",
+                      tone: "err",
+                    });
+                  } else {
+                    setUploading(true);
+                  }
+                },
+              },
+            ]
+          : []),
       ],
     },
     { label: "View", items: dock.viewItems() },
@@ -226,7 +283,13 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
           id: "diff",
           label: "Compare with…",
           run: () => {
-            if (phase().kind === "open") {
+            if (remote()) {
+              toast({
+                message:
+                  "This capture stays on microscope.dev, so it cannot be compared in the browser",
+                tone: "err",
+              });
+            } else if (phase().kind === "open") {
               pick(true);
             } else {
               toast({ message: "Open a capture first", tone: "err" });
@@ -315,7 +378,17 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
           );
         }}
       </Show>
-      <Show when={session()}>{(shown) => <ScopeBar session={shown()} />}</Show>
+      <Show when={session()}>{(shown) => <ScopeBar session={shown()} remote={remote()} />}</Show>
+      <Show when={served() !== null && runtime.mode === "local" ? runtime.local : null}>
+        {(local) => (
+          <UploadDialog
+            open={uploading()}
+            onClose={() => setUploading(false)}
+            index={served() ?? 0}
+            name={local().captures[served() ?? 0] ?? "capture"}
+          />
+        )}
+      </Show>
       <Show when={session()}>
         <DockView dock={dock} label={`${props.title} panes`} />
       </Show>
@@ -324,7 +397,7 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
 }
 
 /** The captures shown and every filter on them; each filter is one click to remove. */
-function ScopeBar(props: { session: Session }) {
+function ScopeBar(props: { session: Session; remote: string | null }) {
   const session = props.session;
   const query = session.query;
   const summary = () => session.shown().capture.summary;
@@ -344,6 +417,13 @@ function ScopeBar(props: { session: Session }) {
           {summary().samples.toLocaleString("en-US")} samples,{" "}
           {formatWeight(summary().weight, summary().unit)}
         </span>
+        <Show when={props.remote}>
+          {(why) => (
+            <span class={styles.muted} title={why()} data-answered-by="server">
+              on microscope.dev
+            </span>
+          )}
+        </Show>
       </p>
       <Show when={session.base}>
         <label class={styles.field}>
@@ -412,4 +492,11 @@ function ScopeBar(props: { session: Session }) {
 /** /app/profiler/local: the captures microscope web was given, or ones dropped on the page. */
 export function LocalProfiler() {
   return <CaptureWorkspace title="Local capture" origin={{ kind: "local" }} />;
+}
+
+/** /app/profiler/captures/:id: a capture uploaded to the cloud. */
+export function CloudCapture(props: { id: string }) {
+  return (
+    <CaptureWorkspace title={`Capture ${props.id}`} origin={{ kind: "cloud", id: props.id }} />
+  );
 }

@@ -50,6 +50,8 @@ export const SCHEMA = {
   sf: text(),
   /** The syscall log event whose arguments and stack are open. */
   ev: text(),
+  /** server: a cloud capture stays on services, which answers its queries, however small. */
+  engine: oneOf(["auto", "server"] as const, "auto"),
 };
 
 export type TransformOp = "focus" | "drop" | "merge";

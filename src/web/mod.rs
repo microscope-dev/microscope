@@ -21,7 +21,7 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path as RoutePath, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -179,6 +179,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         .route("/api/local", get(local))
         .route("/api/ws", get(socket))
         .route("/api/captures/{index}", get(capture))
+        .route("/api/captures/{index}/upload", post(upload))
         .route("/api/source/{*path}", get(source))
         .route("/api/processes", get(list_processes))
         .route("/visualizer-frame", get(visualizer_frame))
@@ -451,6 +452,68 @@ async fn capture(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("cannot read {}: {error}", path.display()),
         ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadRequest {
+    /// A project name or id; empty when the account can write to one project.
+    #[serde(default)]
+    project: String,
+}
+
+/// Uploads a capture to the cloud with the credentials `microscope login`
+/// saved. Only the controlling link may, from this server's own page, since
+/// it sends data off this machine.
+async fn upload(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    RoutePath(index): RoutePath<usize>,
+    body: axum::body::Bytes,
+) -> Response {
+    let own_page = app
+        .origins
+        .allows(text(&headers, header::HOST), text(&headers, header::ORIGIN));
+    if app.role(&headers) != Some(Role::Control) || !own_page {
+        return plain(
+            StatusCode::FORBIDDEN,
+            "only the link that controls microscope web can upload captures",
+        );
+    }
+
+    let Target::Captures(paths) = &app.target else {
+        return plain(StatusCode::NOT_FOUND, "microscope web serves no captures");
+    };
+    let Some(path) = paths.get(index).cloned() else {
+        return plain(StatusCode::NOT_FOUND, "no capture has that number");
+    };
+    let request: UploadRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return plain(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
+
+    let sent = tokio::task::spawn_blocking(move || {
+        let (server, token) = crate::cli::cloud::resolve_target(None, None)?;
+        crate::cli::upload::upload_file(
+            &server,
+            &token,
+            None,
+            &path,
+            Some(request.project.as_str()),
+            None,
+            None,
+        )
+    })
+    .await;
+
+    match sent {
+        Ok(Ok(result)) => match serde_json::to_value(&result) {
+            Ok(body) => json_response(StatusCode::OK, &body),
+            Err(error) => plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        },
+        Ok(Err(error)) => plain(StatusCode::BAD_GATEWAY, &format!("{error:#}")),
+        Err(error) => plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
 

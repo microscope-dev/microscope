@@ -1,5 +1,5 @@
 import { defineRoutes, useNavigate, useParams } from "@solidjs/router";
-import { lazy, onSettled } from "solid-js";
+import { lazy, onSettled, Show } from "solid-js";
 
 import { NotFound, Placeholder } from "./pages/Placeholder";
 import { useRuntime } from "./runtime";
@@ -28,6 +28,17 @@ const OrgPage = lazy(() => import("./orgs/Org"), { export: "OrgPage" });
 const OrgDataPage = lazy(() => import("./data/DataPage"), { export: "OrgDataPage" });
 const AccountDataPage = lazy(() => import("./data/DataPage"), { export: "AccountDataPage" });
 const LocalProfiler = lazy(() => import("./profiler/Workspace"), { export: "LocalProfiler" });
+const CloudCapture = lazy(() => import("./profiler/Workspace"), { export: "CloudCapture" });
+
+function CloudCapturePage() {
+  const params = useParams<{ id: string }>();
+  // Keyed, so following a link to another capture opens it rather than keeping this one.
+  return (
+    <Show when={params.id} keyed>
+      {(id) => <CloudCapture id={id} />}
+    </Show>
+  );
+}
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();
@@ -89,7 +100,7 @@ export const routes = defineRoutes([
     component: () => <ProfilerWorkspace what="Dashboard" />,
   },
   { path: "/app/profiler/sessions/:id", component: () => <ProfilerWorkspace what="Session" /> },
-  { path: "/app/profiler/captures/:id", component: () => <ProfilerWorkspace what="Capture" /> },
+  { path: "/app/profiler/captures/:id", component: CloudCapturePage },
   { path: "/app/profiler/local", component: LocalProfiler },
 
   { path: "/app/machines", component: page("Machines", 8) },
