@@ -118,3 +118,28 @@ export const grantTeam = (id: number, teamId: number, to: Grant) =>
 export const revokeTeam = async (id: number, teamId: number) => {
   await sendJson("DELETE", `/api/projects/${id}/teams/${teamId}`);
 };
+
+const samlSettings = record({
+  sign_in_url: str,
+  sp: record({ entity_id: str, acs_url: str, metadata_url: str, name_id_format: str }),
+  idp: nullable(record({ entity_id: str, sso_url: str, certificates: list(str) })),
+});
+export type SamlSettings = Checked<typeof samlSettings>;
+
+/** The org's SAML connection, or null when it has none. Owners only. */
+export const fetchSaml = (id: number) => get(`${orgPath(id)}/sso`, nullable(samlSettings));
+export const turnOnSaml = (id: number) =>
+  send("POST", `${orgPath(id)}/sso`, undefined, samlSettings);
+export const configureSaml = (
+  id: number,
+  idp: { entityId: string; ssoUrl: string; certificates: string[] },
+) =>
+  send(
+    "PUT",
+    `${orgPath(id)}/sso`,
+    { idp_entity_id: idp.entityId, idp_sso_url: idp.ssoUrl, certificates: idp.certificates },
+    samlSettings,
+  );
+export const turnOffSaml = async (id: number) => {
+  await sendJson("DELETE", `${orgPath(id)}/sso`);
+};

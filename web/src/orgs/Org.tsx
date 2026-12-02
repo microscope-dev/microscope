@@ -1,11 +1,12 @@
 import { useParams } from "@solidjs/router";
 import { Match, Show, Switch } from "solid-js";
 
-import { NotFound, Placeholder } from "../pages/Placeholder";
+import { NotFound } from "../pages/Placeholder";
 import { SignedIn } from "./Frame";
 import { MembersPage } from "./Members";
 import { ProjectsPage } from "./Projects";
 import { SettingsPage } from "./Settings";
+import { SsoPage } from "./Sso";
 import { TeamsPage } from "./Teams";
 
 /** An org ID from the URL, or null for anything that is not a positive integer. */
@@ -39,7 +40,7 @@ export function OrgPage() {
               <ProjectsPage id={id} />
             </Match>
             <Match when={section() === "sso"}>
-              <Placeholder title="Organization" epic={7} />
+              <SsoPage id={id} />
             </Match>
           </Switch>
         </SignedIn>
