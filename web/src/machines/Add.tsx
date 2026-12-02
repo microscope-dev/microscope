@@ -52,7 +52,7 @@ function Add() {
           />
         </div>
         <Show
-          when={shown(overview())}
+          when={!isStatus(failure(overview())?.error, 404) && shown(overview())}
           fallback={
             <Show when={failure(overview())} fallback={<LoadingState label="Loading…" />}>
               {(failed) =>

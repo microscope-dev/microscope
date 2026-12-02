@@ -11,6 +11,7 @@ import {
   CAPABILITY_USE,
   type Capability,
   type MachineState,
+  ownerChoices,
   type OwnerId,
   STATE_LABEL,
 } from "./api";
@@ -83,13 +84,7 @@ export function OwnerSelect(props: {
   onChange: (org: OwnerId) => void;
 }) {
   const id = uniqueId("owner");
-  const choices = () => [
-    { value: 0, label: "Personal" },
-    ...(props.orgs ?? [])
-      // The org in the URL stays listed, so the picker never claims a different owner.
-      .filter((org) => !props.ownersOnly || org.role === "owner" || org.id === props.value)
-      .map((org) => ({ value: org.id, label: org.name })),
-  ];
+  const choices = () => ownerChoices(props.orgs, props.value, props.ownersOnly === true);
   return (
     <span class={styles.owner}>
       <label for={id}>Owner</label>

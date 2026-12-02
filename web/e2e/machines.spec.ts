@@ -125,6 +125,18 @@ test("the fleet: a real agent shows online with its tags, and filters live in th
       "ascending",
     );
     await expect(mine).toBeVisible();
+
+    // Another owner: tags belong to the old one, so they go; the search and sort stay.
+    const params = () => Object.fromEntries(new URL(page.url()).searchParams);
+    const kept = { q: node, state: "live", sort: "host:asc" };
+    const owner = page.getByLabel("Owner");
+    await owner.selectOption("0");
+    await expect.poll(params).toEqual(kept);
+    await expect(page.getByText("No machines match")).toBeVisible();
+    await owner.selectOption(String(org));
+    await expect.poll(params).toEqual({ ...kept, owner: String(org) });
+    await expect(mine).toBeVisible();
+    await expect(page.getByRole("group", { name: "Filters" })).toBeHidden();
   } finally {
     await agent.stop();
   }
@@ -169,8 +181,18 @@ test("the fleet: no machines yet, and an org you are not in", async ({ page, aut
   await expect(page.getByLabel("Owner")).toHaveValue("0");
 
   await page.goto(`${auth.origin}/app/machines?owner=999999999`);
-  await expect(page.getByText("You are not in this organization")).toBeVisible();
+  const gone = page.getByText("You are not in this organization");
+  await expect(gone).toBeVisible();
   await expect(page.getByRole("alert")).toBeHidden();
+  // The picker names the org rather than claiming Personal, so Personal is a change.
+  await expect(page.getByLabel("Owner")).toHaveValue("999999999");
+  await page.getByLabel("Owner").selectOption("0");
+  await expect(page).toHaveURL(`${auth.origin}/app/machines`);
+  await expect(page.getByText("No machines yet")).toBeVisible();
+  // Your own fleet loaded last; its counts must not stand in for the org you are not in.
+  await page.goBack();
+  await expect(gone).toBeVisible();
+  await expect(page.getByRole("list", { name: "Status" })).toBeHidden();
   await page.getByRole("link", { name: "See your own machines" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/machines`);
   await expect(page.getByText("No machines yet")).toBeVisible();

@@ -123,6 +123,8 @@ function Fleet() {
     () => ({ look: look(), tick: tick() }),
     (key, signal) => everyPage(key.look, MOST, signal),
   );
+  // Not in the org (any more): its last counts and machines must not stay on screen.
+  const gone = () => isStatus(failure(overview())?.error, 404);
   const filtered = () =>
     query().q.trim() !== "" ||
     query().state !== "any" ||
@@ -175,7 +177,7 @@ function Fleet() {
         <Search value={query().q} onInput={(q) => setQuery({ q }, { replace: true })} />
       </div>
       <Show
-        when={shown(overview())}
+        when={!gone() && shown(overview())}
         fallback={
           <Show when={failure(overview())} fallback={<LoadingState label="Loading the fleet…" />}>
             {(failed) =>
@@ -207,11 +209,11 @@ function Fleet() {
           />
         )}
       </Show>
-      <Show when={!isStatus(failure(overview())?.error, 404) && failure(list())}>
+      <Show when={!gone() && failure(list())}>
         {(failed) => <ErrorState title="Could not load machines" error={failed().error} />}
       </Show>
       <Show
-        when={!isStatus(failure(overview())?.error, 404) && shown(list())}
+        when={!gone() && shown(list())}
         fallback={
           <Show when={list().kind === "loading"}>
             <LoadingState label="Loading machines…" />

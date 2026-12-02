@@ -84,7 +84,7 @@ function Keys() {
           )
         }
       </Show>
-      <Show when={shown(overview())}>
+      <Show when={!isStatus(failure(overview())?.error, 404) && shown(overview())}>
         {(found) => (
           <section class={styles.section} aria-label="New key">
             <h2 class={styles.heading}>New key</h2>

@@ -1,4 +1,5 @@
 import { isRecord, sendJson } from "../api";
+import type { Org } from "../orgs/api";
 import {
   bool,
   type Check,
@@ -166,6 +167,28 @@ const createdKey = (value: unknown): value is EnrollmentKey & { enroll_url: stri
 
 /** Who owns the machines on a page: an org, or null for the person's own. */
 export type OwnerId = number | null;
+
+/**
+ * The owner picker's options; 0 is Personal. The org in the URL is always one of them, even
+ * before the orgs load or when the person is not in it, so the picker never claims a different
+ * owner and Personal can still be picked.
+ */
+export function ownerChoices(
+  orgs: readonly Org[] | null,
+  value: OwnerId,
+  ownersOnly: boolean,
+): { value: number; label: string }[] {
+  const choices = [
+    { value: 0, label: "Personal" },
+    ...(orgs ?? [])
+      .filter((org) => !ownersOnly || org.role === "owner" || org.id === value)
+      .map((org) => ({ value: org.id, label: org.name })),
+  ];
+  if (value !== null && !choices.some((choice) => choice.value === value)) {
+    choices.push({ value, label: `Organization ${value}` });
+  }
+  return choices;
+}
 
 const withQuery = (path: string, params: Record<string, string | number | null>) => {
   const kept = Object.entries(params).flatMap(([key, value]) =>

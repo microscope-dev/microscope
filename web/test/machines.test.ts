@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
-import { ago, enrollCommand, everyPage, type Look, parseTags } from "../src/machines/api";
+import {
+  ago,
+  enrollCommand,
+  everyPage,
+  type Look,
+  ownerChoices,
+  parseTags,
+} from "../src/machines/api";
+import type { Org } from "../src/orgs/api";
 
 describe("parseTags", () => {
   test("reads pairs split by commas, trimming around each part", () => {
@@ -98,5 +106,39 @@ describe("everyPage", () => {
     const asked = fleet(10, () => abort.abort());
     await everyPage(look, 100, abort.signal);
     expect(asked).toEqual([""]);
+  });
+});
+
+describe("ownerChoices", () => {
+  const orgs: Org[] = [
+    { id: 7, name: "Acme", base_permission: "read", role: "owner" },
+    { id: 8, name: "Beta", base_permission: "read", role: "member" },
+  ];
+
+  test("lists Personal, then the orgs, leaving out ones the person cannot make keys in", () => {
+    expect(ownerChoices(orgs, null, false).map((each) => each.label)).toEqual([
+      "Personal",
+      "Acme",
+      "Beta",
+    ]);
+    expect(ownerChoices(orgs, null, true).map((each) => each.label)).toEqual(["Personal", "Acme"]);
+    expect(ownerChoices(orgs, 8, true).map((each) => each.label)).toEqual([
+      "Personal",
+      "Acme",
+      "Beta",
+    ]);
+  });
+
+  test("keeps an org that is not in the list, so Personal is still a change", () => {
+    expect(ownerChoices(orgs, 999, false)).toEqual([
+      { value: 0, label: "Personal" },
+      { value: 7, label: "Acme" },
+      { value: 8, label: "Beta" },
+      { value: 999, label: "Organization 999" },
+    ]);
+    expect(ownerChoices(null, 7, false)).toEqual([
+      { value: 0, label: "Personal" },
+      { value: 7, label: "Organization 7" },
+    ]);
   });
 });

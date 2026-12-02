@@ -66,7 +66,7 @@ export function MachinePage(props: { id: number }) {
   return (
     <MachinesFrame title={title()} prefix={<a href="/app/machines">Machines</a>}>
       <Show
-        when={shown(load())}
+        when={!isStatus(failure(load())?.error, 404) && shown(load())}
         fallback={
           <Show when={failure(load())} fallback={<LoadingState label="Loading the machine…" />}>
             {(failed) =>
