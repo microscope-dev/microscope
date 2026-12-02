@@ -987,6 +987,7 @@ pub fn verified_instructions(calls: CallSet) -> Result<Vec<(String, u64)>, BpfEr
         verbose: false,
         follow: true,
         stacks: None,
+        kept_per_second: None,
     };
     let loaded = Loaded::load(&options, BpfOptions::default(), false)?;
     Ok(loaded.verified())

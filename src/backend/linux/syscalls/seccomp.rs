@@ -34,6 +34,37 @@ const AUDIT_ARCH_I386: u32 = 0x4000_0003;
 
 const NUMBER: u32 = 0;
 const ARCH: u32 = 4;
+const ARG0_LO: u32 = 16;
+const ARG0_HI: u32 = 20;
+
+/// High-volume x86-64 syscalls whose first argument (`arg0`) is an fd and that
+/// do not create/duplicate/close fds (so `FdTable` tracking stays intact when
+/// unrelated fds bypass `SECCOMP_RET_TRACE` in the kernel).
+const fn arg0_fd_filterable_x86_64(number: u32) -> bool {
+    matches!(
+        number,
+        0   // read
+        | 1 // write
+        | 5 // fstat
+        | 8 // lseek
+        | 16 // ioctl
+        | 17 // pread64
+        | 18 // pwrite64
+        | 19 // readv
+        | 20 // writev
+        | 44 // sendto
+        | 45 // recvfrom
+        | 46 // sendmsg
+        | 47 // recvmsg
+        | 54 // setsockopt
+        | 55 // getsockopt
+        | 74 // fsync
+        | 75 // fdatasync
+        | 77 // ftruncate
+        | 295 // preadv
+        | 296 // pwritev
+    )
+}
 
 const fn op(code: u16, k: u32) -> Instruction {
     Instruction {
@@ -44,15 +75,43 @@ const fn op(code: u16, k: u32) -> Instruction {
     }
 }
 
-fn traced(program: &mut Vec<Instruction>, numbers: impl Iterator<Item = u32>) {
+fn traced(program: &mut Vec<Instruction>, numbers: impl Iterator<Item = u32>, fd: Option<u32>) {
     for number in numbers {
-        program.push(Instruction {
-            code: JUMP_EQUAL,
-            jt: 0,
-            jf: 1,
-            k: number,
-        });
-        program.push(op(RETURN, RET_TRACE));
+        if let Some(target_fd) = fd
+            && arg0_fd_filterable_x86_64(number)
+        {
+            // If syscall != number, jump over the 6-instruction arg0 fd check.
+            program.push(Instruction {
+                code: JUMP_EQUAL,
+                jt: 0,
+                jf: 6,
+                k: number,
+            });
+            program.push(op(LOAD_WORD, ARG0_HI));
+            program.push(Instruction {
+                code: JUMP_EQUAL,
+                jt: 0,
+                jf: 3,
+                k: 0,
+            });
+            program.push(op(LOAD_WORD, ARG0_LO));
+            program.push(Instruction {
+                code: JUMP_EQUAL,
+                jt: 0,
+                jf: 1,
+                k: target_fd,
+            });
+            program.push(op(RETURN, RET_TRACE));
+            program.push(op(RETURN, RET_ALLOW));
+        } else {
+            program.push(Instruction {
+                code: JUMP_EQUAL,
+                jt: 0,
+                jf: 1,
+                k: number,
+            });
+            program.push(op(RETURN, RET_TRACE));
+        }
     }
 
     program.push(op(RETURN, RET_ALLOW));
@@ -60,7 +119,12 @@ fn traced(program: &mut Vec<Instruction>, numbers: impl Iterator<Item = u32>) {
 
 #[must_use]
 pub fn filter(calls: &CallSet) -> Vec<Instruction> {
-    if calls.is_all() {
+    filter_with_fd(calls, None)
+}
+
+#[must_use]
+pub fn filter_with_fd(calls: &CallSet, fd: Option<u32>) -> Vec<Instruction> {
+    if calls.is_all() && fd.is_none() {
         return vec![op(RETURN, RET_TRACE)];
     }
 
@@ -71,6 +135,7 @@ pub fn filter(calls: &CallSet) -> Vec<Instruction> {
         calls
             .numbers(Abi::X32)
             .map(|number| number | X32_SYSCALL_BIT),
+        None,
     );
 
     x86_64.push(Instruction {
@@ -80,7 +145,7 @@ pub fn filter(calls: &CallSet) -> Vec<Instruction> {
         k: X32_SYSCALL_BIT,
     });
     let mut sixty_four = Vec::new();
-    traced(&mut sixty_four, calls.numbers(Abi::X86_64));
+    traced(&mut sixty_four, calls.numbers(Abi::X86_64), fd);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "filters are far shorter than 4 GiB"
@@ -89,7 +154,7 @@ pub fn filter(calls: &CallSet) -> Vec<Instruction> {
     x86_64.extend(sixty_four);
     x86_64.extend(x32);
     let mut i386 = vec![op(LOAD_WORD, NUMBER)];
-    traced(&mut i386, calls.numbers(Abi::X86_32));
+    traced(&mut i386, calls.numbers(Abi::X86_32), None);
 
     let mut program = vec![
         op(LOAD_WORD, ARCH),
@@ -121,6 +186,11 @@ pub fn filter(calls: &CallSet) -> Vec<Instruction> {
 
 #[must_use]
 pub fn run(program: &[Instruction], arch: u32, number: u32) -> Option<u32> {
+    run_with_arg0(program, arch, number, 0)
+}
+
+#[must_use]
+pub fn run_with_arg0(program: &[Instruction], arch: u32, number: u32, arg0: u64) -> Option<u32> {
     let mut accumulator = 0;
     let mut at = 0;
     loop {
@@ -128,11 +198,18 @@ pub fn run(program: &[Instruction], arch: u32, number: u32) -> Option<u32> {
         at += 1;
         match instruction.code {
             LOAD_WORD => {
-                accumulator = match instruction.k {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "seccomp_data splits 64-bit args into two 32-bit words"
+                )]
+                let value = match instruction.k {
                     NUMBER => number,
                     ARCH => arch,
+                    ARG0_LO => arg0 as u32,
+                    ARG0_HI => (arg0 >> 32) as u32,
                     _ => return None,
                 };
+                accumulator = value;
             }
             JUMP => at += instruction.k as usize,
             JUMP_EQUAL | JUMP_SET => {
@@ -275,6 +352,51 @@ mod tests {
                 };
 
                 prop_assert_eq!(run(&program, arch, number), Some(expected), "{:#x} {:#x}", arch, number);
+            }
+        }
+
+        /// With a single target fd, filterable x86-64 fd-first syscalls trace only
+        /// when arg0 matches that fd (and upper 32 bits are 0), while non-filterable
+        /// lifecycle calls still trace regardless of arg0.
+        #[test]
+        fn fd_filter_traces_only_matching_arg0_for_filterable_calls(
+            target_fd in 0u32..1024,
+            other_fd in 0u64..2048,
+        ) {
+            let calls = calls(&["trace=read,write,close,openat"]);
+            let program = filter_with_fd(&calls, Some(target_fd));
+            check_structure(&program)?;
+
+            // read (0) and write (1) are arg0-fd-filterable.
+            for number in [0u32, 1] {
+                prop_assert_eq!(
+                    run_with_arg0(&program, AUDIT_ARCH_X86_64, number, u64::from(target_fd)),
+                    Some(RET_TRACE),
+                );
+                if other_fd != u64::from(target_fd) {
+                    prop_assert_eq!(
+                        run_with_arg0(&program, AUDIT_ARCH_X86_64, number, other_fd),
+                        Some(RET_ALLOW),
+                    );
+                }
+                // High 32 bits set must not match.
+                prop_assert_eq!(
+                    run_with_arg0(
+                        &program,
+                        AUDIT_ARCH_X86_64,
+                        number,
+                        (1u64 << 32) | u64::from(target_fd),
+                    ),
+                    Some(RET_ALLOW),
+                );
+            }
+
+            // close (3) and openat (257) must always trace so FdTable stays accurate.
+            for number in [3u32, 257] {
+                prop_assert_eq!(
+                    run_with_arg0(&program, AUDIT_ARCH_X86_64, number, other_fd),
+                    Some(RET_TRACE),
+                );
             }
         }
     }

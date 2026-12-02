@@ -11,7 +11,7 @@ use super::{Cuts, Preset, RecordOptions, Stopping};
 use crate::backend::syscall_engines::bpf::{self, BpfOptions, Exceptions, Shed};
 use crate::backend::syscall_engines::capture::SyscallCapture;
 use crate::backend::syscall_engines::stacks::SharedStacks;
-use crate::backend::syscall_engines::{Sink, Target, TraceOptions, ptrace};
+use crate::backend::syscall_engines::{Sink, Target, TraceOptions, proc as proc_syscalls, ptrace};
 use crate::capture::Capture;
 use crate::capture::builder::CaptureBuilder;
 use crate::syscalls::captures::Limits;
@@ -27,6 +27,8 @@ use crate::syscalls::{
 pub enum SyscallLevel {
     Off,
 
+    Sampled,
+
     Counts,
 
     Calls,
@@ -35,7 +37,13 @@ pub enum SyscallLevel {
 }
 
 impl SyscallLevel {
-    pub const ALL: [Self; 4] = [Self::Off, Self::Counts, Self::Calls, Self::Full];
+    pub const ALL: [Self; 5] = [
+        Self::Off,
+        Self::Sampled,
+        Self::Counts,
+        Self::Calls,
+        Self::Full,
+    ];
 
     #[must_use]
     pub const fn of(preset: Preset) -> Self {
@@ -50,6 +58,7 @@ impl SyscallLevel {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Sampled => "sampled",
             Self::Counts => "counts",
             Self::Calls => "calls",
             Self::Full => "full",
@@ -70,7 +79,9 @@ impl std::str::FromStr for SyscallLevel {
         Self::ALL
             .into_iter()
             .find(|level| level.name() == name)
-            .ok_or_else(|| format!("no level {name:?}: choose off, counts, calls, or full"))
+            .ok_or_else(|| {
+                format!("no level {name:?}: choose off, sampled, counts, calls, or full")
+            })
     }
 }
 
@@ -80,6 +91,8 @@ pub enum SyscallEngine {
     Bpf,
 
     Ptrace,
+
+    Proc,
 }
 
 impl SyscallEngine {
@@ -88,6 +101,7 @@ impl SyscallEngine {
         match self {
             Self::Bpf => "bpf",
             Self::Ptrace => "ptrace",
+            Self::Proc => "proc",
         }
     }
 }
@@ -99,7 +113,8 @@ impl std::str::FromStr for SyscallEngine {
         match name {
             "bpf" => Ok(Self::Bpf),
             "ptrace" => Ok(Self::Ptrace),
-            _ => Err(format!("no engine {name:?}: choose bpf or ptrace")),
+            "proc" => Ok(Self::Proc),
+            _ => Err(format!("no engine {name:?}: choose bpf, ptrace, or proc")),
         }
     }
 }
@@ -158,28 +173,24 @@ impl SyscallOptions {
             );
         }
 
-        if self.kept_per_second.is_some() {
-            if self.engine == SyscallEngine::Ptrace {
-                return Err(
-                    "without BPF, system calls are traced with ptrace, which cannot cap the calls \
-                     it keeps"
-                        .to_owned(),
-                );
-            }
-
-            if self.level < SyscallLevel::Calls {
-                return Err(format!(
-                    "--syscalls {} keeps only failed and slow calls, already capped at \
-                     {KEPT_PER_SECOND} a second; cap calls or full",
-                    self.level
-                ));
-            }
+        if self.kept_per_second.is_some() && self.level < SyscallLevel::Calls {
+            return Err(format!(
+                "--syscalls {} keeps only failed and slow calls, already capped at \
+                 {KEPT_PER_SECOND} a second; cap calls or full",
+                self.level
+            ));
         }
 
         Ok(())
     }
 
     pub fn resolve(&mut self, stopping: Stopping) -> Result<Option<String>, String> {
+        if self.level == SyscallLevel::Sampled {
+            self.engine = SyscallEngine::Proc;
+            self.check()?;
+            return Ok(None);
+        }
+
         self.engine = SyscallEngine::Bpf;
         self.check()?;
         if self.level == SyscallLevel::Off {
@@ -231,6 +242,21 @@ impl SyscallOptions {
         }
 
         calls
+    }
+
+    pub(super) fn single_fd(&self) -> Option<u32> {
+        let (_, filter) = self.filter.as_ref()?;
+        if !filter.paths.is_empty() {
+            return None;
+        }
+        let fds = filter.fds.as_ref()?;
+        if fds.len() != 1 {
+            return None;
+        }
+        fds.iter()
+            .next()
+            .copied()
+            .and_then(|fd| u32::try_from(fd).ok())
     }
 
     pub(super) fn settings(&self) -> Vec<(&'static str, String)> {
@@ -371,6 +397,7 @@ impl SharedBpfEngine {
             verbose: false,
             follow: true,
             stacks: Some(SharedStacks::default()),
+            kept_per_second: None,
         };
         let engine = BpfOptions {
             count_only: true,
@@ -624,7 +651,10 @@ impl SyscallTrace {
                 dump: 4096,
                 elements: 64,
             },
-            SyscallLevel::Off | SyscallLevel::Counts | SyscallLevel::Calls => Limits::default(),
+            SyscallLevel::Off
+            | SyscallLevel::Sampled
+            | SyscallLevel::Counts
+            | SyscallLevel::Calls => Limits::default(),
         };
 
         let streams = level >= SyscallLevel::Calls;
@@ -638,6 +668,7 @@ impl SyscallTrace {
             verbose: level == SyscallLevel::Full,
             follow,
             stacks: Some(SharedStacks::default()),
+            kept_per_second: options.kept_per_second,
         };
         let engine = BpfOptions {
             count_only: !streams,
@@ -711,7 +742,15 @@ impl SyscallTrace {
             watched,
         };
 
-        let engine = (options.engine == SyscallEngine::Bpf).then_some(engine);
+        let engine = match options.engine {
+            SyscallEngine::Bpf => RunEngine::Bpf(engine),
+            SyscallEngine::Ptrace => RunEngine::Ptrace,
+            SyscallEngine::Proc => RunEngine::Proc {
+                interval: recording
+                    .snapshots
+                    .unwrap_or(proc_syscalls::DEFAULT_INTERVAL),
+            },
+        };
         let shared_bpf = options.shared_bpf.clone();
         let thread = std::thread::Builder::new()
             .name("microscope-record-syscalls".into())
@@ -741,7 +780,7 @@ impl SyscallTrace {
 
     pub(super) fn rungs(&self) -> Vec<Rung> {
         let mut rungs = Vec::new();
-        if self.engine == SyscallEngine::Ptrace {
+        if self.engine != SyscallEngine::Bpf {
             return rungs;
         }
 
@@ -842,20 +881,26 @@ fn names_files(call: SyscallId) -> bool {
     })
 }
 
+enum RunEngine {
+    Bpf(BpfOptions),
+    Ptrace,
+    Proc { interval: Duration },
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "dispatches held, single-PID, and multi-PID traces across shared and standalone BPF engines"
+    reason = "dispatches held, single-PID, and multi-PID traces across BPF, ptrace, and proc engines"
 )]
 fn run(
     traced: Traced,
-    bpf: Option<BpfOptions>,
+    engine: RunEngine,
     shared_bpf: Option<SharedBpfEngine>,
     trace: &TraceOptions,
     stop: &AtomicBool,
     sink: &mut Held,
 ) -> Result<(), String> {
-    let ended = match (traced, bpf) {
-        (Traced::Held(pid), Some(engine)) => {
+    let ended = match (traced, engine) {
+        (Traced::Held(pid), RunEngine::Bpf(engine)) => {
             if let Some(shared) = shared_bpf {
                 let mut guard = shared.engine.lock().unwrap_or_else(PoisonError::into_inner);
                 if guard
@@ -883,7 +928,7 @@ fn run(
                 bpf::trace_held(pid, trace, engine, stop, sink).map_err(|error| error.to_string())
             }
         }
-        (Traced::Running(pid), Some(engine)) => {
+        (Traced::Running(pid), RunEngine::Bpf(engine)) => {
             if let Some(shared) = shared_bpf {
                 let mut guard = shared.engine.lock().unwrap_or_else(PoisonError::into_inner);
                 if guard
@@ -912,7 +957,7 @@ fn run(
                     .map_err(|error| error.to_string())
             }
         }
-        (Traced::RunningMany { pids, .. }, Some(engine)) => {
+        (Traced::RunningMany { pids, .. }, RunEngine::Bpf(engine)) => {
             if let Some(shared) = shared_bpf {
                 let mut guard = shared.engine.lock().unwrap_or_else(PoisonError::into_inner);
                 if guard
@@ -941,17 +986,17 @@ fn run(
                     .map_err(|error| error.to_string())
             }
         }
-        (Traced::Held(pid), None) => {
+        (Traced::Held(pid), RunEngine::Ptrace) => {
             ptrace::trace_held(pid, trace, stop, sink).map_err(|error| error.to_string())
         }
-        (Traced::Running(pid), None) => {
+        (Traced::Running(pid), RunEngine::Ptrace) => {
             let tree = std::iter::once(pid)
                 .chain(crate::backend::perf::descendants(pid))
                 .collect();
             ptrace::trace(Target::Attach(tree), trace, stop, sink)
                 .map_err(|error| error.to_string())
         }
-        (Traced::RunningMany { pids, follow }, None) => {
+        (Traced::RunningMany { pids, follow }, RunEngine::Ptrace) => {
             let mut tree = Vec::new();
             for pid in pids {
                 tree.push(pid);
@@ -961,6 +1006,12 @@ fn run(
             }
             ptrace::trace(Target::Attach(tree), trace, stop, sink)
                 .map_err(|error| error.to_string())
+        }
+        (Traced::Held(pid) | Traced::Running(pid), RunEngine::Proc { interval }) => {
+            return proc_syscalls::sample_running(&[pid], interval, trace, stop, sink);
+        }
+        (Traced::RunningMany { pids, .. }, RunEngine::Proc { interval }) => {
+            return proc_syscalls::sample_running(&pids, interval, trace, stop, sink);
         }
     };
 

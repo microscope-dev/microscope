@@ -190,6 +190,8 @@ pub enum Hold {
     Behind,
 
     Ended,
+
+    Budget,
 }
 
 /// Bitmask of active pause reasons (`Hold`); sampling stays disabled until all holders release.
@@ -852,7 +854,7 @@ impl Events {
 
     pub fn hold(&self, who: Hold, held: bool) {
         debug_assert!(
-            who == Hold::Snapshot,
+            matches!(who, Hold::Snapshot | Hold::Budget),
             "{who:?} is held by the events themselves"
         );
         let mut gate = self

@@ -8,6 +8,8 @@ mod modules;
 mod off_cpu;
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use rayon::prelude::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -242,6 +244,47 @@ struct Located {
 
 const LOCATED_KEPT: usize = 4;
 
+struct PreUnwound {
+    frames: Vec<SampledFrame>,
+    end: StackEnd,
+    modules: Arc<ModuleIndex>,
+}
+
+const PARALLEL_UNWIND_THRESHOLD: usize = 16;
+
+const fn classify_stack_end(
+    end: StackEnd,
+    sample: &decode::Sample<'_>,
+    stack_bytes: u64,
+) -> StackEnd {
+    match end {
+        StackEnd::Truncated(Truncation::StackCopyExhausted, module) => {
+            let reason = if sample.stack_asked < stack_bytes {
+                Truncation::StackShortened
+            } else if (sample.stack.len() as u64) < sample.stack_asked {
+                Truncation::Unreadable
+            } else {
+                Truncation::StackCopyExhausted
+            };
+            StackEnd::Truncated(reason, module)
+        }
+        end => end,
+    }
+}
+
+fn unwind_with_modules(
+    modules: &Arc<ModuleIndex>,
+    rules: &mut FrameRules,
+    state: SampledState<'_>,
+    sample: &decode::Sample<'_>,
+    limit: usize,
+    stack_bytes: u64,
+    frames: &mut Vec<SampledFrame>,
+) -> StackEnd {
+    let end = unwind_sample_into(&**modules, rules, state, limit, frames);
+    classify_stack_end(end, sample, stack_bytes)
+}
+
 /// Controls whether probe control blocks are discovered ahead of record ingestion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Loads {
@@ -327,6 +370,7 @@ pub struct Processor {
     pool_began: std::time::Duration,
 
     thread_changes: u64,
+    samples_recorded: u64,
 
     processed: u64,
     cut: Cut,
@@ -356,6 +400,8 @@ pub struct Processor {
     exact_pids: Option<BTreeSet<Pid>>,
 
     stack_bytes: u64,
+    parallel_modules: Vec<(Pid, Arc<ModuleIndex>)>,
+    parallel_results: Vec<Option<PreUnwound>>,
 }
 
 impl Processor {
@@ -400,6 +446,7 @@ impl Processor {
             collection: std::time::Duration::ZERO,
             pool_began: crate::pool::cpu(),
             thread_changes: 0,
+            samples_recorded: 0,
             processed: 0,
             cut: Cut::Whole,
             tasks_of: None,
@@ -419,6 +466,8 @@ impl Processor {
             paired_bytes: Vec::new(),
             exact_pids: None,
             stack_bytes: 0,
+            parallel_modules: Vec::new(),
+            parallel_results: Vec::new(),
         }
     }
 
@@ -480,14 +529,55 @@ impl Processor {
         self.fixed_period = Some(period);
     }
 
-    pub fn call_sites(&mut self, path: &std::path::Path) -> Option<Sites> {
-        use std::os::unix::fs::MetadataExt;
+    pub fn call_sites_for_process(
+        &mut self,
+        path: &std::path::Path,
+        pid: Option<u32>,
+    ) -> Option<Sites> {
         let _span = crate::span!("record call sites");
-        let data = object::ReadCache::new(std::fs::File::open(path).ok()?);
-        let file = object::File::parse(&data).ok()?;
-        if object::Object::section_by_name(&file, ".interp").is_some() {
+        let (mut combined, dynamic, first_missing) = self.scan_object_call_sites(path)?;
+        if !combined.keep_the_chain() {
+            return Some(Sites::Static(combined, first_missing));
+        }
+        if !dynamic {
+            return Some(Sites::Static(combined, None));
+        }
+
+        let Some(pid) = pid else {
+            return Some(Sites::Dynamic);
+        };
+
+        let canonical_main = std::fs::canonicalize(path).ok();
+        let libs = mapped_executable_paths(pid);
+        if libs.is_empty() {
             return Some(Sites::Dynamic);
         }
+
+        for lib in libs {
+            if canonical_main.as_ref().is_some_and(|main| main == &lib) {
+                continue;
+            }
+            let Some((sites, _, missing)) = self.scan_object_call_sites(&lib) else {
+                return Some(Sites::Dynamic);
+            };
+            combined.kept = combined.kept.saturating_add(sites.kept);
+            combined.not_kept = combined.not_kept.saturating_add(sites.not_kept);
+            if !sites.keep_the_chain() {
+                return Some(Sites::Static(combined, missing));
+            }
+        }
+
+        Some(Sites::Static(combined, None))
+    }
+
+    fn scan_object_call_sites(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Option<(super::frame_pointers::CallSites, bool, Option<String>)> {
+        use std::os::unix::fs::MetadataExt;
+        let data = object::ReadCache::new(std::fs::File::open(path).ok()?);
+        let file = object::File::parse(&data).ok()?;
+        let dynamic = object::Object::section_by_name(&file, ".interp").is_some();
 
         let inode = std::fs::metadata(path).ok()?.ino();
         let image = self.image(path.to_owned(), path, Some(inode), false);
@@ -503,10 +593,49 @@ impl Processor {
                         .unwrap_or_else(|| symbol.name().to_owned())
                 })
         });
-
-        Some(Sites::Static(sites, function))
+        Some((sites, dynamic, function))
     }
+}
 
+fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    for line in text.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(_range) = fields.next() else {
+            continue;
+        };
+        let Some(perms) = fields.next() else {
+            continue;
+        };
+        if perms.as_bytes().get(2).is_none_or(|&b| b != b'x') {
+            continue;
+        }
+        let Some(_offset) = fields.next() else {
+            continue;
+        };
+        let Some(_dev) = fields.next() else {
+            continue;
+        };
+        let Some(_inode) = fields.next() else {
+            continue;
+        };
+        let Some(path) = fields.next() else {
+            continue;
+        };
+        if path.starts_with('/')
+            && !path.ends_with(" (deleted)")
+            && let Ok(canonical) = std::fs::canonicalize(path)
+        {
+            seen.insert(canonical);
+        }
+    }
+    seen.into_iter().collect()
+}
+
+impl Processor {
     pub fn program_v8_layout(
         &mut self,
         path: &std::path::Path,
@@ -771,12 +900,58 @@ impl Processor {
     ) -> Option<u64> {
         let record = |index| record_at(records, index);
         let mut stopped = None;
-        for &(time, index) in order {
+        let mut pos = 0;
+        while let Some(&(time, index)) = order.get(pos) {
             let at = record(index);
             let pair = pairs.get(&index).map(|&(key, pair)| (key, record(pair)));
             if stopped.is_some() || watermark.is_some_and(|watermark| time > watermark) {
                 self.held.extend(pair.map(|(_, pair)| pair));
                 self.held.push(at);
+                pos += 1;
+                continue;
+            }
+
+            // Detect a contiguous run of `Sample` records up to `watermark`
+            // so their DWARF stack unwinds can run in parallel across the
+            // worker pool while module mappings stay immutable.
+            if self.repeats.is_none()
+                && let Some(run_end) =
+                    self.sample_run_end(order, pos, records, batches, outputs, watermark)
+                && run_end - pos >= PARALLEL_UNWIND_THRESHOLD
+                && let Some(run) = order.get(pos..run_end)
+            {
+                let mut preunwound = std::mem::take(&mut self.parallel_results);
+                self.unwind_sample_run(run, records, batches, outputs, &mut preunwound);
+                for (&(sample_time, sample_index), pre) in run.iter().zip(preunwound.iter_mut()) {
+                    let pre = pre.take();
+                    let sample_at = record(sample_index);
+                    let sample_pair = pairs
+                        .get(&sample_index)
+                        .map(|&(key, pair)| (key, record(pair)));
+                    if stopped.is_some() {
+                        self.held.extend(sample_pair.map(|(_, pair)| pair));
+                        self.held.push(sample_at);
+                        continue;
+                    }
+                    self.paired = sample_pair.and_then(|(key, pair)| {
+                        let data = self.output_data(batches.record(pair), outputs)?;
+                        Some((key, data))
+                    });
+                    if let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_with_period(
+                        batches.record(sample_at),
+                        outputs,
+                        self.fixed_period,
+                    ) {
+                        self.process_sample_record(sample, pre);
+                    }
+                    if self.stopped.is_some() {
+                        self.held.extend(sample_pair.map(|(_, pair)| pair));
+                        self.held.push(sample_at);
+                        stopped = Some(sample_time);
+                    }
+                }
+                self.parallel_results = preunwound;
+                pos = run_end;
                 continue;
             }
 
@@ -796,6 +971,7 @@ impl Processor {
                 self.held.push(at);
                 stopped = Some(time);
             }
+            pos += 1;
         }
 
         let Some(time) = stopped else {
@@ -803,6 +979,167 @@ impl Processor {
         };
         let before = time.saturating_sub(1);
         Some(watermark.map_or(before, |watermark| watermark.min(before)))
+    }
+
+    fn sample_run_end(
+        &self,
+        order: &[(u64, usize)],
+        start: usize,
+        records: &[RecordAt],
+        batches: &Batches,
+        outputs: &[u64],
+        watermark: Option<u64>,
+    ) -> Option<usize> {
+        let mut end = start;
+        while let Some(&(time, index)) = order.get(end) {
+            if watermark.is_some_and(|wm| time > wm) {
+                break;
+            }
+            let at = record_at(records, index);
+            match decode::next_with_period(batches.record(at), outputs, self.fixed_period) {
+                Some(Ok((decode::Record::Sample(_), _))) => end += 1,
+                _ => break,
+            }
+        }
+        (end > start).then_some(end)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn unwind_sample_run(
+        &mut self,
+        run: &[(u64, usize)],
+        records: &[RecordAt],
+        batches: &Batches,
+        outputs: &[u64],
+        out: &mut Vec<Option<PreUnwound>>,
+    ) {
+        self.parallel_modules.clear();
+        for &(_, index) in run {
+            let at = record_at(records, index);
+            if let Some(Ok((decode::Record::Sample(sample), _))) =
+                decode::next_with_period(batches.record(at), outputs, self.fixed_period)
+            {
+                if let Some(allowed) = &self.exact_pids
+                    && !allowed.contains(&sample.pid)
+                {
+                    continue;
+                }
+                if !self
+                    .parallel_modules
+                    .iter()
+                    .any(|(pid, _)| *pid == sample.pid)
+                {
+                    let index = self
+                        .processes
+                        .entry(sample.pid)
+                        .or_default()
+                        .mapped
+                        .index(&self.images);
+                    self.parallel_modules.push((sample.pid, index));
+                }
+            }
+        }
+
+        let pid_modules = &self.parallel_modules;
+        let fixed_period = self.fixed_period;
+        let limit = self.limit;
+        let stack_bytes = self.stack_bytes;
+        let exact_pids = self.exact_pids.as_ref();
+
+        let unwind_one = |scratch: &mut (
+            Vec<(crate::unwind::DwarfRegister, u64)>,
+            Vec<u64>,
+            FrameRules,
+        ),
+                          &(_, index): &(u64, usize)|
+         -> Option<PreUnwound> {
+            let at = record_at(records, index);
+            let Some(Ok((decode::Record::Sample(sample), _))) =
+                decode::next_with_period(batches.record(at), outputs, fixed_period)
+            else {
+                return None;
+            };
+            if let Some(allowed) = exact_pids
+                && !allowed.contains(&sample.pid)
+            {
+                return None;
+            }
+            let modules = Arc::clone(&pid_modules.iter().find(|(pid, _)| *pid == sample.pid)?.1);
+            let (registers, chain, rules) = scratch;
+            registers.clear();
+            registers.extend(
+                decode::DWARF_REGISTERS
+                    .iter()
+                    .copied()
+                    .zip(sample.registers.iter()),
+            );
+            chain.clear();
+            chain.extend(sample.user_chain());
+            let mut frames = Vec::new();
+            let end = unwind_with_modules(
+                &modules,
+                rules,
+                SampledState {
+                    registers,
+                    stack: sample.stack,
+                    chain,
+                },
+                &sample,
+                limit,
+                stack_bytes,
+                &mut frames,
+            );
+            Some(PreUnwound {
+                frames,
+                end,
+                modules,
+            })
+        };
+
+        out.clear();
+        let installed = crate::pool::install(|| {
+            run.par_iter()
+                .map_init(
+                    || {
+                        (
+                            Vec::with_capacity(decode::DWARF_REGISTERS.len()),
+                            Vec::new(),
+                            FrameRules::default(),
+                        )
+                    },
+                    unwind_one,
+                )
+                .collect_into_vec(out);
+        });
+        if installed.is_err() {
+            let mut scratch = (
+                Vec::with_capacity(decode::DWARF_REGISTERS.len()),
+                Vec::new(),
+                FrameRules::default(),
+            );
+            out.extend(run.iter().map(|item| unwind_one(&mut scratch, item)));
+        }
+    }
+
+    fn process_sample_record(
+        &mut self,
+        sample: decode::Sample<'_>,
+        preunwound: Option<PreUnwound>,
+    ) {
+        if let Some(allowed) = &self.exact_pids
+            && !allowed.contains(&sample.pid)
+        {
+            return;
+        }
+        let time = sample.time;
+        self.account_before(time);
+        self.map_lost_before(time);
+        if time < self.latest.max(self.processed_to) {
+            self.builder.count(AccountKind::LateRecords as u32, 1);
+        }
+        self.latest = self.latest.max(time);
+        self.first = Some(self.first.map_or(time, |first| first.min(time)));
+        self.sample_inner(&sample, preunwound);
     }
 
     fn output_drained(
@@ -1913,6 +2250,12 @@ impl Processor {
     }
 
     fn sample(&mut self, sample: &decode::Sample<'_>) {
+        self.sample_inner(sample, None);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn sample_inner(&mut self, sample: &decode::Sample<'_>, preunwound: Option<PreUnwound>) {
+        self.samples_recorded = self.samples_recorded.saturating_add(1);
         let kernel = self.kernel_leaf(sample);
         let time = sample.time.cast_signed();
         let thread = self.thread(sample.pid, sample.tid, time);
@@ -1948,7 +2291,23 @@ impl Processor {
             .count(AccountKind::StackBytes as u32, sample.stack.len() as u64);
 
         let mut scratch = std::mem::take(&mut self.scratch);
-        let (mut end, mut modules) = self.unwind(sample, &mut scratch.frames);
+        let (mut end, mut modules) = match preunwound {
+            Some(pre) => {
+                let current = self
+                    .processes
+                    .entry(sample.pid)
+                    .or_default()
+                    .mapped
+                    .index(&self.images);
+                if Arc::ptr_eq(&current, &pre.modules) {
+                    scratch.frames = pre.frames;
+                    (pre.end, pre.modules)
+                } else {
+                    self.unwind(sample, &mut scratch.frames)
+                }
+            }
+            None => self.unwind(sample, &mut scratch.frames),
+        };
         if self.refresh_perf_map(sample, &scratch.frames, &mut scratch.addresses) {
             (end, modules) = self.unwind(sample, &mut scratch.frames);
         }
@@ -2825,6 +3184,10 @@ impl Processor {
         self.ingesting.saturating_add(self.collection)
     }
 
+    pub const fn samples_recorded(&self) -> u64 {
+        self.samples_recorded
+    }
+
     pub const fn collection_cpu(&mut self, total: std::time::Duration) {
         self.collection = total;
     }
@@ -3349,7 +3712,6 @@ mod tests {
 
     #[test]
     fn the_recorder_cpu_counts_the_loaders_and_every_other_thread() {
-        use rayon::prelude::*;
         let processor = Processor::new(DebugFileSearch::default(), 64);
         let burn = |_| {
             let began = thread_cpu();
@@ -4619,5 +4981,73 @@ mod tests {
         let capture = recorded(Some("executions")).finish();
         assert_eq!(weights(&capture), [30, 70, 100]);
         assert_eq!(capture.account(AccountKind::SampledCpu as u32), 0);
+    }
+
+    #[test]
+    fn parallel_sample_run_matches_sequential_ingestion() {
+        const COUNT: u64 = 40;
+        let mut batched = Processor::new(DebugFileSearch::default(), 64);
+        let mut batch = Vec::new();
+        for i in 0..COUNT {
+            batch.extend(bare_sample(10_000 + i * 1_000));
+        }
+        batched.ingest(&batch, Some(100_000));
+        assert_eq!(batched.samples_recorded(), COUNT);
+
+        let mut sequential = Processor::new(DebugFileSearch::default(), 64);
+        for i in 0..COUNT {
+            let one = bare_sample(10_000 + i * 1_000);
+            sequential.ingest(&one, Some(100_000));
+        }
+        assert_eq!(sequential.samples_recorded(), COUNT);
+
+        let par = batched.finish();
+        let seq = sequential.finish();
+        assert_eq!(par.samples.len(), seq.samples.len());
+        assert_eq!(par.samples.len(), usize::try_from(COUNT).unwrap());
+        let par_pairs: Vec<_> = par
+            .samples
+            .iter()
+            .map(|s| (s.time.get(), s.weight.get(), s.stack.get()))
+            .collect();
+        let seq_pairs: Vec<_> = seq
+            .samples
+            .iter()
+            .map(|s| (s.time.get(), s.weight.get(), s.stack.get()))
+            .collect();
+        assert_eq!(par_pairs, seq_pairs);
+    }
+
+    #[test]
+    fn mapped_executable_paths_discovers_shared_libraries_for_self() {
+        let pid = std::process::id();
+        let paths = mapped_executable_paths(pid);
+        assert!(
+            paths.iter().any(|path| path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.contains(".so"))),
+            "expected at least one mapped shared library in /proc/{pid}/maps, got {paths:?}"
+        );
+
+        // Spawn a tiny dynamically linked child parked on stdin so we test
+        // `call_sites_for_process(..., Some(child_pid))` without scanning the
+        // multi-hundred-MB debug test binary.
+        let probe_bin = std::path::Path::new("/bin/sh");
+        if probe_bin.exists()
+            && let Ok(mut child) = std::process::Command::new(probe_bin)
+                .args(["-c", "read _"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        {
+            let child_pid = child.id();
+            let mut processor = Processor::new(DebugFileSearch::default(), 64);
+            let _ = processor.call_sites_for_process(probe_bin, None);
+            let _ = processor.call_sites_for_process(probe_bin, Some(child_pid));
+            drop(child.stdin.take());
+            let _ = child.wait();
+        }
     }
 }
