@@ -639,6 +639,51 @@ fn the_launcher_starts_a_program_and_starts_over_when_it_ends() {
 }
 
 #[test]
+fn a_page_is_answered_while_its_launch_loads() {
+    let web = Web::start(&[]);
+    let mut page = web.control();
+
+    // The hub answers the list itself, at once, while loading takes the session a while; a
+    // page whose loop waited on the load would hear neither until the program was loaded.
+    let launch = page.send("launch", json!({"program": fixture("basic")}));
+    let list = page.send("microscope/breakpoints", json!({"functions": []}));
+    while !page.responses.contains_key(&u64::from(list)) {
+        page.pump();
+        assert!(
+            !page.responses.contains_key(&u64::from(launch)),
+            "the launch was answered first"
+        );
+    }
+    assert_eq!(page.answer(launch)["success"], true);
+}
+
+#[test]
+fn every_page_hears_that_a_continued_program_runs() {
+    let web = Web::start(&[&fixture("basic")]);
+    let mut page = web.control();
+    let mut viewer = web.page(&web.view.clone());
+    let (thread, _) = page.stop_in("breakpoint_target");
+    viewer.event("stopped", |_| true);
+
+    // DAP sends no event for a continue a client asked for, but every page must know the
+    // program runs, until it stops at the second call.
+    page.ok("continue", json!({"threadId": thread}));
+    viewer.events.clear();
+    loop {
+        viewer.pump();
+        let names: Vec<_> = viewer.events.iter().map(|event| &event["event"]).collect();
+        assert!(
+            !names.contains(&&json!("stopped")),
+            "the program stopped again before it was said to run: {names:?}"
+        );
+        if names.contains(&&json!("continued")) {
+            break;
+        }
+    }
+    viewer.event("stopped", |_| true);
+}
+
+#[test]
 fn breakpoints_a_controller_sets_reach_every_page_and_new_ones() {
     let web = Web::start(&[]);
     let mut control = web.control();

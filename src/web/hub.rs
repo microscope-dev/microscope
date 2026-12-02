@@ -331,7 +331,10 @@ impl Hub {
                 command,
                 arguments,
             } if command == "launch" || command == "attach" => {
-                self.start(client, id, &command, arguments).await;
+                // A load can take seconds and the events it raises fill the page's
+                // queue, so the page's loop must go on reading and sending meanwhile.
+                let hub = self.clone();
+                tokio::spawn(async move { hub.start(client, id, &command, arguments).await });
             }
             FromPage::Request {
                 id,
@@ -487,6 +490,23 @@ fn route(state: &mut State, message: Outgoing) {
             result,
             binary,
         } => {
+            // DAP has no `continued` event for a continue the client asked for; its
+            // answer says so. Pages that did not ask need to hear it all the same.
+            if command == "continue"
+                && let Ok(body) = &result
+            {
+                state.status = Status::Running;
+                state.stop = Value::Null;
+                let all = body
+                    .get("allThreadsContinued")
+                    .cloned()
+                    .unwrap_or(Value::Bool(true));
+                broadcast(
+                    state,
+                    &event("continued", &json!({"allThreadsContinued": all})),
+                );
+            }
+
             let Some(route) = request_seq
                 .as_u64()
                 .and_then(|seq| state.routes.remove(&seq))
