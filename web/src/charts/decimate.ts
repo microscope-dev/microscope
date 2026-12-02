@@ -1,0 +1,158 @@
+/**
+ * Min-max decimation for line charts. Points in the visible window are bucketed by pixel
+ * column, and each column keeps its first, lowest, highest, and last point in x order. A
+ * column's on-screen envelope is exactly its min and max, so no spike can vanish however many
+ * points share a pixel. NaN y values are gaps; they survive so the line breaks there.
+ *
+ * LTTB is deliberately not used: it picks points by triangle area and can drop a one-sample
+ * spike, which is the exact thing profilers need to see.
+ */
+
+export interface Decimated {
+  /** Pixel column of each kept point, or the raw x when nothing was merged. */
+  xs: Float64Array;
+  ys: Float64Array;
+  length: number;
+  /** True when points were merged into columns; xs then hold column indexes. */
+  merged: boolean;
+}
+
+/** First index whose x is >= value, in sorted xs. */
+export function lowerBound(xs: ArrayLike<number>, value: number, from = 0, to = xs.length): number {
+  let lo = from;
+  let hi = to;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((xs[mid] ?? 0) < value) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/** First index whose x is > value, in sorted xs. */
+export function upperBound(xs: ArrayLike<number>, value: number, from = 0, to = xs.length): number {
+  let lo = from;
+  let hi = to;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if ((xs[mid] ?? 0) <= value) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/**
+ * The points to draw for x in [x0, x1] across `columns` pixel columns, plus one point on each
+ * side so the line runs off the edges. xs must be sorted ascending.
+ */
+export function decimate(
+  xs: ArrayLike<number>,
+  ys: ArrayLike<number>,
+  x0: number,
+  x1: number,
+  columns: number,
+): Decimated {
+  const start = Math.max(0, lowerBound(xs, x0) - 1);
+  const end = Math.min(xs.length, upperBound(xs, x1) + 1);
+  const count = end - start;
+  const width = Math.max(1, Math.floor(columns));
+
+  // Merge once there is more than one point per two columns; below that, lines are cheap.
+  if (count * 2 <= width || x1 <= x0) {
+    const outX = new Float64Array(Math.max(0, count));
+    const outY = new Float64Array(Math.max(0, count));
+    for (let at = 0; at < count; at += 1) {
+      outX[at] = xs[start + at] ?? 0;
+      outY[at] = ys[start + at] ?? Number.NaN;
+    }
+    return { xs: outX, ys: outY, length: Math.max(0, count), merged: false };
+  }
+
+  // At most four points per column plus a gap marker on each side.
+  const outX = new Float64Array(width * 6 + 8);
+  const outY = new Float64Array(width * 6 + 8);
+  let length = 0;
+  const push = (column: number, y: number) => {
+    outX[length] = column;
+    outY[length] = y;
+    length += 1;
+  };
+
+  const scale = width / (x1 - x0);
+  let column = Number.NaN;
+  let first = 0;
+  let last = 0;
+  let min = 0;
+  let max = 0;
+  let firstY = 0;
+  let lastY = 0;
+  let minY = 0;
+  let maxY = 0;
+  let open = false;
+
+  const flush = () => {
+    if (!open) {
+      return;
+    }
+    // Emit the column's points in x order without repeats: first, then min and max in the
+    // order they occurred, then last.
+    push(column, firstY);
+    const [early, earlyY, late, lateY] =
+      min < max ? [min, minY, max, maxY] : [max, maxY, min, minY];
+    if (early !== first) {
+      push(column, earlyY);
+    }
+    if (late !== early && late !== first) {
+      push(column, lateY);
+    }
+    if (last !== late && last !== early && last !== first) {
+      push(column, lastY);
+    }
+    open = false;
+  };
+
+  for (let index = start; index < end; index += 1) {
+    const x = xs[index] ?? 0;
+    const y = ys[index] ?? Number.NaN;
+    // Points just outside the window land in the column beyond each edge.
+    const at = Math.min(width, Math.max(-1, Math.floor((x - x0) * scale)));
+    if (Number.isNaN(y)) {
+      flush();
+      push(at, Number.NaN);
+      column = Number.NaN;
+      continue;
+    }
+    if (!open || at !== column) {
+      flush();
+      column = at;
+      first = index;
+      last = index;
+      min = index;
+      max = index;
+      firstY = y;
+      lastY = y;
+      minY = y;
+      maxY = y;
+      open = true;
+      continue;
+    }
+    last = index;
+    lastY = y;
+    if (y < minY) {
+      min = index;
+      minY = y;
+    }
+    if (y > maxY) {
+      max = index;
+      maxY = y;
+    }
+  }
+  flush();
+  return { xs: outX, ys: outY, length, merged: true };
+}

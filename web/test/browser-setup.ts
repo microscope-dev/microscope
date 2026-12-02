@@ -1,3 +1,6 @@
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/jetbrains-mono/400.css";
 import "../src/styles/palette.css";
 import "../src/styles/semantic.css";
 import "../src/styles/density.css";
