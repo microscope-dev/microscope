@@ -491,6 +491,15 @@ impl Walk<'_> {
                     .iter()
                     .try_fold(1_u64, |total, count| total.checked_mul(*count));
                 let total = total.ok_or_else(|| format!("`{path}`: the array is too large"))?;
+                // Each outer dimension adds a list per row, even when an
+                // inner one is empty, as in `[[u8; 0]; 1 << 30]`.
+                let mut rows = 1_u64;
+                let mut lists = 0_u64;
+                for count in counts.iter().take(counts.len().saturating_sub(1)) {
+                    rows = rows.saturating_mul(*count);
+                    lists = lists.saturating_add(rows);
+                }
+                self.count(path, lists)?;
                 self.sequence(children, total, Some(&counts), path, depth)
                     .await
             }

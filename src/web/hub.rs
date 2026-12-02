@@ -186,9 +186,16 @@ impl Hub {
         // that fails is answered at once. The session takes requests in
         // order, so once this is answered, `loaded` holds any failure.
         let probe = self.ask("cancel", json!({})).await?;
-        let _ = probe.await;
-        if let Ok(Err(message)) = loaded.try_recv() {
-            return Err(anyhow!(message));
+        // Only that it was answered matters, not what it said.
+        let _ = probe
+            .await
+            .map_err(|_| anyhow!("the debug session ended while loading"))?;
+        match loaded.try_recv() {
+            Ok(Err(message)) => return Err(anyhow!(message)),
+            Err(oneshot::error::TryRecvError::Closed) => {
+                return Err(anyhow!("the debug session ended while loading"));
+            }
+            Ok(Ok(_)) | Err(oneshot::error::TryRecvError::Empty) => {}
         }
 
         self.with(|state| state.status = Status::Loaded);
@@ -379,9 +386,12 @@ fn route(state: &mut State, message: Outgoing) {
             };
 
             match route {
+                // Pages that joined before this have a hello without them.
                 Route::Capabilities => {
                     if let Ok(capabilities) = result {
                         state.capabilities = capabilities;
+                        let body = json!({"capabilities": state.capabilities});
+                        broadcast(state, &event("capabilities", &body));
                     }
                 }
                 Route::Hub(answer) => {
@@ -468,24 +478,22 @@ fn hello(client: u64, role: Role, version: &str, state: &State, links: Value) ->
 }
 
 fn leave(state: &mut State, client: u64) {
-    let Some(page) = state.pages.remove(&client) else {
-        return;
-    };
+    if let Some(page) = state.pages.remove(&client) {
+        forget(state, &page);
+        let notice = format!("{} {client} left", name(page.role));
+        presence(state, Some(client), &notice);
+    }
+}
 
-    // The page will never read its answers, so let the session skip work it
-    // has not started.
+/// A removed page will never read its answers, so let the session skip work
+/// it has not started.
+fn forget(state: &mut State, page: &Page) {
     for seq in page.in_flight.values() {
         if let Some(session) = &state.session {
             session.cancel(*seq);
         }
         state.routes.remove(seq);
     }
-
-    presence(
-        state,
-        Some(client),
-        &format!("{} {client} left", name(page.role)),
-    );
 }
 
 fn initialize() -> Value {
@@ -596,9 +604,18 @@ fn send(page: &mut Page, frame: Frame) {
 }
 
 fn drop_lagging(state: &mut State) {
-    let before = state.pages.len();
-    state.pages.retain(|_, page| !page.frames.is_closed());
-    if state.pages.len() != before {
+    let lagging = state
+        .pages
+        .iter()
+        .filter(|(_, page)| page.frames.is_closed())
+        .map(|(client, _)| *client)
+        .collect::<Vec<_>>();
+    for client in &lagging {
+        if let Some(page) = state.pages.remove(client) {
+            forget(state, &page);
+        }
+    }
+    if !lagging.is_empty() {
         presence(
             state,
             None,
@@ -721,6 +738,52 @@ mod tests {
             serde_json::from_str::<Value>(&stopped).expect("JSON"),
             server["event"]
         );
+    }
+
+    #[test]
+    fn a_page_that_joins_before_initialize_answers_hears_the_capabilities() {
+        let mut state = state();
+        let (sender, mut page) = mpsc::channel(QUEUE);
+        join(&mut state, Role::Control, Value::Null, "0.1.0", sender);
+        let hello = texts(&mut page).remove(0);
+        assert_eq!(hello["capabilities"], Value::Null);
+
+        state.routes.insert(1, Route::Capabilities);
+        let capabilities = json!({"supportsReadMemoryRequest": true});
+        route(
+            &mut state,
+            Outgoing::Response {
+                request_seq: 1.into(),
+                command: "initialize".to_owned(),
+                result: Ok(capabilities.clone()),
+                binary: None,
+            },
+        );
+        assert_eq!(
+            texts(&mut page),
+            [
+                json!({"type": "event", "event": "capabilities", "body": {"capabilities": capabilities}})
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_dropped_for_lagging_leaves_no_routes_behind() {
+        let mut state = state();
+        let (sender, page) = mpsc::channel(QUEUE);
+        let client = join(&mut state, Role::Control, Value::Null, "0.1.0", sender);
+        state
+            .pages
+            .get_mut(&client)
+            .expect("the page")
+            .in_flight
+            .insert(5, 42);
+        state.routes.insert(42, Route::Page { client, id: 5 });
+        drop(page);
+
+        drop_lagging(&mut state);
+        assert!(state.pages.is_empty());
+        assert!(state.routes.is_empty(), "the route outlived its page");
     }
 
     #[test]

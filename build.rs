@@ -12,12 +12,13 @@ fn main() {
     web_assets(&manifest, &out);
 }
 
-/// Release builds embed `build/web`, the built web app; other builds read it
-/// from disk, so they get an empty table.
+/// Builds without debug assertions embed `build/web`, the built web app; the
+/// others read it from disk, so they get an empty table. src/web/assets.rs
+/// keys on the same cfg.
 fn web_assets(manifest: &Path, out: &Path) {
     let root = manifest.join("build/web");
     let mut files = Vec::new();
-    if std::env::var("PROFILE").as_deref() == Ok("release") {
+    if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_none() {
         println!("cargo::rerun-if-changed={}", root.display());
         collect(&root, &root, &mut files);
         files.sort();

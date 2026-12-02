@@ -690,6 +690,60 @@ fn captures_are_served_by_number_to_pages_with_a_link() {
 }
 
 #[test]
+fn controllers_read_any_source_and_viewers_only_theirs() {
+    let web = Web::start(&[]);
+    let host = web.host().to_owned();
+    let control = web.cookie(&web.control.clone());
+    let view = web.cookie(&web.view.clone());
+    let read = |cookie: &str, path: &Path| {
+        get(
+            &host,
+            &format!("/api/source{}", path.display()),
+            &[("Cookie", cookie)],
+        )
+    };
+
+    // The test runs in the crate's root, which microscope web serves.
+    let inside = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/basic.c");
+    let text = std::fs::read_to_string(&inside).expect("the fixture");
+    for cookie in [&control, &view] {
+        let answer = read(cookie, &inside);
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(answer.ends_with(&text));
+    }
+
+    let scratch = ScratchDir::new("web-sources");
+    let outside = scratch.path().join("secret.c");
+    std::fs::write(&outside, "int secret;").expect("write");
+    let link = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/web-test-link.c");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+    let missing = scratch.path().join("missing.c");
+
+    assert!(read(&control, &outside).ends_with("int secret;"));
+    assert!(read(&control, &missing).starts_with("HTTP/1.1 404"));
+    // A viewer cannot read outside the root, through a link either, nor tell
+    // a missing file from one that exists.
+    for path in [&outside, &link, &missing] {
+        let answer = read(&view, path);
+        assert!(
+            answer.starts_with("HTTP/1.1 403"),
+            "{}: {answer}",
+            path.display()
+        );
+    }
+    let _ = std::fs::remove_file(&link);
+
+    let directory = read(&control, scratch.path());
+    assert!(directory.starts_with("HTTP/1.1 404"), "{directory}");
+    let unauthenticated = get(&host, &format!("/api/source{}", inside.display()), &[]);
+    assert!(
+        unauthenticated.starts_with("HTTP/1.1 403"),
+        "{unauthenticated}"
+    );
+}
+
+#[test]
 fn bad_targets_fail_at_once_with_a_clear_message() {
     let scratch = ScratchDir::new("web-errors");
     let text = scratch.path().join("notes.txt");

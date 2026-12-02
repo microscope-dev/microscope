@@ -412,37 +412,57 @@ async fn source(
     };
 
     let path = PathBuf::from(format!("/{path}"));
-    let Ok(real) = tokio::fs::canonicalize(&path).await else {
-        return plain(
-            StatusCode::NOT_FOUND,
-            &format!("{} does not exist on this machine", path.display()),
-        );
-    };
-    if role == Role::View && !within(&real, &app.root).await {
+    let real = tokio::fs::canonicalize(&path).await;
+    // A viewer gets one answer for every path outside the root, so it cannot
+    // probe which files exist there.
+    if role == Role::View
+        && !match &real {
+            Ok(real) => within(real, &app.root).await,
+            Err(_) => within(&path, &app.root).await,
+        }
+    {
         return plain(
             StatusCode::FORBIDDEN,
             "a viewer reads only the sources under the directory microscope web serves",
         );
     }
+    let Ok(real) = real else {
+        return plain(
+            StatusCode::NOT_FOUND,
+            &format!("{} does not exist on this machine", path.display()),
+        );
+    };
 
-    match tokio::fs::metadata(&real).await {
-        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_SOURCE => {}
-        Ok(metadata) if metadata.is_file() => {
-            return plain(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "the file is too large to show",
-            );
+    match read_source(&real).await {
+        Ok(Some(bytes)) => file(bytes, "text/plain; charset=utf-8"),
+        Ok(None) => plain(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "the file is too large to show",
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {
+            plain(StatusCode::NOT_FOUND, "not a file")
         }
-        _ => return plain(StatusCode::NOT_FOUND, "not a file"),
-    }
-
-    match tokio::fs::read(&real).await {
-        Ok(bytes) => file(bytes, "text/plain; charset=utf-8"),
         Err(error) => plain(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("cannot read {}: {error}", path.display()),
         ),
     }
+}
+
+/// Reads a regular file, or `None` when it holds more than `MAX_SOURCE`
+/// bytes. Counts what it reads, since a file can grow after `stat` and
+/// /proc files report no size.
+async fn read_source(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    use tokio::io::AsyncReadExt as _;
+
+    let file = tokio::fs::File::open(path).await?;
+    if !file.metadata().await?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+
+    let mut bytes = Vec::new();
+    file.take(MAX_SOURCE + 1).read_to_end(&mut bytes).await?;
+    Ok((bytes.len() as u64 <= MAX_SOURCE).then_some(bytes))
 }
 
 async fn within(path: &Path, root: &Path) -> bool {

@@ -101,12 +101,14 @@ impl Origins {
 
         let every_address = address.ip().is_unspecified().then_some(port);
         let mut hosts = Vec::new();
-        if let Some(hostname) = hostname.filter(|_| every_address.is_some()) {
+        if let Some(hostname) = hostname.filter(|name| !name.is_empty() && every_address.is_some())
+        {
             hosts.push(format!("{}:{port}", hostname.to_ascii_lowercase()));
         }
 
         hosts.push(literal);
-        if address.ip().is_loopback() {
+        // A wildcard bind answers on loopback too.
+        if address.ip().is_loopback() || every_address.is_some() {
             hosts.push(format!("localhost:{port}"));
         }
 
@@ -225,6 +227,7 @@ mod tests {
             assert_eq!(origins.primary(), "box1:7341");
             for host in [
                 "box1:7341",
+                "localhost:7341",
                 "100.74.16.70:7341",
                 "[fd7a::1]:7341",
                 "127.0.0.1:7341",
@@ -247,5 +250,8 @@ mod tests {
 
             assert!(!origins.allows(Some("10.0.0.1:7341"), Some("http://10.0.0.2:7341")));
         }
+
+        let nameless = Origins::new("0.0.0.0:7341".parse().expect("address"), Some(""));
+        assert_eq!(nameless.primary(), "0.0.0.0:7341");
     }
 }
