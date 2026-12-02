@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   ago,
+  defaultKeyName,
   enrollCommand,
   everyPage,
   type Look,
@@ -141,4 +142,11 @@ describe("ownerChoices", () => {
       { value: 7, label: "Organization 7" },
     ]);
   });
+});
+
+test("default key names made in the same second still differ", () => {
+  const now = new Date("2026-12-02T10:11:12.345Z");
+  const first = defaultKeyName("prod", now, new Uint8Array([0x0a, 0xbc]));
+  expect(first).toBe("prod 2026-12-02 10:11:12 0abc");
+  expect(defaultKeyName("prod", now, new Uint8Array([0x0a, 0xbd]))).not.toBe(first);
 });

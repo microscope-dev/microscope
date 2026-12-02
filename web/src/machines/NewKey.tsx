@@ -4,7 +4,14 @@ import { FormError, useAction } from "../auth/forms";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
-import { createKey, enrollCommand, ENVIRONMENT, type OwnerId, parseTags } from "./api";
+import {
+  createKey,
+  defaultKeyName,
+  enrollCommand,
+  ENVIRONMENT,
+  type OwnerId,
+  parseTags,
+} from "./api";
 
 import styles from "./machines.module.css";
 
@@ -47,9 +54,8 @@ export function NewKeyForm(props: {
     if (env === "") {
       throw new Error("Pick an environment.");
     }
-    // Names are unique per org, so the default carries the time to the second.
     const keyName =
-      name().trim() || `${env} ${new Date().toISOString().slice(0, 19).replace("T", " ")}`;
+      name().trim() || defaultKeyName(env, new Date(), crypto.getRandomValues(new Uint8Array(2)));
     const made = await createKey(props.org, keyName, { ...parsed.tags, [ENVIRONMENT]: env });
     if (made.enroll_url === null) {
       throw new Error("This server has no public address for agents, so it cannot enroll them.");
@@ -152,9 +158,7 @@ export function EnrollCommand(props: { minted: Minted }) {
         Run this on the machine, as root so the agent can use BPF. It holds the secret of{" "}
         <strong>{props.minted.name}</strong>, which is not shown again.
       </p>
-      <code class={styles.code} aria-label="Command">
-        {command()}
-      </code>
+      <code class={styles.code}>{command()}</code>
       <div class={styles.actions}>
         <Button variant="primary" onClick={copy}>
           Copy command

@@ -291,6 +291,15 @@ export function parseTags(text: string): { tags: Record<string, string> } | { er
   return { tags: parsed };
 }
 
+/**
+ * A name for a key made without one. Names are unique per org, so random bytes follow the
+ * time, which alone repeats when two keys are made within a second.
+ */
+export const defaultKeyName = (env: string, now: Date, random: Uint8Array) =>
+  `${env} ${now.toISOString().slice(0, 19).replace("T", " ")} ${[...random]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("")}`;
+
 /** The shell command that enrolls this machine, with the secret quoted for any shell. */
 export const enrollCommand = (enrollUrl: string) =>
   `MICROSCOPE_ENROLL='${enrollUrl}' microscope agent run`;

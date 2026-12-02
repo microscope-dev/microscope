@@ -20,7 +20,7 @@ import {
   type MachineEvent,
   revokeMachine,
 } from "./api";
-import { CapabilityBadges, Fact, MachinesFrame, StateBadge } from "./parts";
+import { CapabilityBadges, Fact, MachinesFrame, StateBadge, useOrgs } from "./parts";
 
 import styles from "./machines.module.css";
 
@@ -97,6 +97,13 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
     () => props.detail.org_id,
     (org) => fetchOverview(org).then((overview) => overview.role === "owner"),
   );
+  const orgs = useOrgs();
+  // Personal machines' org is not in the list, and their keys page takes no owner.
+  const keysHref = (key: number) => {
+    const org = props.detail.org_id;
+    const query = orgs()?.some((each) => each.id === org) === true ? `?owner=${org}` : "";
+    return `/app/machines/keys${query}#key-${key}`;
+  };
   const inventory = (): Inventory => props.detail.inventory;
   const system = () => inventory().system;
   const otherTags = () => Object.entries(props.detail.tags).filter(([key]) => key !== ENVIRONMENT);
@@ -190,7 +197,7 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
             <dt>Key</dt>
             <dd>
               <Show when={props.detail.key} fallback="—">
-                {(key) => <a href={`/app/machines/keys#key-${key().id}`}>{key().name}</a>}
+                {(key) => <a href={keysHref(key().id)}>{key().name}</a>}
               </Show>
             </dd>
             <Fact label="Fingerprint" value={props.detail.fingerprint} />
