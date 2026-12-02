@@ -1,5 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 
+import { useRuntime } from "../runtime";
 import { Button } from "../ui/Button";
 import { FilterChip } from "../ui/FilterChip";
 import { filters, type TimeRange, timeRange } from "../url";
@@ -32,11 +33,23 @@ const describe = (range: TimeRange) =>
       `Last ${SCHEMA.range.format(range)}`)
     : `${new Date(range.startMs).toISOString()} to ${new Date(range.endMs).toISOString()}`;
 
-/**
- * The Profiler hub. Its scope bar is the first page state that lives in the URL: the time range
- * and filters survive reloads, Back, and copied links. Epic 9 adds the fleet data under it.
- */
+/** The Profiler hub. Local mode has no fleet, only captures opened from disk. */
 export function ProfilerHub() {
+  const runtime = useRuntime();
+  return runtime.mode === "local" ? (
+    <AppPage title="Profiler">
+      <p class={styles.note}>Opening a .usprof capture arrives in epic 5.</p>
+    </AppPage>
+  ) : (
+    <FleetHub />
+  );
+}
+
+/**
+ * The cloud Profiler hub. Its scope bar is the first page state that lives in the URL: the time
+ * range and filters survive reloads, Back, and copied links. Epic 9 adds the fleet data under it.
+ */
+function FleetHub() {
   const [query, setQuery] = useQuery(SCHEMA);
   const [draft, setDraft] = createSignal("");
 

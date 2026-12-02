@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { areaOf, isWorkspace } from "../src/areas";
+import { areaIn, areaOf, isWorkspace } from "../src/areas";
 import { parseFeatures, parseLocal } from "../src/runtime";
 import { matchCommands, type Command } from "../src/ui/commands";
 
@@ -24,6 +24,23 @@ describe("areas", () => {
     ["/machines", "missing"],
   ] as const)("%s is in %s", (path, area) => {
     expect(areaOf(path)).toBe(area);
+  });
+
+  test.each([
+    ["/app/machines/7", "missing"],
+    ["/app/login", "missing"],
+    ["/app/account/tokens", "missing"],
+    ["/app/traces/x", "missing"],
+    ["/app/profiler/sessions/9f2a", "missing"],
+    ["/app/profiler/captures/", "missing"],
+    ["/app/profiler/dashboards", "missing"],
+    ["/app/profiler/local", "profiler"],
+    ["/app/profiler", "profiler"],
+    ["/app/debug/s/local", "debugger"],
+    ["/app", "home"],
+  ] as const)("local mode shows %s as %s", (path, area) => {
+    expect(areaIn(path, "local")).toBe(area);
+    expect(areaIn(path, "cloud")).toBe(areaOf(path));
   });
 
   test("only active sessions are workspaces", () => {

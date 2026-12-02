@@ -40,7 +40,7 @@ function ProfilerWorkspace(props: { what: string }) {
 
 /**
  * Every page under /app. Plain paths keep this the one list of URLs; areas.ts maps a path to its
- * product and layout. Cloud-only areas render here too, and the shell blocks them in local mode.
+ * product and layout. In local mode the shell shows Page not found for cloud-only pages.
  */
 export const routes = defineRoutes([
   { path: "/", component: () => <Redirect to="/app" /> },

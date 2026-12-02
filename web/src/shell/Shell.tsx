@@ -3,16 +3,16 @@ import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, onSettled, Show } from "solid-js";
 
 import { AREAS, areaOf, isWorkspace } from "../areas";
+import { NotFound } from "../pages/Placeholder";
 import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
 import { useRuntime } from "../runtime";
 import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
-import { EmptyState } from "../ui/States";
 import { toast, ToastRegion } from "../ui/Toast";
 import { type Account, signOut } from "./account";
 import { pageCommands, workspaceMenus } from "./chrome";
 import { Drawer } from "./Drawer";
-import { TopBar, useVisibleAreas } from "./TopBar";
+import { TopBar, useArea, useVisibleAreas } from "./TopBar";
 
 import styles from "./Shell.module.css";
 
@@ -34,9 +34,10 @@ export function Shell(props: ShellProps) {
   const [palette, setPalette] = createSignal(false);
   const [drawer, setDrawer] = createSignal(false);
 
-  const area = createMemo(() => areaOf(location.pathname));
-  const workspace = createMemo(() => isWorkspace(location.pathname));
-  const blocked = createMemo(() => runtime.mode === "local" && AREAS[area()].cloudOnly);
+  const area = useArea();
+  // A real page that this mode hides, such as Machines under `microscope web`.
+  const hidden = createMemo(() => area() === "missing" && areaOf(location.pathname) !== "missing");
+  const workspace = createMemo(() => !hidden() && isWorkspace(location.pathname));
 
   const doSignOut = () => {
     signOut().then(
@@ -140,17 +141,7 @@ export function Shell(props: ShellProps) {
         onOpenDrawer={() => setDrawer(true)}
       />
       <main id="main" tabindex="-1" class={workspace() ? styles.workspace : styles.page}>
-        <Show
-          when={!blocked()}
-          fallback={
-            <EmptyState title={`${AREAS[area()].label} needs Microscope cloud`}>
-              <p>
-                This page is part of microscope.dev. <code>microscope web</code> runs offline, so it
-                only has the Debugger and Profiler.
-              </p>
-            </EmptyState>
-          }
-        >
+        <Show when={!hidden()} fallback={<NotFound />}>
           {props.children}
         </Show>
       </main>

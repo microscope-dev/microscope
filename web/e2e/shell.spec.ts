@@ -18,6 +18,18 @@ async function setTheme(page: Page, theme: "light" | "dark") {
   }, theme);
 }
 
+async function checkLayouts(page: Page, origin: string, paths: readonly string[]) {
+  for (const path of paths) {
+    await page.goto(`${origin}${path}`);
+    await expect(page.locator("main h1")).toBeAttached();
+    for (const theme of ["light", "dark"] as const) {
+      await setTheme(page, theme);
+      await expectNoHorizontalOverflow(page);
+      await expectAccessible(page);
+    }
+  }
+}
+
 test.describe("local mode", () => {
   test("home sends you to the debugger and cloud pages are hidden", async ({ page, local }) => {
     await page.goto(`${local.origin}/app`);
@@ -31,9 +43,27 @@ test.describe("local mode", () => {
     );
     await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
 
-    await page.goto(`${local.origin}/app/machines`);
-    await expect(page.getByText("Machines needs Microscope cloud")).toBeVisible();
+    // Cloud-only pages do not exist offline: same answer as any unknown page, no mention of cloud.
+    for (const path of ["/app/machines", "/app/login", "/app/profiler/sessions/9f2a"]) {
+      await page.goto(`${local.origin}${path}`);
+      await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+      await expect(page.locator("main")).not.toHaveClass(/workspace/u);
+      await expect(page.getByRole("link", { name: "Profiler" })).not.toHaveAttribute(
+        "aria-current",
+        "page",
+      );
+      await expect(page.getByText(/cloud/iu)).toHaveCount(0);
+    }
     await expectAccessible(page);
+
+    // The Profiler has no fleet offline: no scope bar, and its workspace cannot pin sessions.
+    await page.goto(`${local.origin}/app/profiler`);
+    await expect(page.getByRole("heading", { name: "Profiler" })).toBeVisible();
+    await expect(page.getByRole("form", { name: "Scope" })).toHaveCount(0);
+    await expect(page.getByText(/fleet/iu)).toHaveCount(0);
+    await page.goto(`${local.origin}/app/profiler/local`);
+    await page.getByRole("button", { name: "Profile", exact: true }).click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Compare with…"]);
   });
 
   test("Ctrl+K finds and runs a command from the keyboard", async ({ page, local }) => {
@@ -48,65 +78,6 @@ test.describe("local mode", () => {
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(`${local.origin}/app/profiler`);
     await expect(search).toBeHidden();
-  });
-
-  test("filters and time ranges live in the URL, survive reloads, and undo with Back", async ({
-    page,
-    local,
-  }) => {
-    await page.goto(`${local.origin}/app/profiler`);
-    await page.getByLabel("Time range").selectOption({ label: "Last 15 minutes" });
-    await expect(page).toHaveURL(/\?range=15m$/u);
-
-    await page.getByLabel("New filter").fill("env=prod");
-    await page.getByRole("button", { name: "Add filter" }).click();
-    await page.getByLabel("New filter").fill("region=us,east:1");
-    await page.keyboard.press("Enter");
-    await expect(page.getByText("where env=prod and region=us,east:1")).toBeVisible();
-
-    // A copied link, or a reload, opens the same view. A fresh page stands in for a reload
-    // because Playwright's Firefox reload adds a history entry that real reloads do not.
-    const other = await page.context().newPage();
-    await other.goto(page.url());
-    await expect(other.getByLabel("Time range")).toHaveValue("900");
-    await expect(
-      other.getByText("Showing Last 15 minutes where env=prod and region=us,east:1."),
-    ).toBeVisible();
-    await other.close();
-
-    await page.goBack();
-    await expect(page.getByText("Showing Last 15 minutes where env=prod.")).toBeVisible();
-    await page.goBack();
-    await expect(page.getByText("Showing Last 15 minutes.")).toBeVisible();
-    await page.goBack();
-    await expect(page.getByText("Showing Last hour.")).toBeVisible();
-    await expect(page).toHaveURL(`${local.origin}/app/profiler`);
-    await page.goForward();
-    await expect(page.getByLabel("Time range")).toHaveValue("900");
-  });
-
-  test("Skip to content moves focus into the page without leaving it", async ({ page, local }) => {
-    await page.goto(`${local.origin}/app/profiler?range=15m`);
-    await page.keyboard.press("Tab");
-    const skip = page.getByRole("link", { name: "Skip to content" });
-    await expect(skip).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(page.locator("main")).toBeFocused();
-    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(
-      "/app/profiler?range=15m",
-    );
-    await expect(page.getByText("Showing Last 15 minutes.")).toBeVisible();
-  });
-
-  test("a shared time range that is not a preset still shows in the picker", async ({
-    page,
-    local,
-  }) => {
-    await page.goto(`${local.origin}/app/profiler?range=30m`);
-    await expect(page.getByLabel("Time range")).toHaveValue("1800");
-    await expect(page.getByLabel("Time range").locator("option:checked")).toHaveText("Last 30m");
-    await page.getByLabel("Time range").selectOption({ label: "Last day" });
-    await expect(page).toHaveURL(/\?range=1d$/u);
   });
 
   test("workspaces own the menu slot only while they are open", async ({ page, local }) => {
@@ -125,7 +96,7 @@ test.describe("local mode", () => {
     await expect(page).toHaveURL(`${local.origin}/app/profiler`);
     await expect(menus).toHaveCount(0);
 
-    await page.goto(`${local.origin}/app/profiler/captures/abc`);
+    await page.goto(`${local.origin}/app/profiler/local`);
     await expect(menus.getByRole("button")).toHaveText(["File", "View", "Profile"]);
   });
 
@@ -153,19 +124,12 @@ test.describe("local mode", () => {
       local,
     }) => {
       await page.setViewportSize(viewport);
-      for (const path of [
+      await checkLayouts(page, local.origin, [
         "/app/debug/start",
-        "/app/profiler?filter=service:checkout-api-production-east",
+        "/app/profiler",
         "/app/debug/s/local",
-      ]) {
-        await page.goto(`${local.origin}${path}`);
-        await expect(page.locator("main h1")).toBeAttached();
-        for (const theme of ["light", "dark"] as const) {
-          await setTheme(page, theme);
-          await expectNoHorizontalOverflow(page);
-          await expectAccessible(page);
-        }
-      }
+        "/app/profiler/local",
+      ]);
     });
   }
 
@@ -249,6 +213,80 @@ test.describe("cloud mode", () => {
     await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
     expect((await page.request.get(`${cloud.origin}/api/users/me`)).status()).toBe(401);
   });
+
+  test("filters and time ranges live in the URL, survive reloads, and undo with Back", async ({
+    page,
+    cloud,
+  }) => {
+    await page.goto(`${cloud.origin}/app/profiler`);
+    await page.getByLabel("Time range").selectOption({ label: "Last 15 minutes" });
+    await expect(page).toHaveURL(/\?range=15m$/u);
+
+    await page.getByLabel("New filter").fill("env=prod");
+    await page.getByRole("button", { name: "Add filter" }).click();
+    await page.getByLabel("New filter").fill("region=us,east:1");
+    await page.keyboard.press("Enter");
+    await expect(page.getByText("where env=prod and region=us,east:1")).toBeVisible();
+
+    // A copied link, or a reload, opens the same view. A fresh page stands in for a reload
+    // because Playwright's Firefox reload adds a history entry that real reloads do not.
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await expect(other.getByLabel("Time range")).toHaveValue("900");
+    await expect(
+      other.getByText("Showing Last 15 minutes where env=prod and region=us,east:1."),
+    ).toBeVisible();
+    await other.close();
+
+    await page.goBack();
+    await expect(page.getByText("Showing Last 15 minutes where env=prod.")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText("Showing Last 15 minutes.")).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText("Showing Last hour.")).toBeVisible();
+    await expect(page).toHaveURL(`${cloud.origin}/app/profiler`);
+    await page.goForward();
+    await expect(page.getByLabel("Time range")).toHaveValue("900");
+  });
+
+  test("Skip to content moves focus into the page without leaving it", async ({ page, cloud }) => {
+    await page.goto(`${cloud.origin}/app/profiler?range=15m`);
+    await expect(page.getByRole("heading", { name: "Profiler" })).toBeVisible();
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("link", { name: "Skip to content" });
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("main")).toBeFocused();
+    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(
+      "/app/profiler?range=15m",
+    );
+    await expect(page.getByText("Showing Last 15 minutes.")).toBeVisible();
+  });
+
+  test("a shared time range that is not a preset still shows in the picker", async ({
+    page,
+    cloud,
+  }) => {
+    await page.goto(`${cloud.origin}/app/profiler?range=30m`);
+    await expect(page.getByLabel("Time range")).toHaveValue("1800");
+    await expect(page.getByLabel("Time range").locator("option:checked")).toHaveText("Last 30m");
+    await page.getByLabel("Time range").selectOption({ label: "Last day" });
+    await expect(page).toHaveURL(/\?range=1d$/u);
+  });
+
+  for (const [name, viewport] of Object.entries(VIEWPORTS)) {
+    test(`${name} layout of cloud pages has no sideways scroll and passes axe`, async ({
+      page,
+      cloud,
+    }) => {
+      await page.setViewportSize(viewport);
+      await checkLayouts(page, cloud.origin, [
+        "/app/profiler?filter=service:checkout-api-production-east",
+        "/app/machines",
+        "/app/profiler/sessions/9f2a",
+      ]);
+    });
+  }
 
   test("email links from services land on /app pages", async ({ page, cloud }) => {
     const start = await page.request.post(`${cloud.origin}/api/cli/login/start`, {

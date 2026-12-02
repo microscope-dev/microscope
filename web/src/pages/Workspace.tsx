@@ -1,3 +1,4 @@
+import { useRuntime } from "../runtime";
 import { useWorkspaceChrome, type WorkspaceMenu } from "../shell/chrome";
 import { toast } from "../ui/Toast";
 
@@ -39,7 +40,7 @@ const DEBUG_MENUS: readonly WorkspaceMenu[] = [
   },
 ];
 
-const PROFILE_MENUS: readonly WorkspaceMenu[] = [
+const profileMenus = (cloud: boolean): WorkspaceMenu[] => [
   {
     label: "File",
     items: [
@@ -48,7 +49,10 @@ const PROFILE_MENUS: readonly WorkspaceMenu[] = [
     ],
   },
   { label: "View", items: [soon("reset-layout", "Reset layout")] },
-  { label: "Profile", items: [soon("diff", "Compare with…"), soon("pin", "Pin session")] },
+  {
+    label: "Profile",
+    items: [soon("diff", "Compare with…"), ...(cloud ? [soon("pin", "Pin session")] : [])],
+  },
 ];
 
 /**
@@ -56,7 +60,10 @@ const PROFILE_MENUS: readonly WorkspaceMenu[] = [
  * epic 2, and the debugger and profiler fill them in epics 4 and 5.
  */
 export function WorkspaceFrame(props: { kind: "debugger" | "profiler"; title: string }) {
-  useWorkspaceChrome({ menus: props.kind === "debugger" ? DEBUG_MENUS : PROFILE_MENUS });
+  const runtime = useRuntime();
+  useWorkspaceChrome({
+    menus: props.kind === "debugger" ? DEBUG_MENUS : profileMenus(runtime.mode === "cloud"),
+  });
   return (
     <div class={styles.workspace}>
       <h1 class="visually-hidden">{props.title}</h1>

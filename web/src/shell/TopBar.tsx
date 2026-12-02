@@ -1,7 +1,7 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createMemo, For, Show } from "solid-js";
 
-import { type Area, AREAS, areaOf, NAV_AREAS } from "../areas";
+import { type Area, AREAS, areaIn, NAV_AREAS } from "../areas";
 import { DENSITIES, density, setDensity, setTheme, theme, THEMES } from "../prefs";
 import { useRuntime } from "../runtime";
 import { MenuIcon, SearchIcon, SettingsIcon } from "../ui/icons";
@@ -46,10 +46,16 @@ export function useVisibleAreas(): () => Area[] {
   return () => NAV_AREAS.filter((area) => runtime.mode === "cloud" || !AREAS[area].cloudOnly);
 }
 
-export function TopBar(props: TopBarProps) {
+/** The current page's area. Cloud-only pages are "missing" in local mode. */
+export function useArea(): () => Area {
   const runtime = useRuntime();
   const location = useLocation();
-  const area = createMemo(() => areaOf(location.pathname));
+  return createMemo(() => areaIn(location.pathname, runtime.mode));
+}
+
+export function TopBar(props: TopBarProps) {
+  const runtime = useRuntime();
+  const area = useArea();
   const areas = useVisibleAreas();
   const go = useNavigate();
 

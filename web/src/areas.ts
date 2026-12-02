@@ -76,6 +76,16 @@ export function areaOf(pathname: string): Area {
   return AUTH_PAGES.has(rest) ? "auth" : "missing";
 }
 
+/** Fleet profiling needs services; only /app/profiler/local works offline. */
+const FLEET = /^\/app\/profiler\/(dashboards|sessions|captures)(\/|$)/u;
+
+/** The area a path shows in a mode. Under `microscope web`, cloud-only pages do not exist. */
+export function areaIn(pathname: string, mode: "local" | "cloud"): Area {
+  const area = areaOf(pathname);
+  const cloudOnly = AREAS[area].cloudOnly || FLEET.test(pathname);
+  return mode === "local" && cloudOnly ? "missing" : area;
+}
+
 const WORKSPACES = [
   /^\/app\/debug\/s\/[^/]+$/u,
   /^\/app\/profiler\/(dashboards|sessions|captures)\/[^/]+$/u,

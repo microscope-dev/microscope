@@ -1,14 +1,13 @@
-import { useLocation } from "@solidjs/router";
-import { createMemo, For, Show } from "solid-js";
+import { For, Show } from "solid-js";
 
-import { AREAS, areaOf } from "../areas";
+import { AREAS } from "../areas";
 import { useRuntime } from "../runtime";
 import { Dialog } from "../ui/Dialog";
 import { aria } from "../ui/focus";
 import type { MenuEntry } from "../ui/Menu";
 import type { Account } from "./account";
 import { workspaceMenus } from "./chrome";
-import { prefEntries, useVisibleAreas } from "./TopBar";
+import { prefEntries, useArea, useVisibleAreas } from "./TopBar";
 
 import styles from "./Drawer.module.css";
 
@@ -22,8 +21,7 @@ export interface DrawerProps {
 /** The phone navigation: everything the desktop top bar holds, stacked in a side sheet. */
 export function Drawer(props: DrawerProps) {
   const runtime = useRuntime();
-  const location = useLocation();
-  const area = createMemo(() => areaOf(location.pathname));
+  const area = useArea();
   const areas = useVisibleAreas();
 
   const runEntry = (entry: MenuEntry) => {
