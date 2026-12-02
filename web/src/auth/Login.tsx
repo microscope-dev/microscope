@@ -3,11 +3,14 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 
 import { useRuntime } from "../runtime";
 import { useSession } from "../shell/account";
+import { Button } from "../ui/Button";
+import { aria } from "../ui/focus";
 import { type Challenge, logIn } from "./api";
 import { ChallengeStep } from "./Challenge";
 import { isStatus } from "./errors";
 import { AuthCard, Field, FormError, formValues, Message, Submit, useAction } from "./forms";
 import { nextFrom, rememberNext, withNext } from "./next";
+import { passkeysSupported, signInWithPasskey } from "./passkeys";
 
 import styles from "./forms.module.css";
 
@@ -69,12 +72,27 @@ export function Login() {
     await signedIn();
   });
 
+  const passkey = useAction(async () => {
+    await signInWithPasskey();
+    await signedIn();
+  });
+  const showPasskey = () => features.passkeys && passkeysSupported();
+
   return (
     <AuthCard title="Sign in">
       <Show
         when={challenge()}
         fallback={
           <>
+            <Show when={showPasskey()}>
+              <div class={styles.methods}>
+                <Button aria-disabled={aria(passkey.busy())} onClick={() => void passkey.start()}>
+                  Sign in with a passkey
+                </Button>
+                <FormError error={passkey.error()} />
+              </div>
+              <p class={styles.divider}>or</p>
+            </Show>
             <form
               class={styles.form}
               aria-label="Sign in with a password"

@@ -99,6 +99,14 @@ export function Submit(props: { busy: boolean; children: JSX.Element }) {
   );
 }
 
+/** Someone backed out, such as by closing a dialog. Not an error worth showing. */
+export class Dismissed extends Error {
+  constructor() {
+    super("dismissed");
+    this.name = "Dismissed";
+  }
+}
+
 /**
  * Runs one request at a time for a form: a second submit while the first is in flight does
  * nothing, and a failure becomes the form's error message.
@@ -118,7 +126,7 @@ export function useAction<A extends unknown[]>(run: (...args: A) => Promise<void
     try {
       await run(...args);
     } catch (failure) {
-      setError(errorMessage(failure));
+      setError(failure instanceof Dismissed ? null : errorMessage(failure));
     } finally {
       running = false;
       setBusy(false);

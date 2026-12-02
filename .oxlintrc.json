@@ -23,6 +23,7 @@
     "reportUnusedDisableDirectives": "error"
   },
   "env": { "es2024": true },
+  "ignorePatterns": ["web/src/vendor/"],
   "rules": {
     "eqeqeq": "error",
     "no-console": "error",

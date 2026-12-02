@@ -16,6 +16,7 @@ const Signup = lazy(() => import("./auth/Signup"), { export: "Signup" });
 const ConfirmEmail = lazy(() => import("./auth/EmailLinks"), { export: "ConfirmEmail" });
 const LoginLink = lazy(() => import("./auth/EmailLinks"), { export: "LoginLink" });
 const ResetPassword = lazy(() => import("./auth/EmailLinks"), { export: "ResetPassword" });
+const Security = lazy(() => import("./account/Security"), { export: "Security" });
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();
@@ -90,7 +91,7 @@ export const routes = defineRoutes([
   { path: "/app/orgs/:id/:section?", component: page("Organization", 7) },
 
   { path: "/app/account", component: page("Account", 6) },
-  { path: "/app/account/security", component: page("Security", 6) },
+  { path: "/app/account/security", component: Security },
   { path: "/app/account/tokens", component: page("CLI tokens", 6) },
   { path: "/app/account/data/:tab", component: page("Your data", 7) },
   { path: "/app/account/preferences", component: page("Preferences", 6) },

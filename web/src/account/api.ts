@@ -1,0 +1,156 @@
+import { getJson, isRecord, sendJson } from "../api";
+
+/** A passkey on the account. Times are Unix seconds. */
+export interface Passkey {
+  id: number;
+  name: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+export type Provider = "google" | "github" | "saml";
+
+/** An outside account that signs in to this one. */
+export interface Identity {
+  id: number;
+  provider: Provider;
+  email: string;
+  orgName: string | null;
+}
+
+/** Every way to sign in to the account, from GET /api/users/me/identities. */
+export interface Methods {
+  hasPassword: boolean;
+  identities: Identity[];
+  passkeys: Passkey[];
+}
+
+/** A CLI login's token. Times are Unix milliseconds. */
+export interface CliToken {
+  id: number;
+  name: string;
+  prefix: string;
+  createdAt: number;
+  lastUsedAt: number | null;
+  expiresAt: number;
+}
+
+const shapeError = (what: string) => new Error(`${what} answered with an unexpected shape`);
+
+const num = (value: unknown): value is number => typeof value === "number";
+const str = (value: unknown): value is string => typeof value === "string";
+const maybeNum = (value: unknown): value is number | null => value === null || num(value);
+
+const PROVIDERS = new Set<unknown>(["google", "github", "saml"]);
+
+export function parseMethods(body: unknown): Methods {
+  const what = "GET /api/users/me/identities";
+  if (
+    !isRecord(body) ||
+    typeof body.has_password !== "boolean" ||
+    !Array.isArray(body.identities) ||
+    !Array.isArray(body.passkeys)
+  ) {
+    throw shapeError(what);
+  }
+  const identities = body.identities.map((each: unknown): Identity => {
+    if (
+      !isRecord(each) ||
+      !num(each.id) ||
+      !PROVIDERS.has(each.provider) ||
+      !str(each.email) ||
+      !(each.org_name === null || each.org_name === undefined || str(each.org_name))
+    ) {
+      throw shapeError(what);
+    }
+    return {
+      id: each.id,
+      provider: each.provider as Provider,
+      email: each.email,
+      orgName: each.org_name ?? null,
+    };
+  });
+  const passkeys = body.passkeys.map((each: unknown): Passkey => {
+    if (
+      !isRecord(each) ||
+      !num(each.id) ||
+      !str(each.name) ||
+      !num(each.created_at) ||
+      !maybeNum(each.last_used_at ?? null)
+    ) {
+      throw shapeError(what);
+    }
+    return {
+      id: each.id,
+      name: each.name,
+      createdAt: each.created_at,
+      lastUsedAt: (each.last_used_at as number | null | undefined) ?? null,
+    };
+  });
+  return { hasPassword: body.has_password, identities, passkeys };
+}
+
+export async function fetchMethods(): Promise<Methods> {
+  return parseMethods(await getJson("/api/users/me/identities"));
+}
+
+/** How many ways in there are. services refuses to remove the last one. */
+export const waysIn = (methods: Methods): number =>
+  (methods.hasPassword ? 1 : 0) + methods.identities.length + methods.passkeys.length;
+
+/** Whether two-factor authentication is on, from GET /api/users/me. */
+export async function fetchTotpEnabled(): Promise<boolean> {
+  const body = await getJson("/api/users/me");
+  if (!isRecord(body) || typeof body.totp_enabled !== "boolean") {
+    throw shapeError("GET /api/users/me");
+  }
+  return body.totp_enabled;
+}
+
+export function parseTokens(body: unknown): CliToken[] {
+  if (!Array.isArray(body)) {
+    throw shapeError("GET /api/cli/tokens");
+  }
+  return body.map((each: unknown): CliToken => {
+    if (
+      !isRecord(each) ||
+      !num(each.id) ||
+      !str(each.name) ||
+      !str(each.tokenPrefix) ||
+      !num(each.createdAt) ||
+      !maybeNum(each.lastUsedAt ?? null) ||
+      !num(each.expiresAt)
+    ) {
+      throw shapeError("GET /api/cli/tokens");
+    }
+    return {
+      id: each.id,
+      name: each.name,
+      prefix: each.tokenPrefix,
+      createdAt: each.createdAt,
+      lastUsedAt: (each.lastUsedAt as number | null | undefined) ?? null,
+      expiresAt: each.expiresAt,
+    };
+  });
+}
+
+export async function fetchTokens(): Promise<CliToken[]> {
+  return parseTokens(await getJson("/api/cli/tokens"));
+}
+
+export async function removePasskey(id: number): Promise<void> {
+  await sendJson("DELETE", `/api/users/me/passkeys/${id}`);
+}
+
+export async function disconnect(id: number): Promise<void> {
+  await sendJson("DELETE", `/api/users/me/identities/${id}`);
+}
+
+export async function revokeToken(id: number): Promise<void> {
+  await sendJson("DELETE", `/api/cli/tokens/${id}`);
+}
+
+const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
+
+/** A date for a list, such as "Dec 2, 2026". */
+export const day = (ms: number): string => DAY.format(new Date(ms));

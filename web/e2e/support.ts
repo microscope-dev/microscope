@@ -186,6 +186,11 @@ export async function cloudApp(options: CloudOptions = {}): Promise<App & { log:
       "--listen",
       "127.0.0.1:0",
       "--insecure-fast-password-hashing",
+      // Each worker runs a few of these against one Postgres, which allows 100 connections.
+      "--database-min-connections",
+      "1",
+      "--database-max-connections",
+      "6",
       "--public-url",
       `${origin}/app/`,
       "--agent-token-keys",

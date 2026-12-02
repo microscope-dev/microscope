@@ -1,0 +1,107 @@
+import { For, Show } from "solid-js";
+
+import { FormError, useAction } from "../auth/forms";
+import { useFeatures } from "../auth/Login";
+import { passkeysSupported, addPasskey, deviceName } from "../auth/passkeys";
+import { Button } from "../ui/Button";
+import { aria } from "../ui/focus";
+import { EmptyState } from "../ui/States";
+import { day, fetchMethods, fetchTotpEnabled, type Methods, removePasskey, waysIn } from "./api";
+import { AccountFrame, Loaded, Section, useLoad } from "./Frame";
+import { TotpSection } from "./Totp";
+import { asVerified, VerifyDialog } from "./Verify";
+
+import styles from "./account.module.css";
+
+const LAST_WAY = "This is the only way to sign in to your account, so it cannot be removed.";
+
+function Passkeys(props: { methods: () => Methods; onChanged: () => Promise<void> }) {
+  const add = useAction(async () => {
+    await asVerified(() => addPasskey(deviceName()));
+    await props.onChanged();
+  });
+  const remove = useAction(async (id: number) => {
+    await asVerified(() => removePasskey(id));
+    await props.onChanged();
+  });
+  const last = () => waysIn(props.methods()) <= 1;
+
+  return (
+    <>
+      <p class={styles.muted}>
+        A passkey signs you in with this device's screen lock or a security key, without a password.
+      </p>
+      <Show
+        when={props.methods().passkeys.length > 0}
+        fallback={<EmptyState title="No passkeys yet" />}
+      >
+        <ul class={styles.list} aria-label="Passkeys">
+          <For each={props.methods().passkeys}>
+            {(passkey) => (
+              <li class={styles.row}>
+                <span class={styles.grow}>
+                  <span>{passkey.name}</span>
+                  <span class={styles.muted}>
+                    Added {day(passkey.createdAt * 1000)}
+                    {passkey.lastUsedAt === null
+                      ? ", never used"
+                      : `, last used ${day((passkey.lastUsedAt ?? 0) * 1000)}`}
+                  </span>
+                </span>
+                <Button
+                  variant="danger"
+                  aria-label={`Remove passkey ${passkey.name}`}
+                  aria-disabled={aria(remove.busy() || last())}
+                  title={last() ? LAST_WAY : undefined}
+                  onClick={() => {
+                    if (!last()) {
+                      void remove.start(passkey.id);
+                    }
+                  }}
+                >
+                  Remove
+                </Button>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <Show when={last() && props.methods().passkeys.length > 0}>
+        <p class={styles.muted}>{LAST_WAY}</p>
+      </Show>
+      <FormError error={add.error() ?? remove.error()} />
+      <div class={styles.actions}>
+        <Button aria-disabled={aria(add.busy())} onClick={() => void add.start()}>
+          Add a passkey
+        </Button>
+      </div>
+    </>
+  );
+}
+
+/** /app/account/security: passkeys and two-factor authentication. */
+export function Security() {
+  const features = useFeatures();
+  const methods = useLoad(fetchMethods);
+  const totp = useLoad(fetchTotpEnabled);
+
+  return (
+    <AccountFrame title="Security">
+      <Show when={features.passkeys && passkeysSupported()}>
+        <Section title="Passkeys">
+          <Loaded load={methods} what="your passkeys">
+            {(found) => <Passkeys methods={found} onChanged={methods.reload} />}
+          </Loaded>
+        </Section>
+      </Show>
+      <Show when={features.totp}>
+        <Section title="Two-factor authentication">
+          <Loaded load={totp} what="two-factor settings">
+            {(enabled) => <TotpSection enabled={enabled()} onChanged={totp.reload} />}
+          </Loaded>
+        </Section>
+      </Show>
+      <VerifyDialog />
+    </AccountFrame>
+  );
+}
