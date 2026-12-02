@@ -47,7 +47,7 @@ test.describe("microscope web", () => {
   test("when microscope web stops the page says so and tries again", async ({ page, local }) => {
     await page.goto(local.control);
     await page.goto(`${local.origin}/app/debug/s/local`);
-    await expect(page.getByText("No program loaded")).toBeVisible();
+    await expect(page.locator("main output").first()).toContainText("No program loaded");
     await local.stop();
     expect(local.running()).toBe(false);
     await expect(page.getByText(/Connection lost\. Reconnecting/u)).toBeVisible();

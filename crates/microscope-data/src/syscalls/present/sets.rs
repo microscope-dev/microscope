@@ -1,4 +1,4 @@
-use nix::libc;
+use super::libc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {

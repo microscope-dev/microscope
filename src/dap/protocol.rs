@@ -505,6 +505,12 @@ pub struct SetValueFormatArguments {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct ReloadViewsArguments {
+    pub view_files: Vec<std::path::PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LocationsArguments {
     pub location_reference: i64,

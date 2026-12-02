@@ -1,0 +1,28 @@
+[package]
+name = "microscope-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Microscope's capture queries, built for the browser as WebAssembly"
+repository = "https://github.com/microscope-dev/microscope"
+readme = "../../README.md"
+publish = false
+keywords = ["profiler", "wasm"]
+categories = ["development-tools::profiling"]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+microscope-data = { path = "../microscope-data" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+
+[dev-dependencies]
+microscope-probes = { path = "../../sdk/rust-probes" }
+ring = "0.17"
+zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+
+[lints]
+workspace = true

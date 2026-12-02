@@ -1,10 +1,44 @@
 import { defineRoutes, useNavigate, useParams } from "@solidjs/router";
-import { onSettled } from "solid-js";
+import { lazy, onSettled, Show } from "solid-js";
 
 import { NotFound, Placeholder } from "./pages/Placeholder";
-import { ProfilerHub } from "./pages/ProfilerHub";
-import { WorkspaceFrame } from "./pages/Workspace";
 import { useRuntime } from "./runtime";
+
+// Each product area is its own chunk, so the shell's first load stays inside the JS budget.
+const ProfilerHub = lazy(() => import("./pages/ProfilerHub"), { export: "ProfilerHub" });
+const WorkspaceFrame = lazy(() => import("./pages/Workspace"), { export: "WorkspaceFrame" });
+const DebugWorkspace = lazy(() => import("./debugger/DebugWorkspace"), {
+  export: "DebugWorkspace",
+});
+const StartPage = lazy(() => import("./debugger/StartPage"), { export: "StartPage" });
+const Login = lazy(() => import("./auth/Login"), { export: "Login" });
+const Signup = lazy(() => import("./auth/Signup"), { export: "Signup" });
+const ConfirmEmail = lazy(() => import("./auth/EmailLinks"), { export: "ConfirmEmail" });
+const LoginLink = lazy(() => import("./auth/EmailLinks"), { export: "LoginLink" });
+const ResetPassword = lazy(() => import("./auth/EmailLinks"), { export: "ResetPassword" });
+const Sso = lazy(() => import("./auth/Sso"), { export: "Sso" });
+const SignedIn = lazy(() => import("./auth/Sso"), { export: "SignedIn" });
+const CliLogin = lazy(() => import("./auth/CliLogin"), { export: "CliLogin" });
+const Overview = lazy(() => import("./account/Overview"), { export: "Overview" });
+const Tokens = lazy(() => import("./account/Tokens"), { export: "Tokens" });
+const Preferences = lazy(() => import("./account/Preferences"), { export: "Preferences" });
+const Security = lazy(() => import("./account/Security"), { export: "Security" });
+const OrgsPage = lazy(() => import("./orgs/List"), { export: "OrgsPage" });
+const OrgPage = lazy(() => import("./orgs/Org"), { export: "OrgPage" });
+const OrgDataPage = lazy(() => import("./data/DataPage"), { export: "OrgDataPage" });
+const AccountDataPage = lazy(() => import("./data/DataPage"), { export: "AccountDataPage" });
+const LocalProfiler = lazy(() => import("./profiler/Workspace"), { export: "LocalProfiler" });
+const CloudCapture = lazy(() => import("./profiler/Workspace"), { export: "CloudCapture" });
+
+function CloudCapturePage() {
+  const params = useParams<{ id: string }>();
+  // Keyed, so following a link to another capture opens it rather than keeping this one.
+  return (
+    <Show when={params.id} keyed>
+      {(id) => <CloudCapture id={id} />}
+    </Show>
+  );
+}
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();
@@ -25,7 +59,7 @@ const page = (title: string, epic: number) => () => <Placeholder title={title} e
 
 function DebugSession() {
   const params = useParams<{ session: string }>();
-  return <WorkspaceFrame kind="debugger" title={`Debug session ${params.session}`} />;
+  return <DebugWorkspace session={params.session} />;
 }
 
 function ProfilerWorkspace(props: { what: string }) {
@@ -46,18 +80,18 @@ export const routes = defineRoutes([
   { path: "/", component: () => <Redirect to="/app" /> },
   { path: "/app", component: Home },
 
-  { path: "/app/login", component: page("Sign in", 6) },
-  { path: "/app/signup", component: page("Create an account", 6) },
-  { path: "/app/confirm-email", component: page("Confirm your email", 6) },
-  { path: "/app/login-link", component: page("Signing you in", 6) },
-  { path: "/app/reset-password", component: page("Reset your password", 6) },
-  { path: "/app/signed-in", component: page("Signing you in", 6) },
-  { path: "/app/sso", component: page("Single sign-on", 6) },
-  { path: "/app/cli-login", component: page("Approve CLI login", 6) },
+  { path: "/app/login", component: Login },
+  { path: "/app/signup", component: Signup },
+  { path: "/app/confirm-email", component: ConfirmEmail },
+  { path: "/app/login-link", component: LoginLink },
+  { path: "/app/reset-password", component: ResetPassword },
+  { path: "/app/signed-in", component: SignedIn },
+  { path: "/app/sso", component: Sso },
+  { path: "/app/cli-login", component: CliLogin },
   { path: "/app/join", component: page("Join a session", 6) },
 
   { path: "/app/debug", component: () => <Redirect to="/app/debug/start" /> },
-  { path: "/app/debug/start", component: page("Start debugging", 3) },
+  { path: "/app/debug/start", component: StartPage },
   { path: "/app/debug/s/:session", component: DebugSession },
 
   { path: "/app/profiler", component: ProfilerHub },
@@ -66,23 +100,23 @@ export const routes = defineRoutes([
     component: () => <ProfilerWorkspace what="Dashboard" />,
   },
   { path: "/app/profiler/sessions/:id", component: () => <ProfilerWorkspace what="Session" /> },
-  { path: "/app/profiler/captures/:id", component: () => <ProfilerWorkspace what="Capture" /> },
-  { path: "/app/profiler/local", component: () => <ProfilerWorkspace what="Local capture" /> },
+  { path: "/app/profiler/captures/:id", component: CloudCapturePage },
+  { path: "/app/profiler/local", component: LocalProfiler },
 
   { path: "/app/machines", component: page("Machines", 8) },
   { path: "/app/machines/add", component: page("Add a machine", 8) },
   { path: "/app/machines/keys", component: page("Enrollment keys", 8) },
   { path: "/app/machines/:id", component: page("Machine", 8) },
 
-  { path: "/app/orgs", component: page("Organizations", 7) },
-  { path: "/app/orgs/:id/data/:tab", component: page("Data policy", 7) },
-  { path: "/app/orgs/:id/:section?", component: page("Organization", 7) },
+  { path: "/app/orgs", component: OrgsPage },
+  { path: "/app/orgs/:id/data/:tab", component: OrgDataPage },
+  { path: "/app/orgs/:id/:section?", component: OrgPage },
 
-  { path: "/app/account", component: page("Account", 6) },
-  { path: "/app/account/security", component: page("Security", 6) },
-  { path: "/app/account/tokens", component: page("CLI tokens", 6) },
-  { path: "/app/account/data/:tab", component: page("Your data", 7) },
-  { path: "/app/account/preferences", component: page("Preferences", 6) },
+  { path: "/app/account", component: Overview },
+  { path: "/app/account/security", component: Security },
+  { path: "/app/account/tokens", component: Tokens },
+  { path: "/app/account/data/:tab", component: AccountDataPage },
+  { path: "/app/account/preferences", component: Preferences },
 
   { path: "/app/metrics/*rest", component: page("Metrics", 11) },
   { path: "/app/logs/*rest", component: page("Logs", 11) },

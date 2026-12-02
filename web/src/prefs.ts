@@ -62,3 +62,20 @@ export function setDensity(next: Density): void {
   setDensitySignal(next);
   applyPrefs();
 }
+
+export const PROFILER_UNITS = ["percent", "samples", "time"] as const;
+export type ProfilerUnits = (typeof PROFILER_UNITS)[number];
+
+const UNITS_KEY = "microscope-profiler-units";
+
+const [profilerUnits, setUnitsSignal] = createSignal<ProfilerUnits>(
+  read(UNITS_KEY, PROFILER_UNITS, "percent"),
+);
+
+/** How profiler views show weights until a view picks otherwise. */
+export { profilerUnits };
+
+export function setProfilerUnits(next: ProfilerUnits): void {
+  write(UNITS_KEY, next);
+  setUnitsSignal(next);
+}

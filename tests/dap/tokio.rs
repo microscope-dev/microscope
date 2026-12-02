@@ -36,7 +36,7 @@ fn stopped_at_checkpoint(name: &str, program: &str) -> (Dap, i64, Vec<(i64, Stri
 
 #[test]
 fn tokio_tasks_are_threads_beside_the_programs_own() {
-    let (dap, stopped, listed) = at_checkpoint("tokio tasks");
+    let (mut dap, stopped, listed) = at_checkpoint("tokio tasks");
 
     let (first, name) = &listed[0];
     assert_eq!(*first, stopped, "{listed:?}");
@@ -64,6 +64,22 @@ fn tokio_tasks_are_threads_beside_the_programs_own() {
 
     assert_eq!(listed.len(), 12, "{listed:?}");
     assert_eq!(named("tokio-rt-worker"), 0, "{listed:?}");
+
+    // microscope web sorts tasks from threads by a kind DAP clients ignore.
+    let threads = dap.request("threads", Value::Null)["threads"].clone();
+    let kinds = threads.as_array().expect("threads").iter().map(|thread| {
+        let name = thread["name"].as_str().expect("a name");
+        (
+            name.contains("] leaf — "),
+            thread["kind"].as_str().expect("a kind"),
+        )
+    });
+    let (leaves, others): (Vec<_>, Vec<_>) = kinds.partition(|(leaf, _)| *leaf);
+    assert!(leaves.iter().all(|(_, kind)| *kind == "task"), "{threads}");
+    assert!(
+        others.iter().any(|(_, kind)| *kind == "thread"),
+        "{threads}"
+    );
     dap.finish();
 }
 

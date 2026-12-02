@@ -1,0 +1,152 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 420px;
+  margin: var(--space-6) auto;
+  padding: var(--space-6);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.title {
+  font-size: 1.4em;
+  font-weight: 600;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.field label {
+  font-weight: 600;
+}
+
+.field input {
+  min-height: var(--control-h);
+  width: 100%;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font: inherit;
+}
+
+.hint {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 0.9em;
+}
+
+.submit {
+  width: 100%;
+}
+
+.alert:empty {
+  display: none;
+}
+
+.message {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.err {
+  background: var(--status-err-bg);
+  color: var(--ink-primary);
+  border-left: 3px solid var(--status-err);
+}
+
+.ok {
+  background: var(--status-ok-bg);
+  color: var(--ink-primary);
+  border-left: 3px solid var(--status-ok);
+}
+
+.info {
+  background: var(--bg-sunken);
+  color: var(--ink-primary);
+  border-left: 3px solid var(--border-strong);
+}
+
+.note {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.methods {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.methods > * {
+  width: 100%;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--ink-muted);
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.code {
+  font-family: var(--font-mono);
+  font-size: 1.6em;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-align: center;
+}
+
+@media (width < 640px) {
+  .card {
+    margin: 0 auto;
+    padding: var(--space-4);
+  }
+}
+
+.links a,
+.inline {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+}
+
+.inline {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}

@@ -1487,6 +1487,7 @@ mod tests {
             verbose: false,
             follow: true,
             stacks: None,
+            kept_per_second: None,
         };
 
         let execve = SyscallId::named(Abi::X86_64, "execve").expect("execve");

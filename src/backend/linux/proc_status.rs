@@ -246,7 +246,10 @@ pub(super) fn hex_field(status: &[u8], key: &[u8]) -> Option<u64> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asleep {
+    pub number: u32,
+    pub args: [u64; 6],
     pub stack_pointer: u64,
+    pub instruction: u64,
     record: Vec<u8>,
 }
 
@@ -259,7 +262,7 @@ impl Asleep {
 
 pub(super) fn asleep(record: &[u8]) -> Option<Asleep> {
     let fields: Vec<&[u8]> = record.trim_ascii().split(|byte| *byte == b' ').collect();
-    let [number, arguments @ .., stack_pointer, _instruction] = fields.as_slice() else {
+    let [number, arguments @ .., stack_pointer, instruction] = fields.as_slice() else {
         return None;
     };
     let hex = |field: &[u8]| {
@@ -268,12 +271,19 @@ pub(super) fn asleep(record: &[u8]) -> Option<Asleep> {
             .then(|| u64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok())
             .flatten()
     };
-    decimal(number)?;
-    if arguments.len() != 6 || arguments.iter().any(|argument| hex(argument).is_none()) {
+    let number = u32::try_from(decimal(number)?).ok()?;
+    if arguments.len() != 6 {
         return None;
     }
+    let mut args = [0u64; 6];
+    for (slot, field) in args.iter_mut().zip(arguments) {
+        *slot = hex(field)?;
+    }
     Some(Asleep {
+        number,
+        args,
         stack_pointer: hex(stack_pointer)?,
+        instruction: hex(instruction)?,
         record: record.to_vec(),
     })
 }

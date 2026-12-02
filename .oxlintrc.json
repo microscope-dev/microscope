@@ -23,6 +23,7 @@
     "reportUnusedDisableDirectives": "error"
   },
   "env": { "es2024": true },
+  "ignorePatterns": ["web/src/vendor/"],
   "rules": {
     "eqeqeq": "error",
     "no-console": "error",
@@ -65,7 +66,7 @@
     { "files": ["editors/vscode/test/uat.js"], "rules": { "no-console": "off" } },
     { "files": ["editors/vscode/**"], "env": { "node": true, "commonjs": true } },
     {
-      "files": ["views/visualizers/**"],
+      "files": ["views/visualizers/**", "web/e2e/visualizers/**"],
       "env": { "worker": true },
       "globals": { "microscope": "readonly" }
     }

@@ -842,6 +842,7 @@ dependencies = [
  "regex",
  "ring",
  "rustc-demangle",
+ "ruzstd",
  "serde",
  "serde_json",
  "thiserror",

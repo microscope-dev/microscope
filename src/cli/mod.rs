@@ -425,6 +425,11 @@ impl Cli {
         warnings
     }
 
+    /// Reads the session's view files again, as they are on disk now.
+    pub async fn reload_view_files(&self, paths: &[PathBuf]) -> Vec<String> {
+        self.load_view_sources(&self.settings.root, paths).await
+    }
+
     pub async fn debug_information_warnings(&self) -> Vec<String> {
         let program = self.debugger().module_image();
         let mut warnings = crate::present::debug_information::warnings(&program, true);

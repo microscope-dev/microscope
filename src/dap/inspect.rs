@@ -90,6 +90,7 @@ impl Session {
                 threads.push(json!({
                     "id": self.thread_ids.id(context)?,
                     "name": thread_name(snapshot, context, stopped)?,
+                    "kind": "thread",
                 }));
             }
         }
@@ -203,7 +204,9 @@ impl Session {
                 None => thread_name(&snapshot, context, reason)?,
             };
 
-            threads.push(json!({"id": self.thread_ids.id(context)?, "name": name}));
+            // Not DAP, which other clients ignore: microscope web lists tasks in their own pane.
+            let kind = if task.is_some() { "task" } else { "thread" };
+            threads.push(json!({"id": self.thread_ids.id(context)?, "name": name, "kind": kind}));
         }
 
         if let Some(task) = tasks.first().filter(|_| omitted > 0) {

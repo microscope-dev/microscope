@@ -22,8 +22,8 @@ use crate::backend::linux::Registers;
 use crate::syscalls::captures::{self, Limits, Memory};
 use crate::syscalls::specs::{self, Ret};
 use crate::syscalls::{
-    self as syscalls, CallSet, Capture, Device, EventFlags, InFlight, Outcome, ProcessEnd, ReadAt,
-    SyscallEvent, SyscallId, TraceEvent,
+    self as syscalls, CallSet, Capture, Device, EventFlags, InFlight, Loss, Outcome, ProcessEnd,
+    ReadAt, SyscallEvent, SyscallId, TraceEvent,
 };
 
 #[derive(Debug, Clone)]
@@ -36,6 +36,8 @@ pub struct TraceOptions {
     pub follow: bool,
 
     pub stacks: Option<super::stacks::SharedStacks>,
+
+    pub kept_per_second: Option<u32>,
 }
 
 pub enum Target {
@@ -231,6 +233,15 @@ enum Mode {
     EveryCall,
 }
 
+const CAP_WINDOW_NS: u64 = 1_000_000_000;
+
+#[derive(Debug, Clone, Copy)]
+struct CapWindow {
+    start: u64,
+    kept: u32,
+    dropped: u64,
+}
+
 struct Tracer<'a> {
     mode: Mode,
     options: &'a TraceOptions,
@@ -240,6 +251,7 @@ struct Tracer<'a> {
     unannounced: BTreeMap<u32, Unannounced>,
 
     reported: BTreeSet<u32>,
+    caps: BTreeMap<u32, CapWindow>,
     first: u32,
     end: Option<ProcessEnd>,
     detaching: bool,
@@ -354,11 +366,66 @@ impl Tracer<'_> {
         })
     }
 
+    fn admit_capped(&mut self, process: u32, now: u64) -> bool {
+        let Some(cap) = self.options.kept_per_second else {
+            return true;
+        };
+        let window = self.caps.entry(process).or_insert(CapWindow {
+            start: now,
+            kept: 0,
+            dropped: 0,
+        });
+        if now.saturating_sub(window.start) >= CAP_WINDOW_NS {
+            let dropped = window.dropped;
+            window.start = now;
+            window.kept = 0;
+            window.dropped = 0;
+            if dropped > 0 {
+                self.emit(TraceEvent::Lost {
+                    time: now,
+                    count: dropped,
+                    why: Loss::Capped,
+                });
+            }
+        }
+        let Some(window) = self.caps.get_mut(&process) else {
+            return true;
+        };
+        if window.kept >= cap {
+            window.dropped = window.dropped.saturating_add(1);
+            return false;
+        }
+        window.kept += 1;
+        true
+    }
+
+    fn flush_caps(&mut self) {
+        let now = monotonic();
+        let drained: Vec<u64> = self
+            .caps
+            .values_mut()
+            .filter_map(|window| {
+                let dropped = std::mem::replace(&mut window.dropped, 0);
+                (dropped > 0).then_some(dropped)
+            })
+            .collect();
+        for count in drained {
+            self.emit(TraceEvent::Lost {
+                time: now,
+                count,
+                why: Loss::Capped,
+            });
+        }
+    }
+
     fn entry(&mut self, tid: u32, info: &SyscallInfo) -> Result<(), Errno> {
         let entered = monotonic();
         let call = call_id(info);
         let chosen = self.options.calls.contains(call);
         let process = self.thread(tid).process;
+        if chosen && self.reports(process) && !self.admit_capped(process, entered) {
+            return self.resume(tid, None);
+        }
         let captured = if chosen && self.reports(process) {
             captures::capture(
                 call,
@@ -926,6 +993,7 @@ fn follow(
         initial,
         unannounced: BTreeMap::new(),
         reported: BTreeSet::from([first]),
+        caps: BTreeMap::new(),
         first,
         end: None,
         detaching: false,
@@ -933,6 +1001,7 @@ fn follow(
     };
 
     let result = run(&mut tracer, stop, launched);
+    tracer.flush_caps();
 
     if launched && result.is_err() {
         for &tid in tracer.threads.keys() {

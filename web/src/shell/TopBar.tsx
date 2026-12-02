@@ -2,6 +2,7 @@ import { useLocation, useNavigate } from "@solidjs/router";
 import { createMemo, For, Show } from "solid-js";
 
 import { type Area, AREAS, areaIn, NAV_AREAS } from "../areas";
+import { withNext } from "../auth/next";
 import { DENSITIES, density, setDensity, setTheme, theme, THEMES } from "../prefs";
 import { useRuntime } from "../runtime";
 import { MenuIcon, SearchIcon, SettingsIcon } from "../ui/icons";
@@ -50,6 +51,12 @@ export function useVisibleAreas(): () => Area[] {
       : NAV_AREAS.filter((area) => area !== "home" && !AREAS[area].cloudOnly);
 }
 
+/** The sign-in link, which comes back to this page afterwards. */
+export function useSignInHref(): () => string {
+  const location = useLocation();
+  return () => withNext("/app/login", `${location.pathname}${location.search}`);
+}
+
 /** The current page's area. Cloud-only pages are "missing" in local mode. */
 export function useArea(): () => Area {
   const runtime = useRuntime();
@@ -62,6 +69,7 @@ export function TopBar(props: TopBarProps) {
   const area = useArea();
   const areas = useVisibleAreas();
   const go = useNavigate();
+  const signInHref = useSignInHref();
 
   const accountItems = createMemo((): MenuEntry[] => {
     const account: MenuEntry[] =
@@ -136,7 +144,7 @@ export function TopBar(props: TopBarProps) {
       <Show
         when={runtime.mode === "local" || props.account}
         fallback={
-          <a href="/app/login" class={styles.signIn}>
+          <a href={signInHref()} class={styles.signIn}>
             Sign in
           </a>
         }

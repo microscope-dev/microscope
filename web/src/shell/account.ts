@@ -1,3 +1,5 @@
+import { createContext, useContext } from "solid-js";
+
 import { ApiError, getJson, isRecord } from "../api";
 
 /** The signed-in person, from GET /api/users/me. */
@@ -27,4 +29,22 @@ export async function fetchAccount(): Promise<Account | null> {
 
 export async function signOut(): Promise<void> {
   await getJson("/api/logout", { method: "POST" });
+}
+
+/** Who is signed in, shared by the shell and every page that needs to know. */
+export interface Session {
+  /** The signed-in account, null when nobody is, and undefined until services has answered. */
+  account(): Account | null | undefined;
+  /** Asks services again, after something signed in or out. */
+  refresh(): Promise<Account | null>;
+}
+
+export const SessionContext = createContext<Session>();
+
+export function useSession(): Session {
+  const session = useContext(SessionContext);
+  if (!session) {
+    throw new Error("useSession needs a SessionContext above it");
+  }
+  return session;
 }

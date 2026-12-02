@@ -100,7 +100,7 @@ pub fn record_watched(
     let watched = watch.every != Duration::MAX;
     let mut processor = processor(&options, breakpoint, !watched);
     ready(&mut command, &options, &mut processor);
-    let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, options.stack);
+    let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, None, options.stack);
     let events = perf::EventOptions {
         source,
         stack_bytes,
@@ -217,8 +217,12 @@ fn launch_options(options: &RecordOptions, fixed: bool) -> perf::LaunchOptions {
         && options.syscalls.level != SyscallLevel::Off;
     perf::LaunchOptions {
         no_address_randomization: fixed,
-        filter: ptraced
-            .then(|| crate::backend::syscall_engines::seccomp::filter(&options.syscalls.traced())),
+        filter: ptraced.then(|| {
+            crate::backend::syscall_engines::seccomp::filter_with_fd(
+                &options.syscalls.traced(),
+                options.syscalls.single_fd(),
+            )
+        }),
     }
 }
 
@@ -235,7 +239,7 @@ pub fn record_attached(
         perf_source(&program, &options.source, bias, options.function_period)?;
     let watched = watch.every != Duration::MAX;
     let mut processor = processor(&options, breakpoint, !watched);
-    let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, options.stack);
+    let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, Some(pid), options.stack);
     let events = perf::EventOptions {
         source,
         stack_bytes,
@@ -366,7 +370,7 @@ fn record_attached_many_mode(
     let mut stack_copy_desc = String::new();
     for &pid in pids {
         let exe = PathBuf::from(format!("/proc/{pid}/exe"));
-        let (bytes, desc) = stack_copy(&mut processor, &exe, options.stack);
+        let (bytes, desc) = stack_copy(&mut processor, &exe, Some(pid), options.stack);
         if bytes >= stack_bytes {
             stack_bytes = bytes;
             stack_copy_desc = desc;
@@ -759,12 +763,12 @@ fn settings(
     }
     if let (Some(budget), SampleSource::Clock { .. }) = (options.budget, &options.source)
         && let Some(why) = Thin::unavailable()
-        && let Some(affordable) = affordable_rate(budget)
     {
         builder.setting(
             "budget warning",
             &format!(
-                "{why}, so every sample is kept at {}; the budget affords {affordable} Hz with every CPU busy",
+                "{why}, so the {:.2}% CPU budget is enforced dynamically via sampling duty-cycling at {}",
+                budget.cpu * 100.0,
                 options.source
             ),
         );
@@ -864,7 +868,10 @@ impl RecordOptions {
     pub fn resolve(&mut self) -> Result<Vec<String>, RecordError> {
         let mut notes = Vec::new();
         let untraceable = self.snapshots_stop()
-            && self.syscalls.level != SyscallLevel::Off
+            && !matches!(
+                self.syscalls.level,
+                SyscallLevel::Off | SyscallLevel::Sampled
+            )
             && crate::backend::syscall_engines::bpf::Probe::read()
                 .missing()
                 .is_some();
@@ -1024,7 +1031,7 @@ fn drive(
             }
             .saturating_sub(drained_at.elapsed());
             if let Some(pacer) = &mut pacer {
-                wait = wait.min(pacer.pace(monotonic(), processor));
+                wait = wait.min(pacer.pace(monotonic(), processor, events));
             }
             if let Some(every) = observing {
                 wait = wait.min(every.saturating_sub(observed.elapsed()));
@@ -1115,7 +1122,7 @@ fn drive(
         processor.gap(start, end, GapReason::Behind);
     }
     if let Some(pacer) = pacer {
-        pacer.finish(processor);
+        pacer.finish(processor, events);
     }
 
     if let Some(walker) = walker {
@@ -1442,7 +1449,12 @@ struct Pacer<'a> {
     from: u64,
     closing: Option<u64>,
     share: f64,
+    samples: u64,
+    duty_held: bool,
+    duty_resume_at: Option<u64>,
 }
+
+const MIN_DUTY_ACTIVE: u64 = 10_000_000;
 
 impl<'a> Pacer<'a> {
     fn new(
@@ -1454,8 +1466,8 @@ impl<'a> Pacer<'a> {
         options: &RecordOptions,
     ) -> Self {
         let rate = match options.source {
-            SampleSource::Clock { rate } => Some(rate),
-            SampleSource::Function { .. } => None,
+            SampleSource::Clock { rate } if thin.is_some() => Some(rate),
+            SampleSource::Clock { .. } | SampleSource::Function { .. } => None,
         };
         let cpus = perf::online_cpus().map_or(1, |cpus| cpus.len());
         let model = Model::new(budget, rate, cpus);
@@ -1483,13 +1495,31 @@ impl<'a> Pacer<'a> {
             thin,
             epoch: Epoch::default(),
             seen: [Shared::default(); 2],
-            from: 0,
+            from: now,
             closing: None,
             share,
+            samples: processor.samples_recorded(),
+            duty_held: false,
+            duty_resume_at: None,
         }
     }
 
-    fn pace(&mut self, now: u64, processor: &mut record::Processor) -> Duration {
+    fn pace(
+        &mut self,
+        now: u64,
+        processor: &mut record::Processor,
+        events: &perf::Events,
+    ) -> Duration {
+        if let Some(resume_at) = self.duty_resume_at
+            && now >= resume_at
+        {
+            self.duty_resume_at = None;
+            if self.duty_held {
+                events.hold(perf::Hold::Budget, false);
+                self.duty_held = false;
+            }
+        }
+
         if let Some(boundary) = self.closing {
             let settled = boundary.saturating_add(GUARD);
             if now < settled {
@@ -1498,13 +1528,13 @@ impl<'a> Pacer<'a> {
 
             self.closing = None;
             let shared = self.close(boundary, processor);
-            self.next_period(now, shared, processor);
-            return Duration::from_nanos(self.length);
+            self.next_period(now, shared, processor, events);
+            return self.next_wake(now);
         }
 
         let end = self.period.saturating_add(self.length);
         if now < end {
-            return Duration::from_nanos(end - now);
+            return self.next_wake(now);
         }
 
         let boundary = now.saturating_add(GUARD);
@@ -1516,11 +1546,51 @@ impl<'a> Pacer<'a> {
             return Duration::from_nanos(2 * GUARD);
         }
 
-        self.next_period(now, Shared::default(), processor);
-        Duration::from_nanos(self.length)
+        let shared = self.record_duty_period(now, processor);
+        self.next_period(now, shared, processor, events);
+        self.next_wake(now)
     }
 
-    fn next_period(&mut self, now: u64, shared: Shared, processor: &mut record::Processor) {
+    fn next_wake(&self, now: u64) -> Duration {
+        let end = self.period.saturating_add(self.length);
+        let until_end = end.saturating_sub(now);
+        let until_resume = self
+            .duty_resume_at
+            .map_or(u64::MAX, |at| at.saturating_sub(now));
+        Duration::from_nanos(until_end.min(until_resume))
+    }
+
+    fn record_duty_period(&mut self, now: u64, processor: &mut record::Processor) -> Shared {
+        let total = processor.samples_recorded();
+        let kept = total.saturating_sub(self.samples);
+        self.samples = total;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            clippy::cast_precision_loss,
+            reason = "sample counts scaled by share are bounded positive counts"
+        )]
+        let raised = if self.share < 1.0 && kept > 0 {
+            ((kept as f64) / self.share.max(super::budget::FEWEST_SHARE))
+                .round()
+                .max(kept as f64) as u64
+        } else {
+            kept
+        };
+        if self.share < 1.0 && kept > 0 {
+            processor.shared(self.from, now, raised, kept);
+        }
+        self.from = now;
+        Shared { raised, kept }
+    }
+
+    fn next_period(
+        &mut self,
+        now: u64,
+        shared: Shared,
+        processor: &mut record::Processor,
+        events: &perf::Events,
+    ) {
         let cpu = perf::sys::process_cpu();
         let loading = processor.loading();
         let processing = processor.processing();
@@ -1553,7 +1623,7 @@ impl<'a> Pacer<'a> {
         if warm {
             self.climb(now, observed, traced, processor);
         }
-        self.keep(now, share, observed, processor);
+        self.keep(now, share, observed, processor, events);
     }
 
     fn close(&mut self, boundary: u64, processor: &mut record::Processor) -> Shared {
@@ -1583,13 +1653,38 @@ impl<'a> Pacer<'a> {
         share: f64,
         observed: Observation,
         processor: &mut record::Processor,
+        events: &perf::Events,
     ) {
-        let Some(thin) = &mut self.thin else {
-            return;
-        };
-        if thin.keep(share).is_err() {
-            return;
+        if let Some(thin) = &mut self.thin {
+            if thin.keep(share).is_err() {
+                return;
+            }
+        } else if share < 1.0 {
+            #[expect(
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss,
+                clippy::cast_precision_loss,
+                reason = "pause duration is bounded by the 1 s budget period"
+            )]
+            let pause_ns = ((1.0 - share) * self.length as f64)
+                .round()
+                .min(self.length.saturating_sub(MIN_DUTY_ACTIVE) as f64)
+                .max(0.0) as u64;
+            if pause_ns > 0 {
+                if !self.duty_held {
+                    events.hold(perf::Hold::Budget, true);
+                    self.duty_held = true;
+                }
+                self.duty_resume_at = Some(now.saturating_add(pause_ns));
+            }
+        } else {
+            self.duty_resume_at = None;
+            if self.duty_held {
+                events.hold(perf::Hold::Budget, false);
+                self.duty_held = false;
+            }
         }
+
         let moved =
             (share / self.share).log2().abs() >= 0.5 || (share >= 1.0) != (self.share >= 1.0);
         if !moved {
@@ -1655,7 +1750,15 @@ impl<'a> Pacer<'a> {
         }
     }
 
-    fn finish(mut self, processor: &mut record::Processor) {
+    fn finish(mut self, processor: &mut record::Processor, events: &perf::Events) {
+        if self.duty_held {
+            events.hold(perf::Hold::Budget, false);
+            self.duty_held = false;
+        }
+        if self.thin.is_none() {
+            let _ = self.record_duty_period(monotonic(), processor);
+            return;
+        }
         if let Some(boundary) = self.closing {
             self.close(boundary, processor);
         }
@@ -1707,6 +1810,7 @@ fn perf_source(
 fn stack_copy(
     processor: &mut record::Processor,
     program: &Path,
+    pid: Option<u32>,
     stack: StackCopy,
 ) -> (u32, String) {
     let bytes = match stack {
@@ -1718,7 +1822,7 @@ fn stack_copy(
         return (bytes, "auto: the program was not found".into());
     };
 
-    match processor.call_sites(&path) {
+    match processor.call_sites_for_process(&path, pid) {
         None => (bytes, "auto: the program's code could not be read".into()),
         Some(Sites::Dynamic) => (
             bytes,

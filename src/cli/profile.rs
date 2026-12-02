@@ -180,12 +180,14 @@ pub struct RecordArgs {
     symbols: SymbolsArg,
 
     /// How much of each system call to record, over the preset's: off;
-    /// counts, every call counted in the kernel, with the failed and slow
-    /// ones kept (prod); calls, every call with its arguments and stack
-    /// (dev); or full, also whole strings and the bytes behind pointers
-    /// (max). Tracing them needs `CAP_BPF` and `CAP_PERFMON`; without them
-    /// the preset's level records no calls and says why, unless
-    /// --allow-stopping traces them with ptrace.
+    /// sampled, zero-privilege periodic sampling of blocking syscalls via
+    /// /proc without stopping the program; counts, every call counted in the
+    /// kernel, with the failed and slow ones kept (prod); calls, every call
+    /// with its arguments and stack (dev); or full, also whole strings and the
+    /// bytes behind pointers (max). Kernel tracing needs `CAP_BPF` and
+    /// `CAP_PERFMON`; without them the preset's level records no calls and
+    /// says why, unless --allow-stopping traces them with ptrace or
+    /// --syscalls sampled samples them via /proc.
     #[arg(long, value_name = "LEVEL")]
     syscalls: Option<SyscallLevel>,
 
@@ -577,12 +579,9 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
         });
     }
 
-    if let (None, Some(budget), SampleSource::Clock { rate }) =
-        (args.rate, options.budget, &mut options.source)
-        && let Some(affordable) = microscope::profiler::affordable_rate(budget)
-    {
-        *rate = (*rate).min(affordable);
-    }
+    // Dynamic CPU budgeting (`Pacer`) starts at the preset's nominal rate and
+    // adapts to observed recorder CPU, so we do not statically clamp the rate
+    // down by total host CPU count upfront.
 
     options.snapshots = args.snapshots;
     if args.allow_stopping {
@@ -1223,11 +1222,14 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
         if copied < MOST_STACK_COPY {
             writeln!(
                 out,
-                "{ran_out}; record with --stack-bytes {} to see their outermost frames.",
+                "{ran_out}; record with --stack-bytes {} (or build with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to see their outermost frames.",
                 copied.saturating_mul(2).min(MOST_STACK_COPY)
             )?;
         } else {
-            writeln!(out, "{ran_out}, the most perf copies.")?;
+            writeln!(
+                out,
+                "{ran_out}, the most perf copies; build with frame pointers (e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to unwind deeper stacks."
+            )?;
         }
     }
 

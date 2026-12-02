@@ -1,0 +1,585 @@
+{
+  "cases": [
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "5ded5cc95134e55d874f7ab5eefd394a1f85b57ebca991e55b2ca93c4bb31a46",
+      "jsonLength": 1672,
+      "method": "profile",
+      "params": {}
+    },
+    {
+      "binary": "ff1ecf12ecb174d45faf9a79be2e6d48c22603422bf48434f2f2a00c873757f3",
+      "binaryLength": 336,
+      "file": "shop-head.usprof",
+      "json": "abc8ce30dad93c9f0bbca16de55c20a0d60aff22432400b61832d639485bedce",
+      "jsonLength": 1390,
+      "method": "profileTree",
+      "params": {
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "5494f28dd780472a174c7f8e49795cf859ebf47b60c8b9cac6fdd4e287d63c08",
+      "binaryLength": 336,
+      "file": "shop-head.usprof",
+      "json": "f847a7fd8c1703fdee964d02ae9c3520c10606ccc9ca4267ce31df97bddff520",
+      "jsonLength": 1390,
+      "method": "profileTree",
+      "params": {
+        "profile": "shop-head.usprof",
+        "range": [0, 900000000]
+      }
+    },
+    {
+      "binary": "adad5e0ca08e8a6ceec3f12f5b3e76236b53c670e47477716ef672e552930f6d",
+      "binaryLength": 1008,
+      "file": "shop-head.usprof",
+      "json": "e9ace219bd73a6bc1cb2f5b34d2321ea6ee85a754533b5ac931c100b3c5aa0fb",
+      "jsonLength": 1390,
+      "method": "profileTree",
+      "params": {
+        "invert": true,
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "2ab61a97d4731f104df4bc27e0d79ad57e276a69964f23df73b2d3a0adb13d01",
+      "jsonLength": 2188,
+      "method": "profileFunctions",
+      "params": {
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "1b9deab80ffe3dafa1820286ec4527d2cd616ccc07c191baaf879b6c1d25cc9a",
+      "jsonLength": 2184,
+      "method": "profileFunctions",
+      "params": {
+        "profile": "shop-head.usprof",
+        "range": [0, 900000000]
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "6f1630ebc182e97d085b98076b2cf41a9e913cdb89897f0fa4b84df9fd1078cb",
+      "jsonLength": 3772,
+      "method": "profileFunctions",
+      "params": {
+        "granularity": "line",
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "1a3e78244786dc0785445ac5c3ece5b35c7ec154c2026c0abd3849b02a091002",
+      "jsonLength": 3027,
+      "method": "profileTimeline",
+      "params": {
+        "buckets": 64,
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "498d18d0f2680b0980273ba57154a8803c6e742fdaf896e60687f71455d08733",
+      "binaryLength": 5120,
+      "file": "shop-head.usprof",
+      "json": "9b00f5571cfecd652eed7f9229675fc7d24edb3084739ad5c32fff07b24087af",
+      "jsonLength": 1760,
+      "method": "profileZones",
+      "params": {
+        "profile": "shop-head.usprof",
+        "width": 400
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "c16d4317aa5a9c72d0c955741afab2f69a13c1bdf9d957a025030984614e3968",
+      "jsonLength": 987,
+      "method": "syscallSummary",
+      "params": {
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "cb98110f91b9eac8cd074c4b0470611c744625ee7b794245796ecd1fd9da9a0a",
+      "jsonLength": 539,
+      "method": "syscallSummary",
+      "params": {
+        "group": "thread",
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "c7653e4b60c409669197b0668636d6d1b7016119f45fe5c458718a072f7d724c",
+      "jsonLength": 5189,
+      "method": "syscallHeatmap",
+      "params": {
+        "buckets": 32,
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "94ec7d134c45258b86e9ecd147e460b6a7524ec73c70326d13bed8cc09454b4b",
+      "jsonLength": 22626,
+      "method": "syscallLog",
+      "params": {
+        "limit": 50,
+        "offset": 0,
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "34839ddfecf05463cf14b7ff7a9b72bb5847e329f1471eae4ed7ec3a8927b1dd",
+      "jsonLength": 103,
+      "method": "syscallFiles",
+      "params": {
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "8217458a7b702ef564c9c9719aed84a64499fe272c6331acba6e5c37373e085f",
+      "jsonLength": 130,
+      "method": "syscallProcesses",
+      "params": {
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "47d53d226a1f21d0c06e0084370ddd89f7933e510072d398f86718becd6317f0",
+      "binaryLength": 72,
+      "file": "shop-head.usprof",
+      "json": "b8ad9e1c0d9cc96141cfab78407b8f1bfc17172f3f04c615afc797844afd3a30",
+      "jsonLength": 391,
+      "method": "profileTree",
+      "params": {
+        "profile": "shop-head.usprof",
+        "transforms": [
+          {
+            "name": "parse_json",
+            "op": "focus"
+          }
+        ]
+      }
+    },
+    {
+      "binary": "2a5f609c827611570293183db9d88f9d46970fd6f83a8f8a030e680911cad232",
+      "binaryLength": 560,
+      "file": "shop-head.usprof",
+      "json": "b164ed5bcac7a4b07321f9e11fa9d09f1c8e9b98655033eace8eb8f7b5342336",
+      "jsonLength": 1421,
+      "method": "profileTree",
+      "params": {
+        "base": {
+          "profile": "shop-base.usprof"
+        },
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-head.usprof",
+      "json": "927431cc150a0815263754030b23cbd2af8f7eebb70288b19a18d39a48ad6a65",
+      "jsonLength": 2380,
+      "method": "profileFunctions",
+      "params": {
+        "base": {
+          "profile": "shop-base.usprof"
+        },
+        "profile": "shop-head.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "2fdf8e88323f4ba7b1bccf1a139281f2fa400dce13b2af91b0fb75e782623c4f",
+      "jsonLength": 1672,
+      "method": "profile",
+      "params": {}
+    },
+    {
+      "binary": "fd1eaa2a8a3962aa91bfb38960d43ff33187328e375e5954d91b37ee6c5a2c3d",
+      "binaryLength": 336,
+      "file": "shop-base.usprof",
+      "json": "4261d5076863c88ae09ef4316cbfee97f2a1ddf0d662f6667def13f00be9699e",
+      "jsonLength": 1390,
+      "method": "profileTree",
+      "params": {
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "5e203433a6803e24456594e87b40e488cb7afd72bbb863071d14f5648a161d7d",
+      "binaryLength": 336,
+      "file": "shop-base.usprof",
+      "json": "add633dae95627873421f095741ef1ea5412eca2ba8f9f8148846212e8189660",
+      "jsonLength": 1390,
+      "method": "profileTree",
+      "params": {
+        "profile": "shop-base.usprof",
+        "range": [0, 900000000]
+      }
+    },
+    {
+      "binary": "19a77fff99fbe14302a22f66caae6938c3033e72854594f52f5f286b0c199740",
+      "binaryLength": 1008,
+      "file": "shop-base.usprof",
+      "json": "0e3eba2621fb92f2255b648164c912685646a6655685faee1d98f3bfd98e31ba",
+      "jsonLength": 1390,
+      "method": "profileTree",
+      "params": {
+        "invert": true,
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "f55cb51d889506ed2f49fe366fb078895fcb356b3db33295eae46076a54c78d1",
+      "jsonLength": 2187,
+      "method": "profileFunctions",
+      "params": {
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "967318accef36ed0af8b103370c069f8a659d3cbba227eab37be4a9e58968c17",
+      "jsonLength": 2182,
+      "method": "profileFunctions",
+      "params": {
+        "profile": "shop-base.usprof",
+        "range": [0, 900000000]
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "5bebeba61e7c969acb4814e1811afe824573f6aef8b285992bc5a9bb410d172b",
+      "jsonLength": 3772,
+      "method": "profileFunctions",
+      "params": {
+        "granularity": "line",
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "1a3e78244786dc0785445ac5c3ece5b35c7ec154c2026c0abd3849b02a091002",
+      "jsonLength": 3027,
+      "method": "profileTimeline",
+      "params": {
+        "buckets": 64,
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "498d18d0f2680b0980273ba57154a8803c6e742fdaf896e60687f71455d08733",
+      "binaryLength": 5120,
+      "file": "shop-base.usprof",
+      "json": "9b00f5571cfecd652eed7f9229675fc7d24edb3084739ad5c32fff07b24087af",
+      "jsonLength": 1760,
+      "method": "profileZones",
+      "params": {
+        "profile": "shop-base.usprof",
+        "width": 400
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "c16d4317aa5a9c72d0c955741afab2f69a13c1bdf9d957a025030984614e3968",
+      "jsonLength": 987,
+      "method": "syscallSummary",
+      "params": {
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "cb98110f91b9eac8cd074c4b0470611c744625ee7b794245796ecd1fd9da9a0a",
+      "jsonLength": 539,
+      "method": "syscallSummary",
+      "params": {
+        "group": "thread",
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "c7653e4b60c409669197b0668636d6d1b7016119f45fe5c458718a072f7d724c",
+      "jsonLength": 5189,
+      "method": "syscallHeatmap",
+      "params": {
+        "buckets": 32,
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "94ec7d134c45258b86e9ecd147e460b6a7524ec73c70326d13bed8cc09454b4b",
+      "jsonLength": 22626,
+      "method": "syscallLog",
+      "params": {
+        "limit": 50,
+        "offset": 0,
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "34839ddfecf05463cf14b7ff7a9b72bb5847e329f1471eae4ed7ec3a8927b1dd",
+      "jsonLength": 103,
+      "method": "syscallFiles",
+      "params": {
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "shop-base.usprof",
+      "json": "8217458a7b702ef564c9c9719aed84a64499fe272c6331acba6e5c37373e085f",
+      "jsonLength": 130,
+      "method": "syscallProcesses",
+      "params": {
+        "profile": "shop-base.usprof"
+      }
+    },
+    {
+      "binary": "7fea087063b1c428890003d91fe922377f329fab55a097f91e4fbd65e68cd75f",
+      "binaryLength": 72,
+      "file": "shop-base.usprof",
+      "json": "297bad55a3334c3dbc8e5602ee8db597478b1b33fee2a474abcf8170ce1e6b3a",
+      "jsonLength": 389,
+      "method": "profileTree",
+      "params": {
+        "profile": "shop-base.usprof",
+        "transforms": [
+          {
+            "name": "render_page",
+            "op": "focus"
+          }
+        ]
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "d3d30a37f174641cf467d5bc394c4902e3b2449aa47c5a4fd54aef5d165e4429",
+      "jsonLength": 2268,
+      "method": "profile",
+      "params": {}
+    },
+    {
+      "binary": "54d687feac2539a3b8b92a64393743dcd34554a0be3831cab344550d9124a161",
+      "binaryLength": 5904,
+      "file": "sh.usprof",
+      "json": "76e6364e7d67034f609df6f2d6f9db7bacf37d983303773f3ca54d45adaec5dc",
+      "jsonLength": 11807,
+      "method": "profileTree",
+      "params": {
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "54d687feac2539a3b8b92a64393743dcd34554a0be3831cab344550d9124a161",
+      "binaryLength": 5904,
+      "file": "sh.usprof",
+      "json": "76e6364e7d67034f609df6f2d6f9db7bacf37d983303773f3ca54d45adaec5dc",
+      "jsonLength": 11807,
+      "method": "profileTree",
+      "params": {
+        "profile": "sh.usprof",
+        "range": [0, 900000000]
+      }
+    },
+    {
+      "binary": "9955d60181fe96f925871e0fa6e50e8da39463002f8a8b932f232b71b9c5d689",
+      "binaryLength": 91032,
+      "file": "sh.usprof",
+      "json": "72310aed2c05123666e14535ba141cedada66f789825f3d07e98b9ec3c780076",
+      "jsonLength": 11808,
+      "method": "profileTree",
+      "params": {
+        "invert": true,
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "83b8f8106d0b383e2affab6c4ea3a01e216af761c584db161975eceeee8abfae",
+      "jsonLength": 19593,
+      "method": "profileFunctions",
+      "params": {
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "83b8f8106d0b383e2affab6c4ea3a01e216af761c584db161975eceeee8abfae",
+      "jsonLength": 19593,
+      "method": "profileFunctions",
+      "params": {
+        "profile": "sh.usprof",
+        "range": [0, 900000000]
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "163a2de4cc9ba55bb71121ddea7c531097f2eca0e598f10fb8be6df43f21c3b9",
+      "jsonLength": 19581,
+      "method": "profileFunctions",
+      "params": {
+        "granularity": "line",
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "c19fbd5cd73c0b4ad09068f8c5f544a98773b2d3f2bedb7473ce89d2f7d1627c",
+      "jsonLength": 2018,
+      "method": "profileTimeline",
+      "params": {
+        "buckets": 64,
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "b643c0bff5056e026245dcbb74d771d33151328fdebcd446c4cff290f6ececb7",
+      "jsonLength": 81,
+      "method": "profileZones",
+      "params": {
+        "profile": "sh.usprof",
+        "width": 400
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "1019716838a15b90b751110b7699141764026f56366b2f3842fb035b51ebaac8",
+      "jsonLength": 7518,
+      "method": "syscallSummary",
+      "params": {
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "b8967ac4d4e5f0dcd48c2bb2cbc6937339bba1500ed79787d06311efa05b2451",
+      "jsonLength": 695,
+      "method": "syscallSummary",
+      "params": {
+        "group": "thread",
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "be2676e455329d4c28767cdd56e8d52a5ce5ada2189ee7a58483328c9ea644f9",
+      "jsonLength": 5201,
+      "method": "syscallHeatmap",
+      "params": {
+        "buckets": 32,
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "0ac72cec44242bd1966382921154f3a91b9f0a3195fb3cbe44682ce391b45782",
+      "jsonLength": 28702,
+      "method": "syscallLog",
+      "params": {
+        "limit": 50,
+        "offset": 0,
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "f71cb427675cf64202ec1443b49ac27b7f1fb5074629571879a1f64ed62a68b5",
+      "jsonLength": 3832,
+      "method": "syscallFiles",
+      "params": {
+        "profile": "sh.usprof"
+      }
+    },
+    {
+      "binary": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "binaryLength": 0,
+      "file": "sh.usprof",
+      "json": "18899aad6946ab9c679b91764da26571c238880de4ecea33c883b94440c3a2d9",
+      "jsonLength": 352,
+      "method": "syscallProcesses",
+      "params": {
+        "profile": "sh.usprof"
+      }
+    }
+  ]
+}

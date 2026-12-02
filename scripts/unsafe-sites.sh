@@ -16,6 +16,7 @@ allowed=(
   src/main.rs                             # the same, and the global allocator
   src/bin/microscope-tools.rs             # mimalloc's option before any thread starts
   crates/microscope-data/src/image/backing.rs  # mapping image cache entries
+  crates/microscope-wasm/src/exports.rs   # #[no_mangle] wasm exports; no unsafe operations
   tests/miri.rs                           # the tests of the files above
   tests/support/memory_cap.rs             # the tests' capped allocator
   tests/support/mod.rs                    # tgkill

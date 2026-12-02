@@ -41,7 +41,7 @@ test.describe("local mode", () => {
       "aria-current",
       "page",
     );
-    await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveCount(0);
 
     // Cloud-only pages do not exist offline: same answer as any unknown page, no mention of cloud.
     for (const path of ["/app/machines", "/app/login", "/app/profiler/sessions/9f2a"]) {
@@ -176,16 +176,19 @@ test.describe("local mode", () => {
     await expect(drawer.getByRole("heading", { name: "Debug" })).toBeVisible();
     await expect(drawer.getByRole("region", { name: "Settings" })).toBeVisible();
     await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Profiler"]);
-    await expect(drawer.getByRole("button", { name: /Sign|Account|Organizations/u })).toHaveCount(
-      0,
-    );
+    await expect(
+      drawer.getByRole("button", { name: /^(Sign (in|up|out)|Account|Organizations)/u }),
+    ).toHaveCount(0);
     await expectAccessible(page);
 
     // The drawer is taller than a phone, so its last item must be reachable by scrolling.
     const last = drawer.getByRole("button", { name: "Density: Comfortable" });
     await drawer.hover();
-    await page.mouse.wheel(0, 2000);
-    await expect(last).toBeInViewport({ ratio: 1 });
+    // Firefox caps how far one wheel event scrolls, so keep scrolling as a person would.
+    await expect(async () => {
+      await page.mouse.wheel(0, 600);
+      await expect(last).toBeInViewport({ ratio: 1, timeout: 200 });
+    }).toPass();
 
     await drawer.getByRole("link", { name: "Profiler" }).click();
     await expect(page).toHaveURL(`${local.origin}/app/profiler`);
@@ -222,7 +225,7 @@ test.describe("cloud mode", () => {
       "Profiler",
       "Machines",
     ]);
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
 
     const username = await signUp(page, cloud.origin);
     await page.reload();
@@ -241,7 +244,7 @@ test.describe("cloud mode", () => {
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
     await expect(page).toHaveURL(`${cloud.origin}/app/login`);
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
     expect((await page.request.get(`${cloud.origin}/api/users/me`)).status()).toBe(401);
   });
 

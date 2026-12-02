@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::auth::Role;
+use super::views::ViewsDir;
 use crate::dap::{Binary, Embedded, ErrorBody, Outgoing, Refuser};
 
 /// Frames a page has not taken yet. A page this far behind is dropped
@@ -101,13 +102,20 @@ struct State {
     capabilities: Value,
     status: Status,
     stop: Value,
+    /// The last `process` event, so pages that join later know what runs.
+    process: Value,
+    /// The breakpoints a controller set, as its page keeps them (disabled ones and
+    /// conditions included), so a reload or another page shows the same list.
+    breakpoints: Value,
+    /// `--views`: given to every program the session loads.
+    views: Option<ViewsDir>,
 }
 
 #[derive(Clone)]
 pub struct Hub(Arc<Mutex<State>>);
 
 impl Hub {
-    pub fn new() -> Self {
+    pub fn new(views: Option<ViewsDir>) -> Self {
         let hub = Self(Arc::new(Mutex::new(State {
             session: None,
             pump: None,
@@ -119,6 +127,9 @@ impl Hub {
             capabilities: Value::Null,
             status: Status::Idle,
             stop: Value::Null,
+            process: Value::Null,
+            breakpoints: Value::Null,
+            views,
         })));
         hub.with(|state| hub.begin_session(state));
         hub
@@ -142,6 +153,8 @@ impl Hub {
         state.routes.insert(seq, Route::Capabilities);
         state.status = Status::Idle;
         state.stop = Value::Null;
+        state.process = Value::Null;
+        state.breakpoints = Value::Null;
         state.capabilities = Value::Null;
         // Queued at once, so no request can reach the session before it.
         let _ = session.queue(seq, "initialize", initialize());
@@ -178,9 +191,17 @@ impl Hub {
         Ok(answered)
     }
 
-    /// Loads the program given on the command line, leaving it for a page's
-    /// `configurationDone` to run. Fails if it cannot be loaded.
-    pub async fn load(&self, command: &str, arguments: Value) -> Result<()> {
+    /// Loads a program, leaving it for a page's `configurationDone` to run.
+    /// Fails if it cannot be loaded.
+    pub async fn load(&self, command: &str, mut arguments: Value) -> Result<()> {
+        if let Some(views) = self.with(|state| state.views.clone())
+            && let Some(arguments) = arguments.as_object_mut()
+        {
+            let files = tokio::task::spawn_blocking(move || views.files())
+                .await
+                .unwrap_or_default();
+            arguments.insert("viewFiles".to_owned(), json!(files));
+        }
         let mut loaded = self.ask(command, arguments).await?;
         // A load that works is not answered until `configurationDone`; one
         // that fails is answered at once. The session takes requests in
@@ -198,8 +219,46 @@ impl Hub {
             Ok(Ok(_)) | Err(oneshot::error::TryRecvError::Empty) => {}
         }
 
-        self.with(|state| state.status = Status::Loaded);
+        self.with(|state| {
+            state.status = Status::Loaded;
+            broadcast(
+                state,
+                &event("microscope/status", &json!({"status": Status::Loaded})),
+            );
+        });
+
+        // A process or core already exists, so there is nothing to start: run the
+        // configuration, which stops an attached process (with stopOnEntry) or
+        // reports a core's signal, and pages land on a program to inspect.
+        if command == "attach" {
+            let done = self.ask("configurationDone", json!({})).await?;
+            done.await
+                .map_err(|_| anyhow!("the debug session ended while attaching"))?
+                .map_err(|message| anyhow!(message))?;
+        }
         Ok(())
+    }
+
+    /// A page's launch or attach. DAP answers those only after
+    /// `configurationDone`, so the page could not tell a slow load from one
+    /// that worked; the hub answers once the program is loaded instead, the
+    /// way it loads one given on the command line.
+    async fn start(&self, client: u64, id: u32, command: &str, arguments: Value) {
+        let Some(role) = self.with(|state| state.pages.get(&client).map(|page| page.role)) else {
+            return;
+        };
+        let answer = match permitted(role, command, &arguments) {
+            Err(reason) => failure(id, command, "refused", &reason),
+            Ok(()) => match self.load(command, arguments).await {
+                Ok(()) => success(id, command, &json!({}), None),
+                Err(error) => failure(id, command, "failed", &format!("{error:#}")),
+            },
+        };
+        self.with(|state| {
+            if let Some(page) = state.pages.get_mut(&client) {
+                send(page, Frame::Text(answer.to_string()));
+            }
+        });
     }
 
     async fn pump(&self, mut messages: mpsc::Receiver<Outgoing>, refuser: Refuser) {
@@ -271,6 +330,20 @@ impl Hub {
                 id,
                 command,
                 arguments,
+            } if command == "launch" || command == "attach" => {
+                self.start(client, id, &command, arguments).await;
+            }
+            FromPage::Request {
+                id,
+                command,
+                arguments,
+            } if command == BREAKPOINTS => {
+                self.with(|state| share_breakpoints(state, client, id, arguments));
+            }
+            FromPage::Request {
+                id,
+                command,
+                arguments,
             } => self.request(client, id, command, arguments).await,
         }
     }
@@ -335,6 +408,34 @@ impl Hub {
         }
     }
 
+    /// Reads the view files again and tells every page, which draws again.
+    pub async fn reload_views(&self, files: Vec<std::path::PathBuf>) {
+        let loaded = self.with(|state| {
+            matches!(
+                state.status,
+                Status::Loaded | Status::Running | Status::Stopped
+            )
+        });
+        let warnings = if loaded {
+            match self
+                .ask("microscope/reloadViews", json!({"viewFiles": files}))
+                .await
+            {
+                Ok(answer) => match answer.await {
+                    Ok(Ok(body)) => body.get("warnings").cloned().unwrap_or_else(|| json!([])),
+                    Ok(Err(message)) => json!([message]),
+                    Err(_) => json!(["the debug session ended while reloading views"]),
+                },
+                Err(error) => json!([format!("{error:#}")]),
+            }
+        } else {
+            json!([])
+        };
+        self.with(|state| {
+            broadcast(state, &event(VIEWS_CHANGED, &json!({"warnings": warnings})));
+        });
+    }
+
     /// Ends the session, which stops a program it launched and detaches from
     /// one it attached to, and closes every page.
     pub async fn shutdown(&self) {
@@ -360,9 +461,17 @@ fn route(state: &mut State, message: Outgoing) {
                     state.status = Status::Stopped;
                     state.stop = body.clone();
                 }
-                "continued" | "process" => {
+                "continued" => {
                     state.status = Status::Running;
                     state.stop = Value::Null;
+                }
+                // A core dump's process never runs; it stays stopped at its signal.
+                "process" => {
+                    state.process = body.clone();
+                    if body.get("coreDump") != Some(&Value::Bool(true)) {
+                        state.status = Status::Running;
+                        state.stop = Value::Null;
+                    }
                 }
                 "exited" | "terminated" => {
                     state.status = Status::Ended;
@@ -473,6 +582,8 @@ fn hello(client: u64, role: Role, version: &str, state: &State, links: Value) ->
         "capabilities": state.capabilities,
         "status": state.status,
         "stop": state.stop,
+        "process": state.process,
+        "breakpoints": state.breakpoints,
         "links": if role == Role::Control { links } else { Value::Null },
     })
 }
@@ -494,6 +605,32 @@ fn forget(state: &mut State, page: &Page) {
         }
         state.routes.remove(seq);
     }
+}
+
+/// Not DAP: the views changed on disk, so drawings and values may differ now.
+const VIEWS_CHANGED: &str = "microscope/viewsChanged";
+
+/// Not DAP: a controller's page publishes its breakpoint list for the others.
+const BREAKPOINTS: &str = "microscope/breakpoints";
+
+fn share_breakpoints(state: &mut State, client: u64, id: u32, list: Value) {
+    let Some(page) = state.pages.get_mut(&client) else {
+        return;
+    };
+    if let Err(reason) = permitted(page.role, BREAKPOINTS, &list) {
+        send(
+            page,
+            Frame::Text(failure(id, BREAKPOINTS, "refused", &reason).to_string()),
+        );
+        return;
+    }
+    send(
+        page,
+        Frame::Text(success(id, BREAKPOINTS, &json!({}), None).to_string()),
+    );
+    state.breakpoints = list;
+    let body = json!({"client": client, "breakpoints": state.breakpoints});
+    broadcast(state, &event(BREAKPOINTS, &body));
 }
 
 fn initialize() -> Value {
@@ -652,6 +789,9 @@ mod tests {
             capabilities: Value::Null,
             status: Status::Idle,
             stop: Value::Null,
+            process: Value::Null,
+            breakpoints: Value::Null,
+            views: None,
         }
     }
 
@@ -674,6 +814,8 @@ mod tests {
         state.capabilities = json!({"supportsReadMemoryRequest": true});
         state.status = Status::Stopped;
         state.stop = json!({"reason": "breakpoint", "threadId": 1});
+        state.process = server["hello"]["process"].clone();
+        state.breakpoints = server["hello"]["breakpoints"].clone();
         let links = server["hello"]["links"].clone();
 
         let (sender, mut control) = mpsc::channel(QUEUE);
@@ -687,6 +829,8 @@ mod tests {
         state.capabilities = Value::Null;
         state.status = Status::Idle;
         state.stop = Value::Null;
+        state.process = Value::Null;
+        state.breakpoints = Value::Null;
         let (sender, mut viewer) = mpsc::channel(QUEUE);
         join(&mut state, Role::View, links, "0.1.0", sender);
         assert_eq!(texts(&mut viewer)[0], server["viewerHello"]);

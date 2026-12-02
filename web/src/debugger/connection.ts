@@ -25,6 +25,12 @@ const STATUS_EVENTS: Record<string, SessionStatus> = {
   "microscope/sessionEnded": "idle",
 };
 
+/** A core dump's process event: its program can be read but never runs. */
+export const isCoreDump = (process: unknown) =>
+  typeof process === "object" &&
+  process !== null &&
+  (process as { coreDump?: unknown }).coreDump === true;
+
 /** Logs the wire to the console when `localStorage.microscopeWire` is set, in dev builds. */
 function wireLogger(): ((direction: "->" | "<-", message: string) => void) | undefined {
   if (!import.meta.env.DEV || localStorage.getItem("microscopeWire") === null) {
@@ -67,7 +73,8 @@ export function useLocalConnection(role: "control" | "view" | null): Connection 
       }
     });
     local.onEvent((event, body) => {
-      const next = STATUS_EVENTS[event];
+      const core = event === "process" && isCoreDump(body);
+      const next = core ? undefined : STATUS_EVENTS[event];
       if (next !== undefined) {
         setStatus(next);
       }

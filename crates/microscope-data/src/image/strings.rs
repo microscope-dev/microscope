@@ -1,8 +1,11 @@
 //! NUL-terminated string and path pools indexed by `u32` byte offset (`StrId`,
 //! `PathId`).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::ffi::OsStr;
+#[cfg(not(target_arch = "wasm32"))]
 use std::os::unix::ffi::OsStrExt as _;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -102,15 +105,18 @@ impl<'a> Strings<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PathId(pub u32);
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Default)]
 pub struct PathsBuilder {
     bytes: Vec<u8>,
     ids: foldhash::HashMap<Box<[u8]>, PathId>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl PathsBuilder {
     pub fn intern(&mut self, path: &Path) -> Option<PathId> {
         let bytes = path.as_os_str().as_bytes();
@@ -136,9 +142,11 @@ impl PathsBuilder {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy)]
 pub struct Paths<'a>(pub &'a [u8]);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<'a> Paths<'a> {
     #[must_use]
     pub fn get(self, id: PathId) -> &'a Path {

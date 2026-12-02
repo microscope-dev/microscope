@@ -23,11 +23,15 @@
         overlays = [ rust-overlay.overlays.default ];
       };
       jsPkgs = import nixpkgs-js { inherit system; };
-      rust = pkgs.rust-bin.nightly."2026-07-11".default.override {
+      rustWith = targets: pkgs.rust-bin.nightly."2026-07-11".default.override {
         extensions = [ "clippy" "miri" "rust-src" "rustfmt" ];
-
-        targets = [ "x86_64-unknown-linux-musl" ];
+        inherit targets;
       };
+      # The bench corpus embeds the toolchain's store path in its debug info, so it keeps a
+      # toolchain whose path never changes when the dev shell gains a target.
+      rustCorpus = rustWith [ "x86_64-unknown-linux-musl" ];
+      # wasm32 builds the browser's capture engine (crates/microscope-wasm).
+      rust = rustWith [ "x86_64-unknown-linux-musl" "wasm32-unknown-unknown" ];
       cargo-nextest = pkgs.cargo-nextest.overrideAttrs (final: _: {
         version = "0.9.150";
         src = pkgs.fetchFromGitHub {
@@ -1027,7 +1031,7 @@
 
       benchCorpus = pkgs.runCommand "microscope-bench-corpus" {
         src = ./bench/corpus;
-        nativeBuildInputs = [ pkgs.gcc rust goStable pkgs.zig ];
+        nativeBuildInputs = [ pkgs.gcc rustCorpus goStable pkgs.zig ];
         hardeningDisable = [ "all" ];
         dontStrip = true;
         dontFixup = true;

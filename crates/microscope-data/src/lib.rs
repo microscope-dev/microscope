@@ -6,8 +6,10 @@ pub mod capture;
 pub mod image;
 pub mod model;
 pub mod object;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod sanitize;
 pub mod spans;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod symbols;
 pub mod syscalls;
 pub mod view;

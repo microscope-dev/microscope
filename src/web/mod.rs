@@ -3,8 +3,11 @@
 
 mod assets;
 mod auth;
+mod frame;
 mod hub;
+mod processes;
 mod target;
+mod views;
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -18,7 +21,7 @@ use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path as RoutePath, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -83,6 +86,11 @@ pub struct WebArgs {
     /// Stop at the launched program's first instruction.
     #[arg(long)]
     stop_at_entry: bool,
+
+    /// Present and draw values with the .views files in DIR and the
+    /// renderers beside them, read again whenever a file in DIR changes.
+    #[arg(long, value_name = "DIR")]
+    views: Option<PathBuf>,
 }
 
 struct App {
@@ -143,9 +151,17 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     };
     let (control, view) = (link(Role::Control), link(Role::View));
 
-    let hub = Hub::new();
+    let views = args
+        .views
+        .as_deref()
+        .map(views::ViewsDir::open)
+        .transpose()?;
+    let hub = Hub::new(views.clone());
     if let Some((command, arguments)) = load_request(&target)? {
         hub.load(command, arguments).await?;
+    }
+    if let Some(views) = views {
+        tokio::spawn(views::watch(views, hub.clone()));
     }
 
     let root = std::env::current_dir().context("the working directory")?;
@@ -163,7 +179,10 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         .route("/api/local", get(local))
         .route("/api/ws", get(socket))
         .route("/api/captures/{index}", get(capture))
+        .route("/api/captures/{index}/upload", post(upload))
         .route("/api/source/{*path}", get(source))
+        .route("/api/processes", get(list_processes))
+        .route("/visualizer-frame", get(visualizer_frame))
         .fallback(page)
         .with_state(app);
 
@@ -231,7 +250,7 @@ fn load_request(target: &Target) -> Result<Option<(&'static str, Value)>> {
             }
             Some(("launch", arguments))
         }
-        Target::Attach(pid) => Some(("attach", json!({"pid": pid}))),
+        Target::Attach(pid) => Some(("attach", json!({"pid": pid, "stopOnEntry": true}))),
         Target::Core { core, executable } => {
             let mut arguments = json!({"coreFile": utf8(core.as_os_str(), "the core dump")?});
             if let Some(executable) = executable
@@ -375,6 +394,39 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
     app.hub.leave(client);
 }
 
+/// The sandbox page renderers run in. It holds nothing secret and needs no
+/// cookie, since it runs in an opaque origin that could not send one.
+async fn visualizer_frame(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !app.known_host(&headers) {
+        return plain(StatusCode::MISDIRECTED_REQUEST, UNKNOWN_HOST);
+    }
+    frame::response()
+}
+
+/// Lists processes to attach to. Only a controller may, since attaching is theirs to do.
+async fn list_processes(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !app.known_host(&headers) {
+        return plain(StatusCode::MISDIRECTED_REQUEST, UNKNOWN_HOST);
+    }
+    if app.role(&headers) != Some(Role::Control) {
+        return plain(
+            StatusCode::FORBIDDEN,
+            "only the link that controls the session can attach",
+        );
+    }
+    match tokio::task::spawn_blocking(processes::list).await {
+        Ok(Ok(found)) => json_response(StatusCode::OK, &json!({ "processes": found })),
+        Ok(Err(error)) => plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &format!("could not list processes: {error}"),
+        ),
+        Err(_) => plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "listing processes failed",
+        ),
+    }
+}
+
 async fn capture(
     State(app): State<Arc<App>>,
     headers: HeaderMap,
@@ -400,6 +452,68 @@ async fn capture(
             StatusCode::INTERNAL_SERVER_ERROR,
             &format!("cannot read {}: {error}", path.display()),
         ),
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadRequest {
+    /// A project name or id; empty when the account can write to one project.
+    #[serde(default)]
+    project: String,
+}
+
+/// Uploads a capture to the cloud with the credentials `microscope login`
+/// saved. Only the controlling link may, from this server's own page, since
+/// it sends data off this machine.
+async fn upload(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    RoutePath(index): RoutePath<usize>,
+    body: axum::body::Bytes,
+) -> Response {
+    let own_page = app
+        .origins
+        .allows(text(&headers, header::HOST), text(&headers, header::ORIGIN));
+    if app.role(&headers) != Some(Role::Control) || !own_page {
+        return plain(
+            StatusCode::FORBIDDEN,
+            "only the link that controls microscope web can upload captures",
+        );
+    }
+
+    let Target::Captures(paths) = &app.target else {
+        return plain(StatusCode::NOT_FOUND, "microscope web serves no captures");
+    };
+    let Some(path) = paths.get(index).cloned() else {
+        return plain(StatusCode::NOT_FOUND, "no capture has that number");
+    };
+    let request: UploadRequest = match serde_json::from_slice(&body) {
+        Ok(request) => request,
+        Err(error) => return plain(StatusCode::BAD_REQUEST, &error.to_string()),
+    };
+
+    let sent = tokio::task::spawn_blocking(move || {
+        let (server, token) = crate::cli::cloud::resolve_target(None, None)?;
+        crate::cli::upload::upload_file(
+            &server,
+            &token,
+            None,
+            &path,
+            Some(request.project.as_str()),
+            None,
+            None,
+        )
+    })
+    .await;
+
+    match sent {
+        Ok(Ok(result)) => match serde_json::to_value(&result) {
+            Ok(body) => json_response(StatusCode::OK, &body),
+            Err(error) => plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        },
+        Ok(Err(error)) => plain(StatusCode::BAD_GATEWAY, &format!("{error:#}")),
+        Err(error) => plain(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
 

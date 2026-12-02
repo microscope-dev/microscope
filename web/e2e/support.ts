@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
   createServer,
@@ -92,10 +92,18 @@ export interface LocalApp extends App {
 }
 
 /** Runs the real `microscope web` on a free port, serving build/web from disk. */
-export async function localApp(args: readonly string[] = []): Promise<LocalApp> {
+export async function localApp(
+  args: readonly string[] = [],
+  options: { cwd?: string; env?: Record<string, string> } = {},
+): Promise<LocalApp> {
   const child = spawn(microscopeBinary, ["web", "--no-open", "--port", "0", ...args], {
     stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, MICROSCOPE_CACHE_DIR: path.join(root, "target", "image-cache") },
+    ...(options.cwd ? { cwd: options.cwd } : {}),
+    env: {
+      ...process.env,
+      MICROSCOPE_CACHE_DIR: path.join(root, "target", "image-cache"),
+      ...options.env,
+    },
   });
   const log: string[] = [];
   createInterface({ input: child.stderr }).on("line", (line) => log.push(line));
@@ -130,8 +138,30 @@ function stopChild(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): Pro
   });
 }
 
+export interface CloudOptions {
+  /** The host pages use. Passkeys need a name, not an IP address. */
+  host?: "127.0.0.1" | "localhost";
+  /** More services flags. A limit flag here replaces the roomy default below. */
+  args?: readonly string[];
+}
+
+/**
+ * Per-client limits high enough that a worker's tests never trip them by accident. Tests of the
+ * limits start their own services with lower ones.
+ */
+const ROOMY_LIMITS = [
+  "--logins-per-client-per-minute",
+  "--sign-in-starts-per-client-per-minute",
+  "--email-requests-per-client-per-hour",
+];
+
+const roomyLimits = (args: readonly string[]) =>
+  ROOMY_LIMITS.flatMap((flag) => (args.includes(flag) ? [] : [flag, "100000"]));
+
 /** Runs the real services binary against the dev database, behind the production build. */
-export async function cloudApp(): Promise<App & { log: string[] }> {
+export async function cloudApp(
+  options: CloudOptions = {},
+): Promise<App & { log: string[]; api: string }> {
   let api = "";
   const served = await serveBuild((request, response) => {
     const headers = { ...request.headers };
@@ -154,6 +184,7 @@ export async function cloudApp(): Promise<App & { log: string[] }> {
     request.pipe(upstream);
   });
 
+  const origin = served.origin.replace("127.0.0.1", options.host ?? "127.0.0.1");
   const log: string[] = [];
   const child = spawn(
     servicesBinary,
@@ -161,10 +192,27 @@ export async function cloudApp(): Promise<App & { log: string[] }> {
       "--listen",
       "127.0.0.1:0",
       "--insecure-fast-password-hashing",
+      // Each worker runs a few of these against one Postgres, which allows 100 connections.
+      "--database-min-connections",
+      "1",
+      "--database-max-connections",
+      "6",
       "--public-url",
-      `${served.origin}/app/`,
+      `${origin}/app/`,
       "--agent-token-keys",
       `1:${randomBytes(32).toString("base64url")}`,
+      ...roomyLimits(options.args ?? []),
+      ...(options.args ?? []),
+      // The dev object store from services' compose.yaml, for uploaded captures.
+      "--storage-bucket",
+      process.env.STORAGE_BUCKET ?? "dev",
+      "--storage-endpoint",
+      process.env.STORAGE_ENDPOINT ?? "http://127.0.0.1:8333",
+      "--storage-access-key",
+      process.env.STORAGE_ACCESS_KEY ?? "microscope",
+      "--storage-secret-key",
+      process.env.STORAGE_SECRET_KEY ?? "microscope-dev-secret",
+      "--storage-allow-http",
     ],
     { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } },
   );
@@ -203,7 +251,7 @@ export async function cloudApp(): Promise<App & { log: string[] }> {
     throw error;
   });
   api = `http://${address}`;
-  return { origin: served.origin, log, stop };
+  return { origin, log, stop, api };
 }
 
 export function unique(prefix: string): string {
@@ -274,6 +322,66 @@ export const VIEWPORTS = {
   phone: { width: 390, height: 844 },
 } as const;
 
+/** A CLI token for the page's signed-in account, as `microscope login` gets one. */
+export async function cliToken(page: Page, origin: string): Promise<string> {
+  const started = await page.request.post(`${origin}/api/cli/login/start`, {
+    data: { label: "e2e" },
+  });
+  expect(started.status(), await started.text()).toBe(201);
+  const { poll_token: poll, user_code: code } = (await started.json()) as {
+    poll_token: string;
+    user_code: string;
+  };
+  const approved = await page.request.post(`${origin}/api/cli/login/approve`, {
+    data: { user_code: code },
+  });
+  expect(approved.status(), await approved.text()).toBeLessThan(300);
+  const polled = await page.request.post(`${origin}/api/cli/login/poll`, {
+    data: { poll_token: poll },
+  });
+  const body = (await polled.json()) as { token?: string };
+  if (!body.token) {
+    throw new Error(`no CLI token: ${JSON.stringify(body)}`);
+  }
+  return body.token;
+}
+
+/** Creates a project in the page's account's personal org, as captures need one. */
+export async function createProject(page: Page, origin: string): Promise<void> {
+  const reply = await page.request.post(`${origin}/api/projects`, { data: { name: unique("p") } });
+  expect(reply.status(), await reply.text()).toBeLessThan(300);
+}
+
+/**
+ * Uploads a capture as the page's account the way `microscope upload` does: policy, init,
+ * PUT to the object store, commit. The fixtures hold nothing a sanitizer redacts, so the
+ * bytes go as they are. Returns the capture's id.
+ */
+export async function uploadCapture(page: Page, origin: string, file: string): Promise<number> {
+  const bytes = await readFile(file);
+  const ask = async (route: string, data: unknown) => {
+    const reply = await page.request.post(`${origin}/api/captures/v1/${route}`, { data });
+    expect(reply.status(), await reply.text()).toBeLessThan(300);
+    return (await reply.json()) as Record<string, unknown>;
+  };
+  const policy = await ask("policy", {});
+  const name = path.basename(file);
+  const init = await ask("init", { project_id: policy.projectId, name, byte_len: bytes.length });
+  const target = String(init.uploadUrl);
+  const put = await fetch(target.startsWith("/") ? `${origin}${target}` : target, {
+    method: "PUT",
+    headers: {
+      "content-type": "application/octet-stream",
+      ...(init.uploadHeaders as Record<string, string> | undefined),
+    },
+    body: bytes,
+  });
+  expect(put.status, await put.text()).toBeLessThan(300);
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const committed = await ask("commit", { upload_id: init.uploadId, sha256, name });
+  return Number(committed.captureId);
+}
+
 export const test = base.extend<{ local: LocalApp }, { cloud: App }>({
   local: async ({}, use) => {
     const app = await localApp();
@@ -289,3 +397,34 @@ export const test = base.extend<{ local: LocalApp }, { cloud: App }>({
     { scope: "worker" },
   ],
 });
+
+/** A committed fixture capture, from web/test/fixtures/captures. */
+export const capture = (name: string) =>
+  path.join(import.meta.dirname, "..", "test", "fixtures", "captures", name);
+
+interface Dropped {
+  name: string;
+  bytes: Uint8Array;
+  lastModified?: number;
+}
+
+/** Drops files on the workspace the way a person dragging them from a file manager does. */
+export async function drop(page: Page, files: readonly Dropped[]) {
+  const transfer = await page.evaluateHandle(
+    (list) => {
+      const data = new DataTransfer();
+      for (const file of list) {
+        data.items.add(
+          new File([new Uint8Array(file.bytes)], file.name, { lastModified: file.lastModified }),
+        );
+      }
+      return data;
+    },
+    files.map((file, at) => ({
+      name: file.name,
+      bytes: [...file.bytes],
+      lastModified: file.lastModified ?? 1_000 + at,
+    })),
+  );
+  await page.locator("[data-engine]").dispatchEvent("drop", { dataTransfer: transfer });
+}
