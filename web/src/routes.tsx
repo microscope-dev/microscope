@@ -23,6 +23,8 @@ const Overview = lazy(() => import("./account/Overview"), { export: "Overview" }
 const Tokens = lazy(() => import("./account/Tokens"), { export: "Tokens" });
 const Preferences = lazy(() => import("./account/Preferences"), { export: "Preferences" });
 const Security = lazy(() => import("./account/Security"), { export: "Security" });
+const OrgsPage = lazy(() => import("./orgs/List"), { export: "OrgsPage" });
+const OrgPage = lazy(() => import("./orgs/Org"), { export: "OrgPage" });
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();
@@ -92,9 +94,9 @@ export const routes = defineRoutes([
   { path: "/app/machines/keys", component: page("Enrollment keys", 8) },
   { path: "/app/machines/:id", component: page("Machine", 8) },
 
-  { path: "/app/orgs", component: page("Organizations", 7) },
+  { path: "/app/orgs", component: OrgsPage },
   { path: "/app/orgs/:id/data/:tab", component: page("Data policy", 7) },
-  { path: "/app/orgs/:id/:section?", component: page("Organization", 7) },
+  { path: "/app/orgs/:id/:section?", component: OrgPage },
 
   { path: "/app/account", component: Overview },
   { path: "/app/account/security", component: Security },
