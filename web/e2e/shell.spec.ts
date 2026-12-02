@@ -190,6 +190,13 @@ test.describe("local mode", () => {
     const drawer = page.getByRole("dialog", { name: "Navigation" });
     await expect(drawer.getByRole("heading", { name: "Debug" })).toBeVisible();
     await expectAccessible(page);
+
+    // The drawer is taller than a phone, so its last item must be reachable by scrolling.
+    const last = drawer.getByRole("button", { name: "Density: Comfortable" });
+    await drawer.hover();
+    await page.mouse.wheel(0, 2000);
+    await expect(last).toBeInViewport({ ratio: 1 });
+
     await drawer.getByRole("link", { name: "Profiler" }).click();
     await expect(page).toHaveURL(`${local.origin}/app/profiler`);
     await expect(drawer).toBeHidden();
