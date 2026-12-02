@@ -60,9 +60,16 @@ export function Dialog(props: DialogProps) {
           }
         });
         element.addEventListener("keydown", (event) => trapTab(event, element));
-        // A click on the dialog itself, not its body, landed on the backdrop.
+        // Backdrop clicks target the dialog but land outside its box; a click on the dialog's
+        // own empty space lands inside it.
         element.addEventListener("click", (event) => {
-          if (event.target === element) {
+          const box = element.getBoundingClientRect();
+          const outside =
+            event.clientX < box.left ||
+            event.clientX > box.right ||
+            event.clientY < box.top ||
+            event.clientY > box.bottom;
+          if (event.target === element && outside) {
             props.onClose();
           }
         });

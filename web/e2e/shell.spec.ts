@@ -85,6 +85,30 @@ test.describe("local mode", () => {
     await expect(page.getByLabel("Time range")).toHaveValue("900");
   });
 
+  test("Skip to content moves focus into the page without leaving it", async ({ page, local }) => {
+    await page.goto(`${local.origin}/app/profiler?range=15m`);
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("link", { name: "Skip to content" });
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("main")).toBeFocused();
+    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(
+      "/app/profiler?range=15m",
+    );
+    await expect(page.getByText("Showing Last 15 minutes.")).toBeVisible();
+  });
+
+  test("a shared time range that is not a preset still shows in the picker", async ({
+    page,
+    local,
+  }) => {
+    await page.goto(`${local.origin}/app/profiler?range=30m`);
+    await expect(page.getByLabel("Time range")).toHaveValue("1800");
+    await expect(page.getByLabel("Time range").locator("option:checked")).toHaveText("Last 30m");
+    await page.getByLabel("Time range").selectOption({ label: "Last day" });
+    await expect(page).toHaveURL(/\?range=1d$/u);
+  });
+
   test("workspaces own the menu slot only while they are open", async ({ page, local }) => {
     await page.goto(`${local.origin}/app/debug/s/local`);
     const menus = page.getByRole("group", { name: "Workspace menus" });

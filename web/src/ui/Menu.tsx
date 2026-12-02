@@ -154,7 +154,7 @@ export function Menu(props: MenuProps) {
         if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
           const key = event.key.toLowerCase();
           const order = [...all.slice(at + 1), ...all.slice(0, at + 1)];
-          order.find((item) => item.textContent?.trim().toLowerCase().startsWith(key))?.focus();
+          order.find((item) => item.dataset.label?.toLowerCase().startsWith(key))?.focus();
         }
     }
   };
@@ -218,6 +218,7 @@ export function Menu(props: MenuProps) {
               <button
                 type="button"
                 data-menu-item
+                data-label={"label" in entry ? entry.label : ""}
                 tabindex="-1"
                 role={entry.kind === "radio" ? "menuitemradio" : "menuitem"}
                 aria-checked={entry.kind === "radio" ? aria(entry.checked) : undefined}

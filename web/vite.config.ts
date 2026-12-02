@@ -22,7 +22,8 @@ const devCookie: NonNullable<ProxyOptions["configure"]> = (proxy) => {
 export default defineConfig({
   plugins: [solid()],
 
-  base: "./",
+  // Assets load from /assets/ on every /app route, and fragment links stay on the page.
+  base: "/",
   build: {
     outDir: "../build/web",
     emptyOutDir: true,

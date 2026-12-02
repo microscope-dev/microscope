@@ -59,6 +59,22 @@ describe("Menu", () => {
     expect(focused()).toBe(trigger);
   });
 
+  test("type-ahead finds checked radio items by their label", async () => {
+    render(() => (
+      <Menu
+        label="Theme"
+        items={[
+          { kind: "radio", id: "light", label: "Light", checked: false, run: () => {} },
+          { kind: "radio", id: "dark", label: "Dark", checked: true, run: () => {} },
+        ]}
+      />
+    ));
+    (page.getByRole("button", { name: "Theme" }).element() as HTMLElement).focus();
+    await press("{ArrowDown}");
+    await press("d");
+    expect(focused()?.textContent).toContain("Dark");
+  });
+
   test("Escape closes and returns focus; type-ahead jumps to an item", async () => {
     render(() => <Menu label="View" items={entries([], "View")} />);
     const trigger = page.getByRole("button", { name: "View" }).element() as HTMLElement;
@@ -149,6 +165,25 @@ describe("Dialog", () => {
     expect(dialog.open).toBe(false);
     expect(focused()).toBe(opener);
   });
+});
+
+test("a tap inside a short drawer keeps it open; a tap on the backdrop closes it", async () => {
+  const [open, setOpen] = createSignal(true);
+  render(() => (
+    <Dialog open={open()} onClose={() => setOpen(false)} title="Navigation" variant="drawer">
+      <p>Short</p>
+    </Dialog>
+  ));
+  const dialog = document.querySelector("dialog") as HTMLDialogElement;
+  const box = dialog.getBoundingClientRect();
+  await userEvent.click(dialog, { position: { x: box.width / 2, y: box.height - 20 } });
+  flush();
+  expect(open()).toBe(true);
+  await userEvent.click(document.body, {
+    position: { x: box.right + 40, y: box.height / 2 },
+  });
+  flush();
+  expect(open()).toBe(false);
 });
 
 describe("CommandPalette", () => {

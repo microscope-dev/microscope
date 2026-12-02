@@ -1,4 +1,4 @@
-import { createSignal, For } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 
 import { Button } from "../ui/Button";
 import { FilterChip } from "../ui/FilterChip";
@@ -20,9 +20,16 @@ const SCHEMA = {
   filter: filters(),
 };
 
+const isPreset = (range: TimeRange) =>
+  range.kind === "relative" && RANGES.some((each) => each.seconds === range.seconds);
+
+const selectValue = (range: TimeRange) =>
+  range.kind === "relative" ? String(range.seconds) : "custom";
+
 const describe = (range: TimeRange) =>
   range.kind === "relative"
-    ? (RANGES.find((each) => each.seconds === range.seconds)?.label ?? `Last ${range.seconds}s`)
+    ? (RANGES.find((each) => each.seconds === range.seconds)?.label ??
+      `Last ${SCHEMA.range.format(range)}`)
     : `${new Date(range.startMs).toISOString()} to ${new Date(range.endMs).toISOString()}`;
 
 /**
@@ -49,18 +56,20 @@ export function ProfilerHub() {
         <label class={styles.field}>
           Time range
           <select
-            value={(() => {
-              const range = query().range;
-              return range.kind === "relative" ? String(range.seconds) : "custom";
-            })()}
-            onChange={(event) =>
-              setQuery({ range: { kind: "relative", seconds: Number(event.currentTarget.value) } })
-            }
+            value={selectValue(query().range)}
+            onChange={(event) => {
+              const seconds = Number(event.currentTarget.value);
+              if (Number.isInteger(seconds) && seconds > 0) {
+                setQuery({ range: { kind: "relative", seconds } });
+              }
+            }}
           >
             <For each={RANGES}>
               {(range) => <option value={String(range.seconds)}>{range.label}</option>}
             </For>
-            {query().range.kind === "absolute" ? <option value="custom">Custom</option> : null}
+            <Show when={!isPreset(query().range)}>
+              <option value={selectValue(query().range)}>{describe(query().range)}</option>
+            </Show>
           </select>
         </label>
         <For each={query().filter}>

@@ -122,7 +122,15 @@ export function Shell(props: ShellProps) {
 
   return (
     <div class={styles.shell} data-area={area()} data-layout={workspace() ? "workspace" : "page"}>
-      <a href="#main" class={styles.skip}>
+      <a
+        href="#main"
+        class={styles.skip}
+        onClick={(event) => {
+          // The router handles fragment clicks itself and never moves focus, so move it here.
+          event.preventDefault();
+          document.querySelector<HTMLElement>("#main")?.focus();
+        }}
+      >
         Skip to content
       </a>
       <TopBar

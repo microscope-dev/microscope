@@ -165,12 +165,6 @@
   }
 }
 
-@media (width < 1200px) {
-  .wideOnly {
-    display: none;
-  }
-}
-
 @media (width < 640px) {
   .phoneOnly {
     display: inline-flex;
