@@ -122,7 +122,7 @@ test("bad metadata and bad certificates are refused with a reason", async ({ pag
   expect(saved.idp).toBeNull();
 });
 
-test("turning SAML off stops its link working", async ({ page, auth }) => {
+test("turning SAML off stops its link working", async ({ page, auth, browser }) => {
   await signedIn(page, auth);
   const org = await orgByApi(page, auth, unique("Org "));
   await page.goto(ssoPage(auth, org));
@@ -134,8 +134,16 @@ test("turning SAML off stops its link working", async ({ page, auth }) => {
   await page.getByRole("button", { name: "Turn off single sign-on" }).click();
   await page.getByRole("button", { name: "Turn it off" }).click();
   await expect(page.getByRole("button", { name: "Set up SAML" })).toBeVisible();
-  await page.goto(link);
-  await expect(page.getByRole("alert")).toContainText("That single sign-on link does not work.");
+  // Someone signed out opens it; signed-in visitors are sent on before the link is read.
+  const stranger = await browser.newPage();
+  try {
+    await stranger.goto(link);
+    await expect(stranger.getByRole("alert")).toContainText(
+      "That single sign-on link does not work.",
+    );
+  } finally {
+    await stranger.close();
+  }
 });
 
 test("a member gets no SSO tab, and services refuses them", async ({ page, auth, browser }) => {

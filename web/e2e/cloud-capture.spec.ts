@@ -147,7 +147,9 @@ test.describe("cloud captures", () => {
       await signUp(account, cloud.origin);
       await createProject(account, cloud.origin);
       const token = await cliToken(account, cloud.origin);
-      const app = await localApp([HEAD], { env: { MICROSCOPE_SERVER: cloud.api, MICROSCOPE_TOKEN: token } });
+      const app = await localApp([HEAD], {
+        env: { MICROSCOPE_SERVER: cloud.api, MICROSCOPE_TOKEN: token },
+      });
       try {
         await page.goto(app.view);
         await fileMenu(page).click();

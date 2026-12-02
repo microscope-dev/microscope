@@ -196,7 +196,7 @@ export async function cloudApp(
       "--database-min-connections",
       "1",
       "--database-max-connections",
-      "6",
+      "4",
       "--public-url",
       `${origin}/app/`,
       "--agent-token-keys",
