@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from "so
 
 import { uniqueId } from "../ui/focus";
 import { devicePixelRatioNow, fit } from "./canvas";
+import { createXZoom } from "./interaction";
 import { formatNumber } from "./scale";
 import { syncGroup, type Cursor } from "./sync";
 import { chartColors, themeVersion } from "./theme";
@@ -14,7 +15,6 @@ import {
   type Plot,
   positionOf,
   type Series,
-  valueAt,
   type View,
   type XAxis,
   xStep,
@@ -35,24 +35,6 @@ export interface TimeSeriesProps {
   formatY?: (value: number) => string;
 }
 
-/** Drags shorter than this, in CSS pixels, are clicks or taps. */
-const DRAG = 4;
-
-type Gesture =
-  | { kind: "brush"; pointer: number; from: number; to: number }
-  | { kind: "pan"; pointer: number; startX: number; start: View; moved: boolean }
-  | { kind: "pinch"; start: View; a: number; b: number; ids: [number, number] };
-
-function clampView(view: View, full: View): View | null {
-  const fullSpan = full.x1 - full.x0;
-  const span = Math.min(Math.max(view.x1 - view.x0, fullSpan * 1e-6), fullSpan);
-  if (span >= fullSpan * (1 - 1e-9)) {
-    return null;
-  }
-  const x0 = Math.min(Math.max(view.x0, full.x0), full.x1 - span);
-  return { x0, x1: x0 + span };
-}
-
 /**
  * A HiDPI Canvas2D line, step, or area chart. Drag to brush-zoom, Ctrl+wheel or pinch to zoom,
  * Shift+drag or one-finger drag to pan, double-click to reset. From the keyboard, arrows move
@@ -64,23 +46,7 @@ export function TimeSeries(props: TimeSeriesProps) {
   const axis = () => props.xAxis ?? "time";
   const full = createMemo(() => extentOf(props.series));
 
-  const [own, setOwn] = createSignal<View | null>(null);
-  // A pan or pinch in progress shows here and is committed when the fingers lift.
-  const [live, setLive] = createSignal<View | null | undefined>();
-  const committed = () => (props.onView ? (props.view ?? null) : own());
-  const setView = (next: View | null) => (props.onView ? props.onView(next) : setOwn(next));
-  const view = createMemo((): View | null => {
-    const extent = full();
-    if (!extent) {
-      return null;
-    }
-    const chosen = live();
-    const shown = chosen === undefined ? committed() : chosen;
-    return shown ? (clampView(shown, extent) ?? extent) : extent;
-  });
-
   const [size, setSize] = createSignal({ width: 0, height: 0 });
-  const [brush, setBrush] = createSignal<readonly [number, number] | null>(null);
   const [hover, setHover] = createSignal<number | null>(null);
   const shared = props.sync ? syncGroup(props.sync) : createSignal<Cursor | null>(null);
   const cursor = createMemo(() => hover() ?? shared[0]()?.x ?? null);
@@ -89,6 +55,25 @@ export function TimeSeries(props: TimeSeriesProps) {
   let canvas: HTMLCanvasElement | undefined;
   let plot: Plot | null = null;
   let pending = 0;
+
+  // A Solid signal reads its old value until the next flush, so keys pressed back to back
+  // read the crosshair from here.
+  let pointed: number | null = null;
+  const point = (x: number | null) => {
+    pointed = x;
+    setHover(x);
+    shared[1](x === null ? null : { x, source: me });
+  };
+
+  const zoomer = createXZoom({
+    full,
+    view: () => props.view,
+    onView: props.onView,
+    plotLeft: () => MARGIN.left,
+    plotWidth: () => Math.max(1, size().width - MARGIN.left - MARGIN.right),
+    onHover: point,
+  });
+  const { view, brush, zoom, setView } = zoomer;
 
   const draw = () => {
     pending = 0;
@@ -144,180 +129,6 @@ export function TimeSeries(props: TimeSeriesProps) {
       }
     };
   });
-
-  const cssX = (event: PointerEvent | WheelEvent | MouseEvent) =>
-    event.clientX - (canvas?.getBoundingClientRect().left ?? 0);
-  const plotWidth = () => (plot ? plot.width / plot.dpr : 1);
-
-  // A Solid signal reads its old value until the next flush, so keys pressed back to back
-  // read the crosshair from here.
-  let pointed: number | null = null;
-  const point = (x: number | null) => {
-    pointed = x;
-    setHover(x);
-    shared[1](x === null ? null : { x, source: me });
-  };
-
-  const zoom = (factor: number, anchor: number) => {
-    const shown = view();
-    const extent = full();
-    if (!shown || !extent) {
-      return;
-    }
-    setView(
-      clampView(
-        { x0: anchor - (anchor - shown.x0) * factor, x1: anchor + (shown.x1 - anchor) * factor },
-        extent,
-      ),
-    );
-  };
-
-  const shift = (start: View, pixels: number): View | null => {
-    const extent = full();
-    if (!extent) {
-      return null;
-    }
-    const delta = (-pixels / plotWidth()) * (start.x1 - start.x0);
-    return clampView({ x0: start.x0 + delta, x1: start.x1 + delta }, extent);
-  };
-
-  let gesture: Gesture | null = null;
-  const touches = new Map<number, number>();
-
-  const startPan = (pointer: number, x: number) => {
-    const start = view();
-    gesture = start ? { kind: "pan", pointer, startX: x, start, moved: false } : null;
-  };
-
-  const onDown = (event: PointerEvent) => {
-    if (!plot) {
-      return;
-    }
-    const x = cssX(event);
-    try {
-      canvas?.setPointerCapture(event.pointerId);
-    } catch {
-      // The pointer already lifted; the gesture still ends on pointerup.
-    }
-    if (event.pointerType === "touch") {
-      touches.set(event.pointerId, x);
-      if (touches.size === 1) {
-        startPan(event.pointerId, x);
-      } else if (touches.size === 2) {
-        const [first, second] = [...touches.entries()];
-        const start = view();
-        if (first && second && start) {
-          gesture = { kind: "pinch", start, a: first[1], b: second[1], ids: [first[0], second[0]] };
-        }
-      }
-      return;
-    }
-    if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
-      event.preventDefault();
-      startPan(event.pointerId, x);
-    } else if (event.button === 0) {
-      gesture = { kind: "brush", pointer: event.pointerId, from: x, to: x };
-    }
-  };
-
-  const onMove = (event: PointerEvent) => {
-    const x = cssX(event);
-    if (event.pointerType === "touch") {
-      touches.set(event.pointerId, x);
-    }
-    if (!gesture) {
-      if (plot && event.pointerType !== "touch") {
-        const inside = x * plot.dpr >= plot.left && x * plot.dpr <= plot.left + plot.width;
-        point(inside ? valueAt(plot, x) : null);
-      }
-      return;
-    }
-    if (gesture.kind === "brush" && event.pointerId === gesture.pointer) {
-      gesture.to = x;
-      setBrush(Math.abs(gesture.to - gesture.from) >= DRAG ? [gesture.from, gesture.to] : null);
-      if (plot) {
-        point(valueAt(plot, x));
-      }
-    } else if (gesture.kind === "pan" && event.pointerId === gesture.pointer) {
-      gesture.moved ||= Math.abs(x - gesture.startX) >= DRAG;
-      if (gesture.moved) {
-        setLive(shift(gesture.start, x - gesture.startX));
-      }
-    } else if (gesture.kind === "pinch" && plot) {
-      const a = touches.get(gesture.ids[0]);
-      const b = touches.get(gesture.ids[1]);
-      const extent = full();
-      if (a === undefined || b === undefined || !extent) {
-        return;
-      }
-      const { start } = gesture;
-      const span = start.x1 - start.x0;
-      const ratio = Math.abs(gesture.a - gesture.b) / Math.max(1, Math.abs(a - b));
-      const leftCss = plot.left / plot.dpr;
-      const anchor = start.x0 + (((gesture.a + gesture.b) / 2 - leftCss) / plotWidth()) * span;
-      const nextSpan = span * ratio;
-      const x0 = anchor - (((a + b) / 2 - leftCss) / plotWidth()) * nextSpan;
-      setLive(clampView({ x0, x1: x0 + nextSpan }, extent));
-    }
-  };
-
-  const onUp = (event: PointerEvent, cancelled: boolean) => {
-    touches.delete(event.pointerId);
-    const done = gesture;
-    if (!done) {
-      return;
-    }
-    if (done.kind === "brush" && event.pointerId === done.pointer) {
-      gesture = null;
-      setBrush(null);
-      if (!cancelled && plot && Math.abs(done.to - done.from) >= DRAG) {
-        const a = valueAt(plot, Math.min(done.from, done.to));
-        const b = valueAt(plot, Math.max(done.from, done.to));
-        const extent = full();
-        if (extent) {
-          setView(clampView({ x0: Math.max(a, extent.x0), x1: Math.min(b, extent.x1) }, extent));
-        }
-      }
-    } else if (done.kind === "pan" && event.pointerId === done.pointer) {
-      gesture = null;
-      const shown = live();
-      setLive(undefined);
-      if (done.moved && shown !== undefined && !cancelled) {
-        setView(shown);
-      } else if (!done.moved && plot && event.pointerType === "touch") {
-        // A tap shows the readout at that point.
-        point(valueAt(plot, done.startX));
-      }
-    } else if (done.kind === "pinch" && done.ids.includes(event.pointerId)) {
-      const shown = live();
-      setLive(undefined);
-      if (shown !== undefined && !cancelled) {
-        setView(shown);
-      }
-      gesture = null;
-      // The finger still down keeps panning from where it is.
-      const [rest] = [...touches.entries()];
-      if (rest) {
-        startPan(rest[0], rest[1]);
-      }
-    }
-  };
-
-  const bindCanvas = (element: HTMLCanvasElement) => {
-    canvas = element;
-    // Ctrl+wheel and trackpad pinch zoom; a plain wheel still scrolls the page.
-    element.addEventListener(
-      "wheel",
-      (event) => {
-        if (!(event.ctrlKey || event.metaKey) || !plot) {
-          return;
-        }
-        event.preventDefault();
-        zoom(Math.exp(event.deltaY * 0.002), valueAt(plot, cssX(event)));
-      },
-      { passive: false },
-    );
-  };
 
   const readoutAt = (x: number | null) => {
     const shown = view();
@@ -413,7 +224,10 @@ export function TimeSeries(props: TimeSeriesProps) {
   return (
     <div class={styles.chart}>
       <canvas
-        ref={bindCanvas}
+        ref={(element) => {
+          canvas = element;
+          zoomer.bind(element);
+        }}
         // No ARIA widget fits a chart; application is the role for custom keyboard controls.
         // oxlint-disable-next-line jsx-a11y/no-interactive-element-to-noninteractive-role
         role="application"
@@ -422,13 +236,10 @@ export function TimeSeries(props: TimeSeriesProps) {
         aria-describedby={describedBy}
         tabindex="0"
         class={styles.canvas}
-        data-zoomed={committed() ? "" : undefined}
-        onPointerDown={onDown}
-        onPointerMove={onMove}
-        onPointerUp={(event) => onUp(event, false)}
-        onPointerCancel={(event) => onUp(event, true)}
+        data-zoomed={zoomer.committed() ? "" : undefined}
+        {...zoomer.handlers}
         onPointerLeave={(event) => {
-          if (!gesture && event.pointerType !== "touch") {
+          if (!zoomer.active() && event.pointerType !== "touch") {
             point(null);
           }
         }}

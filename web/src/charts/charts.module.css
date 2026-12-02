@@ -64,3 +64,23 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+
+.lanes {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.sticky {
+  position: sticky;
+  top: 0;
+  display: block;
+  width: 100%;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+
+.sticky:focus-visible {
+  outline-offset: -2px;
+}
