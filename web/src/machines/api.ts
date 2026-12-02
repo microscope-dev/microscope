@@ -1,0 +1,271 @@
+import { isRecord, sendJson } from "../api";
+import {
+  bool,
+  type Check,
+  type Checked,
+  get,
+  list,
+  nullable,
+  num,
+  oneOf,
+  record,
+  send,
+  str,
+} from "../orgs/shape";
+
+/** How services names an agent's state. People see online and stale for live and quiet. */
+export const STATES = ["live", "quiet", "stopped", "revoked"] as const;
+export type MachineState = (typeof STATES)[number];
+
+export const STATE_LABEL: Record<MachineState, string> = {
+  live: "Online",
+  quiet: "Stale",
+  stopped: "Stopped",
+  revoked: "Revoked",
+};
+
+/** The Linux capabilities the agent reports, in the order badges show them. */
+export const CAPABILITIES = ["bpf", "perfmon", "sys_ptrace", "sys_admin"] as const;
+export type Capability = (typeof CAPABILITIES)[number];
+
+export const CAPABILITY_LABEL: Record<Capability, string> = {
+  bpf: "BPF",
+  perfmon: "PERFMON",
+  sys_ptrace: "SYS_PTRACE",
+  sys_admin: "SYS_ADMIN",
+};
+
+/** What each capability lets the agent record, for the badges' explanations. */
+export const CAPABILITY_USE: Record<Capability, string> = {
+  bpf: "syscalls and off-CPU time",
+  perfmon: "CPU profiles",
+  sys_ptrace: "reading other processes",
+  sys_admin: "everything the others allow",
+};
+
+/** Services sends this key for the environment tag, which it filters on separately. */
+export const ENVIRONMENT = "environment";
+
+const state = oneOf(...STATES);
+const tags: Check<Record<string, string>> = (value): value is Record<string, string> =>
+  isRecord(value) && Object.values(value).every((each) => typeof each === "string");
+const keyRef = nullable(record({ id: num, name: str }));
+const capabilities = nullable(list(str));
+const optional =
+  <T>(check: Check<T>): Check<T | undefined> =>
+  (value): value is T | undefined =>
+    value === undefined || check(value);
+
+const overview = record({
+  org_id: num,
+  role: oneOf("owner", "member"),
+  agents_on: bool,
+  total: record({ live: num, quiet: num, stopped: num, revoked: num }),
+  environments: list(str),
+  tags: (value: unknown): value is Record<string, string[]> =>
+    isRecord(value) && Object.values(value).every((each) => list(str)(each)),
+});
+export type Overview = Checked<typeof overview>;
+
+const machine = record({
+  id: num,
+  hostname: str,
+  state,
+  primary_ip: nullable(str),
+  tags,
+  agent_version: str,
+  created_at: num,
+  last_seen_at: num,
+  key: keyRef,
+  capabilities,
+  region: nullable(str),
+  node: nullable(str),
+  warnings: list(str),
+});
+export type Machine = Checked<typeof machine>;
+
+const machineList = record({ machines: list(machine), next: nullable(str) });
+export type MachineList = Checked<typeof machineList>;
+
+const iface = record({
+  name: str,
+  kind: optional(str),
+  state: optional(str),
+  mac: optional(str),
+  addresses: optional(list(str)),
+});
+
+/** The agent's own report of its host. Every part is optional: old agents send less. */
+const inventory = record({
+  cloud: optional(
+    record({
+      provider: str,
+      region: optional(str),
+      zone: optional(str),
+      instance_type: optional(str),
+      instance_id: optional(str),
+    }),
+  ),
+  kubernetes: optional(record({ node: optional(str), node_ips: optional(list(str)) })),
+  network: optional(record({ interfaces: list(iface), own_namespace: optional(bool) })),
+  system: optional(
+    record({
+      kernel: optional(str),
+      os: optional(str),
+      arch: optional(str),
+      cpus: optional(num),
+      memory_mib: optional(num),
+    }),
+  ),
+  capabilities: optional(list(str)),
+  container: optional(record({ runtime: str, host_pids: bool })),
+});
+export type Inventory = Checked<typeof inventory>;
+
+const event = record({ kind: str, count: num, first_at: num, last_at: num });
+export type MachineEvent = Checked<typeof event>;
+
+const detail = record({
+  id: num,
+  org_id: num,
+  hostname: str,
+  state,
+  fingerprint: str,
+  tags,
+  agent_version: str,
+  primary_ip: nullable(str),
+  egress_ip: nullable(str),
+  created_at: num,
+  last_seen_at: num,
+  revoked_at: nullable(num),
+  key: keyRef,
+  inventory,
+  events: list(event),
+  warnings: list(str),
+});
+export type Detail = Checked<typeof detail>;
+
+const enrollmentKey = record({
+  id: num,
+  name: str,
+  tags,
+  live: num,
+  unrevoked: num,
+  uses: num,
+  max_uses: nullable(num),
+  created_at: num,
+  created_by: nullable(str),
+  expires_at: nullable(num),
+  last_used_at: nullable(num),
+  revoked_at: nullable(num),
+});
+export type EnrollmentKey = Checked<typeof enrollmentKey>;
+
+const createdKey = (value: unknown): value is EnrollmentKey & { enroll_url: string | null } =>
+  enrollmentKey(value) && nullable(str)((value as { enroll_url?: unknown }).enroll_url);
+
+/** Who owns the machines on a page: an org, or null for the person's own. */
+export type OwnerId = number | null;
+
+const withQuery = (path: string, params: Record<string, string | number | null>) => {
+  const kept = Object.entries(params).flatMap(([key, value]) =>
+    value === null || value === "" ? [] : [[key, String(value)]],
+  );
+  return kept.length === 0 ? path : `${path}?${new URLSearchParams(kept).toString()}`;
+};
+
+export const fetchOverview = (org: OwnerId) => get(withQuery("/api/fleet", { org }), overview);
+
+export interface Look {
+  org: OwnerId;
+  q: string;
+  state: MachineState | "any";
+  capability: Capability | null;
+  environment: string | null;
+  /** Tag filters other than environment, as services wants them: k=v,k2=v2. */
+  tags: string;
+  key: number | null;
+  after: string | null;
+  limit: number;
+}
+
+export const fetchMachines = (look: Look) =>
+  get(
+    withQuery("/api/fleet/machines", {
+      org: look.org,
+      q: look.q.trim(),
+      state: look.state,
+      capability: look.capability,
+      environment: look.environment,
+      tags: look.tags,
+      key: look.key,
+      after: look.after,
+      limit: look.limit,
+    }),
+    machineList,
+  );
+
+export const fetchMachine = (id: number) => get(`/api/fleet/machines/${id}`, detail);
+
+export const revokeMachine = async (id: number) => {
+  await sendJson("POST", `/api/fleet/machines/${id}/revoke`);
+};
+
+export const fetchKeys = (org: OwnerId) =>
+  get(withQuery("/api/fleet/keys", { org }), list(enrollmentKey));
+
+export const createKey = (org: OwnerId, name: string, keyTags: Record<string, string>) =>
+  send(
+    "POST",
+    "/api/fleet/keys",
+    { ...(org === null ? {} : { org_id: org }), name, tags: keyTags },
+    createdKey,
+  );
+
+export const revokeKey = (id: number, machines: boolean) =>
+  send("POST", `/api/fleet/keys/${id}/revoke`, { machines }, record({ revoked_machines: num }));
+
+/**
+ * Reads "team=payments, cluster=eu1" into tags. Returns an error to show for text services
+ * would refuse, so a typo is caught before the key exists.
+ */
+export function parseTags(text: string): { tags: Record<string, string> } | { error: string } {
+  const parsed: Record<string, string> = {};
+  for (const part of text.split(",")) {
+    const pair = part.trim();
+    if (pair === "") {
+      continue;
+    }
+    const at = pair.indexOf("=");
+    const key = pair.slice(0, at).trim();
+    const value = pair.slice(at + 1).trim();
+    if (at < 1 || value === "") {
+      return { error: `Write tags as key=value pairs split by commas, not "${pair}".` };
+    }
+    if (key === ENVIRONMENT) {
+      return { error: "Pick the environment above instead of as a tag." };
+    }
+    parsed[key] = value;
+  }
+  return { tags: parsed };
+}
+
+/** The shell command that enrolls this machine, with the secret quoted for any shell. */
+export const enrollCommand = (enrollUrl: string) =>
+  `MICROSCOPE_ENROLL='${enrollUrl}' microscope agent run`;
+
+/** "3 minutes ago" from epoch seconds, against now in milliseconds. */
+export function ago(seconds: number, nowMs: number): string {
+  const delta = Math.max(0, Math.round(nowMs / 1000 - seconds));
+  if (delta < 60) {
+    return delta < 5 ? "just now" : `${delta} seconds ago`;
+  }
+  const units: readonly [number, string][] = [
+    [86_400, "day"],
+    [3_600, "hour"],
+    [60, "minute"],
+  ];
+  const [size, name] = units.find(([each]) => delta >= each) ?? [60, "minute"];
+  const count = Math.floor(delta / size);
+  return `${count} ${name}${count === 1 ? "" : "s"} ago`;
+}

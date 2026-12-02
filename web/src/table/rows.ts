@@ -11,6 +11,8 @@ export interface Column<Row> {
   align?: "start" | "end";
   /** A CSS grid track, such as 1fr or 120px. */
   width?: string;
+  /** Makes the cell a link, such as a row's name to its own page. */
+  href?: (row: Row) => string;
 }
 
 export interface SortKey {

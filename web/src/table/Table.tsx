@@ -296,7 +296,15 @@ export function Table<Row>(props: TableProps<Row>) {
                           class={styles.cell}
                           data-align={column.align ?? "start"}
                         >
-                          {textOf(column, row() as Row)}
+                          {/* Columns are fixed, so this picks once per cell, not per update. */}
+                          {/* The grid keeps Tab, so links skip it; Enter opens the row. */}
+                          {column.href ? (
+                            <a href={column.href(row() as Row)} tabindex="-1">
+                              {textOf(column, row() as Row)}
+                            </a>
+                          ) : (
+                            textOf(column, row() as Row)
+                          )}
                         </div>
                       )}
                     </For>
