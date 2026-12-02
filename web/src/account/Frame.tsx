@@ -14,7 +14,12 @@ const PAGES = [
   { href: "/app/account/security", label: "Security" },
   { href: "/app/account/tokens", label: "CLI tokens" },
   { href: "/app/account/preferences", label: "Preferences" },
+  { href: "/app/account/data/services", label: "Data" },
 ] as const;
+
+/** Data has a tab in its path, so any of its tabs marks its link current. */
+const current = (path: string, href: string) =>
+  path === href || (href.startsWith("/app/account/data/") && path.startsWith("/app/account/data/"));
 
 /**
  * The frame of every account page: a title, links between the pages, and a guard that sends a
@@ -44,7 +49,7 @@ export function AccountFrame(props: { title: string; children: JSX.Element }) {
             <a
               href={page.href}
               class={styles.tab}
-              aria-current={location.pathname === page.href ? "page" : undefined}
+              aria-current={current(location.pathname, page.href) ? "page" : undefined}
             >
               {page.label}
             </a>

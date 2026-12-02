@@ -142,6 +142,7 @@ const burst = record({
   machineCount: num,
   preset: str,
   durationSecs: num,
+  /** Unix seconds. */
   endsAt: num,
   active: bool,
   sessionId: nullable(num),

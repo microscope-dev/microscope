@@ -218,3 +218,30 @@
 .warn {
   color: var(--status-warn);
 }
+
+.checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.checks legend {
+  margin-bottom: var(--space-1);
+  font-weight: 600;
+}
+
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-h);
+}
+
+.meter {
+  width: 100%;
+  max-width: 24em;
+  height: var(--space-3);
+}
