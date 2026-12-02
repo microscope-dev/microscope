@@ -22,7 +22,8 @@ export class ApiError extends Error {
   }
 }
 
-async function failure(response: Response, label: string): Promise<ApiError> {
+/** The ApiError for a non-2xx answer, with services' message and Retry-After. */
+export async function failure(response: Response, label: string): Promise<ApiError> {
   let detail: string | null = null;
   try {
     const body = (await response.json()) as unknown;

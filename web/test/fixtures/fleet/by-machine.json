@@ -1,0 +1,28 @@
+{
+  "blocks": 1,
+  "bucketNs": 60000000000,
+  "cacheHits": 1,
+  "locked": false,
+  "machines": [
+    {
+      "distanceFromMedian": 0.5,
+      "environment": "prod",
+      "hostname": "web-1",
+      "machineId": 7,
+      "overall": 3.0,
+      "values": [1.0, 2.0]
+    },
+    {
+      "distanceFromMedian": -0.5,
+      "environment": "",
+      "hostname": "web-2",
+      "machineId": 9,
+      "overall": 2.0,
+      "values": [0.25, 0.125]
+    }
+  ],
+  "median": 2.5,
+  "prunedBlocks": 0,
+  "timestampsNs": [1796247240000000000, 1796247300000000000],
+  "unit": "nanoseconds"
+}

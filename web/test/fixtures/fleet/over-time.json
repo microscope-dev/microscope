@@ -1,0 +1,37 @@
+{
+  "blocks": 2,
+  "bucketNs": 60000000000,
+  "cacheHits": 0,
+  "compareSeries": [
+    {
+      "display": "v1",
+      "label": "v1",
+      "values": [1.0, 2.0, 3.0]
+    }
+  ],
+  "deploys": [
+    {
+      "display": "v2",
+      "service": "api",
+      "timeNs": 1796247300000000000,
+      "version": "v2"
+    }
+  ],
+  "groupBy": "service.version",
+  "locked": false,
+  "prunedBlocks": 0,
+  "series": [
+    {
+      "display": "v1",
+      "label": "v1",
+      "values": [1.5, 0.0, 1e300]
+    },
+    {
+      "display": "v2 (canary)",
+      "label": "v2",
+      "values": [5e-324, -0.0, 3.25]
+    }
+  ],
+  "timestampsNs": [1796247240000000001, 1796247300000000000, 1796247360123456789],
+  "unit": "nanoseconds"
+}

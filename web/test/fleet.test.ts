@@ -1,0 +1,308 @@
+import { readFileSync } from "node:fs";
+import * as path from "node:path";
+
+import * as fc from "fast-check";
+import { describe, expect, test } from "vitest";
+
+import { decodeColumns } from "../src/fleet/columns";
+import { answerOf, buffersOf, type QueryKind } from "../src/fleet/model";
+import { SseParser } from "../src/fleet/sse";
+import { followStream, type StreamMessage } from "../src/fleet/stream";
+
+// Each .bin is services' columns::encode (services 6626a72) of the .json beside it.
+const FIXTURES: readonly [string, QueryKind][] = [
+  ["flame", "flame"],
+  ["over-time", "over_time"],
+  ["by-machine", "by_machine"],
+];
+
+const fixture = (name: string) => path.join(import.meta.dirname, "fixtures", "fleet", name);
+const json = (name: string) => JSON.parse(readFileSync(fixture(`${name}.json`), "utf8")) as unknown;
+const binary = (name: string) => {
+  const bytes = readFileSync(fixture(`${name}.bin`));
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+};
+
+/** Typed arrays as their bytes, so -0, NaN, and rounding all have to match exactly. */
+function bits(value: unknown): unknown {
+  if (ArrayBuffer.isView(value)) {
+    return [
+      value.constructor.name,
+      ...new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+    ];
+  }
+  if (Array.isArray(value)) {
+    return value.map((each) => bits(each));
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, bits(each)]));
+  }
+  return value;
+}
+
+describe("columnar answers", () => {
+  test.each(FIXTURES)("%s reads the same as its JSON, bit for bit", (name, kind) => {
+    const fromJson = answerOf(kind, json(name));
+    const fromColumns = answerOf(kind, decodeColumns(binary(name)));
+    expect(bits(fromColumns)).toStrictEqual(bits(fromJson));
+  });
+
+  test("values that JSON loses or mangles come through", () => {
+    const flame = answerOf("flame", decodeColumns(binary("flame")));
+    expect([...flame.tree.total]).toStrictEqual([
+      1_000_000_000.5, 400_000_000.5, 600_000_000, 599_999_999.9,
+    ]);
+    expect([...flame.tree.key]).toStrictEqual([0, 1, 1, 2]);
+    expect([...(flame.tree.baseTotal ?? [])]).toStrictEqual([6, 1, 5, 3]);
+    expect(flame.tree.keys[0]).toStrictEqual({
+      name: "main",
+      kind: "function",
+      module: "/bin/app",
+      file: "main.rs",
+      line: 12,
+    });
+    expect(flame.gaps).toHaveLength(1);
+
+    const over = answerOf("over_time", decodeColumns(binary("over-time")));
+    expect(over.series.map((each) => each.display)).toStrictEqual(["v1", "v2 (canary)"]);
+    expect(Object.is(over.series[1]?.values[1], -0)).toBe(true);
+    expect(over.series[1]?.values[0]).toBe(5e-324);
+    expect(over.compareSeries?.[0]?.values).toStrictEqual(new Float64Array([1, 2, 3]));
+    // Nanosecond stamps past 2^53 round to the same milliseconds JSON.parse gives.
+    expect(over.timesMs[0]).toBe(Number(1_796_247_240_000_000_001n) / 1e6);
+
+    const machines = answerOf("by_machine", decodeColumns(binary("by-machine")));
+    expect(machines.machines.map((each) => [...each.values])).toStrictEqual([
+      [1, 2],
+      [0.25, 0.125],
+    ]);
+    // One buffer moves to the page for all of it.
+    expect(new Set(machines.machines.map((each) => each.values.buffer)).size).toBe(1);
+  });
+
+  test("every typed array in an answer is found for transfer", () => {
+    const flame = answerOf("flame", decodeColumns(binary("flame")));
+    const buffers = buffersOf(flame);
+    for (const column of [flame.tree.own, flame.tree.depth, flame.tree.baseOwn]) {
+      expect(buffers).toContain(column?.buffer);
+    }
+  });
+
+  test("malformed answers throw instead of drawing", () => {
+    const good = new Uint8Array(binary("flame"));
+    const cut = (bytes: Uint8Array) => bytes.slice().buffer;
+    expect(() => decodeColumns(cut(good.subarray(0, 11)))).toThrow("not a columnar");
+    const badMagic = good.slice();
+    badMagic[0] = 0x4e;
+    expect(() => decodeColumns(badMagic.buffer)).toThrow("not a columnar");
+    const longHeader = good.slice();
+    new DataView(longHeader.buffer).setUint32(8, 1 << 20, true);
+    expect(() => decodeColumns(longHeader.buffer)).toThrow("header runs past");
+    expect(() => decodeColumns(cut(good.subarray(0, good.length - 8)))).toThrow("runs past");
+    const extra = new Uint8Array(good.length + 8);
+    extra.set(good);
+    expect(() => decodeColumns(extra.buffer)).toThrow("bytes follow");
+  });
+
+  test("answers that do not add up are refused", () => {
+    const flame = json("flame") as Record<string, unknown>;
+    expect(() => answerOf("flame", { ...flame, key: [0, 1, 1, 9] })).toThrow("key 9");
+    expect(() => answerOf("flame", { ...flame, depth: [0, 1] })).toThrow("depth");
+    const over = json("over-time") as Record<string, unknown>;
+    expect(() => answerOf("over_time", { ...over, timestampsNs: [1] })).toThrow("values for 1");
+  });
+
+  test("any corruption of an answer is caught or decodes, never crashes", () => {
+    const good = new Uint8Array(binary("over-time"));
+    fc.assert(
+      fc.property(
+        fc.array(fc.tuple(fc.nat(good.length - 1), fc.integer({ min: 0, max: 255 })), {
+          maxLength: 4,
+        }),
+        fc.nat(good.length),
+        (flips, keep) => {
+          const bytes = good.slice(0, keep);
+          for (const [at, value] of flips) {
+            if (at < bytes.length) {
+              bytes[at] = value;
+            }
+          }
+          try {
+            answerOf("over_time", decodeColumns(bytes.buffer));
+          } catch (error) {
+            expect(error).toBeInstanceOf(Error);
+          }
+        },
+      ),
+    );
+  });
+});
+
+const encoder = new TextEncoder();
+
+describe("event stream parser", () => {
+  test("reads events however lines end and whatever they hold", () => {
+    const parser = new SseParser();
+    const text =
+      ': hello\r\nevent: pane\r\ndata: {"a":1}\r\n\r\n' +
+      "data: one\rdata: two\r\rid: 3\nretry: 9\nevent: status\ndata\n\n" +
+      "event: lonely\n\n";
+    expect(parser.push(encoder.encode(text))).toStrictEqual([
+      { event: "pane", data: '{"a":1}' },
+      { event: "message", data: "one\ntwo" },
+      { event: "status", data: "" },
+    ]);
+  });
+
+  test("any chunking gives the same events, even mid character or mid CRLF", () => {
+    const text = 'event: pane\r\ndata: {"name":"naïve_🦀"}\r\n\r\nevent: status\rdata: x\r\r';
+    const bytes = encoder.encode(text);
+    const whole = new SseParser().push(bytes);
+    expect(whole).toHaveLength(2);
+    fc.assert(
+      fc.property(fc.uniqueArray(fc.integer({ min: 1, max: bytes.length - 1 })), (cuts) => {
+        const parser = new SseParser();
+        const at = [0, ...cuts.toSorted((a, b) => a - b), bytes.length];
+        const events = at
+          .slice(1)
+          .flatMap((end, index) => parser.push(bytes.subarray(at[index], end)));
+        expect(events).toStrictEqual(whole);
+      }),
+    );
+  });
+});
+
+const FAST = { initialDelayMs: 1, maxDelayMs: 4, idleMs: 200 };
+
+const paneEvent = (id: string) =>
+  `event: pane\ndata: ${JSON.stringify({
+    id,
+    kind: "flame",
+    serverTimeNs: 5,
+    newestDataNs: 4,
+    data: json("flame"),
+  })}\n\n`;
+const STATUS =
+  'event: status\ndata: {"serverTimeNs":1,"watchedMachines":2,"newestDataNs":null}\n\n';
+
+/** A stream response that sends the given chunks and then ends, or stays open. */
+function streamed(chunks: readonly string[], open = false): Response {
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) {
+          controller.enqueue(encoder.encode(chunk));
+        }
+        if (!open) {
+          controller.close();
+        }
+      },
+    }),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+}
+
+/** Follows a stream whose connections answer in turn, until `until` says to stop. */
+async function follow(
+  answers: (() => Response)[],
+  until: (seen: StreamMessage[]) => boolean,
+  idleMs = FAST.idleMs,
+) {
+  const seen: StreamMessage[] = [];
+  const bodies: unknown[] = [];
+  const stop = new AbortController();
+  let call = 0;
+  const fetch = ((_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    const answer = answers[Math.min(call, answers.length - 1)];
+    call += 1;
+    return Promise.resolve(answer?.() ?? new Response(null, { status: 500 }));
+  }) as typeof globalThis.fetch;
+  await followStream(
+    { panes: [] },
+    stop.signal,
+    (message) => {
+      seen.push(message);
+      if (until(seen)) {
+        stop.abort();
+      }
+    },
+    { ...FAST, idleMs, fetch },
+  );
+  return { seen, calls: call, bodies };
+}
+
+const states = (seen: StreamMessage[]) =>
+  seen.flatMap((each) => (each.type === "state" ? [each.state.kind] : []));
+
+describe("live stream", () => {
+  test("parses panes off the stream into typed answers", async () => {
+    const { seen } = await follow(
+      [() => streamed([STATUS, paneEvent("f").slice(0, 40), paneEvent("f").slice(40)], true)],
+      (all) => all.some((each) => each.type === "pane"),
+    );
+    const pane = seen.find((each) => each.type === "pane");
+    expect(pane?.type === "pane" && pane.kind === "flame" && pane.value.tree.count).toBe(4);
+    expect(states(seen)).toStrictEqual(["connecting", "live"]);
+  });
+
+  test("reconnects with growing backoff and starts over once healthy", async () => {
+    const { seen } = await follow(
+      [
+        () => new Response(null, { status: 500 }),
+        () => new Response(null, { status: 502 }),
+        () => new Response(null, { status: 503 }),
+        () => streamed([STATUS]),
+        () => new Response(null, { status: 500 }),
+      ],
+      (all) =>
+        all.filter((each) => each.type === "state" && each.state.kind === "reconnecting").length ===
+        5,
+    );
+    const delays = seen.flatMap((each) =>
+      each.type === "state" && each.state.kind === "reconnecting" ? [each.state.delayMs] : [],
+    );
+    // The fourth connection got a status, so the fifth retry waits the shortest time again.
+    expect(delays).toStrictEqual([1, 2, 4, 1, 2]);
+  });
+
+  test("waits as long as Retry-After asks", async () => {
+    const { seen } = await follow(
+      [() => new Response(null, { status: 429, headers: { "Retry-After": "7" } })],
+      (all) => all.some((each) => each.type === "state" && each.state.kind === "reconnecting"),
+    );
+    expect(seen.at(-1)).toMatchObject({ state: { kind: "reconnecting", delayMs: 7000 } });
+  });
+
+  test("stops for good when the person may not see the scope", async () => {
+    for (const answer of [
+      () => new Response(null, { status: 401 }),
+      () => streamed(['event: status\ndata: {"serverTimeNs":1,"locked":true}\n\n'], true),
+    ]) {
+      const { seen, calls } = await follow([answer], () => false);
+      expect(calls).toBe(1);
+      expect(seen.at(-1)).toMatchObject({ type: "state", state: { kind: "closed" } });
+    }
+  });
+
+  test("a stream that goes quiet is dropped and opened again", async () => {
+    const { seen, calls } = await follow(
+      [() => streamed([STATUS], true)],
+      (all) => all.some((each) => each.type === "state" && each.state.kind === "reconnecting"),
+      30,
+    );
+    expect(calls).toBe(1);
+    expect(seen.at(-1)).toMatchObject({ state: { why: "the stream went quiet" } });
+  });
+
+  test("a malformed event drops the connection rather than the page", async () => {
+    const { seen } = await follow(
+      [
+        () => streamed(["event: pane\ndata: {nope\n\n"], true),
+        () => streamed([STATUS, paneEvent("g")], true),
+      ],
+      (all) => all.some((each) => each.type === "pane"),
+    );
+    expect(states(seen)).toStrictEqual(["connecting", "reconnecting", "connecting", "live"]);
+  });
+});

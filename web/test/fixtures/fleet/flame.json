@@ -1,0 +1,52 @@
+{
+  "baseOwn": [0.0, 1.0, 2.0, 3.0],
+  "baseTotal": [6.0, 1.0, 5.0, 3.0],
+  "baseWeight": 6,
+  "blocks": 3,
+  "cacheHits": 2,
+  "coarse": false,
+  "depth": [0, 1, 1, 2],
+  "gaps": [
+    {
+      "endTime": 1796247250000000000,
+      "kind": "cpu",
+      "projectId": 4,
+      "reason": "lost",
+      "startTime": 1796247240000000001
+    }
+  ],
+  "key": [0, 1, 1, 2],
+  "keys": [
+    {
+      "file": "main.rs",
+      "kind": "function",
+      "line": 12,
+      "module": "/bin/app",
+      "name": "main"
+    },
+    {
+      "file": null,
+      "kind": "function",
+      "line": null,
+      "module": null,
+      "name": "parse_json"
+    },
+    {
+      "file": null,
+      "kind": "function",
+      "line": null,
+      "module": "libc.so.6",
+      "name": "alloc"
+    }
+  ],
+  "locked": false,
+  "newestDataNs": 1796247299999999999,
+  "nodes": 4,
+  "own": [0.0, 400000000.5, 0.1, 599999999.9],
+  "prunedBlocks": 1,
+  "samples": 77,
+  "total": [1000000000.5, 400000000.5, 600000000.0, 599999999.9],
+  "truncated": false,
+  "unit": "nanoseconds",
+  "weight": 1000000123
+}
