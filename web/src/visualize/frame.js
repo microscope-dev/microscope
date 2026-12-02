@@ -23,9 +23,18 @@
     const worker = new Worker(url);
     const held = { worker, digest: renderer.digest };
     worker.addEventListener("message", (event) => {
-      if (cards.get(card) === held) {
-        const bitmap = event.data?.bitmap;
-        port.postMessage({ ...event.data, card }, bitmap instanceof ImageBitmap ? [bitmap] : []);
+      if (cards.get(card) !== held) {
+        return;
+      }
+      const data = event.data;
+      port.postMessage({ ...data, card }, moving(data));
+      // A draw's worker lives for that draw alone, so nothing it left behind runs on.
+      if (
+        data?.type === "picture" ||
+        data?.type === "live" ||
+        (data?.type === "error" && data.id !== null)
+      ) {
+        release(card);
       }
     });
     worker.addEventListener("error", (event) => {
@@ -50,6 +59,16 @@
     return held;
   }
 
+  /** The images a message carries, which move to the page rather than copy. */
+  function moving(data) {
+    if (data?.bitmap instanceof ImageBitmap) {
+      return [data.bitmap];
+    }
+    return Array.isArray(data?.images)
+      ? data.images.filter((image) => image instanceof ImageBitmap)
+      : [];
+  }
+
   function workerFor(card, renderer) {
     const held = cards.get(card);
     if (held !== undefined && held.digest === renderer.digest) {
@@ -64,7 +83,8 @@
   function receive(event) {
     const message = event.data;
     if (message?.type === "draw") {
-      const { worker } = workerFor(message.card, message.renderer);
+      release(message.card);
+      const { worker } = start(message.card, message.renderer);
       const { id, input, context } = message;
       // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker's postMessage takes no target origin
       worker.postMessage({ type: "draw", id, input, context });

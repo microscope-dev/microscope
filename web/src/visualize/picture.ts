@@ -14,6 +14,8 @@ const MOST_POINTS = 4_000_000;
 
 const MOST_PATH = 4 * 1024 * 1024;
 
+const MOST_CHARACTERS = 8 * 1024 * 1024;
+
 export interface Style {
   fill?: string;
   stroke?: string;
@@ -202,6 +204,7 @@ interface Totals {
   shapes: number;
   pixels: number;
   points: number;
+  characters: number;
 }
 
 /**
@@ -218,16 +221,20 @@ export function validate(value: unknown): Picture {
   only(picture, ["type", "width", "height", "shapes", "caption"], where);
   side(picture.width, `${where}'s width`);
   side(picture.height, `${where}'s height`);
+  const totals: Totals = { shapes: 0, pixels: 0, points: 0, characters: 0 };
   if (picture.caption !== undefined) {
-    text(picture.caption, `${where}'s caption`);
+    text(picture.caption, `${where}'s caption`, totals);
   }
-  const totals: Totals = { shapes: 0, pixels: 0, points: 0 };
   shapes(picture.shapes, "", 1, totals);
   assert(totals.shapes <= MOST_SHAPES, `validated ${totals.shapes} shapes, past ${MOST_SHAPES}`);
   assert(totals.pixels <= MOST_PIXELS, `validated ${totals.pixels} pixels, past ${MOST_PIXELS}`);
   assert(
     totals.points <= MOST_POINTS,
     `validated ${totals.points} coordinates, past ${MOST_POINTS}`,
+  );
+  assert(
+    totals.characters <= MOST_CHARACTERS,
+    `validated ${totals.characters} characters, past ${MOST_CHARACTERS}`,
   );
   return picture as unknown as Picture;
 }
@@ -244,13 +251,14 @@ function shapes(value: unknown, within: string, depth: number, totals: Totals): 
   if (totals.shapes + value.length > MOST_SHAPES) {
     throw new PictureError(`the picture has more than ${MOST_SHAPES} shapes`);
   }
-  value.forEach((item, index) => {
+  // Indexed, since forEach would skip the holes of a sparse array.
+  for (let index = 0; index < value.length; index++) {
     totals.shapes += 1;
     if (totals.shapes > MOST_SHAPES) {
       throw new PictureError(`the picture has more than ${MOST_SHAPES} shapes`);
     }
-    shape(item, `${within ? `${within} › ` : ""}shape ${index}`, depth, totals);
-  });
+    shape(value[index], `${within ? `${within} › ` : ""}shape ${index}`, depth, totals);
+  }
 }
 
 function shape(value: unknown, at: string, depth: number, totals: Totals): void {
@@ -267,7 +275,7 @@ function shape(value: unknown, at: string, depth: number, totals: Totals): void 
       throw new PictureError(`${where}: \`${name}\` is missing`);
     }
   }
-  style(item, where);
+  style(item, where, totals);
   switch (type) {
     case "rect":
       numbers(item, ["x", "y"], where);
@@ -285,13 +293,16 @@ function shape(value: unknown, at: string, depth: number, totals: Totals): void 
       points(item.points, where, totals);
       break;
     case "path":
+      if (typeof item.d === "string") {
+        characters(item.d.length, totals);
+      }
       if (!isPathData(item.d)) {
         throw new PictureError(`${where}: \`d\` is not SVG path data`);
       }
       break;
     case "text":
       numbers(item, ["x", "y"], where);
-      text(item.text, `${where}: \`text\``);
+      text(item.text, `${where}: \`text\``, totals);
       typography(item, where);
       break;
     case "group":
@@ -365,16 +376,24 @@ function sizes(item: Record<string, unknown>, names: string[], where: string): v
   }
 }
 
-function text(value: unknown, what: string): void {
+function text(value: unknown, what: string, totals: Totals): void {
   if (typeof value !== "string") {
     throw new PictureError(`${what} must be a string, not ${describe(value)}`);
   }
   if (value.length > MOST_TEXT) {
     throw new PictureError(`${what} is longer than ${MOST_TEXT} characters`);
   }
+  characters(value.length, totals);
 }
 
-function style(item: Record<string, unknown>, where: string): void {
+function characters(count: number, totals: Totals): void {
+  totals.characters += count;
+  if (totals.characters > MOST_CHARACTERS) {
+    throw new PictureError(`the picture holds more than ${MOST_CHARACTERS} characters of text`);
+  }
+}
+
+function style(item: Record<string, unknown>, where: string, totals: Totals): void {
   for (const name of ["fill", "stroke"]) {
     if (item[name] !== undefined && !isColor(item[name])) {
       throw new PictureError(`${where}: \`${name}\` is not a color: ${describe(item[name])}`);
@@ -392,17 +411,20 @@ function style(item: Record<string, unknown>, where: string): void {
     if (!Array.isArray(item.dash) || item.dash.length > 32) {
       throw new PictureError(`${where}: \`dash\` must be an array of at most 32 lengths`);
     }
-    item.dash.forEach((length, index) => {
-      size(length, `${where}: \`dash[${index}]\``);
-    });
+    for (let index = 0; index < item.dash.length; index++) {
+      size(item.dash[index], `${where}: \`dash[${index}]\``);
+    }
   }
   if (item.title !== undefined) {
-    text(item.title, `${where}: \`title\``);
+    text(item.title, `${where}: \`title\``, totals);
   }
   if (item.select !== undefined && !isSelect(item.select)) {
     throw new PictureError(
       `${where}: \`select\` must be member names and indices, such as \`a.b[2]\`, not ${describe(item.select)}`,
     );
+  }
+  if (item.select !== undefined) {
+    characters((item.select as string).length, totals);
   }
 }
 
@@ -470,6 +492,9 @@ function image(item: Record<string, unknown>, where: string, totals: Totals): vo
       if (typeof count !== "number" || !Number.isInteger(count) || count < 1) {
         throw new PictureError(`${where}: \`${name}\` must be a positive whole number`);
       }
+      if (count > MOST_SIDE) {
+        throw new PictureError(`${where}: \`${name}\` must be at most ${MOST_SIDE}`);
+      }
     }
     if (!(pixels instanceof Uint8ClampedArray || pixels instanceof Uint8Array)) {
       throw new PictureError(`${where}: \`pixels\` must be a Uint8ClampedArray of RGBA bytes`);
@@ -487,6 +512,9 @@ function image(item: Record<string, unknown>, where: string, totals: Totals): vo
     }
     if (typeof ImageBitmap === "undefined" || !(item.rendered instanceof ImageBitmap)) {
       throw new PictureError(`${where}: \`rendered\` is not an image`);
+    }
+    if (item.rendered.width > MOST_SIDE || item.rendered.height > MOST_SIDE) {
+      throw new PictureError(`${where}: \`rendered\` must be at most ${MOST_SIDE} pixels a side`);
     }
     totals.pixels += item.rendered.width * item.rendered.height;
   }

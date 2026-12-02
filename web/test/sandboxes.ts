@@ -49,7 +49,7 @@ export const pageUrl = (page: string) =>
 
 /** The page src/web/frame.rs serves, from the same two scripts. */
 export const framePage = (worker: string = workerSource) =>
-  `<!doctype html><script>const WORKER_SOURCE = ${JSON.stringify(worker).replaceAll("<", "\\u003c")};\n${frameSource}</script>`;
+  `<!doctype html><meta charset="utf-8"><script>const WORKER_SOURCE = ${JSON.stringify(worker).replaceAll("<", "\\u003c")};\n${frameSource}</script>`;
 
 export function framed(page: string = framePage()): Sandbox {
   const created = new Sandbox(pageUrl(page));

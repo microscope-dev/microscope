@@ -269,12 +269,31 @@ export function LiveDrawing(props: {
           },
           frame: (bitmap) => {
             loop.inFlight = false;
+            if (bitmap !== null && (bitmap.width > MOST_PIXELS || bitmap.height > MOST_PIXELS)) {
+              // The worker refuses these too; one this big would take the page's GPU memory.
+              const sides = `${bitmap.width} × ${bitmap.height}`;
+              bitmap.close();
+              setFailure({
+                kind: "failed",
+                failure: {
+                  message: `the canvas is ${sides}; a live drawing is at most ${MOST_PIXELS} pixels a side`,
+                  file: null,
+                  line: null,
+                  column: null,
+                },
+              });
+              return;
+            }
             if (bitmap !== null) {
               if (shown.width !== bitmap.width || shown.height !== bitmap.height) {
                 shown.width = bitmap.width;
                 shown.height = bitmap.height;
               }
-              bitmaps?.transferFromImageBitmap(bitmap);
+              if (bitmaps === null) {
+                bitmap.close();
+              } else {
+                bitmaps.transferFromImageBitmap(bitmap);
+              }
             }
             shown.dataset.stop = String(loop.asked.stop);
             shown.dataset.seen = String(loop.asked.events);

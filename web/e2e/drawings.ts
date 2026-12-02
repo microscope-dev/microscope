@@ -14,12 +14,16 @@ export const card = (page: Page, label: string) =>
   page.getByRole("region", { name: `Drawing of ${label}`, exact: true });
 export const picture = (page: Page, label: string) => card(page, label).locator("[data-picture]");
 
-/** Runs microscope web on a program with a views directory, stopped at `where`, Drawings open. */
+/**
+ * Runs microscope web on a program with a views directory, stopped at `where`, Drawings open
+ * unless `open` is false.
+ */
 export async function stopAt(
   page: Page,
   program: string,
   views: string,
   where: string,
+  { open = true }: { open?: boolean } = {},
 ): Promise<LocalApp> {
   const app = await localApp(["--views", views, fixture(program)]);
   try {
@@ -31,14 +35,22 @@ export async function stopAt(
     await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText(where);
     await toolbar(page).getByRole("button", { name: "Start", exact: true }).click();
     await expect(page.locator("main output").first()).toContainText("Stopped");
-    // A tablet shows two tab strips, each able to show any pane.
-    await page.getByRole("tab", { name: "Drawings" }).first().click();
+    if (open) {
+      await openDrawings(page);
+    }
     return app;
   } catch (error) {
     await app.stop();
     throw error;
   }
 }
+
+/** A tablet shows two tab strips, each able to show any pane. */
+export const openDrawings = (page: Page) =>
+  page.getByRole("tab", { name: "Drawings" }).first().click();
+
+export const continueButton = (page: Page) =>
+  toolbar(page).getByRole("button", { name: "Continue", exact: true });
 
 /** A views directory of its own for one test, holding the given files. */
 export async function viewsDir(info: TestInfo, files: Record<string, string>): Promise<string> {

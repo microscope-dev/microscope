@@ -228,6 +228,92 @@ describe("the worker", () => {
     });
   });
 
+  it("sends only a copy of the picture, read once and within the page's budgets", async () => {
+    const probe = new Probe(`
+      microscope.draw((input) => {
+        const circle = microscope.circle({ x: 0, y: 0, r: 1 });
+        const picture = (shapes, extra) => microscope.picture({ width: 1, height: 1, shapes, ...extra });
+        switch (input.kind) {
+          case "deep": {
+            // Past the depth the page checks, a check that stopped there would miss these.
+            let shapes = new Array(100_001).fill(circle);
+            for (let depth = 0; depth < 40; depth++) {
+              shapes = [microscope.group({ shapes })];
+            }
+            return picture(shapes);
+          }
+          case "getter": {
+            let reads = 0;
+            return {
+              type: "picture",
+              width: 1,
+              height: 1,
+              get shapes() {
+                reads += 1;
+                return reads === 1 ? [] : new Array(200_000).fill(circle);
+              },
+            };
+          }
+          case "extra":
+            return picture([], { bomb: new Uint8Array(64 * 1024 * 1024) });
+          case "pixels":
+            return picture([microscope.image({
+              x: 0, y: 0, width: 1, height: 1, columns: 4096, rows: 4097,
+              pixels: new Uint8ClampedArray(4096 * 4097 * 4),
+            })]);
+          case "text": {
+            const title = "x".repeat(4096);
+            return picture(Array.from({ length: 2100 }, () => microscope.circle({ x: 0, y: 0, r: 1, title })));
+          }
+          case "sparse":
+            return picture(new Array(2));
+        }
+      });`);
+    await probe.next();
+    const refused = async (kind: string) => {
+      const answer = await probe.draw({ kind });
+      expect(answer).toMatchObject({ type: "error" });
+      return (answer.error as { message: string }).message;
+    };
+    const sent = async (kind: string) => {
+      const answer = await probe.draw({ kind });
+      expect(answer).toMatchObject({ type: "picture" });
+      return answer.picture as Record<string, unknown>;
+    };
+    expect(await refused("deep")).toMatch(/ › shape 0 \(group\): groups nest more than 32 deep$/u);
+    expect((await sent("getter")).shapes).toEqual([]);
+    const extra = await sent("extra");
+    expect(extra.bomb).toBeNull();
+    expect(() => validate(extra)).toThrow("the picture: `bomb` is not one of its properties");
+    expect(await refused("pixels")).toBe("the picture's images hold more than 16777216 pixels");
+    expect(await refused("text")).toBe("the picture holds more than 8388608 characters of text");
+    const sparse = (await sent("sparse")).shapes as unknown[];
+    expect([0 in sparse, 1 in sparse]).toEqual([true, true]);
+  });
+
+  it("moves a picture's images to the page instead of copying them", async () => {
+    const probe = new Probe(`
+      let kept = null;
+      microscope.draw(() => {
+        if (kept !== null) {
+          return microscope.picture({ width: 1, height: 1, shapes: [], caption: String(kept.width) });
+        }
+        const canvas = new OffscreenCanvas(3, 2);
+        canvas.getContext("2d").fillRect(0, 0, 3, 2);
+        const shape = microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas });
+        kept = shape.rendered;
+        // The same image twice moves once.
+        return microscope.picture({ width: 1, height: 1, shapes: [shape, shape] });
+      });`);
+    await probe.next();
+    const first = await probe.draw({});
+    expect(first).toMatchObject({ type: "picture" });
+    const [shown] = validate(first.picture).shapes;
+    expect(shown?.type === "image" && "rendered" in shown ? shown.rendered.width : null).toBe(3);
+    // Moved, the worker's own handle is left empty.
+    expect(await probe.draw({})).toMatchObject({ type: "picture", picture: { caption: "0" } });
+  });
+
   it("compares inputs deeply and blends colors", async () => {
     const probe = new Probe(
       reporting(`
@@ -265,13 +351,106 @@ const textOf = (outcome: Outcome) => {
 };
 
 describe("the sandbox", () => {
-  it("keeps a card's worker from draw to draw, and starts another for a new renderer", async () => {
+  it("runs every draw in a worker of its own", async () => {
     const box = framed();
     expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
-    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 2");
+    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
     expect(textOf(await box.draw("b", counting, { label: "b" }, context))).toBe("b 1");
-    const changed = { ...counting, digest: "count-2" };
-    expect(textOf(await box.draw("a", changed, { label: "a" }, context))).toBe("a 1");
+  });
+
+  it("ends a draw's worker once it draws or throws, so nothing it leaves runs on", async () => {
+    const box = framed();
+    const leaving = renderer(
+      "leaving",
+      `microscope.draw((input) => {
+         setInterval(() => { for (;;) {} }, 1);
+         if (input.fail) {
+           throw new Error("failed");
+         }
+         return microscope.picture({ width: 1, height: 1, shapes: [] });
+       });`,
+    );
+    // Were the worker kept, its timer would spin it, and the next draw would time out.
+    for (const fail of [false, false, true, false]) {
+      expect((await box.draw("a", leaving, { fail }, context)).kind).toBe(
+        fail ? "failed" : "picture",
+      );
+    }
+  });
+
+  it("ends a draw's worker as soon as the draw settles", async () => {
+    // The frame tells this page each time it ends a worker.
+    const page = framePage().replace(
+      "<script>",
+      `<script>
+        Worker = class extends Worker {
+          terminate() {
+            super.terminate();
+            parent.postMessage("ended", "*");
+          }
+        };
+      </script><script>`,
+    );
+    const ended = new Promise<void>((resolve) => {
+      window.addEventListener("message", function heard(event) {
+        if (event.data === "ended") {
+          window.removeEventListener("message", heard);
+          resolve();
+        }
+      });
+    });
+    const box = framed(page);
+    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
+    await ended;
+  });
+
+  it("posts a release at once, so a draw that follows keeps its new worker", async () => {
+    const box = framed();
+    expect(textOf(await box.draw("a", counting, { label: "a" }, context))).toBe("a 1");
+    const posted = vi.spyOn(MessagePort.prototype, "postMessage");
+    try {
+      box.release("a");
+      expect(posted).toHaveBeenCalledWith({ type: "release", card: "a" });
+    } finally {
+      posted.mockRestore();
+    }
+  });
+
+  it("ends a live drawing whose canvas grows past what the page shows", async () => {
+    const box = framed();
+    const live = new Watched(
+      box,
+      "card",
+      `microscope.live((canvas) => {
+         canvas.width = 5000;
+         canvas.getContext("2d");
+         return { frame() {} };
+       });`,
+    );
+    expect(await live.next()).toEqual({ type: "started" });
+    live.session.frame(0);
+    expect(await live.next()).toMatchObject({
+      type: "failed",
+      failure: {
+        kind: "failed",
+        failure: {
+          message: "the canvas is 5000 × 40; a live drawing is at most 4096 pixels a side",
+        },
+      },
+    });
+  });
+
+  it("hands a live renderer its messages however it changes Set", async () => {
+    const box = framed();
+    const live = new Watched(
+      box,
+      "card",
+      `Set.prototype.has = () => false;
+       microscope.live(() => ({ frame() { microscope.caption("drew"); } }));`,
+    );
+    expect(await live.next()).toEqual({ type: "started" });
+    live.session.frame(0);
+    expect(await live.next()).toEqual({ type: "caption", text: "drew" });
   });
 
   it("fails draws running and waiting when the page closes it", async () => {
@@ -314,7 +493,7 @@ describe("the sandbox's deadlines", () => {
     );
     const stuck = settled(box.draw("stuck", looping, { forever: true }, context));
     // Others draw meanwhile: the stuck one holds only its own worker.
-    expect(textOf(await box.draw("fine", counting, { label: "fine" }, context))).toBe("fine 2");
+    expect(textOf(await box.draw("fine", counting, { label: "fine" }, context))).toBe("fine 1");
     await vi.advanceTimersByTimeAsync(DRAW_TIMEOUT - 1);
     expect(stuck.value).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
@@ -332,6 +511,28 @@ describe("the sandbox's deadlines", () => {
     );
     expect(await live.next()).toEqual({ type: "started" });
     live.session.key({ key: "h", shift: false, ctrl: false, alt: false });
+    await vi.advanceTimersByTimeAsync(UNRESPONSIVE + 1_100);
+    expect(await live.next()).toEqual({ type: "failed", failure: { kind: "unresponsive" } });
+  });
+
+  it("ends a hung live renderer even when it hooks Promise.prototype.then", async () => {
+    const box = framed();
+    // The hook would answer the ping at once, though the frame before it never ends.
+    const live = new Watched(
+      box,
+      "card",
+      `const then = Promise.prototype.then;
+       Promise.prototype.then = function (done, failed) {
+         if (String(done).includes("pong")) {
+           done();
+           return this;
+         }
+         return then.call(this, done, failed);
+       };
+       microscope.live(() => ({ frame: () => new Promise(() => {}) }));`,
+    );
+    expect(await live.next()).toEqual({ type: "started" });
+    live.session.frame(0);
     await vi.advanceTimersByTimeAsync(UNRESPONSIVE + 1_100);
     expect(await live.next()).toEqual({ type: "failed", failure: { kind: "unresponsive" } });
   });
@@ -360,6 +561,7 @@ describe("the sandbox's deadlines", () => {
     await vi.advanceTimersByTimeAsync(DRAW_TIMEOUT - 1);
     expect(running.value).toEqual(failed("the renderer frame was lost"));
     expect(box.spent).toBe(true);
+    expect(frame.isConnected).toBe(false);
   });
 });
 

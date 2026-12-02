@@ -1,12 +1,35 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import * as path from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
 
-import { card, drawings, fixtureViews, lifeViews, picture, stopAt, viewsDir } from "./drawings";
+import {
+  card,
+  continueButton,
+  drawings,
+  fixtureViews,
+  lifeViews,
+  picture,
+  stopAt,
+  toolbar,
+  viewsDir,
+} from "./drawings";
 import { expect, expectAccessible, expectNoHorizontalOverflow, test, VIEWPORTS } from "./support";
 
 const tab = (board: Locator, name: string) =>
   board.getByRole("group", { name: /^Renderers for /u }).getByRole("button", { name, exact: true });
+
+/** How many of each kind of element a drawing holds, so a blank one with the right label fails. */
+const counts = (drawn: Locator, kinds: Record<string, number>) =>
+  drawn.evaluate(
+    (svg, names) =>
+      Object.fromEntries(names.map((name) => [name, svg.querySelectorAll(name).length])),
+    Object.keys(kinds),
+  );
+
+async function expectShapes(drawn: Locator, kinds: Record<string, number>): Promise<void> {
+  await expect.poll(() => counts(drawn, kinds)).toEqual(kinds);
+}
 
 test.describe("built-in visualizers", () => {
   test("the seven chart renderers draw one C struct", async ({ page }) => {
@@ -14,19 +37,35 @@ test.describe("built-in visualizers", () => {
     try {
       const board = card(page, "m");
       const drawn = board.locator("[data-picture=svg]");
-      const captions: [string, RegExp][] = [
-        ["line-plot", /^n=600 · min 10\.0253 at \[233\] · max 251 at \[361\]/u],
-        ["histogram", /^n=5000 · 29 bins/u],
-        ["box-plot", /^4 groups · quartiles/u],
-        ["scatter-plot", /^n=700 · x 1 to 150\.822/u],
-        ["heatmap", /^8 × 24 cells · diverging around 0/u],
-        ["bitmap", /^64 × 40 gray8/u],
-        ["bits", /^1 × 64-bit .* 0x102$/u],
+      // The line plot's band has a rect a column, so its count follows the card's width.
+      const expected: [string, RegExp, Record<string, number>][] = [
+        [
+          "line-plot",
+          /^n=600 · min 10\.0253 at \[233\] · max 251 at \[361\]/u,
+          { polyline: 2, polygon: 2 },
+        ],
+        ["histogram", /^n=5000 · 29 bins/u, { rect: 29 }],
+        ["box-plot", /^4 groups · quartiles/u, { rect: 4, circle: 28 }],
+        ["scatter-plot", /^n=700 · x 1 to 150\.822/u, { circle: 700 }],
+        ["heatmap", /^8 × 24 cells · diverging around 0/u, { rect: 193 }],
+        ["bitmap", /^64 × 40 gray8/u, { canvas: 1 }],
+        ["bits", /^1 × 64-bit .* 0x102$/u, { rect: 64 }],
       ];
-      for (const [name, caption] of captions) {
+      for (const [name, caption, kinds] of expected) {
         await tab(board, name).click();
         await expect(tab(board, name)).toHaveAttribute("aria-pressed", "true");
         await expect(drawn).toHaveAttribute("aria-label", caption);
+        await expectShapes(drawn, kinds);
+        if (name === "line-plot") {
+          const points = await drawn.locator("polyline").first().getAttribute("points");
+          expect(points?.split(/[\s,]+/u).length).toBeGreaterThan(100);
+        }
+        if (name === "bitmap") {
+          const size = await drawn
+            .locator("canvas")
+            .evaluate((canvas: HTMLCanvasElement) => [canvas.width, canvas.height]);
+          expect(size).toEqual([64, 40]);
+        }
       }
       await expect(board).toContainText("built-in");
       await expectAccessible(page);
@@ -51,6 +90,9 @@ test.describe("built-in visualizers", () => {
         "aria-label",
         /^24 entries · total \d+/u,
       );
+      await expectShapes(picture(page, "hits"), { rect: 41 });
+      await expectShapes(picture(page, "bytes"), { path: 8 });
+      await expectShapes(picture(page, "hours"), { rect: 24 });
       // A slice names its value on hover, as SVG titles do.
       await expect(
         picture(page, "bytes").locator("title", { hasText: "text/html" }).first(),
@@ -68,6 +110,7 @@ test.describe("built-in visualizers", () => {
           "aria-label",
           "12 frames · 105 in all · width = total",
         );
+        await expectShapes(picture(page, name), { rect: 12 });
       }
       await expect(picture(page, "profile").getByText("main", { exact: true })).toBeVisible();
     } finally {
@@ -283,6 +326,69 @@ test.describe("drawing any expression", () => {
     }
   });
 
+  test("the renderer list empties when the program ends, though older answers arrive later", async ({
+    page,
+  }, info) => {
+    // Holds answers to microscope/renderers once asked, to hand them over after the end.
+    let mode: "pass" | "hold" | "drop" = "pass";
+    const held: (string | Buffer)[] = [];
+    const link: { toPage: ((message: string | Buffer) => void) | null } = { toPage: null };
+    await page.routeWebSocket(/\/api\/ws/u, (ws) => {
+      const server = ws.connectToServer();
+      link.toPage = (message) => ws.send(message);
+      ws.onMessage((message) => server.send(message));
+      server.onMessage((message) => {
+        const renderers =
+          typeof message === "string" &&
+          (JSON.parse(message) as { command?: unknown }).command === "microscope/renderers";
+        if (!renderers || mode === "pass") {
+          ws.send(message);
+        } else if (mode === "hold") {
+          held.push(message);
+        }
+      });
+      ws.onClose(() => server.close());
+      server.onClose(() => ws.close());
+    });
+    const views = await viewsDir(info, {});
+    const app = await stopAt(page, "life", views, "life.c:59");
+    try {
+      const options = drawings(page).getByRole("combobox", { name: "Renderer" }).locator("option");
+      await expect(options.first()).toBeAttached();
+
+      // Views edited on disk ask for the renderers again.
+      mode = "hold";
+      await writeFile(
+        path.join(views, "gen.js"),
+        "microscope.draw(() => microscope.picture({ width: 1, height: 1, shapes: [] }));\n",
+      );
+      await writeFile(
+        path.join(views, "gen.views"),
+        lifeViews({ gen: "        generation = generation" }),
+      );
+      await expect.poll(() => held.length).toBeGreaterThan(0);
+      await toolbar(page).getByRole("button", { name: "Stop", exact: true }).click();
+      await expect(options).toHaveCount(0);
+
+      mode = "drop";
+      for (const message of held) {
+        link.toPage?.(message);
+      }
+      // Messages arrive in order, so once this shows the held answers were read.
+      link.toPage?.(
+        JSON.stringify({
+          type: "event",
+          event: "microscope/notice",
+          body: { level: "info", message: "answers delivered" },
+        }),
+      );
+      await expect(page.getByText("answers delivered")).toBeVisible();
+      await expect(options).toHaveCount(0);
+    } finally {
+      await app.stop();
+    }
+  });
+
   test("a drawing's inputs show as a table that exports as CSV", async ({ page }) => {
     const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
     try {
@@ -372,6 +478,10 @@ test.describe("canvas pictures", () => {
       await page.mouse.click(...cell(31, 20));
       const part = board.getByRole("region", { name: "Part life.cells[20][31]" });
       await expect(part.locator("output")).toHaveText("1");
+      // The part was read at that stop; the next one has a new frame and new cells.
+      await continueButton(page).click();
+      await expect(part).toBeHidden();
+      await expect(canvas).toBeVisible();
     } finally {
       await app.stop();
     }

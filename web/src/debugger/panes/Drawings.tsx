@@ -187,13 +187,17 @@ export function DrawingsPane(props: { session: DebugSession }) {
         setRenderers([]);
         return;
       }
+      let gone = false;
       s.request("microscope/renderers")
         .then((reply) => {
           const list =
             isRecord(reply.body) && Array.isArray(reply.body.renderers) ? reply.body.renderers : [];
-          return setRenderers(list.map((each) => readRenderer(each)));
+          return gone || setRenderers(list.map((each) => readRenderer(each)));
         })
-        .catch(() => setRenderers([]));
+        .catch(() => gone || setRenderers([]));
+      return () => {
+        gone = true;
+      };
     },
   );
 
@@ -370,7 +374,11 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
   let body: HTMLDivElement | undefined;
   const [visible, setVisible] = createSignal(false);
   const [tab, setTab] = createSignal<string | null>(null);
-  const [selected, setSelected] = createSignal<{ path: string; frameId: number } | null>(null);
+  const [selected, setSelected] = createSignal<{
+    path: string;
+    frameId: number;
+    epoch: number;
+  } | null>(null);
   const [table, setTable] = createSignal(false);
   const liveJobs = new WeakMap<Job, LiveJob>();
 
@@ -423,7 +431,7 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
     }
   };
 
-  const { shown, draw, fail } = useDrawQueue({
+  const { shown, busy, draw, fail } = useDrawQueue({
     id,
     holder: () => holder ?? null,
     body: () => body ?? null,
@@ -532,9 +540,18 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
   const select = (part: string) => {
     const now = context.at();
     if (now !== null) {
-      setSelected({ path: partPath(props.card.path, part), frameId: now.frameId });
+      setSelected({
+        path: partPath(props.card.path, part),
+        frameId: now.frameId,
+        epoch: now.epoch,
+      });
     }
   };
+  // A part belongs to the stop it was chosen at; at the next one its frame is gone.
+  const part = createMemo(() => {
+    const chosen = selected();
+    return chosen !== null && chosen.epoch === context.at()?.epoch ? chosen : null;
+  });
 
   const rows = createMemo(() => {
     const inputs = shown()?.inputs ?? null;
@@ -593,6 +610,7 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
       }}
       class={[styles.card, stale() && styles.stale]}
       aria-label={label()}
+      aria-busy={busy() ? "true" : "false"}
       data-epoch={shown()?.epoch ?? ""}
     >
       <header class={styles.head}>
@@ -687,12 +705,12 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
       <Show when={table() ? rows() : null}>
         {(current) => <InputTable rows={current()} path={props.card.path} />}
       </Show>
-      <Show when={selected()}>
-        {(part) => (
+      <Show when={part()}>
+        {(chosen) => (
           <SelectedPart
             session={s}
-            path={part().path}
-            frameId={part().frameId}
+            path={chosen().path}
+            frameId={chosen().frameId}
             onClose={() => setSelected(null)}
           />
         )}
@@ -717,12 +735,22 @@ const INPUT_COLUMNS = (rows: InputRows): Column<number>[] => [
   },
 ];
 
+/** At most this many inputs show in the table; bulk bytes can hold tens of millions. */
+export const MOST_INPUT_ROWS = 100_000;
+
 /** The renderer's inputs as text: the drawing's accessible form, and its data to export. */
-function InputTable(props: { rows: InputRows; path: string }) {
-  const indices = createMemo(() => Array.from({ length: props.rows.count }, (_, at) => at));
+export function InputTable(props: { rows: InputRows; path: string }) {
+  const indices = createMemo(() =>
+    Array.from({ length: Math.min(props.rows.count, MOST_INPUT_ROWS) }, (_, at) => at),
+  );
   const columns = createMemo(() => INPUT_COLUMNS(props.rows));
   return (
     <div class={styles.inputs}>
+      <Show when={props.rows.count > MOST_INPUT_ROWS}>
+        <p class={panes.subtle}>
+          {`The first ${MOST_INPUT_ROWS.toLocaleString()} of ${props.rows.count.toLocaleString()} inputs.`}
+        </p>
+      </Show>
       <Table
         label={`Inputs of ${props.path}`}
         rows={indices()}
@@ -800,23 +828,27 @@ function useDrawQueue(options: {
   history: History;
 }): {
   shown: () => Shown | null;
+  busy: () => boolean;
   draw(job: Job): void;
   fail(epoch: number, problem: string): void;
 } {
   const [shown, setShown] = createSignal<Shown | null>(null);
+  const [drawing, setDrawing] = createSignal(false);
 
   let current: Shown | null = null;
   let wanted: Job | null = null;
   let busy = false;
   let frame: number | null = null;
-  let latest = -1;
   let mounted = true;
   let started: Job | null = null;
   let startedWidth = 0;
+  // Counts what the card asked for. A result shows only if nothing was asked since its draw
+  // was, so a slow draw for one renderer tab cannot cover what a newer one shows.
+  let generation = 0;
+  let wantedGeneration = 0;
 
-  const show = (next: Shown) => {
-    if (mounted && next.epoch >= latest) {
-      latest = next.epoch;
+  const show = (next: Shown, asked: number) => {
+    if (mounted && asked === generation) {
       free(current);
       current = next;
       setShown(next);
@@ -832,12 +864,15 @@ function useDrawQueue(options: {
     frame = requestAnimationFrame(() => {
       frame = null;
       const job = wanted;
+      const asked = wantedGeneration;
       wanted = null;
       if (job === null || !mounted) {
+        setDrawing(false);
         return;
       }
       assert(!busy, `card ${options.id} starts a draw with one running`);
       busy = true;
+      setDrawing(true);
       started = job;
       startedWidth = offeredWidth(options.holder(), options.body());
       const context = contextFor(
@@ -849,21 +884,28 @@ function useDrawQueue(options: {
         const outcome = await sandbox().draw(options.id, job.source, job.inputs, context);
         assert(busy, `card ${options.id} finished a draw it did not start`);
         busy = false;
-        show(options.shownFor(job, outcome));
+        show(options.shownFor(job, outcome), asked);
         pump();
+        if (!busy && frame === null) {
+          setDrawing(false);
+        }
       };
       finish().catch(() => {});
     });
   };
 
   const draw = (job: Job) => {
+    generation += 1;
     wanted = job;
+    wantedGeneration = generation;
     pump();
   };
 
   const fail = (epoch: number, problem: string) => {
+    generation += 1;
     wanted = null;
-    show({ epoch, problem, inputs: null });
+    started = null;
+    show({ epoch, problem, inputs: null }, generation);
   };
 
   onSettled(() => {
@@ -874,7 +916,9 @@ function useDrawQueue(options: {
       const job = started;
       const width = offeredWidth(options.holder(), options.body());
       if (job !== null && wanted === null && Math.abs(width - startedWidth) >= RESIZED) {
+        // Redraws what was asked for last, so it counts as that ask.
         wanted = job;
+        wantedGeneration = generation;
         pump();
       }
     });
@@ -891,7 +935,7 @@ function useDrawQueue(options: {
     };
   });
 
-  return { shown, draw, fail };
+  return { shown, busy: drawing, draw, fail };
 }
 
 function free(shown: Shown | null): void {

@@ -1,4 +1,5 @@
 import { assert } from "./assert";
+import { closeImages } from "./picture";
 
 export interface RendererCode {
   name: string;
@@ -173,8 +174,8 @@ interface Live {
 /**
  * Runs renderers, which are untrusted code, in a hidden `sandbox="allow-scripts"` iframe: an
  * opaque origin with no way to the page's DOM, cookies, or storage. The page talks to it over a
- * MessageChannel it hands over once; the frame runs each card's renderer in its own worker and
- * ends the worker when a draw runs past DRAW_TIMEOUT.
+ * MessageChannel it hands over once; the frame runs each draw in a worker of its own, ended once
+ * the draw settles or runs past DRAW_TIMEOUT, and each live drawing in one it keeps.
  *
  * A second load event means the frame navigated, so the sandbox is lost. Pictures and live
  * drawings queue separately, at most PARALLEL and LIVE_PARALLEL at once, and a live drawing that
@@ -424,6 +425,13 @@ export class Sandbox {
       line: null,
       column: null,
     });
+    // Posted at once when the frame is up, so a draw for the card that follows cannot reach the
+    // frame first and lose its new worker to this release.
+    if (this.state.kind === "ready") {
+      const { port } = this.state;
+      port.postMessage({ type: "release", card });
+      return;
+    }
     void (async () => {
       const state = await this.opened();
       if (state.kind === "ready") {
@@ -435,6 +443,9 @@ export class Sandbox {
 
   dispose(): void {
     clearTimeout(this.readyTimer);
+    if (this.state.kind === "ready") {
+      this.state.port.close();
+    }
     this.state = { kind: "closed" };
     this.settle();
     for (const waiting of [...this.waiting.splice(0), ...this.liveWaiting.splice(0)]) {
@@ -474,9 +485,13 @@ export class Sandbox {
       return;
     }
     clearTimeout(this.readyTimer);
+    if (this.state.kind === "ready") {
+      this.state.port.close();
+    }
     const failure = problem(message);
     this.state = { kind: "failed", failure };
     this.settle();
+    this.frame.remove();
 
     for (const live of this.lives.values()) {
       live.end({ kind: "failed", failure });
@@ -493,7 +508,16 @@ export class Sandbox {
     }
     switch (message.type) {
       case "picture":
-        this.finish(message.id, { kind: "picture", picture: message.picture });
+        if (this.pending.has(message.id)) {
+          this.finish(message.id, { kind: "picture", picture: message.picture });
+        } else {
+          // Its draw was cancelled or timed out; nothing will show its images.
+          closeImages(message.picture);
+        }
+        break;
+      case "frame":
+        // Sent before its live drawing ended.
+        message.bitmap?.close();
         break;
       case "live": {
         const digest = this.pending.get(message.id)?.digest;
@@ -510,6 +534,7 @@ export class Sandbox {
         } else {
           this.finish(message.id, { kind: "failed", failure: message.error });
         }
+        this.release(message.card);
         break;
       case "loaded":
         if (message.error !== null) {

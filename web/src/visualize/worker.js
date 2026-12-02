@@ -6,10 +6,20 @@
   const { addEventListener } = EventTarget.prototype;
   const evaluate = self.eval;
   const { defineProperty, freeze, getOwnPropertyDescriptor, getPrototypeOf, keys } = Object;
-  const { deleteProperty, ownKeys } = Reflect;
+  const { apply, deleteProperty, ownKeys } = Reflect;
   const Failure = Error;
   const { isArray } = Array;
-  const { isView } = ArrayBuffer;
+  // A renderer can replace any prototype's methods, so the worker's own code calls these.
+  const { then } = Promise.prototype;
+  const { slice } = String.prototype;
+  const Collection = Set;
+  const { add: setAdd, has: setHas } = Set.prototype;
+  const typedArray = getPrototypeOf(Uint8Array.prototype);
+  const kindOf = getOwnPropertyDescriptor(typedArray, Symbol.toStringTag).get;
+  const lengthOf = getOwnPropertyDescriptor(typedArray, "length").get;
+  const widthOf = getOwnPropertyDescriptor(ImageBitmap.prototype, "width").get;
+  const heightOf = getOwnPropertyDescriptor(ImageBitmap.prototype, "height").get;
+  const { close: closeBitmap } = ImageBitmap.prototype;
 
   function assert(condition, message) {
     if (!condition) {
@@ -172,7 +182,8 @@
     } catch {
       message = "threw a value that cannot be shown";
     }
-    return { message, ...place(error, file) };
+    // A renderer's message could be any length, and the page shows it whole.
+    return { message: apply(slice, message, [0, MOST_TEXT]), ...place(error, file) };
   }
 
   let drawer = null;
@@ -398,6 +409,9 @@
   let canvas = null;
   let handlers = null;
 
+  // The page shows frames no bigger, as LiveDrawing sizes them.
+  const MOST_LIVE_SIDE = 4096;
+
   let queue = Promise.resolve();
 
   function lost(event) {
@@ -442,6 +456,18 @@
           post({ type: "frame", bitmap: null });
           return;
         }
+        const width = apply(widthOf, bitmap, []);
+        const height = apply(heightOf, bitmap, []);
+        if (width > MOST_LIVE_SIDE || height > MOST_LIVE_SIDE) {
+          apply(closeBitmap, bitmap, []);
+          const refused = `the canvas is ${width} × ${height}; a live drawing is at most ${MOST_LIVE_SIDE} pixels a side`;
+          post({
+            type: "error",
+            id: null,
+            error: { message: refused, file, line: null, column: null },
+          });
+          return;
+        }
         post({ type: "frame", bitmap }, [bitmap]);
       }
     }
@@ -451,40 +477,230 @@
 
   const MOST_SHAPES = 100_000;
   const MOST_POINTS = 4_000_000;
+  const MOST_PIXELS = 16 * 1024 * 1024;
+  const MOST_CHARACTERS = 8 * 1024 * 1024;
   const MOST_DEPTH = 32;
+  const MOST_SIDE = 32_768;
+  const MOST_KEYS = 64;
+  const MOST_DASHES = 32;
+  const MOST_BIGINT = 2n ** 64n;
 
-  // The page refuses these pictures too, but one this big would hold up the page's thread
-  // just to arrive, so it never leaves the worker.
-  function tooBig(picture) {
-    let shapes = 0;
-    let points = 0;
-    const walk = (list, depth) => {
-      if (!isArray(list) || depth > MOST_DEPTH) {
-        return null;
+  // Every property a picture or a shape may have; the page names any other, so the copy keeps
+  // its name but not its value.
+  const KNOWN = freeze({
+    __proto__: null,
+    ...Object.fromEntries(
+      (
+        "type width height shapes caption x y radius r x1 y1 x2 y2 points d text size weight " +
+        "family anchor baseline scale rotate pixels columns rows rendered smooth " +
+        "fill stroke strokeWidth opacity dash title select"
+      )
+        .split(" ")
+        .map((name) => [name, true]),
+    ),
+  });
+  const FLOATS = freeze({ __proto__: null, Float32Array, Float64Array });
+  const BYTES = freeze({ __proto__: null, Uint8Array, Uint8ClampedArray });
+
+  // Thrown, never by a renderer, when a picture breaks a budget; the reason is in refusal.
+  const REFUSE = freeze({});
+  let refusal = "";
+
+  function refuse(message) {
+    refusal = message;
+    throw REFUSE;
+  }
+
+  /** Sets an array's element as its own, past any setter a renderer put on Array.prototype. */
+  function put(list, index, value) {
+    defineProperty(list, index, {
+      __proto__: null,
+      value,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+  }
+
+  /** A list's length as a whole number, however the renderer made it. */
+  function sizeOf(list) {
+    const length = list.length;
+    return typeof length === "number" && length >= 0 ? length - (length % 1) : 0;
+  }
+
+  function typedOf(value, allowed) {
+    const kind = apply(kindOf, value, []);
+    return kind === undefined ? undefined : allowed[kind];
+  }
+
+  /**
+   * Copies a picture into fresh plain objects and arrays, reading each property once, under the
+   * page's budgets. The page checks the copy again, but a picture this big would hold up its
+   * thread just to arrive, and a getter could hand structured clone something other than what
+   * was checked. Only the copy leaves the worker; its images move rather than copy.
+   */
+  function sanitize(value) {
+    const totals = { __proto__: null, shapes: 0, points: 0, pixels: 0, characters: 0 };
+    const images = [];
+    const moved = new Collection();
+
+    const characters = (count) => {
+      totals.characters += count;
+      if (totals.characters > MOST_CHARACTERS) {
+        refuse(`the picture holds more than ${MOST_CHARACTERS} characters of text`);
       }
-      shapes += list.length;
-      if (shapes > MOST_SHAPES) {
-        return `the picture has more than ${MOST_SHAPES} shapes`;
+    };
+    const pixels = (count) => {
+      totals.pixels += count;
+      if (totals.pixels > MOST_PIXELS) {
+        refuse(`the picture's images hold more than ${MOST_PIXELS} pixels`);
       }
-      for (let index = 0; index < list.length; index++) {
-        const item = list[index];
-        if (typeof item === "object" && item !== null) {
-          const found = item.points;
-          if (isArray(found) || isView(found)) {
-            points += found.length;
-            if (points > MOST_POINTS) {
-              return `the picture has more than ${MOST_POINTS / 2} points`;
-            }
-          }
-          const inner = walk(item.shapes, depth + 1);
-          if (inner !== null) {
-            return inner;
-          }
+    };
+    const points = (count) => {
+      totals.points += count;
+      if (totals.points > MOST_POINTS) {
+        refuse(`the picture has more than ${MOST_POINTS / 2} points`);
+      }
+    };
+
+    // Anything else stands in as an empty object or array, which the page names as wrong.
+    const scalar = (item) => {
+      switch (typeof item) {
+        case "string":
+          characters(item.length);
+          return item;
+        case "number":
+        case "boolean":
+        case "undefined":
+          return item;
+        case "bigint":
+          return item >= -MOST_BIGINT && item <= MOST_BIGINT ? item : {};
+        default:
+          return item === null ? null : isArray(item) ? [] : {};
+      }
+    };
+    const numbers = (item, most, where) => {
+      const length = sizeOf(item);
+      if (length > most) {
+        refuse(`${where}: \`dash\` must be an array of at most ${MOST_DASHES} lengths`);
+      }
+      const copy = [];
+      for (let index = 0; index < length; index++) {
+        put(copy, index, scalar(item[index]));
+      }
+      return copy;
+    };
+    const coordinates = (item) => {
+      const Kind = typedOf(item, FLOATS);
+      if (Kind !== undefined) {
+        points(apply(lengthOf, item, []));
+        return new Kind(item);
+      }
+      if (!isArray(item)) {
+        return scalar(item);
+      }
+      const length = sizeOf(item);
+      points(length);
+      return numbers(item, length, "");
+    };
+    const bytes = (item) => {
+      const Kind = typedOf(item, BYTES);
+      if (Kind === undefined) {
+        return scalar(item);
+      }
+      pixels(apply(lengthOf, item, []) / 4);
+      return new Kind(item);
+    };
+    const bitmap = (item, where) => {
+      let width;
+      let height;
+      try {
+        width = apply(widthOf, item, []);
+        height = apply(heightOf, item, []);
+      } catch {
+        return scalar(item);
+      }
+      if (width > MOST_SIDE || height > MOST_SIDE) {
+        refuse(`${where}: the image is ${width} × ${height}, past ${MOST_SIDE} pixels a side`);
+      }
+      pixels(width * height);
+      if (!apply(setHas, moved, [item])) {
+        apply(setAdd, moved, [item]);
+        put(images, images.length, item);
+      }
+      return item;
+    };
+
+    let object = null;
+    const list = (item, within, depth) => {
+      if (!isArray(item)) {
+        return scalar(item);
+      }
+      if (depth > MOST_DEPTH) {
+        refuse(`${within}: groups nest more than ${MOST_DEPTH} deep`);
+      }
+      const length = sizeOf(item);
+      totals.shapes += length;
+      if (totals.shapes > MOST_SHAPES) {
+        refuse(`the picture has more than ${MOST_SHAPES} shapes`);
+      }
+      const copy = [];
+      for (let index = 0; index < length; index++) {
+        const at = `${within ? `${within} › ` : ""}shape ${index}`;
+        put(copy, index, object(item[index], at, at, depth));
+      }
+      return copy;
+    };
+    object = (item, at, within, depth) => {
+      if (typeof item !== "object" || item === null || isArray(item)) {
+        return scalar(item);
+      }
+      const names = keys(item);
+      if (names.length > MOST_KEYS) {
+        refuse(`${at} has more than ${MOST_KEYS} properties`);
+      }
+      const read = { __proto__: null };
+      for (let index = 0; index < names.length; index++) {
+        const name = names[index];
+        characters(name.length);
+        read[name] = item[name];
+      }
+
+      const type = read.type;
+      const where = typeof type === "string" && type.length <= 16 ? `${at} (${type})` : at;
+      const inner = within === "" ? "" : where;
+      const copy = { __proto__: null };
+      for (let index = 0; index < names.length; index++) {
+        const name = names[index];
+        const found = read[name];
+        if (KNOWN[name] !== true) {
+          copy[name] = null;
+          continue;
+        }
+        switch (name) {
+          case "shapes":
+            copy[name] = list(found, inner, depth + 1);
+            break;
+          case "points":
+            copy[name] = coordinates(found);
+            break;
+          case "pixels":
+            copy[name] = bytes(found);
+            break;
+          case "rendered":
+            copy[name] = bitmap(found, where);
+            break;
+          case "dash":
+            copy[name] = isArray(found) ? numbers(found, MOST_DASHES, where) : scalar(found);
+            break;
+          default:
+            copy[name] = scalar(found);
         }
       }
-      return null;
+      return copy;
     };
-    return typeof picture === "object" && picture !== null ? walk(picture.shapes, 1) : null;
+
+    return { picture: object(value, "the picture", "", 0), images };
   }
 
   async function draw(id, input, context) {
@@ -501,18 +717,16 @@
       post({ type: "error", id, error: failure(error, file) });
       return;
     }
-    let refused;
+    let sent;
     try {
-      refused = tooBig(picture);
+      sent = sanitize(picture);
     } catch (error) {
-      refused = failure(error, file).message;
-    }
-    if (refused !== null) {
-      post({ type: "error", id, error: { message: refused, file, line: null, column: null } });
+      const message = error === REFUSE ? refusal : failure(error, file).message;
+      post({ type: "error", id, error: { message, file, line: null, column: null } });
       return;
     }
     try {
-      post({ type: "picture", id, picture });
+      post({ type: "picture", id, picture: sent.picture, images: sent.images }, sent.images);
     } catch (error) {
       post({
         type: "error",
@@ -554,20 +768,21 @@
       draw(message.id, message.input, message.context);
     } else if (message?.type === "ping") {
       // Chain pong onto queue so a hung async live handler trips the ping watchdog.
-      queue = queue.then(() => post({ type: "pong" }));
-    } else if (LIVE.has(message?.type) && loaded && starter !== null) {
-      // oxlint-disable-next-line promise/always-return -- the queue only orders the work; nothing reads its value
-      queue = queue.then(async () => {
-        handling = true;
-        try {
-          await live(message);
-        } catch (error) {
-          post({ type: "error", id: null, error: failure(error, file) });
-        } finally {
-          handling = false;
-          flush();
-        }
-      });
+      queue = apply(then, queue, [() => post({ type: "pong" })]);
+    } else if (apply(setHas, LIVE, [message?.type]) && loaded && starter !== null) {
+      queue = apply(then, queue, [
+        async () => {
+          handling = true;
+          try {
+            await live(message);
+          } catch (error) {
+            post({ type: "error", id: null, error: failure(error, file) });
+          } finally {
+            handling = false;
+            flush();
+          }
+        },
+      ]);
     }
   });
 

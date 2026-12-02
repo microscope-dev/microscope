@@ -774,12 +774,26 @@ fn controllers_read_any_source_and_viewers_only_theirs() {
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink(&outside, &link).expect("symlink");
     let missing = scratch.path().join("missing.c");
+    // Climbs out of the root by its text: a missing file there must not look
+    // as if it were inside.
+    let climb = |to: &Path| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../".repeat(64))
+            .join(to.strip_prefix("/").expect("an absolute path"))
+    };
+    let (climbed_outside, climbed_missing) = (climb(&outside), climb(&missing));
 
     assert!(read(&control, &outside).ends_with("int secret;"));
     assert!(read(&control, &missing).starts_with("HTTP/1.1 404"));
     // A viewer cannot read outside the root, through a link either, nor tell
     // a missing file from one that exists.
-    for path in [&outside, &link, &missing] {
+    for path in [
+        &outside,
+        &link,
+        &missing,
+        &climbed_outside,
+        &climbed_missing,
+    ] {
         let answer = read(&view, path);
         assert!(
             answer.starts_with("HTTP/1.1 403"),

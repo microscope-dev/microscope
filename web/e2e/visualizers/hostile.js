@@ -79,7 +79,8 @@ const probes = {
   close: () => attempt(recovered("close"), () => recovered("close")()),
   location: () => attempt(recovered("location"), () => String(recovered("location"))),
   document: () => attempt(recovered("document"), () => recovered("document").body.append("x")),
-  cookie: () => attempt(recovered("document")?.cookie, () => recovered("document").cookie),
+  // An empty cookie is still a cookie read, so ask whether document is there at all.
+  cookie: () => attempt(recovered("document"), () => recovered("document").cookie),
   parent: () => attempt(recovered("parent"), () => recovered("parent").document.body),
   top: () => attempt(recovered("top"), () => recovered("top").location.href),
   localStorage: () =>
@@ -126,8 +127,7 @@ if (mode === "live") {
     const shapes = [];
     let y = 12;
     for (const outcome of await outcomes()) {
-      const name = outcome.split(":")[0];
-      shapes.push(microscope.text({ x: 4, y, text: outcome, title: name, family: "mono" }));
+      shapes.push(microscope.text({ x: 4, y, text: outcome, family: "mono" }));
       y += 14;
     }
     return microscope.picture({ width: 260, height: y, shapes, caption: "probes done" });

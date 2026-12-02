@@ -193,6 +193,48 @@ describe("validate", () => {
       picture([], { height: 40_000 }),
       /the picture's height must be at most 32768/u,
     ],
+    // forEach skips holes, which then reach the builder as undefined.
+    [
+      "a sparse shapes array",
+      picture(Object.assign([], { length: 3 })),
+      /shape 0 is not an object/u,
+    ],
+    [
+      "a sparse dash",
+      picture([
+        { type: "line", x1: 0, y1: 0, x2: 1, y2: 1, dash: Object.assign([], { length: 2 }) },
+      ]),
+      /`dash\[0\]` must be a finite number, not undefined/u,
+    ],
+    [
+      "an image wider than a canvas can be",
+      picture([
+        {
+          type: "image",
+          x: 0,
+          y: 0,
+          width: 1,
+          height: 1,
+          pixels: new Uint8ClampedArray(40_000 * 4),
+          columns: 40_000,
+          rows: 1,
+        },
+      ]),
+      /`columns` must be at most 32768/u,
+    ],
+    [
+      "more text in all than the page holds",
+      picture(
+        Array.from({ length: 2_100 }, () => ({
+          type: "circle",
+          x: 0,
+          y: 0,
+          r: 1,
+          title: "x".repeat(4_096),
+        })),
+      ),
+      /holds more than 8388608 characters of text/u,
+    ],
     [
       "an opacity over one",
       picture([{ type: "circle", x: 0, y: 0, r: 1, opacity: 2 }]),

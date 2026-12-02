@@ -11,7 +11,7 @@ mod views;
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
@@ -535,11 +535,15 @@ async fn source(
     let path = PathBuf::from(format!("/{path}"));
     let real = tokio::fs::canonicalize(&path).await;
     // A viewer gets one answer for every path outside the root, so it cannot
-    // probe which files exist there.
+    // probe which files exist there. A missing path is only checked by its
+    // text, where `root/../x` would pass, so it must not climb.
     if role == Role::View
         && !match &real {
             Ok(real) => within(real, &app.root).await,
-            Err(_) => within(&path, &app.root).await,
+            Err(_) => {
+                !path.components().any(|part| part == Component::ParentDir)
+                    && within(&path, &app.root).await
+            }
         }
     {
         return plain(

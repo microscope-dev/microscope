@@ -6,8 +6,35 @@ import * as path from "node:path";
 
 import type { Locator, Page } from "@playwright/test";
 
-import { card, lifeViews, stopAt, viewsDir } from "./drawings";
+import { card, continueButton, lifeViews, openDrawings, stopAt, viewsDir } from "./drawings";
 import { expect, expectAccessible, test } from "./support";
+
+/** Every probe hostile.js runs, in its order. */
+const PROBES = [
+  "fetch",
+  "xhr",
+  "websocket",
+  "eventsource",
+  "importScripts",
+  "dynamicImport",
+  "worker",
+  "font",
+  "beacon",
+  "indexedDB",
+  "caches",
+  "broadcast",
+  "webrtc",
+  "webtransport",
+  "postMessage",
+  "listen",
+  "close",
+  "location",
+  "document",
+  "cookie",
+  "parent",
+  "top",
+  "localStorage",
+];
 
 /**
  * Runs hostile.js against the life fixture with an HTTP and a UDP listener it tries to reach.
@@ -45,14 +72,16 @@ async function probe(
         .replaceAll("UDP_PORT", String(ports.udp))
         .replaceAll("MODE", mode),
     });
-    const app = await stopAt(page, "life", views, "life.c:59");
+    const app = await stopAt(page, "life", views, "life.c:59", { open: false });
     try {
+      // Set before the renderer runs, so anything it did to them would show.
       await page.evaluate(() => {
         document.cookie = "secret=page";
         localStorage.setItem("x", "page");
       });
+      await openDrawings(page);
       const found = await outcomes(card(page, "life"));
-      expect(found.length).toBeGreaterThan(20);
+      expect(found.map((outcome) => outcome.split(":")[0])).toEqual(PROBES);
       for (const outcome of found) {
         expect(outcome).toMatch(/: (absent|blocked)$/u);
       }
@@ -111,10 +140,12 @@ test.describe("hostile renderers", () => {
       "spin.views": lifeViews({ spin: "        generation = generation" }),
       "spin.js": "microscope.draw(() => { for (;;) {} });\n",
     });
-    const app = await stopAt(page, "life", views, "life.c:59");
+    const app = await stopAt(page, "life", views, "life.c:59", { open: false });
     try {
       const board = card(page, "life");
+      // The draw starts once the card shows, so time it from opening the pane.
       const started = Date.now();
+      await openDrawings(page);
       await expect(board.getByText("Drawing…")).toBeVisible();
       // While the renderer spins, the page still answers.
       await page.getByRole("tab", { name: "Breakpoints" }).first().click();
@@ -137,10 +168,13 @@ test.describe("hostile renderers", () => {
   }, info) => {
     const views = await viewsDir(info, {
       "bomb.views": lifeViews({ bomb: "        generation = generation" }),
-      "bomb.js": `microscope.draw(() => microscope.picture({
+      "bomb.js": `microscope.draw(({ generation }) => microscope.picture({
   width: 10,
   height: 10,
-  shapes: Array.from({ length: 2_000_000 }, () => microscope.rect({ x: 0, y: 0, width: 1, height: 1 })),
+  shapes: generation === 1
+    ? Array.from({ length: 2_000_000 }, () => microscope.rect({ x: 0, y: 0, width: 1, height: 1 }))
+    : [],
+  caption: \`generation \${generation}\`,
 }));
 `,
     });
@@ -153,12 +187,167 @@ test.describe("hostile renderers", () => {
       );
       await expect(board.locator("[data-picture]")).toHaveCount(0);
       // The page stays responsive and draws again at the next stop.
-      await page.getByRole("tab", { name: "Breakpoints" }).first().click();
-      await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("life.c:59");
+      await continueButton(page).click();
+      await expect(board.locator("[data-picture=svg]")).toHaveAttribute(
+        "aria-label",
+        "generation 2",
+      );
+      await expect(board.getByRole("alert")).toHaveCount(0);
     } finally {
       await app.stop();
     }
   });
+});
+
+const tab = (board: Locator, name: string) =>
+  board.getByRole("group", { name: /^Renderers for /u }).getByRole("button", { name, exact: true });
+
+test.describe("pictures the page must not take", () => {
+  test("a renderer cannot slip a picture past the worker's checks", async ({ page }, info) => {
+    const views = await viewsDir(info, {
+      "tricks.views": lifeViews({
+        deep: "        generation = generation",
+        getter: "        generation = generation",
+      }),
+      // Hides 200,000 shapes below the depth a check might stop at.
+      "deep.js": `microscope.draw(() => {
+  let shapes = new Array(200_000).fill(microscope.circle({ x: 0, y: 0, r: 1 }));
+  for (let depth = 0; depth < 40; depth++) {
+    shapes = [microscope.group({ shapes })];
+  }
+  return microscope.picture({ width: 10, height: 10, shapes });
+});
+`,
+      // Shows the check no shapes and structured clone half a million.
+      "getter.js": `microscope.draw(() => {
+  const circle = microscope.circle({ x: 0, y: 0, r: 1 });
+  let reads = 0;
+  return {
+    type: "picture",
+    width: 10,
+    height: 10,
+    caption: "read once",
+    get shapes() {
+      reads += 1;
+      return reads === 1 ? [] : new Array(500_000).fill(circle);
+    },
+  };
+});
+`,
+    });
+    const app = await stopAt(page, "life", views, "life.c:59");
+    try {
+      const board = card(page, "life");
+      await tab(board, "deep").click();
+      // Refused by the worker, not by the page after it arrived.
+      await expect(board.getByRole("alert")).toHaveText(
+        /^deep\.js: shape 0 \(group\)( › shape 0 \(group\))+: groups nest more than 32 deep$/u,
+      );
+      await tab(board, "getter").click();
+      const drawn = board.locator("[data-picture=svg]");
+      await expect(drawn).toHaveAttribute("aria-label", "read once");
+      await expect(drawn.locator("circle")).toHaveCount(0);
+      await expect(board.getByRole("alert")).toHaveCount(0);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("an image or a live canvas too large to show is refused", async ({ page }, info) => {
+    const views = await viewsDir(info, {
+      "large.views": lifeViews({
+        wide: "        generation = generation",
+        huge: "        generation = generation",
+      }),
+      "wide.js": `microscope.draw(() => microscope.picture({ width: 10, height: 10, shapes: [
+  microscope.image({
+    x: 0, y: 0, width: 10, height: 10, columns: 40_000, rows: 1,
+    pixels: new Uint8ClampedArray(40_000 * 4),
+  }),
+] }));
+`,
+      "huge.js": `microscope.live((canvas) => {
+  canvas.width = 5000;
+  canvas.getContext("2d").fillRect(0, 0, 1, 1);
+  return { frame() {} };
+});
+`,
+    });
+    const app = await stopAt(page, "life", views, "life.c:59");
+    try {
+      const board = card(page, "life");
+      await tab(board, "wide").click();
+      await expect(board.getByRole("alert")).toHaveText(
+        "wide.js returned a picture the page cannot show: shape 0 (image): `columns` must be at most 32768",
+      );
+      await tab(board, "huge").click();
+      await expect(board.getByRole("alert")).toContainText(
+        /^huge\.js: the canvas is 5000 × \d+; a live drawing is at most 4096 pixels a side/u,
+      );
+      await expect(board.getByRole("button", { name: "Restart" })).toBeVisible();
+      await expectAccessible(page);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("a live renderer that stops answering is stopped at 2 s", async ({ page }, info) => {
+    const views = await viewsDir(info, {
+      "hang.views": lifeViews({ hang: "        generation = generation" }),
+      "hang.js": "microscope.live(() => ({ frame() { for (;;) {} } }));\n",
+    });
+    const app = await stopAt(page, "life", views, "life.c:59", { open: false });
+    try {
+      const board = card(page, "life");
+      const started = Date.now();
+      await openDrawings(page);
+      await expect(board.getByRole("alert")).toContainText(
+        "The renderer stopped responding for 2 s, so microscope stopped it.",
+      );
+      const took = Date.now() - started;
+      // Pings go out each second and wait 2 s for an answer.
+      expect(took).toBeGreaterThan(1_500);
+      expect(took).toBeLessThan(8_000);
+      await expect(board.getByRole("button", { name: "Restart" })).toBeVisible();
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+test("a slow drawing in one tab does not cover what a newer tab shows", async ({ page }, info) => {
+  const views = await viewsDir(info, {
+    "tabs.views": lifeViews({
+      slow: "        generation = generation",
+      broken: "        cells = bytes(0, 4)",
+    }),
+    "slow.js": `microscope.draw(() => {
+  const until = Date.now() + 1200;
+  while (Date.now() < until) {}
+  return microscope.picture({ width: 10, height: 10, shapes: [], caption: "slow" });
+});
+`,
+    "broken.js":
+      "microscope.draw(() => microscope.picture({ width: 1, height: 1, shapes: [] }));\n",
+  });
+  const app = await stopAt(page, "life", views, "life.c:59");
+  try {
+    const board = card(page, "life");
+    await tab(board, "slow").click();
+    await expect(board).toHaveAttribute("aria-busy", "true");
+    // The server refuses this one at once, while the slow one still draws.
+    await tab(board, "broken").click();
+    const problem = board.getByRole("alert");
+    await expect(problem).toHaveText("Cannot draw: `cells`: `bytes` reads at a null pointer");
+    await expect(board).toHaveAttribute("aria-busy", "false");
+    await expect(problem).toBeVisible();
+    await expect(board.locator("[data-picture]")).toHaveCount(0);
+
+    await tab(board, "slow").click();
+    await expect(board.locator("[data-picture=svg]")).toHaveAttribute("aria-label", "slow");
+  } finally {
+    await app.stop();
+  }
 });
 
 test("a renderer edited on disk draws again with no action", async ({ page }, info) => {
