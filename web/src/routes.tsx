@@ -18,6 +18,10 @@ const LoginLink = lazy(() => import("./auth/EmailLinks"), { export: "LoginLink" 
 const ResetPassword = lazy(() => import("./auth/EmailLinks"), { export: "ResetPassword" });
 const Sso = lazy(() => import("./auth/Sso"), { export: "Sso" });
 const SignedIn = lazy(() => import("./auth/Sso"), { export: "SignedIn" });
+const CliLogin = lazy(() => import("./auth/CliLogin"), { export: "CliLogin" });
+const Overview = lazy(() => import("./account/Overview"), { export: "Overview" });
+const Tokens = lazy(() => import("./account/Tokens"), { export: "Tokens" });
+const Preferences = lazy(() => import("./account/Preferences"), { export: "Preferences" });
 const Security = lazy(() => import("./account/Security"), { export: "Security" });
 
 function Redirect(props: { to: string }) {
@@ -67,7 +71,7 @@ export const routes = defineRoutes([
   { path: "/app/reset-password", component: ResetPassword },
   { path: "/app/signed-in", component: SignedIn },
   { path: "/app/sso", component: Sso },
-  { path: "/app/cli-login", component: page("Approve CLI login", 6) },
+  { path: "/app/cli-login", component: CliLogin },
   { path: "/app/join", component: page("Join a session", 6) },
 
   { path: "/app/debug", component: () => <Redirect to="/app/debug/start" /> },
@@ -92,11 +96,11 @@ export const routes = defineRoutes([
   { path: "/app/orgs/:id/data/:tab", component: page("Data policy", 7) },
   { path: "/app/orgs/:id/:section?", component: page("Organization", 7) },
 
-  { path: "/app/account", component: page("Account", 6) },
+  { path: "/app/account", component: Overview },
   { path: "/app/account/security", component: Security },
-  { path: "/app/account/tokens", component: page("CLI tokens", 6) },
+  { path: "/app/account/tokens", component: Tokens },
   { path: "/app/account/data/:tab", component: page("Your data", 7) },
-  { path: "/app/account/preferences", component: page("Preferences", 6) },
+  { path: "/app/account/preferences", component: Preferences },
 
   { path: "/app/metrics/*rest", component: page("Metrics", 11) },
   { path: "/app/logs/*rest", component: page("Logs", 11) },
