@@ -535,6 +535,14 @@ impl Processor {
         pid: Option<u32>,
     ) -> Option<Sites> {
         let _span = crate::span!("record call sites");
+        if pid.is_none() {
+            let data = object::ReadCache::new(std::fs::File::open(path).ok()?);
+            let file = object::File::parse(&data).ok()?;
+            if object::Object::section_by_name(&file, ".interp").is_some() {
+                return Some(Sites::Dynamic);
+            }
+        }
+
         let (mut combined, dynamic, first_missing) = self.scan_object_call_sites(path)?;
         if !combined.keep_the_chain() {
             return Some(Sites::Static(combined, first_missing));
@@ -543,9 +551,7 @@ impl Processor {
             return Some(Sites::Static(combined, None));
         }
 
-        let Some(pid) = pid else {
-            return Some(Sites::Dynamic);
-        };
+        let pid = pid?;
 
         let canonical_main = std::fs::canonicalize(path).ok();
         let libs = mapped_executable_paths(pid);

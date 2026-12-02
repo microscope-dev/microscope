@@ -149,3 +149,200 @@ fn prod_preset_starts_at_nominal_rate_without_static_nproc_clamp() {
         "expected >0 CPU samples on short prod run, got 0"
     );
 }
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("build/test-programs")
+        .join(name)
+}
+
+#[test]
+fn frame_pointers_on_uses_small_stack_copy_in_auto_mode() {
+    let program = fixture("profile-stacks-musl");
+    assert!(
+        program.exists(),
+        "missing fixture {}; run `just build-test-programs`",
+        program.display()
+    );
+
+    let dir = TempDir::new("fp-on");
+    let out = dir.path().join("fp_on.usprof");
+
+    let record = Command::new(microscope_bin())
+        .args(["record", "--preset", "prod", "--syscalls", "off", "-o"])
+        .arg(&out)
+        .arg("--")
+        .arg(&program)
+        .arg("10000000")
+        .output()
+        .expect("run microscope record on FP-on fixture");
+    assert!(
+        record.status.success(),
+        "record failed: {}",
+        String::from_utf8_lossy(&record.stderr)
+    );
+
+    let read = microscope::profiler::Profile::read(&out).expect("read fp-on capture");
+    assert_eq!(read.profile.setting("stack bytes"), Some("512"));
+    assert_eq!(
+        read.profile.setting("stack copy"),
+        Some("auto: the program keeps the frame-pointer chain where it calls")
+    );
+    assert!(
+        read.profile.samples() > 0,
+        "expected >0 samples on FP-on fixture"
+    );
+    assert_eq!(
+        read.profile.stack_copy_exhausted(),
+        0,
+        "expected no stack copy exhaustion when frame pointers are kept"
+    );
+}
+
+#[test]
+fn frame_pointers_off_falls_back_to_deep_copy_and_hints_when_exhausted() {
+    let musl_nofp = fixture("profile-stacks-musl-nofp");
+    let clang_nofp = fixture("profile-stacks-clang-o2-nofp");
+    assert!(
+        musl_nofp.exists() && clang_nofp.exists(),
+        "missing nofp fixtures; run `just build-test-programs`"
+    );
+
+    let dir = TempDir::new("fp-off");
+    let out_auto = dir.path().join("fp_off_auto.usprof");
+
+    // Auto mode (--preset prod) detects missing frame pointers and selects DEEP_STACK_COPY (32768).
+    let record = Command::new(microscope_bin())
+        .args(["record", "--preset", "prod", "--syscalls", "off", "-o"])
+        .arg(&out_auto)
+        .arg("--")
+        .arg(&musl_nofp)
+        .arg("10000000")
+        .output()
+        .expect("run microscope record on FP-off fixture");
+    assert!(
+        record.status.success(),
+        "record failed: {}",
+        String::from_utf8_lossy(&record.stderr)
+    );
+
+    let read = microscope::profiler::Profile::read(&out_auto).expect("read fp-off auto capture");
+    assert_eq!(read.profile.setting("stack bytes"), Some("32768"));
+    let copy_reason = read.profile.setting("stack copy").unwrap_or_default();
+    assert!(
+        copy_reason.contains("without keeping the frame-pointer chain"),
+        "expected auto mode to explain missing frame pointers, got {copy_reason:?}"
+    );
+    assert!(
+        read.profile.samples() > 0,
+        "expected >0 samples on FP-off fixture"
+    );
+
+    // When stack copy is too small on an FP-off binary, `report` surfaces the
+    // actionable frame-pointer build hint.
+    let out_short = dir.path().join("fp_off_short.usprof");
+    let record_short = Command::new(microscope_bin())
+        .args(["record", "--syscalls", "off", "--stack-bytes", "64", "-o"])
+        .arg(&out_short)
+        .arg("--")
+        .arg(&clang_nofp)
+        .arg("5000000")
+        .output()
+        .expect("run microscope record with tiny stack-bytes on FP-off fixture");
+    assert!(
+        record_short.status.success(),
+        "short record failed: {}",
+        String::from_utf8_lossy(&record_short.stderr)
+    );
+
+    let report = Command::new(microscope_bin())
+        .arg("report")
+        .arg(&out_short)
+        .output()
+        .expect("run microscope report");
+    assert!(
+        report.status.success(),
+        "report failed: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&report.stdout);
+    assert!(
+        stdout.contains("-C force-frame-pointers=yes")
+            && stdout.contains("-fno-omit-frame-pointer"),
+        "expected frame-pointer hint in report for exhausted FP-off stacks:\n{stdout}"
+    );
+}
+
+#[test]
+fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
+    let musl_fp = fixture("profile-stacks-musl");
+    let clang_nofp = fixture("profile-stacks-clang-o2-nofp");
+    assert!(
+        musl_fp.exists() && clang_nofp.exists(),
+        "missing fixtures; run `just build-test-programs`"
+    );
+
+    let dir = TempDir::new("fp-attach");
+
+    for (tag, binary, expected_bytes, expected_substr) in [
+        (
+            "attach_fp_on",
+            &musl_fp,
+            "512",
+            "keeps the frame-pointer chain",
+        ),
+        (
+            "attach_dyn_fp_off",
+            &clang_nofp,
+            "32768",
+            "without keeping the frame-pointer chain",
+        ),
+    ] {
+        let mut child = Command::new(binary)
+            .arg("200000000")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn target for attach");
+        let pid = child.id().to_string();
+        let out = dir.path().join(format!("{tag}.usprof"));
+
+        let record = Command::new(microscope_bin())
+            .args([
+                "record",
+                "--preset",
+                "prod",
+                "--duration",
+                "300ms",
+                "--syscalls",
+                "off",
+                "-p",
+                &pid,
+                "-o",
+            ])
+            .arg(&out)
+            .output()
+            .expect("run microscope record -p");
+
+        let _ = child.kill();
+        let _ = child.wait();
+
+        assert!(
+            record.status.success(),
+            "attach record ({tag}) failed: {}",
+            String::from_utf8_lossy(&record.stderr)
+        );
+
+        let read = microscope::profiler::Profile::read(&out).expect("read attached capture");
+        assert_eq!(
+            read.profile.setting("stack bytes"),
+            Some(expected_bytes),
+            "{tag}"
+        );
+        let reason = read.profile.setting("stack copy").unwrap_or_default();
+        assert!(
+            reason.contains(expected_substr),
+            "{tag}: expected stack copy reason containing {expected_substr:?}, got {reason:?}"
+        );
+    }
+}
