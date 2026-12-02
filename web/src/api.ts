@@ -1,24 +1,80 @@
+/** The status of a request that got no answer: the network or the server is down. */
+export const NO_ANSWER = 0;
+
 export class ApiError extends Error {
   readonly status: number;
+  /** What the server said went wrong, from its `{"error": ...}` body. */
+  readonly detail: string | null;
+  /** Seconds the server asked us to wait, from Retry-After. */
+  readonly retryAfter: number | null;
 
-  constructor(status: number, message: string) {
+  constructor(
+    status: number,
+    message: string,
+    detail: string | null = null,
+    retryAfter: number | null = null,
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.detail = detail;
+    this.retryAfter = retryAfter;
   }
+}
+
+async function failure(response: Response, label: string): Promise<ApiError> {
+  let detail: string | null = null;
+  try {
+    const body = (await response.json()) as unknown;
+    if (isRecord(body) && typeof body.error === "string") {
+      detail = body.error;
+    }
+  } catch {
+    // Not JSON, such as a proxy's error page; the status says enough.
+  }
+  const wait = Number(response.headers.get("Retry-After"));
+  return new ApiError(
+    response.status,
+    `${label}: ${response.status}`,
+    detail,
+    Number.isInteger(wait) && wait > 0 ? wait : null,
+  );
 }
 
 /** Fetches JSON from the server the page came from. Any non-2xx answer throws an ApiError. */
 export async function getJson(path: string, init?: RequestInit): Promise<unknown> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { Accept: "application/json", ...init?.headers },
-    credentials: "same-origin",
-  });
-  if (!response.ok) {
-    throw new ApiError(response.status, `${init?.method ?? "GET"} ${path}: ${response.status}`);
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: { Accept: "application/json", ...init?.headers },
+      credentials: "same-origin",
+    });
+  } catch (error) {
+    if (error instanceof DOMException && error.name === "AbortError") {
+      throw error;
+    }
+    throw new ApiError(NO_ANSWER, `${init?.method ?? "GET"} ${path}: no answer`);
   }
-  return response.status === 204 ? null : ((await response.json()) as unknown);
+  if (!response.ok) {
+    throw await failure(response, `${init?.method ?? "GET"} ${path}`);
+  }
+  const text = await response.text();
+  return text === "" ? null : (JSON.parse(text) as unknown);
+}
+
+/** Sends a JSON body and returns the JSON answer, or null for an empty one. */
+export function sendJson(
+  method: "POST" | "PUT" | "PATCH" | "DELETE",
+  path: string,
+  body?: unknown,
+): Promise<unknown> {
+  return getJson(path, {
+    method,
+    ...(body === undefined
+      ? {}
+      : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+  });
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {

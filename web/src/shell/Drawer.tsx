@@ -7,7 +7,7 @@ import { aria, uniqueId } from "../ui/focus";
 import type { MenuEntry } from "../ui/Menu";
 import type { Account } from "./account";
 import { workspaceMenus } from "./chrome";
-import { prefEntries, useArea, useVisibleAreas } from "./TopBar";
+import { prefEntries, useArea, useSignInHref, useVisibleAreas } from "./TopBar";
 
 import styles from "./Drawer.module.css";
 
@@ -24,6 +24,7 @@ export function Drawer(props: DrawerProps) {
   const area = useArea();
   const areas = useVisibleAreas();
   const settingsId = uniqueId("drawer-settings");
+  const signInHref = useSignInHref();
 
   const runEntry = (entry: MenuEntry) => {
     if (entry.kind === "separator" || (entry.kind === "item" && entry.disabled)) {
@@ -102,7 +103,7 @@ export function Drawer(props: DrawerProps) {
                 when={props.account}
                 fallback={
                   <li>
-                    <a href="/app/login" class={styles.row}>
+                    <a href={signInHref()} class={styles.row}>
                       Sign in
                     </a>
                   </li>

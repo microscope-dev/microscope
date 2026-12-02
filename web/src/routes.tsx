@@ -11,6 +11,11 @@ const DebugWorkspace = lazy(() => import("./debugger/DebugWorkspace"), {
   export: "DebugWorkspace",
 });
 const StartPage = lazy(() => import("./debugger/StartPage"), { export: "StartPage" });
+const Login = lazy(() => import("./auth/Login"), { export: "Login" });
+const Signup = lazy(() => import("./auth/Signup"), { export: "Signup" });
+const ConfirmEmail = lazy(() => import("./auth/EmailLinks"), { export: "ConfirmEmail" });
+const LoginLink = lazy(() => import("./auth/EmailLinks"), { export: "LoginLink" });
+const ResetPassword = lazy(() => import("./auth/EmailLinks"), { export: "ResetPassword" });
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();
@@ -52,11 +57,11 @@ export const routes = defineRoutes([
   { path: "/", component: () => <Redirect to="/app" /> },
   { path: "/app", component: Home },
 
-  { path: "/app/login", component: page("Sign in", 6) },
-  { path: "/app/signup", component: page("Create an account", 6) },
-  { path: "/app/confirm-email", component: page("Confirm your email", 6) },
-  { path: "/app/login-link", component: page("Signing you in", 6) },
-  { path: "/app/reset-password", component: page("Reset your password", 6) },
+  { path: "/app/login", component: Login },
+  { path: "/app/signup", component: Signup },
+  { path: "/app/confirm-email", component: ConfirmEmail },
+  { path: "/app/login-link", component: LoginLink },
+  { path: "/app/reset-password", component: ResetPassword },
   { path: "/app/signed-in", component: page("Signing you in", 6) },
   { path: "/app/sso", component: page("Single sign-on", 6) },
   { path: "/app/cli-login", component: page("Approve CLI login", 6) },

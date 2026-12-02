@@ -134,8 +134,28 @@ function stopChild(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): Pro
   });
 }
 
+export interface CloudOptions {
+  /** The host pages use. Passkeys need a name, not an IP address. */
+  host?: "127.0.0.1" | "localhost";
+  /** More services flags. A limit flag here replaces the roomy default below. */
+  args?: readonly string[];
+}
+
+/**
+ * Per-client limits high enough that a worker's tests never trip them by accident. Tests of the
+ * limits start their own services with lower ones.
+ */
+const ROOMY_LIMITS = [
+  "--logins-per-client-per-minute",
+  "--sign-in-starts-per-client-per-minute",
+  "--email-requests-per-client-per-hour",
+];
+
+const roomyLimits = (args: readonly string[]) =>
+  ROOMY_LIMITS.flatMap((flag) => (args.includes(flag) ? [] : [flag, "100000"]));
+
 /** Runs the real services binary against the dev database, behind the production build. */
-export async function cloudApp(): Promise<App & { log: string[] }> {
+export async function cloudApp(options: CloudOptions = {}): Promise<App & { log: string[] }> {
   let api = "";
   const served = await serveBuild((request, response) => {
     const headers = { ...request.headers };
@@ -158,6 +178,7 @@ export async function cloudApp(): Promise<App & { log: string[] }> {
     request.pipe(upstream);
   });
 
+  const origin = served.origin.replace("127.0.0.1", options.host ?? "127.0.0.1");
   const log: string[] = [];
   const child = spawn(
     servicesBinary,
@@ -166,9 +187,11 @@ export async function cloudApp(): Promise<App & { log: string[] }> {
       "127.0.0.1:0",
       "--insecure-fast-password-hashing",
       "--public-url",
-      `${served.origin}/app/`,
+      `${origin}/app/`,
       "--agent-token-keys",
       `1:${randomBytes(32).toString("base64url")}`,
+      ...roomyLimits(options.args ?? []),
+      ...(options.args ?? []),
     ],
     { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } },
   );
@@ -207,7 +230,7 @@ export async function cloudApp(): Promise<App & { log: string[] }> {
     throw error;
   });
   api = `http://${address}`;
-  return { origin: served.origin, log, stop };
+  return { origin, log, stop };
 }
 
 export function unique(prefix: string): string {

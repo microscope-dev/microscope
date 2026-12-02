@@ -1,31 +1,44 @@
 import { createRouter, type RouterHistory } from "@solidjs/router";
-import { createSignal, onSettled, Show } from "solid-js";
+import { createSignal, onSettled, Show, untrack } from "solid-js";
 
 import { routes } from "./routes";
 import { detectRuntime, type Runtime, RuntimeContext } from "./runtime";
-import { type Account, fetchAccount } from "./shell/account";
+import { type Account, fetchAccount, type Session, SessionContext } from "./shell/account";
 import { Shell } from "./shell/Shell";
 import { ErrorState, LoadingState } from "./ui/States";
 
 function Routed(props: { runtime: Runtime; history?: RouterHistory }) {
-  const [account, setAccount] = createSignal<Account | null>(null);
+  // Nobody signs in to `microscope web`, so local mode knows the answer up front.
+  const local = untrack(() => props.runtime.mode === "local");
+  const [account, setAccount] = createSignal<Account | null | undefined>(local ? null : undefined);
   const Router = createRouter({ routes, ...(props.history ? { history: props.history } : {}) });
 
+  const session: Session = {
+    account,
+    refresh: async () => {
+      const found = await fetchAccount().catch(() => null);
+      setAccount(found);
+      return found;
+    },
+  };
+
   onSettled(() => {
-    if (props.runtime.mode === "cloud") {
-      fetchAccount().then(setAccount, () => setAccount(null));
+    if (!local) {
+      void session.refresh();
     }
   });
 
   return (
     <RuntimeContext value={props.runtime}>
-      <Router>
-        {(section) => (
-          <Shell account={account()} onSignedOut={() => setAccount(null)}>
-            {section.children}
-          </Shell>
-        )}
-      </Router>
+      <SessionContext value={session}>
+        <Router>
+          {(section) => (
+            <Shell account={account() ?? null} onSignedOut={() => setAccount(null)}>
+              {section.children}
+            </Shell>
+          )}
+        </Router>
+      </SessionContext>
     </RuntimeContext>
   );
 }
