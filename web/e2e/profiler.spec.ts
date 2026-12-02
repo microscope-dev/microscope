@@ -1,4 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
@@ -21,15 +23,18 @@ const functions = (page: Page) => page.getByRole("grid", { name: "Top functions"
 const functionNames = (page: Page) =>
   functions(page).locator("[role=row] [aria-colindex='1'][role=gridcell]");
 
-/** The fixture's source file: the path its debug info names, with the lines it attributes. */
-const SHOP_SOURCE = "/tmp/microscope-e2e-shop/src/shop.rs";
+/** The fixture's source path: its debug info names it under microscope web's working directory. */
+const SHOP_SOURCE = "/proc/self/cwd/src/shop.rs";
 
-async function writeShopSource() {
+/** A fresh directory for microscope web to run in, holding the fixture's source file. */
+async function shopDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(tmpdir(), "microscope-e2e-shop-"));
   const lines = Array.from({ length: 70 }, (_, at) => `    step_${at + 1}();`);
   lines[25] = "fn parse_json(body: &[u8]) -> Request {";
   lines[27] = "    let request = serde_json::from_slice(body)?;";
-  await mkdir("/tmp/microscope-e2e-shop/src", { recursive: true });
-  await writeFile(SHOP_SOURCE, lines.join("\n"));
+  await mkdir(path.join(dir, "src"));
+  await writeFile(path.join(dir, "src", "shop.rs"), lines.join("\n"));
+  return dir;
 }
 
 async function applyLayout(page: Page, name: string) {
@@ -226,8 +231,8 @@ test.describe("capture profiler", () => {
     await expect(page.getByRole("alert")).toHaveCount(0);
   });
   test("syscall summary, latency heatmap, log, and one call's stack", async ({ page }) => {
-    await writeShopSource();
-    const app = await localApp([HEAD]);
+    const dir = await shopDir();
+    const app = await localApp([HEAD], { cwd: dir });
     try {
       await page.setViewportSize(VIEWPORTS.desktop);
       await page.goto(app.control);
@@ -276,6 +281,7 @@ test.describe("capture profiler", () => {
       await expectAccessible(page);
     } finally {
       await app.stop();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
@@ -341,8 +347,8 @@ test.describe("capture profiler", () => {
   });
 
   test("source shows each line's cost, and says why when a file is missing", async ({ page }) => {
-    await writeShopSource();
-    const app = await localApp([HEAD]);
+    const dir = await shopDir();
+    const app = await localApp([HEAD], { cwd: dir });
     try {
       await page.setViewportSize(VIEWPORTS.desktop);
       await page.goto(app.control);
@@ -367,6 +373,7 @@ test.describe("capture profiler", () => {
       await expectNoHorizontalOverflow(page);
     } finally {
       await app.stop();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 });

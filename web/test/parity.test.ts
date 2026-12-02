@@ -62,6 +62,24 @@ describe("the wasm engine fails cleanly", () => {
     );
   });
 
+  test("on input too big to address, before touching the engine", () => {
+    const huge = { byteLength: 2 ** 32 } as Uint8Array;
+    expect(() => engine.open(42, { id: "huge", name: "huge" }, huge)).toThrow(
+      new EngineError("invalid", "the capture is too big for the browser to open"),
+    );
+    expect(engine.query(0, "profile", {}).json.byteLength).toBeGreaterThan(2);
+  });
+
+  test("after a trap, by restarting the engine", async () => {
+    const fresh = await createEngine(await readFile(wasm));
+    // Past isize::MAX on wasm32, so sizing the input buffer panics, which traps mid-call.
+    const huge = new Uint8Array(2 ** 31);
+    expect(() => fresh.open(0, { id: "huge", name: "huge" }, huge)).toThrow(/crashed.*restarted/u);
+    const small = await readFile(path.join(fixtures, "shop-base.usprof"));
+    expect(fresh.open(0, { id: "small", name: "small" }, small).chunks).toBeGreaterThan(0);
+    expect(fresh.query(0, "profile", {}).json.byteLength).toBeGreaterThan(2);
+  });
+
   test("on an unknown method, and keeps answering after", () => {
     expect(() => engine.query(0, "nope", {})).toThrow(/unknown profile method/u);
     expect(engine.query(0, "profile", {}).json.byteLength).toBeGreaterThan(2);

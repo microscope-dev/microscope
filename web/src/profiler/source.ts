@@ -49,20 +49,28 @@ export class OpenError extends Error {
 }
 
 /**
- * Opens captures in slots 0, 1, ... of the engine, closing any slot left over from before.
- * With two, the first is the base and the second the head.
+ * Opens captures in slots 0, 1, ... of the engine, closing any slot up to `previous` left over
+ * from before. With two, the first is the base and the second the head. `current` turns false
+ * once the page opens something newer; from then on this leaves the engine alone, so it never
+ * replaces or closes the newer captures. When any input fails, every slot closes, since the
+ * page shows none of them.
  */
 export async function openInEngine(
   engine: EngineClient,
   inputs: readonly Input[],
   previous: number,
+  current: () => boolean,
 ): Promise<Capture[]> {
   // Slots differ, so the captures open side by side; the Worker still decodes one at a time.
-  const opened = await Promise.all(
+  // allSettled, so no input is still opening when the failed ones' slots close.
+  const settled = await Promise.allSettled(
     inputs.map(async (input, slot): Promise<Capture> => {
       const id = `capture-${slot}`;
       try {
         const bytes = await input.bytes();
+        if (!current()) {
+          throw new Error("a newer capture is opening");
+        }
         const file = await engine.open(slot, { id, name: input.name }, bytes);
         const source: CaptureSource = {
           query: async <T>(method: string, params: Record<string, unknown>) => {
@@ -77,10 +85,18 @@ export async function openInEngine(
       }
     }),
   );
-  const stale = Array.from({ length: Math.max(0, previous - inputs.length) }, (_, at) =>
-    engine.close(inputs.length + at).catch(() => false),
-  );
-  await Promise.all(stale);
+  const opened = settled.flatMap((each) => (each.status === "fulfilled" ? [each.value] : []));
+  const failed = settled.find((each) => each.status === "rejected");
+  const keep = failed ? 0 : opened.length;
+  if (current()) {
+    const stale = Array.from({ length: Math.max(0, previous, inputs.length) - keep }, (_, at) =>
+      engine.close(keep + at).catch(() => false),
+    );
+    await Promise.all(stale);
+  }
+  if (failed) {
+    throw failed.reason;
+  }
   return opened;
 }
 

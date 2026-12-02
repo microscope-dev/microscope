@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
 import { createDock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
@@ -123,6 +123,8 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
   const runtime = useRuntime();
   const url = useQuery(SCHEMA);
   const engine = new EngineClient();
+  // Right away, not in onSettled: a workspace torn down before it settles still ends its Worker.
+  onCleanup(() => engine.terminate());
   const sources = runtime.mode === "local" ? localSources() : NO_SOURCES;
   const [session, setSession] = createSignal<Session | null>(null);
   // The dock outlives the captures, so its View menu and layout stay put between files.
@@ -143,7 +145,11 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
   const [ready, setReady] = createSignal<"loading" | "ready" | "failed">("loading");
   const [phase, setPhase] = createSignal<Phase>({ kind: "empty" });
   const [over, setOver] = createSignal(false);
+  /** The most slots any open has used, so a later open closes what an earlier one left. */
   let slots = 0;
+  /** Counts opens, so one that finishes after a newer one started changes nothing. */
+  let opens = 0;
+  let fetching: AbortController | null = null;
   let picker: HTMLInputElement | undefined;
   let pickingBase = false;
 
@@ -166,29 +172,50 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
     }
   };
 
+  /** Starts an open, ending any earlier one; the result says whether this one is still the latest. */
+  const begin = () => {
+    opens += 1;
+    fetching?.abort();
+    fetching = null;
+    const mine = opens;
+    return () => mine === opens;
+  };
+
   const open = async (inputs: readonly Input[], servedIndex: number | null = null) => {
     if (inputs.length === 0) {
       return;
     }
+    const latest = begin();
     setSession(null);
     setRemote(null);
     setServed(null);
     setPhase({ kind: "opening", names: inputs.map((each) => each.name) });
+    slots = Math.max(slots, inputs.length);
     try {
-      const captures = await openInEngine(engine, inputs, slots);
-      slots = Math.max(slots, inputs.length);
+      const captures = await openInEngine(engine, inputs, slots, latest);
+      if (!latest()) {
+        return;
+      }
       current = inputs;
       setServed(servedIndex);
       show(captures);
     } catch (error) {
-      setPhase({ kind: "error", error });
+      if (latest()) {
+        setPhase({ kind: "error", error });
+      }
     }
   };
 
   const openFromCloud = async (id: string) => {
+    const latest = begin();
+    const controller = new AbortController();
+    fetching = controller;
     setPhase({ kind: "opening", names: [`capture ${id}`] });
     try {
-      const opened = await openCloud(id, url[0]().engine === "server");
+      const opened = await openCloud(id, url[0]().engine === "server", controller.signal);
+      if (!latest()) {
+        return;
+      }
       if (opened.where === "browser") {
         await open([opened.input]);
         return;
@@ -197,7 +224,9 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
       setRemote(opened.reason);
       show([opened.capture]);
     } catch (error) {
-      setPhase({ kind: "error", error: new OpenError(`capture ${id}`, error) });
+      if (latest()) {
+        setPhase({ kind: "error", error: new OpenError(`capture ${id}`, error) });
+      }
     }
   };
 
@@ -239,12 +268,21 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
     } else if (props.origin.kind === "cloud") {
       void openFromCloud(props.origin.id);
     } else if (props.origin.kind === "inputs") {
-      props.origin.inputs().then(
-        (inputs) => open(inputs),
-        (error: unknown) => setPhase({ kind: "error", error }),
-      );
+      const latest = begin();
+      const inputs = props.origin.inputs;
+      void (async () => {
+        try {
+          const loaded = await inputs();
+          if (latest()) {
+            await open(loaded);
+          }
+        } catch (error) {
+          if (latest()) {
+            setPhase({ kind: "error", error });
+          }
+        }
+      })();
     }
-    return () => engine.terminate();
   });
 
   const menus: WorkspaceMenu[] = [

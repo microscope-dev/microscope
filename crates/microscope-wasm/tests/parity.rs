@@ -112,12 +112,35 @@ fn queries(id: &str, base: Option<&str>, focus: Option<&str>) -> Vec<(String, Va
         ),
         ("syscallFiles".to_owned(), json!({ "profile": id })),
         ("syscallProcesses".to_owned(), json!({ "profile": id })),
+        ("syscallNetwork".to_owned(), json!({ "profile": id })),
+        ("syscallInFlight".to_owned(), json!({})),
+        ("profileInspect".to_owned(), json!({})),
+        (
+            "syscallDetail".to_owned(),
+            json!({ "profile": id, "call": "read" }),
+        ),
+        (
+            "profileZoneStats".to_owned(),
+            json!({ "profile": id, "name": "request" }),
+        ),
     ];
     if let Some(name) = focus {
+        // Only the shop fixtures trace syscalls. Their first calls are openat, read, write,
+        // and futex, whose arguments decode through the syscall tables.
+        for event in 0..6 {
+            out.push((
+                "syscallCall".to_owned(),
+                json!({ "profile": id, "event": event }),
+            ));
+        }
         let transforms = json!([{ "op": "focus", "name": name }]);
         out.push((
             "profileTree".to_owned(),
             json!({ "profile": id, "transforms": transforms }),
+        ));
+        out.push((
+            "profileLines".to_owned(),
+            json!({ "profile": id, "function": name }),
         ));
     }
     if let Some(base) = base {

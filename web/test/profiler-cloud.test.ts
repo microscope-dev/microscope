@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
   browserBudget,
+  declaredSize,
   decodeFramed,
   dispositionName,
   openCloud,
@@ -104,6 +105,62 @@ describe("cloud captures", () => {
       expect(fetch).toHaveBeenCalledTimes(1);
       await opened.input.bytes();
       expect(fetch).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  test("read a Content-Length only when it is a number", () => {
+    expect(declaredSize("123")).toBe(123);
+    expect(declaredSize(null)).toBeNull();
+    expect(declaredSize("")).toBeNull();
+    expect(declaredSize("12 MB")).toBeNull();
+  });
+
+  // A proxy can strip Content-Length or send an empty one; the download must still stop at
+  // the budget rather than read everything into the tab.
+  test.each([
+    ["no Content-Length", null],
+    ["an empty Content-Length", ""],
+  ])("cap a download with %s and leave a big capture on services", async (_, header) => {
+    const chunk = new Uint8Array(MB);
+    let sent = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        sent += 1;
+        controller.enqueue(chunk);
+      },
+      cancel: () => {
+        cancelled = true;
+      },
+    });
+    const headers = header === null ? {} : { "content-length": header };
+    const summary = { name: "big.usprof", samples: 1 };
+    vi.stubGlobal("fetch", (url: string) =>
+      Promise.resolve(
+        url.endsWith("/download")
+          ? new Response(body, { headers })
+          : new Response(JSON.stringify(summary), {
+              headers: { "content-type": "application/json" },
+            }),
+      ),
+    );
+    const opened = await openCloud("13", false);
+    expect(opened.where).toBe("server");
+    expect(cancelled).toBe(true);
+    // The stream may pull a chunk ahead of the reader.
+    expect(sent).toBeLessThanOrEqual(66);
+    if (opened.where === "server") {
+      expect(opened.capture.file.bytes).toBeNull();
+      expect(opened.reason).toContain("more than this browser can hold");
+    }
+
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(new Response(new Uint8Array([1, 2, 3]), { headers })),
+    );
+    const fits = await openCloud("14", false);
+    expect(fits.where).toBe("browser");
+    if (fits.where === "browser") {
+      expect((await fits.input.bytes()).byteLength).toBe(3);
     }
   });
 

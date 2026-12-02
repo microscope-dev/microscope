@@ -25,35 +25,42 @@ export interface ShownLine {
   total: number;
   /** One of the lines asked about, rather than context around them. */
   marked: boolean;
+  /** Lines were skipped just before this one. */
+  gap: boolean;
 }
 
 /**
- * The lines to show for a file: from a little above the first costly line to a little below
- * the last, with the text when it was read. Without text, only the costly lines show.
+ * The lines to show for a file: each costly line with a little context around it, with the
+ * text when it was read. A costly line past the end of the text, as when the file changed
+ * since the capture, still shows, without text. Without text, only the costly lines show.
  */
 export function shownLines(
   costs: readonly LineCost[],
   text: readonly string[] | null,
 ): ShownLine[] {
   const byLine = new Map(costs.map(([line, own, total]) => [line, { own, total }]));
-  if (!text) {
-    return costs.map(([line, own, total]) => ({ line, text: null, own, total, marked: true }));
+  const lines = new Set(byLine.keys());
+  if (text) {
+    for (const [line] of costs) {
+      const last = Math.min(text.length, line + MARGIN);
+      for (let at = Math.max(1, line - MARGIN); at <= last; at += 1) {
+        lines.add(at);
+      }
+    }
   }
-  const numbers = costs.map(([line]) => line);
-  const first = Math.max(1, Math.min(...numbers) - MARGIN);
-  const last = Math.min(text.length, Math.max(...numbers) + MARGIN);
-  const shown: ShownLine[] = [];
-  for (let line = first; line <= last; line += 1) {
-    const cost = byLine.get(line);
-    shown.push({
-      line,
-      text: text[line - 1] ?? "",
-      own: cost?.own ?? 0,
-      total: cost?.total ?? 0,
-      marked: cost !== undefined,
+  return [...lines]
+    .toSorted((a, b) => a - b)
+    .map((line, at, all): ShownLine => {
+      const cost = byLine.get(line);
+      return {
+        line,
+        text: text && line >= 1 && line <= text.length ? (text[line - 1] ?? "") : null,
+        own: cost?.own ?? 0,
+        total: cost?.total ?? 0,
+        marked: cost !== undefined,
+        gap: at > 0 && line > (all[at - 1] ?? line) + 1,
+      };
     });
-  }
-  return shown;
 }
 
 /**
@@ -108,7 +115,12 @@ export function SourceExcerpt(props: {
       <div role="list" aria-label="Lines">
         <For each={shownLines(props.lines, read())}>
           {(line) => (
-            <div role="listitem" class={styles.codeLine} data-hot={line.marked ? "" : undefined}>
+            <div
+              role="listitem"
+              class={styles.codeLine}
+              data-hot={line.marked ? "" : undefined}
+              data-gap={line.gap ? "" : undefined}
+            >
               <span class={styles.codeNum}>{line.line}</span>
               <span class={styles.codeNum}>{cost(line.own)}</span>
               <span class={styles.codeNum}>{cost(line.total)}</span>

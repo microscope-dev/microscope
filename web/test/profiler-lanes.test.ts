@@ -91,6 +91,25 @@ describe("timeline lanes", () => {
     expect(zoneLanes({ range: [0, 1], blocks: n, names: [] }, bytes.subarray(1), [])).toEqual([]);
   });
 
+  test("name lanes by thread row when the summary skips idle threads", () => {
+    // Row 0 made only syscalls, so the summary lists rows 1 and 2 alone.
+    const threads = [
+      { ...thread, row: 1, tid: 1001, name: "worker" },
+      { ...thread, row: 2, tid: 1002, name: "" },
+    ];
+    const lane = (row: number) => ({
+      thread: row,
+      weights: [1],
+      blocked: [],
+      preempted: [],
+      syscalls: [],
+      failed: [],
+      waits: [],
+    });
+    const lanes = threadLanes({ range: [0, 1e6], lanes: [lane(0), lane(1), lane(2)] }, threads);
+    expect(lanes.map((each) => each.label)).toEqual(["thread 0", "worker (1001)", "thread 1002"]);
+  });
+
   test("turn a brush into a window of whole nanoseconds, either way round", () => {
     expect(windowOf({ x0: 2.5, x1: 1 })).toEqual({ start: 1e6, end: 2.5e6 });
     expect(windowOf({ x0: -1, x1: 1 })).toEqual({ start: 0, end: 1e6 });
@@ -133,6 +152,41 @@ describe("source lines", () => {
     const shown = shownLines([[10, 1, 2]], text);
     expect(shown.map((line) => line.line)).toEqual([7, 8, 9, 10, 11, 12, 13]);
     expect(shown.filter((line) => line.marked).map((line) => line.text)).toEqual(["line 10"]);
+  });
+
+  test("show context around each costly line, not every line between them", () => {
+    const text = Array.from({ length: 50_000 }, (_, at) => `line ${at + 1}`);
+    const shown = shownLines(
+      [
+        [10, 1, 1],
+        [12, 1, 1],
+        [49_000, 2, 2],
+      ],
+      text,
+    );
+    expect(shown.map((line) => line.line)).toEqual([
+      7, 8, 9, 10, 11, 12, 13, 14, 15, 48_997, 48_998, 48_999, 49_000, 49_001, 49_002, 49_003,
+    ]);
+    expect(shown.filter((line) => line.gap).map((line) => line.line)).toEqual([48_997]);
+  });
+
+  test("keep costly lines past the end of a file that changed since the capture", () => {
+    const text = ["fn main() {", "}"];
+    const shown = shownLines(
+      [
+        [2, 1, 1],
+        [40, 5, 5],
+      ],
+      text,
+    );
+    expect(shown.map((line) => [line.line, line.text, line.own])).toEqual([
+      [1, "fn main() {", 0],
+      [2, "}", 1],
+      [40, null, 5],
+    ]);
+    expect(shownLines([[40, 5, 5]], []).map((line) => [line.line, line.text])).toEqual([
+      [40, null],
+    ]);
   });
 
   test("show only the costly lines when the file was not read", () => {

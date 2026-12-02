@@ -61,24 +61,62 @@ const isExports = (value: WebAssembly.Exports): value is WebAssembly.Exports & E
     (name) => typeof value[name] === "function",
   );
 
-/** Instantiates the engine from compiled module bytes or a compiled module. */
-export async function createEngine(source: BufferSource | WebAssembly.Module): Promise<Engine> {
-  const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source);
-  const instance = await WebAssembly.instantiate(module, {});
-  const exports = instance.exports;
+const checked = (exports: WebAssembly.Exports): Engine => {
   if (!isExports(exports)) {
     throw new Error("the capture engine is missing its exports");
   }
   return wrap(exports);
+};
+
+/**
+ * Instantiates the engine from compiled module bytes or a compiled module.
+ *
+ * A trap (running out of memory, or a panic, which aborts) leaves the engine's state
+ * mid-call and every later call would fail, so any error that is not the engine's own
+ * answer swaps in a fresh instance. The captures open in the old one are gone.
+ */
+export async function createEngine(source: BufferSource | WebAssembly.Module): Promise<Engine> {
+  const module = source instanceof WebAssembly.Module ? source : await WebAssembly.compile(source);
+  let current = checked((await WebAssembly.instantiate(module, {})).exports);
+  const guard = <T>(call: (engine: Engine) => T): T => {
+    try {
+      return call(current);
+    } catch (error) {
+      if (error instanceof EngineError) {
+        throw error;
+      }
+      // Workers may instantiate synchronously, and the call that failed must not return
+      // before the engine works again.
+      current = checked(new WebAssembly.Instance(module, {}).exports);
+      const why = error instanceof Error ? error.message : String(error);
+      throw new EngineError(
+        "failed",
+        `the capture engine crashed (${why}) and restarted, closing every open capture`,
+      );
+    }
+  };
+  return {
+    open: (slot, meta, bytes) => guard((engine) => engine.open(slot, meta, bytes)),
+    query: (slot, method, params) => guard((engine) => engine.query(slot, method, params)),
+    close: (slot) => guard((engine) => engine.close(slot)),
+    memoryBytes: () => current.memoryBytes(),
+  };
 }
+
+/** The most bytes one call can pass in: wasm32 addresses and lengths are u32. */
+const MOST_INPUT = 0xff_ff_ff_ff;
 
 function wrap(wasm: Exports): Engine {
   // Memory can grow during any call, which detaches old views, so take a fresh view each time.
+  // Exports return u32 as a signed i32, so >>> 0 reads offsets past 2 GiB right.
   const bytesAt = (offset: number, length: number) =>
-    new Uint8Array(wasm.memory.buffer, offset, length);
+    new Uint8Array(wasm.memory.buffer, offset >>> 0, length >>> 0);
 
   const put = (parts: readonly Uint8Array[]) => {
     const length = parts.reduce((sum, part) => sum + part.byteLength, 0);
+    if (length > MOST_INPUT) {
+      throw new EngineError("invalid", "the capture is too big for the browser to open");
+    }
     const offset = wasm.ms_input(length);
     const into = bytesAt(offset, length);
     let at = 0;

@@ -309,6 +309,10 @@
   background: var(--status-warn-bg);
 }
 
+.codeLine[data-gap] {
+  border-block-start: 1px dashed var(--border-subtle);
+}
+
 .codeNum {
   color: var(--ink-muted);
   text-align: end;

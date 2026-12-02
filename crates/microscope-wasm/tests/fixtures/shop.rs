@@ -10,11 +10,12 @@ use microscope_data::model::{Pid, Tid};
 use microscope_probes::abi::{SITE_PLOT, SITE_ZONE};
 use zerocopy::FromZeros as _;
 
-/// Where the fixture's source lives. A fixed absolute path, so a test can write the file
-/// there and microscope web can serve it, on any machine.
-pub const SOURCE: &str = "/tmp/microscope-e2e-shop/src/shop.rs";
+/// Where the fixture's source lives: under the directory microscope web runs in, since it
+/// reads source paths itself. Each test runs microscope web in its own directory, so tests
+/// can write this file at the same time without sharing one copy.
+pub const SOURCE: &str = "/proc/self/cwd/src/shop.rs";
 /// A source path no test ever writes, to show what a missing file looks like.
-pub const MISSING: &str = "/tmp/microscope-e2e-shop/src/gone.rs";
+pub const MISSING: &str = "/proc/self/cwd/src/gone.rs";
 
 /// One second, in the capture's nanoseconds.
 const SECOND: i64 = 1_000_000_000;

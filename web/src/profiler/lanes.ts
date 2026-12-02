@@ -72,8 +72,12 @@ export function runs(
   return spans;
 }
 
+/**
+ * A thread's name by its row. The summary lists only threads that did something, so a
+ * thread's place in that list is not its row.
+ */
 export function threadLabel(threads: readonly ThreadInfo[], row: number | null): string {
-  const thread = row === null ? undefined : threads[row];
+  const thread = row === null ? undefined : threads.find((each) => each.row === row);
   if (!thread) {
     return row === null ? "no thread" : `thread ${row}`;
   }

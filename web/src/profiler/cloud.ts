@@ -92,55 +92,99 @@ export type Opened =
   | { where: "browser"; input: Input }
   | { where: "server"; capture: Capture; reason: string };
 
+/** A Content-Length as a byte count, or null when it is missing or not a number. */
+export function declaredSize(header: string | null): number | null {
+  return header !== null && /^\d+$/u.test(header.trim()) ? Number(header) : null;
+}
+
+/**
+ * A response's body, or null once it passes `most` bytes. A proxy may drop or change
+ * Content-Length, so the cap, not the header, keeps a big capture out of the tab's memory.
+ */
+export async function readCapped(response: Response, most: number): Promise<ArrayBuffer | null> {
+  if (!response.body) {
+    return new ArrayBuffer(0);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let next = await reader.read();
+  while (!next.done) {
+    total += next.value.byteLength;
+    if (total > most) {
+      // oxlint-disable-next-line no-await-in-loop
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(next.value);
+    // Chunks arrive in order, so each read waits on the one before.
+    // oxlint-disable-next-line no-await-in-loop
+    next = await reader.read();
+  }
+  const bytes = new Uint8Array(total);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
+const tooBig = (size: number | null) =>
+  size === null
+    ? "This capture is more than this browser can hold, so microscope.dev answers its queries."
+    : `This capture is ${Math.round(size / MB)} MB, more than this browser can hold, so microscope.dev answers its queries.`;
+
 /**
  * Starts opening a cloud capture: downloads it for the browser when it fits, otherwise leaves
- * it on services. `server` forces services, as a link with engine=server asks.
+ * it on services. `server` forces services, as a link with engine=server asks. `signal` stops
+ * the download when the page opens something else.
  */
-export async function openCloud(id: string, server: boolean): Promise<Opened> {
-  if (!server) {
-    const controller = new AbortController();
-    const response = await fetch(`/api/captures/${encodeURIComponent(id)}/download`, {
-      credentials: "same-origin",
-      signal: controller.signal,
-    });
-    if (!response.ok) {
-      throw await refusal(response);
-    }
-    const size = Number(response.headers.get("content-length") ?? Number.NaN);
-    const budget = browserBudget(deviceMemory());
-    if (!(size > budget)) {
-      const name = dispositionName(response.headers.get("content-disposition"), `capture ${id}`);
-      // The first open reads this response; reopening, as Compare with does, downloads again,
-      // since the engine took the first copy.
-      let first: Promise<ArrayBuffer> | null = response.arrayBuffer();
-      const bytes = async () => {
-        const now = first;
-        first = null;
-        if (now) {
-          return now;
-        }
-        const again = await fetch(`/api/captures/${encodeURIComponent(id)}/download`, {
-          credentials: "same-origin",
-        });
-        if (!again.ok) {
-          throw await refusal(again);
-        }
-        return again.arrayBuffer();
-      };
-      return { where: "browser", input: { name, bytes } };
-    }
-    controller.abort();
+export async function openCloud(
+  id: string,
+  server: boolean,
+  signal: AbortSignal | null = null,
+): Promise<Opened> {
+  if (server) {
     return {
       where: "server",
-      capture: await serverCapture(id, size),
-      reason: `This capture is ${Math.round(size / MB)} MB, more than this browser can hold, so microscope.dev answers its queries.`,
+      capture: await serverCapture(id, null),
+      reason: "microscope.dev answers this capture's queries, as the link asks.",
     };
   }
-  return {
-    where: "server",
-    capture: await serverCapture(id, null),
-    reason: "microscope.dev answers this capture's queries, as the link asks.",
+  const url = `/api/captures/${encodeURIComponent(id)}/download`;
+  const response = await fetch(url, { credentials: "same-origin", signal });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const size = declaredSize(response.headers.get("content-length"));
+  const budget = browserBudget(deviceMemory());
+  const first = size !== null && size > budget ? null : await readCapped(response, budget);
+  if (!first) {
+    await response.body?.cancel().catch(() => null);
+    return { where: "server", capture: await serverCapture(id, size), reason: tooBig(size) };
+  }
+  const name = dispositionName(response.headers.get("content-disposition"), `capture ${id}`);
+  // The first open takes this copy; reopening, as Compare with does, downloads again, since
+  // the engine took the first.
+  let kept: ArrayBuffer | null = first;
+  const bytes = async () => {
+    const now = kept;
+    kept = null;
+    if (now) {
+      return now;
+    }
+    const again = await fetch(url, { credentials: "same-origin" });
+    if (!again.ok) {
+      throw await refusal(again);
+    }
+    const read = await readCapped(again, budget);
+    if (!read) {
+      throw new Error("This capture is now more than this browser can hold.");
+    }
+    return read;
   };
+  return { where: "browser", input: { name, bytes } };
 }
 
 async function serverCapture(id: string, bytes: number | null): Promise<Capture> {

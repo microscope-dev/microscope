@@ -1,7 +1,8 @@
 import * as fc from "fast-check";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { frameAt, pathOf } from "../src/charts/flame/data";
+import type { EngineClient } from "../src/profiler/engine/client";
 import {
   type CallTree,
   decodeTree,
@@ -13,6 +14,7 @@ import {
 } from "../src/profiler/model";
 import { functionRows } from "../src/profiler/panes/FunctionsPane";
 import { visibleRows } from "../src/profiler/panes/TreePane";
+import { openInEngine } from "../src/profiler/source";
 import { profileQuery, SCHEMA, transformsOf, window } from "../src/profiler/state";
 import { decode, encode } from "../src/url";
 
@@ -210,5 +212,67 @@ describe("the workspace URL", () => {
       range: [5, 9],
       base: { profile: "capture-0" },
     });
+  });
+});
+
+describe("opening captures in the engine", () => {
+  /** An engine that records calls, and an input whose bytes arrive when the test says. */
+  function fake() {
+    const calls: string[] = [];
+    const engine = {
+      open: vi.fn((slot: number) => {
+        calls.push(`open ${slot}`);
+        return Promise.resolve({ value: { bytes: 2, chunks: 1, truncated: false } });
+      }),
+      query: vi.fn(() => Promise.resolve({ value: { name: "x" }, binary: new Uint8Array() })),
+      close: vi.fn((slot: number) => {
+        calls.push(`close ${slot}`);
+        return Promise.resolve({ value: true });
+      }),
+    };
+    return { calls, engine: engine as unknown as EngineClient };
+  }
+
+  function held(name: string) {
+    let release: (bytes: ArrayBuffer) => void = () => {};
+    let fail: (error: Error) => void = () => {};
+    const bytes = new Promise<ArrayBuffer>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+    return { input: { name, bytes: () => bytes }, release, fail };
+  }
+
+  test("leave the engine alone once a newer open started", async () => {
+    const { calls, engine } = fake();
+    let latest = true;
+    const slow = held("slow.usprof");
+    const opening = openInEngine(engine, [slow.input], 2, () => latest);
+    // The page opened something else while this download was still running.
+    latest = false;
+    slow.release(new ArrayBuffer(2));
+    await expect(opening).rejects.toThrow("a newer capture is opening");
+    expect(calls).toEqual([]);
+  });
+
+  test("close every slot when one of two captures fails", async () => {
+    const { calls, engine } = fake();
+    const base = held("base.usprof");
+    const head = held("head.usprof");
+    const opening = openInEngine(engine, [base.input, head.input], 1, () => true);
+    head.release(new ArrayBuffer(2));
+    await vi.waitFor(() => expect(calls).toEqual(["open 1"]));
+    base.fail(new Error("not a capture"));
+    await expect(opening).rejects.toThrow("not a capture");
+    expect(calls).toEqual(["open 1", "close 0", "close 1"]);
+  });
+
+  test("close the slots an earlier, bigger open left", async () => {
+    const { calls, engine } = fake();
+    const one = held("one.usprof");
+    const opening = openInEngine(engine, [one.input], 2, () => true);
+    one.release(new ArrayBuffer(2));
+    await expect(opening).resolves.toHaveLength(1);
+    expect(calls).toEqual(["open 0", "close 1"]);
   });
 });
