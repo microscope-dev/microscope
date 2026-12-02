@@ -42,6 +42,12 @@
   --p-red-700: #b82525;
   --p-red-950: #3b1a1c;
 
+  /* Syntax-only hues, chosen for 4.5:1 on the light and dark surfaces. */
+  --p-purple-700: #7134b0;
+  --p-purple-300: #c8a4ff;
+  --p-orange-800: #9a3f00;
+  --p-orange-300: #ffa36b;
+
   /* Categorical chart palette, distinguishable in both themes. */
   --p-cat-1: #4e79a7;
   --p-cat-2: #f28e2b;

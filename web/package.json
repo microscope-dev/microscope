@@ -10,8 +10,13 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@codemirror/language": "6.13.1",
+    "@codemirror/legacy-modes": "6.5.5",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.44.0",
     "@fontsource/ibm-plex-sans": "5.3.0",
     "@fontsource/jetbrains-mono": "5.3.0",
+    "@lezer/highlight": "1.2.5",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.3",
     "solid-js": "2.0.3"

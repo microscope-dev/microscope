@@ -639,6 +639,25 @@ fn the_launcher_starts_a_program_and_starts_over_when_it_ends() {
 }
 
 #[test]
+fn breakpoints_a_controller_sets_reach_every_page_and_new_ones() {
+    let web = Web::start(&[]);
+    let mut control = web.control();
+    let mut viewer = web.page(&web.view.clone());
+    assert_eq!(control.hello["breakpoints"], Value::Null);
+
+    let list =
+        json!({"lines": [{"path": "/src/a.rs", "breakpoints": [{"line": 7, "enabled": false}]}]});
+    control.ok("microscope/breakpoints", list.clone());
+    let heard = viewer.event("microscope/breakpoints", |_| true);
+    assert_eq!(heard["body"]["breakpoints"], list);
+    assert_eq!(web.page(&web.view.clone()).hello["breakpoints"], list);
+
+    let refused = viewer.send("microscope/breakpoints", json!({}));
+    assert_eq!(viewer.answer(refused)["error"], "refused");
+    assert_eq!(web.control().hello["breakpoints"], list);
+}
+
+#[test]
 fn only_controllers_list_processes_to_attach_to() {
     let web = Web::start(&[]);
     let host = web.host().to_owned();

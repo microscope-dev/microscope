@@ -107,11 +107,12 @@ describe("the protocol contract shared with src/web/hub.rs", () => {
         status: "stopped",
         stop: { reason: "breakpoint", threadId: 1 },
         process: server.hello.process,
+        breakpoints: server.hello.breakpoints,
         links: server.hello.links,
       },
     });
     expect(parseServerMessage(JSON.stringify(server.viewerHello))).toMatchObject({
-      hello: { role: "view", links: null, status: "idle", process: null },
+      hello: { role: "view", links: null, status: "idle", process: null, breakpoints: null },
     });
     expect(parseServerMessage(JSON.stringify(server.success))).toEqual({
       ...server.success,

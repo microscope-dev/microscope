@@ -20,6 +20,8 @@ export interface Hello {
   stop: unknown;
   /** The last `process` event body, or null before a program starts. */
   process: unknown;
+  /** The breakpoint list a controller last published, or null. */
+  breakpoints: unknown;
   /** Links to share, for a controller only. */
   links: { control: string; view: string } | null;
 }
@@ -97,6 +99,7 @@ function parseHello(message: Record<string, unknown>): Hello {
     status: message.status as SessionStatus,
     stop: message.stop,
     process: message.process ?? null,
+    breakpoints: message.breakpoints ?? null,
     links: links === null ? null : { control: links.control as string, view: links.view as string },
   };
 }

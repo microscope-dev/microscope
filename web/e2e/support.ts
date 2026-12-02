@@ -92,9 +92,13 @@ export interface LocalApp extends App {
 }
 
 /** Runs the real `microscope web` on a free port, serving build/web from disk. */
-export async function localApp(args: readonly string[] = []): Promise<LocalApp> {
+export async function localApp(
+  args: readonly string[] = [],
+  options: { cwd?: string } = {},
+): Promise<LocalApp> {
   const child = spawn(microscopeBinary, ["web", "--no-open", "--port", "0", ...args], {
     stdio: ["ignore", "pipe", "pipe"],
+    ...(options.cwd ? { cwd: options.cwd } : {}),
     env: { ...process.env, MICROSCOPE_CACHE_DIR: path.join(root, "target", "image-cache") },
   });
   const log: string[] = [];

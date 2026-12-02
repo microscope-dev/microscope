@@ -30,7 +30,7 @@ async function launchFromStartPage(page: Page, link: string, program: string, ar
   }
   await page.getByLabel("Stop at entry").check();
   await page.getByRole("button", { name: "Launch", exact: true }).click();
-  await expect(page).toHaveURL(/\/app\/debug\/s\/local$/u);
+  await expect(page).toHaveURL(/\/app\/debug\/s\/local(\?|$)/u);
   await expect(status(page)).toContainText("Program loaded, not started");
 }
 
@@ -120,7 +120,7 @@ test.describe("debugger execution", () => {
       await expectAccessible(page);
       await row.click();
 
-      await expect(page).toHaveURL(/\/app\/debug\/s\/local$/u);
+      await expect(page).toHaveURL(/\/app\/debug\/s\/local(\?|$)/u);
       await expect(status(page)).toContainText("Stopped");
       // Blocked in read(2), waiting for its release byte.
       await expect(stack(page)).toContainText("main");
@@ -135,7 +135,7 @@ test.describe("debugger execution", () => {
     await page.getByRole("textbox", { name: "Core dump" }).fill(fixture("crash-gcc-o0-segv.core"));
     await page.getByRole("textbox", { name: /Program/u }).fill(fixture("crash-gcc-o0"));
     await page.getByRole("button", { name: "Open", exact: true }).click();
-    await expect(page).toHaveURL(/\/app\/debug\/s\/local$/u);
+    await expect(page).toHaveURL(/\/app\/debug\/s\/local(\?|$)/u);
     // Loading the core's program and libraries can take a few seconds under parallel load.
     await expect(stack(page)).toContainText("crash_segv", { timeout: 15_000 });
     await expect(toolbar(page)).toContainText("Core dump: read only");

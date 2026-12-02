@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { onSettled, Show, untrack } from "solid-js";
+import { createEffect, onSettled, Show, untrack } from "solid-js";
 
 import { createDock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
@@ -8,19 +8,26 @@ import { useRuntime } from "../runtime";
 import { useWorkspaceChrome, type WorkspaceMenu } from "../shell/chrome";
 import type { Command } from "../ui/commands";
 import { toast } from "../ui/Toast";
+import { int, text } from "../url";
+import { useQuery } from "../useQuery";
 import { useLocalConnection } from "./connection";
 import { ConnectionBar } from "./ConnectionBar";
+import { BreakpointsPane } from "./panes/Breakpoints";
+import { DisassemblyPane } from "./panes/Disassembly";
 import { CallStack, Output, RunToolbar, Stops, Tasks, Threads } from "./panes/Execution";
+import { type Focus, SourcePane } from "./panes/Source";
 import { createDebugSession, type DebugSession } from "./session";
 
 import pages from "../pages/pages.module.css";
 import styles from "./panes.module.css";
 
-const copy = (text: string, done: string) =>
-  navigator.clipboard.writeText(text).then(
+const copy = (value: string, done: string) =>
+  navigator.clipboard.writeText(value).then(
     () => toast({ message: done, tone: "ok" }),
     () => toast({ message: "Could not copy the link", tone: "err" }),
   );
+
+const FOCUS = { src: text(), line: int(0) };
 
 const later = (title: string) => () => <p class={styles.empty}>{title} is not built yet.</p>;
 
@@ -31,10 +38,16 @@ const of = (id: string, title: string, render: () => JSX.Element): PaneSpec => (
   render,
 });
 
-function panes(session: DebugSession): PaneSpec[] {
+function panes(
+  session: DebugSession,
+  focus: () => Focus,
+  setFocus: (next: Focus) => void,
+): PaneSpec[] {
   return [
-    of("source", "Source", later("Source")),
-    of("disassembly", "Disassembly", later("Disassembly")),
+    of("source", "Source", () => (
+      <SourcePane session={session} focus={focus} setFocus={setFocus} />
+    )),
+    of("disassembly", "Disassembly", () => <DisassemblyPane session={session} />),
     of("console", "Console", later("Console")),
     of("output", "Output", () => <Output session={session} />),
     of("variables", "Variables", later("Variables")),
@@ -46,7 +59,9 @@ function panes(session: DebugSession): PaneSpec[] {
     of("stops", "Stops", () => <Stops session={session} />),
     of("threads", "Threads", () => <Threads session={session} />),
     of("tasks", "Tasks", () => <Tasks session={session} />),
-    of("breakpoints", "Breakpoints", later("Breakpoints")),
+    of("breakpoints", "Breakpoints", () => (
+      <BreakpointsPane session={session} setFocus={setFocus} />
+    )),
   ];
 }
 
@@ -176,7 +191,33 @@ function LocalDebugger(props: { title: string; role: "control" | "view" | null }
   // Read once: a connection lives as long as the page, and a prop getter would make a new one.
   const connection = useLocalConnection(untrack(() => props.role));
   const session = createDebugSession(connection);
-  const dock = createDock({ workspace: "debugger", panes: panes(session), presets: DEBUG_PRESETS });
+  const [query, setQuery] = useQuery(FOCUS);
+  const focus = (): Focus => query();
+  const setFocus = (next: Focus) => setQuery(next, { replace: true });
+  // Each stop or frame pick moves the view to it, except the first: a shared link opened on a
+  // stopped program keeps the place it points at.
+  let keepLink = untrack(() => query().src !== "");
+  createEffect(
+    () => {
+      const frame = session.frame();
+      return frame ? { key: `${session.epoch()}:${frame.id}`, frame } : null;
+    },
+    (now) => {
+      if (now === null) {
+        return;
+      }
+      if (keepLink) {
+        keepLink = false;
+        return;
+      }
+      setFocus({ src: now.frame.source?.path ?? "", line: now.frame.line });
+    },
+  );
+  const dock = createDock({
+    workspace: "debugger",
+    panes: panes(session, focus, setFocus),
+    presets: DEBUG_PRESETS,
+  });
   runKeys(session);
 
   const viewLink = () => {

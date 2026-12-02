@@ -103,6 +103,9 @@ struct State {
     stop: Value,
     /// The last `process` event, so pages that join later know what runs.
     process: Value,
+    /// The breakpoints a controller set, as its page keeps them (disabled ones and
+    /// conditions included), so a reload or another page shows the same list.
+    breakpoints: Value,
 }
 
 #[derive(Clone)]
@@ -122,6 +125,7 @@ impl Hub {
             status: Status::Idle,
             stop: Value::Null,
             process: Value::Null,
+            breakpoints: Value::Null,
         })));
         hub.with(|state| hub.begin_session(state));
         hub
@@ -146,6 +150,7 @@ impl Hub {
         state.status = Status::Idle;
         state.stop = Value::Null;
         state.process = Value::Null;
+        state.breakpoints = Value::Null;
         state.capabilities = Value::Null;
         // Queued at once, so no request can reach the session before it.
         let _ = session.queue(seq, "initialize", initialize());
@@ -315,6 +320,13 @@ impl Hub {
                 arguments,
             } if command == "launch" || command == "attach" => {
                 self.start(client, id, &command, arguments).await;
+            }
+            FromPage::Request {
+                id,
+                command,
+                arguments,
+            } if command == BREAKPOINTS => {
+                self.with(|state| share_breakpoints(state, client, id, arguments));
             }
             FromPage::Request {
                 id,
@@ -531,6 +543,7 @@ fn hello(client: u64, role: Role, version: &str, state: &State, links: Value) ->
         "status": state.status,
         "stop": state.stop,
         "process": state.process,
+        "breakpoints": state.breakpoints,
         "links": if role == Role::Control { links } else { Value::Null },
     })
 }
@@ -552,6 +565,29 @@ fn forget(state: &mut State, page: &Page) {
         }
         state.routes.remove(seq);
     }
+}
+
+/// Not DAP: a controller's page publishes its breakpoint list for the others.
+const BREAKPOINTS: &str = "microscope/breakpoints";
+
+fn share_breakpoints(state: &mut State, client: u64, id: u32, list: Value) {
+    let Some(page) = state.pages.get_mut(&client) else {
+        return;
+    };
+    if let Err(reason) = permitted(page.role, BREAKPOINTS, &list) {
+        send(
+            page,
+            Frame::Text(failure(id, BREAKPOINTS, "refused", &reason).to_string()),
+        );
+        return;
+    }
+    send(
+        page,
+        Frame::Text(success(id, BREAKPOINTS, &json!({}), None).to_string()),
+    );
+    state.breakpoints = list;
+    let body = json!({"client": client, "breakpoints": state.breakpoints});
+    broadcast(state, &event(BREAKPOINTS, &body));
 }
 
 fn initialize() -> Value {
@@ -711,6 +747,7 @@ mod tests {
             status: Status::Idle,
             stop: Value::Null,
             process: Value::Null,
+            breakpoints: Value::Null,
         }
     }
 
@@ -734,6 +771,7 @@ mod tests {
         state.status = Status::Stopped;
         state.stop = json!({"reason": "breakpoint", "threadId": 1});
         state.process = server["hello"]["process"].clone();
+        state.breakpoints = server["hello"]["breakpoints"].clone();
         let links = server["hello"]["links"].clone();
 
         let (sender, mut control) = mpsc::channel(QUEUE);
@@ -748,6 +786,7 @@ mod tests {
         state.status = Status::Idle;
         state.stop = Value::Null;
         state.process = Value::Null;
+        state.breakpoints = Value::Null;
         let (sender, mut viewer) = mpsc::channel(QUEUE);
         join(&mut state, Role::View, links, "0.1.0", sender);
         assert_eq!(texts(&mut viewer)[0], server["viewerHello"]);

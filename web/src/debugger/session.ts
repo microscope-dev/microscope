@@ -1,4 +1,4 @@
-import { createEffect, createSignal } from "solid-js";
+import { createEffect, createSignal, flush } from "solid-js";
 
 import { isRecord } from "../api";
 import { toast } from "../ui/Toast";
@@ -76,6 +76,13 @@ export interface Watchpoint {
   message: string;
 }
 
+export interface InstructionBreakpoint {
+  address: string;
+  id: number | null;
+  verified: boolean;
+  message: string;
+}
+
 export type Granularity = "line" | "instruction";
 
 interface Bound {
@@ -111,6 +118,74 @@ const freshLine = (line: number): LineBreakpoint => ({
 });
 
 const byLine = (a: LineBreakpoint, b: LineBreakpoint) => a.line - b.line;
+
+/** The breakpoint list the hub keeps for the session, as a controller's page last published it. */
+export interface SharedBreakpoints {
+  lines: { source: Source; breakpoints: LineBreakpoint[] }[];
+  functions: FunctionBreakpoint[];
+  instructions: InstructionBreakpoint[];
+  watchpoints: Watchpoint[];
+}
+
+const records = (value: unknown): Record<string, unknown>[] =>
+  Array.isArray(value) ? value.filter((each) => isRecord(each)) : [];
+
+const idOf = (each: Record<string, unknown>) => (typeof each.id === "number" ? each.id : null);
+
+/** Reads a published list. Anything malformed is dropped rather than trusted. */
+export function parseShared(value: unknown): SharedBreakpoints | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+  return {
+    lines: records(value.lines).flatMap((group) => {
+      const source = parseSource(group.source);
+      if (!source || sourceKey(source) === "") {
+        return [];
+      }
+      const breakpoints = records(group.breakpoints)
+        .filter((each) => typeof each.line === "number" && each.line > 0)
+        .map((each) => ({
+          line: Number(each.line),
+          enabled: each.enabled !== false,
+          condition: str(each.condition),
+          hitCondition: str(each.hitCondition),
+          id: idOf(each),
+          verified: each.verified === true,
+          message: str(each.message),
+        }));
+      return [{ source, breakpoints }];
+    }),
+    functions: records(value.functions)
+      .filter((each) => typeof each.name === "string" && each.name !== "")
+      .map((each) => ({
+        name: String(each.name),
+        enabled: each.enabled !== false,
+        condition: str(each.condition),
+        id: idOf(each),
+        verified: each.verified === true,
+        message: str(each.message),
+      })),
+    instructions: records(value.instructions)
+      .filter((each) => typeof each.address === "string")
+      .map((each) => ({
+        address: String(each.address),
+        id: idOf(each),
+        verified: each.verified === true,
+        message: str(each.message),
+      })),
+    watchpoints: records(value.watchpoints)
+      .filter((each) => typeof each.dataId === "string")
+      .map((each) => ({
+        dataId: String(each.dataId),
+        label: str(each.label, String(each.dataId)),
+        accessType: each.accessType === "readWrite" ? "readWrite" : "write",
+        id: idOf(each),
+        verified: each.verified === true,
+        message: str(each.message),
+      })),
+  };
+}
 
 /** Keeps the history short enough to render without a virtual list. */
 const MOST_STOPS = 200;
@@ -187,6 +262,7 @@ export function createDebugSession(connection: Connection) {
   const [hits, setHits] = createSignal<ReadonlyMap<number, number>>(new Map());
   const [granularity, setGranularity] = createSignal<Granularity>("line");
   const [core, setCore] = createSignal(false);
+  const [instructions, setInstructions] = createSignal<readonly InstructionBreakpoint[]>([]);
   let stopSeq = 0;
   let outputSeq = 0;
 
@@ -321,7 +397,18 @@ export function createDebugSession(connection: Connection) {
           break;
         case "exited":
         case "terminated":
+        case "microscope/breakpoints": {
+          // Our own publish comes back too; it is what we already have.
+          const self = transport.state();
+          const from = isRecord(body) ? body.client : null;
+          if (!(self.kind === "open" && from === self.hello.client) && isRecord(body)) {
+            adopt(parseShared(body.breakpoints));
+          }
+          break;
+        }
         case "microscope/sessionEnded":
+          // A new session starts with no breakpoints, so the list starts over too.
+          adopt({ lines: [], functions: [], instructions: [], watchpoints: [] });
           setCore(false);
           clearProgramState();
           break;
@@ -332,6 +419,7 @@ export function createDebugSession(connection: Connection) {
     const catchUp = (state: ReturnType<typeof transport.state>) => {
       if (state.kind === "open") {
         setCore(isCoreDump(state.hello.process));
+        adopt(parseShared(state.hello.breakpoints));
       }
       if (state.kind === "open" && state.hello.status === "stopped") {
         onStopped(state.hello.stop).catch(() => {});
@@ -347,10 +435,42 @@ export function createDebugSession(connection: Connection) {
 
   // Breakpoints. The page owns the list; each change resends one source's or kind's set.
 
-  const sendLines = async (key: string) => {
-    const source = sources().get(key);
-    const all = lines().get(key) ?? [];
-    if (!source || !canControl()) {
+  /** Tells the hub, and so every other page, the list as it stands now. */
+  const publish = async () => {
+    if (!canControl()) {
+      return;
+    }
+    flush();
+    const shared: SharedBreakpoints = {
+      lines: [...lines()].flatMap(([key, breakpoints]) => {
+        const source = sources().get(key);
+        return source ? [{ source, breakpoints: [...breakpoints] }] : [];
+      }),
+      functions: [...functions()],
+      instructions: [...instructions()],
+      watchpoints: [...watchpoints()],
+    };
+    await request("microscope/breakpoints", shared);
+  };
+
+  const adopt = (shared: SharedBreakpoints | null) => {
+    if (!shared) {
+      return;
+    }
+    setSources(new Map(shared.lines.map(({ source }) => [sourceKey(source), source])));
+    setLines(
+      new Map(shared.lines.map(({ source, breakpoints }) => [sourceKey(source), breakpoints])),
+    );
+    setFunctions(shared.functions);
+    setInstructions(shared.instructions);
+    setWatchpoints(shared.watchpoints);
+  };
+
+  // Solid applies a signal write at the next flush, not at once, so every sender takes the list
+  // it sends rather than reading back a signal it just set.
+  const sendLines = async (source: Source, all: readonly LineBreakpoint[]) => {
+    const key = sourceKey(source);
+    if (!canControl()) {
       return;
     }
     const active = all.filter((each) => each.enabled);
@@ -372,6 +492,7 @@ export function createDebugSession(connection: Connection) {
         (now.get(key) ?? []).map((each) => bind(each, resultFor(each))),
       ),
     );
+    await publish();
   };
 
   const changeLines = (
@@ -379,9 +500,10 @@ export function createDebugSession(connection: Connection) {
     change: (now: readonly LineBreakpoint[]) => LineBreakpoint[],
   ) => {
     const key = sourceKey(source);
+    const next = change(lines().get(key) ?? []);
     setSources((now) => (now.has(key) ? now : new Map(now).set(key, source)));
-    setLines((now) => new Map(now).set(key, change(now.get(key) ?? [])));
-    sendLines(key).catch((error: unknown) =>
+    setLines((now) => new Map(now).set(key, next));
+    sendLines(source, next).catch((error: unknown) =>
       toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
     );
   };
@@ -400,8 +522,8 @@ export function createDebugSession(connection: Connection) {
         : [...now, { ...freshLine(line), ...change }].toSorted(byLine),
     );
 
-  const sendFunctions = async () => {
-    const active = functions().filter((each) => each.enabled);
+  const sendFunctions = async (all: readonly FunctionBreakpoint[]) => {
+    const active = all.filter((each) => each.enabled);
     const reply = await request("setFunctionBreakpoints", {
       breakpoints: active.map((each) => ({
         name: each.name,
@@ -412,24 +534,46 @@ export function createDebugSession(connection: Connection) {
     const resultFor = (each: FunctionBreakpoint) =>
       answered[active.findIndex((sent) => sent.name === each.name)];
     setFunctions((now) => now.map((each) => bind(each, resultFor(each))));
+    await publish();
   };
 
   const changeFunctions = (
     change: (now: readonly FunctionBreakpoint[]) => FunctionBreakpoint[],
   ) => {
-    setFunctions((now) => change(now));
-    sendFunctions().catch((error: unknown) =>
+    const next = change(functions());
+    setFunctions(next);
+    sendFunctions(next).catch((error: unknown) =>
       toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
     );
   };
 
-  const sendWatchpoints = async () => {
-    const all = watchpoints();
+  const sendWatchpoints = async (all: readonly Watchpoint[]) => {
     const reply = await request("setDataBreakpoints", {
       breakpoints: all.map((each) => ({ dataId: each.dataId, accessType: each.accessType })),
     });
     const answered = answers(reply);
     setWatchpoints((now) => now.map((each, at) => bind(each, answered[at])));
+    await publish();
+  };
+
+  const sendInstructions = async (all: readonly InstructionBreakpoint[]) => {
+    const reply = await request("setInstructionBreakpoints", {
+      breakpoints: all.map((each) => ({ instructionReference: each.address })),
+    });
+    const answered = answers(reply);
+    setInstructions((now) => now.map((each, at) => bind(each, answered[at])));
+    await publish();
+  };
+
+  const toggleInstruction = (address: string) => {
+    const now = instructions();
+    const next = now.some((each) => each.address === address)
+      ? now.filter((each) => each.address !== address)
+      : [...now, { address, id: null, verified: false, message: "" }];
+    setInstructions(next);
+    sendInstructions(next).catch((error: unknown) =>
+      toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
+    );
   };
 
   /** Asks the debugger whether an expression can be watched, then watches it. */
@@ -444,20 +588,18 @@ export function createDebugSession(connection: Connection) {
       throw new DebuggerError("watch", str(body.description, `${expression} cannot be watched`));
     }
     const dataId = body.dataId;
-    setWatchpoints((now) =>
-      now.some((each) => each.dataId === dataId)
-        ? [...now]
-        : [
-            ...now,
-            { dataId, label: expression, accessType, id: null, verified: false, message: "" },
-          ],
-    );
-    await sendWatchpoints();
+    const now = watchpoints();
+    const next = now.some((each) => each.dataId === dataId)
+      ? [...now]
+      : [...now, { dataId, label: expression, accessType, id: null, verified: false, message: "" }];
+    setWatchpoints(next);
+    await sendWatchpoints(next);
   };
 
   const unwatch = (dataId: string) => {
-    setWatchpoints((now) => now.filter((each) => each.dataId !== dataId));
-    sendWatchpoints().catch(() => {});
+    const next = watchpoints().filter((each) => each.dataId !== dataId);
+    setWatchpoints(next);
+    sendWatchpoints(next).catch(() => {});
   };
 
   /** A `breakpoint` event: one bound later, such as when a library it lives in loads. */
@@ -547,6 +689,8 @@ export function createDebugSession(connection: Connection) {
       ),
     removeFunction: (name: string) =>
       changeFunctions((now) => now.filter((each) => each.name !== name)),
+    instructions,
+    toggleInstruction,
     watchpoints,
     watch,
     unwatch,
