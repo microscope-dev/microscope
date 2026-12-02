@@ -1,0 +1,253 @@
+import { createSignal, flush } from "solid-js";
+import { describe, expect, test } from "vitest";
+import { page, userEvent } from "vitest/browser";
+
+import { nextFrame } from "../src/charts/canvas";
+import { type FlameData, frameAt, fromStacks, pathOf, type Stack } from "../src/charts/flame/data";
+import { FlameGraph } from "../src/charts/flame/FlameGraph";
+import { drawFlame, hitTest } from "../src/charts/flame/render";
+import { chartColors } from "../src/charts/theme";
+import { setTheme } from "../src/prefs";
+import { expectAccessible, render, settleTransitions } from "./render";
+
+/** A small deterministic profile, the same on every run. */
+function profile(diff = false): FlameData {
+  const stacks: Stack[] = [
+    { frames: ["main", "serve", "parse_json", "alloc"], weight: 210, base: 140 },
+    { frames: ["main", "serve", "parse_json", "utf8_validate"], weight: 270, base: 260 },
+    { frames: ["main", "serve", "handle", "lock_wait"], weight: 180, base: 60 },
+    { frames: ["main", "serve", "handle", "sql_query"], weight: 150, base: 230 },
+    { frames: ["main", "serve", "hash"], weight: 60, base: 120 },
+    { frames: ["main", "gc", "mark"], weight: 90, base: 90 },
+    { frames: ["main", "gc", "sweep"], weight: 40, base: 100 },
+  ];
+  return fromStacks(diff ? stacks : stacks.map(({ frames, weight }) => ({ frames, weight })));
+}
+
+/** About 50k frames: a wide, deep, uneven tree like a real fleet profile. */
+function large(): FlameData {
+  const stacks: Stack[] = [];
+  // xorshift32 stays in 32-bit integers, so it is exact and the same on every run.
+  let seed = 2_463_534_242;
+  const random = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 4_294_967_296;
+  };
+  while (stacks.length < 8000) {
+    const depth = 3 + Math.floor(random() * 14);
+    const frames = Array.from(
+      { length: depth },
+      (_, at) => `fn_${at}_${Math.floor(random() * (at < 2 ? 4 : 300))}`,
+    );
+    stacks.push({ frames, weight: 1 + Math.floor(random() * 50) });
+  }
+  return fromStacks(stacks);
+}
+
+const graph = (name = "CPU flamegraph") => page.getByRole("application", { name });
+
+async function drawn(): Promise<void> {
+  flush();
+  await expect.poll(() => document.querySelector("canvas")?.dataset.drawn).toBeTruthy();
+  await nextFrame();
+}
+
+function mount(data: FlameData, width = 800) {
+  const [focus, setFocus] = createSignal<string | null>(null);
+  const [query, setQuery] = createSignal("");
+  render(() => (
+    <div style={{ width: `${width}px`, height: "260px" }}>
+      <FlameGraph
+        data={data}
+        label="CPU flamegraph"
+        focus={focus()}
+        onFocus={setFocus}
+        query={query()}
+        onQuery={setQuery}
+      />
+    </div>
+  ));
+  return { focus, setFocus };
+}
+
+/** Clicks the middle of a frame's box, using the same hit test the component uses. */
+async function clickFrame(data: FlameData, frame: number, focus: number) {
+  const element = graph().element() as HTMLCanvasElement;
+  const box = element.getBoundingClientRect();
+  const x0 = data.start[focus] ?? 0;
+  const scale = box.width / (data.total[focus] ?? 1);
+  const x = ((data.start[frame] ?? 0) - x0 + (data.total[frame] ?? 0) / 2) * scale;
+  const y = (data.depth[frame] ?? 0) * 18 + 9;
+  await userEvent.click(graph(), { position: { x, y } });
+  flush();
+}
+
+describe("flamegraph", () => {
+  test("click zooms to a frame, the breadcrumb zooms back out, and the focus is a stack path", async () => {
+    await page.viewport(1000, 700);
+    const data = profile();
+    const { focus } = mount(data);
+    await drawn();
+    const parse = frameAt(data, "main;serve;parse_json");
+    await clickFrame(data, parse, 0);
+    expect(focus()).toBe("main;serve;parse_json");
+    await drawn();
+    expect((graph().element() as HTMLElement).dataset.focus).toBe(String(parse));
+
+    const crumbs = page.getByRole("navigation", { name: "Zoom path" }).getByRole("button");
+    expect(crumbs.elements().map((each) => each.textContent)).toEqual([
+      "all",
+      "main",
+      "serve",
+      "parse_json",
+    ]);
+    await userEvent.click(page.getByRole("button", { name: "serve" }));
+    flush();
+    expect(focus()).toBe("main;serve");
+    await userEvent.click(page.getByRole("button", { name: "all" }));
+    flush();
+    expect(focus()).toBeNull();
+    await expectAccessible();
+  });
+
+  test("a focus path from a URL restores the exact frame, and an unknown one shows the root", async () => {
+    await page.viewport(1000, 700);
+    const data = profile();
+    const { setFocus } = mount(data);
+    setFocus("main;serve;handle;lock_wait");
+    await drawn();
+    expect((graph().element() as HTMLElement).dataset.focus).toBe(
+      String(frameAt(data, "main;serve;handle;lock_wait")),
+    );
+    setFocus("main;nope");
+    await drawn();
+    expect((graph().element() as HTMLElement).dataset.focus).toBe("0");
+  });
+
+  test("search highlights matches and reports their share of samples", async () => {
+    await page.viewport(1000, 700);
+    mount(profile());
+    await drawn();
+    await userEvent.fill(page.getByRole("searchbox", { name: "Search frames" }), "PARSE");
+    flush();
+    // parse_json holds 480 of 1000 samples.
+    expect(document.querySelector("output")?.textContent).toBe("48% of samples match");
+  });
+
+  test("hover shows totals, self, and diff change", async () => {
+    await page.viewport(1000, 700);
+    const data = profile(true);
+    mount(data);
+    await drawn();
+    const lock = frameAt(data, "main;serve;handle;lock_wait");
+    const box = (graph().element() as HTMLElement).getBoundingClientRect();
+    const x =
+      ((data.start[lock] ?? 0) + (data.total[lock] ?? 0) / 2) * (box.width / (data.total[0] ?? 1));
+    await userEvent.hover(graph(), { position: { x, y: 4 * 18 + 9 } });
+    flush();
+    const tip = document.querySelector("[data-diff]");
+    // lock_wait: 180/1000 now vs 60/1000 before is +200%, the strongest regression bucket.
+    expect((tip as HTMLElement | null)?.dataset.diff).toBe("3");
+    expect(tip?.textContent).toContain("lock_wait");
+    expect(tip?.textContent).toContain("total 180 (18%)");
+    expect(tip?.textContent).toContain("+200% vs base");
+  });
+
+  test("keyboard walks the tree, Enter zooms, Escape zooms out", async () => {
+    await page.viewport(1000, 700);
+    const data = profile();
+    const { focus } = mount(data);
+    await drawn();
+    (graph().element() as HTMLElement).focus();
+    flush();
+    const selected = () => Number((graph().element() as HTMLElement).dataset.selected);
+    // Down goes to the widest child: main, serve, then parse_json (480 of serve's 870).
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    flush();
+    expect(pathOf(data, selected())).toBe("main;serve;parse_json");
+    expect(document.querySelector("[aria-live='polite']:not(output)")?.textContent).toBe(
+      "parse_json, total 480 (48%), self 0 (0%)",
+    );
+    // Siblings sort by name: handle, hash, parse_json.
+    await userEvent.keyboard("{ArrowLeft}{ArrowLeft}");
+    flush();
+    expect(pathOf(data, selected())).toBe("main;serve;handle");
+    await userEvent.keyboard("{Enter}");
+    flush();
+    expect(focus()).toBe("main;serve;handle");
+    await userEvent.keyboard("{ArrowRight}");
+    flush();
+    // Outside the zoomed frame there is nothing to move to, so the selection stays.
+    expect(pathOf(data, selected())).toBe("main;serve;handle");
+    await userEvent.keyboard("{Escape}");
+    flush();
+    expect(focus()).toBeNull();
+  });
+
+  test("50k frames render in under 10ms and hit-test in under 0.2ms", () => {
+    const data = large();
+    expect(data.count).toBeGreaterThan(50_000);
+    const canvas = document.createElement("canvas");
+    canvas.width = 2400;
+    canvas.height = 900;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("no 2d context");
+    }
+    const colors = chartColors();
+    const frame = {
+      width: canvas.width,
+      height: canvas.height,
+      dpr: 2,
+      data,
+      focus: 0,
+      orientation: "icicle" as const,
+      rowHeight: 18,
+      scroll: 0,
+      colors,
+      hits: null,
+      hover: -1,
+      selected: -1,
+    };
+    const times: number[] = [];
+    let layout = drawFlame(ctx, frame);
+    for (let run = 0; run < 30; run += 1) {
+      const started = performance.now();
+      layout = drawFlame(ctx, frame);
+      ctx.getImageData(0, 0, 1, 1);
+      times.push(performance.now() - started);
+    }
+    times.sort((a, b) => a - b);
+    const median = times[15] ?? Number.POSITIVE_INFINITY;
+    expect(median, `median ${median.toFixed(2)}ms`).toBeLessThan(10);
+
+    const points = 8000;
+    let found = 0;
+    const started = performance.now();
+    for (let at = 0; at < points; at += 1) {
+      found += hitTest(data, layout, (at * 7.31) % 1200, (at * 3.17) % 300) >= 0 ? 1 : 0;
+    }
+    const each = (performance.now() - started) / points;
+    expect(found).toBeGreaterThan(0);
+    expect(each, `${(each * 1000).toFixed(2)}µs a hit test`).toBeLessThan(0.2);
+  });
+
+  for (const [mode, diff] of [
+    ["standard", false],
+    ["diff", true],
+  ] as const) {
+    for (const theme of ["light", "dark"] as const) {
+      test(`matches the ${mode} ${theme} golden`, async () => {
+        await page.viewport(900, 500);
+        setTheme(theme);
+        await document.fonts.load("11px 'JetBrains Mono'");
+        mount(profile(diff), 640);
+        settleTransitions();
+        await drawn();
+        await expect.element(graph()).toMatchScreenshot(`flame-${mode}-${theme}`);
+      });
+    }
+  }
+});
