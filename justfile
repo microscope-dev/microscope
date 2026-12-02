@@ -64,6 +64,7 @@ lint: deny vet
     cargo fmt --check
     cargo clippy --all-targets --all-features -- -D warnings
     CARGO_PROFILE_RELEASE_INCREMENTAL=true cargo clippy --release --all-targets --all-features -- -D warnings
+    env -u RUSTFLAGS cargo clippy --quiet -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
     cargo check --quiet --manifest-path fuzz/Cargo.toml
     cargo fmt --check --manifest-path sdk/rust-probes/Cargo.toml
     CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo clippy --quiet --manifest-path sdk/rust-probes/Cargo.toml --all-targets --features c -- -D warnings
@@ -219,7 +220,7 @@ docs: docs-deps
 docs-dev: docs-deps
     cd docs && ./node_modules/.bin/vitepress dev .
 
-web HOST="0.0.0.0": web-deps
+web HOST="0.0.0.0": web-deps wasm
     cd web && ./node_modules/.bin/vite --host "$1"
 
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
@@ -239,8 +240,22 @@ agent-dev SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/microscope-
     fi
     exec "${launcher[@]}" ./target/debug/microscope agent run --config /dev/null
 
+[doc("Builds the capture engine the web UI runs in a Worker, into web/generated.")]
 [script]
-web-build: web-deps
+wasm:
+    # The shell's RUSTFLAGS link native code with mold; rust-lld links wasm.
+    unset RUSTFLAGS
+    cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile wasm
+    mkdir -p web/generated
+    cp target/wasm32-unknown-unknown/wasm/microscope_wasm.wasm web/generated/microscope.wasm
+
+[doc("Times a 10 MB capture's open and slices in the engine Worker, in headless Chromium.")]
+wasm-bench: wasm
+    cargo nextest run --cargo-quiet --status-level none -p microscope-wasm --test parity --run-ignored only
+    cd web && WASM_BENCH_CAPTURE="$PWD/../target/wasm-bench/shop-10mb.usprof" ./node_modules/.bin/vitest run --project bench --silent=false
+
+[script]
+web-build: web-deps wasm
     rm -rf build/web-next
     (cd web && ./node_modules/.bin/vite build --logLevel warn --outDir ../build/web-next --emptyOutDir)
     mkdir -p build/web
@@ -261,10 +276,10 @@ web-lint: web-deps
     web/node_modules/.bin/oxfmt --check {{ js_files }}
     cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web
 
-web-test *ARGS: web-lint
+web-test *ARGS: web-lint wasm
     cd web && ./node_modules/.bin/vitest run "$@"
 
-web-watch: web-deps
+web-watch: web-deps wasm
     cd web && ./node_modules/.bin/vitest --project unit --project browser
 
 web-props CASES="10000": web-deps

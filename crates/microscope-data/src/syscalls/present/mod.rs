@@ -1,6 +1,8 @@
 //! Tokenized `strace`-style formatting for syscall entries, returns, and trace events.
 
 pub mod dumps;
+#[cfg(any(target_arch = "wasm32", test))]
+mod linux;
 mod names;
 pub mod sets;
 mod structs;
@@ -18,6 +20,9 @@ use crate::syscalls::{
     Abi, Capture, CaptureState, Errno, EventFlags, Outcome, Pid, ProcessEnd, SyscallEvent,
     TraceEvent,
 };
+#[cfg(target_arch = "wasm32")]
+use linux as libc;
+#[cfg(not(target_arch = "wasm32"))]
 use nix::libc;
 
 use sets::Shape;

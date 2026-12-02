@@ -3,7 +3,6 @@
 //! `DecodeBudget` memory accounting.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::ops::Range;
 
 use foldhash::HashMap;
@@ -121,6 +120,7 @@ const _: () = assert!(size_of::<PageEntry>() == PAGE_ENTRY_LEN);
 const _: () = assert!(size_of::<GroupEntry>() == GROUP_ENTRY_LEN);
 
 mod encodings;
+mod zstd;
 pub use encodings::*;
 
 pub fn compress_stream(raw: &[u8], zstd_level: i32) -> Result<(Codec, Vec<u8>), ObjectError> {
@@ -128,21 +128,7 @@ pub fn compress_stream(raw: &[u8], zstd_level: i32) -> Result<(Codec, Vec<u8>), 
         return Ok((Codec::Raw, raw.to_vec()));
     }
 
-    let compressed = ZSTD_CCTX.with(|cell| {
-        let mut borrow = cell.borrow_mut();
-        let needs_new = borrow.as_ref().is_none_or(|(lvl, _)| *lvl != zstd_level);
-        if needs_new {
-            let c = zstd::bulk::Compressor::new(zstd_level)
-                .map_err(|error| ObjectError::Compression(error.to_string()))?;
-            *borrow = Some((zstd_level, c));
-        }
-        let Some((_, compressor)) = borrow.as_mut() else {
-            return Err(ObjectError::Compression("missing zstd compressor".into()));
-        };
-        compressor
-            .compress(raw)
-            .map_err(|error| ObjectError::Compression(error.to_string()))
-    })?;
+    let compressed = zstd::compress(raw, zstd_level)?;
     if compressed.len() < raw.len() {
         Ok((Codec::Zstd, compressed))
     } else {
@@ -189,11 +175,6 @@ impl DecodeBudget {
     }
 }
 
-thread_local! {
-    static ZSTD_DCTX: RefCell<Option<zstd::bulk::Decompressor<'static>>> = const { RefCell::new(None) };
-    static ZSTD_CCTX: RefCell<Option<(i32, zstd::bulk::Compressor<'static>)>> = const { RefCell::new(None) };
-}
-
 fn decompress_cow_budgeted<'a>(
     codec: Codec,
     stored: &'a [u8],
@@ -217,19 +198,7 @@ fn decompress_cow_budgeted<'a>(
             Ok(Cow::Borrowed(stored))
         }
         Codec::Zstd => {
-            let out = ZSTD_DCTX.with(|cell| {
-                let mut borrow = cell.borrow_mut();
-                let decompressor = if let Some(d) = borrow.as_mut() {
-                    d
-                } else {
-                    let d = zstd::bulk::Decompressor::new()
-                        .map_err(|e| ObjectError::Compression(e.to_string()))?;
-                    borrow.insert(d)
-                };
-                decompressor
-                    .decompress(stored, expected_len)
-                    .map_err(|e| ObjectError::Compression(e.to_string()))
-            })?;
+            let out = zstd::decompress(stored, expected_len)?;
             if out.len() != expected_len {
                 return Err(ObjectError::Layout(
                     "zstd frame length disagrees with uncompressed_len".into(),

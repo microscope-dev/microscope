@@ -3,8 +3,8 @@
 cargo-features = ["profile-rustflags"]
 
 [workspace]
-members = ["crates/microscope-data", "crates/microscope-test-strategies"]
-default-members = [".", "crates/microscope-data", "crates/microscope-test-strategies"]
+members = ["crates/microscope-data", "crates/microscope-test-strategies", "crates/microscope-wasm"]
+default-members = [".", "crates/microscope-data", "crates/microscope-test-strategies", "crates/microscope-wasm"]
 exclude = ["fuzz", "loom", "sdk", "target", "tests/fixtures"]
 resolver = "3"
 
@@ -187,6 +187,13 @@ overflow-checks = true
 rustflags = ["-C", "force-frame-pointers=yes"]
 
 
+
+# The browser's capture engine: small and fast matters more than build time.
+[profile.wasm]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
 
 [profile.profiling]
 inherits = "release"

@@ -71,6 +71,31 @@ export default defineConfig({
           },
         },
       },
+      // `just wasm-bench` only: it needs the 10 MB capture it writes under target/.
+      ...(process.env.WASM_BENCH_CAPTURE
+        ? [
+            {
+              extends: true,
+              server: { fs: { allow: [".."] } },
+              define: {
+                "import.meta.env.WASM_BENCH_CAPTURE": JSON.stringify(
+                  process.env.WASM_BENCH_CAPTURE,
+                ),
+              },
+              test: {
+                name: "bench",
+                include: ["test/bench/*.bench.tsx"],
+                browser: {
+                  enabled: true,
+                  headless: true,
+                  provider: playwright(),
+                  instances: [{ browser: "chromium" as const }],
+                  screenshotFailures: false,
+                },
+              },
+            },
+          ]
+        : []),
     ],
   },
 });

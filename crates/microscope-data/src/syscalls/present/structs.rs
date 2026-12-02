@@ -1,8 +1,8 @@
+use super::libc;
 use crate::syscalls::SyscallEvent;
 use crate::syscalls::blobs;
 use crate::syscalls::sockaddr::SocketAddress;
 use crate::syscalls::specs::{Arg, Count, Direction, Spec, Struct};
-use nix::libc;
 
 use super::{Kind, Tokens, sets};
 

@@ -878,7 +878,7 @@ pub fn pick_best_u64_coding(values: &[u64]) -> (Coding, Vec<u8>) {
     let s_dict = encode_dict_u64(sample);
 
     let score = |raw: &[u8]| -> usize {
-        zstd::bulk::compress(raw, 3).map_or(raw.len(), |c| c.len().min(raw.len()))
+        super::zstd::compressed_len(raw).map_or(raw.len(), |len| len.min(raw.len()))
     };
     let p_sz = score(&s_plain);
     let d_sz = score(&s_delta);
