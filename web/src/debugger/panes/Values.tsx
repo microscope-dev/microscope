@@ -1,0 +1,356 @@
+import { createEffect, createSignal, For, Show } from "solid-js";
+
+import { isRecord } from "../../api";
+import { Button } from "../../ui/Button";
+import { toast } from "../../ui/Toast";
+import type { DebugSession } from "../session";
+import {
+  createRecall,
+  parseScopes,
+  parseValue,
+  parseValues,
+  type Scope,
+  type Value,
+} from "../values";
+import { Rows, ValueRow, ValueTree } from "./ValueTree";
+
+import styles from "../panes.module.css";
+import own from "./ValueTree.module.css";
+
+export interface ValuePaneProps {
+  session: DebugSession;
+  showMemory: (address: string) => void;
+}
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** Assigns through the row's parent list, or by expression for a top-level watch. */
+function assign(session: DebugSession, row: Value, parentRef: number, text: string) {
+  const frame = session.frame();
+  return parentRef > 0
+    ? session.request("setVariable", { variablesReference: parentRef, name: row.name, value: text })
+    : session.request("setExpression", {
+        expression: row.path ?? row.name,
+        value: text,
+        ...(frame ? { frameId: frame.id } : {}),
+      });
+}
+
+/** The selected frame's scopes, refetched at every stop and frame pick. */
+function useScopes(session: DebugSession) {
+  const [scopes, setScopes] = createSignal<Scope[] | null>(null);
+  const [failure, setFailure] = createSignal("");
+  createEffect(
+    () => [session.frame(), session.epoch()] as const,
+    ([frame]) => {
+      setFailure("");
+      if (!frame || session.status() !== "stopped") {
+        setScopes(null);
+        return;
+      }
+      let current = true;
+      session.request("scopes", { frameId: frame.id }).then(
+        (reply) => current && setScopes(parseScopes(reply.body)),
+        (error: unknown) => {
+          if (current) {
+            setScopes([]);
+            setFailure(message(error));
+          }
+        },
+      );
+      return () => {
+        current = false;
+      };
+    },
+  );
+  return { scopes, failure };
+}
+
+function ScopeRows(props: { session: DebugSession; scope: Scope }) {
+  const [rows, setRows] = createSignal<Value[] | null>(null);
+  const [failure, setFailure] = createSignal("");
+  createEffect(
+    () => [props.scope.ref, props.session.epoch()] as const,
+    ([ref]) => {
+      let current = true;
+      const load = async () => {
+        try {
+          const reply = await props.session.request("variables", { variablesReference: ref });
+          if (current) {
+            setRows(parseValues(reply.body));
+            setFailure("");
+          }
+        } catch (error) {
+          if (current) {
+            setFailure(message(error));
+          }
+        }
+      };
+      load().catch(() => {});
+      return () => {
+        current = false;
+      };
+    },
+  );
+  return (
+    <>
+      <Show when={failure()}>
+        <p class={[own.note, styles.error]}>{failure()}</p>
+      </Show>
+      <Show when={rows()}>
+        {(list) => (
+          <Show
+            when={list().length > 0}
+            fallback={<p class={[own.note, styles.subtle]}>None here.</p>}
+          >
+            <Rows rows={list()} parent={props.scope.name} parentRef={props.scope.ref} depth={0} />
+          </Show>
+        )}
+      </Show>
+    </>
+  );
+}
+
+/** One scope under a heading. Costly scopes, such as statics, load only when opened. */
+function ScopeSection(props: { session: DebugSession; scope: Scope }) {
+  const [open, setOpen] = createSignal(!props.scope.expensive);
+  return (
+    <section aria-label={props.scope.name}>
+      <h3 class={own.section}>
+        <button
+          type="button"
+          class={own.twist}
+          aria-expanded={open() ? "true" : "false"}
+          onClick={() => setOpen((now) => !now)}
+        >
+          {open() ? "▾" : "▸"}
+        </button>
+        {props.scope.name}
+      </h3>
+      <Show when={open()}>
+        <ScopeRows session={props.session} scope={props.scope} />
+      </Show>
+    </section>
+  );
+}
+
+function notStopped(session: DebugSession) {
+  return session.status() === "running"
+    ? "The program is running. Pause it to read values."
+    : "Values show when the program stops.";
+}
+
+export function VariablesPane(props: ValuePaneProps) {
+  const s = props.session;
+  const recall = createRecall();
+  const { scopes, failure } = useScopes(s);
+  return (
+    <div class={styles.pane}>
+      <div class={styles.scroll}>
+        <Show when={scopes()} fallback={<p class={styles.empty}>{notStopped(s)}</p>}>
+          {(list) => (
+            <ValueTree
+              label="Variables"
+              session={s}
+              recall={recall}
+              set={(row, parentRef, text) => assign(s, row, parentRef, text)}
+              showMemory={props.showMemory}
+            >
+              <Show when={failure()}>
+                <p class={[styles.empty, styles.error]}>{failure()}</p>
+              </Show>
+              <For each={list().filter((each) => !each.registers && each.ref > 0)}>
+                {(scope) => <ScopeSection session={s} scope={scope} />}
+              </For>
+            </ValueTree>
+          )}
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+export function RegistersPane(props: ValuePaneProps) {
+  const s = props.session;
+  const recall = createRecall();
+  const { scopes, failure } = useScopes(s);
+  const registers = () => scopes()?.find((each) => each.registers) ?? null;
+  return (
+    <div class={styles.pane}>
+      <div class={styles.scroll}>
+        <Show when={scopes()} fallback={<p class={styles.empty}>{notStopped(s)}</p>}>
+          <Show
+            when={registers()}
+            fallback={
+              <p class={styles.empty}>{failure() || "This frame has no registers to show."}</p>
+            }
+          >
+            {(scope) => (
+              <ValueTree
+                label="Registers"
+                session={s}
+                recall={recall}
+                set={(row, parentRef, text) => assign(s, row, parentRef, text)}
+                showMemory={props.showMemory}
+              >
+                <ScopeRows session={s} scope={scope()} />
+              </ValueTree>
+            )}
+          </Show>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+interface Watched {
+  expression: string;
+  value: Value | null;
+  error: string;
+}
+
+export function WatchPane(props: ValuePaneProps) {
+  const s = props.session;
+  const recall = createRecall();
+  const [results, setResults] = createSignal<ReadonlyMap<string, Watched>>(new Map());
+
+  createEffect(
+    () => [s.watches(), s.frame(), s.epoch()] as const,
+    ([list, frame]) => {
+      if (!frame || s.status() !== "stopped") {
+        setResults(new Map());
+        return;
+      }
+      let current = true;
+      const evaluate = async (expression: string): Promise<Watched> => {
+        try {
+          const reply = await s.request("evaluate", {
+            expression,
+            frameId: frame.id,
+            context: "watch",
+          });
+          const body = isRecord(reply.body) ? reply.body : {};
+          return { expression, value: parseValue(body, expression), error: "" };
+        } catch (error) {
+          return { expression, value: null, error: message(error) };
+        }
+      };
+      const load = async () => {
+        const all = await Promise.all(list.map((each) => evaluate(each)));
+        if (current) {
+          setResults(new Map(all.map((each) => [each.expression, each])));
+        }
+      };
+      load().catch(() => {});
+      return () => {
+        current = false;
+      };
+    },
+  );
+
+  const add = (event: SubmitEvent) => {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const text = new FormData(form).get("expression");
+    if (typeof text === "string" && text.trim() !== "") {
+      s.addWatch(text);
+      form.reset();
+    }
+  };
+
+  const blank = (expression: string): Value => ({
+    name: expression,
+    value: s.status() === "stopped" ? "…" : "",
+    type: "",
+    ref: 0,
+    named: null,
+    indexed: null,
+    path: expression,
+    memory: null,
+    readOnly: true,
+  });
+
+  const stopOnChange = (expression: string) => {
+    s.watch(expression).then(
+      () => toast({ message: `Stopping when ${expression} changes`, tone: "ok" }),
+      (error: unknown) => toast({ message: message(error), tone: "err" }),
+    );
+  };
+
+  return (
+    <div class={styles.pane}>
+      <form class={styles.toolbar} onSubmit={add}>
+        <input
+          class={[styles.input, styles.grow]}
+          name="expression"
+          aria-label="Watch expression"
+          placeholder="Add an expression, such as record->inner.count"
+          autocomplete="off"
+        />
+        <Button type="submit">Add</Button>
+      </form>
+      <div class={styles.scroll}>
+        <Show
+          when={s.watches().length > 0}
+          fallback={<p class={styles.empty}>Watch expressions show here at every stop.</p>}
+        >
+          <ValueTree
+            label="Watch"
+            session={s}
+            recall={recall}
+            set={(row, parentRef, text) => assign(s, row, parentRef, text)}
+            showMemory={props.showMemory}
+          >
+            <ul class={own.list}>
+              <For each={s.watches()}>
+                {(expression) => {
+                  const result = () => results().get(expression);
+                  return (
+                    <ValueRow
+                      row={result()?.value ?? blank(expression)}
+                      id={`watch/${expression}`}
+                      parentRef={0}
+                      depth={0}
+                      error={result()?.error || undefined}
+                      actions={
+                        <>
+                          <Show
+                            when={
+                              s.canControl() &&
+                              !s.core() &&
+                              result()?.value?.memory !== null &&
+                              result()?.value !== undefined
+                            }
+                          >
+                            <button
+                              type="button"
+                              class={own.action}
+                              aria-label={`Stop when ${expression} changes`}
+                              title="Stop when it changes"
+                              onClick={() => stopOnChange(expression)}
+                            >
+                              Stop
+                            </button>
+                          </Show>
+                          <button
+                            type="button"
+                            class={own.action}
+                            aria-label={`Remove ${expression}`}
+                            title="Remove"
+                            onClick={() => s.removeWatch(expression)}
+                          >
+                            ✕
+                          </button>
+                        </>
+                      }
+                    />
+                  );
+                }}
+              </For>
+            </ul>
+          </ValueTree>
+        </Show>
+      </div>
+    </div>
+  );
+}

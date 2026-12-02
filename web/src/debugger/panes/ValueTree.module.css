@@ -1,0 +1,155 @@
+.tree {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-code);
+}
+
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: minmax(8ch, 2fr) minmax(4ch, 1fr) minmax(8ch, 3fr) minmax(76px, auto);
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--row-h);
+  padding: 0 var(--space-2);
+}
+
+.row > * {
+  min-width: 0;
+}
+
+.item > .row:hover {
+  background: var(--bg-hover);
+}
+
+.head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  font-family: var(--font-ui);
+  font-size: 0.85em;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.twist {
+  flex: none;
+  width: 1.4em;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.type,
+.value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.value {
+  color: var(--ink-primary);
+  text-align: left;
+}
+
+.editable {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: text;
+}
+
+.changed {
+  border-radius: var(--radius-sm);
+  background: var(--status-warn-bg);
+  color: var(--status-warn);
+}
+
+.edit {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.plot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+}
+
+.spark {
+  width: 40px;
+  height: 14px;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.actions {
+  display: flex;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.action {
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  font: inherit;
+  font-family: var(--font-ui);
+  font-size: 0.8em;
+  cursor: pointer;
+}
+
+.action:hover {
+  color: var(--ink-primary);
+}
+
+.note {
+  margin: 0;
+  padding: 2px var(--space-2);
+  font-family: var(--font-ui);
+}
+
+.more {
+  margin: 2px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-family: var(--font-ui);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.section {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sunken);
+  color: var(--ink-muted);
+  font-family: var(--font-ui);
+  font-size: 0.85em;
+  font-weight: 600;
+}

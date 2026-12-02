@@ -119,12 +119,50 @@ const freshLine = (line: number): LineBreakpoint => ({
 
 const byLine = (a: LineBreakpoint, b: LineBreakpoint) => a.line - b.line;
 
+/** A signal or exception filter, as the debugger offers it in its capabilities. */
+export interface ExceptionFilter {
+  filter: string;
+  label: string;
+  description: string;
+  default: boolean;
+  supportsCondition: boolean;
+  conditionDescription: string;
+}
+
+/** What a page chose for one filter. */
+export interface ExceptionChoice {
+  filter: string;
+  enabled: boolean;
+  condition: string;
+  verified: boolean;
+  message: string;
+}
+
+export function parseFilters(capabilities: unknown): ExceptionFilter[] {
+  const list =
+    isRecord(capabilities) && Array.isArray(capabilities.exceptionBreakpointFilters)
+      ? capabilities.exceptionBreakpointFilters
+      : [];
+  return list
+    .filter((each) => isRecord(each) && typeof each.filter === "string")
+    .map((each) => ({
+      filter: String(each.filter),
+      label: str(each.label, String(each.filter)),
+      description: str(each.description),
+      default: each.default === true,
+      supportsCondition: each.supportsCondition === true,
+      conditionDescription: str(each.conditionDescription),
+    }));
+}
+
 /** The breakpoint list the hub keeps for the session, as a controller's page last published it. */
 export interface SharedBreakpoints {
   lines: { source: Source; breakpoints: LineBreakpoint[] }[];
   functions: FunctionBreakpoint[];
   instructions: InstructionBreakpoint[];
   watchpoints: Watchpoint[];
+  /** Null until someone changes a filter: the debugger's defaults apply. */
+  exceptions: ExceptionChoice[] | null;
 }
 
 const records = (value: unknown): Record<string, unknown>[] =>
@@ -184,7 +222,29 @@ export function parseShared(value: unknown): SharedBreakpoints | null {
         verified: each.verified === true,
         message: str(each.message),
       })),
+    exceptions: Array.isArray(value.exceptions)
+      ? records(value.exceptions)
+          .filter((each) => typeof each.filter === "string")
+          .map((each) => ({
+            filter: String(each.filter),
+            enabled: each.enabled === true,
+            condition: str(each.condition),
+            verified: each.verified !== false,
+            message: str(each.message),
+          }))
+      : null,
   };
+}
+
+const WATCH_KEY = "microscope.debug.watch";
+
+function loadWatches(): string[] {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(WATCH_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved.filter((each) => typeof each === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Keeps the history short enough to render without a virtual list. */
@@ -263,6 +323,10 @@ export function createDebugSession(connection: Connection) {
   const [granularity, setGranularity] = createSignal<Granularity>("line");
   const [core, setCore] = createSignal(false);
   const [instructions, setInstructions] = createSignal<readonly InstructionBreakpoint[]>([]);
+  const [exceptions, setExceptions] = createSignal<readonly ExceptionChoice[] | null>(null);
+  const [watches, setWatches] = createSignal<readonly string[]>(loadWatches());
+  // Every ask moves the Memory pane, even to the address it already shows.
+  const [memoryAt, setMemoryAt] = createSignal("", { equals: false });
   let stopSeq = 0;
   let outputSeq = 0;
 
@@ -377,7 +441,9 @@ export function createDebugSession(connection: Connection) {
           setCore(isCoreDump(body));
           setEpoch((now) => now + 1);
           break;
+        // An assignment from any page changes what every value pane shows.
         case "continued":
+        case "invalidated":
           setEpoch((now) => now + 1);
           break;
         case "thread":
@@ -408,7 +474,7 @@ export function createDebugSession(connection: Connection) {
         }
         case "microscope/sessionEnded":
           // A new session starts with no breakpoints, so the list starts over too.
-          adopt({ lines: [], functions: [], instructions: [], watchpoints: [] });
+          adopt({ lines: [], functions: [], instructions: [], watchpoints: [], exceptions: null });
           setCore(false);
           clearProgramState();
           break;
@@ -449,6 +515,7 @@ export function createDebugSession(connection: Connection) {
       functions: [...functions()],
       instructions: [...instructions()],
       watchpoints: [...watchpoints()],
+      exceptions: exceptions() === null ? null : [...(exceptions() ?? [])],
     };
     await request("microscope/breakpoints", shared);
   };
@@ -464,6 +531,66 @@ export function createDebugSession(connection: Connection) {
     setFunctions(shared.functions);
     setInstructions(shared.instructions);
     setWatchpoints(shared.watchpoints);
+    setExceptions(shared.exceptions);
+  };
+
+  const filters = (): ExceptionFilter[] => {
+    const state = connection.state();
+    return state.kind === "open" ? parseFilters(state.hello.capabilities) : [];
+  };
+
+  /** The choices in force: the page's own, or the debugger's defaults. */
+  const exceptionChoices = (): readonly ExceptionChoice[] =>
+    exceptions() ??
+    filters().map((each) => ({
+      filter: each.filter,
+      enabled: each.default,
+      condition: "",
+      verified: true,
+      message: "",
+    }));
+
+  const sendExceptions = async (all: readonly ExceptionChoice[]) => {
+    const active = all.filter((each) => each.enabled);
+    const reply = await request("setExceptionBreakpoints", {
+      filters: [],
+      filterOptions: active.map((each) => ({
+        filterId: each.filter,
+        ...(each.condition ? { condition: each.condition } : {}),
+      })),
+    });
+    const answered = answers(reply);
+    setExceptions(
+      all.map((each) => {
+        const result = answered[active.findIndex((sent) => sent.filter === each.filter)];
+        return isRecord(result)
+          ? { ...each, verified: result.verified !== false, message: str(result.message) }
+          : { ...each, verified: true, message: "" };
+      }),
+    );
+    await publish();
+  };
+
+  const editException = (filter: string, change: Partial<ExceptionChoice>) => {
+    const next = [...exceptionChoices()];
+    const at = next.findIndex((each) => each.filter === filter);
+    const found = next[at];
+    if (found) {
+      next[at] = { ...found, ...change };
+    }
+    setExceptions(next);
+    sendExceptions(next).catch((error: unknown) =>
+      toast({ message: error instanceof Error ? error.message : String(error), tone: "err" }),
+    );
+  };
+
+  const saveWatches = (next: readonly string[]) => {
+    setWatches(next);
+    try {
+      localStorage.setItem(WATCH_KEY, JSON.stringify(next));
+    } catch {
+      // A private window may refuse storage; the list still lasts the page.
+    }
   };
 
   // Solid applies a signal write at the next flush, not at once, so every sender takes the list
@@ -691,6 +818,21 @@ export function createDebugSession(connection: Connection) {
       changeFunctions((now) => now.filter((each) => each.name !== name)),
     instructions,
     toggleInstruction,
+    filters,
+    exceptionChoices,
+    editException,
+    watches,
+    addWatch: (expression: string) => {
+      const trimmed = expression.trim();
+      if (trimmed !== "" && !watches().includes(trimmed)) {
+        saveWatches([...watches(), trimmed]);
+      }
+    },
+    removeWatch: (expression: string) =>
+      saveWatches(watches().filter((each) => each !== expression)),
+    /** Where the Memory pane looks: an address or an expression. */
+    memoryAt,
+    setMemoryAt,
     watchpoints,
     watch,
     unwatch,

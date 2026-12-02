@@ -1,0 +1,411 @@
+import type { JSX } from "@solidjs/web";
+import {
+  createContext,
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Show,
+  useContext,
+} from "solid-js";
+
+import type { DebugSession } from "../session";
+import { parseValues, type Recall, type Value } from "../values";
+
+import styles from "../panes.module.css";
+import own from "./ValueTree.module.css";
+
+/** Children load this many at a time; arrays of a million elements page in on request. */
+export const PAGE = 100;
+
+export interface TreeHost {
+  session: DebugSession;
+  recall: Recall;
+  /** Assigns a value; rejects with the debugger's reason. */
+  set?: ((row: Value, parentRef: number, text: string) => Promise<unknown>) | undefined;
+  showMemory?: ((address: string) => void) | undefined;
+}
+
+interface Tree extends TreeHost {
+  isOpen(key: string): boolean;
+  toggle(key: string): void;
+}
+
+const TreeContext = createContext<Tree | null>(null);
+
+function useTree(): Tree {
+  const tree = useContext(TreeContext);
+  if (!tree) {
+    throw new Error("value rows need a tree");
+  }
+  return tree;
+}
+
+/** Name | Type | Value | Plot. Open rows stay open across stops, so a deep value is followed. */
+export function ValueTree(props: TreeHost & { label: string; children: JSX.Element }) {
+  const [open, setOpen] = createSignal<ReadonlySet<string>>(new Set());
+  const tree: Tree = {
+    get session() {
+      return props.session;
+    },
+    get recall() {
+      return props.recall;
+    },
+    get set() {
+      return props.set;
+    },
+    get showMemory() {
+      return props.showMemory;
+    },
+    isOpen: (key) => open().has(key),
+    toggle: (key) =>
+      setOpen((now) => {
+        const next = new Set(now);
+        if (!next.delete(key)) {
+          next.add(key);
+        }
+        return next;
+      }),
+  };
+  return (
+    <TreeContext value={tree}>
+      <div class={own.tree} role="group" aria-label={props.label}>
+        <div class={[own.row, own.head]} aria-hidden="true">
+          <span>Name</span>
+          <span>Type</span>
+          <span>Value</span>
+          <span>Plot</span>
+        </div>
+        {props.children}
+      </div>
+    </TreeContext>
+  );
+}
+
+/** Rows that share a parent; names repeat for shadowed locals, so each gets its occurrence. */
+export function Rows(props: {
+  rows: readonly Value[];
+  parent: string;
+  parentRef: number;
+  depth: number;
+}) {
+  const items = createMemo(() => {
+    const seen = new Map<string, number>();
+    return props.rows.map((row) => {
+      const occurrence = (seen.get(row.name) ?? 0) + 1;
+      seen.set(row.name, occurrence);
+      return { key: `${props.parent}/${row.name}~${occurrence}`, row };
+    });
+  });
+  return (
+    <ul class={own.list}>
+      <For each={items()} keyed={(item) => item.key}>
+        {(item) => (
+          <ValueRow
+            row={item().row}
+            id={item().key}
+            parentRef={props.parentRef}
+            depth={props.depth}
+          />
+        )}
+      </For>
+    </ul>
+  );
+}
+
+export function ValueRow(props: {
+  row: Value;
+  id: string;
+  parentRef: number;
+  depth: number;
+  /** Shown in place of the value, such as why a watch expression failed. */
+  error?: string | undefined;
+  actions?: JSX.Element;
+}) {
+  const tree = useTree();
+  const open = () => props.row.ref > 0 && tree.isOpen(props.id);
+  const stop = () => tree.session.stops()[0]?.seq ?? 0;
+  const was = createMemo(() =>
+    props.error ? undefined : tree.recall.note(stop(), props.id, props.row.value),
+  );
+  const changed = () => was() !== undefined && was() !== props.row.value;
+  // The history grows when the row is noted, so it is read after `was`.
+  const points = createMemo(() => {
+    was();
+    return tree.recall.points(props.id);
+  });
+  const indent = () => ({ "padding-left": `calc(${props.depth} * var(--space-3))` });
+  const editable = () =>
+    tree.set !== undefined &&
+    !props.row.readOnly &&
+    !props.error &&
+    tree.session.canControl() &&
+    !tree.session.core() &&
+    tree.session.status() === "stopped";
+
+  return (
+    <li class={own.item}>
+      <div class={own.row}>
+        <span class={own.name} style={indent()}>
+          <Show when={props.row.ref > 0} fallback={<span class={own.twist} />}>
+            <button
+              type="button"
+              class={own.twist}
+              aria-label={`${open() ? "Close" : "Open"} ${props.row.name}`}
+              aria-expanded={open() ? "true" : "false"}
+              onClick={() => tree.toggle(props.id)}
+            >
+              {open() ? "▾" : "▸"}
+            </button>
+          </Show>
+          <span class={styles.grow} title={props.row.path ?? props.row.name}>
+            {props.row.name}
+          </span>
+        </span>
+        <span class={[own.type, styles.subtle]} title={props.row.type}>
+          {props.row.type}
+        </span>
+        <Show
+          when={!props.error}
+          fallback={
+            <span class={[own.value, styles.error]} title={props.error}>
+              {props.error}
+            </span>
+          }
+        >
+          <ValueText
+            row={props.row}
+            parentRef={props.parentRef}
+            editable={editable()}
+            changed={changed()}
+            was={was()}
+          />
+        </Show>
+        <span class={own.plot}>
+          <Sparkline points={points()} />
+          <span class={own.actions}>
+            <Show when={props.row.memory !== null && tree.showMemory}>
+              <button
+                type="button"
+                class={own.action}
+                aria-label={`Memory of ${props.row.name}`}
+                title="Show in Memory"
+                onClick={() => tree.showMemory?.(props.row.memory ?? "")}
+              >
+                Memory
+              </button>
+            </Show>
+            {props.actions}
+          </span>
+        </span>
+      </div>
+      <Show when={open()}>
+        <Children parent={props.row} id={props.id} depth={props.depth + 1} />
+      </Show>
+    </li>
+  );
+}
+
+function ValueText(props: {
+  row: Value;
+  parentRef: number;
+  editable: boolean;
+  changed: boolean;
+  was: string | undefined;
+}) {
+  const tree = useTree();
+  const [editing, setEditing] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    const input = new FormData(event.currentTarget as HTMLFormElement).get("value");
+    if (typeof input !== "string" || input.trim() === "" || !tree.set) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    tree
+      .set(props.row, props.parentRef, input.trim())
+      .then(
+        () => setEditing(false),
+        (failure: unknown) =>
+          setError(failure instanceof Error ? failure.message : String(failure)),
+      )
+      .finally(() => setBusy(false));
+  };
+  const cancel = () => {
+    setEditing(false);
+    setError("");
+  };
+  const title = () =>
+    [props.changed ? `was ${props.was}` : "", props.editable ? "Double-click to change" : ""]
+      .filter(Boolean)
+      .join("\n") || props.row.value;
+
+  return (
+    <Show
+      when={editing()}
+      fallback={
+        <Show
+          when={props.editable}
+          fallback={
+            <span class={[own.value, { [own.changed ?? ""]: props.changed }]} title={title()}>
+              {props.row.value}
+            </span>
+          }
+        >
+          <button
+            type="button"
+            class={[own.value, own.editable, { [own.changed ?? ""]: props.changed }]}
+            aria-label={`${props.row.name} = ${props.row.value}. Press Enter to change it`}
+            title={title()}
+            onDblClick={() => setEditing(true)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === "F2") {
+                event.preventDefault();
+                setEditing(true);
+              }
+            }}
+          >
+            {props.row.value}
+          </button>
+        </Show>
+      }
+    >
+      <form class={own.edit} onSubmit={submit}>
+        <input
+          class={styles.input}
+          name="value"
+          aria-label={`New value of ${props.row.name}`}
+          aria-invalid={error() ? "true" : undefined}
+          value={props.row.value}
+          disabled={busy()}
+          ref={(node) => queueMicrotask(() => node.select())}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              cancel();
+            }
+          }}
+          onBlur={() => {
+            if (!error() && !busy()) {
+              cancel();
+            }
+          }}
+        />
+        <Show when={error()}>
+          <span class={styles.error} role="alert">
+            {error()}
+          </span>
+        </Show>
+      </form>
+    </Show>
+  );
+}
+
+function Sparkline(props: { points: readonly number[] }) {
+  const path = createMemo(() => {
+    const points = props.points;
+    if (points.length < 2) {
+      return "";
+    }
+    const low = Math.min(...points);
+    const high = Math.max(...points);
+    const span = high - low || 1;
+    const step = 60 / (points.length - 1);
+    return points
+      .map(
+        (each, at) => `${(at * step).toFixed(1)},${(14 - ((each - low) / span) * 12).toFixed(1)}`,
+      )
+      .join(" ");
+  });
+  return (
+    <Show when={path() !== ""}>
+      <svg
+        class={own.spark}
+        viewBox="0 0 60 16"
+        aria-hidden="true"
+        data-points={props.points.length}
+      >
+        <polyline points={path()} />
+      </svg>
+    </Show>
+  );
+}
+
+/** A value's children, a page at a time, fetched again at every stop while it is open. */
+function Children(props: { parent: Value; id: string; depth: number }) {
+  const tree = useTree();
+  const [pages, setPages] = createSignal(1);
+  const [rows, setRows] = createSignal<Value[] | null>(null);
+  const [failure, setFailure] = createSignal("");
+  const total = () =>
+    props.parent.indexed !== null || props.parent.named !== null
+      ? (props.parent.indexed ?? 0) + (props.parent.named ?? 0)
+      : null;
+
+  createEffect(
+    () => [props.parent.ref, pages(), tree.session.epoch()] as const,
+    ([ref, shown]) => {
+      let current = true;
+      const count = shown * PAGE;
+      const load = async () => {
+        try {
+          const reply = await tree.session.request("variables", {
+            variablesReference: ref,
+            start: 0,
+            count,
+          });
+          if (current) {
+            setRows(parseValues(reply.body));
+            setFailure("");
+          }
+        } catch (error) {
+          if (current) {
+            setFailure(error instanceof Error ? error.message : String(error));
+          }
+        }
+      };
+      load().catch(() => {});
+      return () => {
+        current = false;
+      };
+    },
+  );
+
+  const more = () => {
+    const all = total();
+    const have = rows()?.length ?? 0;
+    return all !== null && have < all ? Math.min(PAGE, all - have) : 0;
+  };
+
+  return (
+    <>
+      <Show when={failure()}>
+        <p
+          class={[own.note, styles.error]}
+          style={{ "padding-left": `calc(${props.depth} * var(--space-3))` }}
+        >
+          {failure()}
+        </p>
+      </Show>
+      <Show when={rows()} fallback={<p class={[own.note, styles.subtle]}>Loading…</p>}>
+        {(list) => (
+          <Rows rows={list()} parent={props.id} parentRef={props.parent.ref} depth={props.depth} />
+        )}
+      </Show>
+      <Show when={more() > 0}>
+        <button
+          type="button"
+          class={own.more}
+          style={{ "margin-left": `calc(${props.depth} * var(--space-3) + var(--space-4))` }}
+          onClick={() => setPages((now) => now + 1)}
+        >
+          Show {more()} more of {total()?.toLocaleString()}
+        </button>
+      </Show>
+    </>
+  );
+}

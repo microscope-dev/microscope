@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createEffect, onSettled, Show, untrack } from "solid-js";
 
-import { createDock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
+import { createDock, type Dock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
 import { AppPage } from "../pages/Placeholder";
 import { useRuntime } from "../runtime";
@@ -13,9 +13,13 @@ import { useQuery } from "../useQuery";
 import { useLocalConnection } from "./connection";
 import { ConnectionBar } from "./ConnectionBar";
 import { BreakpointsPane } from "./panes/Breakpoints";
+import { ConsolePane } from "./panes/Console";
 import { DisassemblyPane } from "./panes/Disassembly";
 import { CallStack, Output, RunToolbar, Stops, Tasks, Threads } from "./panes/Execution";
+import { MemoryPane } from "./panes/Memory";
+import { ModulesPane, SignalsPane } from "./panes/Program";
 import { type Focus, SourcePane } from "./panes/Source";
+import { RegistersPane, VariablesPane, WatchPane } from "./panes/Values";
 import { createDebugSession, type DebugSession } from "./session";
 
 import pages from "../pages/pages.module.css";
@@ -42,19 +46,21 @@ function panes(
   session: DebugSession,
   focus: () => Focus,
   setFocus: (next: Focus) => void,
+  showMemory: (address: string) => void,
 ): PaneSpec[] {
+  const values = { session, showMemory };
   return [
     of("source", "Source", () => (
       <SourcePane session={session} focus={focus} setFocus={setFocus} />
     )),
     of("disassembly", "Disassembly", () => <DisassemblyPane session={session} />),
-    of("console", "Console", later("Console")),
+    of("console", "Console", () => <ConsolePane session={session} />),
     of("output", "Output", () => <Output session={session} />),
-    of("variables", "Variables", later("Variables")),
-    of("watch", "Watch", later("Watch")),
+    of("variables", "Variables", () => <VariablesPane {...values} />),
+    of("watch", "Watch", () => <WatchPane {...values} />),
     of("drawings", "Drawings", later("Drawings")),
-    of("memory", "Memory", later("Memory")),
-    of("registers", "Registers", later("Registers")),
+    of("memory", "Memory", () => <MemoryPane session={session} />),
+    of("registers", "Registers", () => <RegistersPane {...values} />),
     of("stack", "Call Stack", () => <CallStack session={session} />),
     of("stops", "Stops", () => <Stops session={session} />),
     of("threads", "Threads", () => <Threads session={session} />),
@@ -62,6 +68,8 @@ function panes(
     of("breakpoints", "Breakpoints", () => (
       <BreakpointsPane session={session} setFocus={setFocus} />
     )),
+    of("signals", "Signals", () => <SignalsPane session={session} />),
+    of("modules", "Modules", () => <ModulesPane session={session} />),
   ];
 }
 
@@ -82,7 +90,10 @@ export const DEBUG_PRESETS: readonly Preset[] = [
           group(["variables", "watch"]),
           group(["drawings", "memory", "registers"]),
         ]),
-        split("column", [group(["stack", "stops"]), group(["threads", "tasks", "breakpoints"])]),
+        split("column", [
+          group(["stack", "stops"]),
+          group(["threads", "tasks", "breakpoints", "signals", "modules"]),
+        ]),
       ],
       [0.3, 0.42, 0.28],
     ),
@@ -102,7 +113,10 @@ export const DEBUG_PRESETS: readonly Preset[] = [
           group(["registers", "variables", "watch"]),
           group(["memory", "drawings"]),
         ]),
-        split("column", [group(["stack", "stops"]), group(["threads", "tasks", "breakpoints"])]),
+        split("column", [
+          group(["stack", "stops"]),
+          group(["threads", "tasks", "breakpoints", "signals", "modules"]),
+        ]),
       ],
       [0.36, 0.38, 0.26],
     ),
@@ -120,7 +134,7 @@ export const DEBUG_PRESETS: readonly Preset[] = [
         ),
         split("column", [
           group(["variables", "watch", "drawings", "memory", "registers"]),
-          group(["stack", "stops", "threads", "tasks", "breakpoints"]),
+          group(["stack", "stops", "threads", "tasks", "breakpoints", "signals", "modules"]),
         ]),
       ],
       [0.6, 0.4],
@@ -213,9 +227,15 @@ function LocalDebugger(props: { title: string; role: "control" | "view" | null }
       setFocus({ src: now.frame.source?.path ?? "", line: now.frame.line });
     },
   );
-  const dock = createDock({
+  // The dock is made below; Mem buttons only run after it exists.
+  let dock: Dock | undefined;
+  const showMemory = (address: string) => {
+    session.setMemoryAt(address);
+    dock?.show("memory");
+  };
+  dock = createDock({
     workspace: "debugger",
-    panes: panes(session, focus, setFocus),
+    panes: panes(session, focus, setFocus, showMemory),
     presets: DEBUG_PRESETS,
   });
   runKeys(session);

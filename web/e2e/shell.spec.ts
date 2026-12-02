@@ -176,9 +176,9 @@ test.describe("local mode", () => {
     await expect(drawer.getByRole("heading", { name: "Debug" })).toBeVisible();
     await expect(drawer.getByRole("region", { name: "Settings" })).toBeVisible();
     await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Profiler"]);
-    await expect(drawer.getByRole("button", { name: /Sign|Account|Organizations/u })).toHaveCount(
-      0,
-    );
+    await expect(
+      drawer.getByRole("button", { name: /^(Sign (in|up|out)|Account|Organizations)/u }),
+    ).toHaveCount(0);
     await expectAccessible(page);
 
     // The drawer is taller than a phone, so its last item must be reachable by scrolling.
