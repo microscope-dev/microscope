@@ -31,6 +31,8 @@ const LocalProfiler = lazy(() => import("./profiler/Workspace"), { export: "Loca
 const CloudCapture = lazy(() => import("./profiler/Workspace"), { export: "CloudCapture" });
 const MachinesPage = lazy(() => import("./machines/List"), { export: "MachinesPage" });
 const MachinePage = lazy(() => import("./machines/Detail"), { export: "MachinePage" });
+const AddMachinePage = lazy(() => import("./machines/Add"), { export: "AddPage" });
+const KeysPage = lazy(() => import("./machines/Keys"), { export: "KeysPage" });
 
 function CloudCapturePage() {
   const params = useParams<{ id: string }>();
@@ -116,8 +118,8 @@ export const routes = defineRoutes([
   { path: "/app/profiler/local", component: LocalProfiler },
 
   { path: "/app/machines", component: MachinesPage },
-  { path: "/app/machines/add", component: page("Add a machine", 8) },
-  { path: "/app/machines/keys", component: page("Enrollment keys", 8) },
+  { path: "/app/machines/add", component: AddMachinePage },
+  { path: "/app/machines/keys", component: KeysPage },
   { path: "/app/machines/:id", component: MachineDetail },
 
   { path: "/app/orgs", component: OrgsPage },

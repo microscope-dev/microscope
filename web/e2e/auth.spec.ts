@@ -347,10 +347,11 @@ test.describe("without email", () => {
   });
 
   test("the top bar's Sign in link comes back to the page", async ({ page, cloud }) => {
-    await page.goto(`${cloud.origin}/app/machines?owner=acme`);
+    // The Profiler hub is open to everyone; Machines sends a signed-out visitor to sign in itself.
+    await page.goto(`${cloud.origin}/app/profiler?range=15m`);
     await page.getByRole("link", { name: "Sign in" }).click();
     await expect(page).toHaveURL(
-      `${cloud.origin}/app/login?next=${encodeURIComponent("/app/machines?owner=acme")}`,
+      `${cloud.origin}/app/login?next=${encodeURIComponent("/app/profiler?range=15m")}`,
     );
   });
 });

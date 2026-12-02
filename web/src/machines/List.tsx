@@ -79,7 +79,7 @@ const capabilityText = (machine: Machine) =>
     ? "unknown"
     : CAPABILITIES.filter((each) => machine.capabilities?.includes(each))
         .map((each) => CAPABILITY_LABEL[each])
-        .join(" ");
+        .join(" ") || "none";
 
 const whereText = (machine: Machine) =>
   [machine.region, machine.node === null ? null : `node ${machine.node}`]

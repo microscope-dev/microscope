@@ -53,6 +53,13 @@ test("the fleet: a real agent shows online with its tags, and filters live in th
     await expect(mine).toContainText("cluster=lab-1");
     await expect(mine).toContainText("team=search");
     await expect(mine).toContainText(`node ${node}`);
+    const has = Object.keys(CAPABILITY_LABEL).filter((each) =>
+      (machine.capabilities ?? []).includes(each),
+    );
+    // An agent with no capabilities says none, not a blank that reads as missing data.
+    await expect(mine.getByRole("gridcell").nth(6)).toHaveText(
+      has.length === 0 ? "none" : has.map((each) => CAPABILITY_LABEL[each]).join(" "),
+    );
     await expect(mine.getByRole("link", { name: host })).toHaveAttribute(
       "href",
       `/app/machines/${machine.id}`,

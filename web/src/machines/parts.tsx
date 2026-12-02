@@ -86,7 +86,8 @@ export function OwnerSelect(props: {
   const choices = () => [
     { value: 0, label: "Personal" },
     ...(props.orgs ?? [])
-      .filter((org) => !props.ownersOnly || org.role === "owner")
+      // The org in the URL stays listed, so the picker never claims a different owner.
+      .filter((org) => !props.ownersOnly || org.role === "owner" || org.id === props.value)
       .map((org) => ({ value: org.id, label: org.name })),
   ];
   return (
