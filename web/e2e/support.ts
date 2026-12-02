@@ -9,9 +9,10 @@ import {
   type ServerResponse,
 } from "node:http";
 import { createRequire } from "node:module";
-import type { AddressInfo } from "node:net";
+import { type AddressInfo, connect } from "node:net";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
+import type { Duplex } from "node:stream";
 
 import { test as base, expect, type Page } from "@playwright/test";
 
@@ -184,6 +185,29 @@ export async function cloudApp(
     request.pipe(upstream);
   });
 
+  // Remote debug sockets upgrade the connection, which the request handler above never sees.
+  // The server no longer tracks an upgraded socket, so stop() closes these itself.
+  const upgraded = new Set<Duplex>();
+  served.server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    upgraded.add(socket);
+    socket.on("close", () => upgraded.delete(socket));
+    const target = new URL(api);
+    const upstream = connect(Number(target.port), target.hostname, () => {
+      const headers = { ...request.headers };
+      if (typeof headers.cookie === "string") {
+        headers.cookie = toServices(headers.cookie);
+      }
+      const lines = Object.entries(headers).flatMap(([name, value]) =>
+        (Array.isArray(value) ? value : [value ?? ""]).map((each) => `${name}: ${each}`),
+      );
+      upstream.write(`${request.method} ${request.url} HTTP/1.1\r\n${lines.join("\r\n")}\r\n\r\n`);
+      upstream.write(head);
+      socket.pipe(upstream).pipe(socket);
+    });
+    upstream.on("error", () => socket.destroy());
+    socket.on("error", () => upstream.destroy());
+  });
+
   const origin = served.origin.replace("127.0.0.1", options.host ?? "127.0.0.1");
   const log: string[] = [];
   const child = spawn(
@@ -223,6 +247,9 @@ export async function cloudApp(
       served.server.close(() => done());
       // close() waits for idle keep-alive sockets, which an open page may hold.
       served.server.closeAllConnections();
+      for (const socket of upgraded) {
+        socket.destroy();
+      }
     });
   };
 

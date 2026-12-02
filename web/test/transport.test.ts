@@ -11,6 +11,7 @@ import {
   parseServerMessage,
   type SessionStatus,
 } from "../src/debugger/protocol";
+import { CloudRelayTransport, relaySocketUrl } from "../src/debugger/relay";
 import { createDebugSession, type DebugSession } from "../src/debugger/session";
 import {
   type ConnectionState,
@@ -35,13 +36,16 @@ class FakeSocket implements SocketLike {
   readyState = 0;
   readonly sent: unknown[] = [];
   #message: ((event: MessageEvent) => void) | null = null;
-  #close: (() => void) | null = null;
+  #close: ((reason: string) => void) | null = null;
 
-  addEventListener(type: "message" | "close", listener: (event: MessageEvent) => void) {
+  addEventListener(
+    type: "message" | "close",
+    listener: (event: MessageEvent & { reason?: string }) => void,
+  ) {
     if (type === "message") {
       this.#message = listener;
     } else {
-      this.#close = () => listener({} as MessageEvent);
+      this.#close = (reason) => listener({ reason } as MessageEvent & { reason: string });
     }
   }
 
@@ -69,10 +73,11 @@ class FakeSocket implements SocketLike {
     this.#message?.({ data: frame.buffer } as MessageEvent);
   }
 
-  drop() {
+  /** The server closes the socket, saying why when it ends the session on purpose. */
+  drop(reason = "") {
     if (this.readyState !== 3) {
       this.readyState = 3;
-      this.#close?.();
+      this.#close?.(reason);
     }
   }
 
@@ -432,6 +437,77 @@ function playSession(hello: Record<string, unknown> = {}) {
 
 const stack = (...ids: number[]) => ({
   stackFrames: ids.map((id) => ({ id, name: `f${id}`, line: 1, column: 1 })),
+});
+
+describe("CloudRelayTransport", () => {
+  function relay() {
+    const sockets: FakeSocket[] = [];
+    const states: ConnectionState[] = [];
+    const transport = new CloudRelayTransport({
+      url: "ws://cloud/api/debug/sessions/7/ws",
+      connect: () => {
+        const socket = new FakeSocket();
+        sockets.push(socket);
+        return socket;
+      },
+    });
+    transport.onState((state) => states.push(state));
+    return { transport, sockets, states, socket: () => sockets.at(-1) as FakeSocket };
+  }
+
+  test("the socket is the page's own server, on the session's path", () => {
+    const at = (href: string) => new URL(href) as unknown as Location;
+    expect(relaySocketUrl(at("https://microscope.dev/app/debug/s/7"), "7")).toBe(
+      "wss://microscope.dev/api/debug/sessions/7/ws",
+    );
+    expect(relaySocketUrl(at("http://127.0.0.1:9/x"), "a/b")).toBe(
+      "ws://127.0.0.1:9/api/debug/sessions/a%2Fb/ws",
+    );
+  });
+
+  test("a session services ends stays ended, and says why", async () => {
+    const { transport, sockets, states, socket } = relay();
+    socket().accept();
+    const pending = transport.request("threads");
+    socket().drop("no one sent a request for 600 seconds, so microscope detached");
+    await expect(pending).rejects.toThrow(DebuggerError);
+    expect(states.at(-1)).toEqual({
+      kind: "closed",
+      reason:
+        "The remote session ended: no one sent a request for 600 seconds, so microscope detached.",
+    });
+    vi.advanceTimersByTime(60_000);
+    expect(sockets).toHaveLength(1);
+  });
+
+  test("a dropped network reconnects, as the local transport does", () => {
+    const { sockets, states, socket } = relay();
+    socket().accept();
+    socket().drop();
+    expect(states.at(-1)?.kind).toBe("reconnecting");
+    vi.advanceTimersByTime(10_000);
+    expect(sockets).toHaveLength(2);
+  });
+
+  test("keeps the best recent round trip", async () => {
+    const { transport, socket } = relay();
+    const heard: number[] = [];
+    transport.onRtt((ms) => heard.push(ms));
+    expect(transport.rtt()).toBeNull();
+    socket().accept();
+    for (const wait of [80, 30, 50]) {
+      const reply = transport.request("threads");
+      vi.advanceTimersByTime(wait);
+      const { id } = socket().requests().at(-1) as { id: number };
+      socket().text({ type: "response", id, command: "threads", success: true, body: {} });
+      await reply;
+    }
+    // The hello counts as one; each answer adds one, and the best of them is shown.
+    expect(heard).toHaveLength(4);
+    expect(transport.rtt()).toBe(Math.min(...heard));
+    expect(heard.every((ms) => ms >= 0)).toBe(true);
+    transport.close();
+  });
 });
 
 describe("the debug session", () => {

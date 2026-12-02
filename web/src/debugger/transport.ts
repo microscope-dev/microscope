@@ -31,8 +31,8 @@ export interface RequestOptions {
 }
 
 /**
- * How the debugger UI talks to a debug session. The local server and, later, the cloud relay
- * implement it, so panes never know which one they talk to.
+ * How the debugger UI talks to a debug session. The local server and the cloud relay
+ * (relay.ts) implement it, so panes never know which one they talk to.
  */
 export interface DebuggerTransport {
   state(): ConnectionState;
@@ -50,7 +50,7 @@ export interface SocketLike {
   binaryType: BinaryType;
   readonly readyState: number;
   addEventListener(type: "message", listener: (event: MessageEvent) => void): void;
-  addEventListener(type: "close", listener: () => void): void;
+  addEventListener(type: "close", listener: (event: { reason?: string }) => void): void;
   send(data: string): void;
   close(code?: number, reason?: string): void;
 }
@@ -66,6 +66,14 @@ export interface LocalWsOptions {
   maxAttempts?: number;
   /** Sees every frame, for a developer watching the wire. */
   log?: (direction: "->" | "<-", message: string) => void;
+  /**
+   * Given why the server closed the socket, says why the session is over for good, or null to
+   * reconnect. The local server never ends a page's socket on purpose, so by default it
+   * reconnects.
+   */
+  ended?: (reason: string) => string | null;
+  /** What the page says once reconnecting has failed maxAttempts times in a row. */
+  gaveUp?: string;
 }
 
 const OPEN = 1;
@@ -92,7 +100,8 @@ export function localSocketUrl(location: Location): string {
  * once rather than wait, since a step or continue that runs late is worse than one that fails.
  */
 export class LocalWsTransport implements DebuggerTransport {
-  readonly #options: Required<Omit<LocalWsOptions, "log">> & Pick<LocalWsOptions, "log">;
+  readonly #options: Required<Omit<LocalWsOptions, "log" | "ended">> &
+    Pick<LocalWsOptions, "log" | "ended">;
   #socket: SocketLike | null = null;
   #state: ConnectionState = { kind: "connecting" };
   #presence: Presence | null = null;
@@ -110,6 +119,7 @@ export class LocalWsTransport implements DebuggerTransport {
       initialDelayMs: 250,
       maxDelayMs: 5_000,
       maxAttempts: 8,
+      gaveUp: "microscope web stopped. Start it again, then reload this page.",
       ...options,
     };
     this.#open();
@@ -205,22 +215,24 @@ export class LocalWsTransport implements DebuggerTransport {
       }
     });
     // A failed connection also closes, so errors are handled here.
-    socket.addEventListener("close", () => {
+    socket.addEventListener("close", (event) => {
       if (this.#socket === socket) {
-        this.#lost();
+        this.#lost(event.reason ?? "");
       }
     });
   }
 
-  #lost(): void {
+  #lost(why: string): void {
     this.#socket = null;
     this.#presence = null;
     this.#failAll("disconnected", "the connection to microscope was lost");
+    const over = this.#options.ended?.(why) ?? null;
+    if (over !== null) {
+      this.#setState({ kind: "closed", reason: over });
+      return;
+    }
     if (this.#attempt >= this.#options.maxAttempts) {
-      this.#setState({
-        kind: "closed",
-        reason: "microscope web stopped. Start it again, then reload this page.",
-      });
+      this.#setState({ kind: "closed", reason: this.#options.gaveUp });
       return;
     }
     const delayMs = Math.min(
