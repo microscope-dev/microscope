@@ -22,5 +22,5 @@
     "skipLibCheck": true,
     "types": ["vite/client"]
   },
-  "include": ["src", "test", "dev-cookies.ts", "vite.config.ts"]
+  "include": ["src", "test", "e2e", "*.ts"]
 }

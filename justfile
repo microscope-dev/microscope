@@ -8,13 +8,13 @@ test_features := "tools,ring-lease,bpf-faults"
 
 decoding_fuzz_targets := "disassembly dispatch elf-symbols dwarf-load jit-code runtime-go runtime-tokio runtime-python runtime-node"
 
-js_files := "web/src web/test web/*.ts web/*.json editors/vscode views/visualizers"
+js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
 
 default: check
 
 check: lint test miri loom web-test docs
 
-all: check props fuzz-replay (miri-seeds "0..64") (loom "4") loom-mutants web-props stress sim bench-smoke (audit-bin "debug") test-bpf-if-installed
+all: check props fuzz-replay (miri-seeds "0..64") (loom "4") loom-mutants web-props web-e2e stress sim bench-smoke (audit-bin "debug") test-bpf-if-installed
 
 [script("bash", "-euo", "pipefail")]
 dev *ARGS="":
@@ -269,6 +269,13 @@ web-watch: web-deps
 
 web-props CASES="10000": web-deps
     cd web && PROPTEST_CASES="$1" ./node_modules/.bin/vitest run --project unit
+
+# Builds the UI, checks the initial bundle budget, and runs the Playwright suite in Chromium and
+# Firefox. Cloud-mode specs run the services binary, so build services and `just up` there first,
+# or set MICROSCOPE_E2E_SKIP_SERVICES=1.
+web-e2e *ARGS: web-build
+    node web/bundle-size.ts
+    cd web && ./node_modules/.bin/playwright test "$@"
 
 web-fmt: web-deps
     web/node_modules/.bin/oxfmt {{ js_files }}

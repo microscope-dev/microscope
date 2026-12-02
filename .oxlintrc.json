@@ -48,6 +48,15 @@
     { "files": ["web/src/**"], "env": { "browser": true } },
     { "files": ["web/*.ts"], "env": { "browser": true, "node": true } },
     {
+      "files": ["web/e2e/**"],
+      "env": { "browser": true, "node": true },
+      "rules": {
+        "unicorn/consistent-function-scoping": "off",
+        "no-await-in-loop": "off",
+        "no-empty-pattern": "off"
+      }
+    },
+    {
       "files": ["web/test/**"],
       "env": { "browser": true },
       "rules": { "unicorn/consistent-function-scoping": "off", "no-await-in-loop": "off" }

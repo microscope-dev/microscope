@@ -1,0 +1,259 @@
+import { type ChildProcess, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import {
+  createServer,
+  type IncomingMessage,
+  request as forward,
+  type Server,
+  type ServerResponse,
+} from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import * as path from "node:path";
+import { createInterface } from "node:readline";
+
+import { test as base, expect, type Page } from "@playwright/test";
+
+import { fromServices, toServices } from "../dev-cookies";
+
+export { expect };
+
+export const root = path.join(import.meta.dirname, "..", "..");
+const built = path.join(root, "build", "web");
+
+export const servicesBinary =
+  process.env.MICROSCOPE_SERVICES_BINARY ??
+  path.join(root, "..", "services", "target", "debug", "microscope-services");
+
+export const skipServices = process.env.MICROSCOPE_E2E_SKIP_SERVICES === "1";
+
+type Handler = (request: IncomingMessage, response: ServerResponse) => void;
+
+const TYPES: Record<string, string> = {
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".svg": "image/svg+xml",
+  ".woff2": "font/woff2",
+  ".woff": "font/woff",
+  ".map": "application/json",
+};
+
+/**
+ * Serves the production build the way a deployment does: assets by path, index.html for /app
+ * and everything under it, and /api to the given handler. Anything else is a 404.
+ */
+async function serveBuild(api: Handler): Promise<{ origin: string; server: Server }> {
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://page");
+    if (url.pathname.startsWith("/api/")) {
+      api(request, response);
+      return;
+    }
+    const isApp = url.pathname === "/app" || url.pathname.startsWith("/app/");
+    const file = isApp ? "/index.html" : path.posix.normalize(url.pathname);
+    try {
+      const body = await readFile(path.join(built, file));
+      response.writeHead(200, {
+        "Content-Type": TYPES[path.extname(file)] ?? "text/html",
+      });
+      response.end(body);
+    } catch {
+      response.writeHead(404);
+      response.end();
+    }
+  });
+  await new Promise<void>((done) => {
+    server.listen(0, "127.0.0.1", done);
+  });
+  const { port } = server.address() as AddressInfo;
+  return { origin: `http://127.0.0.1:${port}`, server };
+}
+
+function json(response: ServerResponse, status: number, body: unknown) {
+  response.writeHead(status, { "Content-Type": "application/json" });
+  response.end(JSON.stringify(body));
+}
+
+export interface App {
+  origin: string;
+  stop(): Promise<void>;
+}
+
+/** Stands in for `microscope web` until epic 3 builds its server: it answers /api/local only. */
+export async function localApp(): Promise<App> {
+  const served = await serveBuild((request, response) => {
+    if (request.url === "/api/local") {
+      json(response, 200, { mode: "local", version: "e2e" });
+    } else {
+      json(response, 404, { error: "not found" });
+    }
+  });
+  return {
+    origin: served.origin,
+    stop: () =>
+      new Promise((done) => {
+        served.server.close(() => done());
+      }),
+  };
+}
+
+function stopChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    child.on("exit", () => resolve());
+    child.kill("SIGKILL");
+  });
+}
+
+/** Runs the real services binary against the dev database, behind the production build. */
+export async function cloudApp(): Promise<App & { log: string[] }> {
+  let api = "";
+  const served = await serveBuild((request, response) => {
+    const headers = { ...request.headers };
+    if (typeof headers.cookie === "string") {
+      headers.cookie = toServices(headers.cookie);
+    }
+    const upstream = forward(
+      `${api}${request.url ?? "/"}`,
+      { method: request.method, headers },
+      (answer) => {
+        const cookies = answer.headers["set-cookie"]?.map(fromServices);
+        response.writeHead(answer.statusCode ?? 502, {
+          ...answer.headers,
+          ...(cookies ? { "set-cookie": cookies } : {}),
+        });
+        answer.pipe(response);
+      },
+    );
+    upstream.on("error", () => json(response, 502, { error: "services is down" }));
+    request.pipe(upstream);
+  });
+
+  const log: string[] = [];
+  const child = spawn(
+    servicesBinary,
+    [
+      "--listen",
+      "127.0.0.1:0",
+      "--insecure-fast-password-hashing",
+      "--public-url",
+      `${served.origin}/app/`,
+      "--agent-token-keys",
+      `1:${randomBytes(32).toString("base64url")}`,
+    ],
+    { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } },
+  );
+  createInterface({ input: child.stderr }).on("line", (line) => log.push(`stderr: ${line}`));
+  const stop = async () => {
+    await stopChild(child);
+    await new Promise<void>((done) => {
+      served.server.close(() => done());
+    });
+  };
+
+  const address = await new Promise<string>((resolve, reject) => {
+    // services prints "listening" once it has migrated and bound; this is only a deadline.
+    const timer = setTimeout(() => reject(new Error(`services never listened: ${log}`)), 10_000);
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      log.push(line);
+      let fields: { message?: string; address?: string } | undefined;
+      try {
+        fields = (JSON.parse(line) as { fields?: typeof fields }).fields;
+      } catch {
+        return;
+      }
+      if (fields?.message === "listening" && fields.address) {
+        clearTimeout(timer);
+        resolve(fields.address);
+      }
+    });
+    child.on("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`services exited with ${code}; is its database up? ${log.join("\n")}`));
+    });
+  }).catch(async (error: unknown) => {
+    await stop();
+    throw error;
+  });
+  api = `http://${address}`;
+  return { origin: served.origin, log, stop };
+}
+
+export function unique(prefix: string): string {
+  return `${prefix}${randomBytes(5).toString("hex")}`;
+}
+
+/** Signs up a fresh account in the page's browser context, so its session cookie is set. */
+export async function signUp(page: Page, origin: string): Promise<string> {
+  const username = unique("e2e_");
+  const reply = await page.request.post(`${origin}/api/users`, {
+    data: { username, email: `${username}@example.test`, password: "correct horse battery" },
+  });
+  expect(reply.status(), await reply.text()).toBeLessThan(300);
+  return username;
+}
+
+const axeSource = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
+
+interface AxeViolation {
+  id: string;
+  impact: string | null;
+  nodes: { html: string }[];
+}
+
+/** Fails on any serious or critical WCAG 2.1 A or AA violation on the page. */
+export async function expectAccessible(page: Page): Promise<void> {
+  await page.addScriptTag({ path: axeSource });
+  const violations = await page.evaluate(async () => {
+    const found = await (
+      window as unknown as {
+        axe: { run(context: Document, options: object): Promise<{ violations: AxeViolation[] }> };
+      }
+    ).axe.run(document, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
+    });
+    return found.violations.map(({ id, impact, nodes }) => ({
+      id,
+      impact,
+      nodes: nodes.map(({ html }) => ({ html })),
+    }));
+  });
+  const serious = violations
+    .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
+    .map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.html).join(", ")}`);
+  expect(serious).toEqual([]);
+}
+
+/** The page never scrolls sideways at the current viewport. */
+export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
+  const widths = await page.evaluate(() => ({
+    scroll: document.documentElement.scrollWidth,
+    inner: window.innerWidth,
+  }));
+  expect(widths.scroll, "page scrolls sideways").toBeLessThanOrEqual(widths.inner);
+}
+
+export const VIEWPORTS = {
+  desktop: { width: 1440, height: 900 },
+  tablet: { width: 820, height: 1180 },
+  phone: { width: 390, height: 844 },
+} as const;
+
+export const test = base.extend<{ local: App }, { cloud: App }>({
+  local: async ({}, use) => {
+    const app = await localApp();
+    await use(app);
+    await app.stop();
+  },
+  cloud: [
+    async ({}, use) => {
+      const app = await cloudApp();
+      await use(app);
+      await app.stop();
+    },
+    { scope: "worker" },
+  ],
+});
