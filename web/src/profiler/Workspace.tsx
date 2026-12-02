@@ -14,9 +14,14 @@ import { EngineClient } from "./engine/client";
 import { formatWeight } from "./model";
 import { FlamePane } from "./panes/FlamePane";
 import { FunctionsPane } from "./panes/FunctionsPane";
+import { SourcePane } from "./panes/SourcePane";
+import { SyscallLogPane } from "./panes/SyscallLogPane";
+import { SyscallsPane } from "./panes/SyscallsPane";
+import { TimelinePane } from "./panes/TimelinePane";
 import { TreePane } from "./panes/TreePane";
 import { createSession, type Session } from "./session";
 import { type Capture, type Input, OpenError, openInEngine } from "./source";
+import { localSources, NO_SOURCES } from "./sources";
 import { describeTransform, GRANULARITIES, SCHEMA, transformsOf } from "./state";
 
 import styles from "./profiler.module.css";
@@ -38,18 +43,45 @@ const PANES: readonly { id: string; title: string; render: (session: Session) =>
     render: (session) => <FunctionsPane session={session} />,
   },
   { id: "tree", title: "Call Tree", render: (session) => <TreePane session={session} /> },
+  { id: "timeline", title: "Timeline", render: (session) => <TimelinePane session={session} /> },
+  { id: "source", title: "Source", render: (session) => <SourcePane session={session} /> },
+  { id: "syscalls", title: "Syscalls", render: (session) => <SyscallsPane session={session} /> },
+  {
+    id: "syscall-log",
+    title: "Syscall Log",
+    render: (session) => <SyscallLogPane session={session} />,
+  },
 ];
 
 const PRESETS: readonly Preset[] = [
   {
     id: "overview",
     label: "Overview",
-    layout: split("row", [group(["flamegraph", "tree"]), group(["functions"])], [0.6, 0.4]),
+    layout: split(
+      "column",
+      [
+        group(["timeline"]),
+        split("row", [group(["flamegraph", "tree"]), group(["functions", "source"])], [0.6, 0.4]),
+      ],
+      [0.3, 0.7],
+    ),
   },
   {
     id: "flame",
     label: "Flamegraph focus",
     layout: split("row", [group(["flamegraph"]), group(["functions", "tree"])], [0.75, 0.25]),
+  },
+  {
+    id: "syscalls",
+    label: "Syscalls",
+    layout: split(
+      "column",
+      [
+        group(["timeline"]),
+        split("row", [group(["syscalls"]), group(["syscall-log"])], [0.5, 0.5]),
+      ],
+      [0.3, 0.7],
+    ),
   },
 ];
 
@@ -86,6 +118,7 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
   const runtime = useRuntime();
   const url = useQuery(SCHEMA);
   const engine = new EngineClient();
+  const sources = runtime.mode === "local" ? localSources() : NO_SOURCES;
   const [session, setSession] = createSignal<Session | null>(null);
   // The dock outlives the captures, so its View menu and layout stay put between files.
   const dock = createDock({
@@ -122,7 +155,7 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
       const captures = await openInEngine(engine, inputs, slots);
       slots = Math.max(slots, inputs.length);
       current = inputs;
-      setSession(createSession(captures, url, (pane) => dock.show(pane)));
+      setSession(createSession(captures, url, (pane) => dock.show(pane), sources));
       setPhase({ kind: "open", captures });
       for (const capture of captures.filter((each) => each.file.truncated)) {
         toast({

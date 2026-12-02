@@ -4,6 +4,8 @@ import { type Codec, type Filter, filters, oneOf, text } from "../url";
 export const GRANULARITIES = ["function", "line", "address", "physical"] as const;
 export type Granularity = (typeof GRANULARITIES)[number];
 
+export const SYSCALL_GROUPS = ["syscall", "class", "process", "thread", "path", "site"] as const;
+
 /** A window of the capture, in nanoseconds from its start. */
 export interface Window {
   start: number;
@@ -42,6 +44,12 @@ export const SCHEMA = {
   /** With two captures: their difference, or one of them alone. */
   show: oneOf(["diff", "head", "base"] as const, "diff"),
   range: window(),
+  /** How the syscall summary groups calls. */
+  sg: oneOf(SYSCALL_GROUPS, "syscall"),
+  /** An strace-style syscall filter, such as trace=read,write. */
+  sf: text(),
+  /** The syscall log event whose arguments and stack are open. */
+  ev: text(),
 };
 
 export type TransformOp = "focus" | "drop" | "merge";

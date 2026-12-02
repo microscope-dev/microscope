@@ -73,21 +73,21 @@ test.describe("workspace dock", () => {
       await page.setViewportSize(VIEWPORTS.tablet);
       await page.goto(app.control);
       await expect(page.getByRole("tablist", { name: "Panes" })).toHaveCount(2);
-      expect(await visiblePanes(page)).toEqual(["flamegraph", "functions"]);
+      expect(await visiblePanes(page)).toEqual(["flamegraph", "timeline"]);
       await page
         .getByRole("tablist", { name: "Panes" })
         .nth(1)
         .getByRole("tab", { name: "Call Tree" })
         .click();
-      expect(await visiblePanes(page)).toEqual(["functions", "tree"]);
+      expect(await visiblePanes(page)).toEqual(["timeline", "tree"]);
       await expectNoHorizontalOverflow(page);
       await expectAccessible(page);
 
       await page.setViewportSize(VIEWPORTS.phone);
       const switcher = page.getByRole("tablist", { name: "Panes" });
       await expect(switcher).toHaveCount(1);
-      // A phone shows the pane last used.
-      expect(await visiblePanes(page)).toEqual(["tree"]);
+      // A phone shows the tablet's left pane.
+      expect(await visiblePanes(page)).toEqual(["timeline"]);
       for (const tab of await switcher.getByRole("tab").all()) {
         const each = await tab.boundingBox();
         expect(each?.height).toBeGreaterThanOrEqual(44);

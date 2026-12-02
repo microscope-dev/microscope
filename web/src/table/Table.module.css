@@ -37,7 +37,7 @@
 .row {
   display: grid;
   grid-template-columns: var(--table-cols);
-  min-width: max-content;
+  min-width: min-content;
   width: 100%;
   height: var(--row-h);
 }
