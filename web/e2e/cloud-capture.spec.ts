@@ -64,11 +64,7 @@ async function snapshot(page: Page) {
 test.describe("cloud captures", () => {
   test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
-  test("open in the browser and on services alike, and only for project readers", async ({
-    page,
-    browser,
-    cloud,
-  }) => {
+  test("open in the browser and on services alike", async ({ page, cloud }) => {
     await page.setViewportSize(VIEWPORTS.desktop);
     await signUp(page, cloud.origin);
     await createProject(page, cloud.origin);
@@ -109,6 +105,12 @@ test.describe("cloud captures", () => {
       .click();
     await page.getByRole("menuitem", { name: "Compare with…" }).click();
     await expect(page.getByText("cannot be compared in the browser")).toBeVisible();
+  });
+
+  test("only project readers can open a capture", async ({ page, browser, cloud }) => {
+    await signUp(page, cloud.origin);
+    await createProject(page, cloud.origin);
+    const id = await uploadCapture(page, cloud.origin, HEAD);
 
     // Someone outside the project gets the same answer as for a capture that does not exist.
     const stranger = await browser.newPage();

@@ -117,15 +117,17 @@ test.describe("debugger panes", () => {
       await tab(page, "Variables");
       await variables(page).getByRole("button", { name: "Open large", exact: true }).click();
       await variables(page).getByRole("button", { name: "Open padding", exact: true }).click();
-      const more = variables(page).getByRole("button", { name: /^Show 100 more of 2,048/u });
+      // Not by role or text: both search a thousand rows, which is slow in Firefox.
+      const more = variables(page).locator("button", { hasText: /^Show 100 more of 2,048/u });
+      const row = (name: string) => variables(page).locator(`[title$="${name}"]`);
       for (let shown = 100; shown <= 1000; shown += 100) {
-        await expect(variables(page).getByText(`[${shown - 1}]`, { exact: true })).toBeVisible();
+        await expect(row(`[${shown - 1}]`)).toBeVisible();
         await more.click();
       }
-      await expect(variables(page).getByText("[1023]", { exact: true })).toBeVisible();
+      await expect(row("[1023]")).toBeVisible();
       await more.click();
       // Past what the debugger answers in one read.
-      await expect(variables(page).getByText("[1199]", { exact: true })).toBeVisible();
+      await expect(row("[1199]")).toBeVisible();
     } finally {
       await app.stop();
     }
