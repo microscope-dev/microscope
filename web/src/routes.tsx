@@ -1,10 +1,12 @@
 import { defineRoutes, useNavigate, useParams } from "@solidjs/router";
-import { onSettled } from "solid-js";
+import { lazy, onSettled } from "solid-js";
 
 import { NotFound, Placeholder } from "./pages/Placeholder";
-import { ProfilerHub } from "./pages/ProfilerHub";
-import { WorkspaceFrame } from "./pages/Workspace";
 import { useRuntime } from "./runtime";
+
+// Each product area is its own chunk, so the shell's first load stays inside the JS budget.
+const ProfilerHub = lazy(() => import("./pages/ProfilerHub"), { export: "ProfilerHub" });
+const WorkspaceFrame = lazy(() => import("./pages/Workspace"), { export: "WorkspaceFrame" });
 
 function Redirect(props: { to: string }) {
   const navigate = useNavigate();

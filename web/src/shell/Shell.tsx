@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 
 import { AREAS, areaOf, isWorkspace } from "../areas";
 import { NotFound } from "../pages/Placeholder";
@@ -8,6 +8,7 @@ import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
 import { useRuntime } from "../runtime";
 import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
+import { LoadingState } from "../ui/States";
 import { toast, ToastRegion } from "../ui/Toast";
 import { type Account, signOut } from "./account";
 import { pageCommands, workspaceMenus } from "./chrome";
@@ -142,7 +143,7 @@ export function Shell(props: ShellProps) {
       />
       <main id="main" tabindex="-1" class={workspace() ? styles.workspace : styles.page}>
         <Show when={!hidden()} fallback={<NotFound />}>
-          {props.children}
+          <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
         </Show>
       </main>
       <Drawer
