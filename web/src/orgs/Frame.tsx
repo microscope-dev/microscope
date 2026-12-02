@@ -3,7 +3,7 @@ import type { JSX } from "@solidjs/web";
 import { createContext, createEffect, For, Show, useContext } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
-import { isStatus } from "../auth/errors";
+import { errorMessage, isStatus } from "../auth/errors";
 import { useAction } from "../auth/forms";
 import { withNext } from "../auth/next";
 import { AppPage } from "../pages/Placeholder";
@@ -11,6 +11,7 @@ import { useRuntime } from "../runtime";
 import { useSession } from "../shell/account";
 import { aria, uniqueId } from "../ui/focus";
 import { EmptyState, LoadingState } from "../ui/States";
+import { toast } from "../ui/Toast";
 import { fetchOrg, type Org } from "./api";
 
 import styles from "./orgs.module.css";
@@ -76,6 +77,8 @@ export function useOrgAction<A extends unknown[]>(run: (...args: A) => Promise<v
       await run(...args);
     } catch (error) {
       if (isStatus(error, 403)) {
+        // The reload may hide the form that failed along with its error, so say it here too.
+        toast({ message: `${errorMessage(error)} Your role may have changed.`, tone: "err" });
         void view.reload();
       }
       throw error;

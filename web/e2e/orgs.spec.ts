@@ -123,12 +123,21 @@ test("a member sees no owner controls, and a 403 from a stale page is handled", 
     // Meanwhile they are made a member, so their page is now out of date.
     await page.reload();
     await page.getByLabel(`Role for ${other.who.username}`).selectOption("member");
+    await expect
+      .poll(async () => {
+        const answer = await other.page.request.get(`${auth.origin}/api/orgs/${id}`);
+        return ((await answer.json()) as { role: string }).role;
+      })
+      .toBe("member");
     await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Owner");
 
     await other.page.getByLabel("Name", { exact: true }).fill("Taken over");
     await rename.click();
+    // The form goes away with the reload, so the reason stays in a notification.
     await expect(
-      other.page.getByRole("alert").filter({ hasText: "Only owners can do that." }),
+      other.page
+        .getByRole("region", { name: "Notifications" })
+        .getByText("Only owners can do that. Your role may have changed."),
     ).toBeVisible();
     // The page reloads the org and hides what they can no longer do.
     await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");

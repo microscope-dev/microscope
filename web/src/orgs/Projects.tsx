@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { isStatus } from "../auth/errors";
-import { Field, FormError, formValues } from "../auth/forms";
+import { Field, FormError, formValues, useAction } from "../auth/forms";
 import { fetchServices } from "../data/api";
 import { UnassignedInbox } from "../data/Unassigned";
 import { Button } from "../ui/Button";
@@ -41,7 +41,7 @@ function useProjectAction<A extends unknown[]>(
   onChanged: () => Promise<void>,
   run: (...args: A) => Promise<void>,
 ) {
-  return useOrgAction(async (...args: A) => {
+  return useAction(async (...args: A) => {
     try {
       await run(...args);
     } catch (error) {
