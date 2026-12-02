@@ -1,4 +1,4 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from "solid-js";
 
 import { isStatus } from "../auth/errors";
 import { createLoad, type Loaded, shown } from "../profiler/async";
@@ -30,8 +30,12 @@ export function AddPage() {
 function Add() {
   const [query, setQuery] = useQuery(SCHEMA);
   const orgs = useOrgs();
-  const org = () => ownerOf(query().owner);
+  const org = createMemo(() => ownerOf(query().owner));
   const [minted, setMinted] = createSignal<Minted | null>(null);
+  // A key's secret belongs to its owner's page, including after Back or Forward.
+  createEffect(org, () => {
+    setMinted(null);
+  });
   const overview = createLoad(
     () => ({ org: org() }),
     (key) => fetchOverview(key.org),
@@ -45,10 +49,7 @@ function Add() {
             orgs={orgs()}
             value={org()}
             ownersOnly
-            onChange={(next) => {
-              setMinted(null);
-              setQuery({ owner: next ?? 0 });
-            }}
+            onChange={(next) => setQuery({ owner: next ?? 0 })}
           />
         </div>
         <Show
@@ -94,16 +95,17 @@ function Add() {
           )}
         </Show>
       </section>
-      <Show when={minted()}>
+      {/* Keyed, so each new key gets its own wait from scratch. */}
+      <Show when={minted()} keyed>
         {(key) => (
           <>
             <section class={styles.section} aria-label="Run">
               <h2 class={styles.heading}>2. Run the agent</h2>
-              <EnrollCommand minted={key()} />
+              <EnrollCommand minted={key} />
             </section>
             <section class={styles.section} aria-label="Connection">
               <h2 class={styles.heading}>3. Wait for it</h2>
-              <Waiting minted={key()} />
+              <Waiting minted={key} />
             </section>
           </>
         )}
@@ -136,9 +138,15 @@ function Waiting(props: { minted: Minted }) {
           after: null,
           limit: 100,
         });
+        if (stopped) {
+          return;
+        }
         setMachines(page.machines);
         setError(null);
       } catch (failed) {
+        if (stopped) {
+          return;
+        }
         setError(failed);
       }
       if (!stopped && online().length === 0) {

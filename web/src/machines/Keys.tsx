@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
 import { day } from "../account/api";
 import { isStatus } from "../auth/errors";
@@ -48,9 +48,13 @@ export function KeysPage() {
 function Keys() {
   const [query, setQuery] = useQuery(SCHEMA);
   const orgs = useOrgs();
-  const org = () => ownerOf(query().owner);
+  const org = createMemo(() => ownerOf(query().owner));
   const [version, setVersion] = createSignal(0);
   const [minted, setMinted] = createSignal<Minted | null>(null);
+  // A key's secret belongs to its owner's page, including after Back or Forward.
+  createEffect(org, () => {
+    setMinted(null);
+  });
   const overview = createLoad(
     () => ({ org: org(), version: version() }),
     (key) => fetchOverview(key.org),
@@ -67,10 +71,7 @@ function Keys() {
         <OwnerSelect
           orgs={orgs()}
           value={org()}
-          onChange={(next) => {
-            setMinted(null);
-            setQuery({ owner: next ?? 0 });
-          }}
+          onChange={(next) => setQuery({ owner: next ?? 0 })}
         />
       </div>
       <Show when={failure(overview())}>
@@ -126,7 +127,18 @@ function Keys() {
                 <ul class={styles.list} aria-label="Enrollment keys">
                   <For each={found()}>
                     {(key) => (
-                      <KeyRow keyInfo={key} org={org()} owner={owner()} onRevoked={changed} />
+                      <KeyRow
+                        keyInfo={key}
+                        org={org()}
+                        owner={owner()}
+                        onRevoked={() => {
+                          // A revoked key's command would only fail, so it goes too.
+                          if (minted()?.id === key.id) {
+                            setMinted(null);
+                          }
+                          changed();
+                        }}
+                      />
                     )}
                   </For>
                 </ul>
