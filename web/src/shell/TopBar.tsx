@@ -43,7 +43,11 @@ export function prefEntries(): MenuEntry[] {
 
 export function useVisibleAreas(): () => Area[] {
   const runtime = useRuntime();
-  return () => NAV_AREAS.filter((area) => runtime.mode === "cloud" || !AREAS[area].cloudOnly);
+  // Home is the cloud launcher; offline, /app only redirects to the Debugger.
+  return () =>
+    runtime.mode === "cloud"
+      ? NAV_AREAS
+      : NAV_AREAS.filter((area) => area !== "home" && !AREAS[area].cloudOnly);
 }
 
 /** The current page's area. Cloud-only pages are "missing" in local mode. */

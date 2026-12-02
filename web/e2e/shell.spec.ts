@@ -36,7 +36,7 @@ test.describe("local mode", () => {
     await expect(page).toHaveURL(`${local.origin}/app/debug/start`);
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
 
-    await expect(nav(page).getByRole("link")).toHaveText(["Home", "Debugger", "Profiler"]);
+    await expect(nav(page).getByRole("link")).toHaveText(["Debugger", "Profiler"]);
     await expect(nav(page).getByRole("link", { name: "Debugger" })).toHaveAttribute(
       "aria-current",
       "page",
@@ -48,6 +48,7 @@ test.describe("local mode", () => {
       await page.goto(`${local.origin}${path}`);
       await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
       await expect(page.locator("main")).not.toHaveClass(/workspace/u);
+      await expect(page.getByRole("group", { name: "Workspace menus" })).toHaveCount(0);
       await expect(page.getByRole("link", { name: "Profiler" })).not.toHaveAttribute(
         "aria-current",
         "page",
@@ -72,12 +73,32 @@ test.describe("local mode", () => {
     const search = page.getByRole("combobox", { name: "Search commands" });
     await expect(search).toBeFocused();
     await expectAccessible(page);
+    // Offline, the palette offers no cloud pages or account actions.
+    const options = page.getByRole("option");
+    await expect(options.filter({ hasText: "Profiler" })).not.toHaveCount(0);
+    await expect(
+      options.filter({ hasText: /Home|Machines|Account|Organizations|Sign/u }),
+    ).toHaveCount(0);
 
     await search.fill("prof");
     await expect(page.getByRole("option").first()).toContainText("Profiler");
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(`${local.origin}/app/profiler`);
     await expect(search).toBeHidden();
+  });
+
+  test("Skip to content moves focus into the page without leaving it", async ({ page, local }) => {
+    await page.goto(`${local.origin}/app/debug/start?from=cli`);
+    await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("link", { name: "Skip to content" });
+    await expect(skip).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("main")).toBeFocused();
+    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(
+      "/app/debug/start?from=cli",
+    );
+    await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
   });
 
   test("workspaces own the menu slot only while they are open", async ({ page, local }) => {
@@ -153,6 +174,11 @@ test.describe("local mode", () => {
     await page.getByRole("button", { name: "Open navigation" }).click();
     const drawer = page.getByRole("dialog", { name: "Navigation" });
     await expect(drawer.getByRole("heading", { name: "Debug" })).toBeVisible();
+    await expect(drawer.getByRole("region", { name: "Settings" })).toBeVisible();
+    await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Profiler"]);
+    await expect(drawer.getByRole("button", { name: /Sign|Account|Organizations/u })).toHaveCount(
+      0,
+    );
     await expectAccessible(page);
 
     // The drawer is taller than a phone, so its last item must be reachable by scrolling.
@@ -207,6 +233,11 @@ test.describe("cloud mode", () => {
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();
     await expectAccessible(page);
 
+    await page.goto(`${cloud.origin}/app/profiler/sessions/9f2a`);
+    await page.getByRole("button", { name: "Profile", exact: true }).click();
+    await expect(page.getByRole("menuitem")).toHaveText(["Compare with…", "Pin session"]);
+    await page.keyboard.press("Escape");
+
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
     await expect(page).toHaveURL(`${cloud.origin}/app/login`);
@@ -247,20 +278,6 @@ test.describe("cloud mode", () => {
     await expect(page).toHaveURL(`${cloud.origin}/app/profiler`);
     await page.goForward();
     await expect(page.getByLabel("Time range")).toHaveValue("900");
-  });
-
-  test("Skip to content moves focus into the page without leaving it", async ({ page, cloud }) => {
-    await page.goto(`${cloud.origin}/app/profiler?range=15m`);
-    await expect(page.getByRole("heading", { name: "Profiler" })).toBeVisible();
-    await page.keyboard.press("Tab");
-    const skip = page.getByRole("link", { name: "Skip to content" });
-    await expect(skip).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(page.locator("main")).toBeFocused();
-    expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(
-      "/app/profiler?range=15m",
-    );
-    await expect(page.getByText("Showing Last 15 minutes.")).toBeVisible();
   });
 
   test("a shared time range that is not a preset still shows in the picker", async ({

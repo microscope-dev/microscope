@@ -3,7 +3,7 @@ import { For, Show } from "solid-js";
 import { AREAS } from "../areas";
 import { useRuntime } from "../runtime";
 import { Dialog } from "../ui/Dialog";
-import { aria } from "../ui/focus";
+import { aria, uniqueId } from "../ui/focus";
 import type { MenuEntry } from "../ui/Menu";
 import type { Account } from "./account";
 import { workspaceMenus } from "./chrome";
@@ -23,6 +23,7 @@ export function Drawer(props: DrawerProps) {
   const runtime = useRuntime();
   const area = useArea();
   const areas = useVisibleAreas();
+  const settingsId = uniqueId("drawer-settings");
 
   const runEntry = (entry: MenuEntry) => {
     if (entry.kind === "separator" || (entry.kind === "item" && entry.disabled)) {
@@ -91,8 +92,10 @@ export function Drawer(props: DrawerProps) {
           )}
         </For>
 
-        <section aria-label="Account">
-          <h3 class={styles.heading}>{props.account?.username ?? "Settings"}</h3>
+        <section aria-labelledby={settingsId}>
+          <h3 id={settingsId} class={styles.heading}>
+            {props.account?.username ?? "Settings"}
+          </h3>
           <Show when={runtime.mode === "cloud"}>
             <ul class={styles.list}>
               <Show
