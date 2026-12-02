@@ -8,12 +8,11 @@ import { aria } from "../ui/focus";
 import { EmptyState } from "../ui/States";
 import { day, fetchMethods, fetchTotpEnabled, type Methods, removePasskey, waysIn } from "./api";
 import { AccountFrame, Loaded, Section, useLoad } from "./Frame";
+import { LAST_WAY, SignInMethods } from "./Identities";
 import { TotpSection } from "./Totp";
 import { asVerified, VerifyDialog } from "./Verify";
 
 import styles from "./account.module.css";
-
-const LAST_WAY = "This is the only way to sign in to your account, so it cannot be removed.";
 
 function Passkeys(props: { methods: () => Methods; onChanged: () => Promise<void> }) {
   const add = useAction(async () => {
@@ -66,9 +65,6 @@ function Passkeys(props: { methods: () => Methods; onChanged: () => Promise<void
           </For>
         </ul>
       </Show>
-      <Show when={last() && props.methods().passkeys.length > 0}>
-        <p class={styles.muted}>{LAST_WAY}</p>
-      </Show>
       <FormError error={add.error() ?? remove.error()} />
       <div class={styles.actions}>
         <Button aria-disabled={aria(add.busy())} onClick={() => void add.start()}>
@@ -79,7 +75,7 @@ function Passkeys(props: { methods: () => Methods; onChanged: () => Promise<void
   );
 }
 
-/** /app/account/security: passkeys and two-factor authentication. */
+/** /app/account/security: ways to sign in, passkeys, and two-factor authentication. */
 export function Security() {
   const features = useFeatures();
   const methods = useLoad(fetchMethods);
@@ -87,6 +83,13 @@ export function Security() {
 
   return (
     <AccountFrame title="Security">
+      <Section title="Sign-in methods">
+        <Loaded load={methods} what="your sign-in methods">
+          {(found) => (
+            <SignInMethods methods={found} features={features} onChanged={methods.reload} />
+          )}
+        </Loaded>
+      </Section>
       <Show when={features.passkeys && passkeysSupported()}>
         <Section title="Passkeys">
           <Loaded load={methods} what="your passkeys">

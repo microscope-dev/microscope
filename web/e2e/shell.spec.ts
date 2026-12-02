@@ -41,7 +41,7 @@ test.describe("local mode", () => {
       "aria-current",
       "page",
     );
-    await expect(page.getByRole("link", { name: "Sign in" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveCount(0);
 
     // Cloud-only pages do not exist offline: same answer as any unknown page, no mention of cloud.
     for (const path of ["/app/machines", "/app/login", "/app/profiler/sessions/9f2a"]) {
@@ -225,7 +225,7 @@ test.describe("cloud mode", () => {
       "Profiler",
       "Machines",
     ]);
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
 
     const username = await signUp(page, cloud.origin);
     await page.reload();
@@ -244,7 +244,7 @@ test.describe("cloud mode", () => {
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
     await expect(page).toHaveURL(`${cloud.origin}/app/login`);
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
     expect((await page.request.get(`${cloud.origin}/api/users/me`)).status()).toBe(401);
   });
 

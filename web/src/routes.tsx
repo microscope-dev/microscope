@@ -16,6 +16,8 @@ const Signup = lazy(() => import("./auth/Signup"), { export: "Signup" });
 const ConfirmEmail = lazy(() => import("./auth/EmailLinks"), { export: "ConfirmEmail" });
 const LoginLink = lazy(() => import("./auth/EmailLinks"), { export: "LoginLink" });
 const ResetPassword = lazy(() => import("./auth/EmailLinks"), { export: "ResetPassword" });
+const Sso = lazy(() => import("./auth/Sso"), { export: "Sso" });
+const SignedIn = lazy(() => import("./auth/Sso"), { export: "SignedIn" });
 const Security = lazy(() => import("./account/Security"), { export: "Security" });
 
 function Redirect(props: { to: string }) {
@@ -63,8 +65,8 @@ export const routes = defineRoutes([
   { path: "/app/confirm-email", component: ConfirmEmail },
   { path: "/app/login-link", component: LoginLink },
   { path: "/app/reset-password", component: ResetPassword },
-  { path: "/app/signed-in", component: page("Signing you in", 6) },
-  { path: "/app/sso", component: page("Single sign-on", 6) },
+  { path: "/app/signed-in", component: SignedIn },
+  { path: "/app/sso", component: Sso },
   { path: "/app/cli-login", component: page("Approve CLI login", 6) },
   { path: "/app/join", component: page("Join a session", 6) },
 

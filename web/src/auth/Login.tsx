@@ -45,6 +45,12 @@ export function useLeaveWhenSignedIn(next: () => string): () => Promise<void> {
   };
 }
 
+/** Starts a sign-in with Google, GitHub, or org SSO, which leaves the app and comes back. */
+export function goToProvider(url: string, next: string): void {
+  rememberNext(next);
+  window.location.assign(url);
+}
+
 export function Login() {
   const features = useFeatures();
   const location = useLocation();
@@ -77,6 +83,7 @@ export function Login() {
     await signedIn();
   });
   const showPasskey = () => features.passkeys && passkeysSupported();
+  const sso = () => features.sso.google || features.sso.github || features.sso.saml;
 
   return (
     <AuthCard title="Sign in">
@@ -84,11 +91,28 @@ export function Login() {
         when={challenge()}
         fallback={
           <>
-            <Show when={showPasskey()}>
+            <Show when={showPasskey() || sso()}>
               <div class={styles.methods}>
-                <Button aria-disabled={aria(passkey.busy())} onClick={() => void passkey.start()}>
-                  Sign in with a passkey
-                </Button>
+                <Show when={showPasskey()}>
+                  <Button aria-disabled={aria(passkey.busy())} onClick={() => void passkey.start()}>
+                    Sign in with a passkey
+                  </Button>
+                </Show>
+                <Show when={features.sso.google}>
+                  <Button onClick={() => goToProvider("/api/sso/google/start", next())}>
+                    Sign in with Google
+                  </Button>
+                </Show>
+                <Show when={features.sso.github}>
+                  <Button onClick={() => goToProvider("/api/sso/github/start", next())}>
+                    Sign in with GitHub
+                  </Button>
+                </Show>
+                <Show when={features.sso.saml}>
+                  <a class={styles.inline} href={withNext("/app/sso", next())}>
+                    Sign in with your organization's single sign-on
+                  </a>
+                </Show>
                 <FormError error={passkey.error()} />
               </div>
               <p class={styles.divider}>or</p>

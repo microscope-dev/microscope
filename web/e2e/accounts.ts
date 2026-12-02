@@ -171,10 +171,19 @@ export interface Idp {
  * Runs services' mock identity provider behind a proxy on localhost. The page is on localhost
  * too, so the SAML form post back to services is same-site and carries the sign-in cookie, which
  * the dev cookie rewrite makes SameSite=Lax.
+ *
+ * services only takes a plain http SAML URL on an IP-literal loopback, so orgs get the proxy's
+ * 127.0.0.1 address, which sends the browser on to the same path on localhost.
  */
 async function startIdp(): Promise<Idp & { args: string[]; stop(): Promise<void> }> {
   let target = "";
+  let base = "";
   const proxy = createServer((request, response) => {
+    if (request.headers.host?.startsWith("127.0.0.1:")) {
+      response.writeHead(302, { Location: `${base}${request.url ?? "/"}` });
+      response.end();
+      return;
+    }
     const upstream = forward(
       `${target}${request.url ?? "/"}`,
       { method: request.method, headers: request.headers },
@@ -189,7 +198,8 @@ async function startIdp(): Promise<Idp & { args: string[]; stop(): Promise<void>
     });
     request.pipe(upstream);
   });
-  const base = `http://localhost:${await listen(proxy)}`;
+  const port = await listen(proxy);
+  base = `http://localhost:${port}`;
 
   const log: string[] = [];
   const child = spawn(
@@ -212,7 +222,7 @@ async function startIdp(): Promise<Idp & { args: string[]; stop(): Promise<void>
   return {
     base,
     entityId: `${base}/saml`,
-    ssoUrl: `${base}/saml/sso`,
+    ssoUrl: `http://127.0.0.1:${port}/saml/sso`,
     args: [
       "--sso-providers",
       "google,github,saml",

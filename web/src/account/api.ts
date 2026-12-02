@@ -154,3 +154,12 @@ const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 /** A date for a list, such as "Dec 2, 2026". */
 export const day = (ms: number): string => DAY.format(new Date(ms));
+
+/** Starts connecting Google or GitHub to this account. Returns where to send the browser. */
+export async function connectUrl(provider: "google" | "github"): Promise<string> {
+  const body = await sendJson("POST", `/api/sso/${provider}/connect`);
+  if (!isRecord(body) || typeof body.url !== "string") {
+    throw shapeError(`POST /api/sso/${provider}/connect`);
+  }
+  return body.url;
+}
