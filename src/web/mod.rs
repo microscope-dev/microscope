@@ -224,16 +224,23 @@ fn load_request(target: &Target) -> Result<Option<(&'static str, Value)>> {
                 "env": environment,
                 "stopOnEntry": launch.stop_at_entry,
             });
-            if let Some(cwd) = &launch.cwd {
-                arguments["cwd"] = utf8(cwd.as_os_str(), "the directory")?.into();
+            if let Some(cwd) = &launch.cwd
+                && let Some(arguments) = arguments.as_object_mut()
+            {
+                arguments.insert("cwd".into(), utf8(cwd.as_os_str(), "the directory")?.into());
             }
             Some(("launch", arguments))
         }
         Target::Attach(pid) => Some(("attach", json!({"pid": pid}))),
         Target::Core { core, executable } => {
             let mut arguments = json!({"coreFile": utf8(core.as_os_str(), "the core dump")?});
-            if let Some(executable) = executable {
-                arguments["program"] = utf8(executable.as_os_str(), "the program")?.into();
+            if let Some(executable) = executable
+                && let Some(arguments) = arguments.as_object_mut()
+            {
+                arguments.insert(
+                    "program".into(),
+                    utf8(executable.as_os_str(), "the program")?.into(),
+                );
             }
             Some(("attach", arguments))
         }

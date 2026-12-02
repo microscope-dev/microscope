@@ -124,8 +124,9 @@ impl Outgoing {
             binary: Some(binary),
             ..
         } = self
+            && let Some(body) = json.get_mut("body").and_then(Value::as_object_mut)
         {
-            json["body"][binary.field] = super::memory::base64(&binary.bytes).into();
+            body.insert(binary.field.into(), base64(&binary.bytes).into());
         }
 
         json
@@ -528,6 +529,33 @@ pub fn address(reference: &str) -> Option<u64> {
 
 pub fn offset(address: u64, offset: Option<i64>) -> Option<u64> {
     address.checked_add_signed(offset.unwrap_or(0))
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "each index is masked to six bits, which index the 64-letter alphabet"
+)]
+pub(super) fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(bytes.len().div_ceil(3) * 4);
+
+    for chunk in bytes.chunks(3) {
+        let word = chunk.iter().enumerate().fold(0_u32, |word, (index, byte)| {
+            word | u32::from(*byte) << (16 - 8 * index)
+        });
+
+        for position in 0..4 {
+            if position <= chunk.len() {
+                text.push(char::from(
+                    ALPHABET[(word >> (18 - 6 * position) & 63) as usize],
+                ));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+
+    text
 }
 
 #[cfg(test)]

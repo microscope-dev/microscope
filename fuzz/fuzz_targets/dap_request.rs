@@ -17,6 +17,7 @@ fuzz_target!(|data: &[u8]| {
                 request_seq: seq,
                 command,
                 result: Err(protocol::ErrorBody::new(String::from_utf8_lossy(data))),
+                binary: None,
             }
             .to_json(1);
             assert!(response["body"].is_object());

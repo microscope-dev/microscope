@@ -545,8 +545,10 @@ fn text(error: &ErrorBody) -> String {
 fn success(id: u32, command: &str, body: &Value, binary: Option<&str>) -> Value {
     let mut response =
         json!({"type": "response", "id": id, "command": command, "success": true, "body": body});
-    if let Some(field) = binary {
-        response["binary"] = field.into();
+    if let Some(field) = binary
+        && let Some(response) = response.as_object_mut()
+    {
+        response.insert("binary".into(), field.into());
     }
     response
 }

@@ -127,17 +127,18 @@ impl Target {
             }
             Kind::Capture => {
                 refuse_launch_options("a capture")?;
-                let mut captures = vec![first];
+                let mut captures = Vec::new();
                 for path in rest.into_iter().map(PathBuf::from) {
                     if kind(&path)? != Kind::Capture {
                         return Err(format!(
                             "{} is not a capture to compare with {}",
                             path.display(),
-                            captures[0].display()
+                            first.display()
                         ));
                     }
                     captures.push(path);
                 }
+                captures.insert(0, first);
 
                 if captures.len() > 2 {
                     return Err(format!(
