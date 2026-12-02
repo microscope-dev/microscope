@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, onSettled, Show, untrack } from "solid-js";
+import { createEffect, lazy, Loading, onSettled, Show, untrack } from "solid-js";
 
 import { createDock, type Dock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
@@ -33,9 +33,10 @@ const copy = (value: string, done: string) =>
 
 const FOCUS = { src: text(), line: int(0) };
 
-const later = (title: string) => () => <p class={styles.empty}>{title} is not built yet.</p>;
+// Renderers and their sandbox load with the pane, not with the workspace.
+const DrawingsPane = lazy(() => import("./panes/Drawings"), { export: "DrawingsPane" });
 
-/** Every pane, keyed by id. Panes the session does not fill yet say so. */
+/** Every pane, keyed by id. */
 const of = (id: string, title: string, render: () => JSX.Element): PaneSpec => ({
   id,
   title,
@@ -58,7 +59,11 @@ function panes(
     of("output", "Output", () => <Output session={session} />),
     of("variables", "Variables", () => <VariablesPane {...values} />),
     of("watch", "Watch", () => <WatchPane {...values} />),
-    of("drawings", "Drawings", later("Drawings")),
+    of("drawings", "Drawings", () => (
+      <Loading fallback={<p class={styles.empty}>Loading drawings…</p>}>
+        <DrawingsPane session={session} />
+      </Loading>
+    )),
     of("memory", "Memory", () => <MemoryPane session={session} />),
     of("registers", "Registers", () => <RegistersPane {...values} />),
     of("stack", "Call Stack", () => <CallStack session={session} />),

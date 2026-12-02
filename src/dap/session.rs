@@ -653,6 +653,7 @@ impl Session {
             "disassemble" => self.disassemble(arguments).await?,
             "locations" => self.locations(arguments)?,
             "microscope/setValueFormat" => self.set_value_format(arguments).await?,
+            "microscope/reloadViews" => self.reload_views(arguments).await?,
             "microscope/renderers" => self.renderers().await?,
             "microscope/renderer" => self.renderer(arguments).await?,
             "microscope/draw" => return self.draw(arguments).await.map(Some),
@@ -2862,6 +2863,30 @@ impl Session {
         }
 
         Ok(json!({}))
+    }
+
+    /// Reads view files again after they change on disk, so values present
+    /// and draw with them as they are now.
+    async fn reload_views(&self, arguments: Value) -> Result<Value, ErrorBody> {
+        let arguments =
+            parse::<protocol::ReloadViewsArguments>(arguments, "microscope/reloadViews arguments")?;
+        let target = self
+            .phase
+            .target()
+            .ok_or_else(|| ErrorBody::new("no program is loaded"))?;
+        let warnings = target
+            .console
+            .reload_view_files(&arguments.view_files)
+            .await;
+        for warning in &warnings {
+            self.client.important(format!("views: {warning}")).await?;
+        }
+
+        if self.stop().is_some() {
+            self.invalidate_values().await;
+        }
+
+        Ok(json!({"warnings": warnings}))
     }
 
     pub(super) async fn invalidate_values(&self) {

@@ -1,0 +1,33 @@
+.holder {
+  position: relative;
+}
+
+.picture {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.selectable {
+  cursor: pointer;
+}
+
+.selectable:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.tip {
+  position: absolute;
+  z-index: 1;
+  max-width: 320px;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-elevated);
+  color: var(--ink-primary);
+  font-size: var(--font-code);
+  pointer-events: none;
+  white-space: pre-wrap;
+}

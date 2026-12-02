@@ -20,6 +20,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::auth::Role;
+use super::views::ViewsDir;
 use crate::dap::{Binary, Embedded, ErrorBody, Outgoing, Refuser};
 
 /// Frames a page has not taken yet. A page this far behind is dropped
@@ -106,13 +107,15 @@ struct State {
     /// The breakpoints a controller set, as its page keeps them (disabled ones and
     /// conditions included), so a reload or another page shows the same list.
     breakpoints: Value,
+    /// `--views`: given to every program the session loads.
+    views: Option<ViewsDir>,
 }
 
 #[derive(Clone)]
 pub struct Hub(Arc<Mutex<State>>);
 
 impl Hub {
-    pub fn new() -> Self {
+    pub fn new(views: Option<ViewsDir>) -> Self {
         let hub = Self(Arc::new(Mutex::new(State {
             session: None,
             pump: None,
@@ -126,6 +129,7 @@ impl Hub {
             stop: Value::Null,
             process: Value::Null,
             breakpoints: Value::Null,
+            views,
         })));
         hub.with(|state| hub.begin_session(state));
         hub
@@ -189,7 +193,15 @@ impl Hub {
 
     /// Loads a program, leaving it for a page's `configurationDone` to run.
     /// Fails if it cannot be loaded.
-    pub async fn load(&self, command: &str, arguments: Value) -> Result<()> {
+    pub async fn load(&self, command: &str, mut arguments: Value) -> Result<()> {
+        if let Some(views) = self.with(|state| state.views.clone())
+            && let Some(arguments) = arguments.as_object_mut()
+        {
+            let files = tokio::task::spawn_blocking(move || views.files())
+                .await
+                .unwrap_or_default();
+            arguments.insert("viewFiles".to_owned(), json!(files));
+        }
         let mut loaded = self.ask(command, arguments).await?;
         // A load that works is not answered until `configurationDone`; one
         // that fails is answered at once. The session takes requests in
@@ -396,6 +408,34 @@ impl Hub {
         }
     }
 
+    /// Reads the view files again and tells every page, which draws again.
+    pub async fn reload_views(&self, files: Vec<std::path::PathBuf>) {
+        let loaded = self.with(|state| {
+            matches!(
+                state.status,
+                Status::Loaded | Status::Running | Status::Stopped
+            )
+        });
+        let warnings = if loaded {
+            match self
+                .ask("microscope/reloadViews", json!({"viewFiles": files}))
+                .await
+            {
+                Ok(answer) => match answer.await {
+                    Ok(Ok(body)) => body.get("warnings").cloned().unwrap_or_else(|| json!([])),
+                    Ok(Err(message)) => json!([message]),
+                    Err(_) => json!(["the debug session ended while reloading views"]),
+                },
+                Err(error) => json!([format!("{error:#}")]),
+            }
+        } else {
+            json!([])
+        };
+        self.with(|state| {
+            broadcast(state, &event(VIEWS_CHANGED, &json!({"warnings": warnings})));
+        });
+    }
+
     /// Ends the session, which stops a program it launched and detaches from
     /// one it attached to, and closes every page.
     pub async fn shutdown(&self) {
@@ -566,6 +606,9 @@ fn forget(state: &mut State, page: &Page) {
         state.routes.remove(seq);
     }
 }
+
+/// Not DAP: the views changed on disk, so drawings and values may differ now.
+const VIEWS_CHANGED: &str = "microscope/viewsChanged";
 
 /// Not DAP: a controller's page publishes its breakpoint list for the others.
 const BREAKPOINTS: &str = "microscope/breakpoints";
@@ -748,6 +791,7 @@ mod tests {
             stop: Value::Null,
             process: Value::Null,
             breakpoints: Value::Null,
+            views: None,
         }
     }
 

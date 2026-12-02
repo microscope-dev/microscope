@@ -3,9 +3,11 @@
 
 mod assets;
 mod auth;
+mod frame;
 mod hub;
 mod processes;
 mod target;
+mod views;
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -84,6 +86,11 @@ pub struct WebArgs {
     /// Stop at the launched program's first instruction.
     #[arg(long)]
     stop_at_entry: bool,
+
+    /// Present and draw values with the .views files in DIR and the
+    /// renderers beside them, read again whenever a file in DIR changes.
+    #[arg(long, value_name = "DIR")]
+    views: Option<PathBuf>,
 }
 
 struct App {
@@ -144,9 +151,17 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     };
     let (control, view) = (link(Role::Control), link(Role::View));
 
-    let hub = Hub::new();
+    let views = args
+        .views
+        .as_deref()
+        .map(views::ViewsDir::open)
+        .transpose()?;
+    let hub = Hub::new(views.clone());
     if let Some((command, arguments)) = load_request(&target)? {
         hub.load(command, arguments).await?;
+    }
+    if let Some(views) = views {
+        tokio::spawn(views::watch(views, hub.clone()));
     }
 
     let root = std::env::current_dir().context("the working directory")?;
@@ -166,6 +181,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         .route("/api/captures/{index}", get(capture))
         .route("/api/source/{*path}", get(source))
         .route("/api/processes", get(list_processes))
+        .route("/visualizer-frame", get(visualizer_frame))
         .fallback(page)
         .with_state(app);
 
@@ -375,6 +391,15 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
     }
 
     app.hub.leave(client);
+}
+
+/// The sandbox page renderers run in. It holds nothing secret and needs no
+/// cookie, since it runs in an opaque origin that could not send one.
+async fn visualizer_frame(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !app.known_host(&headers) {
+        return plain(StatusCode::MISDIRECTED_REQUEST, UNKNOWN_HOST);
+    }
+    frame::response()
 }
 
 /// Lists processes to attach to. Only a controller may, since attaching is theirs to do.

@@ -79,10 +79,9 @@ microscope.live((canvas, input) => {
         const [a, b, c] = [mesh.indices[i], mesh.indices[i + 1], mesh.indices[i + 2]];
         lines.set([a, b, b, c, c, a], i * 2);
       }
-      gl.bindVertexArray(vao);
+      // frame() has the vertex array bound and rebinds the indices after drawing the edges.
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, buffers.edges);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, lines, gl.STATIC_DRAW);
-      gl.bindVertexArray(null);
       edgeCount = lines.length;
     }
     return edgeCount;

@@ -819,6 +819,10 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
             vec!["--stop-at-entry".to_owned()],
             "--stop-at-entry applies",
         ),
+        (
+            vec!["--views".to_owned(), text.display().to_string()],
+            "is not a directory",
+        ),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
             .args(["web", "--no-open", "--port", "0"])
@@ -843,6 +847,101 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
         stderr.contains(&format!("failed to listen on 127.0.0.1:{port}")),
         "{stderr}"
     );
+}
+
+#[test]
+fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
+    let scratch = ScratchDir::new("web-views");
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life");
+    for file in ["life.views", "life.js"] {
+        std::fs::copy(fixtures.join(file), scratch.path().join(file)).expect("copy");
+    }
+    let views = scratch.path().display().to_string();
+    let web = Web::start(&["--views", &views, &fixture("life")]);
+
+    // The sandbox page: renderers run where they reach nothing.
+    let frame = raw_get(web.host(), web.host(), "/visualizer-frame");
+    assert!(frame.starts_with("HTTP/1.1 200"), "{frame}");
+    let policy = header(&frame, "content-security-policy").expect("a policy");
+    for directive in [
+        "sandbox allow-scripts",
+        "default-src 'none'",
+        "worker-src blob:",
+    ] {
+        assert!(policy.contains(directive), "{policy}");
+    }
+    assert!(frame.contains("const WORKER_SOURCE = \""), "{frame}");
+
+    let mut page = web.control();
+    page.ok(
+        "setBreakpoints",
+        json!({
+            "source": {"path": fixtures.join("life.c")},
+            "breakpoints": [{"line": 59}],
+        }),
+    );
+    page.ok("configurationDone", json!({}));
+    let (_, frame) = page.top_frame();
+
+    let digest = |page: &mut Page| {
+        let renderers = page.ok("microscope/renderers", json!({}));
+        let life = renderers["renderers"]
+            .as_array()
+            .expect("renderers")
+            .iter()
+            .find(|renderer| renderer["name"] == "life")
+            .unwrap_or_else(|| panic!("the views' own renderer: {renderers}"))
+            .clone();
+        assert!(
+            life["origin"]
+                .as_str()
+                .is_some_and(|origin| origin.ends_with("life.js")),
+            "{life}"
+        );
+        life["digest"].as_str().expect("a digest").to_owned()
+    };
+    let before = digest(&mut page);
+    let draw = page.ok(
+        "microscope/draw",
+        json!({"frameId": frame, "expression": "life", "renderer": "life"}),
+    );
+    assert_eq!(draw["offered"], true, "{draw}");
+
+    let source = std::fs::read_to_string(scratch.path().join("life.js")).expect("read");
+    std::fs::write(
+        scratch.path().join("life.js"),
+        format!("{source}\n// edited\n"),
+    )
+    .expect("write");
+    let changed = page.event("microscope/viewsChanged", |_| true);
+    assert_eq!(changed["body"]["warnings"], json!([]), "{changed}");
+
+    let after = digest(&mut page);
+    assert_ne!(after, before);
+    let reloaded = page.ok("microscope/renderer", json!({"digest": after}));
+    assert!(
+        reloaded["source"]
+            .as_str()
+            .is_some_and(|source| source.ends_with("// edited\n")),
+        "{reloaded}"
+    );
+
+    // A broken view is reported, not fatal, and the session goes on.
+    std::fs::write(
+        scratch.path().join("broken.views"),
+        "microscope-views 1\nnonsense\n",
+    )
+    .expect("write");
+    let broken = page.event("microscope/viewsChanged", |_| true);
+    assert!(
+        broken["body"]["warnings"]
+            .as_array()
+            .is_some_and(|warnings| warnings.iter().any(|warning| warning
+                .as_str()
+                .is_some_and(|text| text.contains("broken.views")))),
+        "{broken}"
+    );
+    page.ok("threads", json!({}));
 }
 
 fn life_step(cells: &[u8]) -> Vec<u8> {
