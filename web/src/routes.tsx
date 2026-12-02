@@ -30,6 +30,7 @@ const AccountDataPage = lazy(() => import("./data/DataPage"), { export: "Account
 const LocalProfiler = lazy(() => import("./profiler/Workspace"), { export: "LocalProfiler" });
 const CloudCapture = lazy(() => import("./profiler/Workspace"), { export: "CloudCapture" });
 const MachinesPage = lazy(() => import("./machines/List"), { export: "MachinesPage" });
+const MachinePage = lazy(() => import("./machines/Detail"), { export: "MachinePage" });
 
 function CloudCapturePage() {
   const params = useParams<{ id: string }>();
@@ -37,6 +38,16 @@ function CloudCapturePage() {
   return (
     <Show when={params.id} keyed>
       {(id) => <CloudCapture id={id} />}
+    </Show>
+  );
+}
+
+function MachineDetail() {
+  const params = useParams<{ id: string }>();
+  const id = () => (/^\d{1,15}$/u.test(params.id) ? Number(params.id) : null);
+  return (
+    <Show when={id()} keyed fallback={<NotFound />}>
+      {(each) => <MachinePage id={each} />}
     </Show>
   );
 }
@@ -107,7 +118,7 @@ export const routes = defineRoutes([
   { path: "/app/machines", component: MachinesPage },
   { path: "/app/machines/add", component: page("Add a machine", 8) },
   { path: "/app/machines/keys", component: page("Enrollment keys", 8) },
-  { path: "/app/machines/:id", component: page("Machine", 8) },
+  { path: "/app/machines/:id", component: MachineDetail },
 
   { path: "/app/orgs", component: OrgsPage },
   { path: "/app/orgs/:id/data/:tab", component: OrgDataPage },

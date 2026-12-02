@@ -1,0 +1,312 @@
+import type { JSX } from "@solidjs/web";
+import { createSignal, For, onSettled, Show } from "solid-js";
+
+import { day } from "../account/api";
+import { isStatus } from "../auth/errors";
+import { FormError, useAction } from "../auth/forms";
+import { createLoad, type Loaded, shown } from "../profiler/async";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { aria } from "../ui/focus";
+import { EmptyState, ErrorState, LoadingState } from "../ui/States";
+import { encode, filters } from "../url";
+import {
+  ago,
+  type Detail,
+  ENVIRONMENT,
+  fetchMachine,
+  fetchOverview,
+  type Inventory,
+  type MachineEvent,
+  revokeMachine,
+} from "./api";
+import { CapabilityBadges, Fact, MachinesFrame, StateBadge } from "./parts";
+
+import styles from "./machines.module.css";
+
+const REFRESH_MS = 10_000;
+
+const EVENT_LABEL: Record<string, string> = {
+  agent_died: "The agent stopped without saying goodbye",
+  host_died: "The host went down with the agent running",
+  duplicated: "Another machine used this agent's key",
+  split_from: "Enrolled as a copy of another machine",
+  rekeyed: "The agent changed its key",
+};
+
+const WARNING_LABEL: Record<string, string> = {
+  went_quiet: "The agent has not reported in recently.",
+  duplicated_key: "Two machines have used this agent's key, such as a cloned disk.",
+  old_version: "The agent is older than the newest one in this fleet.",
+  cannot_record_syscalls: "Without BPF the agent cannot record syscalls or off-CPU time.",
+  not_on_host_network: "The agent runs in its own network namespace, so it sees its own IPs.",
+};
+
+/** The profiler hub's filter for one host, as services names the dimension. */
+export const profilesHref = (hostname: string) =>
+  `/app/profiler${encode({ filter: filters() }, { filter: [{ key: "host", value: hostname }] })}`;
+
+const memory = (mib: number | undefined) =>
+  mib === undefined ? null : mib >= 1024 ? `${Math.round(mib / 102.4) / 10} GiB` : `${mib} MiB`;
+
+const failure = <T,>(state: Loaded<T>) => (state.kind === "error" ? { error: state.error } : null);
+
+/** /app/machines/:id: everything an operator needs about one host, and revoking it. */
+export function MachinePage(props: { id: number }) {
+  const [tick, setTick] = createSignal(0);
+  onSettled(() => {
+    const timer = setInterval(() => setTick((count) => count + 1), REFRESH_MS);
+    return () => clearInterval(timer);
+  });
+  const load = createLoad(
+    () => ({ id: props.id, tick: tick() }),
+    (key) => fetchMachine(key.id),
+  );
+  const title = () => shown(load())?.hostname ?? "Machine";
+  return (
+    <MachinesFrame title={title()} prefix={<a href="/app/machines">Machines</a>}>
+      <Show
+        when={shown(load())}
+        fallback={
+          <Show when={failure(load())} fallback={<LoadingState label="Loading the machine…" />}>
+            {(failed) =>
+              isStatus(failed().error, 404) ? (
+                <EmptyState title="No such machine">
+                  It may belong to an organization you are not in.{" "}
+                  <a href="/app/machines">See your machines</a>.
+                </EmptyState>
+              ) : (
+                <ErrorState
+                  title="Could not load the machine"
+                  error={failed().error}
+                  onRetry={() => setTick((count) => count + 1)}
+                />
+              )
+            }
+          </Show>
+        }
+      >
+        {(detail) => <Machine detail={detail()} onChanged={() => setTick((count) => count + 1)} />}
+      </Show>
+    </MachinesFrame>
+  );
+}
+
+function Machine(props: { detail: Detail; onChanged: () => void }) {
+  const owner = createLoad(
+    () => props.detail.org_id,
+    (org) => fetchOverview(org).then((overview) => overview.role === "owner"),
+  );
+  const inventory = (): Inventory => props.detail.inventory;
+  const system = () => inventory().system;
+  const otherTags = () => Object.entries(props.detail.tags).filter(([key]) => key !== ENVIRONMENT);
+  return (
+    <>
+      <div class={styles.actions}>
+        <StateBadge state={props.detail.state} />
+        <span class={styles.muted}>
+          {props.detail.state === "revoked" && props.detail.revoked_at !== null
+            ? `Revoked ${ago(props.detail.revoked_at, Date.now())}`
+            : `Last seen ${ago(props.detail.last_seen_at, Date.now())}`}
+        </span>
+        <a class={styles.tab} href={profilesHref(props.detail.hostname)}>
+          View profiles
+        </a>
+        <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>
+          <Revoke detail={props.detail} onRevoked={props.onChanged} />
+        </Show>
+      </div>
+      <Show when={props.detail.warnings.length > 0}>
+        <ul class={styles.list} aria-label="Warnings">
+          <For each={props.detail.warnings}>
+            {(warning) => (
+              <li class={styles.row}>
+                <span class={styles.danger}>{WARNING_LABEL[warning] ?? warning}</span>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+      <div class={styles.grid}>
+        <Section title="Host">
+          <dl class={styles.facts}>
+            <Fact label="Hostname" value={props.detail.hostname} />
+            <Fact label="OS" value={system()?.os} />
+            <Fact label="Kernel" value={system()?.kernel} />
+            <Fact label="Architecture" value={system()?.arch} />
+            <Fact label="CPUs" value={system()?.cpus} />
+            <Fact label="Memory" value={memory(system()?.memory_mib)} />
+            <Fact
+              label="Container"
+              value={
+                inventory().container === undefined
+                  ? "None"
+                  : `${inventory().container?.runtime}${inventory().container?.host_pids ? ", sees host processes" : ""}`
+              }
+            />
+            <Fact label="Agent version" value={props.detail.agent_version} />
+          </dl>
+        </Section>
+        <Section title="Capabilities">
+          <CapabilityBadges capabilities={inventory().capabilities} />
+        </Section>
+        <Section title="Cloud">
+          <Show
+            when={inventory().cloud}
+            fallback={<p class={styles.muted}>Not on a cloud the agent recognizes.</p>}
+          >
+            {(cloud) => (
+              <dl class={styles.facts}>
+                <Fact label="Provider" value={cloud().provider} />
+                <Fact label="Region" value={cloud().region} />
+                <Fact label="Zone" value={cloud().zone} />
+                <Fact label="Instance type" value={cloud().instance_type} />
+                <Fact label="Instance" value={cloud().instance_id} />
+              </dl>
+            )}
+          </Show>
+        </Section>
+        <Section title="Kubernetes">
+          <Show
+            when={inventory().kubernetes}
+            fallback={<p class={styles.muted}>Not running in Kubernetes.</p>}
+          >
+            {(kubernetes) => (
+              <dl class={styles.facts}>
+                <Fact label="Node" value={kubernetes().node} />
+                <Fact label="Node IPs" value={kubernetes().node_ips?.join(", ")} />
+              </dl>
+            )}
+          </Show>
+        </Section>
+        <Section title="Tags">
+          <dl class={styles.facts}>
+            <Fact label="Environment" value={props.detail.tags[ENVIRONMENT]} />
+            <For each={otherTags()}>{([key, value]) => <Fact label={key} value={value} />}</For>
+          </dl>
+        </Section>
+        <Section title="Enrollment">
+          <dl class={styles.facts}>
+            <dt>Key</dt>
+            <dd>
+              <Show when={props.detail.key} fallback="—">
+                {(key) => <a href={`/app/machines/keys#key-${key().id}`}>{key().name}</a>}
+              </Show>
+            </dd>
+            <Fact label="Fingerprint" value={props.detail.fingerprint} />
+            <Fact label="Enrolled" value={day(props.detail.created_at * 1000)} />
+            <Fact label="Agent ID" value={props.detail.id} />
+          </dl>
+        </Section>
+      </div>
+      <Section title="Network">
+        <dl class={styles.facts}>
+          <Fact label="Primary IP" value={props.detail.primary_ip} />
+          <Fact label="Egress IP" value={props.detail.egress_ip} />
+        </dl>
+        <Show
+          when={(inventory().network?.interfaces.length ?? 0) > 0}
+          fallback={<p class={styles.muted}>The agent reported no network interfaces.</p>}
+        >
+          <ul class={styles.list} aria-label="Network interfaces">
+            <For each={inventory().network?.interfaces ?? []}>
+              {(each) => (
+                <li class={styles.row}>
+                  <span class={styles.grow}>
+                    <span>
+                      <code>{each.name}</code>
+                      <span class={styles.muted}>
+                        {" "}
+                        {[each.kind, each.state, each.mac].filter(Boolean).join(" · ")}
+                      </span>
+                    </span>
+                    <span class={styles.muted}>
+                      {(each.addresses ?? []).join(", ") || "No addresses"}
+                    </span>
+                  </span>
+                </li>
+              )}
+            </For>
+          </ul>
+        </Show>
+      </Section>
+      <Section title="Recent events">
+        <Events events={props.detail.events} />
+      </Section>
+    </>
+  );
+}
+
+function Section(props: { title: string; children: JSX.Element }) {
+  return (
+    <section class={styles.section} aria-label={props.title}>
+      <h2 class={styles.heading}>{props.title}</h2>
+      {props.children}
+    </section>
+  );
+}
+
+function Events(props: { events: readonly MachineEvent[] }) {
+  return (
+    <Show
+      when={props.events.length > 0}
+      fallback={<p class={styles.muted}>Nothing unusual has happened to this agent.</p>}
+    >
+      <ul class={styles.list} aria-label="Agent events">
+        <For each={props.events}>
+          {(event) => (
+            <li class={styles.row}>
+              <span class={styles.grow}>
+                <span>{EVENT_LABEL[event.kind] ?? event.kind}</span>
+                <span class={styles.muted}>
+                  {event.count === 1
+                    ? ago(event.last_at, Date.now())
+                    : `${event.count} times, last ${ago(event.last_at, Date.now())}`}
+                </span>
+              </span>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
+  );
+}
+
+function Revoke(props: { detail: Detail; onRevoked: () => void }) {
+  const [asking, setAsking] = createSignal(false);
+  const revoke = useAction(async () => {
+    await revokeMachine(props.detail.id);
+    setAsking(false);
+    props.onRevoked();
+  });
+  return (
+    <>
+      <Button variant="danger" onClick={() => setAsking(true)}>
+        Revoke
+      </Button>
+      <Dialog
+        open={asking()}
+        onClose={() => setAsking(false)}
+        title={`Revoke ${props.detail.hostname}?`}
+      >
+        <p class={styles.muted}>
+          Its agent is refused from its next report on and stops recording. To bring the machine
+          back, enroll it again with a key.
+        </p>
+        <FormError error={revoke.error()} />
+        <div class={styles.actions}>
+          <Button
+            variant="danger"
+            aria-disabled={aria(revoke.busy())}
+            onClick={() => void revoke.start()}
+          >
+            Revoke machine
+          </Button>
+          <Button onClick={() => setAsking(false)} data-autofocus>
+            Cancel
+          </Button>
+        </div>
+      </Dialog>
+    </>
+  );
+}
