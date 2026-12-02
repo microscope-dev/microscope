@@ -1,7 +1,22 @@
 import type { Page } from "@playwright/test";
 
-import { type AuthApp, expect, type Person, signedIn, test, totp } from "./accounts";
-import { expectAccessible, expectNoHorizontalOverflow, skipServices, VIEWPORTS } from "./support";
+import {
+  type AuthApp,
+  expect,
+  type Person,
+  person,
+  signedIn,
+  test,
+  totp,
+  totpByApi,
+} from "./accounts";
+import {
+  cloudApp,
+  expectAccessible,
+  expectNoHorizontalOverflow,
+  skipServices,
+  VIEWPORTS,
+} from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
@@ -35,21 +50,6 @@ async function fillPassword(page: Page, who: Person): Promise<void> {
   await page.getByLabel("Username or email").fill(who.username);
   await page.getByLabel("Password", { exact: true }).fill(who.password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
-}
-
-/** Turns on TOTP through the API and returns the secret and the recovery codes. */
-async function totpByApi(page: Page, app: AuthApp, who: Person) {
-  const started = await page.request.post(`${app.origin}/api/users/me/totp`, {
-    data: { password: who.password },
-  });
-  expect(started.status(), await started.text()).toBe(200);
-  const { secret } = (await started.json()) as { secret: string };
-  const confirmed = await page.request.post(`${app.origin}/api/users/me/totp/confirm`, {
-    data: { code: totp(secret) },
-  });
-  expect(confirmed.status(), await confirmed.text()).toBe(200);
-  const { recovery_codes: codes } = (await confirmed.json()) as { recovery_codes: string[] };
-  return { secret, codes };
 }
 
 const passkeyRows = (page: Page) =>
@@ -89,6 +89,33 @@ test.describe("passkeys", () => {
     await expect(page.getByRole("alert").first()).not.toBeEmpty();
     expect((await page.request.get(`${auth.origin}/api/users/me`)).status()).toBe(401);
   });
+
+  test("an old sign-in asks for the password before adding a passkey", async ({ page }) => {
+    // This services does not count the login as a recent password, so the dialog has to ask.
+    const app = await cloudApp({ host: "localhost", args: ["--insecure-logins-not-verified"] });
+    try {
+      await virtualAuthenticator(page);
+      const who = person();
+      const made = await page.request.post(`${app.origin}/api/users`, { data: who });
+      expect(made.status(), await made.text()).toBe(201);
+      await page.goto(`${app.origin}${SECURITY}`);
+      await page.getByRole("button", { name: "Add a passkey" }).click();
+      const dialog = page.getByRole("dialog", { name: "Confirm it is you" });
+      await expect(dialog.getByLabel("Password", { exact: true })).toBeFocused();
+      await expectAccessible(page);
+      await dialog.getByLabel("Password", { exact: true }).fill("not the password");
+      await dialog.getByRole("button", { name: "Confirm" }).click();
+      await expect(dialog.getByRole("alert")).toHaveText("Password is wrong.");
+      await expect(page.getByText("No passkeys yet")).toBeVisible();
+
+      await dialog.getByLabel("Password", { exact: true }).fill(who.password);
+      await dialog.getByRole("button", { name: "Confirm" }).click();
+      await expect(dialog).toBeHidden();
+      await expect(passkeyRows(page)).toHaveCount(1);
+    } finally {
+      await app.stop();
+    }
+  });
 });
 
 test.describe("two-factor authentication", () => {
@@ -96,6 +123,14 @@ test.describe("two-factor authentication", () => {
     const who = await signedIn(page, auth);
     await page.goto(`${auth.origin}${SECURITY}`);
     await page.getByRole("button", { name: "Turn on two-factor" }).click();
+    await expect(page.getByLabel("Password", { exact: true })).toBeFocused();
+    await page.getByLabel("Password", { exact: true }).fill("not the password");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("alert")).toContainText("Password is wrong.");
+    // Cancelling forgets the failure; starting again shows a clean form.
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "Turn on two-factor" }).click();
+    await expect(page.getByText("Password is wrong.")).toHaveCount(0);
     await page.getByLabel("Password", { exact: true }).fill(who.password);
     await page.getByRole("button", { name: "Continue" }).click();
 
@@ -115,6 +150,11 @@ test.describe("two-factor authentication", () => {
     await expect(
       page.getByRole("list", { name: "Recovery codes" }).getByRole("listitem"),
     ).toHaveCount(10);
+    // Copying says whether it worked, whatever the browser allows.
+    await page.getByRole("button", { name: "Copy codes" }).click();
+    await expect(
+      page.getByRole("region", { name: "Notifications" }).getByRole("listitem"),
+    ).toContainText(/Recovery codes copied|Could not copy the codes/u);
     await page.getByRole("button", { name: "I saved them" }).click();
     await expect(page.getByRole("button", { name: "Turn off two-factor" })).toBeVisible();
 
@@ -158,7 +198,11 @@ test.describe("two-factor authentication", () => {
 
     await page.getByRole("button", { name: "Make new recovery codes" }).click();
     await page.getByLabel("Password", { exact: true }).fill(who.password);
-    await page.getByLabel("Authenticator or recovery code").fill(totp(secret, 1));
+    // Spaced the way authenticator apps show it.
+    const code = totp(secret, 1);
+    await page
+      .getByLabel("Authenticator or recovery code")
+      .fill(`${code.slice(0, 3)} ${code.slice(3)}`);
     await page.getByRole("button", { name: "Make new codes" }).click();
     const listed = page.getByRole("list", { name: "Recovery codes" }).getByRole("listitem");
     await expect(listed).toHaveCount(10);
@@ -179,9 +223,22 @@ test.describe("two-factor authentication", () => {
   });
 });
 
-test("signed out, the security page sends you to sign in and back", async ({ page, auth }) => {
-  await page.goto(`${auth.origin}${SECURITY}`);
-  await expect(page).toHaveURL(`${auth.origin}/app/login?next=${encodeURIComponent(SECURITY)}`);
+test("signed out, account pages send you to sign in and back without asking for data", async ({
+  page,
+  auth,
+}) => {
+  const asked: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname.startsWith("/api/") && url.pathname !== "/api/users/me") {
+      asked.push(url.pathname);
+    }
+  });
+  for (const at of [SECURITY, "/app/account/tokens"]) {
+    await page.goto(`${auth.origin}${at}`);
+    await expect(page).toHaveURL(`${auth.origin}/app/login?next=${encodeURIComponent(at)}`);
+  }
+  expect(asked.filter((path) => !["/api/features", "/api/local"].includes(path))).toEqual([]);
 });
 
 for (const name of ["desktop", "phone"] as const) {

@@ -4,6 +4,7 @@ import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import { sendJson } from "../api";
 import { useSession } from "../shell/account";
 import { Button } from "../ui/Button";
+import { aria } from "../ui/focus";
 import { LoadingState } from "../ui/States";
 import { AuthCard, Field, FormError, formValues, Message, Submit, useAction } from "./forms";
 import { withNext } from "./next";
@@ -64,7 +65,11 @@ export function CliLogin() {
                 {shown()}
               </p>
               <FormError error={approve.error()} />
-              <Button variant="primary" onClick={() => void approve.start(shown())}>
+              <Button
+                variant="primary"
+                aria-disabled={aria(approve.busy())}
+                onClick={() => void approve.start(shown())}
+              >
                 Approve
               </Button>
               <Show when={approve.error()}>
@@ -102,7 +107,8 @@ export function CliLogin() {
               label="Code from your terminal"
               name="code"
               hint="microscope login prints it under the link."
-              maxLength={9}
+              // Room for the spaces a copy from a terminal brings along.
+              maxLength={16}
               autofocus
             />
             <FormError error={approve.error()} />

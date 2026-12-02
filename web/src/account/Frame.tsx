@@ -92,7 +92,8 @@ export function useLoad<T>(fetch: () => Promise<T>) {
 
 /**
  * Shows what useLoad loaded, a spinner until then, or the error with a retry. The children
- * render once and read the data through an accessor, so a reload keeps their own state.
+ * render once and read the data through an accessor, so a reload keeps their own state. A
+ * reload that fails shows its error under the old data, which may be out of date.
  */
 export function Loaded<T>(props: {
   load: ReturnType<typeof useLoad<T>>;
@@ -117,7 +118,20 @@ export function Loaded<T>(props: {
         </Show>
       }
     >
-      {(box) => props.children(() => box().data)}
+      {(box) => (
+        <>
+          {props.children(() => box().data)}
+          <Show when={props.load.error()}>
+            {(error) => (
+              <ErrorState
+                title={`Could not reload ${props.what}`}
+                error={error()}
+                onRetry={() => void props.load.reload()}
+              />
+            )}
+          </Show>
+        </>
+      )}
     </Show>
   );
 }

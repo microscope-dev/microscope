@@ -217,6 +217,9 @@ async function startIdp(): Promise<Idp & { args: string[]; stop(): Promise<void>
     });
     child.on("exit", (code) => reject(new Error(`mock-idp exited with ${code}: ${log}`)));
     child.on("error", reject);
+  }).catch(async (error: unknown) => {
+    await Promise.all([stopChild(child), close(proxy)]);
+    throw error;
   });
 
   return {
@@ -339,6 +342,21 @@ export function totp(secret: string, offset = 0): string {
   const hash = createHmac("sha1", key).update(counter).digest();
   const at = (hash.at(-1) ?? 0) & 0x0f;
   return String((hash.readUInt32BE(at) & 0x7f_ff_ff_ff) % 1_000_000).padStart(6, "0");
+}
+
+/** Turns on TOTP through the API and returns the secret and the recovery codes. */
+export async function totpByApi(page: Page, app: AuthApp, who: Person) {
+  const started = await page.request.post(`${app.origin}/api/users/me/totp`, {
+    data: { password: who.password },
+  });
+  expect(started.status(), await started.text()).toBe(200);
+  const { secret } = (await started.json()) as { secret: string };
+  const confirmed = await page.request.post(`${app.origin}/api/users/me/totp/confirm`, {
+    data: { code: totp(secret) },
+  });
+  expect(confirmed.status(), await confirmed.text()).toBe(200);
+  const { recovery_codes: codes } = (await confirmed.json()) as { recovery_codes: string[] };
+  return { secret, codes };
 }
 
 export const test = cloudTest.extend<Record<never, never>, { auth: AuthApp }>({

@@ -1,6 +1,16 @@
 import type { Page } from "@playwright/test";
 
-import { type AuthApp, confirmedAccount, expect, linkIn, person, signedIn, test } from "./accounts";
+import {
+  type AuthApp,
+  confirmedAccount,
+  expect,
+  linkIn,
+  person,
+  signedIn,
+  test,
+  totp,
+  totpByApi,
+} from "./accounts";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -98,6 +108,15 @@ test.describe("failed callbacks", () => {
     expect(await me(page, auth)).toBeNull();
   });
 
+  test("going back to the finished page shows nothing from before", async ({ page, auth }) => {
+    await page.goto(`${auth.origin}/app/signed-in#error=${encodeURIComponent("It broke.")}`);
+    await expect(page.getByRole("alert")).toHaveText("It broke.");
+    await page.getByRole("link", { name: "Back to sign in" }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/login`);
+    await page.goBack();
+    await expect(page.getByRole("alert")).toHaveText("Signing in did not finish. Try again.");
+  });
+
   test("a callback opened without starting here is refused", async ({ page, auth }) => {
     await page.goto(`${auth.origin}/api/sso/google/callback?code=x&state=y`);
     await expect(page).toHaveURL(`${auth.origin}/app/signed-in`);
@@ -132,6 +151,33 @@ test.describe("linked accounts", () => {
     await page.getByRole("button", { name: `Disconnect Google ${email}` }).click();
     await expect(methods).toHaveText(["Password"]);
     await expect(page.getByRole("button", { name: "Connect Google", exact: true })).toBeVisible();
+  });
+
+  test("with two-factor on, signing in with Google asks for the code", async ({ page, auth }) => {
+    const who = await signedIn(page, auth);
+    const email = `${unique("totp_")}@example.test`;
+    const { secret } = await totpByApi(page, auth, who);
+    await page.goto(`${auth.origin}${SECURITY}`);
+    await page.getByRole("button", { name: "Connect Google", exact: true }).click();
+    await chooseSomeone(page, email);
+    await expect(page.getByText("Google is connected to your account.")).toBeVisible();
+
+    await signOut(page, auth);
+    await page.goto(`${auth.origin}/app/login?next=%2Fapp%2Fmachines`);
+    await page.getByRole("button", { name: "Sign in with Google" }).click();
+    await chooseSomeone(page, email);
+    await expect(page).toHaveURL(`${auth.origin}/app/signed-in`);
+    expect(await me(page, auth)).toBeNull();
+    await expect(page.getByLabel("Authenticator code")).toBeFocused();
+    await expectAccessible(page);
+    await page.getByLabel("Authenticator code").fill(totp(secret, 5));
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("alert")).not.toBeEmpty();
+    // Setting it up spent this step's code, so the app's next one signs in.
+    await page.getByLabel("Authenticator code").fill(totp(secret, 1));
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/machines`);
+    expect((await me(page, auth))?.username).toBe(who.username);
   });
 
   test("the only way into an account cannot be disconnected", async ({ page, auth }) => {
@@ -178,9 +224,8 @@ test.describe("organization single sign-on", () => {
     await page.goto(linkIn(await auth.mail.next(who.email, /Confirm/u)));
     await expect(page.getByText("Your email address is confirmed.")).toBeVisible();
 
-    // The org's link works by itself, and the page remembers the org from last time.
-    await page.goto(org.link);
-    await expect(page).toHaveURL(`${auth.origin}/app/sso`);
+    // Without the link, the page remembers the org from last time.
+    await page.goto(`${auth.origin}/app/sso`);
     await page.getByRole("button", { name: `Continue to ${org.name}` }).click();
     await chooseSomeone(page, who.email);
     await expect(page).toHaveURL(`${auth.origin}/app`);
@@ -189,7 +234,9 @@ test.describe("organization single sign-on", () => {
 
   test("an unsigned answer from the provider is refused", async ({ page, auth }) => {
     const org = await samlOrg(page, auth);
+    // The org's link works by itself, and leaves the address bar without its key.
     await page.goto(org.link);
+    await expect(page).toHaveURL(`${auth.origin}/app/sso`);
     await page.getByRole("button", { name: `Continue to ${org.name}` }).click();
     await chooseSomeone(page, `${unique("saml_")}@example.test`, "unsigned");
     await expect(page).toHaveURL(`${auth.origin}/app/signed-in`);

@@ -105,6 +105,8 @@ test.describe("email and password", () => {
     const who = await confirmedAccount(page, auth);
     await page.goto(`${auth.origin}/app/login`);
     await fillPassword(page, who.username, who.password);
+    // The code step takes the focus from the password form it replaced.
+    await expect(page.getByLabel("Code from the email")).toBeFocused();
     const code = codeIn(await auth.mail.next(who.email, /login code/u));
     const wrong = code === "000000" ? "111111" : "000000";
     await page.getByLabel("Code from the email").fill(wrong);
@@ -175,6 +177,89 @@ test.describe("email and password", () => {
     );
     await page.getByRole("button", { name: "Send a new link instead" }).click();
     await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+    // Coming back with the browser's Back button starts over rather than reusing the dead token.
+    await page.getByRole("link", { name: "Back to sign in" }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/login`);
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+  });
+
+  test("a reset link left unused is forgotten once the page is left", async ({ page, auth }) => {
+    await page.goto(`${auth.origin}/app/reset-password#token=${"ef".repeat(32)}`);
+    await expect(page.getByRole("heading", { name: "Choose a new password" })).toBeVisible();
+    await page.getByRole("link", { name: "Back to sign in" }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/login`);
+    await page.goBack();
+    await expect(page.getByRole("heading", { name: "Reset your password" })).toBeVisible();
+  });
+
+  test("asking for a new confirmation link keeps where signup was going", async ({
+    page,
+    auth,
+  }) => {
+    const who = person();
+    const next = "/app/machines";
+    await page.goto(`${auth.origin}/app/signup?next=${encodeURIComponent(next)}`);
+    await page.getByLabel("Username").fill(who.username);
+    await page.getByLabel("Email").fill(who.email);
+    await page.getByLabel("Password", { exact: true }).fill(who.password);
+    await page.getByRole("button", { name: "Create account" }).click();
+    await expect(page.getByText(`We sent a link to ${who.email}`)).toBeVisible();
+
+    await page.goto(`${auth.origin}/app/confirm-email`);
+    await expect(page.getByRole("button", { name: "Send a new link" })).toBeVisible();
+    // The email opens in a new tab, as a mail client would.
+    const opened = await page.context().newPage();
+    await opened.goto(linkIn(await auth.mail.next(who.email, /Confirm/u)));
+    await expect(opened.getByText("Your email address is confirmed.")).toBeVisible();
+    await expect(opened.getByRole("link", { name: "Sign in" }).last()).toHaveAttribute(
+      "href",
+      `/app/login?next=${encodeURIComponent(next)}`,
+    );
+  });
+
+  test("a late answer from before a login link signed in does not sign the page out", async ({
+    page,
+    auth,
+  }) => {
+    const who = await confirmedAccount(page, auth);
+    const login = await page.request.post(`${auth.origin}/api/login`, {
+      data: { username_or_email: who.username, password: who.password },
+    });
+    expect(login.status()).toBe(202);
+    const link = linkIn(await auth.mail.next(who.email, /login code/u));
+
+    // Hold the page's first question, asked signed out, until the one after the link is answered.
+    let asked = 0;
+    let first: (() => Promise<void>) | null = null;
+    await page.route("**/api/users/me", async (route) => {
+      asked += 1;
+      const response = await route.fetch();
+      if (asked === 1) {
+        first = () => route.fulfill({ response });
+        return;
+      }
+      await route.fulfill({ response });
+      await first?.();
+    });
+    const late = page.waitForResponse(
+      (response) => response.url().endsWith("/api/users/me") && response.status() === 401,
+    );
+
+    await page.goto(link);
+    await expect(accountButton(page, who.username)).toBeVisible();
+    await late;
+    // Let the page handle the late 401 before looking again.
+    for (let frame = 0; frame < 3; frame += 1) {
+      await page.evaluate(
+        () =>
+          new Promise<void>((done) => {
+            requestAnimationFrame(() => done());
+          }),
+      );
+    }
+    await expect(accountButton(page, who.username)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveCount(0);
   });
 
   test("repeated wrong passwords lock the account and the page says how long", async ({
@@ -202,6 +287,8 @@ test.describe("email and password", () => {
     await expect(page).toHaveURL(`${auth.origin}/app/machines`);
     await page.goto(`${auth.origin}/app/signup`);
     await expect(page).toHaveURL(`${auth.origin}/app`);
+    await page.goto(`${auth.origin}/app/sso?next=%2Fapp%2Fmachines`);
+    await expect(page).toHaveURL(`${auth.origin}/app/machines`);
   });
 });
 
@@ -266,6 +353,21 @@ test.describe("without email", () => {
       `${cloud.origin}/app/login?next=${encodeURIComponent("/app/machines?owner=acme")}`,
     );
   });
+});
+
+test("without SAML, the single sign-on page says so instead of asking for a link", async ({
+  page,
+}) => {
+  const app = await cloudApp({ args: ["--sso-providers"] });
+  try {
+    await page.goto(`${app.origin}/app/sso#key=${"0".repeat(32)}`);
+    await expect(
+      page.getByText("This server does not offer organization single sign-on."),
+    ).toBeVisible();
+    await expect(page.getByLabel("Your organization's sign-in link")).toHaveCount(0);
+  } finally {
+    await app.stop();
+  }
 });
 
 test("too many logins from one network are refused inline", async ({ page }) => {

@@ -13,13 +13,24 @@ function Routed(props: { runtime: Runtime; history?: RouterHistory }) {
   const [account, setAccount] = createSignal<Account | null | undefined>(local ? null : undefined);
   const Router = createRouter({ routes, ...(props.history ? { history: props.history } : {}) });
 
+  // Answers can come back out of order, such as the first page load's and the one after a
+  // login link; only the newest question, or a sign-out after it, decides who is signed in.
+  let asked = 0;
   const session: Session = {
     account,
     refresh: async () => {
+      asked += 1;
+      const mine = asked;
       const found = await fetchAccount().catch(() => null);
-      setAccount(found);
+      if (mine === asked) {
+        setAccount(found);
+      }
       return found;
     },
+  };
+  const signedOut = () => {
+    asked += 1;
+    setAccount(null);
   };
 
   onSettled(() => {
@@ -33,7 +44,7 @@ function Routed(props: { runtime: Runtime; history?: RouterHistory }) {
       <SessionContext value={session}>
         <Router>
           {(section) => (
-            <Shell account={account() ?? null} onSignedOut={() => setAccount(null)}>
+            <Shell account={account() ?? null} onSignedOut={signedOut}>
               {section.children}
             </Shell>
           )}

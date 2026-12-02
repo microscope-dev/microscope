@@ -4,8 +4,8 @@ import { page, userEvent } from "vitest/browser";
 
 import { asVerified, VerifyDialog } from "../src/account/Verify";
 import { ApiError } from "../src/api";
-import { FormError, useAction } from "../src/auth/forms";
-import { render } from "./render";
+import { Dismissed, FormError, useAction } from "../src/auth/forms";
+import { cleanup, render } from "./render";
 
 const notVerified = () => new ApiError(403, "POST /x: 403", "confirm it is you first");
 
@@ -85,5 +85,34 @@ describe("asVerified", () => {
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     await settle();
     expect(document.querySelector("[role=alert]")?.textContent).toBe("");
+  });
+
+  test("a second change that asks while one waits cancels the first, so neither hangs", async () => {
+    fakeVerify("right");
+    render(() => <VerifyDialog />);
+    let second = 0;
+    const first = asVerified(() => Promise.reject(notVerified()));
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    const later = asVerified(() => {
+      second += 1;
+      return second === 1 ? Promise.reject(notVerified()) : Promise.resolve("second");
+    });
+    await expect(first).rejects.toBeInstanceOf(Dismissed);
+
+    await userEvent.fill(page.getByLabelText("Password", { exact: true }), "right");
+    await userEvent.click(page.getByRole("button", { name: "Confirm" }));
+    await expect(later).resolves.toBe("second");
+  });
+
+  test("leaving the page cancels the waiting change and leaves no dialog behind", async () => {
+    render(() => <VerifyDialog />);
+    const waiting = asVerified(() => Promise.reject(notVerified()));
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    cleanup();
+    await expect(waiting).rejects.toBeInstanceOf(Dismissed);
+
+    render(() => <VerifyDialog />);
+    await settle();
+    expect(document.querySelector("dialog[open]")).toBeNull();
   });
 });

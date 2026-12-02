@@ -152,11 +152,41 @@ test("a code that was already used or never existed is refused", async ({ page, 
   await page.getByLabel("Code from your terminal", { exact: true }).fill("nope");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByRole("alert")).toHaveText("Codes look like ABCD-1234.");
-  await page.getByLabel("Code from your terminal", { exact: true }).fill("zzzz-zzzz");
+  // Copied from a terminal, with the spaces around it.
+  await page.getByLabel("Code from your terminal", { exact: true }).fill("  zzzz-zzzz ");
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByLabel("Confirmation code")).toHaveText("ZZZZ-ZZZZ");
   await page.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByRole("alert")).toContainText("Login code is invalid");
+});
+
+test("a token list that fails to reload after a revoke says so", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  const start = await page.request.post(`${auth.origin}/api/cli/login/start`, {
+    data: { label: "e2e" },
+  });
+  const started = (await start.json()) as { poll_token: string; user_code: string };
+  await page.request.post(`${auth.origin}/api/cli/login/approve`, {
+    data: { user_code: started.user_code },
+  });
+  await page.request.post(`${auth.origin}/api/cli/login/poll`, {
+    data: { poll_token: started.poll_token },
+  });
+
+  await page.goto(`${auth.origin}/app/account/tokens`);
+  const rows = page.getByRole("list", { name: "CLI tokens" }).getByRole("listitem");
+  await expect(rows).toHaveCount(1);
+  await page.route("**/api/cli/tokens", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({ status: 500, json: { error: "internal error" } })
+      : route.fallback(),
+  );
+  await rows.getByRole("button", { name: /^Revoke/u }).click();
+  await expect(page.getByRole("alert")).toContainText("Could not reload your CLI tokens");
+  await page.unroute("**/api/cli/tokens");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("No CLI logins")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("signed out, the approval page signs in and comes back with the code", async ({

@@ -3,6 +3,7 @@ import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 import { sendJson, isRecord } from "../api";
 import { Field, FormError, formValues, Message, Submit, useAction } from "../auth/forms";
 import { Button } from "../ui/Button";
+import { toast } from "../ui/Toast";
 import { qrcodegen } from "../vendor/qrcodegen";
 
 import formStyles from "../auth/forms.module.css";
@@ -50,6 +51,19 @@ const codesFrom = (body: unknown): string[] => {
 
 /** Recovery codes, shown once. Leaving this view is the only way to stop showing them. */
 function RecoveryCodes(props: { codes: string[]; onDone: () => void }) {
+  // The clipboard is missing outside secure contexts and can refuse; then they copy by hand.
+  const copy = () => {
+    Promise.resolve()
+      .then(() => navigator.clipboard.writeText(props.codes.join("\n")))
+      .then(
+        () => toast({ message: "Recovery codes copied", tone: "ok" }),
+        () =>
+          toast({
+            message: "Could not copy the codes. Select and copy them instead.",
+            tone: "err",
+          }),
+      );
+  };
   return (
     <>
       <Message tone="info">
@@ -60,9 +74,7 @@ function RecoveryCodes(props: { codes: string[]; onDone: () => void }) {
         <For each={props.codes}>{(code) => <li>{code}</li>}</For>
       </ul>
       <div class={styles.actions}>
-        <Button onClick={() => void navigator.clipboard.writeText(props.codes.join("\n"))}>
-          Copy codes
-        </Button>
+        <Button onClick={copy}>Copy codes</Button>
         <Button variant="primary" onClick={() => props.onDone()}>
           I saved them
         </Button>
@@ -104,6 +116,12 @@ function TurnOn(props: { onChanged: () => Promise<void> }) {
     setStep({ kind: "codes", codes: codesFrom(body) });
   });
 
+  const cancel = () => {
+    start.setError(null);
+    confirm.setError(null);
+    setStep({ kind: "idle" });
+  };
+
   return (
     <Switch>
       <Match when={step().kind === "idle"}>
@@ -134,7 +152,7 @@ function TurnOn(props: { onChanged: () => Promise<void> }) {
           <FormError error={start.error()} />
           <div class={styles.actions}>
             <Submit busy={start.busy()}>Continue</Submit>
-            <Button onClick={() => setStep({ kind: "idle" })}>Cancel</Button>
+            <Button onClick={cancel}>Cancel</Button>
           </div>
         </form>
       </Match>
@@ -166,7 +184,7 @@ function TurnOn(props: { onChanged: () => Promise<void> }) {
             <FormError error={confirm.error()} />
             <div class={styles.actions}>
               <Submit busy={confirm.busy()}>Turn on</Submit>
-              <Button onClick={() => setStep({ kind: "idle" })}>Cancel</Button>
+              <Button onClick={cancel}>Cancel</Button>
             </div>
           </form>
         )}
@@ -195,7 +213,7 @@ function WhenOn(props: { onChanged: () => Promise<void> }) {
   const [codes, setCodes] = createSignal<string[] | null>(null);
 
   const act = useAction(async (password: string, code: string) => {
-    const body = { password, code: code.trim() };
+    const body = { password, code: code.replaceAll(/\s/gu, "") };
     if (doing() === "codes") {
       setCodes(codesFrom(await sendJson("POST", "/api/users/me/totp/recovery-codes", body)));
       setDoing("idle");

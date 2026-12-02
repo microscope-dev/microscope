@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, Show } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
@@ -30,16 +30,26 @@ export interface FieldProps {
   pattern?: string;
   inputMode?: "numeric" | "text" | "email";
   autofocus?: boolean;
-  readOnly?: boolean;
 }
 
 /** A labelled input. Forms read their values with FormData, so inputs keep their own state. */
 export function Field(props: FieldProps) {
   const id = uniqueId("field");
+  let input: HTMLInputElement | undefined;
+  // The autofocus attribute only works on page load, not when a step or a route swaps the form
+  // in. Dialogs focus [data-autofocus] themselves when they open.
+  onSettled(() => {
+    if (props.autofocus && !input?.closest("dialog")) {
+      input?.focus();
+    }
+  });
   return (
     <div class={styles.field}>
       <label for={id}>{props.label}</label>
       <input
+        ref={(element) => {
+          input = element;
+        }}
         id={id}
         name={props.name}
         type={props.type ?? "text"}
@@ -50,7 +60,6 @@ export function Field(props: FieldProps) {
         maxlength={props.maxLength}
         pattern={props.pattern}
         inputmode={props.inputMode}
-        readonly={props.readOnly}
         autofocus={props.autofocus}
         data-autofocus={props.autofocus ? "" : undefined}
         aria-describedby={props.hint ? `${id}-hint` : undefined}

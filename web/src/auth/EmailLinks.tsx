@@ -1,5 +1,5 @@
 import { useLocation } from "@solidjs/router";
-import { createMemo, createSignal, Match, onSettled, Show, Switch } from "solid-js";
+import { createMemo, createSignal, Match, onCleanup, onSettled, Show, Switch } from "solid-js";
 
 import { sendJson } from "../api";
 import { LoadingState } from "../ui/States";
@@ -34,7 +34,7 @@ function useSpendToken(spend: (token: string) => Promise<void>) {
       dropLinkToken();
     }
   };
-  return { state, message };
+  return { held: token !== null, state, message };
 }
 
 /** Asks for a fresh confirmation link. services answers the same whether or not one was sent. */
@@ -73,8 +73,9 @@ export function ConfirmEmail() {
   const spent = useSpendToken(async (token) => {
     await sendJson("POST", "/api/email-confirmations", { token });
   });
-  // Signup remembered where it was going; the sign-in link below takes it there.
-  const [next] = createSignal(takeNext());
+  // Signup remembered where it was going; the sign-in link below takes it there. Only the
+  // emailed link spends it: asking for a new link here must leave it for that link.
+  const [next] = createSignal(spent.held ? takeNext() : "/app");
 
   return (
     <AuthCard title="Confirm your email">
@@ -142,6 +143,8 @@ export function ResetPassword() {
   const features = useFeatures();
   const location = useLocation();
   const [token, setToken] = createSignal(takeLinkToken());
+  // The token only lives as long as this page; coming back later starts over.
+  onCleanup(dropLinkToken);
   // The emailed link has no ?next, so the request remembered it.
   const [remembered] = createSignal(token() ? takeNext() : null);
   const next = createMemo(() =>
@@ -251,7 +254,14 @@ export function ResetPassword() {
               <FormError error={choose.error()} />
               <Submit busy={choose.busy()}>Change password</Submit>
               <Show when={choose.error()}>
-                <button type="button" class={styles.inline} onClick={() => setToken(null)}>
+                <button
+                  type="button"
+                  class={styles.inline}
+                  onClick={() => {
+                    dropLinkToken();
+                    setToken(null);
+                  }}
+                >
                   Send a new link instead
                 </button>
               </Show>

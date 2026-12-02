@@ -58,19 +58,25 @@ function TokenList(props: { tokens: () => CliToken[]; onChanged: () => Promise<v
   );
 }
 
-/** /app/account/tokens: the terminals signed in with `microscope login`. */
-export function Tokens() {
+function TokensBody() {
   const tokens = useLoad(fetchTokens);
   return (
+    <Section title="Signed-in terminals">
+      <p class={styles.muted}>
+        Each <code>microscope login</code> makes a token. Revoke one to sign that terminal out.
+      </p>
+      <Loaded load={tokens} what="your CLI tokens">
+        {(found) => <TokenList tokens={found} onChanged={tokens.reload} />}
+      </Loaded>
+    </Section>
+  );
+}
+
+/** /app/account/tokens: the terminals signed in with `microscope login`. */
+export function Tokens() {
+  return (
     <AccountFrame title="CLI tokens">
-      <Section title="Signed-in terminals">
-        <p class={styles.muted}>
-          Each <code>microscope login</code> makes a token. Revoke one to sign that terminal out.
-        </p>
-        <Loaded load={tokens} what="your CLI tokens">
-          {(found) => <TokenList tokens={found} onChanged={tokens.reload} />}
-        </Loaded>
-      </Section>
+      <TokensBody />
     </AccountFrame>
   );
 }

@@ -75,14 +75,13 @@ function Passkeys(props: { methods: () => Methods; onChanged: () => Promise<void
   );
 }
 
-/** /app/account/security: ways to sign in, passkeys, and two-factor authentication. */
-export function Security() {
+/** The page itself, made only once someone is signed in, so it never asks while signed out. */
+function SecurityBody() {
   const features = useFeatures();
   const methods = useLoad(fetchMethods);
-  const totp = useLoad(fetchTotpEnabled);
 
   return (
-    <AccountFrame title="Security">
+    <>
       <Section title="Sign-in methods">
         <Loaded load={methods} what="your sign-in methods">
           {(found) => (
@@ -98,13 +97,29 @@ export function Security() {
         </Section>
       </Show>
       <Show when={features.totp}>
-        <Section title="Two-factor authentication">
-          <Loaded load={totp} what="two-factor settings">
-            {(enabled) => <TotpSection enabled={enabled()} onChanged={totp.reload} />}
-          </Loaded>
-        </Section>
+        <Totp />
       </Show>
       <VerifyDialog />
+    </>
+  );
+}
+
+function Totp() {
+  const totp = useLoad(fetchTotpEnabled);
+  return (
+    <Section title="Two-factor authentication">
+      <Loaded load={totp} what="two-factor settings">
+        {(enabled) => <TotpSection enabled={enabled()} onChanged={totp.reload} />}
+      </Loaded>
+    </Section>
+  );
+}
+
+/** /app/account/security: ways to sign in, passkeys, and two-factor authentication. */
+export function Security() {
+  return (
+    <AccountFrame title="Security">
+      <SecurityBody />
     </AccountFrame>
   );
 }

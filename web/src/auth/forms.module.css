@@ -43,10 +43,6 @@
   font: inherit;
 }
 
-.field input[readonly] {
-  background: var(--bg-sunken);
-}
-
 .hint {
   margin: 0;
   color: var(--ink-muted);

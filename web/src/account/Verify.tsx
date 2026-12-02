@@ -1,4 +1,4 @@
-import { createSignal, Show } from "solid-js";
+import { createMemo, createSignal, onCleanup, Show } from "solid-js";
 
 import { sendJson } from "../api";
 import { isStatus } from "../auth/errors";
@@ -10,12 +10,24 @@ import formStyles from "../auth/forms.module.css";
 /** What services says when a change needs the password typed again in the last 10 minutes. */
 const NOT_VERIFIED = "confirm it is you first";
 
-const [asking, setAsking] = createSignal<{ done: () => void; cancel: () => void } | null>(null);
+interface Asking {
+  done: () => void;
+  cancel: () => void;
+}
+
+const [asking, setAsking] = createSignal<Asking | null>(null);
+
+/** Settles whatever is waiting on the dialog, so no change waits forever. */
+function settle(how: "done" | "cancel"): void {
+  const pending = asking();
+  setAsking(null);
+  pending?.[how]();
+}
 
 /**
  * Runs a change that services guards with a recent password check. When services asks, the
  * password dialog opens, and the change runs again once it is confirmed. Closing the dialog
- * throws Dismissed.
+ * throws Dismissed, and so does a second change asking while the first still waits.
  */
 export async function asVerified<T>(run: () => Promise<T>): Promise<T> {
   try {
@@ -25,6 +37,7 @@ export async function asVerified<T>(run: () => Promise<T>): Promise<T> {
       throw error;
     }
   }
+  settle("cancel");
   await new Promise<void>((resolve, reject) => {
     setAsking({ done: resolve, cancel: () => reject(new Dismissed()) });
   });
@@ -35,19 +48,19 @@ export async function asVerified<T>(run: () => Promise<T>): Promise<T> {
 export function VerifyDialog() {
   const confirm = useAction(async (password: string) => {
     await sendJson("POST", "/api/users/me/verify", { password });
-    const pending = asking();
-    setAsking(null);
-    pending?.done();
+    settle("done");
   });
   const close = () => {
-    const pending = asking();
-    setAsking(null);
     confirm.setError(null);
-    pending?.cancel();
+    settle("cancel");
   };
+  // A second change replaces the first without closing and reopening the dialog.
+  const open = createMemo(() => asking() !== null);
+  // Leaving the page cancels, so the dialog never comes back with an old change behind it.
+  onCleanup(close);
 
   return (
-    <Dialog open={asking() !== null} onClose={close} title="Confirm it is you">
+    <Dialog open={open()} onClose={close} title="Confirm it is you">
       <Show when={asking()}>
         <form
           class={formStyles.form}
