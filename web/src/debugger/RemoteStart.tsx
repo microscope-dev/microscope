@@ -1,6 +1,7 @@
 import { useNavigate } from "@solidjs/router";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 
+import { errorMessage } from "../auth/errors";
 import { FormError, formValues, useAction } from "../auth/forms";
 import { fetchProjects } from "../orgs/api";
 import { createLoad, shown } from "../profiler/async";
@@ -62,11 +63,21 @@ export function RemoteStartForm(props: { machines: readonly ReadyMachine[] }) {
       <Show
         when={writable().length > 0}
         fallback={
-          <Show when={projects().kind !== "loading"}>
-            <p class={styles.muted}>
-              Starting a session needs write access to one of this machine's org's projects.
-            </p>
-          </Show>
+          <Switch>
+            <Match when={projects().kind === "error" && projects()}>
+              {(failed) => (
+                <p class={styles.muted} role="alert">
+                  Could not load your projects:{" "}
+                  {errorMessage((failed() as { error: unknown }).error)}
+                </p>
+              )}
+            </Match>
+            <Match when={projects().kind === "ready"}>
+              <p class={styles.muted}>
+                Starting a session needs write access to one of this machine's org's projects.
+              </p>
+            </Match>
+          </Switch>
         }
       >
         <div class={styles.row}>

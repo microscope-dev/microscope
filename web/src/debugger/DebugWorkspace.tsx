@@ -329,7 +329,18 @@ function Debugger(props: DebuggerProps) {
         control("restart", "Restart", "Ctrl+Shift+F5", session.can.restart, session.run.restart),
         control("stop", "Stop", "Shift+F5", session.can.stop, session.run.stop),
         ...(props.detach
-          ? [{ kind: "item" as const, id: "detach", label: "Detach", run: props.detach }]
+          ? [
+              {
+                kind: "item" as const,
+                id: "detach",
+                label: "Detach",
+                // An ended session has nothing left to detach from.
+                get disabled() {
+                  return connection.state().kind === "closed";
+                },
+                run: props.detach,
+              },
+            ]
           : []),
       ],
     },
@@ -351,8 +362,9 @@ function RemoteDebugger(props: { title: string; info: RemoteSession }) {
   const info = untrack(() => props.info);
   const connection = useCloudConnection(String(info.id));
   const [detaching, setDetaching] = createSignal(false);
+  const ended = () => connection.state().kind === "closed";
   const detach = () => {
-    if (detaching()) {
+    if (detaching() || ended()) {
       return;
     }
     setDetaching(true);
@@ -363,7 +375,6 @@ function RemoteDebugger(props: { title: string; info: RemoteSession }) {
         toast({ message: errorMessage(failure), tone: "err" });
       });
   };
-  const ended = () => connection.state().kind === "closed";
   return (
     <Debugger
       title={props.title}
