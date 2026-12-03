@@ -328,6 +328,48 @@ describe("time series", () => {
     });
   }
 
+  // Few points draw as segments rather than per-pixel bars, so they get their own golden.
+  for (const theme of ["light", "dark"] as const) {
+    test(`matches the ${theme} golden for sparse line, step, and area series`, async () => {
+      await page.viewport(800, 400);
+      setTheme(theme);
+      await document.fonts.load("11px 'IBM Plex Sans'");
+      const xs = Array.from({ length: 24 }, (_, at) => START + at * 150_000);
+      mountChart({
+        label: "Sparse series",
+        width: 640,
+        series: [
+          {
+            id: "area",
+            label: "queue",
+            xs,
+            ys: xs.map((_, at) => 10 + 6 * Math.sin(at / 3)),
+            kind: "area",
+          },
+          {
+            id: "step",
+            label: "replicas",
+            xs,
+            ys: xs.map((_, at) => 30 + 10 * Math.floor(at / 6)),
+            kind: "step",
+            color: 2,
+          },
+          {
+            id: "line",
+            label: "p99",
+            xs,
+            ys: xs.map((_, at) => 55 + 15 * Math.cos(at / 4)),
+            kind: "line",
+            color: 3,
+          },
+        ],
+      });
+      settleTransitions();
+      await nextFrames();
+      await expect.element(chart("Sparse series")).toMatchScreenshot(`timeseries-sparse-${theme}`);
+    });
+  }
+
   test("100k points pan and zoom in under 8ms a frame", PERF, async () => {
     const canvas = document.createElement("canvas");
     canvas.width = 2400;

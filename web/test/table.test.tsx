@@ -422,6 +422,45 @@ describe("heatmap", () => {
     expect(hitHeatmap(empty, 300, 100, 200, 50)).toBeNull();
   });
 
+  test("matches the timeline lanes golden in light and dark", async () => {
+    await page.viewport(900, 500);
+    const at = (ms: number) => START + ms;
+    const fixed = [
+      buildLane("main", "main (4242)", [
+        { start: at(0), end: at(400), name: "serve", kind: 1 },
+        { start: at(20), end: at(180), name: "parse_json", kind: 2, depth: 1 },
+        { start: at(200), end: at(380), name: "render", kind: 4, depth: 1 },
+        { start: at(520), end: at(900), name: "serve", kind: 1 },
+      ]),
+      buildLane("off", "main off-CPU", [
+        { start: at(400), end: at(520), name: "futex", kind: 6 },
+        { start: at(900), end: at(1000), name: "epoll_wait", kind: 7 },
+      ]),
+      buildLane("w1", "worker-1 (4243)", [
+        { start: at(50), end: at(300), name: "compress", kind: 3 },
+        // Three spans under a pixel apart merge into one block.
+        { start: at(310), end: at(310.5), name: "tiny", kind: 5 },
+        { start: at(310.6), end: at(311), name: "tiny", kind: 5 },
+        { start: at(311.2), end: at(311.6), name: "tiny", kind: 5 },
+        { start: at(600), end: at(980), name: "write", kind: 8 },
+      ]),
+    ];
+    for (const theme of ["light", "dark"] as const) {
+      setTheme(theme);
+      await document.fonts.load("11px 'IBM Plex Sans'");
+      render(() => (
+        <div style={{ width: "640px", height: "180px", position: "relative" }}>
+          <Timeline label={`Threads ${theme}`} lanes={fixed} />
+        </div>
+      ));
+      settleTransitions();
+      await drawn();
+      await expect
+        .element(page.getByRole("application", { name: `Threads ${theme}` }))
+        .toMatchScreenshot(`timeline-${theme}`);
+    }
+  });
+
   test("matches the latency golden in light and dark", async () => {
     await page.viewport(900, 500);
     for (const theme of ["light", "dark"] as const) {

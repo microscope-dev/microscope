@@ -55,7 +55,7 @@ async function drawn(): Promise<void> {
   await nextFrame();
 }
 
-function mount(data: FlameData, width = 800) {
+function mount(data: FlameData, width = 800, orientation?: "flame" | "icicle") {
   const [focus, setFocus] = createSignal<string | null>(null);
   const [query, setQuery] = createSignal("");
   render(() => (
@@ -67,6 +67,7 @@ function mount(data: FlameData, width = 800) {
         onFocus={setFocus}
         query={query()}
         onQuery={setQuery}
+        {...(orientation ? { orientation } : {})}
       />
     </div>
   ));
@@ -283,5 +284,18 @@ describe("flamegraph", () => {
         await expect.element(graph()).toMatchScreenshot(`flame-${mode}-${theme}`);
       });
     }
+  }
+
+  // The goldens above draw icicles, root at the top; this one stands the graph on its root.
+  for (const theme of ["light", "dark"] as const) {
+    test(`matches the root-at-the-bottom ${theme} golden`, async () => {
+      await page.viewport(900, 500);
+      setTheme(theme);
+      await document.fonts.load("11px 'JetBrains Mono'");
+      mount(profile(), 640, "flame");
+      settleTransitions();
+      await drawn();
+      await expect.element(graph()).toMatchScreenshot(`flame-upright-${theme}`);
+    });
   }
 });
