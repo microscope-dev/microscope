@@ -238,7 +238,14 @@ export function ConsolePane(props: { session: DebugSession }) {
           when={entries().length > 0}
           fallback={
             <p class={styles.empty}>
-              Type an expression or a command such as <code>bt</code>. Tab completes.
+              {/* A remote agent refuses commands, so its console offers expressions only. */}
+              {s.connection.remote ? (
+                "Type an expression. Tab completes."
+              ) : (
+                <>
+                  Type an expression or a command such as <code>bt</code>. Tab completes.
+                </>
+              )}
             </p>
           }
         >
@@ -299,7 +306,13 @@ export function ConsolePane(props: { session: DebugSession }) {
           spellcheck={false}
           disabled={!s.canControl()}
           placeholder={
-            s.canControl() ? "Expression or command" : "Only the person in control can type here"
+            s.connection.remote && s.connection.state().kind === "closed"
+              ? "The session has ended"
+              : s.canControl()
+                ? s.connection.remote
+                  ? "Expression"
+                  : "Expression or command"
+                : "Only the person in control can type here"
           }
           onKeyDown={onKey}
           onInput={forget}

@@ -315,6 +315,12 @@ test("start from the machine page, break, read a value, share it view only, and 
     await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText(
       "attach_breakpoint()",
     );
+    // The agent refuses console commands, so the console offers expressions only.
+    const consoleInput = page.getByRole("combobox", { name: "Console input" });
+    await expect(consoleInput).toHaveAttribute("placeholder", "Expression");
+    await expect(page.getByRole("log", { name: "Console output" })).toHaveText(
+      "Type an expression. Tab completes.",
+    );
     // Remote programs are not ours to restart or end.
     await expect(runButton(page, "Restart")).toBeDisabled();
     await expect(runButton(page, "Stop")).toBeDisabled();
@@ -361,6 +367,7 @@ test("start from the machine page, break, read a value, share it view only, and 
       // Detached, not killed: the program returns from its breakpoint and exits normally.
       expect(await exited).toBe(23);
       await expect(page.getByRole("alert").first()).toContainText("The remote session ended");
+      await expect(consoleInput).toHaveAttribute("placeholder", "The session has ended");
       await expect(other.page.getByRole("alert").first()).toContainText("The remote session ended");
 
       // Opened later, the address says the session is over.
