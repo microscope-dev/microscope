@@ -58,18 +58,17 @@
 }
 
 /* A phone's whole scope in one line; it opens the scope bar. */
+/* Wraps rather than cutting off a fixed window's end time. */
 .fold {
   min-width: 0;
   min-height: var(--control-h);
-  overflow: hidden;
-  padding: 0 var(--space-2);
+  padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);
   color: var(--ink-primary);
   font: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-align: start;
 }
 
 .fold::after {
