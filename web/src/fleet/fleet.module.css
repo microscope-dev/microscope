@@ -57,6 +57,45 @@
   border-left: 2px solid var(--border-strong);
 }
 
+/* A phone's whole scope in one line; it opens the scope bar. */
+.fold {
+  min-width: 0;
+  min-height: var(--control-h);
+  overflow: hidden;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fold::after {
+  margin-left: var(--space-1);
+  content: "▾";
+}
+
+.fold[aria-expanded="true"]::after {
+  content: "▴";
+}
+
+.scope[hidden] {
+  display: none;
+}
+
+.either {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.or {
+  color: var(--ink-muted);
+}
+
 .form {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -132,6 +171,8 @@
   display: flex;
   flex: 1;
   flex-direction: column;
+  /* A dock pane is a plain box, so fill it outright. */
+  height: 100%;
   min-height: 0;
 }
 

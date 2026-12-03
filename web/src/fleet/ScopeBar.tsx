@@ -2,8 +2,9 @@ import { createSignal, For, Show } from "solid-js";
 
 import { Button } from "../ui/Button";
 import { FilterChip } from "../ui/FilterChip";
-import { uniqueId } from "../ui/focus";
+import { aria, uniqueId } from "../ui/focus";
 import { Popover } from "../ui/Popover";
+import { useFormFactor } from "../ui/viewport";
 import type { Filter, TimeRange } from "../url";
 import type { FleetDimensions } from "./model";
 import { SCOPE, type Compare, type Scope } from "./scope";
@@ -49,7 +50,17 @@ function describeCompare(scope: Scope): string {
   return known?.label ?? "Off";
 }
 
-const said = (list: readonly Filter[]) => list.map((each) => `${each.key}=${each.value}`);
+/** Filters by dimension in the order first added. Services matches any value of a dimension. */
+function byKey(list: readonly Filter[]): [string, string[]][] {
+  const out = new Map<string, string[]>();
+  for (const each of list) {
+    out.set(each.key, [...(out.get(each.key) ?? []), each.value]);
+  }
+  return [...out];
+}
+
+const said = (list: readonly Filter[]) =>
+  byKey(list).map(([key, values]) => `${key}=${values.join(" or ")}`);
 
 /** The scope in one sentence, for screen readers and the empty state. */
 export function describeScope(scope: Scope): string {
@@ -260,22 +271,33 @@ function CompareSelect(props: { scope: Scope; onChange: (cmp: Compare) => void }
   );
 }
 
+/** The filters as chips. Two values of one dimension sit together, joined by "or". */
 function Chips(props: {
   list: readonly Filter[];
   onChange: (list: readonly Filter[]) => void;
   refocus: () => void;
 }) {
+  const remove = (key: string, value: string) => {
+    props.onChange(props.list.filter((each) => each.key !== key || each.value !== value));
+    props.refocus();
+  };
   return (
-    <For each={props.list}>
-      {(each, index) => (
-        <FilterChip
-          name={each.key}
-          value={each.value}
-          onRemove={() => {
-            props.onChange(props.list.filter((_, at) => at !== index()));
-            props.refocus();
-          }}
-        />
+    <For each={byKey(props.list)}>
+      {([key, values]) => (
+        <span class={styles.either}>
+          <For each={values}>
+            {(value, at) => (
+              <>
+                <Show when={at() > 0}>
+                  <span class={styles.or} title={`Matches either value of ${key}`}>
+                    or
+                  </span>
+                </Show>
+                <FilterChip name={key} value={value} onRemove={() => remove(key, value)} />
+              </>
+            )}
+          </For>
+        </span>
       )}
     </For>
   );
@@ -297,10 +319,36 @@ export function ScopeBar(props: {
   let baseAdds: HTMLSpanElement | undefined;
   const refocus = focusAddIn(() => adds);
   const refocusBase = focusAddIn(() => baseAdds);
+  // On a phone the scope folds into one line, so the panes keep the screen.
+  const form = useFormFactor();
+  const [unfolded, setUnfolded] = createSignal(false);
+  const folded = () => form() === "phone" && !unfolded();
+  const scopeId = uniqueId("scope");
+  const count = () => props.scope.filter.length + (props.scope.fn === "" ? 0 : 1);
 
   return (
     <>
-      <div class={styles.scope} role="group" aria-label="Fleet scope">
+      <Show when={form() === "phone"}>
+        <button
+          type="button"
+          class={styles.fold}
+          aria-expanded={aria(!folded())}
+          aria-controls={scopeId}
+          onClick={() => setUnfolded(!unfolded())}
+        >
+          <span class="visually-hidden">Scope: </span>
+          {describeRange(props.scope.range)}
+          {count() > 0 ? ` · ${count() === 1 ? "1 filter" : `${count()} filters`}` : ""}
+          {props.scope.cmp.kind === "none" ? "" : " · compared"}
+        </button>
+      </Show>
+      <div
+        id={scopeId}
+        class={styles.scope}
+        role="group"
+        aria-label="Fleet scope"
+        hidden={folded()}
+      >
         <RangeSelect
           label="Time range"
           value={props.scope.range}
@@ -346,7 +394,7 @@ export function ScopeBar(props: {
           }
         />
       </div>
-      <Show when={props.scope.cmp.kind === "custom"}>
+      <Show when={props.scope.cmp.kind === "custom" && !folded()}>
         <div class={styles.scope} role="group" aria-label="Baseline">
           <RangeSelect
             label="Baseline window"

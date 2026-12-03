@@ -48,6 +48,14 @@ async function seesHotFunction(page: Page) {
 
 const scopeOf = (page: Page) => new URL(page.url()).searchParams;
 
+/** On a phone the scope bar folds into one button; this opens it. */
+async function unfold(page: Page) {
+  const fold = page.getByRole("button", { expanded: false, name: /^Scope: /u });
+  await expect(bar(page)).toBeHidden();
+  await fold.click();
+  await expect(bar(page)).toBeVisible();
+}
+
 test("slicing across dimensions lands in the URL, and Back and Forward restore each scope", async ({
   page,
   auth,
@@ -135,7 +143,7 @@ test("brushing Over Time narrows the window, and Back widens it again", async ({
   try {
     await page.setViewportSize(VIEWPORTS.desktop);
     await page.goto(`${auth.origin}/app/profiler/live?org=${fleet.org}&range=15m&refresh=5s`);
-    const chart = page.getByRole("application", { name: "Samples over time" });
+    const chart = page.getByRole("application", { name: "Fleet over time" });
     await expect(chart).toBeVisible({ timeout: 30_000 });
     const box = await chart.boundingBox();
     if (!box) {
@@ -173,16 +181,19 @@ test("an empty time window says so and offers a way back", async ({ page, auth }
   await page.goto(
     `${auth.origin}/app/profiler/live?org=${org}&range=${range}&filter=host.name:nowhere`,
   );
-  const empty = page.locator("[data-empty-window]");
-  await expect(empty).toHaveCount(2);
+  // Over Time, By Machine, and Flamegraph are the panes on screen.
+  const empty = page.locator("[data-empty-window]:visible");
+  await expect(empty).toHaveCount(3);
   await expect(empty.first()).toContainText("No samples in this window");
   await expect(empty.first()).toContainText(
     "Nothing was recorded in 2001-06-01 00:00:00 UTC to 2001-06-01 01:00:00 UTC where host.name=nowhere.",
   );
   await expectAccessible(page);
 
-  // The long window label still fits a phone.
+  // The long window label still fits a phone, folded and open.
   await page.setViewportSize(VIEWPORTS.phone);
+  await expectNoHorizontalOverflow(page);
+  await unfold(page);
   await expectNoHorizontalOverflow(page);
   const picker = await bar(page).getByLabel("Time range").boundingBox();
   expect((picker?.x ?? 0) + (picker?.width ?? Infinity)).toBeLessThanOrEqual(VIEWPORTS.phone.width);
@@ -206,6 +217,7 @@ test("the scope bar works from the keyboard and fits a phone", async ({ page, au
   await page.setViewportSize(VIEWPORTS.phone);
   // A shared window that is not a preset still shows in the picker.
   await page.goto(`${auth.origin}/app/profiler/live?org=${org}&range=30m`);
+  await unfold(page);
   await expect(bar(page).getByLabel("Time range")).toHaveValue("1800");
   await expect(bar(page).getByLabel("Time range").locator("option:checked")).toHaveText("Last 30m");
 
