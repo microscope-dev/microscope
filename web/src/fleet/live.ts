@@ -15,9 +15,14 @@ export interface Live {
 /**
  * Follows the live stream for a scope. A new scope starts a new stream and clears the old
  * answers, so a pane never shows one scope's data under another's bar. A new breakdown
- * dimension restarts the stream too, but only the breakdown's answer is stale then.
+ * dimension restarts the stream too, but only the breakdown's answer is stale then. A pinned
+ * session's id lets services read the blocks it holds past retention.
  */
-export function createLive(scope: () => Record<string, unknown>, breakdown: () => string): Live {
+export function createLive(
+  scope: () => Record<string, unknown>,
+  breakdown: () => string,
+  sessionId: number | null = null,
+): Live {
   const client = new FleetClient();
   onCleanup(() => client.terminate());
   const [state, setState] = createSignal<StreamState>({ kind: "connecting" });
@@ -28,6 +33,7 @@ export function createLive(scope: () => Record<string, unknown>, breakdown: () =
   const body = createMemo(() =>
     JSON.stringify({
       scope: JSON.parse(scopeText()) as unknown,
+      ...(sessionId === null ? {} : { session_id: sessionId }),
       panes: [
         { kind: "flame", id: "flame" },
         { kind: "by_machine", id: "machines" },

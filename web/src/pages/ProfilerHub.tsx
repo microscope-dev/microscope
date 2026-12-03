@@ -2,6 +2,7 @@ import { useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 
+import { dashboardHref, fetchDashboards, fetchSessions } from "../fleet/saved";
 import { SCOPE } from "../fleet/scope";
 import { ago } from "../machines/api";
 import { OwnerSelect, ownerName, ownerOf, useOrgs } from "../machines/parts";
@@ -28,14 +29,15 @@ const listedCapture = record({
 });
 const capturesList = record({ orgId: num, captures: list(listedCapture) });
 
-const fetchCaptures = (org: number) =>
+export const fetchCaptures = (org: number) =>
   get(org === 0 ? "/api/captures" : `/api/captures?org=${org}`, capturesList);
 
 const HUB = { owner: int(0) };
 
-const failure = <T,>(state: Loaded<T>) => (state.kind === "error" ? { error: state.error } : null);
+export const failure = <T,>(state: Loaded<T>) =>
+  state.kind === "error" ? { error: state.error } : null;
 
-function size(bytes: number): string {
+export function size(bytes: number): string {
   const units = ["bytes", "KB", "MB", "GB"];
   let value = bytes;
   let unit = 0;
@@ -65,12 +67,37 @@ export function ProfilerHub() {
   );
 }
 
-function Section(props: { title: string; children: JSX.Element }) {
+export function Section(props: { title: string; children: JSX.Element }) {
   return (
     <section class={styles.section} aria-label={props.title}>
       <h2 class={styles.heading}>{props.title}</h2>
       {props.children}
     </section>
+  );
+}
+
+/** A list that loads, or says why it could not. */
+export function Listed<T>(props: {
+  state: Loaded<T>;
+  what: string;
+  children: (value: () => T) => JSX.Element;
+}) {
+  return (
+    <Show
+      when={shown(props.state)}
+      fallback={
+        <Show
+          when={failure(props.state)}
+          fallback={<LoadingState label={`Loading ${props.what}…`} />}
+        >
+          {(failed) => (
+            <ErrorState title={`Could not load the ${props.what}`} error={failed().error} />
+          )}
+        </Show>
+      }
+    >
+      {(value) => props.children(value)}
+    </Show>
   );
 }
 
@@ -82,6 +109,15 @@ function FleetHub() {
   const captures = createLoad(
     () => org(),
     (owner) => fetchCaptures(owner),
+  );
+  const dashboards = createLoad(
+    () => org(),
+    (owner) => fetchDashboards(owner),
+  );
+  const pinned = createLoad(
+    () => org(),
+    async (owner) =>
+      (await fetchSessions(owner)).sessions.filter((each) => each.pinStatus === "pinned"),
   );
   const liveHref = () => `/app/profiler/live${encode(SCOPE, { org: org() })}`;
 
@@ -103,16 +139,53 @@ function FleetHub() {
         record, sliced by service, version, host, or any tag.
       </p>
       <Section title="Dashboards">
-        {/* Saved dashboards (M9.4) fill this. */}
-        <p class={styles.note} data-slot="dashboards">
-          No saved dashboards yet.
-        </p>
+        <Listed state={dashboards()} what="dashboards">
+          {(found) => (
+            <ul class={styles.captures} aria-label="Dashboards">
+              <For each={found().dashboards}>
+                {(each) => (
+                  <li class={styles.capture}>
+                    <a href={dashboardHref(each, org())}>{each.name}</a>
+                    <span class={styles.meta}>
+                      {each.builtin ? "Built in" : `by ${each.ownerUsername ?? "someone"}`}
+                      {each.canEdit || each.builtin ? "" : " · view only"}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          )}
+        </Listed>
       </Section>
       <Section title="Pinned sessions">
-        {/* Pinned investigation sessions (M9.4) fill this. */}
-        <p class={styles.note} data-slot="sessions">
-          No pinned sessions yet.
-        </p>
+        <Listed state={pinned()} what="sessions">
+          {(found) => (
+            <Show
+              when={found().length > 0}
+              fallback={
+                <EmptyState title="No pinned sessions">
+                  Start one from a dashboard's File menu, then pin it to keep its data past
+                  retention.
+                </EmptyState>
+              }
+            >
+              <ul class={styles.captures} aria-label="Pinned sessions">
+                <For each={found()}>
+                  {(each) => (
+                    <li class={styles.capture}>
+                      <a href={`/app/profiler/sessions/${each.id}`}>
+                        {each.name ?? `Session ${each.id}`}
+                      </a>
+                      <span class={styles.meta}>
+                        {size(each.pinnedBytes)} · by {each.ownerUsername}
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          )}
+        </Listed>
       </Section>
       <Section title="Uploaded captures">
         <Show

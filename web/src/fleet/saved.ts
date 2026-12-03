@@ -103,6 +103,10 @@ export const fetchDashboards = (org: number) => get(`/api/dashboards${orgQuery(o
 /** A built-in dashboard's id is a name, which services looks up in the given org. */
 export const fetchDashboard = (id: string, org: number) =>
   get(`/api/dashboards/${encodeURIComponent(id)}${orgQuery(org)}`, dashboard);
+/** A built-in dashboard is the same in every org, so its link names the org. */
+export const dashboardHref = (each: Dashboard, org: number) =>
+  `/app/profiler/dashboards/${encodeURIComponent(each.id)}${each.builtin && org !== 0 ? `?org=${org}` : ""}`;
+
 export const fetchSessions = (org: number) => get(`/api/sessions${orgQuery(org)}`, sessions);
 export const fetchSession = (id: number) => get(`/api/sessions/${id}`, session);
 export const fetchPinEstimate = (id: number) => get(`/api/sessions/${id}/pin-estimate`, estimate);

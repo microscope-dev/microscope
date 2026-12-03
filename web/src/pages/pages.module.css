@@ -103,9 +103,3 @@
   flex-direction: column;
   min-height: 0;
 }
-
-.paneNote {
-  margin: 0;
-  padding: var(--space-3);
-  color: var(--ink-muted);
-}

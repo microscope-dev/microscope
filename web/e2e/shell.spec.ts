@@ -237,9 +237,13 @@ test.describe("cloud mode", () => {
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();
     await expectAccessible(page);
 
-    await page.goto(`${cloud.origin}/app/profiler/sessions/9f2a`);
-    await page.getByRole("button", { name: "Profile", exact: true }).click();
-    await expect(page.getByRole("menuitem")).toHaveText(["Compare with…", "Pin session"]);
+    await page.goto(`${cloud.origin}/app/profiler/live`);
+    await page.getByRole("button", { name: "File", exact: true }).click();
+    await expect(page.getByRole("menuitem")).toHaveText([
+      "Copy link",
+      "Save as a new dashboard…",
+      "Start an investigation session",
+    ]);
     await page.keyboard.press("Escape");
 
     await account.click();

@@ -6,7 +6,6 @@ import { useRuntime } from "./runtime";
 
 // Each product area is its own chunk, so the shell's first load stays inside the JS budget.
 const ProfilerHub = lazy(() => import("./pages/ProfilerHub"), { export: "ProfilerHub" });
-const WorkspaceFrame = lazy(() => import("./pages/Workspace"), { export: "WorkspaceFrame" });
 const DebugWorkspace = lazy(() => import("./debugger/DebugWorkspace"), {
   export: "DebugWorkspace",
 });
@@ -33,6 +32,8 @@ const MachinesPage = lazy(() => import("./machines/List"), { export: "MachinesPa
 const MachinePage = lazy(() => import("./machines/Detail"), { export: "MachinePage" });
 const AddMachinePage = lazy(() => import("./machines/Add"), { export: "AddPage" });
 const KeysPage = lazy(() => import("./machines/Keys"), { export: "KeysPage" });
+const DashboardPage = lazy(() => import("./fleet/SavedPages"), { export: "DashboardPage" });
+const SessionPage = lazy(() => import("./fleet/SavedPages"), { export: "SessionPage" });
 const FleetWorkspace = lazy(() => import("./fleet/FleetWorkspace"), { export: "FleetWorkspace" });
 
 function CloudCapturePage() {
@@ -77,16 +78,6 @@ function DebugSession() {
   return <DebugWorkspace session={params.session} />;
 }
 
-function ProfilerWorkspace(props: { what: string }) {
-  const params = useParams<{ id?: string }>();
-  return (
-    <WorkspaceFrame
-      kind="profiler"
-      title={params.id === undefined ? props.what : `${props.what} ${params.id}`}
-    />
-  );
-}
-
 /**
  * Every page under /app. Plain paths keep this the one list of URLs; areas.ts maps a path to its
  * product and layout. In local mode the shell shows Page not found for cloud-only pages.
@@ -110,11 +101,8 @@ export const routes = defineRoutes([
   { path: "/app/debug/s/:session", component: DebugSession },
 
   { path: "/app/profiler", component: ProfilerHub },
-  {
-    path: "/app/profiler/dashboards/:id",
-    component: () => <ProfilerWorkspace what="Dashboard" />,
-  },
-  { path: "/app/profiler/sessions/:id", component: () => <ProfilerWorkspace what="Session" /> },
+  { path: "/app/profiler/dashboards/:id", component: DashboardPage },
+  { path: "/app/profiler/sessions/:id", component: SessionPage },
   { path: "/app/profiler/captures/:id", component: CloudCapturePage },
   { path: "/app/profiler/local", component: LocalProfiler },
   { path: "/app/profiler/live", component: FleetWorkspace },

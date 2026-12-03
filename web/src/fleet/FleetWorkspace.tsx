@@ -11,6 +11,8 @@ import { createLive } from "./live";
 import type { Workspace } from "./panes/common";
 import { FlamePane, FunctionsPane, TreePane } from "./panes/profile";
 import { BreakdownPane, MachinesPane, OverTimePane } from "./panes/time";
+import { layoutForm } from "./saved";
+import { type Saved, useSavedControls } from "./SavedControls";
 import { SCOPE, viewScope } from "./scope";
 import { ScopeBar } from "./ScopeBar";
 import type { StreamState } from "./stream";
@@ -48,13 +50,18 @@ export function describeState(state: StreamState): string {
   }
 }
 
-/** /app/profiler/live: the fleet as it records, sliced by the scope in the URL. */
-export function FleetWorkspace() {
+/**
+ * /app/profiler/live: the fleet as it records, sliced by the scope in the URL. A saved
+ * dashboard or session opens the same workspace with its own name and controls.
+ */
+export function FleetWorkspace(props: { saved?: Saved }) {
+  const saved = props.saved ?? { kind: "live" };
   const [query, setQuery] = useQuery(SCOPE);
   const [view, setView] = useQuery(VIEW);
   const live = createLive(
     () => viewScope(query()),
     () => view().bd,
+    saved.kind === "session" ? saved.session.id : null,
   );
   // New data can bring new dimension values, so the picker reloads once per minute of data.
   // A new scope clears the answers for a moment; the highest minute seen ignores that.
@@ -106,11 +113,23 @@ export function FleetWorkspace() {
     },
   };
 
+  const controls = useSavedControls({
+    saved,
+    org: () => query().org,
+    form: () => ({
+      scope: viewScope(query()),
+      layout: layoutForm({ layout: dock.layout(), tree: view().tree, bd: view().bd }),
+    }),
+  });
+
   useWorkspaceChrome({
     menus: [
       {
         label: "File",
-        items: [{ kind: "item", id: "copy-link", label: "Copy link", run: copyLink }],
+        items: [
+          { kind: "item", id: "copy-link", label: "Copy link", run: copyLink },
+          ...controls.items,
+        ],
       },
       { label: "View", items: dock.viewItems() },
     ],
@@ -118,8 +137,15 @@ export function FleetWorkspace() {
   const state = () => live.state();
   return (
     <div class={styles.frame}>
-      <h1 class="visually-hidden">Live fleet</h1>
+      <h1 class="visually-hidden">
+        {saved.kind === "dashboard"
+          ? `Dashboard ${saved.dashboard.name}`
+          : saved.kind === "session"
+            ? "Investigation session"
+            : "Live fleet"}
+      </h1>
       <div class={styles.bar}>
+        {controls.bar()}
         <ScopeBar scope={query()} dimensions={ws.dimensions()} set={setQuery} />
         <output
           data-stream
