@@ -425,6 +425,7 @@ test("the start page lists ready machines, and an agent going away ends the sess
     await expect(form.getByRole("alert")).toContainText("Could not load your projects");
     await page.unroute("**/api/projects");
     await page.reload();
+    await expect(page.getByRole("main")).toContainText(`On ${machine.hostname}`);
     await form.getByRole("textbox", { name: "Process id" }).fill(String(pid));
     await expectAccessible(page);
     await form.getByRole("button", { name: "Start remote debug" }).click();

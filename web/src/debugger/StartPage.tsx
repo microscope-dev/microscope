@@ -139,6 +139,14 @@ function CloudStart() {
                 </EmptyState>
               }
             >
+              {/* The form hides its picker for one machine, so say which one it is. */}
+              <Show when={ready().length === 1 && ready()[0]}>
+                {(only) => (
+                  <p>
+                    On <strong>{only().hostname}</strong>
+                  </p>
+                )}
+              </Show>
               <RemoteStartForm machines={ready()} />
             </Show>
           )}
