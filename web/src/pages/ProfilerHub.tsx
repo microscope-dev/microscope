@@ -98,8 +98,9 @@ function FleetHub() {
         </a>
       </div>
       <p class={styles.note}>
-        Profiles from {ownerName(orgs(), ownerOf(org()))}'s machines as they record, sliced by
-        service, version, host, or any tag.
+        Profiles from{" "}
+        {org() === 0 ? "your machines" : `${ownerName(orgs(), ownerOf(org()))}'s machines`} as they
+        record, sliced by service, version, host, or any tag.
       </p>
       <Section title="Dashboards">
         {/* Saved dashboards (M9.4) fill this. */}
