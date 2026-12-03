@@ -308,16 +308,20 @@ interface AxeViolation {
 
 /** Fails on any serious or critical WCAG 2.1 A or AA violation on the page. */
 export async function expectAccessible(page: Page): Promise<void> {
-  // A theme switch animates colors; check the settled ones, not a frame mid-transition.
-  await page.evaluate(() => {
+  expect(await axeProblems(page)).toEqual([]);
+}
+
+/** Every serious or critical WCAG 2.1 A or AA violation on the page, one line each. */
+export async function axeProblems(page: Page): Promise<string[]> {
+  await page.addScriptTag({ path: axeSource });
+  const violations = await page.evaluate(async () => {
+    // A theme switch or a control enabling animates colors; check the settled ones, not a
+    // frame mid-transition. Right before the scan, so one that starts late is caught too.
     for (const animation of document.getAnimations()) {
       if (animation.effect?.getComputedTiming().iterations !== Infinity) {
         animation.finish();
       }
     }
-  });
-  await page.addScriptTag({ path: axeSource });
-  const violations = await page.evaluate(async () => {
     const found = await (
       window as unknown as {
         axe: { run(context: Document, options: object): Promise<{ violations: AxeViolation[] }> };
@@ -331,10 +335,9 @@ export async function expectAccessible(page: Page): Promise<void> {
       nodes: nodes.map(({ html }) => ({ html })),
     }));
   });
-  const serious = violations
+  return violations
     .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
     .map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.html).join(", ")}`);
-  expect(serious).toEqual([]);
 }
 
 /** The page never scrolls sideways at the current viewport. */

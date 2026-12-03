@@ -30,6 +30,9 @@ poll     editors/vscode/test/run.sh                   sleep 0.1
 deadline editors/vscode/test/uat.js                   const timer = setTimeout(
 deadline editors/vscode/test/uat.js                   const timer = setTimeout(
 deadline web/e2e/support.ts                           const timer = setTimeout(() => reject(new Error(`services never listened: ${log}`)), 10_000);
+settle   web/e2e/audit.spec.ts                        let timer = setTimeout(finish, 150);
+settle   web/e2e/audit.spec.ts                        timer = setTimeout(finish, 150);
+deadline web/e2e/audit.spec.ts                        const deadline = setTimeout(finish, 3000);
 deadline editors/vscode/test/uat.js                   timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT);
 poll     editors/vscode/test/uat.js                   const poll = () => (predicate() ? resolve() : setTimeout(poll, 20));
 workload sdk/rust-probes/src/probes/tests.rs          std::thread::sleep(std::time::Duration::from_millis(1200));
