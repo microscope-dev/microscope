@@ -4,7 +4,7 @@ import * as path from "node:path";
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test as authTest } from "./accounts";
-import { keyboardProblems, layoutProblems } from "./audit";
+import { themedProblems } from "./audit";
 import { AUDIT_PAGES, type AuditPage, REDIRECTS } from "./audit-pages";
 import { fixture } from "./drawings";
 import { recordingFleet } from "./fleet";
@@ -12,7 +12,6 @@ import { orgByApi } from "./orgs";
 import {
   capture,
   createProject,
-  axeProblems,
   type LocalApp,
   localApp,
   skipServices,
@@ -23,7 +22,7 @@ import {
 
 /**
  * Every page in AUDIT_PAGES at desktop, tablet, and phone, in light and dark: axe, overflow,
- * clipped labels, tap targets on touch sizes, and a Tab walk. Set AUDIT_SHOTS to a directory
+ * clipped labels, tap targets on touch sizes, and a Tab walk in each theme. Set AUDIT_SHOTS to a directory
  * to save a screenshot of each.
  */
 
@@ -233,23 +232,15 @@ async function audit(browser: Browser, made: World, entry: AuditPage, browserNam
       await page.emulateMedia({ colorScheme: "light" });
       await page.goto(`${made.origin}${url}`);
       await settle(page, entry);
-      for (const theme of ["light", "dark"] as const) {
-        await page.emulateMedia({ colorScheme: theme });
-        const label = `${size} ${theme}`;
-        const found = [
-          // Only contrast depends on the theme, so dark reruns just that.
-          ...(await axeProblems(page, theme === "dark" ? ["color-contrast"] : undefined)),
-          ...(await layoutProblems(page, size !== "desktop")),
-        ];
-        problems.push(...found.map((each) => `${label}: ${each}`));
+      const found = await themedProblems(page, size !== "desktop", async (theme) => {
         if (shots) {
           await mkdir(shots, { recursive: true });
           await page.screenshot({
             path: path.join(shots, `${slug(entry)}-${size}-${theme}-${browserName}.png`),
           });
         }
-      }
-      problems.push(...(await keyboardProblems(page)).map((each) => `${size}: ${each}`));
+      });
+      problems.push(...found.map((each) => `${size} ${each}`));
     }
   } finally {
     await context.close();

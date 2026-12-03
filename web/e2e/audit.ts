@@ -1,5 +1,7 @@
 import type { Page } from "@playwright/test";
 
+import { axeProblems } from "./support";
+
 /**
  * Layout and keyboard checks for the viewport audit. Each returns the problems it found as
  * short descriptions, so one failure lists everything wrong on the page at once.
@@ -61,7 +63,9 @@ export function layoutProblems(page: Page, touch: boolean): Promise<string[]> {
       }
       // Something past the edge that no scroll container holds is cut off, even when the page
       // itself hides its overflow.
-      const clipsX = (el: Element) => getComputedStyle(el).overflowX !== "visible";
+      // Only a scroll container lets someone reach what is past its edge; hidden or clip
+      // overflow cuts it off for good.
+      const clipsX = (el: Element) => ["auto", "scroll"].includes(getComputedStyle(el).overflowX);
       for (const el of document.body.querySelectorAll("*")) {
         const rect = el.getBoundingClientRect();
         if ((rect.right <= width + 1 && rect.left >= -1) || !shown(el)) {
@@ -182,6 +186,10 @@ interface KeyboardAudit {
   focused: Map<Element, string>;
   look: (el: Element) => string;
   hidden: Set<string>;
+  /** Whether focus moved since the walk ended. */
+  left: boolean;
+  /** The last Tab keydown, to see afterwards whether the page cancelled it. */
+  tab: KeyboardEvent | null;
 }
 
 const keyboardAudit = (page: Page) =>
@@ -197,6 +205,24 @@ const keyboardAudit = (page: Page) =>
  * the start count.
  */
 export async function keyboardProblems(page: Page): Promise<string[]> {
+  // Start from the top: blur() alone leaves Firefox's starting point at an autofocused field.
+  // Once a walk tabs past the last control, Firefox keeps focus in its own UI, and only a
+  // click brings it back to the page.
+  await page.evaluate(() => {
+    const start = document.createElement("span");
+    start.dataset.auditStart = "";
+    start.tabIndex = -1;
+    Object.assign(start.style, {
+      position: "fixed",
+      left: "0",
+      top: "0",
+      width: "2px",
+      height: "2px",
+      zIndex: "2147483647",
+    });
+    document.body.prepend(start);
+  });
+  await page.locator("[data-audit-start]").click();
   const count = await page.evaluate(() => {
     // The ring can sit on a wrapper, as with an editor or a :focus-within box.
     const look = (el: Element): string =>
@@ -249,8 +275,22 @@ export async function keyboardProblems(page: Page): Promise<string[]> {
       focused: new Map(),
       look,
       hidden: new Set(),
+      left: false,
+      tab: null,
     };
     (window as unknown as { keyboardAudit: KeyboardAudit }).keyboardAudit = audit;
+    document.addEventListener("focusout", () => {
+      audit.left = true;
+    });
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key === "Tab") {
+          audit.tab = event;
+        }
+      },
+      { capture: true },
+    );
     document.addEventListener("focusin", (event) => {
       const el = event.target as Element;
       audit.reached.add(el);
@@ -260,14 +300,7 @@ export async function keyboardProblems(page: Page): Promise<string[]> {
         audit.hidden.add(`<${el.tagName.toLowerCase()} ${el.getAttribute("aria-label") ?? ""}>`);
       }
     });
-    // Start from the top: blur() alone leaves Firefox's starting point at an autofocused
-    // field, and Tab past the last control there leaves the page for good.
-    const start = document.createElement("span");
-    start.tabIndex = -1;
-    start.style.position = "fixed";
-    document.body.prepend(start);
-    start.focus();
-    start.remove();
+    document.querySelector("[data-audit-start]")?.remove();
     audit.reached.clear();
     audit.focused.clear();
     audit.hidden.clear();
@@ -286,7 +319,23 @@ export async function keyboardProblems(page: Page): Promise<string[]> {
     }
   }
 
-  return page.evaluate(() => {
+  // Every stop having had focus does not prove Tab can leave the last one; press once more.
+  // Past the last control Firefox leaves activeElement be, so focus staying put is not enough.
+  const stuck = await page.evaluateHandle(() => {
+    const audit = (window as unknown as { keyboardAudit: KeyboardAudit }).keyboardAudit;
+    audit.left = false;
+    audit.tab = null;
+    return document.activeElement;
+  });
+  await page.keyboard.press("Tab");
+  const trapped = await page.evaluateHandle((el) => {
+    const audit = (window as unknown as { keyboardAudit: KeyboardAudit }).keyboardAudit;
+    // A trap cancels the Tab, or sends focus straight back.
+    const held = audit.tab?.defaultPrevented === true || audit.left;
+    return el && el !== document.body && held && el.contains(document.activeElement) ? el : null;
+  }, stuck);
+
+  return page.evaluate((trap) => {
     const audit = (window as unknown as { keyboardAudit: KeyboardAudit }).keyboardAudit;
     const name = (el: Element) => {
       const label =
@@ -298,6 +347,9 @@ export async function keyboardProblems(page: Page): Promise<string[]> {
     const problems = audit.stops
       .filter((el) => el.isConnected && !audit.reached.has(el))
       .map((el) => `Tab never reaches ${name(el)}`);
+    if (trap) {
+      problems.push(`Tab cannot leave ${name(trap)}`);
+    }
     for (const label of audit.hidden) {
       problems.push(`focus lands on invisible ${label}`);
     }
@@ -309,5 +361,32 @@ export async function keyboardProblems(page: Page): Promise<string[]> {
       }
     }
     return problems;
-  });
+  }, trapped);
+}
+
+export type Theme = "light" | "dark";
+
+/**
+ * Every check in light and then dark, each problem prefixed with its theme. `each` runs once
+ * per theme after the checks, such as to take a screenshot.
+ */
+export async function themedProblems(
+  page: Page,
+  touch: boolean,
+  each: (theme: Theme) => Promise<void> = async () => {},
+): Promise<string[]> {
+  const problems: string[] = [];
+  for (const theme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    const found = [
+      // Only contrast depends on the theme, so dark reruns just that.
+      ...(await axeProblems(page, theme === "dark" ? ["color-contrast"] : undefined)),
+      ...(await layoutProblems(page, touch)),
+    ];
+    await each(theme);
+    // Focus rings take their colors from the theme, so each theme gets its own walk.
+    found.push(...(await keyboardProblems(page)));
+    problems.push(...found.map((problem) => `${theme}: ${problem}`));
+  }
+  return problems;
 }
