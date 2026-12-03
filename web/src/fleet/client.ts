@@ -18,13 +18,23 @@ export interface FlushReport {
   timedOut: { machineId: number; hostname: string }[];
 }
 
+/** What the client needs of a Worker, so tests can stand in for one. */
+export type WorkerLike = Pick<Worker, "addEventListener" | "postMessage" | "terminate">;
+
 export class FleetClient {
-  readonly #worker: Worker;
+  readonly #worker: WorkerLike;
   readonly #waiting = new Map<number, Waiting>();
   #next = 1;
 
-  constructor() {
-    this.#worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+  constructor(
+    worker: WorkerLike = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" }),
+  ) {
+    this.#worker = worker;
+    // A Worker that fails to load or crashes answers nothing again, so everyone waiting hears.
+    this.#worker.addEventListener("error", () => this.#fail("the fleet query worker failed"));
+    this.#worker.addEventListener("messageerror", () =>
+      this.#fail("the fleet query worker sent a message the page could not read"),
+    );
     this.#worker.addEventListener("message", (event: MessageEvent<FromWorker>) => {
       const message = event.data;
       const waiting = this.#waiting.get(message.id);
@@ -94,6 +104,18 @@ export class FleetClient {
         this.#send({ id, type: "cancel" });
       }
     };
+  }
+
+  #fail(why: string) {
+    const waiting = [...this.#waiting.values()];
+    this.#waiting.clear();
+    for (const each of waiting) {
+      if (each.kind === "answer") {
+        each.reject(new ApiError(0, why));
+      } else {
+        each.on({ type: "state", state: { kind: "closed", status: 0, why } });
+      }
+    }
   }
 
   terminate() {

@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
+import { FleetClient, type WorkerLike } from "../src/fleet/client";
 import { decodeColumns } from "../src/fleet/columns";
 import { answerOf, closeSteps, buffersOf, formatValue, type QueryKind } from "../src/fleet/model";
 import { SseParser } from "../src/fleet/sse";
@@ -331,4 +332,29 @@ describe("over time", () => {
     expect(formatValue(0.5, "cores")).toBe("0.5 cores");
     expect(formatValue(12.25, "percent")).toBe("12.3%");
   });
+});
+
+describe("fleet client", () => {
+  /** A Worker that takes messages and never answers, until it fails. */
+  const silent = () => {
+    const target = new EventTarget();
+    return Object.assign(target, { postMessage: () => {}, terminate: () => {} }) as WorkerLike &
+      EventTarget;
+  };
+
+  test.each(["error", "messageerror"])(
+    "a worker %s ends every query and stream instead of leaving them waiting",
+    async (kind) => {
+      const worker = silent();
+      const client = new FleetClient(worker);
+      const asked = client.query("dimensions", {});
+      const flushed = client.flush({});
+      const seen: StreamMessage[] = [];
+      client.stream({}, (message) => seen.push(message));
+      worker.dispatchEvent(new Event(kind));
+      await expect(asked).rejects.toMatchObject({ status: 0 });
+      await expect(flushed).rejects.toMatchObject({ status: 0 });
+      expect(seen).toMatchObject([{ type: "state", state: { kind: "closed", status: 0 } }]);
+    },
+  );
 });
