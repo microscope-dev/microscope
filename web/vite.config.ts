@@ -7,13 +7,21 @@ import { fromServices, toServices } from "./dev-cookies.ts";
 
 const services = process.env.MICROSCOPE_SERVICES_URL ?? "http://127.0.0.1:8080";
 
+/** Services' cookies are __Host-, which a plain-http dev origin cannot store; the page keeps dev-. */
+function rename(request: {
+  getHeader: (name: string) => unknown;
+  setHeader: (name: string, value: string) => unknown;
+}) {
+  const cookie = request.getHeader("cookie");
+  if (typeof cookie === "string") {
+    request.setHeader("cookie", toServices(cookie));
+  }
+}
+
 const devCookie: NonNullable<ProxyOptions["configure"]> = (proxy) => {
-  proxy.on("proxyReq", (request) => {
-    const cookie = request.getHeader("cookie");
-    if (typeof cookie === "string") {
-      request.setHeader("cookie", toServices(cookie));
-    }
-  });
+  proxy.on("proxyReq", rename);
+  // A WebSocket upgrade emits proxyReqWs instead, and needs the session cookie just the same.
+  proxy.on("proxyReqWs", rename);
   proxy.on("proxyRes", (response) => {
     response.headers["set-cookie"] = response.headers["set-cookie"]?.map(fromServices);
   });
@@ -38,7 +46,8 @@ export default defineConfig({
 
     allowedHosts: true,
     proxy: {
-      "/api": { target: services, changeOrigin: true, configure: devCookie },
+      // ws: remote debug sessions relay through an /api socket.
+      "/api": { target: services, changeOrigin: true, ws: true, configure: devCookie },
       "/buildid": { target: services, changeOrigin: true, configure: devCookie },
     },
   },
