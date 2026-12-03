@@ -20,6 +20,13 @@
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
+  max-width: 100%;
+}
+
+/* A shared absolute window has a long label; it must shrink to fit a phone. */
+.field select {
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 
 .field select,
@@ -32,6 +39,67 @@
   background: var(--bg-surface);
   color: var(--ink-primary);
   font: inherit;
+}
+
+.scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* Last, so the stream status stays on the first row beside the scope. */
+.scope[aria-label="Baseline"] {
+  order: 1;
+  flex-basis: 100%;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border-strong);
+}
+
+.form {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2);
+  max-width: min(360px, 90vw);
+}
+
+.form select,
+.form input {
+  min-width: 0;
+  min-height: var(--control-h);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font: inherit;
+}
+
+.form button {
+  grid-column: 2;
+  justify-self: start;
+}
+
+.hint {
+  color: var(--ink-muted);
+}
+
+.empty {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
 }
 
 .status {

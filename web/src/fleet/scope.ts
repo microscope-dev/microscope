@@ -28,12 +28,16 @@ const SERVER_REFRESH: Record<Refresh, string> = {
   "15m": "m15",
 };
 
-/** What a scope is compared against. Services also takes a custom baseline; no picker offers it yet. */
+/**
+ * What a scope is compared against. A custom baseline's filters and window live in their own
+ * parameters, base and baseRange, so they reuse the scope's codecs.
+ */
 export type Compare =
   | { kind: "none" }
   | { kind: "previous_version" }
   | { kind: "rest_of_group" }
-  | { kind: "shift"; seconds: number };
+  | { kind: "shift"; seconds: number }
+  | { kind: "custom" };
 
 const shiftRange = timeRange({ kind: "relative", seconds: 3_600 });
 
@@ -50,6 +54,9 @@ export function compare(): Codec<Compare> {
       if (raw === "rest") {
         return { kind: "rest_of_group" };
       }
+      if (raw === "custom") {
+        return { kind: "custom" };
+      }
       const shift = raw.startsWith("shift-") ? shiftRange.parse(raw.slice(6)) : null;
       return shift?.kind === "relative" && shift.seconds >= 60 && shift.seconds <= MOST_SHIFT
         ? { kind: "shift", seconds: shift.seconds }
@@ -62,9 +69,22 @@ export function compare(): Codec<Compare> {
           ? "rest"
           : value.kind === "shift"
             ? `shift-${shiftRange.format({ kind: "relative", seconds: value.seconds })}`
-            : "",
+            : value.kind === "custom"
+              ? "custom"
+              : "",
     equal: (a, b) =>
       a.kind === b.kind && (a.kind !== "shift" || (b.kind === "shift" && a.seconds === b.seconds)),
+  };
+}
+
+/** A time range that may be absent; a custom baseline without one uses the scope's window. */
+export function maybeRange(): Codec<TimeRange | null> {
+  const inner = timeRange(shiftRange.fallback);
+  return {
+    fallback: null,
+    parse: (raw) => inner.parse(raw),
+    format: (value) => (value === null ? "" : inner.format(value)),
+    equal: (a, b) => (a === null || b === null ? a === b : inner.equal(a, b)),
   };
 }
 
@@ -76,6 +96,9 @@ export const SCOPE = {
   /** The fn: stack filter: only stacks through this function. */
   fn: text(""),
   cmp: compare(),
+  /** A custom baseline's filters; none keeps the scope's own. */
+  base: filters(),
+  baseRange: maybeRange(),
   refresh: oneOf(REFRESH, "1m"),
 };
 
@@ -99,20 +122,37 @@ function serverRange(range: TimeRange) {
 const dimensionFilters = (list: readonly Filter[]) =>
   list.map((each) => ({ dimension: each.key, value: each.value }));
 
+function compareSpec(scope: Scope): Record<string, unknown> | null {
+  const cmp = scope.cmp;
+  switch (cmp.kind) {
+    case "none": {
+      return null;
+    }
+    case "shift": {
+      return { kind: "shift", offset_secs: cmp.seconds };
+    }
+    case "custom": {
+      return {
+        kind: "custom",
+        filters: dimensionFilters(scope.base),
+        ...(scope.baseRange === null ? {} : { time_range: serverRange(scope.baseRange) }),
+      };
+    }
+    default: {
+      return { kind: cmp.kind };
+    }
+  }
+}
+
 /** The scope as the body services' query endpoints take under `scope`. */
 export function viewScope(scope: Scope): Record<string, unknown> {
-  const cmp = scope.cmp;
+  const baseline = compareSpec(scope);
   return {
     ...(scope.org === 0 ? {} : { org_id: scope.org }),
     filters: dimensionFilters(scope.filter),
     time_range: serverRange(scope.range),
     refresh: SERVER_REFRESH[scope.refresh],
-    ...(cmp.kind === "none"
-      ? {}
-      : {
-          compare:
-            cmp.kind === "shift" ? { kind: "shift", offset_secs: cmp.seconds } : { kind: cmp.kind },
-        }),
+    ...(baseline === null ? {} : { compare: baseline }),
     ...(scope.fn === "" ? {} : { selection: { kind: "function", name: scope.fn } }),
   };
 }
