@@ -21,6 +21,7 @@ import {
   type Preset,
 } from "../dock/Dock";
 import { group, split } from "../dock/layout";
+import { machinePage } from "../links";
 import { AppPage } from "../pages/Placeholder";
 import { createLoad, shown } from "../profiler/async";
 import { useRuntime } from "../runtime";
@@ -431,7 +432,7 @@ function CloudSession(props: { title: string; session: string }) {
                     kept running.
                   </p>
                   <p>
-                    <a href={`/app/machines/${info().machine}`}>Open {info().hostname}</a>
+                    <a href={machinePage(info().machine)}>Open {info().hostname}</a>
                   </p>
                 </EmptyState>
               </AppPage>

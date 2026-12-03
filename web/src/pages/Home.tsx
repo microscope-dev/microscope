@@ -1,14 +1,13 @@
 import { For, Show } from "solid-js";
 
 import { dashboardHref, fetchDashboards } from "../fleet/saved";
-import { SCOPE } from "../fleet/scope";
+import { debugSession, profilerAt, profilerCapture, profilerSession } from "../links";
 import { ago, fetchOverview } from "../machines/api";
 import { OwnerSelect, ownerName, ownerOf, useOrgs } from "../machines/parts";
 import { SignedIn } from "../orgs/Frame";
 import { get, list, num, record, str } from "../orgs/shape";
 import { createLoad } from "../profiler/async";
 import { EmptyState } from "../ui/States";
-import { encode } from "../url";
 import { useOwner } from "./owner";
 import { AppPage } from "./Placeholder";
 import { fetchCaptures, Listed, Section, size } from "./ProfilerHub";
@@ -73,7 +72,7 @@ function Launcher() {
                 <For each={found()}>
                   {(each) => (
                     <li class={styles.capture}>
-                      <a href={`/app/debug/s/${each.id}`}>
+                      <a href={debugSession(each.id)}>
                         Resume {each.hostname} pid {each.pid}
                       </a>
                       <span class={styles.meta}>started {ago(each.started_at, Date.now())}</span>
@@ -96,9 +95,7 @@ function Launcher() {
               {found().total.quiet > 0 ? ` · ${found().total.quiet} quiet` : ""}
               {found().total.stopped > 0 ? ` · ${found().total.stopped} stopped` : ""} in{" "}
               {ownerName(orgs(), ownerOf(org()))}.{" "}
-              <a href={`/app/profiler/live${encode(SCOPE, { org: org() })}`}>
-                Explore the live fleet
-              </a>
+              <a href={profilerAt({ org: org() })}>Explore the live fleet</a>
             </p>
           )}
         </Listed>
@@ -138,9 +135,7 @@ function Launcher() {
                 <For each={found().recentSessions.slice(0, 5)}>
                   {(each) => (
                     <li class={styles.capture}>
-                      <a href={`/app/profiler/sessions/${each.id}`}>
-                        {each.name ?? `Session ${each.id}`}
-                      </a>
+                      <a href={profilerSession(each.id)}>{each.name ?? `Session ${each.id}`}</a>
                       <span class={styles.meta}>
                         {each.pinStatus === "pinned" ? `Pinned · ${size(each.pinnedBytes)} · ` : ""}
                         opened {ago(each.lastOpenedAt, Date.now())}
@@ -169,7 +164,7 @@ function Launcher() {
                 <For each={found().captures.slice(0, 5)}>
                   {(each) => (
                     <li class={styles.capture}>
-                      <a href={`/app/profiler/captures/${each.id}`}>{each.name}</a>
+                      <a href={profilerCapture(each.id)}>{each.name}</a>
                       <span class={styles.meta}>
                         {each.projectName} · {ago(each.createdAt, Date.now())}
                       </span>

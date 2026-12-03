@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { FormError, Message } from "../auth/forms";
+import { profilerSession } from "../links";
 import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
@@ -122,7 +123,7 @@ function BurstList(props: { bursts: Burst[] }) {
                 </span>
               </span>
               <Show when={each.sessionId}>
-                {(id) => <a href={`/app/profiler/sessions/${id()}`}>Open session</a>}
+                {(id) => <a href={profilerSession(id())}>Open session</a>}
               </Show>
             </li>
           )}
