@@ -6,7 +6,7 @@ import type { Readable, Writable } from "node:stream";
 import type { Browser, Page } from "@playwright/test";
 
 import { type AuthApp, expect, test } from "./accounts";
-import { fleetOfOne } from "./agents";
+import { fleetOfOne, runAgent } from "./agents";
 import { fixture } from "./drawings";
 import { join, projectByApi, someoneElse } from "./orgs";
 import {
@@ -131,8 +131,8 @@ const wire = (page: Page) =>
   });
 
 let nextId = 1;
-/** Sends a request over the page's socket and waits for its answer. */
-async function ask(page: Page, command: string, args: unknown = {}) {
+/** Sends a request over the page's socket and waits for its answer, which may be a refusal. */
+async function request(page: Page, command: string, args: unknown = {}) {
   const id = nextId++;
   await page.evaluate(
     ([seq, name, body]) =>
@@ -148,8 +148,14 @@ async function ask(page: Page, command: string, args: unknown = {}) {
       return answer !== undefined;
     })
     .toBe(true);
-  expect(answer?.success, JSON.stringify(answer)).toBe(true);
-  return { id, body: answer?.body as Record<string, unknown> };
+  return { id, answer: answer as Wire["texts"][number] & { message?: string } };
+}
+
+/** Sends a request over the page's socket and waits for its successful answer. */
+async function ask(page: Page, command: string, args: unknown = {}) {
+  const { id, answer } = await request(page, command, args);
+  expect(answer.success, JSON.stringify(answer)).toBe(true);
+  return { id, body: answer.body as Record<string, unknown> };
 }
 
 const stops = async (page: Page) =>
@@ -211,8 +217,7 @@ test("a remote session steps, reads values, streams bytes, and detaches when its
     await ask(page, "next", { threadId: threads[0]?.id });
     await expect.poll(() => stops(page)).toBeGreaterThan(stepped);
 
-    // A viewer's socket is refused what changes the program.
-    // (Covered in the hub's own tests; here the page leaves, and microscope detaches.)
+    // The page leaves, and microscope detaches.
     await page.goto("about:blank");
     const exited = new Promise<number | null>((done) => {
       program.on("exit", (code) => done(code));
@@ -412,8 +417,13 @@ test("the start page lists ready machines, and an agent going away ends the sess
   const { agent, machine } = await optedIn(page, app);
   let stopped = false;
   try {
+    // Projects that fail to load say so, rather than that the person may not write to any.
+    await page.route("**/api/projects", (route) => route.fulfill({ status: 500, json: {} }));
     await page.goto(`${app.origin}/app/debug/start`);
     const form = page.getByRole("form", { name: "Start remote debug" });
+    await expect(form.getByRole("alert")).toContainText("Could not load your projects");
+    await page.unroute("**/api/projects");
+    await page.reload();
     await form.getByRole("textbox", { name: "Process id" }).fill(String(pid));
     await expectAccessible(page);
     await form.getByRole("button", { name: "Start remote debug" }).click();
@@ -428,6 +438,15 @@ test("the start page lists ready machines, and an agent going away ends the sess
       { timeout: 15_000 },
     );
     await expect(banner(page).getByRole("button", { name: "Detach" })).toHaveCount(0);
+    await page
+      .getByRole("group", { name: "Workspace menus" })
+      .getByRole("button", { name: "Debug", exact: true })
+      .click();
+    await expect(page.getByRole("menuitem", { name: "Detach" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    await page.keyboard.press("Escape");
     // The agent let go on its way out; the program still runs.
     expect(await tracer(pid)).toBe("0");
     expect(program.exitCode).toBeNull();
@@ -442,6 +461,114 @@ test("the start page lists ready machines, and an agent going away ends the sess
     if (!stopped) {
       await agent.stop();
     }
+  }
+});
+
+test("a viewer's socket cannot change the program, and the console runs no commands", async ({
+  page,
+  browser,
+  auth,
+}) => {
+  const app = auth;
+  const program = await target();
+  const { agent, machine, org, project } = await optedIn(page, app);
+  const other = await reader(browser, page, app, org);
+  try {
+    const session = await startByApi(page, app, machine.id, project, program.pid ?? 0);
+    const socket = `${app.origin.replace("http", "ws")}/api/debug/sessions/${session}/ws`;
+    await page.goto(`${app.origin}/app`);
+    await openSocket(page, socket);
+    await other.page.goto(`${app.origin}/app`);
+    await openSocket(other.page, socket);
+    await expect.poll(async () => (await wire(other.page)).texts[0]?.type).toBe("hello");
+    const threads = (await ask(page, "threads")).body.threads as { id: number }[];
+    const threadId = threads[0]?.id;
+    const frameId = (
+      (await ask(page, "stackTrace", { threadId })).body.stackFrames as { id: number }[]
+    )[0]?.id;
+
+    // Sent straight down the relay, past the page's disabled buttons.
+    for (const [command, args] of [
+      ["continue", { threadId }],
+      ["next", { threadId }],
+      ["setVariable", { variablesReference: 1, name: "x", value: "1" }],
+      ["writeMemory", { memoryReference: "0x1000", data: "AA==" }],
+      ["evaluate", { expression: "attach_value = 0", frameId, context: "repl" }],
+      ["terminate", {}],
+    ] as const) {
+      const { answer } = await request(other.page, command, args);
+      expect(answer.success, command).toBe(false);
+      // terminate is refused to everyone on a remote session, before the role is checked.
+      expect(answer.message, command).toMatch(/a (viewer|remote session) cannot send/u);
+    }
+
+    // Even the controller's console takes expressions only: commands would read and write the
+    // machine's files.
+    const written = `/tmp/${unique("e10-")}`;
+    for (const line of [`save breakpoints ${written}`, "views load /etc/hostname", "list main"]) {
+      const { answer } = await request(page, "evaluate", {
+        expression: line,
+        frameId,
+        context: "repl",
+      });
+      expect(answer.success, line).toBe(false);
+      expect(answer.message, line).toContain("runs expressions only");
+    }
+    await expect(readFile(written)).rejects.toThrow("ENOENT");
+    // Expressions still work.
+    const value = (
+      await ask(page, "evaluate", { expression: "attach_value", frameId, context: "repl" })
+    ).body;
+    expect(String(value.result)).toMatch(/1234605616436508552|0x1122334455667788/u);
+
+    // Still attached and stopped where it was.
+    expect(await tracer(program.pid ?? 0)).not.toBe("0");
+    expect((await wire(other.page)).texts.some((each) => each.event === "continued")).toBe(false);
+  } finally {
+    await other.close();
+    program.kill("SIGKILL");
+    await agent.stop();
+  }
+});
+
+test("following a link to another remote session opens that session", async ({ page, auth }) => {
+  const app = auth;
+  const first = await target();
+  const second = await target();
+  const one = await optedIn(page, app);
+  // A second machine in the same org, so the same person may start on both.
+  const other = await runAgent(one.key.enroll, {
+    MICROSCOPE_DEBUG_ALLOW: "true",
+    MICROSCOPE_NODE_NAME: unique("node-"),
+  });
+  try {
+    let two: number | undefined;
+    await expect
+      .poll(async () => {
+        const ready = (await (
+          await page.request.get(`${app.origin}/api/debug/machines`)
+        ).json()) as { id: number }[];
+        two = ready.find((each) => each.id !== one.machine.id)?.id;
+        return two !== undefined;
+      })
+      .toBe(true);
+    const a = await startByApi(page, app, one.machine.id, one.project, first.pid ?? 0);
+    const b = await startByApi(page, app, two ?? 0, one.project, second.pid ?? 0);
+    await page.goto(`${app.origin}/app/debug/s/${a}`);
+    await expect(banner(page)).toContainText(String(first.pid));
+    // A link inside the app, so the router moves without loading the page again.
+    await page.evaluate((path) => {
+      history.pushState(null, "", path);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, `/app/debug/s/${b}`);
+    await expect(banner(page)).toContainText(String(second.pid));
+    await expect(banner(page)).not.toContainText(String(first.pid));
+    await expect(page.locator("main output").first()).toContainText("Stopped");
+  } finally {
+    first.kill("SIGKILL");
+    second.kill("SIGKILL");
+    await other.stop();
+    await one.agent.stop();
   }
 });
 
