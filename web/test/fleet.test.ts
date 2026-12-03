@@ -154,7 +154,7 @@ describe("event stream parser", () => {
     ]);
   });
 
-  test("any chunking gives the same events, even mid character or mid CRLF", () => {
+  test("any chunking gives the same events, even mid character, mid CRLF, or empty", () => {
     const text = 'event: pane\r\ndata: {"name":"naïve_🦀"}\r\n\r\nevent: status\rdata: x\r\r';
     const bytes = encoder.encode(text);
     const whole = new SseParser().push(bytes);
@@ -163,9 +163,12 @@ describe("event stream parser", () => {
       fc.property(fc.uniqueArray(fc.integer({ min: 1, max: bytes.length - 1 })), (cuts) => {
         const parser = new SseParser();
         const at = [0, ...cuts.toSorted((a, b) => a - b), bytes.length];
+        // An empty chunk after each one lands between a CR and its LF too.
         const events = at
           .slice(1)
-          .flatMap((end, index) => parser.push(bytes.subarray(at[index], end)));
+          .flatMap((end, index) =>
+            parser.push(bytes.subarray(at[index], end)).concat(parser.push(new Uint8Array(0))),
+          );
         expect(events).toStrictEqual(whole);
       }),
     );

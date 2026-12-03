@@ -18,6 +18,10 @@ export class SseParser {
   /** Feeds bytes and returns the events they complete. */
   push(chunk: Uint8Array): SseEvent[] {
     let text = this.#decoder.decode(chunk, { stream: true });
+    // An empty chunk, or one that only starts a character, must not forget a CR before it.
+    if (text === "") {
+      return [];
+    }
     if (this.#afterCr && text.startsWith("\n")) {
       text = text.slice(1);
     }
