@@ -142,6 +142,14 @@ describe("saved views", () => {
       },
     };
     expect(VIEW.layout.format(lookOf(builtin).layout)).toBe("_c340.660-o-f");
+
+    // A group holding only panes from elsewhere goes, and the rest of the layout stays.
+    const elsewhere = structuredClone(builtin);
+    elsewhere.layout.root.children.push({
+      weight: 0.5,
+      node: { type: "group", id: "g2", tabs: ["p9"], active: "p9" },
+    });
+    expect(VIEW.layout.format(lookOf(elsewhere).layout)).toBe("_c340.660-o-f");
     expect(lookOf({ nonsense: true }).layout).toBe(VIEW.layout.fallback);
   });
 

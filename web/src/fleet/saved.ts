@@ -270,7 +270,8 @@ export function lookOf(raw: unknown): Look {
     if (value.type === "group") {
       const tabs = Array.isArray(value.tabs) ? value.tabs.map(paneOf) : [];
       const kept = tabs.filter((each) => each !== undefined);
-      return { kind: "group", panes: kept, active: paneOf(value.active) ?? kept[0] };
+      // A group of only unknown panes is empty; parseLayout drops it and keeps the rest.
+      return { kind: "group", panes: kept, active: paneOf(value.active) ?? kept[0] ?? "" };
     }
     const children = Array.isArray(value.children) ? value.children.filter(isRecord) : [];
     return {
