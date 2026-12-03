@@ -90,9 +90,7 @@ export function Shell(props: ShellProps) {
 
   const area = useArea();
   // A real page that this mode hides, such as Machines under `microscope web`.
-  const hidden = createMemo(
-    () => area().id === "missing" && products.area(location.pathname, "cloud").id !== "missing",
-  );
+  const hidden = createMemo(() => products.hides(location.pathname, runtime.mode));
   const workspace = createMemo(() => !hidden() && products.isWorkspace(location.pathname));
 
   const doSignOut = () => {

@@ -24,7 +24,7 @@ export interface AuditPage {
   agent?: true;
 }
 
-/** Routes that only send you elsewhere, with where they land. They have no page to audit. */
+/** Routes that only send you elsewhere, with where they land, which audit.spec.ts checks. */
 export const REDIRECTS: readonly { route: string; mode: AuditMode; lands: string }[] = [
   { route: "/", mode: "local", lands: "/app/debug/start" },
   { route: "/", mode: "cloud", lands: "/app" },

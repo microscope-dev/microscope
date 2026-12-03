@@ -63,6 +63,8 @@ export interface Products {
   readonly list: readonly Product[];
   /** What a path shows in a mode. Under `microscope web`, cloud-only pages are missing. */
   area: (path: string, mode: Mode) => Area;
+  /** A real page this mode leaves out, such as Machines under `microscope web`. */
+  hides: (path: string, mode: Mode) => boolean;
   isWorkspace: (path: string) => boolean;
   /** The products in the nav, in list order. */
   nav: (mode: Mode) => readonly Product[];
@@ -94,19 +96,22 @@ export function createProducts(list: readonly Product[]): Products {
 
   const of = (path: string) => list.find((product) => owns(product, path));
 
+  const area = (path: string, mode: Mode): Area => {
+    const at = trim(path);
+    const product = of(at);
+    if (product === undefined) {
+      // Nobody signs in to `microscope web`.
+      return AUTH_PAGES.includes(at) && mode === "cloud" ? AUTH : MISSING;
+    }
+    const cloud = product.cloudOnly;
+    const hidden = cloud === true || (cloud instanceof RegExp && cloud.test(at));
+    return mode === "local" && hidden ? MISSING : product;
+  };
+
   return {
     list,
-    area: (path, mode) => {
-      const at = trim(path);
-      const product = of(at);
-      if (product === undefined) {
-        // Nobody signs in to `microscope web`.
-        return AUTH_PAGES.includes(at) && mode === "cloud" ? AUTH : MISSING;
-      }
-      const cloud = product.cloudOnly;
-      const hidden = cloud === true || (cloud instanceof RegExp && cloud.test(at));
-      return mode === "local" && hidden ? MISSING : product;
-    },
+    area,
+    hides: (path, mode) => area(path, mode).id === MISSING.id && area(path, "cloud") !== MISSING,
     isWorkspace: (path) => {
       const at = trim(path);
       return of(at)?.workspaces?.some((pattern) => pattern.test(at)) ?? false;

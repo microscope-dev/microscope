@@ -5,7 +5,7 @@ import type { Browser, BrowserContext, Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test as authTest } from "./accounts";
 import { keyboardProblems, layoutProblems } from "./audit";
-import { AUDIT_PAGES, type AuditPage } from "./audit-pages";
+import { AUDIT_PAGES, type AuditPage, REDIRECTS } from "./audit-pages";
 import { fixture } from "./drawings";
 import { recordingFleet } from "./fleet";
 import { orgByApi } from "./orgs";
@@ -287,6 +287,41 @@ function auditTest(entry: AuditPage) {
   } else {
     test(title(entry), async ({ browser, browserName, signedOut }) => {
       await audit(browser, signedOut, entry, browserName);
+    });
+  }
+}
+
+/**
+ * Opens a route REDIRECTS lists and checks it lands where the list says. It navigates in the
+ * app, since a cloud deployment serves the app only under /app.
+ */
+async function redirects(browser: Browser, made: World, route: string, lands: string) {
+  const context = await browser.newContext(made.state ? { storageState: made.state } : {});
+  try {
+    const page = await context.newPage();
+    await page.goto(`${made.origin}/app/nowhere`);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await page.evaluate((to) => {
+      history.pushState(null, "", to);
+      dispatchEvent(new PopStateEvent("popstate"));
+    }, route);
+    await expect.poll(() => new URL(page.url()).pathname).toBe(lands);
+  } finally {
+    await context.close();
+  }
+}
+
+for (const { route, mode, lands } of REDIRECTS) {
+  const name = `${mode} ${route} redirects to ${lands}`;
+  if (mode === "local") {
+    test(name, async ({ browser, debugging }) => {
+      await redirects(browser, debugging, route, lands);
+    });
+  } else if (skipServices) {
+    test.skip(name, () => {});
+  } else {
+    test(name, async ({ browser, owner }) => {
+      await redirects(browser, owner, route, lands);
     });
   }
 }
