@@ -96,7 +96,7 @@ export function CallTreeView(props: { tree: CallTree; unit: string }) {
               aria-level={(tree.depth[node] ?? 0) + 1}
               aria-expanded={leaf() ? undefined : aria(expanded())}
               class={styles.treeRow}
-              style={{ "padding-left": `calc(${tree.depth[node] ?? 0} * 1.2em)` }}
+              style={{ "padding-left": `calc(var(--space-2) + ${tree.depth[node] ?? 0} * 1.2em)` }}
               onClick={() => !leaf() && toggle(row.path)}
               onKeyDown={(event) => {
                 if ((event.key === "Enter" || event.key === " ") && !leaf()) {

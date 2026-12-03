@@ -44,7 +44,7 @@ test("samples from a recording agent stream into the workspace within seconds", 
     const seconds = (Date.now() - started) / 1000;
 
     // Even one bucket shows as a minute, not an instant.
-    const overTime = page.getByRole("application", { name: "Samples over time" });
+    const overTime = page.getByRole("application", { name: "Fleet over time" });
     await expect(overTime).toBeVisible();
     const summary = await overTime.evaluate(
       (canvas) =>

@@ -21,6 +21,22 @@ function narrowed(params: Record<string, unknown>, name: string, invert: boolean
   return { ...params, invert, transforms: [...transforms, { op: "focus", name }] };
 }
 
+/** The flamegraph path of the heaviest frame of a function, to zoom to it, or null. */
+export function heaviestPath(tree: CallTree, rootName: string, name: string): string | null {
+  const flame = toFlame(tree, rootName);
+  let best = -1;
+  for (let frame = 1; frame < flame.count; frame += 1) {
+    if (
+      // Frame i + 1 is tree node i; match the function, not a label that names its line.
+      tree.keys[tree.key[frame - 1] ?? 0]?.name === name &&
+      (best < 0 || (flame.total[frame] ?? 0) > (flame.total[best] ?? 0))
+    ) {
+      best = frame;
+    }
+  }
+  return best < 0 ? null : pathOf(flame, best);
+}
+
 /**
  * A function's callers above it and callees below it: the stacks through it, inverted and not.
  * Its actions turn the function into a stack filter or find it in the main flamegraph.
@@ -47,22 +63,12 @@ export function Sandwich(props: { session: Session; name: string }) {
   /** Zooms the main flamegraph to the heaviest stack through this function. */
   const showInFlamegraph = async () => {
     const tree = await loadTree(session, session.params());
-    const flame = toFlame(tree, capture());
-    let best = -1;
-    for (let frame = 1; frame < flame.count; frame += 1) {
-      if (
-        // Frame i + 1 is tree node i; match the function, not a label that names its line.
-        tree.keys[tree.key[frame - 1] ?? 0]?.name === props.name &&
-        (best < 0 || (flame.total[frame] ?? 0) > (flame.total[best] ?? 0))
-      ) {
-        best = frame;
-      }
-    }
-    if (best < 0) {
+    const path = heaviestPath(tree, capture(), props.name);
+    if (path === null) {
       toast({ message: `${props.name} is not in the flamegraph`, tone: "err" });
       return;
     }
-    session.set({ fg: pathOf(flame, best), q: props.name });
+    session.set({ fg: path, q: props.name });
     session.reveal("flamegraph");
   };
 
