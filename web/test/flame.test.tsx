@@ -8,7 +8,9 @@ import { type FlameData, frameAt, fromStacks, pathOf, type Stack } from "../src/
 import { FlameGraph } from "../src/charts/flame/FlameGraph";
 import { drawFlame, hitTest } from "../src/charts/flame/render";
 import { chartColors } from "../src/charts/theme";
+import { functionsOf } from "../src/fleet/tree";
 import { setTheme } from "../src/prefs";
+import type { CallTree } from "../src/profiler/model";
 import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
 
@@ -369,4 +371,57 @@ describe("flamegraph", () => {
       await expect.element(graph()).toMatchScreenshot(`flame-upright-${theme}`);
     });
   }
+
+  test("Top Functions of a 200k-node tree about 80 deep takes under 8ms", PERF, async () => {
+    // Live fleet trees reach 450k nodes about 60 deep, and each refresh redoes this.
+    const count = 200_000;
+    let seed = 2_463_534_242;
+    const random = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return (seed >>> 0) / 4_294_967_296;
+    };
+    const depth = new Uint32Array(count);
+    const key = new Uint32Array(count);
+    for (let node = 1; node < count; node += 1) {
+      const up = depth[node - 1] ?? 0;
+      // Mostly one deeper, sometimes back up a few, so paths stay 40 to 120 deep.
+      depth[node] =
+        up >= 120
+          ? 40 + Math.floor(random() * 40)
+          : random() < 0.9
+            ? up + 1
+            : Math.max(1, up - Math.floor(random() * 10));
+      // A few hot functions recur along a path, like an interpreter's eval loop.
+      key[node] = random() < 0.3 ? Math.floor(random() * 8) : Math.floor(random() * 20_000);
+    }
+    const tree: CallTree = {
+      count,
+      own: new Float64Array(count).fill(1),
+      total: new Float64Array(count).fill(1),
+      key,
+      depth,
+      keys: Array.from({ length: 20_000 }, (_, at) => ({
+        name: `fn_${at}`,
+        kind: "function",
+        module: null,
+        file: null,
+        line: null,
+      })),
+      weight: count,
+      baseOwn: null,
+      baseTotal: null,
+      baseWeight: null,
+    };
+    const mean = depth.reduce((sum, each) => sum + each, 0) / count;
+    expect(mean).toBeGreaterThan(40);
+
+    let rows = 0;
+    const costs = await measure(5, () => {
+      rows = functionsOf(tree).rows.length;
+    });
+    expect(rows).toBeGreaterThan(19_000);
+    expectBudget("Top Functions of a 200k-node tree", costs, "median", 8);
+  });
 });

@@ -115,23 +115,50 @@ function walk(tree: CallTree, visit: (node: number, path: readonly number[]) => 
 
 /** Each function's self and total time. A recursive function's total counts each stack once. */
 export function functionsOf(tree: CallTree): FunctionsAnswer {
-  const rows = new Map<number, CostRow>();
-  walk(tree, (node, path) => {
-    const key = tree.key[node] ?? 0;
-    const row = rows.get(key) ?? { key, own: 0, total: 0, baseOwn: 0, baseTotal: 0 };
-    row.own += tree.own[node] ?? 0;
-    row.baseOwn += tree.baseOwn?.[node] ?? 0;
-    // An ancestor of the same function already counted this subtree.
-    if (path.indexOf(key) === path.length - 1) {
-      row.total += tree.total[node] ?? 0;
-      row.baseTotal += tree.baseTotal?.[node] ?? 0;
+  const keys = tree.keys.length;
+  const seen = new Uint8Array(keys);
+  const own = new Float64Array(keys);
+  const total = new Float64Array(keys);
+  const baseOwn = new Float64Array(keys);
+  const baseTotal = new Float64Array(keys);
+  // How often each function is on the path above the current node. Scanning the path instead
+  // costs its depth per node, and live trees are 450k nodes about 60 deep.
+  const above = new Uint32Array(keys);
+  const path: number[] = [];
+  for (let node = 0; node < tree.count; node += 1) {
+    const depth = tree.depth[node] ?? 0;
+    while (path.length > depth) {
+      const left = path.pop() ?? 0;
+      above[left] = (above[left] ?? 1) - 1;
     }
-    rows.set(key, row);
-  });
+    const key = tree.key[node] ?? 0;
+    seen[key] = 1;
+    own[key] = (own[key] ?? 0) + (tree.own[node] ?? 0);
+    baseOwn[key] = (baseOwn[key] ?? 0) + (tree.baseOwn?.[node] ?? 0);
+    // An ancestor of the same function already counted this subtree.
+    if (above[key] === 0) {
+      total[key] = (total[key] ?? 0) + (tree.total[node] ?? 0);
+      baseTotal[key] = (baseTotal[key] ?? 0) + (tree.baseTotal?.[node] ?? 0);
+    }
+    above[key] = (above[key] ?? 0) + 1;
+    path.push(key);
+  }
+  const rows: CostRow[] = [];
+  for (let key = 0; key < keys; key += 1) {
+    if (seen[key] === 1) {
+      rows.push({
+        key,
+        own: own[key] ?? 0,
+        total: total[key] ?? 0,
+        baseOwn: baseOwn[key] ?? 0,
+        baseTotal: baseTotal[key] ?? 0,
+      });
+    }
+  }
   return {
     weight: tree.weight,
     keys: tree.keys,
-    rows: [...rows.values()],
+    rows,
     base: tree.baseWeight === null ? null : { weight: tree.baseWeight, samples: 0 },
   };
 }
