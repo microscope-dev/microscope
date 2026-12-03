@@ -1,37 +1,50 @@
+import { useNavigate } from "@solidjs/router";
+import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 
+import { SCOPE } from "../fleet/scope";
+import { ago } from "../machines/api";
+import { OwnerSelect, ownerName, ownerOf, useOrgs } from "../machines/parts";
+import { SignedIn } from "../orgs/Frame";
+import { get, list, nullable, num, record, str } from "../orgs/shape";
+import { createLoad, type Loaded, shown } from "../profiler/async";
+import { handOff } from "../profiler/handoff";
 import { useRuntime } from "../runtime";
 import { Button } from "../ui/Button";
-import { FilterChip } from "../ui/FilterChip";
-import { filters, type TimeRange, timeRange } from "../url";
+import { EmptyState, ErrorState, LoadingState } from "../ui/States";
+import { encode, int } from "../url";
 import { useQuery } from "../useQuery";
 import { AppPage } from "./Placeholder";
 
 import styles from "./pages.module.css";
 
-const RANGES: readonly { label: string; seconds: number }[] = [
-  { label: "Last 15 minutes", seconds: 900 },
-  { label: "Last hour", seconds: 3_600 },
-  { label: "Last 6 hours", seconds: 21_600 },
-  { label: "Last day", seconds: 86_400 },
-];
+const listedCapture = record({
+  id: num,
+  name: str,
+  projectName: str,
+  byteLen: num,
+  uploadedBy: nullable(str),
+  createdAt: num,
+});
+const capturesList = record({ orgId: num, captures: list(listedCapture) });
 
-const SCHEMA = {
-  range: timeRange({ kind: "relative", seconds: 3_600 }),
-  filter: filters(),
-};
+const fetchCaptures = (org: number) =>
+  get(org === 0 ? "/api/captures" : `/api/captures?org=${org}`, capturesList);
 
-const isPreset = (range: TimeRange) =>
-  range.kind === "relative" && RANGES.some((each) => each.seconds === range.seconds);
+const HUB = { owner: int(0) };
 
-const selectValue = (range: TimeRange) =>
-  range.kind === "relative" ? String(range.seconds) : "custom";
+const failure = <T,>(state: Loaded<T>) => (state.kind === "error" ? { error: state.error } : null);
 
-const describe = (range: TimeRange) =>
-  range.kind === "relative"
-    ? (RANGES.find((each) => each.seconds === range.seconds)?.label ??
-      `Last ${SCHEMA.range.format(range)}`)
-    : `${new Date(range.startMs).toISOString()} to ${new Date(range.endMs).toISOString()}`;
+function size(bytes: number): string {
+  const units = ["bytes", "KB", "MB", "GB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1000 && unit < units.length - 1) {
+    value /= 1000;
+    unit += 1;
+  }
+  return unit === 0 ? `${bytes} bytes` : `${value.toFixed(value < 10 ? 1 : 0)} ${units[unit]}`;
+}
 
 /** The Profiler hub. Local mode has no fleet, only captures opened from disk. */
 export function ProfilerHub() {
@@ -44,82 +57,151 @@ export function ProfilerHub() {
       </p>
     </AppPage>
   ) : (
-    <FleetHub />
+    <AppPage title="Profiler">
+      <SignedIn>
+        <FleetHub />
+      </SignedIn>
+    </AppPage>
   );
 }
 
-/**
- * The cloud Profiler hub. Its scope bar is the first page state that lives in the URL: the time
- * range and filters survive reloads, Back, and copied links. Epic 9 adds the fleet data under it.
- */
-function FleetHub() {
-  const [query, setQuery] = useQuery(SCHEMA);
-  const [draft, setDraft] = createSignal("");
+function Section(props: { title: string; children: JSX.Element }) {
+  return (
+    <section class={styles.section} aria-label={props.title}>
+      <h2 class={styles.heading}>{props.title}</h2>
+      {props.children}
+    </section>
+  );
+}
 
-  const addFilter = (event: SubmitEvent) => {
-    event.preventDefault();
-    const [key, ...rest] = draft().split("=");
-    const value = rest.join("=").trim();
-    if (key?.trim() && value) {
-      setQuery({ filter: [...query().filter, { key: key.trim(), value }] });
-      setDraft("");
-    }
-  };
+/** The cloud hub: whose fleet, a way into it, and the captures people uploaded. */
+function FleetHub() {
+  const [query, setQuery] = useQuery(HUB);
+  const orgs = useOrgs();
+  const org = () => query().owner;
+  const captures = createLoad(
+    () => org(),
+    (owner) => fetchCaptures(owner),
+  );
+  const liveHref = () => `/app/profiler/live${encode(SCOPE, { org: org() })}`;
 
   return (
-    <AppPage title="Profiler">
-      <form class={styles.scope} aria-label="Scope" onSubmit={addFilter}>
-        <label class={styles.field}>
-          Time range
-          <select
-            value={selectValue(query().range)}
-            onChange={(event) => {
-              const seconds = Number(event.currentTarget.value);
-              if (Number.isInteger(seconds) && seconds > 0) {
-                setQuery({ range: { kind: "relative", seconds } });
-              }
-            }}
-          >
-            <For each={RANGES}>
-              {(range) => <option value={String(range.seconds)}>{range.label}</option>}
-            </For>
-            <Show when={!isPreset(query().range)}>
-              <option value={selectValue(query().range)}>{describe(query().range)}</option>
-            </Show>
-          </select>
-        </label>
-        <For each={query().filter}>
-          {(each, index) => (
-            <FilterChip
-              name={each.key}
-              value={each.value}
-              onRemove={() =>
-                setQuery({ filter: query().filter.filter((_, at) => at !== index()) })
-              }
-            />
-          )}
-        </For>
-        <label class={styles.field}>
-          <span class="visually-hidden">New filter</span>
-          <input
-            type="text"
-            placeholder="key=value"
-            value={draft()}
-            onInput={(event) => setDraft(event.currentTarget.value)}
-          />
-        </label>
-        <Button type="submit">Add filter</Button>
-      </form>
-      <p class={styles.note} aria-live="polite">
-        Showing {describe(query().range)}
-        {query().filter.length > 0
-          ? ` where ${query()
-              .filter.map((each) => `${each.key}=${each.value}`)
-              .join(" and ")}`
-          : ""}
-        .
+    <>
+      <div class={styles.toolbar}>
+        <OwnerSelect
+          orgs={orgs()}
+          value={ownerOf(org())}
+          onChange={(next) => setQuery({ owner: next ?? 0 })}
+        />
+        <a class={styles.primary} href={liveHref()}>
+          Explore the live fleet
+        </a>
+      </div>
+      <p class={styles.note}>
+        Profiles from {ownerName(orgs(), ownerOf(org()))}'s machines as they record, sliced by
+        service, version, host, or any tag.
       </p>
-      <p class={styles.note}>Fleet dashboards, sessions, and captures arrive in epics 5 and 9.</p>
-    </AppPage>
+      <Section title="Dashboards">
+        {/* Saved dashboards (M9.4) fill this. */}
+        <p class={styles.note} data-slot="dashboards">
+          No saved dashboards yet.
+        </p>
+      </Section>
+      <Section title="Pinned sessions">
+        {/* Pinned investigation sessions (M9.4) fill this. */}
+        <p class={styles.note} data-slot="sessions">
+          No pinned sessions yet.
+        </p>
+      </Section>
+      <Section title="Uploaded captures">
+        <Show
+          when={shown(captures())}
+          fallback={
+            <Show when={failure(captures())} fallback={<LoadingState label="Loading captures…" />}>
+              {(failed) => (
+                <ErrorState title="Could not load the captures" error={failed().error} />
+              )}
+            </Show>
+          }
+        >
+          {(found) => (
+            <Show
+              when={found().captures.length > 0}
+              fallback={
+                <EmptyState title="No uploaded captures">
+                  Upload one with <code>microscope upload trace.usprof</code>, or from{" "}
+                  <code>microscope web</code>.
+                </EmptyState>
+              }
+            >
+              <ul class={styles.captures} aria-label="Uploaded captures">
+                <For each={found().captures}>
+                  {(each) => (
+                    <li class={styles.capture}>
+                      <a href={`/app/profiler/captures/${each.id}`}>{each.name}</a>
+                      <span class={styles.meta}>
+                        {each.projectName} · {size(each.byteLen)} ·{" "}
+                        {ago(each.createdAt, Date.now())}
+                        {each.uploadedBy === null ? "" : ` by ${each.uploadedBy}`}
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </Show>
+          )}
+        </Show>
+      </Section>
+      <Dropzone />
+    </>
+  );
+}
+
+/** Opens .usprof files in this browser without uploading them. */
+function Dropzone() {
+  const navigate = useNavigate();
+  const [over, setOver] = createSignal(false);
+  let picker: HTMLInputElement | undefined;
+  const open = (files: readonly File[]) => {
+    if (files.length > 0) {
+      handOff(files);
+      navigate("/app/profiler/local");
+    }
+  };
+  return (
+    <div
+      class={styles.drop}
+      data-over={over() ? "" : undefined}
+      data-dropzone
+      onDragOver={(event) => {
+        event.preventDefault();
+        setOver(true);
+      }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(event) => {
+        event.preventDefault();
+        setOver(false);
+        open([...(event.dataTransfer?.files ?? [])]);
+      }}
+    >
+      <h2 class={styles.heading}>Open a .usprof capture</h2>
+      <p class={styles.note}>
+        Drop one here to explore it, or two to compare them. They open in this browser and are not
+        uploaded.
+      </p>
+      <input
+        ref={(element) => {
+          picker = element;
+        }}
+        type="file"
+        accept=".usprof"
+        multiple
+        class="visually-hidden"
+        aria-label="Choose capture files"
+        tabindex="-1"
+        onChange={(event) => open([...(event.currentTarget.files ?? [])])}
+      />
+      <Button onClick={() => picker?.click()}>Choose files…</Button>
+    </div>
   );
 }

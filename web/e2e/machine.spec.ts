@@ -109,11 +109,9 @@ test("a machine: its host, network, and capabilities, a crash event, and a link 
 
     await page.getByRole("link", { name: "View profiles" }).click();
     await expect(page).toHaveURL(
-      `${auth.origin}/app/profiler?filter=${encodeURIComponent(`host:${machine.hostname}`)}`,
+      `${auth.origin}/app/profiler/live?filter=${encodeURIComponent(`host.name:${machine.hostname}`)}&org=${org}`,
     );
-    await expect(
-      page.getByRole("button", { name: `Filter host=${machine.hostname}`, exact: true }),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Live fleet" })).toBeAttached();
   } finally {
     await agent.stop();
   }

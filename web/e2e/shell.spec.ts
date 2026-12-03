@@ -7,6 +7,7 @@ import {
   signUp,
   skipServices,
   test,
+  unique,
   VIEWPORTS,
 } from "./support";
 
@@ -218,7 +219,7 @@ test.describe("cloud mode", () => {
   test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
   test("reads services' features, signs in, and signs out", async ({ page, cloud }) => {
-    await page.goto(`${cloud.origin}/app/profiler`);
+    await page.goto(`${cloud.origin}/app`);
     await expect(nav(page).getByRole("link")).toHaveText([
       "Home",
       "Debugger",
@@ -248,50 +249,27 @@ test.describe("cloud mode", () => {
     expect((await page.request.get(`${cloud.origin}/api/users/me`)).status()).toBe(401);
   });
 
-  test("filters and time ranges live in the URL, survive reloads, and undo with Back", async ({
+  test("the Profiler hub keeps its owner in the URL and undoes it with Back", async ({
     page,
     cloud,
   }) => {
+    await signUp(page, cloud.origin);
+    const name = unique("Hub ");
+    const made = await page.request.post(`${cloud.origin}/api/orgs`, { data: { name } });
+    expect(made.status(), await made.text()).toBe(201);
+    const org = ((await made.json()) as { id: number }).id;
+
     await page.goto(`${cloud.origin}/app/profiler`);
-    await page.getByLabel("Time range").selectOption({ label: "Last 15 minutes" });
-    await expect(page).toHaveURL(/\?range=15m$/u);
-
-    await page.getByLabel("New filter").fill("env=prod");
-    await page.getByRole("button", { name: "Add filter" }).click();
-    await page.getByLabel("New filter").fill("region=us,east:1");
-    await page.keyboard.press("Enter");
-    await expect(page.getByText("where env=prod and region=us,east:1")).toBeVisible();
-
-    // A copied link, or a reload, opens the same view. A fresh page stands in for a reload
-    // because Playwright's Firefox reload adds a history entry that real reloads do not.
-    const other = await page.context().newPage();
-    await other.goto(page.url());
-    await expect(other.getByLabel("Time range")).toHaveValue("900");
-    await expect(
-      other.getByText("Showing Last 15 minutes where env=prod and region=us,east:1."),
-    ).toBeVisible();
-    await other.close();
+    const live = page.getByRole("link", { name: "Explore the live fleet" });
+    await expect(live).toHaveAttribute("href", "/app/profiler/live");
+    await page.getByLabel("Owner").selectOption({ label: name });
+    await expect(page).toHaveURL(`${cloud.origin}/app/profiler?owner=${org}`);
+    await expect(live).toHaveAttribute("href", `/app/profiler/live?org=${org}`);
+    await expect(page.getByText(`Profiles from ${name}'s machines`)).toBeVisible();
 
     await page.goBack();
-    await expect(page.getByText("Showing Last 15 minutes where env=prod.")).toBeVisible();
-    await page.goBack();
-    await expect(page.getByText("Showing Last 15 minutes.")).toBeVisible();
-    await page.goBack();
-    await expect(page.getByText("Showing Last hour.")).toBeVisible();
-    await expect(page).toHaveURL(`${cloud.origin}/app/profiler`);
-    await page.goForward();
-    await expect(page.getByLabel("Time range")).toHaveValue("900");
-  });
-
-  test("a shared time range that is not a preset still shows in the picker", async ({
-    page,
-    cloud,
-  }) => {
-    await page.goto(`${cloud.origin}/app/profiler?range=30m`);
-    await expect(page.getByLabel("Time range")).toHaveValue("1800");
-    await expect(page.getByLabel("Time range").locator("option:checked")).toHaveText("Last 30m");
-    await page.getByLabel("Time range").selectOption({ label: "Last day" });
-    await expect(page).toHaveURL(/\?range=1d$/u);
+    await expect(page.getByLabel("Owner")).toHaveValue("0");
+    await expect(live).toHaveAttribute("href", "/app/profiler/live");
   });
 
   for (const [name, viewport] of Object.entries(VIEWPORTS)) {
@@ -300,8 +278,9 @@ test.describe("cloud mode", () => {
       cloud,
     }) => {
       await page.setViewportSize(viewport);
+      await signUp(page, cloud.origin);
       await checkLayouts(page, cloud.origin, [
-        "/app/profiler?filter=service:checkout-api-production-east",
+        "/app/profiler",
         "/app/machines",
         "/app/profiler/sessions/9f2a",
       ]);

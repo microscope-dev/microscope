@@ -436,7 +436,7 @@ interface Dropped {
 }
 
 /** Drops files on the workspace the way a person dragging them from a file manager does. */
-export async function drop(page: Page, files: readonly Dropped[]) {
+export async function drop(page: Page, files: readonly Dropped[], target = "[data-engine]") {
   const transfer = await page.evaluateHandle(
     (list) => {
       const data = new DataTransfer();
@@ -453,5 +453,5 @@ export async function drop(page: Page, files: readonly Dropped[]) {
       lastModified: file.lastModified ?? 1_000 + at,
     })),
   );
-  await page.locator("[data-engine]").dispatchEvent("drop", { dataTransfer: transfer });
+  await page.locator(target).dispatchEvent("drop", { dataTransfer: transfer });
 }

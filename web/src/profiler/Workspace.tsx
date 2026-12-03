@@ -12,6 +12,7 @@ import { toast } from "../ui/Toast";
 import { useQuery } from "../useQuery";
 import { openCloud } from "./cloud";
 import { EngineClient } from "./engine/client";
+import { takeHandedOff } from "./handoff";
 import { formatWeight } from "./model";
 import { FlamePane } from "./panes/FlamePane";
 import { FunctionsPane } from "./panes/FunctionsPane";
@@ -529,7 +530,17 @@ function ScopeBar(props: { session: Session; remote: string | null }) {
 
 /** /app/profiler/local: the captures microscope web was given, or ones dropped on the page. */
 export function LocalProfiler() {
-  return <CaptureWorkspace title="Local capture" origin={{ kind: "local" }} />;
+  const dropped = takeHandedOff();
+  return (
+    <CaptureWorkspace
+      title="Local capture"
+      origin={
+        dropped.length > 0
+          ? { kind: "inputs", inputs: () => Promise.resolve(fileInputs(dropped)) }
+          : { kind: "local" }
+      }
+    />
+  );
 }
 
 /** /app/profiler/captures/:id: a capture uploaded to the cloud. */

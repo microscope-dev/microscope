@@ -4,12 +4,13 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { day } from "../account/api";
 import { isStatus } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
+import { SCOPE } from "../fleet/scope";
 import { createLoad, type Loaded, shown } from "../profiler/async";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria } from "../ui/focus";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";
-import { encode, filters } from "../url";
+import { encode } from "../url";
 import {
   ago,
   type Detail,
@@ -43,9 +44,9 @@ const WARNING_LABEL: Record<string, string> = {
   not_on_host_network: "The agent runs in its own network namespace, so it sees its own IPs.",
 };
 
-/** The profiler hub's filter for one host, as services names the dimension. */
-export const profilesHref = (hostname: string) =>
-  `/app/profiler${encode({ filter: filters() }, { filter: [{ key: "host", value: hostname }] })}`;
+/** The live fleet workspace, sliced to one host of the machine's org. */
+const profilesHref = (org: number, hostname: string) =>
+  `/app/profiler/live${encode(SCOPE, { org, filter: [{ key: "host.name", value: hostname }] })}`;
 
 const memory = (mib: number | undefined) =>
   mib === undefined ? null : mib >= 1024 ? `${Math.round(mib / 102.4) / 10} GiB` : `${mib} MiB`;
@@ -117,7 +118,7 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
             ? `Revoked ${ago(props.detail.revoked_at, Date.now())}`
             : `Last seen ${ago(props.detail.last_seen_at, Date.now())}`}
         </span>
-        <a class={styles.tab} href={profilesHref(props.detail.hostname)}>
+        <a class={styles.tab} href={profilesHref(props.detail.org_id, props.detail.hostname)}>
           View profiles
         </a>
         <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>
