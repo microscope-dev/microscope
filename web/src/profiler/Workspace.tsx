@@ -1,7 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 
-import { createDock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
+import { createDock, definePanes, DockView, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
 import { useRuntime } from "../runtime";
 import { useWorkspaceChrome, type WorkspaceMenu } from "../shell/chrome";
@@ -21,6 +21,7 @@ import { SyscallLogPane } from "./panes/SyscallLogPane";
 import { SyscallsPane } from "./panes/SyscallsPane";
 import { TimelinePane } from "./panes/TimelinePane";
 import { TreePane } from "./panes/TreePane";
+import { profilerProduct } from "./product";
 import { createSession, type Session } from "./session";
 import { type Capture, type Input, OpenError, openInEngine } from "./source";
 import { localSources, NO_SOURCES } from "./sources";
@@ -58,6 +59,20 @@ const PANES: readonly { id: string; title: string; render: (session: Session) =>
     render: (session) => <SyscallLogPane session={session} />,
   },
 ];
+
+const CAPTURE_PANES = definePanes<() => Session | null>(
+  { product: profilerProduct, workspace: "capture" },
+  PANES.map((pane) => ({
+    id: pane.id,
+    title: pane.title,
+    // Keyed: new captures mount fresh panes rather than reuse one's loaded answers.
+    render: (session) => (
+      <Show when={session()} keyed>
+        {(shown) => pane.render(shown)}
+      </Show>
+    ),
+  })),
+);
 
 const PRESETS: readonly Preset[] = [
   {
@@ -129,20 +144,7 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
   const sources = runtime.mode === "local" ? localSources() : NO_SOURCES;
   const [session, setSession] = createSignal<Session | null>(null);
   // The dock outlives the captures, so its View menu and layout stay put between files.
-  const dock = createDock({
-    workspace: "profiler-capture",
-    panes: PANES.map((pane): PaneSpec => ({
-      id: pane.id,
-      title: pane.title,
-      // Keyed: new captures mount fresh panes rather than reuse one's loaded answers.
-      render: () => (
-        <Show when={session()} keyed>
-          {(shown) => pane.render(shown)}
-        </Show>
-      ),
-    })),
-    presets: PRESETS,
-  });
+  const dock = createDock({ panes: CAPTURE_PANES, context: () => session, presets: PRESETS });
   const [ready, setReady] = createSignal<"loading" | "ready" | "failed">("loading");
   const [phase, setPhase] = createSignal<Phase>({ kind: "empty" });
   const [over, setOver] = createSignal(false);

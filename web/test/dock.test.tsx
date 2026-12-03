@@ -3,15 +3,19 @@ import { describe, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { nextFrame } from "../src/charts/canvas";
-import { createDock, type Dock, DockView, type PaneSpec } from "../src/dock/Dock";
+import { createDock, definePanes, type Dock, DockView } from "../src/dock/Dock";
 import { group, panesOf, split } from "../src/dock/layout";
+import { profilerProduct } from "../src/profiler/product";
 import { act, expectAccessible, render } from "./render";
 
-const PANES: PaneSpec[] = ["a", "b", "c", "d"].map((id) => ({
-  id,
-  title: `Pane ${id.toUpperCase()}`,
-  render: () => <input aria-label={`Field ${id}`} />,
-}));
+const PANES = definePanes(
+  { product: { id: "test" } },
+  ["a", "b", "c", "d"].map((id) => ({
+    id,
+    title: `Pane ${id.toUpperCase()}`,
+    render: () => <input aria-label={`Field ${id}`} />,
+  })),
+);
 
 const PRESETS = [
   {
@@ -25,7 +29,7 @@ const PRESETS = [
 function mount(width: number, height = 700): Dock {
   let dock: Dock | undefined;
   render(() => {
-    dock = createDock({ workspace: "test", panes: PANES, presets: PRESETS });
+    dock = createDock({ panes: PANES, context: () => null, presets: PRESETS });
     return (
       <div style={{ display: "flex", width: `${width}px`, height: `${height}px` }}>
         <DockView dock={dock} label="Test panes" />
@@ -273,5 +277,67 @@ describe("Dock", () => {
       (page.getByRole("textbox", { name: "Field a" }).element() as HTMLInputElement).value,
     ).toBe("kept");
     await expectAccessible();
+  });
+});
+
+describe("pane registries", () => {
+  const text = (id: string, title: string) => ({ id, title, render: () => <p>{title}</p> });
+  // The mock reuses a pane id the capture workspace has, as another product well might.
+  const MOCK = definePanes({ product: { id: "mock" } }, [
+    text("spikes", "Spikes"),
+    text("flamegraph", "Mock flame"),
+  ]);
+  const CAPTURE = definePanes({ product: profilerProduct, workspace: "capture" }, [
+    text("flamegraph", "Flamegraph"),
+    text("functions", "Top Functions"),
+  ]);
+  const only = (id: string) => [{ id: "only", label: "Only", layout: group([id]) }];
+  const stored = (key: string) => localStorage.getItem(`microscope-dock:${key}`);
+
+  test("a product's panes never show in another product's workspace", () => {
+    let mock: Dock | undefined;
+    render(() => {
+      mock = createDock({ panes: MOCK, context: () => null, presets: only("flamegraph") });
+      return null;
+    });
+    act(() => mock?.show("spikes"));
+    expect(stored("mock")).toContain("spikes");
+    expect(stored("profiler-capture")).toBeNull();
+
+    // Even a capture layout that names the mock's panes, such as one saved by a bad build.
+    localStorage.setItem(
+      "microscope-dock:profiler-capture",
+      JSON.stringify({ v: 1, layout: group(["functions", "spikes"]) }),
+    );
+    let capture: Dock | undefined;
+    render(() => {
+      capture = createDock({ panes: CAPTURE, context: () => null, presets: only("functions") });
+      return null;
+    });
+    if (!capture) {
+      throw new Error("dock did not mount");
+    }
+    expect(panesOf(capture.layout())).not.toContain("spikes");
+    const labels = capture.viewItems().map((each) => ("label" in each ? each.label : ""));
+    expect(labels).toContain("Show Top Functions");
+    expect(labels.filter((each) => each.includes("Spikes"))).toEqual([]);
+    expect(() => capture?.show("spikes")).toThrow(/no pane spikes/u);
+  });
+
+  test("a preset may only use its own registry's panes", () => {
+    render(() => {
+      expect(() =>
+        createDock({ panes: CAPTURE, context: () => null, presets: only("spikes") }),
+      ).toThrow(/names spikes/u);
+      return null;
+    });
+  });
+
+  test("a registry lists each pane once and keeps its own storage key", () => {
+    expect(() =>
+      definePanes({ product: { id: "mock" } }, [text("a", "A"), text("a", "Again")]),
+    ).toThrow(/twice/u);
+    expect(CAPTURE.key).toBe("profiler-capture");
+    expect(MOCK.key).toBe("mock");
   });
 });

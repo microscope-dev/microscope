@@ -29,7 +29,37 @@ import {
 
 import styles from "./Dock.module.css";
 
-export interface PaneSpec {
+/** One pane a product offers its workspace. It renders with the workspace's context. */
+export interface PaneDef<C> {
+  id: PaneId;
+  title: string;
+  render: (context: C) => JSX.Element;
+}
+
+/**
+ * The panes one product workspace can show. Docks take only a registry, so a pane shows only
+ * where its own product listed it, and each layout is stored under its product's id.
+ */
+export interface PaneRegistry<C> {
+  /** Names the stored layout: the product id, then the workspace name if it has several. */
+  readonly key: string;
+  readonly panes: readonly PaneDef<C>[];
+}
+
+export function definePanes<C>(
+  scope: { product: { id: string }; workspace?: string },
+  panes: readonly PaneDef<C>[],
+): PaneRegistry<C> {
+  const ids = new Set(panes.map((each) => each.id));
+  if (ids.size !== panes.length) {
+    throw new Error(`${scope.product.id} lists a pane twice`);
+  }
+  const key =
+    scope.workspace === undefined ? scope.product.id : `${scope.product.id}-${scope.workspace}`;
+  return Object.freeze({ key, panes: Object.freeze([...panes]) });
+}
+
+interface PaneSpec {
   id: PaneId;
   title: string;
   render: () => JSX.Element;
@@ -41,11 +71,11 @@ export interface Preset {
   layout: Layout;
 }
 
-export interface DockOptions {
-  /** Names the stored layout, such as "debugger". */
-  workspace: string;
-  panes: readonly PaneSpec[];
-  /** The first preset is the default layout. */
+export interface DockOptions<C> {
+  panes: PaneRegistry<C>;
+  /** Read when a pane renders, so it may be made after the dock. */
+  context: () => C;
+  /** The first preset is the default layout. Presets may only use the registry's panes. */
   presets: readonly Preset[];
   /**
    * Where the layout lives, such as the URL, so a shared link opens the same panes. Without
@@ -86,12 +116,25 @@ function save(workspace: string, layout: Layout): void {
  * A workspace's pane layout: the split tree, which pane has focus, and the actions the View
  * menu and keyboard use. Every committed change is saved per workspace.
  */
-export function createDock(options: DockOptions) {
-  const known = new Set(options.panes.map((each) => each.id));
-  const fallback = options.presets[0]?.layout ?? null;
+export function createDock<C>(options: DockOptions<C>) {
+  const registry = options.panes;
+  const panes = registry.panes.map((each): PaneSpec => ({
+    id: each.id,
+    title: each.title,
+    render: () => each.render(options.context()),
+  }));
+  const known = new Set(panes.map((each) => each.id));
+  const presets = options.presets;
+  for (const preset of presets) {
+    const stray = panesOf(preset.layout).find((pane) => !known.has(pane));
+    if (stray !== undefined) {
+      throw new Error(`preset ${preset.id} names ${stray}, which ${registry.key} does not have`);
+    }
+  }
+  const fallback = presets[0]?.layout ?? null;
   const store = options.store;
   const [layout, setLayout] = createSignal<Layout>(
-    store ? store.read() : (load(options.workspace, known) ?? fallback),
+    store ? store.read() : (load(registry.key, known) ?? fallback),
   );
   // The pane the person last used; phones show it, and tablets show it on the left.
   const [focus, setFocus] = createSignal<PaneId | null>(null);
@@ -108,12 +151,12 @@ export function createDock(options: DockOptions) {
     if (store) {
       store.write(next);
     } else {
-      save(options.workspace, next);
+      save(registry.key, next);
     }
   };
 
   const applyPreset = (id: string) => {
-    const preset = options.presets.find((each) => each.id === id);
+    const preset = presets.find((each) => each.id === id);
     if (preset) {
       commit(preset.layout);
       setFocus(null);
@@ -122,12 +165,15 @@ export function createDock(options: DockOptions) {
   };
 
   const show = (pane: PaneId) => {
+    if (!known.has(pane)) {
+      throw new Error(`${registry.key} has no pane ${pane}`);
+    }
     commit(open(layout(), pane));
     setFocus(pane);
   };
 
   const viewItems = (): MenuEntry[] => [
-    ...options.presets.map((preset): MenuEntry => ({
+    ...presets.map((preset): MenuEntry => ({
       kind: "item",
       id: `preset-${preset.id}`,
       label: `Layout: ${preset.label}`,
@@ -137,10 +183,10 @@ export function createDock(options: DockOptions) {
       kind: "item",
       id: "reset-layout",
       label: "Reset layout",
-      run: () => applyPreset(options.presets[0]?.id ?? ""),
+      run: () => applyPreset(presets[0]?.id ?? ""),
     },
     { kind: "separator", id: "panes" },
-    ...options.panes.map((pane): MenuEntry => ({
+    ...panes.map((pane): MenuEntry => ({
       kind: "item",
       id: `show-${pane.id}`,
       label: `Show ${pane.title}`,
@@ -149,7 +195,8 @@ export function createDock(options: DockOptions) {
   ];
 
   return {
-    options,
+    panes,
+    presets,
     layout,
     setLayout,
     commit,
@@ -163,7 +210,7 @@ export function createDock(options: DockOptions) {
   };
 }
 
-export type Dock = ReturnType<typeof createDock>;
+export type Dock = ReturnType<typeof createDock<unknown>>;
 
 interface HandleInfo {
   key: string;
@@ -291,7 +338,7 @@ function focusAfter(elementId: string): void {
 export function DockView(props: { dock: Dock; label: string }): JSX.Element {
   const id = uniqueId("dock");
   const form = useFormFactor();
-  const specs = props.dock.options.panes;
+  const specs = props.dock.panes;
   const title = (pane: PaneId) => specs.find((each) => each.id === pane)?.title ?? pane;
   let area: HTMLDivElement | undefined;
 
@@ -637,7 +684,7 @@ export function DockView(props: { dock: Dock; label: string }): JSX.Element {
               <EmptyState title="Every pane is closed">
                 <Button
                   variant="primary"
-                  onClick={() => props.dock.applyPreset(props.dock.options.presets[0]?.id ?? "")}
+                  onClick={() => props.dock.applyPreset(props.dock.presets[0]?.id ?? "")}
                 >
                   Reset layout
                 </Button>

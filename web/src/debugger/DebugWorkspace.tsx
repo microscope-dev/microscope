@@ -12,7 +12,14 @@ import {
 } from "solid-js";
 
 import { errorMessage } from "../auth/errors";
-import { createDock, type Dock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
+import {
+  createDock,
+  definePanes,
+  type Dock,
+  DockView,
+  type PaneDef,
+  type Preset,
+} from "../dock/Dock";
 import { group, split } from "../dock/layout";
 import { AppPage } from "../pages/Placeholder";
 import { createLoad, shown } from "../profiler/async";
@@ -32,6 +39,7 @@ import { MemoryPane } from "./panes/Memory";
 import { ModulesPane, SignalsPane } from "./panes/Program";
 import { type Focus, SourcePane } from "./panes/Source";
 import { RegistersPane, VariablesPane, WatchPane } from "./panes/Values";
+import { debuggerProduct } from "./product";
 import { endedBecause } from "./relay";
 import { detachRemote, fetchRemoteSession, type RemoteSession } from "./remote";
 import { RemoteBanner } from "./RemoteBanner";
@@ -51,47 +59,50 @@ const FOCUS = { src: text(), line: int(0) };
 // Renderers and their sandbox load with the pane, not with the workspace.
 const DrawingsPane = lazy(() => import("./panes/Drawings"), { export: "DrawingsPane" });
 
-/** Every pane, keyed by id. */
-const of = (id: string, title: string, render: () => JSX.Element): PaneSpec => ({
-  id,
-  title,
-  render,
-});
-
-function panes(
-  session: DebugSession,
-  focus: () => Focus,
-  setFocus: (next: Focus) => void,
-  showMemory: (address: string) => void,
-): PaneSpec[] {
-  const values = { session, showMemory };
-  return [
-    of("source", "Source", () => (
-      <SourcePane session={session} focus={focus} setFocus={setFocus} />
-    )),
-    of("disassembly", "Disassembly", () => <DisassemblyPane session={session} />),
-    of("console", "Console", () => <ConsolePane session={session} />),
-    of("output", "Output", () => <Output session={session} />),
-    of("variables", "Variables", () => <VariablesPane {...values} />),
-    of("watch", "Watch", () => <WatchPane {...values} />),
-    of("drawings", "Drawings", () => (
-      <Loading fallback={<p class={styles.empty}>Loading drawings…</p>}>
-        <DrawingsPane session={session} />
-      </Loading>
-    )),
-    of("memory", "Memory", () => <MemoryPane session={session} />),
-    of("registers", "Registers", () => <RegistersPane {...values} />),
-    of("stack", "Call Stack", () => <CallStack session={session} />),
-    of("stops", "Stops", () => <Stops session={session} />),
-    of("threads", "Threads", () => <Threads session={session} />),
-    of("tasks", "Tasks", () => <Tasks session={session} />),
-    of("breakpoints", "Breakpoints", () => (
-      <BreakpointsPane session={session} setFocus={setFocus} />
-    )),
-    of("signals", "Signals", () => <SignalsPane session={session} />),
-    of("modules", "Modules", () => <ModulesPane session={session} />),
-  ];
+/** What the debugger's panes render with. */
+interface PaneContext {
+  session: DebugSession;
+  focus: () => Focus;
+  setFocus: (next: Focus) => void;
+  showMemory: (address: string) => void;
 }
+
+const of = (
+  id: string,
+  title: string,
+  render: (context: PaneContext) => JSX.Element,
+): PaneDef<PaneContext> => ({ id, title, render });
+
+const PANES = definePanes({ product: debuggerProduct }, [
+  of("source", "Source", (c) => (
+    <SourcePane session={c.session} focus={c.focus} setFocus={c.setFocus} />
+  )),
+  of("disassembly", "Disassembly", (c) => <DisassemblyPane session={c.session} />),
+  of("console", "Console", (c) => <ConsolePane session={c.session} />),
+  of("output", "Output", (c) => <Output session={c.session} />),
+  of("variables", "Variables", (c) => (
+    <VariablesPane session={c.session} showMemory={c.showMemory} />
+  )),
+  of("watch", "Watch", (c) => <WatchPane session={c.session} showMemory={c.showMemory} />),
+  of("drawings", "Drawings", (c) => (
+    <Loading fallback={<p class={styles.empty}>Loading drawings…</p>}>
+      <DrawingsPane session={c.session} />
+    </Loading>
+  )),
+  of("memory", "Memory", (c) => <MemoryPane session={c.session} />),
+  of("registers", "Registers", (c) => (
+    <RegistersPane session={c.session} showMemory={c.showMemory} />
+  )),
+  of("stack", "Call Stack", (c) => <CallStack session={c.session} />),
+  of("stops", "Stops", (c) => <Stops session={c.session} />),
+  of("threads", "Threads", (c) => <Threads session={c.session} />),
+  of("tasks", "Tasks", (c) => <Tasks session={c.session} />),
+  of("breakpoints", "Breakpoints", (c) => (
+    <BreakpointsPane session={c.session} setFocus={c.setFocus} />
+  )),
+  of("signals", "Signals", (c) => <SignalsPane session={c.session} />),
+  of("modules", "Modules", (c) => <ModulesPane session={c.session} />),
+]);
 
 /** Runtime state gets most of the screen; the debugger inspects a process, it does not edit. */
 export const DEBUG_PRESETS: readonly Preset[] = [
@@ -267,11 +278,8 @@ function Debugger(props: DebuggerProps) {
     session.setMemoryAt(address);
     dock?.show("memory");
   };
-  dock = createDock({
-    workspace: "debugger",
-    panes: panes(session, focus, setFocus, showMemory),
-    presets: DEBUG_PRESETS,
-  });
+  const context: PaneContext = { session, focus, setFocus, showMemory };
+  dock = createDock({ panes: PANES, context: () => context, presets: DEBUG_PRESETS });
   runKeys(session);
 
   const viewLink = () => {

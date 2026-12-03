@@ -1,8 +1,9 @@
 import { createMemo } from "solid-js";
 
-import { createDock, DockView } from "../dock/Dock";
+import { createDock, definePanes, DockView } from "../dock/Dock";
 import { activate, open } from "../dock/layout";
 import { createLoad, shown } from "../profiler/async";
+import { profilerProduct } from "../profiler/product";
 import { useWorkspaceChrome } from "../shell/chrome";
 import { toast } from "../ui/Toast";
 import { decode } from "../url";
@@ -18,6 +19,15 @@ import { ScopeBar } from "./ScopeBar";
 import { PANE, PRESETS, VIEW } from "./view";
 
 import styles from "./fleet.module.css";
+
+const FLEET_PANES = definePanes<Workspace>({ product: profilerProduct }, [
+  { id: PANE.overTime, title: "Over Time", render: (ws) => <OverTimePane ws={ws} /> },
+  { id: PANE.machines, title: "By Machine", render: (ws) => <MachinesPane ws={ws} /> },
+  { id: PANE.breakdown, title: "Breakdown", render: (ws) => <BreakdownPane ws={ws} /> },
+  { id: PANE.flame, title: "Flamegraph", render: (ws) => <FlamePane ws={ws} /> },
+  { id: PANE.functions, title: "Top Functions", render: (ws) => <FunctionsPane ws={ws} /> },
+  { id: PANE.tree, title: "Call Tree", render: (ws) => <TreePane ws={ws} /> },
+]);
 
 const copyLink = () => {
   navigator.clipboard.writeText(window.location.href).then(
@@ -72,15 +82,8 @@ export function FleetWorkspace(props: { saved?: Saved }) {
   // hand the dock a fresh copy of the same layout.
   const layoutText = createMemo(() => VIEW.layout.format(view().layout));
   const dock = createDock({
-    workspace: "profiler",
-    panes: [
-      { id: PANE.overTime, title: "Over Time", render: () => <OverTimePane ws={ws} /> },
-      { id: PANE.machines, title: "By Machine", render: () => <MachinesPane ws={ws} /> },
-      { id: PANE.breakdown, title: "Breakdown", render: () => <BreakdownPane ws={ws} /> },
-      { id: PANE.flame, title: "Flamegraph", render: () => <FlamePane ws={ws} /> },
-      { id: PANE.functions, title: "Top Functions", render: () => <FunctionsPane ws={ws} /> },
-      { id: PANE.tree, title: "Call Tree", render: () => <TreePane ws={ws} /> },
-    ],
+    panes: FLEET_PANES,
+    context: () => ws,
     presets: PRESETS,
     store: {
       read: () => VIEW.layout.parse(layoutText()) ?? VIEW.layout.fallback,
