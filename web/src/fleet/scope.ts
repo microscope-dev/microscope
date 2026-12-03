@@ -18,7 +18,7 @@ import {
 export const REFRESH = ["off", "5s", "15s", "30s", "1m", "5m", "15m"] as const;
 export type Refresh = (typeof REFRESH)[number];
 
-const SERVER_REFRESH: Record<Refresh, string> = {
+export const SERVER_REFRESH: Record<Refresh, string> = {
   off: "off",
   "5s": "s5",
   "15s": "s15",
