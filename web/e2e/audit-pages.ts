@@ -13,8 +13,8 @@ export interface AuditPage {
   route: string;
   mode: AuditMode;
   /**
-   * What to open. {org}, {machine}, {capture}, {dashboard}, {session}, and {code} are filled
-   * from the data the audit sets up once per worker.
+   * What to open. {org}, {machine}, {capture}, {dashboard}, {session}, {remote}, and {code} are
+   * filled from the data the audit sets up once per worker.
    */
   path: string;
   as?: AuditAs;
@@ -22,6 +22,8 @@ export interface AuditPage {
   ready?: string;
   /** Shows what a real recording agent sent, so it opens in an org with one. */
   agent?: true;
+  /** A live remote debug session, {remote}, on a machine of its own. */
+  remote?: true;
 }
 
 /** Routes that only send you elsewhere, with where they land, which audit.spec.ts checks. */
@@ -57,6 +59,13 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   // Cloud, signed in as an org owner with a machine, a capture, a dashboard, and a session.
   { route: "/app", mode: "cloud", path: "/app" },
   { route: "/app/debug/start", mode: "cloud", path: "/app/debug/start" },
+  {
+    route: "/app/debug/s/:session",
+    mode: "cloud",
+    path: "/app/debug/s/{remote}",
+    ready: "Stopped",
+    remote: true,
+  },
   {
     route: "/app/debug/s/:session",
     mode: "cloud",

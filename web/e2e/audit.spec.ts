@@ -1,14 +1,17 @@
+import { spawn } from "node:child_process";
 import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
+import { createInterface } from "node:readline";
 
 import type { Browser, BrowserContext, Page } from "@playwright/test";
 
-import { type AuthApp, expect, signedIn, test as authTest } from "./accounts";
+import { type AuthApp, authApp, expect, signedIn, test as authTest } from "./accounts";
+import { fleetOfOne } from "./agents";
 import { themedProblems } from "./audit";
 import { AUDIT_PAGES, type AuditPage, REDIRECTS } from "./audit-pages";
 import { fixture } from "./drawings";
 import { recordingFleet } from "./fleet";
-import { orgByApi } from "./orgs";
+import { orgByApi, projectByApi } from "./orgs";
 import {
   capture,
   createProject,
@@ -90,9 +93,31 @@ async function savedViews(page: Page, app: AuthApp, org: number) {
   return { dashboard, session };
 }
 
+/** The `attach` test program, stopped on stdin until it is killed. */
+async function attachTarget() {
+  const child = spawn(fixture("attach"), [], { stdio: ["pipe", "pipe", "ignore"] });
+  await new Promise<void>((ready, failed) => {
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (line === "READY") {
+        ready();
+      }
+    });
+    child.on("error", failed);
+    child.on("exit", (code) => failed(new Error(`attach exited with ${code} before READY`)));
+  });
+  return child;
+}
+
 const test = authTest.extend<
   Record<never, never>,
-  { debugging: World; profiling: World; owner: World; fleet: World; signedOut: World }
+  {
+    debugging: World;
+    profiling: World;
+    owner: World;
+    fleet: World;
+    remote: World;
+    signedOut: World;
+  }
 >({
   debugging: [
     async ({ browser }, use) => {
@@ -160,6 +185,43 @@ const test = authTest.extend<
     },
     { scope: "worker", timeout: 60_000 },
   ],
+  remote: [
+    async ({ browser }, use) => {
+      // The shared services ends a session seconds after its last page or request, and the
+      // audit reloads the page nine times over a minute, so this one waits far longer.
+      const app = await authApp([
+        "--remote-debug-idle-secs",
+        "300",
+        "--remote-debug-grace-secs",
+        "300",
+      ]);
+      const program = await attachTarget();
+      const running: { fleet?: Awaited<ReturnType<typeof fleetOfOne>> } = {};
+      const stop = async () => {
+        program.kill("SIGKILL");
+        await running.fleet?.agent.stop();
+        await app.stop();
+      };
+      const made = await world(
+        browser,
+        app.origin,
+        async (page) => {
+          const fleet = await fleetOfOne(page, app, { MICROSCOPE_DEBUG_ALLOW: "true" });
+          running.fleet = fleet;
+          const project = await projectByApi(page, app, fleet.org, unique("audit-"));
+          const started = await page.request.post(`${app.origin}/api/debug/sessions`, {
+            data: { machine: fleet.machine.id, project, pid: program.pid },
+          });
+          expect(started.status(), await started.text()).toBe(201);
+          return { remote: String(((await started.json()) as { id: number }).id) };
+        },
+        stop,
+      );
+      await use(made);
+      await made.stop();
+    },
+    { scope: "worker", timeout: 60_000 },
+  ],
   signedOut: [
     async ({ auth }, use) => {
       await use({ origin: auth.origin, state: null, values: {}, stop: async () => {} });
@@ -169,7 +231,12 @@ const test = authTest.extend<
 });
 
 /** Which set-up world a page opens in. */
-function worldOf(entry: AuditPage): "debugging" | "profiling" | "owner" | "fleet" | "signedOut" {
+function worldOf(
+  entry: AuditPage,
+): "debugging" | "profiling" | "owner" | "fleet" | "remote" | "signedOut" {
+  if (entry.remote) {
+    return "remote";
+  }
   if (entry.mode === "local") {
     return entry.path.startsWith("/app/profiler/local") ? "profiling" : "debugging";
   }
@@ -274,6 +341,10 @@ function auditTest(entry: AuditPage) {
   } else if (where === "fleet") {
     test(title(entry), async ({ browser, browserName, fleet }) => {
       await audit(browser, fleet, entry, browserName);
+    });
+  } else if (where === "remote") {
+    test(title(entry), async ({ browser, browserName, remote }) => {
+      await audit(browser, remote, entry, browserName);
     });
   } else {
     test(title(entry), async ({ browser, browserName, signedOut }) => {
