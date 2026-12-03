@@ -50,6 +50,13 @@ export function onUnauthorized(listener: () => void): () => void {
   return () => unauthorized.delete(listener);
 }
 
+/** Tells the app services answered 401, for requests made without getJson. */
+export function reportUnauthorized(): void {
+  for (const listener of unauthorized) {
+    listener();
+  }
+}
+
 /** Fetches JSON from the server the page came from. Any non-2xx answer throws an ApiError. */
 export async function getJson(path: string, init?: RequestInit): Promise<unknown> {
   let response: Response;
@@ -67,9 +74,7 @@ export async function getJson(path: string, init?: RequestInit): Promise<unknown
   }
   // The session check answers 401 whenever nobody is signed in, and handles that itself.
   if (response.status === 401 && path !== "/api/users/me") {
-    for (const listener of unauthorized) {
-      listener();
-    }
+    reportUnauthorized();
   }
   if (!response.ok) {
     throw await failure(response, `${init?.method ?? "GET"} ${path}`);

@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import * as path from "node:path";
 
 import * as fc from "fast-check";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
+import { onUnauthorized } from "../src/api";
 import { FleetClient, type WorkerLike } from "../src/fleet/client";
 import { decodeColumns } from "../src/fleet/columns";
 import { describeState, following } from "../src/fleet/live";
@@ -17,6 +18,7 @@ import {
   type QueryKind,
   windowOf,
 } from "../src/fleet/model";
+import type { FromWorker } from "../src/fleet/protocol";
 import { SseParser } from "../src/fleet/sse";
 import { followStream, type StreamMessage } from "../src/fleet/stream";
 
@@ -423,6 +425,31 @@ describe("fleet client", () => {
       expect(seen).toMatchObject([{ type: "state", state: { kind: "closed", status: 0 } }]);
     },
   );
+
+  test("tells the app when services answers a query or the stream 401", () => {
+    const worker = silent();
+    const client = new FleetClient(worker);
+    const heard = vi.fn();
+    const stop = onUnauthorized(heard);
+    void client.query("dimensions", {}).catch(() => null);
+    client.stream({}, () => {});
+    const answer = (status: number): FromWorker => ({
+      id: 1,
+      type: "answer",
+      ok: false,
+      failure: { status, message: `POST: ${status}`, detail: null, retryAfter: null },
+    });
+    const closed = (status: number): FromWorker => ({
+      id: 2,
+      type: "stream",
+      message: { type: "state", state: { kind: "closed", status, why: "" } },
+    });
+    for (const message of [answer(403), closed(403), answer(401), closed(401)]) {
+      worker.dispatchEvent(new MessageEvent("message", { data: message }));
+    }
+    stop();
+    expect(heard).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("stream status", () => {

@@ -2,7 +2,7 @@
  * The page's handle on the fleet query Worker. Answers arrive already checked, as typed
  * arrays moved from the Worker without copying.
  */
-import { ApiError } from "../api";
+import { ApiError, reportUnauthorized } from "../api";
 import type { Answers, QueryKind } from "./model";
 import type { FromWorker, ToWorker } from "./protocol";
 import type { StreamMessage } from "./stream";
@@ -21,6 +21,14 @@ export interface FlushReport {
 /** What the client needs of a Worker, so tests can stand in for one. */
 export type WorkerLike = Pick<Worker, "addEventListener" | "postMessage" | "terminate">;
 
+/** Whether services answered the Worker 401, as when the session expired. */
+const unauthorized = (message: FromWorker) =>
+  message.type === "answer"
+    ? !message.ok && message.failure.status === 401
+    : message.message.type === "state" &&
+      message.message.state.kind === "closed" &&
+      message.message.state.status === 401;
+
 export class FleetClient {
   readonly #worker: WorkerLike;
   readonly #waiting = new Map<number, Waiting>();
@@ -37,6 +45,9 @@ export class FleetClient {
     );
     this.#worker.addEventListener("message", (event: MessageEvent<FromWorker>) => {
       const message = event.data;
+      if (unauthorized(message)) {
+        reportUnauthorized();
+      }
       const waiting = this.#waiting.get(message.id);
       if (waiting?.kind === "stream" && message.type === "stream") {
         waiting.on(message.message);

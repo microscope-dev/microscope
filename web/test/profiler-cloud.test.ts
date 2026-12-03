@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { onUnauthorized } from "../src/api";
 import {
   browserBudget,
   declaredSize,
@@ -171,7 +172,13 @@ describe("cloud captures", () => {
     await expect(openCloud("5", false)).rejects.toThrow("you cannot read its project");
     await expect(openCloud("5", true)).rejects.toThrow("you cannot read its project");
     vi.stubGlobal("fetch", () => Promise.resolve(new Response("", { status: 401 })));
+    const heard = vi.fn();
+    const stop = onUnauthorized(heard);
     await expect(serverSource("5").query("profile", {})).rejects.toThrow("Sign in");
+    await expect(openCloud("5", false)).rejects.toThrow("Sign in");
+    stop();
+    // The app hears each 401, so an expired session sends the person to sign in.
+    expect(heard).toHaveBeenCalledTimes(2);
     vi.stubGlobal("fetch", () =>
       Promise.resolve(new Response('{"error":"too big"}', { status: 413 })),
     );

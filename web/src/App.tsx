@@ -31,7 +31,17 @@ function Routed(props: {
     refresh: async () => {
       asked += 1;
       const mine = asked;
-      const found = await fetchAccount().catch(() => null);
+      let found: Account | null;
+      try {
+        found = await fetchAccount();
+      } catch (error) {
+        // Only a 401 means nobody is signed in; a failed check says nothing about it. The
+        // first check still has to settle, or every page would wait on it.
+        if (mine === asked && account() === undefined) {
+          setAccount(null);
+        }
+        throw error;
+      }
       if (mine === asked) {
         setAccount(found);
       }
@@ -47,12 +57,20 @@ function Routed(props: {
     if (local) {
       return;
     }
-    void session.refresh();
+    void session.refresh().catch(() => null);
     // A 401 while signed in means the session ended, such as when its cookie expired. Asking
     // again clears the account, so the page's guard sends the person to sign in and back.
+    // A page's requests fail together, so their 401s share one check.
+    let checking = false;
     return onUnauthorized(() => {
-      if (account()) {
-        void session.refresh();
+      if (account() && !checking) {
+        checking = true;
+        void session
+          .refresh()
+          .catch(() => null)
+          .finally(() => {
+            checking = false;
+          });
       }
     });
   });

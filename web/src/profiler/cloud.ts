@@ -2,6 +2,7 @@
  * Captures uploaded to services. One opens in the browser's engine when it fits the browser's
  * memory; a bigger one stays on services, which answers the same queries over HTTP.
  */
+import { reportUnauthorized } from "../api";
 import type { Summary } from "./model";
 import type { Capture, CaptureSource, Input, SourceAnswer } from "./source";
 
@@ -34,6 +35,7 @@ export async function reason(response: Response): Promise<string> {
 /** Why a capture cannot be opened, said for the person rather than the protocol. */
 async function refusal(response: Response): Promise<Error> {
   if (response.status === 401) {
+    reportUnauthorized();
     return new Error("Sign in to open this capture.");
   }
   if (response.status === 404) {
