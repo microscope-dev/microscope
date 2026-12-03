@@ -32,6 +32,11 @@ export interface FlameLayout {
   scroll: number;
   orientation: Orientation;
   rows: number;
+  /**
+   * CSS px above the first row. A flame shorter than its canvas sits on the bottom edge, so
+   * its root is where the eye looks for it.
+   */
+  pad: number;
   focus: number;
   x0: number;
   scale: number;
@@ -45,10 +50,13 @@ export function contentHeight(data: FlameData, rowHeight: number): number {
   return data.levels.length * rowHeight;
 }
 
-function rowTop(layout: Pick<FlameLayout, "orientation" | "rows" | "rowHeight">, depth: number) {
+function rowTop(
+  layout: Pick<FlameLayout, "orientation" | "rows" | "rowHeight" | "pad">,
+  depth: number,
+) {
   return layout.orientation === "icicle"
-    ? depth * layout.rowHeight
-    : (layout.rows - 1 - depth) * layout.rowHeight;
+    ? layout.pad + depth * layout.rowHeight
+    : layout.pad + (layout.rows - 1 - depth) * layout.rowHeight;
 }
 
 function hash(value: string): number {
@@ -89,6 +97,10 @@ export function drawFlame(ctx: CanvasRenderingContext2D, frame: FlameFrame): Fla
     scroll: frame.scroll,
     orientation: frame.orientation,
     rows: data.levels.length,
+    pad:
+      frame.orientation === "flame"
+        ? Math.max(0, frame.height / dpr - contentHeight(data, frame.rowHeight))
+        : 0,
     focus,
     x0,
     scale,
@@ -228,7 +240,7 @@ export function drawFlame(ctx: CanvasRenderingContext2D, frame: FlameFrame): Fla
 
 /** The frame under a CSS point on the canvas, or -1. */
 export function hitTest(data: FlameData, layout: FlameLayout, cssX: number, cssY: number): number {
-  const content = cssY + layout.scroll;
+  const content = cssY + layout.scroll - layout.pad;
   const row = Math.floor(content / layout.rowHeight);
   const depth = layout.orientation === "icicle" ? row : layout.rows - 1 - row;
   const focusDepth = data.depth[layout.focus] ?? 0;
@@ -254,5 +266,6 @@ export function rowOffset(
   rowHeight: number,
   depth: number,
 ) {
-  return rowTop({ orientation, rows: data.levels.length, rowHeight }, depth);
+  // Scrolling only matters once the drawing is taller than the canvas, where there is no pad.
+  return rowTop({ orientation, rows: data.levels.length, rowHeight, pad: 0 }, depth);
 }

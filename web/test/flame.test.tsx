@@ -1,3 +1,4 @@
+import * as fc from "fast-check";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
@@ -87,6 +88,76 @@ async function clickFrame(data: FlameData, frame: number, focus: number) {
 }
 
 describe("flamegraph", () => {
+  test("a short flame sits on its root at the bottom, and a click there finds each frame", () => {
+    const stacks = fc.array(
+      fc.record({
+        frames: fc.array(fc.constantFrom("a", "b", "c", "d"), { minLength: 1, maxLength: 6 }),
+        weight: fc.integer({ min: 1, max: 50 }),
+      }),
+      { minLength: 1, maxLength: 8 },
+    );
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error("no 2d context");
+    }
+    fc.assert(
+      fc.property(stacks, fc.integer({ min: 0, max: 300 }), (list, extra) => {
+        const data = fromStacks(list);
+        const rowHeight = 18;
+        canvas.width = 400;
+        canvas.height = data.levels.length * rowHeight + extra;
+        const layout = drawFlame(ctx, {
+          width: canvas.width,
+          height: canvas.height,
+          dpr: 1,
+          data,
+          focus: 0,
+          orientation: "flame",
+          rowHeight,
+          scroll: 0,
+          colors: chartColors(),
+          hits: null,
+          hover: -1,
+          selected: -1,
+        });
+        const scale = canvas.width / (data.total[0] ?? 1);
+        for (let frame = 0; frame < data.count; frame += 1) {
+          const width = (data.total[frame] ?? 0) * scale;
+          if (width < 4) {
+            continue;
+          }
+          // Depth 0 is the bottom row of the canvas, whatever the space above.
+          const x = ((data.start[frame] ?? 0) + (data.total[frame] ?? 0) / 2) * scale;
+          const y = canvas.height - ((data.depth[frame] ?? 0) + 0.5) * rowHeight;
+          expect(hitTest(data, layout, x, y)).toBe(frame);
+          const [r, g, b] = ctx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data;
+          const [sr, sg, sb] = ctx.getImageData(0, 0, 1, 1).data;
+          if (extra >= rowHeight) {
+            expect([r, g, b], "a frame is drawn where its click lands").not.toEqual([sr, sg, sb]);
+          }
+        }
+        if (extra >= 1) {
+          expect(hitTest(data, layout, canvas.width / 2, 0)).toBe(-1);
+        }
+      }),
+      { numRuns: 60 },
+    );
+  });
+
+  test("clicking a frame just above the root of a short upright flame zooms to it", async () => {
+    await page.viewport(1000, 700);
+    const data = profile();
+    const { focus } = mount(data, 640, "flame");
+    await drawn();
+    const box = (graph().element() as HTMLCanvasElement).getBoundingClientRect();
+    const main = frameAt(data, "main");
+    expect(box.height).toBeGreaterThan(data.levels.length * 18);
+    await userEvent.click(graph(), { position: { x: box.width / 2, y: box.height - 18 * 1.5 } });
+    flush();
+    expect(focus()).toBe(pathOf(data, main));
+  });
+
   test("click zooms to a frame, the breadcrumb zooms back out, and the focus is a stack path", async () => {
     await page.viewport(1000, 700);
     const data = profile();
