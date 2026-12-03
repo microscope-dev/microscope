@@ -14,6 +14,9 @@ const FEATURES = {
   sso: { google: false, github: false, saml: false },
 };
 
+// The app loads each page's code on the way, which takes a while on a busy machine.
+const LOADS = { timeout: 5_000 };
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -39,7 +42,7 @@ test("a page behind sign-in sends you to sign in and back once the session ends"
   });
   const history = memoryHistory("/app/orgs?tab=1");
   render(() => <App history={history} />);
-  await expect.poll(() => history.get()).toBe("/app/login?next=%2Fapp%2Forgs%3Ftab%3D1");
+  await expect.poll(() => history.get(), LOADS).toBe("/app/login?next=%2Fapp%2Forgs%3Ftab%3D1");
   expect(checks).toBe(2);
 });
 
@@ -71,21 +74,21 @@ test("a burst of 401s asks who is signed in once, and only a 401 from that signs
   });
   const history = memoryHistory("/app/account");
   render(() => <App history={history} />);
-  await expect.element(page.getByText("ada@example.com")).toBeVisible();
+  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
 
   // services has a bad moment: the check fails, and the person stays signed in.
   me = 503;
   for (let at = 0; at < 5; at += 1) {
     reportUnauthorized();
   }
-  await expect.poll(() => asked).toBe(2);
+  await expect.poll(() => asked, LOADS).toBe(2);
   answer();
   // Once that check is done, the next 401 asks again.
   await expect
     .poll(() => {
       reportUnauthorized();
       return asked;
-    })
+    }, LOADS)
     .toBe(3);
   answer();
   // A fourth check starts only once the third is done.
@@ -93,15 +96,15 @@ test("a burst of 401s asks who is signed in once, and only a 401 from that signs
     .poll(() => {
       reportUnauthorized();
       return asked;
-    })
+    }, LOADS)
     .toBe(4);
-  await expect.element(page.getByText("ada@example.com")).toBeVisible();
+  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
   expect(history.get()).toBe("/app/account");
 
   // The session really ended.
   me = 401;
   answer();
-  await expect.poll(() => history.get()).toBe("/app/login?next=%2Fapp%2Faccount");
+  await expect.poll(() => history.get(), LOADS).toBe("/app/login?next=%2Fapp%2Faccount");
   expect(asked).toBe(4);
 });
 
@@ -144,20 +147,21 @@ function signedInAs(logout: number) {
 
 test("signing out everywhere lands on sign in without asking to come back", async () => {
   const { history, visited } = signedInAs(204);
+  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
   await userEvent.click(page.getByRole("button", { name: "Sign out everywhere" }));
   const dialog = page.getByRole("dialog", { name: "Sign out everywhere?" });
   await userEvent.click(dialog.getByRole("button", { name: "Sign out everywhere" }));
-  await expect.element(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "Sign in" }), LOADS).toBeVisible();
   expect(history.get()).toBe("/app/login");
   expect(visited.filter((each) => each.includes("next="))).toEqual([]);
 });
 
 test("signing out of a session that already ended just goes to sign in", async () => {
   const { asked, history, visited } = signedInAs(401);
-  await expect.element(page.getByText("ada@example.com")).toBeVisible();
+  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
   await userEvent.click(page.getByRole("button", { name: /^Account:/u }));
   await userEvent.click(page.getByRole("menuitem", { name: "Sign out" }));
-  await expect.element(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await expect.element(page.getByRole("heading", { name: "Sign in" }), LOADS).toBeVisible();
   expect(history.get()).toBe("/app/login");
   expect(visited.filter((each) => each.includes("next="))).toEqual([]);
   expect(document.body.textContent).not.toContain("Could not sign out");
