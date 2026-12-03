@@ -192,10 +192,10 @@ async function settle(page: Page, entry: AuditPage) {
   await page.evaluate(
     () =>
       new Promise<void>((done) => {
-        let timer = setTimeout(finish, 150);
+        let timer = setTimeout(finish, 100);
         const observer = new MutationObserver(() => {
           clearTimeout(timer);
-          timer = setTimeout(finish, 150);
+          timer = setTimeout(finish, 100);
         });
         const deadline = setTimeout(finish, 3000);
         function finish() {
@@ -237,7 +237,8 @@ async function audit(browser: Browser, made: World, entry: AuditPage, browserNam
         await page.emulateMedia({ colorScheme: theme });
         const label = `${size} ${theme}`;
         const found = [
-          ...(await axeProblems(page)),
+          // Only contrast depends on the theme, so dark reruns just that.
+          ...(await axeProblems(page, theme === "dark" ? ["color-contrast"] : undefined)),
           ...(await layoutProblems(page, size !== "desktop")),
         ];
         problems.push(...found.map((each) => `${label}: ${each}`));
@@ -260,13 +261,12 @@ test.describe.configure({ timeout: 60_000 });
 
 const title = (entry: AuditPage) => `${entry.mode} ${entry.path} passes the viewport audit`;
 
-// Each world is its own fixture, named in the test's signature, so a local page never starts
-// services and only the pages that need the recording agent start one.
-for (const entry of AUDIT_PAGES) {
+/** Declares one page's test, asking only for the world it needs. */
+function auditTest(entry: AuditPage) {
   const where = worldOf(entry);
   if (entry.mode === "cloud" && skipServices) {
     test.skip(title(entry), () => {});
-    continue;
+    return;
   }
   if (where === "debugging") {
     test(title(entry), async ({ browser, browserName, debugging }) => {
@@ -290,3 +290,16 @@ for (const entry of AUDIT_PAGES) {
     });
   }
 }
+
+// Each world is its own fixture, named in the test's signature, so a local page never starts
+// services. The agent's pages share one worker, so the suite runs one recording agent per
+// browser rather than one per worker.
+for (const entry of AUDIT_PAGES.filter((each) => !each.agent)) {
+  auditTest(entry);
+}
+test.describe("pages with a recording agent", () => {
+  test.describe.configure({ mode: "default" });
+  for (const entry of AUDIT_PAGES.filter((each) => each.agent)) {
+    auditTest(entry);
+  }
+});

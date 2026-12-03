@@ -311,10 +311,15 @@ export async function expectAccessible(page: Page): Promise<void> {
   expect(await axeProblems(page)).toEqual([]);
 }
 
-/** Every serious or critical WCAG 2.1 A or AA violation on the page, one line each. */
-export async function axeProblems(page: Page): Promise<string[]> {
-  await page.addScriptTag({ path: axeSource });
-  const violations = await page.evaluate(async () => {
+/**
+ * Every serious or critical WCAG 2.1 A or AA violation on the page, one line each. Pass `rules`
+ * to run only those, such as color-contrast again after a theme switch.
+ */
+export async function axeProblems(page: Page, rules?: readonly string[]): Promise<string[]> {
+  if (!(await page.evaluate(() => "axe" in window))) {
+    await page.addScriptTag({ path: axeSource });
+  }
+  const violations = await page.evaluate(async (only) => {
     // A theme switch or a control enabling animates colors; check the settled ones, not a
     // frame mid-transition. Right before the scan, so one that starts late is caught too.
     for (const animation of document.getAnimations()) {
@@ -327,14 +332,16 @@ export async function axeProblems(page: Page): Promise<string[]> {
         axe: { run(context: Document, options: object): Promise<{ violations: AxeViolation[] }> };
       }
     ).axe.run(document, {
-      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
+      runOnly: only
+        ? { type: "rule", values: only }
+        : { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
     });
     return found.violations.map(({ id, impact, nodes }) => ({
       id,
       impact,
       nodes: nodes.map(({ html }) => ({ html })),
     }));
-  });
+  }, rules);
   return violations
     .filter((violation) => violation.impact === "serious" || violation.impact === "critical")
     .map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.html).join(", ")}`);
