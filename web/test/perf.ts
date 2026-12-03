@@ -14,6 +14,10 @@ import { cdp } from "vitest/browser";
  * reported in reference-machine milliseconds: the run's cost divided by how much slower the
  * reference workload ran than on the reference machine. Real extra work in a frame raises its
  * cost but not the reference workload's, so it still shows.
+ *
+ * Headless Chromium here draws Canvas2D in software on the page's main thread (SystemInfo reports
+ * 2d_canvas as unavailable_software), so a readback such as getImageData is CPU time, not a wait
+ * on the GPU process, and the lesser of wall and CPU time still counts it.
  */
 
 /** Test options for budgets: a machine busy enough to need the corrections above is slow. */
@@ -39,6 +43,12 @@ async function cpuMs(): Promise<number> {
 
 /** The reference workload's cost on an idle 5.2 GHz core of a Ryzen AI 9 HX 370. */
 const REFERENCE_MS = 2.4;
+
+/**
+ * How much slower than the reference machine a run may be before its numbers mean nothing. On a
+ * 24-core machine at load average 45 the suite ran about 4.5x slower, and one run up to 7.7x.
+ */
+const MOST_SLOWDOWN = 12;
 
 const canvas = document.createElement("canvas");
 canvas.width = 1200;
@@ -68,6 +78,17 @@ function referenceWork(): void {
   ctx.getImageData(0, 0, 1, 1);
 }
 
+/** How many times slower than the reference machine the reference workload ran. */
+export function slowdownOf(wallMs: number, threadMs: number): number {
+  const slowdown = Math.min(wallMs, threadMs) / REFERENCE_MS;
+  if (!(slowdown > 0 && Number.isFinite(slowdown))) {
+    throw new Error(
+      `the reference workload took ${wallMs}ms wall and ${threadMs}ms CPU, so no run can be scaled by it`,
+    );
+  }
+  return slowdown;
+}
+
 export interface Run {
   /** In reference-machine milliseconds. */
   cost: number;
@@ -91,7 +112,7 @@ async function run(work: () => void, start: number) {
   reference = performance.now() - reference;
   const end = await cpuMs();
 
-  const slowdown = Math.min(reference, end - done) / REFERENCE_MS;
+  const slowdown = slowdownOf(reference, end - done);
   const cost = Math.min(wall, done - start) / slowdown;
   return { run: { cost, wall, slowdown } satisfies Run, end };
 }
@@ -181,5 +202,11 @@ export function expectBudget(
     `at ${(1 / costs.slowdown).toFixed(2)}x the reference machine's speed)`;
   // oxlint-disable-next-line no-console -- budgets report their numbers
   console.log(report);
+  // Dividing by a huge slowdown would let any cost pass: the machine is far too busy, or the
+  // frame's own work slows the reference workload down with it.
+  expect(
+    costs.slowdown,
+    `${report}; the reference workload ran too slowly to judge it`,
+  ).toBeLessThan(MOST_SLOWDOWN);
   expect(costs[stat], report).toBeLessThan(budgetMs);
 }
