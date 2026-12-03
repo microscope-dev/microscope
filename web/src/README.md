@@ -28,6 +28,10 @@ products.
 3. Add the module to `products.ts`, replacing its placeholder in `pages/upcoming.tsx`. The list
    is checked at start: ids and bases must be unique and must not overlap.
 
+4. List each page in `e2e/audit-pages.ts`, so the viewport audit (`e2e/audit.spec.ts`) checks
+   it at desktop, tablet, and phone in light and dark. `test/audit-pages.test.ts` fails until
+   every route has an entry.
+
 The top bar, phone drawer, and Ctrl+K "Go to" come from `label` and `nav`.
 
 ## Workspaces
@@ -45,3 +49,11 @@ the charts in `charts/`, and the page frame `AppPage`. Link into other products 
 such as `profilerAt({ range, filter, fn })` to open the Profiler at a spike.
 
 `test/product.test.tsx` plugs a mock product into the real app and is a working example.
+
+## Chart goldens
+
+The `matches the … golden` tests in `test/*.test.tsx` compare canvases with the PNGs in
+`test/__screenshots__`, drawn in Chromium at a device pixel ratio of 1 with the bundled fonts.
+After a deliberate change to how a chart draws, run
+`cd web && ./node_modules/.bin/vitest run --project browser -u -t golden`, look at every PNG
+that changed, and commit them with the change.
