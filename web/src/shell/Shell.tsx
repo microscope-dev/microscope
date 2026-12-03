@@ -58,7 +58,7 @@ export function Shell(props: ShellProps) {
       id: `go-${each.id}`,
       group: "Go to",
       title: each.label,
-      run: () => navigate(each.href ?? each.base),
+      run: () => navigate(each.base),
     }));
     const fromMenus = workspaceMenus().flatMap((menu) =>
       menu.items.flatMap((entry): Command[] =>

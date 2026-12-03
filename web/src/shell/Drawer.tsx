@@ -71,7 +71,7 @@ export function Drawer(props: DrawerProps) {
               {(each) => (
                 <li>
                   <a
-                    href={each.href ?? each.base}
+                    href={each.base}
                     class={styles.row}
                     aria-current={area().id === each.id ? "page" : undefined}
                   >

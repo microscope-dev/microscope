@@ -9,12 +9,10 @@ export interface Product {
   /** Stable name, such as "profiler". Pane workspaces and palette ids are built from it. */
   id: string;
   label: string;
-  /** The URL prefix the product owns, matched by whole segments. */
+  /** The URL prefix the product owns, matched by whole segments. Its nav link goes here. */
   base: string;
   /** Own only `base` itself, not what is under it. Home uses this for /app. */
   exact?: boolean;
-  /** Where its nav link goes; `base` when absent. */
-  href?: string;
   /** Where the top bar, drawer, and Ctrl+K list it. Absent keeps it out of the nav. */
   nav?: "everywhere" | "cloud";
   /** Needs services: true for the whole product, or a pattern for just some of its pages. */

@@ -111,7 +111,7 @@ export function TopBar(props: TopBarProps) {
         <For each={nav()}>
           {(each) => (
             <a
-              href={each.href ?? each.base}
+              href={each.base}
               class={styles.navLink}
               aria-current={area().id === each.id ? "page" : undefined}
             >
