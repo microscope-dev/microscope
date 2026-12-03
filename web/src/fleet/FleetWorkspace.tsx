@@ -31,12 +31,10 @@ const later = (id: string, title: string): PaneSpec => ({
 function OverTimePane(props: { live: Live }) {
   const series = createMemo(() => {
     const answer = props.live.overTime();
-    return (answer?.series ?? []).map((each) => ({
-      id: each.label,
-      label: each.display,
-      ...closeSteps(answer?.timesMs ?? [], each.values, answer?.bucketNs ?? 0),
-      kind: "step" as const,
-    }));
+    return (answer?.series ?? []).map((each) => {
+      const { xs, ys } = closeSteps(answer?.timesMs ?? [], each.values, answer?.bucketNs ?? 0);
+      return { id: each.label, label: each.display, xs, ys, kind: "step" as const };
+    });
   });
   return (
     <div class={styles.pane}>

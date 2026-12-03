@@ -48,7 +48,8 @@ test("samples from a recording agent stream into the workspace within seconds", 
     await expect(overTime).toBeVisible();
     const summary = await overTime.evaluate(
       (canvas) =>
-        document.getElementById(canvas.getAttribute("aria-describedby") ?? "")?.textContent ?? "",
+        document.querySelector(`[id="${canvas.getAttribute("aria-describedby")}"]`)?.textContent ??
+        "",
     );
     // A window of a millisecond prints milliseconds; a bucket of a minute does not.
     expect(summary).toMatch(/ from \S+ to \S+\./u);
