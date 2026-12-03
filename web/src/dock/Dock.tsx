@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, flush, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, Show } from "solid-js";
 
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
@@ -47,6 +47,12 @@ export interface DockOptions {
   panes: readonly PaneSpec[];
   /** The first preset is the default layout. */
   presets: readonly Preset[];
+  /**
+   * Where the layout lives, such as the URL, so a shared link opens the same panes. Without
+   * one, it is saved per workspace in local storage. read is tracked: a new value, such as
+   * after Back, replaces the layout on screen.
+   */
+  store?: { read: () => Layout; write: (layout: Layout) => void };
 }
 
 const STORAGE_PREFIX = "microscope-dock:";
@@ -83,14 +89,27 @@ function save(workspace: string, layout: Layout): void {
 export function createDock(options: DockOptions) {
   const known = new Set(options.panes.map((each) => each.id));
   const fallback = options.presets[0]?.layout ?? null;
-  const [layout, setLayout] = createSignal<Layout>(load(options.workspace, known) ?? fallback);
+  const store = options.store;
+  const [layout, setLayout] = createSignal<Layout>(
+    store ? store.read() : (load(options.workspace, known) ?? fallback),
+  );
   // The pane the person last used; phones show it, and tablets show it on the left.
   const [focus, setFocus] = createSignal<PaneId | null>(null);
   const [second, setSecond] = createSignal<PaneId | null>(null);
 
+  if (store) {
+    createEffect(store.read, (next) => {
+      setLayout(next);
+    });
+  }
+
   const commit = (next: Layout) => {
     setLayout(next);
-    save(options.workspace, next);
+    if (store) {
+      store.write(next);
+    } else {
+      save(options.workspace, next);
+    }
   };
 
   const applyPreset = (id: string) => {

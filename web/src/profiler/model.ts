@@ -36,7 +36,7 @@ export interface CostRow {
 export interface FunctionsAnswer {
   weight: number;
   rows: CostRow[];
-  keys: ProfileKey[];
+  keys: readonly ProfileKey[];
   base: BaseWeight | null;
 }
 
