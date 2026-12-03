@@ -164,7 +164,7 @@ impl DecodeBudget {
             .remaining
             .get()
             .checked_sub(bytes)
-            .ok_or(ObjectError::Limit("object exceeds maximum decoded size"))?;
+            .ok_or(ObjectError::OverBudget)?;
         self.remaining.set(next);
         Ok(())
     }

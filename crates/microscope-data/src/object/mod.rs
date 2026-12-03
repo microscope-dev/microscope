@@ -83,6 +83,11 @@ pub enum ObjectError {
     #[error("limit exceeded: {0}")]
     Limit(&'static str),
 
+    /// The caller's decode budget ran out. The object may be fine; a larger
+    /// budget or a narrower read can still decode it.
+    #[error("object exceeds the decode budget")]
+    OverBudget,
+
     #[error("organization mismatch: expected {expected}, found {found}")]
     OrgMismatch { expected: u64, found: u64 },
 

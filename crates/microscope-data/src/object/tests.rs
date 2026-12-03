@@ -1314,7 +1314,7 @@ fn decode_tables_enforces_cumulative_decompression_budget() {
     let raw_sections = reader.part_sections(0, None).expect("sections");
     assert!(matches!(
         super::decode_tables_budgeted(&raw_sections, 32 * 1024 * 1024),
-        Err(ObjectError::Limit(_))
+        Err(ObjectError::OverBudget)
     ));
 }
 
@@ -1392,7 +1392,7 @@ fn decode_tables_enforces_budget_on_repeated_string_references() {
     let raw_sections = reader.part_sections(0, None).expect("sections");
     assert!(matches!(
         decode_tables(&raw_sections),
-        Err(ObjectError::Limit(_))
+        Err(ObjectError::OverBudget)
     ));
 }
 
@@ -1884,7 +1884,7 @@ fn encode_post_rejects_compressed_tables_exceeding_decode_budget() {
     );
     assert!(matches!(
         encode_post(&[sanitized], 1, 2_000, DEFAULT_ZSTD_LEVEL),
-        Err(ObjectError::Limit(_))
+        Err(ObjectError::OverBudget)
     ));
 }
 
