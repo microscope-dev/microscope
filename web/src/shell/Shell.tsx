@@ -1,6 +1,14 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, Errored, Loading, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Errored,
+  Loading,
+  onSettled,
+  Show,
+} from "solid-js";
 
 import { NotFound } from "../pages/Placeholder";
 import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
@@ -21,6 +29,50 @@ export interface ShellProps {
   account: Account | null;
   onSignedOut: () => void;
   children?: JSX.Element;
+}
+
+/**
+ * Whether a render error is the browser failing to fetch the page's code or styles: a dynamic
+ * import (Chromium, Firefox, and Safari word it differently) or Vite's CSS preload.
+ */
+export function isLoadFailure(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    /dynamically imported module|Importing a module script failed|Unable to preload CSS/u.test(
+      error.message,
+    )
+  );
+}
+
+/** Why a page could not show: its code did not load, or it hit a bug, which is logged. */
+function PageFailure(props: { error: unknown }) {
+  createEffect(
+    () => props.error,
+    (error) => {
+      if (!isLoadFailure(error)) {
+        // oxlint-disable-next-line no-console -- a render bug must reach the console
+        console.error(error);
+      }
+    },
+  );
+  return (
+    <Show
+      when={isLoadFailure(props.error)}
+      fallback={
+        <ErrorState
+          title="This page stopped working"
+          error="Something went wrong while showing it. Reload to try again."
+          onRetry={() => window.location.reload()}
+        />
+      }
+    >
+      <ErrorState
+        title="This page did not load"
+        error="Check the connection to the server, then try again."
+        onRetry={() => window.location.reload()}
+      />
+    </Show>
+  );
 }
 
 const isPaletteKey = (event: KeyboardEvent) =>
@@ -151,16 +203,8 @@ export function Shell(props: ShellProps) {
       <main id="main" tabindex="-1" class={workspace() ? styles.workspace : styles.page}>
         <Show when={!hidden()} fallback={<NotFound />}>
           {/* A page whose code failed to load, such as when the server went away, says so
-              instead of spinning. */}
-          <Errored
-            fallback={
-              <ErrorState
-                title="This page did not load"
-                error="Check the connection to the server, then try again."
-                onRetry={() => window.location.reload()}
-              />
-            }
-          >
+              instead of spinning. Anything else is a bug, so it goes to the console too. */}
+          <Errored fallback={(error) => <PageFailure error={error()} />}>
             <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
           </Errored>
         </Show>

@@ -1,5 +1,6 @@
 import { memoryHistory, type MemoryHistoryAdapter } from "@solidjs/router";
-import { flush } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { flush, lazy } from "solid-js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
@@ -55,6 +56,15 @@ function MockWorkspace() {
   return <DockView dock={dock} label="Mock panes" />;
 }
 
+function Broken(): JSX.Element {
+  throw new Error("mock render bug");
+}
+
+// As when the server goes away before the page's code arrives.
+const Unloadable = lazy(() =>
+  Promise.reject(new TypeError("Failed to fetch dynamically imported module: /assets/x.js")),
+);
+
 const mock: Product = {
   id: "mock",
   label: "Mock",
@@ -68,6 +78,8 @@ const mock: Product = {
         { path: "/", component: MockHome },
         { path: "/ws", component: MockWorkspace },
         { path: "/fleet", component: () => <AppPage title="Mock fleet" /> },
+        { path: "/broken", component: Broken },
+        { path: "/unloadable", component: Unloadable },
       ],
     }),
 };
@@ -182,6 +194,21 @@ describe("a product module", () => {
     await expect.element(palette.getByRole("option", { name: /^Go to\s*Mock$/u })).toBeVisible();
     await userEvent.click(palette.getByRole("option", { name: /^Mock\s*Ping the mock$/u }));
     expect(pings).toBe(2);
+    await expectAccessible();
+  });
+
+  test("a page that throws says it broke and logs why; one that cannot load blames the connection", async () => {
+    await page.viewport(1440, 900);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const history = mount("/app/mock/broken");
+    await expect.element(page.getByText("This page stopped working")).toBeVisible();
+    expect(logged.mock.calls.flat()).toContainEqual(new Error("mock render bug"));
+
+    logged.mockClear();
+    await go(history, "/app/mock/unloadable");
+    await expect.element(page.getByText("This page did not load")).toBeVisible();
+    await expect.element(page.getByText(/^Check the connection/u)).toBeVisible();
+    expect(logged).not.toHaveBeenCalled();
     await expectAccessible();
   });
 
