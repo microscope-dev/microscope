@@ -186,6 +186,29 @@ export async function repeated(passes: number, work: () => void): Promise<Run> {
 }
 
 /**
+ * The median of `passes` runs of `work`, which waits on something off the main thread, such as
+ * a Worker. Only the main thread's CPU time counts: posting the question and taking the answer.
+ */
+export async function received(passes: number, work: () => Promise<unknown>): Promise<Run> {
+  referenceWork();
+  const runs = [];
+  for (let pass = 0; pass < passes; pass += 1) {
+    const start = await cpuMs();
+    let wall = performance.now();
+    await work();
+    wall = performance.now() - wall;
+    const done = await cpuMs();
+
+    let reference = performance.now();
+    referenceWork();
+    reference = performance.now() - reference;
+    const slowdown = slowdownOf(reference, (await cpuMs()) - done);
+    runs.push({ cost: (done - start) / slowdown, wall, slowdown });
+  }
+  return middle(runs);
+}
+
+/**
  * Fails when `costs[stat]`, in reference-machine milliseconds, is over the budget, and logs the
  * numbers either way.
  */
