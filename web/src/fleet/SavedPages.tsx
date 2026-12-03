@@ -1,6 +1,6 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createSignal, onSettled, Show, untrack } from "solid-js";
+import { createSignal, onSettled, Show } from "solid-js";
 
 import { ApiError } from "../api";
 import { isStatus } from "../auth/errors";
@@ -33,7 +33,8 @@ const urlOrg = (orgs: readonly Org[], org: number) =>
 
 /**
  * Opens a saved view. A bare link takes the saved scope and layout into the URL; a link that
- * already carries a scope, such as one copied after changing it, keeps what it carries.
+ * already carries a scope, such as one copied after changing it, keeps what it carries. The
+ * org is always the saved view's own, so a link never streams another fleet under its name.
  */
 function Opened(props: {
   scope: unknown;
@@ -43,7 +44,7 @@ function Opened(props: {
 }): JSX.Element {
   const location = useLocation();
   const navigate = useNavigate();
-  const [ready, setReady] = createSignal(false);
+  const [settled, setSettled] = createSignal(false);
   onSettled(() => {
     const params = new URLSearchParams(location.search);
     params.delete("org");
@@ -56,9 +57,14 @@ function Opened(props: {
         bd: look.bd,
       });
       navigate(`${location.pathname}${search}`, { replace: true, scroll: false });
+    } else if (decode(SCOPE, location.search).org !== props.org) {
+      const search = encode(SCOPE, { org: props.org }, location.search);
+      navigate(`${location.pathname}${search}`, { replace: true, scroll: false });
     }
-    setReady(true);
+    setSettled(true);
   });
+  // Waits for the URL to name the view's org, so the workspace never streams another one.
+  const ready = () => settled() && decode(SCOPE, location.search).org === props.org;
   return (
     <Show when={ready()}>
       <FleetWorkspace saved={props.saved} />
@@ -109,12 +115,12 @@ const ready = <T,>(state: Loaded<T>) => (state.kind === "ready" ? state.value : 
 
 function DashboardView(props: { id: string }) {
   const location = useLocation();
-  // A built-in dashboard is the same in every org, so the link names the org.
-  const org = untrack(() => decode(SCOPE, location.search).org);
+  // A built-in dashboard is the same in every org, so the link names the org, and another
+  // org in the URL is another dashboard.
   const state = createLoad(
-    () => props.id,
-    async (id) => {
-      const [dashboard, orgs] = await Promise.all([fetchDashboard(id, org), fetchOrgs()]);
+    () => ({ id: props.id, org: decode(SCOPE, location.search).org }),
+    async (key) => {
+      const [dashboard, orgs] = await Promise.all([fetchDashboard(key.id, key.org), fetchOrgs()]);
       return { dashboard, orgs };
     },
   );

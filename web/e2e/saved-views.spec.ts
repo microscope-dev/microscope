@@ -90,6 +90,14 @@ test("a dashboard saves, reopens the same from the hub, and can be edited and de
   await expect(page).toHaveURL(/[?&]range=6h(&|$)/u);
   expect(saved(page)).toStrictEqual({ ...before, range: "6h" });
 
+  // A link that carries a scope but another org, or none, still opens the dashboard's org.
+  for (const search of ["?range=15m", "?org=999999999&range=15m"]) {
+    await page.goto(`${auth.origin}/app/profiler/dashboards/${id}${search}`);
+    await expect(page).toHaveURL(/[?&]range=15m(&|$)/u);
+    await expect.poll(() => saved(page).org).toBe(String(org));
+    await expect(page.locator("[data-saved=dashboard]")).toContainText(name);
+  }
+
   const renamed = unique("Renamed ");
   await fileMenu(page, "Rename dashboard…");
   const rename = page.getByRole("dialog", { name: "Rename dashboard" });
@@ -109,6 +117,54 @@ test("a dashboard saves, reopens the same from the hub, and can be edited and de
   await expect(list.getByRole("link", { name: renamed })).toHaveCount(0);
   await page.goto(`${auth.origin}/app/profiler/dashboards/${id}`);
   await expect(page.getByText("No such dashboard")).toBeVisible();
+});
+
+/** Changes the URL the way Back and Forward do, without loading the page again. */
+async function moveTo(page: Page, url: string) {
+  await page.evaluate((next) => {
+    history.pushState(null, "", next);
+    dispatchEvent(new PopStateEvent("popstate"));
+  }, url);
+  await expect(page).toHaveURL(url);
+}
+
+test("a new dashboard is offered the projects of the org on screen, after the org changes", async ({
+  page,
+  auth,
+}) => {
+  await signedIn(page, auth);
+  const first = await orgByApi(page, auth, unique("First "));
+  const second = await orgByApi(page, auth, unique("Second "));
+  await projectByApi(page, auth, first, "alpha");
+  await projectByApi(page, auth, second, "beta");
+  await openLive(page, auth, first);
+  const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
+  const places = dialog.getByLabel("Who can see it").locator("option");
+  await fileMenu(page, "Save as a new dashboard…");
+  await expect(places).toContainText(["Everyone", "People with access to alpha"]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  await moveTo(page, page.url().replace(`org=${first}`, `org=${second}`));
+  await fileMenu(page, "Save as a new dashboard…");
+  await expect(places).toContainText(["Everyone", "People with access to beta"]);
+  await expect(places.filter({ hasText: "alpha" })).toHaveCount(0);
+});
+
+/** A built-in dashboard names its org in the link, so another org there is another fleet. */
+test("a built-in dashboard follows the org in its link", async ({ page, auth }) => {
+  await signedIn(page, auth);
+  const first = await orgByApi(page, auth, unique("First "));
+  const second = await orgByApi(page, auth, unique("Second "));
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await page.goto(`${auth.origin}/app/profiler/dashboards/fleet-overview?org=${first}`);
+  await expect(page.locator("[data-saved=dashboard]")).toContainText("Fleet overview");
+  await expect.poll(() => saved(page).org).toBe(String(first));
+  const url = new URL(page.url());
+  url.searchParams.set("org", String(second));
+  await moveTo(page, url.toString());
+  await expect(page.locator("[data-saved=dashboard]")).toContainText("Fleet overview");
+  await expect(page.getByRole("group", { name: "Fleet scope" })).toBeVisible();
+  expect(saved(page).org).toBe(String(second));
 });
 
 test("a shared dashboard or session is refused outside the org and view only for readers", async ({
