@@ -65,7 +65,8 @@ export async function getJson(path: string, init?: RequestInit): Promise<unknown
     }
     throw new ApiError(NO_ANSWER, `${init?.method ?? "GET"} ${path}: no answer`);
   }
-  if (response.status === 401) {
+  // The session check answers 401 whenever nobody is signed in, and handles that itself.
+  if (response.status === 401 && path !== "/api/users/me") {
     for (const listener of unauthorized) {
       listener();
     }
