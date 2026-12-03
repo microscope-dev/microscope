@@ -505,23 +505,40 @@ pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
 }
 
 pub fn merge_chunks(chunks: &[ChunkData]) -> Result<ChunkData, ObjectError> {
-    let mut builder = CaptureBuilder::new();
-    let mut merged_chunks = Vec::new();
-    let mut merged_dims = Vec::new();
-    let mut seen_dims: BTreeSet<(u32, String, String)> = BTreeSet::new();
-    let mut counts: BTreeMap<(String, u16), u64> = BTreeMap::new();
-
+    let mut merger = ChunkMerger::default();
     for chunk in chunks {
-        let remap = builder.absorb(&chunk.capture);
-        merged_chunks.extend(chunk.chunks.iter().cloned());
+        merger.push(chunk);
+    }
+    merger.finish()
+}
+
+/// Merges chunks one at a time, so a caller can hand each one over and drop it, or lend it
+/// tables it gives back, before the next. [`merge_chunks`] over the same chunks gives the same
+/// result.
+#[derive(Debug, Default)]
+pub struct ChunkMerger {
+    builder: CaptureBuilder,
+    chunks: Vec<ChunkRow>,
+    dimensions: Vec<DimensionRow>,
+    seen_dims: BTreeSet<(u32, String, String)>,
+    counts: BTreeMap<(String, u16), u64>,
+}
+
+impl ChunkMerger {
+    pub fn push(&mut self, chunk: &ChunkData) {
+        let remap = self.builder.absorb(&chunk.capture);
+        self.chunks.extend(chunk.chunks.iter().cloned());
         for dim in &chunk.dimensions {
             let process = if dim.process == NONE {
                 NONE
             } else {
                 remap.process(dim.process)
             };
-            if seen_dims.insert((process, dim.name.clone(), dim.value.clone())) {
-                merged_dims.push(DimensionRow {
+            if self
+                .seen_dims
+                .insert((process, dim.name.clone(), dim.value.clone()))
+            {
+                self.dimensions.push(DimensionRow {
                     process,
                     name: dim.name.clone(),
                     value: dim.value.clone(),
@@ -529,23 +546,29 @@ pub fn merge_chunks(chunks: &[ChunkData]) -> Result<ChunkData, ObjectError> {
             }
         }
         for row in &chunk.sanitizer_counts {
-            let entry = counts.entry((row.rule.clone(), row.field)).or_default();
+            let entry = self
+                .counts
+                .entry((row.rule.clone(), row.field))
+                .or_default();
             *entry = entry.saturating_add(row.fired);
         }
     }
 
-    let capture = builder.finish_read().map_err(ObjectError::Capture)?;
-    let sanitizer_counts = counts
-        .into_iter()
-        .map(|((rule, field), fired)| SanitizerCountRow { rule, field, fired })
-        .collect();
+    pub fn finish(self) -> Result<ChunkData, ObjectError> {
+        let capture = self.builder.finish_read().map_err(ObjectError::Capture)?;
+        let sanitizer_counts = self
+            .counts
+            .into_iter()
+            .map(|((rule, field), fired)| SanitizerCountRow { rule, field, fired })
+            .collect();
 
-    Ok(ChunkData {
-        capture,
-        chunks: merged_chunks,
-        dimensions: merged_dims,
-        sanitizer_counts,
-    })
+        Ok(ChunkData {
+            capture,
+            chunks: self.chunks,
+            dimensions: self.dimensions,
+            sanitizer_counts,
+        })
+    }
 }
 
 const fn abi_of(code: u8) -> Option<Abi> {

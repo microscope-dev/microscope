@@ -21,7 +21,7 @@ pub use filter::{
     filter_key_process_name,
 };
 pub use tables::{
-    CheckedSymbols, ChunkData, ChunkRow, DimensionRow, FlameBundle, SanitizerCountRow,
+    CheckedSymbols, ChunkData, ChunkMerger, ChunkRow, DimensionRow, FlameBundle, SanitizerCountRow,
     SharedStringIndex, SharedSymbols, StringDecodeMap, StringEncodeMap, TABLE_VERSION,
     decode_event_bundle, decode_event_bundle_budgeted, decode_event_bundle_lent,
     decode_flame_bundle, decode_flame_tables, decode_flame_tables_budgeted, decode_tables,
