@@ -8,6 +8,7 @@ import type { Browser, Page } from "@playwright/test";
 import { type AuthApp, expect, test } from "./accounts";
 import { fleetOfOne, runAgent } from "./agents";
 import { fixture } from "./drawings";
+import { watchErrors } from "./health";
 import { join, projectByApi, someoneElse } from "./orgs";
 import {
   expectAccessible,
@@ -588,6 +589,49 @@ test("the remote workspace fits a phone", async ({ page, auth }) => {
       await expectNoHorizontalOverflow(page);
       await expectAccessible(page);
     }
+  } finally {
+    program.kill("SIGKILL");
+    await agent.stop();
+  }
+});
+
+test("a relay socket that drops mid-session reconnects to the same session", async ({
+  page,
+  auth,
+}) => {
+  const errors = await watchErrors(page);
+  const program = await target();
+  const { agent, machine, project } = await optedIn(page, auth);
+  let cut: () => Promise<void> = () => Promise.resolve();
+  let sockets = 0;
+  // Stands between the page and services, so the test can drop the socket as a network would.
+  await page.routeWebSocket("**/api/debug/sessions/*/ws", (socket) => {
+    sockets += 1;
+    const server = socket.connectToServer();
+    cut = () => server.close();
+  });
+  try {
+    const session = await startByApi(page, auth, machine.id, project, program.pid ?? 0);
+    await page.goto(`${auth.origin}/app/debug/s/${session}`);
+    await expect(page.locator("main output").first()).toContainText("Stopped");
+
+    await expect(stackList(page)).toContainText("main");
+
+    await cut();
+    await expect.poll(() => sockets).toBe(2);
+    await expect(page.locator("main output").first()).toContainText("Stopped");
+    await expect(banner(page).getByRole("button", { name: "Detach" })).toBeVisible();
+    // Still attached: it steps on from where it stopped.
+    await page.getByRole("toolbar", { name: "Run controls" }).getByLabel("By instruction").check();
+    await page.getByRole("tab", { name: "Stops", exact: true }).click();
+    const history = page.getByRole("list", { name: "Stop history" }).getByRole("listitem");
+    const before = await history.count();
+    // The program waits in read() for its byte, so the step lands once it has one.
+    await page.keyboard.press("F10");
+    program.stdin.write("x");
+    await expect(history).toHaveCount(before + 1);
+    expect(await tracer(program.pid ?? 0)).not.toBe("0");
+    expect(errors()).toEqual([]);
   } finally {
     program.kill("SIGKILL");
     await agent.stop();
