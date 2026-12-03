@@ -961,6 +961,13 @@ impl Session {
         line: &str,
         context: Option<StopContext>,
     ) -> Result<Value, ErrorBody> {
+        // Commands such as `save`, `views load`, and `list` read and write the machine's files.
+        if self.console_runs == super::Console::ExpressionsOnly {
+            return Err(ErrorBody::new(format!(
+                "'{line}' is a command; a remote session's console runs expressions only"
+            )));
+        }
+
         let console = self.console()?;
         if let Some(context) = context {
             let handle = self.target_handle()?;

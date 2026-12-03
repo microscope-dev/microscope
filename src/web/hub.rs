@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 
 use super::auth::Role;
 use super::views::ViewsDir;
-use crate::dap::{Binary, Embedded, ErrorBody, Outgoing, Refuser};
+use crate::dap::{Binary, Console, Embedded, ErrorBody, Outgoing, Refuser};
 
 /// Frames a page has not taken yet. A page this far behind is dropped
 /// rather than let it hold up the debugger for everyone else.
@@ -174,7 +174,12 @@ impl Hub {
 
     /// Starts a fresh session and initializes it for a page that draws.
     fn begin_session(&self, state: &mut State) {
-        let (session, messages) = Embedded::start(std::future::pending());
+        let console = if state.remote.is_some() {
+            Console::ExpressionsOnly
+        } else {
+            Console::Commands
+        };
+        let (session, messages) = Embedded::start(std::future::pending(), console);
         let refuser = session.refuser();
         let seq = state.next_seq;
         state.next_seq += 1;

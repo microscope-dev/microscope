@@ -219,6 +219,15 @@ pub struct Embedded {
     responses: Arc<Mutex<session::Responses>>,
 }
 
+/// What the debug console runs besides expressions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Console {
+    /// CLI commands too, which read and write the debugger's own files.
+    Commands,
+    /// Nothing else. A remote session's console may not touch the machine's files.
+    ExpressionsOnly,
+}
+
 /// The session is gone, so it takes no more requests.
 #[derive(Debug, Clone, Copy, thiserror::Error)]
 #[error("the debug session ended")]
@@ -229,13 +238,16 @@ impl Embedded {
     /// `shutdown` finishes, after which the returned messages close.
     pub fn start(
         shutdown: impl Future<Output = ()> + Send + 'static,
+        console: Console,
     ) -> (Self, mpsc::Receiver<Outgoing>) {
         let (outgoing, messages) = mpsc::channel(256);
         let client = Client::new(outgoing);
         let responses = client.responses();
         let (requests, inbox) = mpsc::channel(64);
         let cancelled = session::Cancelled::default();
-        let session = Session::new(client, cancelled.clone()).serving(None, Log::default());
+        let session = Session::new(client, cancelled.clone())
+            .serving(None, Log::default())
+            .with_console(console);
         tokio::spawn(async move {
             Box::pin(session.run(inbox, shutdown)).await;
         });

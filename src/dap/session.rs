@@ -424,6 +424,8 @@ pub struct Session {
     queue: VecDeque<Inbound>,
 
     cancelled: Cancelled,
+
+    pub(super) console_runs: super::Console,
 }
 
 impl Session {
@@ -452,12 +454,18 @@ impl Session {
             display: super::values::Display::default(),
             loaded_sources: None,
             queue: VecDeque::new(),
+            console_runs: super::Console::Commands,
         }
     }
 
     pub(super) fn serving(mut self, route: Option<super::group::Route>, log: super::Log) -> Self {
         self.route = route;
         self.log = log;
+        self
+    }
+
+    pub(super) const fn with_console(mut self, console: super::Console) -> Self {
+        self.console_runs = console;
         self
     }
 
@@ -3401,6 +3409,28 @@ mod tests {
             session.state_of(&breakpoint).await,
             State::Resolved { .. }
         ));
+    }
+
+    #[tokio::test]
+    async fn a_console_for_expressions_only_never_reaches_the_cli() {
+        let (outgoing, _messages) = mpsc::channel(8);
+        let mut local = Session::new(Client::new(outgoing.clone()), Cancelled::default());
+        let mut remote = Session::new(Client::new(outgoing), Cancelled::default())
+            .with_console(super::super::Console::ExpressionsOnly);
+        for line in [
+            "save breakpoints /tmp/x",
+            "views load /etc/shadow",
+            "list main",
+            "profile save /tmp/p",
+        ] {
+            let arguments = json!({"expression": line, "context": "repl"});
+            // Locally the line goes to the CLI, which has no program to run it against.
+            let refused = local.evaluate(arguments.clone()).await.expect_err(line);
+            assert!(refused.format.contains("no program is loaded"), "{line}");
+
+            let refused = remote.evaluate(arguments).await.expect_err(line);
+            assert!(refused.format.contains("expressions only"), "{line}");
+        }
     }
 
     #[test]
