@@ -2,7 +2,7 @@ import { useLocation, useNavigate } from "@solidjs/router";
 import { createMemo, For, Show } from "solid-js";
 
 import { type Area, AREAS, areaIn, NAV_AREAS } from "../areas";
-import { withNext } from "../auth/next";
+import { isSignInPage, nextFrom, withNext } from "../auth/next";
 import { DENSITIES, density, setDensity, setTheme, theme, THEMES } from "../prefs";
 import { useRuntime } from "../runtime";
 import { MenuIcon, SearchIcon, SettingsIcon } from "../ui/icons";
@@ -54,7 +54,11 @@ export function useVisibleAreas(): () => Area[] {
 /** The sign-in link, which comes back to this page afterwards. */
 export function useSignInHref(): () => string {
   const location = useLocation();
-  return () => withNext("/app/login", `${location.pathname}${location.search}`);
+  // On a sign-in page, keep where that page was going to send you.
+  return () =>
+    isSignInPage(location.pathname)
+      ? withNext("/app/login", nextFrom(location.search))
+      : withNext("/app/login", `${location.pathname}${location.search}`);
 }
 
 /** The current page's area. Cloud-only pages are "missing" in local mode. */

@@ -17,6 +17,11 @@ const SIGN_IN_PAGES = new Set([
   "/app/sso",
 ]);
 
+/** Whether `path` is a page whose only job is signing in. */
+export function isSignInPage(path: string): boolean {
+  return SIGN_IN_PAGES.has(path.replace(/\/+$/u, ""));
+}
+
 const BASE = "https://next.invalid";
 
 /** The path to go to after signing in, or null when `raw` is not a safe one. */

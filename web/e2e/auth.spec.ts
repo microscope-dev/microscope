@@ -347,12 +347,13 @@ test.describe("without email", () => {
   });
 
   test("the top bar's Sign in link comes back to the page", async ({ page, cloud }) => {
-    // The Profiler hub is open to everyone; Machines sends a signed-out visitor to sign in itself.
+    const back = `${cloud.origin}/app/login?next=${encodeURIComponent("/app/profiler?range=15m")}`;
+    // The Profiler hub sends a signed-out visitor to sign in itself.
     await page.goto(`${cloud.origin}/app/profiler?range=15m`);
-    await page.getByRole("link", { name: "Sign in" }).click();
-    await expect(page).toHaveURL(
-      `${cloud.origin}/app/login?next=${encodeURIComponent("/app/profiler?range=15m")}`,
-    );
+    await expect(page).toHaveURL(back);
+    // On the sign-in page, the link keeps where it was going.
+    await page.getByRole("link", { name: "Sign in", exact: true }).click();
+    await expect(page).toHaveURL(back);
   });
 });
 
