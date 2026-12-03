@@ -4,7 +4,7 @@
  */
 import { isRecord } from "../api";
 import { bool, type Check, type Checked, list, nullable, num, record, str } from "../orgs/shape";
-import type { CallTree, ProfileKey } from "../profiler/model";
+import { type CallTree, formatWeight, type ProfileKey } from "../profiler/model";
 import type { Column, Columnar } from "./columns";
 
 export type QueryKind = "flame" | "over_time" | "by_machine" | "breakdown" | "dimensions";
@@ -403,4 +403,34 @@ export function buffersOf(value: unknown, into = new Set<ArrayBuffer>()): ArrayB
     }
   }
   return [...into];
+}
+
+/** Fleet values are often fractions of a core, which a whole-number format shows as 0. */
+export function formatValue(value: number, unit: string): string {
+  return unit === "nanoseconds"
+    ? formatWeight(value, unit)
+    : `${Number(value.toPrecision(3))}${unit === "cores" ? " cores" : ""}`;
+}
+
+/**
+ * A step series whose last bucket reaches its end. Without the closing point the last step has
+ * no width, and a single bucket is an instant no chart can draw.
+ */
+export function closeSteps(
+  timesMs: ArrayLike<number>,
+  values: ArrayLike<number>,
+  bucketNs: number,
+): { xs: Float64Array; ys: Float64Array } {
+  const count = timesMs.length;
+  const xs = new Float64Array(count + (count > 0 ? 1 : 0));
+  const ys = new Float64Array(xs.length);
+  for (let at = 0; at < count; at += 1) {
+    xs[at] = timesMs[at] ?? Number.NaN;
+    ys[at] = values[at] ?? Number.NaN;
+  }
+  if (count > 0) {
+    xs[count] = (timesMs[count - 1] ?? 0) + bucketNs / NS_PER_MS;
+    ys[count] = values[count - 1] ?? Number.NaN;
+  }
+  return { xs, ys };
 }

@@ -43,7 +43,16 @@ test("samples from a recording agent stream into the workspace within seconds", 
     await seesHotFunction(page);
     const seconds = (Date.now() - started) / 1000;
 
-    await expect(page.getByRole("application", { name: "Samples over time" })).toBeVisible();
+    // Even one bucket shows as a minute, not an instant.
+    const overTime = page.getByRole("application", { name: "Samples over time" });
+    await expect(overTime).toBeVisible();
+    const summary = await overTime.evaluate(
+      (canvas) =>
+        document.getElementById(canvas.getAttribute("aria-describedby") ?? "")?.textContent ?? "",
+    );
+    // A window of a millisecond prints milliseconds; a bucket of a minute does not.
+    expect(summary).toMatch(/ from \S+ to \S+\./u);
+    expect(summary).not.toMatch(/\d\.\d{3}\b/u);
     const longTasks = await page.evaluate(
       () => (window as unknown as { longTasks?: number[] }).longTasks ?? [],
     );

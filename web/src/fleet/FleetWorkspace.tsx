@@ -4,11 +4,12 @@ import { FlameGraph } from "../charts/flame/FlameGraph";
 import { TimeSeries } from "../charts/TimeSeries";
 import { createDock, DockView, type PaneSpec, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
-import { formatWeight, toFlame } from "../profiler/model";
+import { toFlame } from "../profiler/model";
 import { useWorkspaceChrome } from "../shell/chrome";
 import { toast } from "../ui/Toast";
 import { useQuery } from "../useQuery";
 import { createLive, type Live } from "./live";
+import { closeSteps, formatValue } from "./model";
 import { SCOPE, viewScope } from "./scope";
 import type { StreamState } from "./stream";
 
@@ -33,8 +34,7 @@ function OverTimePane(props: { live: Live }) {
     return (answer?.series ?? []).map((each) => ({
       id: each.label,
       label: each.display,
-      xs: answer?.timesMs ?? [],
-      ys: each.values,
+      ...closeSteps(answer?.timesMs ?? [], each.values, answer?.bucketNs ?? 0),
       kind: "step" as const,
     }));
   });
@@ -55,7 +55,7 @@ function OverTimePane(props: { live: Live }) {
                 series={series()}
                 sync="fleet"
                 yMin={0}
-                formatY={(value) => formatWeight(value, answer().unit)}
+                formatY={(value) => formatValue(value, answer().unit)}
               />
             </div>
           </Show>

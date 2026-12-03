@@ -5,7 +5,7 @@ import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
 import { decodeColumns } from "../src/fleet/columns";
-import { answerOf, buffersOf, type QueryKind } from "../src/fleet/model";
+import { answerOf, closeSteps, buffersOf, formatValue, type QueryKind } from "../src/fleet/model";
 import { SseParser } from "../src/fleet/sse";
 import { followStream, type StreamMessage } from "../src/fleet/stream";
 
@@ -304,5 +304,23 @@ describe("live stream", () => {
       (all) => all.some((each) => each.type === "pane"),
     );
     expect(states(seen)).toStrictEqual(["connecting", "reconnecting", "connecting", "live"]);
+  });
+});
+
+describe("over time", () => {
+  test("the last step reaches the end of its bucket", () => {
+    expect(closeSteps([60_000], [3], 60e9)).toStrictEqual({
+      xs: new Float64Array([60_000, 120_000]),
+      ys: new Float64Array([3, 3]),
+    });
+    expect(closeSteps([0, 60_000], [1, Number.NaN], 60e9).ys).toStrictEqual(
+      new Float64Array([1, Number.NaN, Number.NaN]),
+    );
+    expect(closeSteps([], [], 60e9).xs).toHaveLength(0);
+  });
+
+  test("fractions of a core do not round to nothing", () => {
+    expect(formatValue(0.001_239_6, "cores")).toBe("0.00124 cores");
+    expect(formatValue(2e6, "nanoseconds")).toBe("2 ms");
   });
 });
