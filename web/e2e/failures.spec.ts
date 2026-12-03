@@ -46,9 +46,10 @@ test.describe("failure modes", () => {
       await expect(stack).toContainText("_start");
 
       await cut();
+      // The page showed Stopped before the cut too, so wait for the new socket first.
+      await expect.poll(() => sockets).toBe(2);
       await expect(status(page)).toContainText("Stopped");
       await expect(stack).toContainText("_start");
-      expect(sockets).toBe(2);
       // The session is the same one: it steps on from where it stopped.
       await page
         .getByRole("toolbar", { name: "Run controls" })
