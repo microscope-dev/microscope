@@ -163,4 +163,26 @@ test.describe("failure modes", () => {
       await app.stop();
     }
   });
+
+  test("a page whose code fails to load says so, and loads on retry", async ({ page, local }) => {
+    const errors = await watchErrors(page);
+    await page.goto(local.control);
+    // As when the server goes away while the page fetches its code.
+    await page.route("**/assets/panes-*.css", (route) => route.abort());
+    await page.goto(`${local.origin}/app/debug/s/local`);
+    const failed = page.getByRole("alert");
+    await expect(failed).toContainText("This page did not load");
+    await expectAccessible(page);
+    // Another page clears it.
+    await page.getByRole("link", { name: "Profiler" }).first().click();
+    await expect(failed).toHaveCount(0);
+    await expect(page).toHaveURL(/\/app\/profiler/u);
+    await page.goto(`${local.origin}/app/debug/s/local`);
+    await expect(failed).toContainText("This page did not load");
+
+    await page.unroute("**/assets/panes-*.css");
+    await failed.getByRole("button", { name: "Try again" }).click();
+    await expect(status(page)).toContainText("No program loaded");
+    expect(errors()).toEqual([]);
+  });
 });
