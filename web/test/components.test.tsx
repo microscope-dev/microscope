@@ -258,6 +258,30 @@ describe("Tabs", () => {
   });
 });
 
+describe("Button", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`a primary button that enables shows its fill at once in ${theme}`, async () => {
+      setTheme(theme);
+      const [off, setOff] = createSignal(true);
+      render(() => (
+        <Button variant="primary" disabled={off()}>
+          Start
+        </Button>
+      ));
+      const button = page.getByRole("button", { name: "Start" }).element() as HTMLButtonElement;
+      settleTransitions();
+      await new Promise(requestAnimationFrame);
+      setOff(false);
+      flush();
+      // A fill that fades in from the disabled white sits under white text for a moment.
+      const style = getComputedStyle(button);
+      expect(button.getAnimations()).toEqual([]);
+      expect(style.backgroundColor).not.toBe(style.color);
+      expect(style.backgroundColor).toBe(getComputedStyle(button).borderTopColor);
+    });
+  }
+});
+
 describe("the rest of the kit", () => {
   test("popover opens, focuses its content, and closes on Escape", async () => {
     render(() => (

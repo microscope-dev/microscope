@@ -38,6 +38,8 @@
   background: var(--accent);
   color: var(--accent-fg);
   font-weight: 600;
+  /* Enabling swaps the text to white at once; a fill fading in from white would hide it. */
+  transition: none;
 }
 
 .primary:hover:not(:disabled, [aria-disabled="true"]) {
