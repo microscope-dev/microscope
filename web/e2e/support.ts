@@ -217,10 +217,13 @@ export async function cloudApp(
       "127.0.0.1:0",
       "--insecure-fast-password-hashing",
       // Each worker runs a few of these against one Postgres, which allows 100 connections.
+      // With one LISTEN and one compactor connection, an instance holds at most six.
       "--database-min-connections",
-      "1",
+      "0",
       "--database-max-connections",
       "4",
+      "--compactor-workers",
+      "1",
       "--public-url",
       `${origin}/app/`,
       "--agent-token-keys",
