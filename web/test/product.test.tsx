@@ -1,0 +1,201 @@
+import { memoryHistory, type MemoryHistoryAdapter } from "@solidjs/router";
+import { flush } from "solid-js";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+
+import { App } from "../src/App";
+import { TimeSeries } from "../src/charts/TimeSeries";
+import { createDock, definePanes, DockView } from "../src/dock/Dock";
+import { group, split } from "../src/dock/layout";
+import { SCOPE } from "../src/fleet/scope";
+import { ScopeBar } from "../src/fleet/ScopeBar";
+import { profilerAt } from "../src/links";
+import { AppPage } from "../src/pages/Placeholder";
+import type { Product } from "../src/product";
+import { PRODUCTS } from "../src/products";
+import { useWorkspaceChrome } from "../src/shell/chrome";
+import { decode } from "../src/url";
+import { expectAccessible, render } from "./render";
+
+// A stand-in for Metrics: its own routes, nav entry, menus, and panes, plugged in from here
+// alone. Nothing in the shell or another product knows it exists.
+let pings = 0;
+
+const SPIKE = {
+  range: { kind: "absolute", startMs: 1_764_800_000_000, endMs: 1_764_800_060_000 },
+  filter: [{ key: "service", value: "checkout" }],
+} as const;
+
+function MockHome() {
+  return (
+    <AppPage title="Mock metrics">
+      <ScopeBar scope={decode(SCOPE, "")} dimensions={null} set={() => {}} />
+      <a href="/app/mock/ws">Open the mock workspace</a>
+    </AppPage>
+  );
+}
+
+function MockWorkspace() {
+  const dock = createDock({
+    panes: MOCK_PANES,
+    context: () => ({ times: [0, 60_000, 120_000], values: [1, 9, 2] }),
+    presets: [
+      { id: "both", label: "Both", layout: split("row", [group(["spikes"]), group(["drill"])]) },
+    ],
+  });
+  useWorkspaceChrome({
+    menus: [
+      {
+        label: "Mock",
+        items: [{ kind: "item", id: "ping", label: "Ping the mock", run: () => (pings += 1) }],
+      },
+      { label: "View", items: dock.viewItems() },
+    ],
+  });
+  return <DockView dock={dock} label="Mock panes" />;
+}
+
+const mock: Product = {
+  id: "mock",
+  label: "Mock",
+  base: "/app/mock",
+  nav: "everywhere",
+  cloudOnly: /^\/app\/mock\/fleet(\/|$)/u,
+  workspaces: [/^\/app\/mock\/ws$/u],
+  routes: () =>
+    Promise.resolve({
+      routes: [
+        { path: "/", component: MockHome },
+        { path: "/ws", component: MockWorkspace },
+        { path: "/fleet", component: () => <AppPage title="Mock fleet" /> },
+      ],
+    }),
+};
+
+const MOCK_PANES = definePanes<{ times: number[]; values: number[] }>({ product: mock }, [
+  {
+    id: "spikes",
+    title: "Spikes",
+    render: (data) => (
+      <TimeSeries
+        label="Requests"
+        series={[{ id: "rps", label: "Requests", xs: data.times, ys: data.values }]}
+      />
+    ),
+  },
+  {
+    id: "drill",
+    title: "Drill down",
+    render: () => <a href={profilerAt(SPIKE)}>Profile this spike</a>,
+  },
+]);
+
+function mount(path: string): MemoryHistoryAdapter {
+  // Local mode: microscope web answers /api/local, and nothing else is asked at start.
+  vi.spyOn(window, "fetch").mockImplementation((input) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    return Promise.resolve(
+      url.endsWith("/api/local")
+        ? Response.json({ mode: "local", version: "0.1.0" })
+        : new Response("not here", { status: 404 }),
+    );
+  });
+  const history = memoryHistory(path);
+  render(() => <App history={history} products={[...PRODUCTS, mock]} />);
+  return history;
+}
+
+const shell = () => document.querySelector<HTMLElement>("[data-area]");
+const navLabels = () =>
+  page
+    .getByRole("navigation", { name: "Products" })
+    .getByRole("link")
+    .elements()
+    .map((each) => each.textContent);
+
+const go = async (history: MemoryHistoryAdapter, path: string) => {
+  history.set({ value: path });
+  await expect.poll(() => history.get()).toBe(path);
+  flush();
+};
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  pings = 0;
+});
+
+describe("a product module", () => {
+  test("adds its pages and a top-bar entry without touching the shell", async () => {
+    await page.viewport(1440, 900);
+    const history = mount("/app/mock");
+    await expect.element(page.getByRole("heading", { name: "Mock metrics" })).toBeVisible();
+    expect(navLabels()).toEqual(["Debugger", "Profiler", "Mock"]);
+    const link = page.getByRole("navigation", { name: "Products" }).getByRole("link", {
+      name: "Mock",
+    });
+    await expect.element(link).toHaveAttribute("aria-current", "page");
+    expect(shell()?.dataset.area).toBe("mock");
+    expect(shell()?.dataset.layout).toBe("page");
+    // The shared scope bar works outside the Profiler.
+    const scope = page.getByRole("group", { name: "Fleet scope" });
+    await expect.element(scope.getByLabelText("Time range")).toBeVisible();
+    await expectAccessible();
+
+    // A page under the base that the product does not have, and a cloud-only page offline.
+    await go(history, "/app/mock/nope");
+    await expect.element(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    await go(history, "/app/mock/fleet");
+    await expect.element(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+    expect(shell()?.dataset.area).toBe("missing");
+  });
+
+  test("its workspace gets menus, Ctrl+K commands, and only its own panes", async () => {
+    await page.viewport(1440, 900);
+    mount("/app/mock");
+    await userEvent.click(page.getByRole("link", { name: "Open the mock workspace" }));
+    await expect.element(page.getByRole("tab", { name: "Spikes" })).toBeVisible();
+    expect(shell()?.dataset.layout).toBe("workspace");
+    expect(document.querySelector("[data-pane='spikes'] canvas")).not.toBeNull();
+    await expect
+      .element(page.getByRole("link", { name: "Profile this spike" }))
+      .toHaveAttribute("href", profilerAt(SPIKE));
+
+    const menus = page.getByRole("group", { name: "Workspace menus" });
+    await userEvent.click(menus.getByRole("button", { name: "Mock" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Ping the mock" }));
+    expect(pings).toBe(1);
+
+    await userEvent.click(menus.getByRole("button", { name: "View" }));
+    const shown = page
+      .getByRole("menuitem")
+      .elements()
+      .map((each) => each.textContent)
+      .filter((each) => each?.startsWith("Show "));
+    expect(shown).toEqual(["Show Spikes", "Show Drill down"]);
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.keyboard("{Control>}k{/Control}");
+    const palette = page.getByRole("dialog");
+    await expect
+      .element(palette.getByRole("option", { name: /^Mock\s*Ping the mock$/u }))
+      .toBeVisible();
+    await expect.element(palette.getByRole("option", { name: /^Go to\s*Mock$/u })).toBeVisible();
+    await userEvent.click(palette.getByRole("option", { name: /^Mock\s*Ping the mock$/u }));
+    expect(pings).toBe(2);
+    await expectAccessible();
+  });
+
+  test("the phone drawer lists it and its workspace menus", async () => {
+    await page.viewport(390, 844);
+    const history = mount("/app/mock");
+    await go(history, "/app/mock/ws");
+    await expect.element(page.getByRole("tab", { name: "Spikes" })).toBeInTheDocument();
+    await userEvent.click(page.getByRole("button", { name: "Open navigation" }));
+    const drawer = page.getByRole("dialog", { name: "Navigation" });
+    await expect
+      .element(drawer.getByRole("link", { name: "Mock" }))
+      .toHaveAttribute("aria-current", "page");
+    await userEvent.click(drawer.getByRole("button", { name: "Ping the mock" }));
+    expect(pings).toBe(1);
+  });
+});

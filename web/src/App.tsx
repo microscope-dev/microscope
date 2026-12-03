@@ -14,14 +14,13 @@ function Routed(props: {
   products: readonly Product[];
   history?: RouterHistory;
 }) {
-  // Nobody signs in to `microscope web`, so local mode knows the answer up front.
-  const local = untrack(() => props.runtime.mode === "local");
-  const [account, setAccount] = createSignal<Account | null | undefined>(local ? null : undefined);
+  // The router and its routes are made once, so these never change after mount.
+  const { runtime, history } = untrack(() => ({ runtime: props.runtime, history: props.history }));
   const products = createProducts(untrack(() => props.products));
-  const Router = createRouter({
-    routes: appRoutes(products),
-    ...(props.history ? { history: props.history } : {}),
-  });
+  // Nobody signs in to `microscope web`, so local mode knows the answer up front.
+  const local = runtime.mode === "local";
+  const [account, setAccount] = createSignal<Account | null | undefined>(local ? null : undefined);
+  const Router = createRouter({ routes: appRoutes(products), ...(history ? { history } : {}) });
 
   // Answers can come back out of order, such as the first page load's and the one after a
   // login link; only the newest question, or a sign-out after it, decides who is signed in.
@@ -50,7 +49,7 @@ function Routed(props: {
   });
 
   return (
-    <RuntimeContext value={props.runtime}>
+    <RuntimeContext value={runtime}>
       <ProductsContext value={products}>
         <SessionContext value={session}>
           <Router>
