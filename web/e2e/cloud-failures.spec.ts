@@ -102,3 +102,29 @@ test("a session that expires mid-use sends to sign in, and back to the same page
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(errors()).toEqual([]);
 });
+
+test("a slow services shows app pages loading, then their data, at phone width", async ({
+  page,
+  auth,
+}) => {
+  const errors = await watchErrors(page);
+  await signedIn(page, auth);
+  await page.setViewportSize(VIEWPORTS.phone);
+  let release: () => void = () => {};
+  const held = new Promise<void>((done) => {
+    release = done;
+  });
+  await page.route(FLEET, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.goto(`${auth.origin}/app/machines`);
+  await expect(page.getByText("Loading the fleet…")).toBeVisible();
+  await expectNoHorizontalOverflow(page);
+  await expectAccessible(page);
+  release();
+  await expect(page.getByText("No machines yet")).toBeVisible();
+  await expect(page.getByText("Loading the fleet…")).toHaveCount(0);
+  await expectNoHorizontalOverflow(page);
+  expect(errors()).toEqual([]);
+});
