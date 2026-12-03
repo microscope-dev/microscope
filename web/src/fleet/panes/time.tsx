@@ -1,11 +1,13 @@
 import { createEffect, createMemo, For, Show } from "solid-js";
 
+import { devicePixelRatioNow } from "../../charts/canvas";
 import { rampIndex } from "../../charts/heatmap";
 import { chartColors, themeVersion } from "../../charts/theme";
+import { extentOf } from "../../charts/timeseries";
 import { TimeSeries } from "../../charts/TimeSeries";
 import { formatChange, formatWeight, percent, shareChange } from "../../profiler/model";
 import { aria, uniqueId } from "../../ui/focus";
-import { closeSteps, type FleetByMachine, formatValue } from "../model";
+import { closeSteps, type FleetByMachine, formatValue, highest, poolMax, windowOf } from "../model";
 import { SCOPE } from "../scope";
 import { DEFAULT_BREAKDOWN } from "../view";
 import { Streamed, toggleFilter, type Workspace } from "./common";
@@ -76,6 +78,13 @@ export function OverTimePane(props: { ws: Workspace }) {
       x1: gap.endTime / NS_PER_MS,
     })),
   );
+  // The axis spans the chosen window even where nothing was recorded, and reaches the end
+  // of the last bucket, which may run past the window.
+  const domain = createMemo(() => {
+    const window = windowOf(ws.scope().range, ws.live.byMachineAtNs());
+    const data = extentOf(series());
+    return data ? { x0: Math.min(window.x0, data.x0), x1: Math.max(window.x1, data.x1) } : window;
+  });
   // The chart's zoom is the scope's window, so a brush is a URL change that Back undoes.
   const view = () => {
     const range = ws.scope().range;
@@ -117,6 +126,7 @@ export function OverTimePane(props: { ws: Workspace }) {
               label="Fleet over time"
               series={series()}
               sync="fleet"
+              domain={domain()}
               view={view()}
               onView={brushed}
               yMin={0}
@@ -130,6 +140,9 @@ export function OverTimePane(props: { ws: Workspace }) {
   );
 }
 
+/** Strips hidden in a tab have no width; this keeps them under every browser's canvas limit. */
+const MOST_COLUMNS = 4096;
+
 /** One machine's buckets as a row of colored cells, on the fleet's shared scale. */
 function Strip(props: { values: ArrayLike<number>; max: number }) {
   let canvas: HTMLCanvasElement | undefined;
@@ -140,12 +153,14 @@ function Strip(props: { values: ArrayLike<number>; max: number }) {
       if (!canvas || !ctx) {
         return;
       }
-      // One pixel a bucket; CSS stretches it with hard edges, so every strip lines up.
-      canvas.width = Math.max(1, values.length);
+      // At most a cell a device pixel; CSS stretches it with hard edges, so strips line up.
+      const pixels = Math.round(canvas.clientWidth * devicePixelRatioNow());
+      const cells = poolMax(values, pixels > 0 ? pixels : MOST_COLUMNS);
+      canvas.width = cells.length;
       canvas.height = 1;
       const colors = chartColors();
-      for (let at = 0; at < values.length; at += 1) {
-        const step = rampIndex(values[at] ?? Number.NaN, max, colors.heat.length, false);
+      for (let at = 0; at < cells.length; at += 1) {
+        const step = rampIndex(cells[at] ?? Number.NaN, max, colors.heat.length, false);
         ctx.fillStyle = step < 0 ? colors.grid : (colors.heat[step] ?? colors.grid);
         ctx.fillRect(at, 0, 1, 1);
       }
@@ -170,9 +185,7 @@ export function MachinesPane(props: { ws: Workspace }) {
   return (
     <Streamed ws={ws} value={ws.live.byMachine()} has={has}>
       {(answer) => {
-        const max = createMemo(() =>
-          Math.max(0, ...answer().machines.map((machine) => Math.max(0, ...machine.values))),
-        );
+        const max = createMemo(() => highest(answer().machines));
         const unit = () => answer().unit;
         return (
           <div class={styles.list}>

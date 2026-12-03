@@ -50,6 +50,21 @@ function describeCompare(scope: Scope): string {
   return known?.label ?? "Off";
 }
 
+/** Why a comparison came back with nothing to compare against. */
+export function noBaselineWhy(cmp: Compare): string {
+  switch (cmp.kind) {
+    case "previous_version": {
+      return "No earlier version in this window to compare against";
+    }
+    case "rest_of_group": {
+      return "No rest of the fleet to compare against";
+    }
+    default: {
+      return "No baseline to compare against";
+    }
+  }
+}
+
 /** Filters by dimension in the order first added. Services matches any value of a dimension. */
 function byKey(list: readonly Filter[]): [string, string[]][] {
   const out = new Map<string, string[]>();
@@ -313,6 +328,8 @@ const added = (list: readonly Filter[], key: string, value: string) =>
 export function ScopeBar(props: {
   scope: Scope;
   dimensions: FleetDimensions | null;
+  /** Services answered a comparison without a baseline, such as when there is one version. */
+  noBaseline?: boolean;
   set: (next: Partial<Scope>) => void;
 }) {
   let adds: HTMLSpanElement | undefined;
@@ -393,6 +410,11 @@ export function ScopeBar(props: {
             props.set(cmp.kind === "custom" ? { cmp } : { cmp, base: [], baseRange: null })
           }
         />
+        <Show when={props.noBaseline && props.scope.cmp.kind !== "none"}>
+          <span class={styles.hint} role="status" data-no-baseline>
+            {noBaselineWhy(props.scope.cmp)}
+          </span>
+        </Show>
       </div>
       <Show when={props.scope.cmp.kind === "custom" && !folded()}>
         <div class={styles.scope} role="group" aria-label="Baseline">

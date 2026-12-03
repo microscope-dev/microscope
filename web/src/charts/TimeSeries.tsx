@@ -26,6 +26,8 @@ export interface TimeSeriesProps {
   label: string;
   series: readonly Series[];
   xAxis?: XAxis;
+  /** Everything there is to show; the data's own extent when absent. */
+  domain?: View | null;
   /** The zoomed window; null shows everything. Pass with onView to keep it in the URL. */
   view?: View | null;
   onView?: (view: View | null) => void;
@@ -46,7 +48,7 @@ export function TimeSeries(props: TimeSeriesProps) {
   const me = {};
   const describedBy = uniqueId("chart-summary");
   const axis = () => props.xAxis ?? "time";
-  const full = createMemo(() => extentOf(props.series));
+  const full = createMemo(() => props.domain ?? extentOf(props.series));
 
   const [size, setSize] = createSignal({ width: 0, height: 0 });
   const [hover, setHover] = createSignal<number | null>(null);
@@ -108,6 +110,8 @@ export function TimeSeries(props: TimeSeriesProps) {
     });
     setLeft(plot.left / dpr);
     canvas.dataset.drawn = String(Number(canvas.dataset.drawn ?? 0) + 1);
+    // What the x axis spans, for tests.
+    canvas.dataset.view = `${shown.x0} ${shown.x1}`;
   };
 
   createEffect(

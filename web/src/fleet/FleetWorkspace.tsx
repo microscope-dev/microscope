@@ -7,7 +7,7 @@ import { useWorkspaceChrome } from "../shell/chrome";
 import { toast } from "../ui/Toast";
 import { decode } from "../url";
 import { useQuery } from "../useQuery";
-import { createLive } from "./live";
+import { createLive, describeState, following } from "./live";
 import type { Workspace } from "./panes/common";
 import { FlamePane, FunctionsPane, TreePane } from "./panes/profile";
 import { BreakdownPane, MachinesPane, OverTimePane } from "./panes/time";
@@ -15,7 +15,6 @@ import { layoutForm } from "./saved";
 import { type Saved, useSavedControls } from "./SavedControls";
 import { SCOPE, viewScope } from "./scope";
 import { ScopeBar } from "./ScopeBar";
-import type { StreamState } from "./stream";
 import { PANE, PRESETS, VIEW } from "./view";
 
 import styles from "./fleet.module.css";
@@ -26,29 +25,6 @@ const copyLink = () => {
     () => toast({ message: "Could not copy the link", tone: "err" }),
   );
 };
-
-/** What the stream is doing, in a few words. */
-export function describeState(state: StreamState): string {
-  switch (state.kind) {
-    case "connecting": {
-      return "Connecting…";
-    }
-    case "live": {
-      const machines = state.watchedMachines;
-      return machines > 0 ? `Live · ${machines} machine${machines === 1 ? "" : "s"}` : "Live";
-    }
-    case "reconnecting": {
-      return `Reconnecting in ${Math.ceil(state.delayMs / 1000)}s`;
-    }
-    case "closed": {
-      return state.status === 401
-        ? "Sign in to see the fleet"
-        : state.status === 403
-          ? "You cannot see this fleet"
-          : "Stopped";
-    }
-  }
-}
 
 /**
  * /app/profiler/live: the fleet as it records, sliced by the scope in the URL. A saved
@@ -146,17 +122,22 @@ export function FleetWorkspace(props: { saved?: Saved }) {
       </h1>
       <div class={styles.bar}>
         {controls.bar()}
-        <ScopeBar scope={query()} dimensions={ws.dimensions()} set={setQuery} />
+        <ScopeBar
+          scope={query()}
+          dimensions={ws.dimensions()}
+          noBaseline={live.flame()?.tree.baseWeight === null}
+          set={setQuery}
+        />
         <output
           data-stream
           class={[
             styles.status,
-            state().kind === "live" ? styles.live : "",
+            following(state(), query()) ? styles.live : "",
             state().kind === "reconnecting" ? styles.trouble : "",
           ]}
           aria-live="polite"
         >
-          {describeState(state())}
+          {describeState(state(), query())}
         </output>
       </div>
       <DockView dock={dock} label="Live fleet panes" />

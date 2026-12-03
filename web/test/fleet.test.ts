@@ -6,7 +6,17 @@ import { describe, expect, test } from "vitest";
 
 import { FleetClient, type WorkerLike } from "../src/fleet/client";
 import { decodeColumns } from "../src/fleet/columns";
-import { answerOf, closeSteps, buffersOf, formatValue, type QueryKind } from "../src/fleet/model";
+import { describeState, following } from "../src/fleet/live";
+import {
+  answerOf,
+  closeSteps,
+  buffersOf,
+  formatValue,
+  highest,
+  poolMax,
+  type QueryKind,
+  windowOf,
+} from "../src/fleet/model";
 import { SseParser } from "../src/fleet/sse";
 import { followStream, type StreamMessage } from "../src/fleet/stream";
 
@@ -325,6 +335,62 @@ describe("over time", () => {
     expect(closeSteps([], [], 60e9).xs).toHaveLength(0);
   });
 
+  test("the machines' shared scale survives a 90-day window and missing buckets", () => {
+    // A minute a bucket for 90 days is more arguments than a spread call can take.
+    const long = new Float64Array(90 * 24 * 60).fill(1);
+    long[77] = 9;
+    expect(highest([{ values: long }, { values: [2, Number.NaN, 3] }])).toBe(9);
+    expect(highest([{ values: [Number.NaN] }])).toBe(0);
+    expect(highest([])).toBe(0);
+  });
+
+  test("a strip folds to its width and keeps each cell's peak", () => {
+    expect([...poolMax([1, 5, 2, 0, Number.NaN, Number.NaN, 3, 1], 4)]).toStrictEqual([
+      5,
+      2,
+      Number.NaN,
+      3,
+    ]);
+    expect([...poolMax([1, 2], 10)]).toStrictEqual([1, 2]);
+    expect(poolMax([], 10)).toHaveLength(1);
+    fc.assert(
+      fc.property(
+        fc.array(fc.oneof(fc.double({ min: 0, max: 1e9 }), fc.constant(Number.NaN)), {
+          minLength: 1,
+          maxLength: 300,
+        }),
+        fc.integer({ min: 1, max: 400 }),
+        (values, columns) => {
+          const cells = poolMax(values, columns);
+          expect(cells.length).toBe(Math.min(values.length, columns));
+          const finite = values.filter((each) => Number.isFinite(each));
+          const top = finite.length > 0 ? Math.max(...finite) : Number.NaN;
+          const pooled = [...cells].filter((each) => Number.isFinite(each));
+          expect(pooled.length > 0 ? Math.max(...pooled) : Number.NaN).toBe(top);
+        },
+      ),
+    );
+  });
+
+  test("the axis spans the chosen window, ending when services answered", () => {
+    const answered = 1_800_000_000_000 * 1e6;
+    expect(windowOf({ kind: "relative", seconds: 900 }, answered)).toStrictEqual({
+      x0: 1_800_000_000_000 - 900_000,
+      x1: 1_800_000_000_000,
+    });
+    expect(windowOf({ kind: "relative", seconds: 3_600 }, answered).x0).toBe(
+      1_800_000_000_000 - 3_600_000,
+    );
+    // Services' shortest window is a minute.
+    expect(windowOf({ kind: "relative", seconds: 10 }, answered).x0).toBe(
+      1_800_000_000_000 - 60_000,
+    );
+    expect(windowOf({ kind: "absolute", startMs: 5, endMs: 9 }, null)).toStrictEqual({
+      x0: 5,
+      x1: 9,
+    });
+  });
+
   test("fractions of a core do not round to nothing", () => {
     expect(formatValue(0.001_239_6, "cores")).toBe("0.00124 cores");
     expect(formatValue(2e6, "nanoseconds")).toBe("2 ms");
@@ -357,4 +423,19 @@ describe("fleet client", () => {
       expect(seen).toMatchObject([{ type: "state", state: { kind: "closed", status: 0 } }]);
     },
   );
+});
+
+describe("stream status", () => {
+  const live = { kind: "live", watchedMachines: 2, newestDataNs: null, serverTimeNs: 1 } as const;
+  const hour = { kind: "relative", seconds: 3_600 } as const;
+
+  test("only a relative window that refreshes says Live", () => {
+    expect(describeState(live, { range: hour, refresh: "1m" })).toBe("Live · 2 machines");
+    expect(following(live, { range: hour, refresh: "1m" })).toBe(true);
+    expect(describeState(live, { range: hour, refresh: "off" })).toBe("Not refreshing");
+    expect(following(live, { range: hour, refresh: "off" })).toBe(false);
+    const fixed = { kind: "absolute", startMs: 1, endMs: 2 } as const;
+    expect(describeState(live, { range: fixed, refresh: "1m" })).toBe("Fixed window");
+    expect(following(live, { range: fixed, refresh: "1m" })).toBe(false);
+  });
 });

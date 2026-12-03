@@ -215,3 +215,66 @@ test("the workspace is accessible at desktop and phone, and says filters on one 
     await fleet.stop();
   }
 });
+
+/** The span the Over Time axis draws, in milliseconds since the epoch. */
+async function axis(page: Page): Promise<{ x0: number; x1: number }> {
+  const chart = page.getByRole("application", { name: "Fleet over time" });
+  await expect(chart).toHaveAttribute("data-view", /^\S+ \S+$/u);
+  const [x0 = 0, x1 = 0] = ((await chart.getAttribute("data-view")) ?? "").split(" ").map(Number);
+  return { x0, x1 };
+}
+
+/** The axis covers the whole window, give or take the minute buckets at either end. */
+async function spans(page: Page, minutes: number) {
+  await expect
+    .poll(async () => {
+      const { x0, x1 } = await axis(page);
+      return Math.round((x1 - x0) / 60_000);
+    })
+    .toBeGreaterThanOrEqual(minutes);
+  const { x0, x1 } = await axis(page);
+  expect(x1 - x0).toBeLessThanOrEqual((minutes + 2) * 60_000);
+  expect(Math.abs(Date.now() - x1)).toBeLessThan(2 * 60_000);
+}
+
+test("Over Time spans the chosen window, a still window does not say Live, and a missing baseline is named", async ({
+  page,
+  auth,
+}) => {
+  const fleet = await recordingFleet(page, auth);
+  // Nothing the page asks for on the way should fail, so nothing lands in the console.
+  const failed: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error") {
+      failed.push(message.text());
+    }
+  });
+  try {
+    await openFleet(page, auth.origin, fleet.org, fleet.hostname);
+    const status = page.locator("output[data-stream]");
+    await expect(status).toHaveText(/^Live/u);
+    // A few minutes of samples still draw against the whole window.
+    await spans(page, 15);
+    await bar(page).getByLabel("Time range").selectOption({ label: "Last hour" });
+    // The last hour is the default, so the URL leaves it out.
+    await expect(page).not.toHaveURL(/range=/u);
+    await spans(page, 60);
+
+    // One version only, so there is nothing earlier to compare against.
+    await bar(page).getByLabel("Compare").selectOption({ label: "Previous version" });
+    await expect(bar(page).getByRole("status")).toHaveText(
+      "No earlier version in this window to compare against",
+    );
+
+    await page.goto(`${auth.origin}/app/profiler/live?org=${fleet.org}&range=1h&refresh=off`);
+    await expect(
+      machines(page).getByRole("button", { name: new RegExp(fleet.hostname, "u") }),
+    ).toBeVisible({ timeout: 30_000 });
+    await expect(status).toHaveText("Not refreshing");
+    await page.goto(`${auth.origin}/app?owner=${fleet.org}`);
+    await expect(page.getByRole("region", { name: "Fleet" })).toContainText("1 machine online");
+    expect(failed).toStrictEqual([]);
+  } finally {
+    await fleet.stop();
+  }
+});
