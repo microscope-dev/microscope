@@ -263,6 +263,9 @@ function flameOf(body: Record<string, unknown>, numbers: Numbers): FleetFlame {
     }
     return value;
   };
+  // A baseline is optional, but when it is there it covers every node.
+  const maybe = (value: Float64Array | null, name: string) =>
+    value === null ? null : column(value, name);
   const tree: CallTree = {
     count,
     own: column(numbers.floats("own"), "own"),
@@ -271,8 +274,8 @@ function flameOf(body: Record<string, unknown>, numbers: Numbers): FleetFlame {
     depth: column(numbers.ints("depth"), "depth"),
     keys,
     weight: need(num, body.weight, "weight"),
-    baseOwn: numbers.floats("baseOwn"),
-    baseTotal: numbers.floats("baseTotal"),
+    baseOwn: maybe(numbers.floats("baseOwn"), "baseOwn"),
+    baseTotal: maybe(numbers.floats("baseTotal"), "baseTotal"),
     baseWeight: need(nullable(num), body.baseWeight ?? null, "baseWeight"),
   };
   for (const key of tree.key) {

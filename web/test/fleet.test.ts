@@ -108,6 +108,8 @@ describe("columnar answers", () => {
     const flame = json("flame") as Record<string, unknown>;
     expect(() => answerOf("flame", { ...flame, key: [0, 1, 1, 9] })).toThrow("key 9");
     expect(() => answerOf("flame", { ...flame, depth: [0, 1] })).toThrow("depth");
+    expect(() => answerOf("flame", { ...flame, baseOwn: [1, 2] })).toThrow("baseOwn");
+    expect(() => answerOf("flame", { ...flame, baseTotal: [1, 2, 3, 4, 5] })).toThrow("baseTotal");
     const over = json("over-time") as Record<string, unknown>;
     expect(() => answerOf("over_time", { ...over, timestampsNs: [1] })).toThrow("values for 1");
   });
