@@ -188,6 +188,8 @@ const style = HighlightStyle.define([
   { tag: [tags.meta, tags.processingInstruction], color: "var(--ink-muted)" },
 ]);
 
+const FOCUS_RING = { outline: "2px solid var(--focus-ring)", outlineOffset: "-2px" };
+
 const theme = EditorView.theme({
   "&": {
     height: "100%",
@@ -198,7 +200,9 @@ const theme = EditorView.theme({
   ".cm-scroller": { fontFamily: "var(--font-mono)", lineHeight: "1.5" },
   ".cm-gutters": { background: "var(--bg-surface)", color: "var(--ink-muted)", border: "none" },
   ".cm-content": { caretColor: "var(--ink-primary)" },
-  "&.cm-focused": { outline: "none" },
+  // :focus-within shows at once; CodeMirror sets .cm-focused a moment after focus moves.
+  "&:focus-within": FOCUS_RING,
+  "&.cm-focused": FOCUS_RING,
   "&.cm-focused .cm-cursor": { borderLeftColor: "var(--ink-primary)" },
   ".cm-activeLine": { background: "transparent" },
   ".ms-pc": { background: "var(--status-warn-bg)", boxShadow: "inset 3px 0 var(--status-warn)" },
