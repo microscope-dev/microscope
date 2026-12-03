@@ -1,8 +1,9 @@
 import type { Page, Route } from "@playwright/test";
 
-import { expect, test } from "./accounts";
+import { expect, signedIn, test } from "./accounts";
 import { recordingFleet } from "./fleet";
-import { expectAccessible, skipServices } from "./support";
+import { orgByApi, someoneElse } from "./orgs";
+import { expectAccessible, skipServices, unique } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
@@ -114,13 +115,28 @@ test("a stream that answers 500 recovers once services does", async ({ page, aut
   }
 });
 
-test("someone outside the org is told so and not retried forever", async ({ page, auth }) => {
-  const fleet = await recordingFleet(page, auth);
+test("someone outside the org is told so in every pane, and someone signed out signs in", async ({
+  page,
+  auth,
+  browser,
+}) => {
+  await signedIn(page, auth);
+  const org = await orgByApi(page, auth, unique("Closed "));
+  const stranger = await someoneElse(browser, auth);
   try {
-    await page.context().clearCookies();
-    await page.goto(`${auth.origin}/app/profiler/live?org=${fleet.org}`);
-    await expect(status(page)).toHaveText("Sign in to see the fleet");
+    await stranger.page.goto(`${auth.origin}/app/profiler/live?org=${org}`);
+    await expect(status(stranger.page)).toHaveText("Stopped");
+    const why = stranger.page.getByText(
+      "There is no such fleet, or you are not in its organization.",
+    );
+    await expect(why.first()).toBeVisible();
+    await expect(stranger.page.getByText("Waiting for the fleet…")).toHaveCount(0);
+    await expectAccessible(stranger.page);
   } finally {
-    await fleet.stop();
+    await stranger.close();
   }
+
+  await page.context().clearCookies();
+  await page.goto(`${auth.origin}/app/profiler/live?org=${org}`);
+  await expect(page).toHaveURL(/\/app\/login\?next=%2Fapp%2Fprofiler%2Flive/u);
 });

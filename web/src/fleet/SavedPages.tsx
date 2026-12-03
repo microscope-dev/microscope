@@ -168,6 +168,15 @@ function SessionView(props: { id: number }) {
   );
 }
 
+/** /app/profiler/live */
+export function LivePage() {
+  return (
+    <SignedIn>
+      <FleetWorkspace />
+    </SignedIn>
+  );
+}
+
 /** /app/profiler/dashboards/:id */
 export function DashboardPage() {
   const params = useParams<{ id: string }>();

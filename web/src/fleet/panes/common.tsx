@@ -61,16 +61,55 @@ function EmptyWindow(props: { ws: Workspace }) {
   );
 }
 
-/** A pane body that waits for its first answer and says when the window is empty. */
+/** Why services stopped the stream for good, in a sentence. */
+export function stoppedWhy(status: number): string {
+  switch (status) {
+    case 0: {
+      return "The page stopped talking to services. Reload it to try again.";
+    }
+    case 401: {
+      return "Sign in again to see the fleet.";
+    }
+    case 403: {
+      return "You cannot see this fleet. Ask an owner of the organization for access.";
+    }
+    case 404: {
+      return "There is no such fleet, or you are not in its organization.";
+    }
+    default: {
+      return "Services would not stream this scope.";
+    }
+  }
+}
+
+/**
+ * A pane body that waits for its first answer and says when the window is empty, or why no
+ * answer will come.
+ */
 export function Streamed<T>(props: {
   ws: Workspace;
   value: T | null;
   has: (value: T) => boolean;
   children: (value: () => T) => JSX.Element;
 }) {
+  const stopped = () => {
+    const state = props.ws.live.state();
+    return state.kind === "closed" ? state : null;
+  };
   return (
     <div class={styles.pane}>
-      <Show when={props.value} fallback={<p class={styles.note}>Waiting for the fleet…</p>}>
+      <Show
+        when={props.value}
+        fallback={
+          <Show when={stopped()} fallback={<p class={styles.note}>Waiting for the fleet…</p>}>
+            {(state) => (
+              <EmptyState title="Not streaming">
+                <p>{stoppedWhy(state().status)}</p>
+              </EmptyState>
+            )}
+          </Show>
+        }
+      >
         {(value) => (
           <Show when={props.has(value())} fallback={<EmptyWindow ws={props.ws} />}>
             {props.children(value)}
