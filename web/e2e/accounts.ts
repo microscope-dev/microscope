@@ -367,8 +367,9 @@ export const test = cloudTest.extend<Record<never, never>, { auth: AuthApp }>({
       const app = await authApp([
         "--remote-debug-idle-secs",
         "8",
+        // A loaded browser can take over a second to open the session's first tab.
         "--remote-debug-grace-secs",
-        "1",
+        "3",
         "--remote-debug-silence-secs",
         "2",
       ]);

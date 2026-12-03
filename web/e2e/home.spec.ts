@@ -84,7 +84,7 @@ test("Home links to the running debug session, the fleet, and recent sessions", 
     });
     expect(started.status(), await started.text()).toBe(201);
     const debug = ((await started.json()) as { id: number }).id;
-    // Test services detach a second after a session's last page goes, so one stays open.
+    // Test services detach seconds after a session's last page goes, so one stays open.
     const tab = await page.context().newPage();
     await tab.goto(`${auth.origin}/app/debug/s/${debug}`);
     await expect(tab.getByRole("region", { name: "Remote session" })).toBeVisible();
