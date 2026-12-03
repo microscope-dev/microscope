@@ -7,7 +7,13 @@ import { Heatmap } from "../src/charts/Heatmap";
 import { drawHeatmap, type HeatGrid, hitHeatmap } from "../src/charts/heatmap";
 import { chartColors } from "../src/charts/theme";
 import { buildLane, type Lane, type Span } from "../src/charts/timeline/data";
-import { drawTimeline, hitTimeline } from "../src/charts/timeline/render";
+import {
+  AXIS,
+  drawTimeline,
+  fitLabel,
+  gutterFor,
+  hitTimeline,
+} from "../src/charts/timeline/render";
 import { Timeline } from "../src/charts/timeline/Timeline";
 import type { View } from "../src/charts/timeseries";
 import { setDensity, setTheme } from "../src/prefs";
@@ -420,6 +426,44 @@ describe("heatmap", () => {
       log: false,
     });
     expect(hitHeatmap(empty, 300, 100, 200, 50)).toBeNull();
+  });
+
+  test("on a phone the label gutter narrows, cuts long labels short, and names them on hover", async () => {
+    await page.viewport(390, 844);
+    const at = (ms: number) => START + ms;
+    const long = "tokio-runtime-worker-12 (4243)";
+    const fixed = [
+      buildLane("main", "main (4242)", [{ start: at(0), end: at(400), name: "serve", kind: 1 }]),
+      buildLane("w1", long, [{ start: at(0), end: at(300), name: "compress", kind: 3 }]),
+    ];
+    render(() => (
+      <div style={{ width: "358px", height: "160px", position: "relative" }}>
+        <Timeline label="Threads" lanes={fixed} />
+      </div>
+    ));
+    await drawn();
+    const timeline = page.getByRole("application", { name: "Threads" });
+    expect(gutterFor(358)).toBeLessThanOrEqual(80);
+    // The spans start right after the narrow gutter.
+    await userEvent.hover(timeline, { position: { x: gutterFor(358) + 4, y: AXIS + 9 } });
+    await expect.element(page.getByText("serve", { exact: true })).toBeInTheDocument();
+
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) {
+      throw new Error("no 2d context");
+    }
+    ctx.font = "11px 'IBM Plex Sans'";
+    const room = gutterFor(358) - 10;
+    const cut = fitLabel(ctx, long, room);
+    expect(cut.endsWith("…")).toBe(true);
+    expect(ctx.measureText(cut).width).toBeLessThanOrEqual(room);
+    expect(fitLabel(ctx, "main", room)).toBe("main");
+
+    // The whole label is a hover away, and in what a screen reader reads.
+    await userEvent.hover(timeline, { position: { x: 10, y: AXIS + 18 + 1 + 9 } });
+    await expect.element(page.getByText(long, { exact: true })).toBeInTheDocument();
+    const help = (timeline.element() as HTMLElement).getAttribute("aria-describedby") ?? "";
+    expect(document.querySelector(`#${CSS.escape(help)}`)?.textContent).toContain(long);
   });
 
   test("matches the timeline lanes golden in light and dark", async () => {

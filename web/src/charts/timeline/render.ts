@@ -4,9 +4,50 @@ import type { ChartColors } from "../theme";
 import type { View } from "../timeseries";
 import { firstEndingAfter, type Lane } from "./data";
 
-/** The lane label gutter and time axis, in CSS pixels. */
-export const GUTTER = 120;
+/** The time axis's height, in CSS pixels. */
 export const AXIS = 20;
+
+/** The lane label gutter's width in CSS pixels, narrower on a phone so the spans keep room. */
+export function gutterFor(cssWidth: number): number {
+  return cssWidth < 480 ? 72 : 120;
+}
+
+/** `text`, cut short with an ellipsis to fit `width` in the context's font. */
+export function fitLabel(ctx: CanvasRenderingContext2D, text: string, width: number): string {
+  if (ctx.measureText(text).width <= width) {
+    return text;
+  }
+  let lo = 0;
+  let hi = text.length;
+  // The longest prefix that fits with its ellipsis.
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (ctx.measureText(`${text.slice(0, mid)}…`).width <= width) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo === 0 ? "" : `${text.slice(0, lo)}…`;
+}
+
+/** The lane at a CSS y on the canvas, or -1. */
+export function laneAt(
+  lanes: readonly Lane[],
+  rowHeight: number,
+  scroll: number,
+  cssY: number,
+): number {
+  if (cssY < AXIS) {
+    return -1;
+  }
+  const { tops } = laneTops(lanes, rowHeight);
+  const y = cssY + scroll;
+  return lanes.findIndex((lane, index) => {
+    const top = tops[index] ?? 0;
+    return y >= top && y < top + Math.max(1, lane.rows.length) * rowHeight;
+  });
+}
 
 export interface TimelineFrame {
   width: number;
@@ -42,7 +83,7 @@ const MERGE = 2;
 
 export function drawTimeline(ctx: CanvasRenderingContext2D, frame: TimelineFrame): void {
   const { dpr, colors, view } = frame;
-  const gutter = Math.round(GUTTER * dpr);
+  const gutter = Math.round(gutterFor(frame.width / dpr) * dpr);
   const axis = Math.round(AXIS * dpr);
   const width = Math.max(1, frame.width - gutter);
   const scale = width / (view.x1 - view.x0);
@@ -70,7 +111,8 @@ export function drawTimeline(ctx: CanvasRenderingContext2D, frame: TimelineFrame
     ctx.fillRect(0, top + laneH, frame.width, gap);
     ctx.fillStyle = colors.ink;
     ctx.textAlign = "left";
-    ctx.fillText(lane.label, Math.round(6 * dpr), top + rowH / 2, gutter - Math.round(10 * dpr));
+    const label = fitLabel(ctx, lane.label, gutter - Math.round(10 * dpr));
+    ctx.fillText(label, Math.round(6 * dpr), top + rowH / 2);
 
     for (const [depth, row] of lane.rows.entries()) {
       drawRow(ctx, frame, lane, row, { y: top + depth * rowH, gutter, width, scale, rowH, gap });
@@ -148,12 +190,13 @@ export function hitTimeline(
   cssX: number,
   cssY: number,
 ): { lane: number; span: number } | null {
-  if (cssX < GUTTER || cssY < AXIS) {
+  const gutter = gutterFor(cssWidth);
+  if (cssX < gutter || cssY < AXIS) {
     return null;
   }
   const { tops } = laneTops(lanes, rowHeight);
   const y = cssY + scroll;
-  const x = view.x0 + ((cssX - GUTTER) / Math.max(1, cssWidth - GUTTER)) * (view.x1 - view.x0);
+  const x = view.x0 + ((cssX - gutter) / Math.max(1, cssWidth - gutter)) * (view.x1 - view.x0);
   for (const [index, lane] of lanes.entries()) {
     const top = tops[index] ?? 0;
     const depth = Math.floor((y - top) / rowHeight);
@@ -165,7 +208,7 @@ export function hitTimeline(
       return null;
     }
     // Thin spans are hard to hit; accept a pointer within 2px of one.
-    const slack = (2 / Math.max(1, cssWidth - GUTTER)) * (view.x1 - view.x0);
+    const slack = (2 / Math.max(1, cssWidth - gutter)) * (view.x1 - view.x0);
     const at = row[firstEndingAfter(lane, row, x - slack)];
     return at !== undefined && (lane.start[at] ?? 0) <= x + slack
       ? { lane: index, span: at }

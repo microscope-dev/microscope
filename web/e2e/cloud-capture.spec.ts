@@ -38,7 +38,7 @@ async function snapshot(page: Page) {
   await expect(page.getByRole("grid", { name: "Syscall log" }).getByRole("row")).not.toHaveCount(0);
   const syscalls = await rowsOf(page, "Syscalls");
   const log = await rowsOf(page, "Syscall log");
-  const lanes = await page.getByText(/^\d+ lanes\./u).innerText();
+  const lanes = await page.getByText(/^\d+ lanes: /u).innerText();
 
   await menus.getByRole("button", { name: "View" }).click();
   await page.getByRole("menuitem", { name: "Layout: Overview" }).click();

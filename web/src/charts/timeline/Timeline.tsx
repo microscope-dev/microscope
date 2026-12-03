@@ -7,7 +7,7 @@ import { formatTime, timeStep } from "../scale";
 import { chartColors, themeVersion } from "../theme";
 import type { View } from "../timeseries";
 import { extentOfLanes, type Lane } from "./data";
-import { AXIS, drawTimeline, GUTTER, hitTimeline, laneTops } from "./render";
+import { AXIS, drawTimeline, gutterFor, hitTimeline, laneAt, laneTops } from "./render";
 
 import styles from "../charts.module.css";
 
@@ -38,14 +38,16 @@ export function Timeline(props: TimelineProps) {
   const [size, setSize] = createSignal({ width: 0, height: 0 });
   const [scroll, setScroll] = createSignal(0);
   const [hover, setHover] = createSignal<{ lane: number; span: number } | null>(null);
+  // A lane whose label the pointer is on, since a narrow gutter cuts long labels short.
+  const [labelHover, setLabelHover] = createSignal(-1);
   const [pointer, setPointer] = createSignal({ x: 0, y: 0 });
 
   const zoomer = createXZoom({
     full,
     view: () => props.view,
     onView: () => props.onView,
-    plotLeft: () => GUTTER,
-    plotWidth: () => Math.max(1, size().width - GUTTER),
+    plotLeft: () => gutterFor(size().width),
+    plotWidth: () => Math.max(1, size().width - gutterFor(size().width)),
     onHover: () => {},
     onBrush: () => props.onSelect,
   });
@@ -127,9 +129,14 @@ export function Timeline(props: TimelineProps) {
     const y = event.clientY - box.top;
     setPointer({ x, y });
     setHover(hitTimeline(props.lanes, view, size().width, rowHeight(), scroll(), x, y));
+    setLabelHover(x < gutterFor(size().width) ? laneAt(props.lanes, rowHeight(), scroll(), y) : -1);
   };
 
   const tooltip = createMemo(() => {
+    const named = props.lanes[labelHover()];
+    if (named) {
+      return { name: named.label, detail: "Lane" };
+    }
     const hit = hover();
     const lane = hit ? props.lanes[hit.lane] : undefined;
     const view = zoomer.view();
@@ -199,14 +206,17 @@ export function Timeline(props: TimelineProps) {
             data-zoomed={zoomer.committed() ? "" : undefined}
             {...zoomer.handlers}
             onPointerMove={onMove}
-            onPointerLeave={() => setHover(null)}
+            onPointerLeave={() => {
+              setHover(null);
+              setLabelHover(-1);
+            }}
             onDblClick={() => zoomer.setView(null)}
             onKeyDown={onKey}
           />
         </div>
       </div>
       <p id={describedBy} class="visually-hidden">
-        {`${props.lanes.length} lanes. Plus and minus zoom, arrows pan, 0 resets, Escape clears the selection.`}
+        {`${props.lanes.length} lanes: ${props.lanes.map((lane) => lane.label).join(", ")}. Plus and minus zoom, arrows pan, 0 resets, Escape clears the selection.`}
       </p>
       <Show when={tooltip()}>
         {(tip) => (
