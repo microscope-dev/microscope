@@ -192,27 +192,30 @@ async fn apply(
 /// Sends one page's frames up the tunnel until the hub drops the page.
 async fn forward(page: u32, mut frames: mpsc::Receiver<Frame>, ups: mpsc::Sender<Up>) {
     while let Some(frame) = frames.recv().await {
-        let up = match frame {
-            Frame::Text(text) => Up::Text {
-                page,
-                text: text.into_bytes(),
-            },
-            Frame::Binary(bytes) if bytes.len() > MAX_RECORD => {
-                // Its response still arrives and names the bytes, so the request times out on
-                // the page instead of hanging; this says why.
-                let notice = json!({"type": "event", "event": "microscope/notice", "body": {
-                    "level": "error",
-                    "message": "an answer was too big to send through the server",
-                }});
-                Up::Text {
-                    page,
-                    text: notice.to_string().into_bytes(),
-                }
-            }
-            Frame::Binary(bytes) => Up::Binary { page, bytes },
-        };
-        if ups.send(up).await.is_err() {
+        if ups.send(record(page, frame)).await.is_err() {
             return;
+        }
+    }
+}
+
+/// The record one frame goes up as. One too big for the wire becomes a notice instead.
+fn record(page: u32, frame: Frame) -> Up {
+    match frame {
+        Frame::Text(text) if text.len() <= MAX_RECORD => Up::Text {
+            page,
+            text: text.into_bytes(),
+        },
+        Frame::Binary(bytes) if bytes.len() <= MAX_RECORD => Up::Binary { page, bytes },
+        // The request times out on the page instead of hanging; this says why.
+        Frame::Text(_) | Frame::Binary(_) => {
+            let notice = json!({"type": "event", "event": "microscope/notice", "body": {
+                "level": "error",
+                "message": "an answer was too big to send through the server",
+            }});
+            Up::Text {
+                page,
+                text: notice.to_string().into_bytes(),
+            }
         }
     }
 }
@@ -277,5 +280,29 @@ fn download(tunnel: &Tunnel, stop: &AtomicBool, downs: &mpsc::Sender<Result<Vec<
         if sent.is_err() {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_too_big_for_the_wire_goes_up_as_a_notice() {
+        let huge = MAX_RECORD + 1;
+        for frame in [Frame::Text("x".repeat(huge)), Frame::Binary(vec![0; huge])] {
+            let Up::Text { page: 7, text } = record(7, frame) else {
+                panic!("not a text record for page 7");
+            };
+            let notice: Value = serde_json::from_slice(&text).expect("JSON");
+            assert_eq!(notice["event"], "microscope/notice");
+            // Encoding asserts the limit, so this would panic for the original frame.
+            let _ = microscope::agent::debug::wire::encode_up(&[Up::Text { page: 7, text }]);
+        }
+
+        let fits = "y".repeat(MAX_RECORD);
+        assert!(
+            matches!(record(1, Frame::Text(fits)), Up::Text { text, .. } if text.len() == MAX_RECORD)
+        );
     }
 }
