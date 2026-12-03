@@ -116,6 +116,14 @@ export function xStep(axis: XAxis, span: number, cssWidth: number): number {
   return axis === "time" ? timeStep(span, target) : niceStep(span, target);
 }
 
+/**
+ * How many y labels to aim for: one per 40 CSS px of plot, but no more than 8, so a tall pane
+ * reads as a few round values rather than a ruler.
+ */
+export function yTarget(cssHeight: number): number {
+  return Math.min(8, Math.max(2, Math.floor(cssHeight / 40)));
+}
+
 /** Draws a time series chart and returns where its plot area ended up. */
 export function drawTimeSeries(ctx: CanvasRenderingContext2D, frame: Frame): Plot {
   const { dpr, colors } = frame;
@@ -148,11 +156,11 @@ export function drawTimeSeries(ctx: CanvasRenderingContext2D, frame: Frame): Plo
     lo = Math.min(lo, frame.yMin);
     hi = Math.max(hi, frame.yMin);
   }
-  const yTarget = Math.max(2, Math.floor(height / dpr / 40));
-  const [y0, y1] = niceDomain(lo, hi, yTarget);
+  const target = yTarget(height / dpr);
+  const [y0, y1] = niceDomain(lo, hi, target);
   const formatY = frame.formatY ?? formatNumber;
   ctx.font = `${Math.round(11 * dpr)}px ${colors.font}`;
-  const yLabels = niceTicks(y0, y1, yTarget).map((tick) => ({ tick, label: formatY(tick) }));
+  const yLabels = niceTicks(y0, y1, target).map((tick) => ({ tick, label: formatY(tick) }));
   // The gutter grows to fit the widest label, so a label such as "0.5 cores" is never cut.
   const widest = Math.max(0, ...yLabels.map((each) => ctx.measureText(each.label).width));
   const left = Math.max(least, Math.ceil(widest) + Math.round(10 * dpr));
