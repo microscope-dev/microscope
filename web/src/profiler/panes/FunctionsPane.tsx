@@ -49,6 +49,63 @@ export function functionRows(answer: FunctionsAnswer, search: string): FunctionR
     .toSorted((a, b) => b.own - a.own || b.total - a.total || a.name.localeCompare(b.name));
 }
 
+/** The table's columns; a comparison adds each function's change in share. */
+export function functionColumns(
+  answer: FunctionsAnswer | null,
+  unit: string,
+): Column<FunctionRow>[] {
+  const whole = answer?.weight ?? 0;
+  const weight = (value: number | string | null) => formatWeight(Number(value), unit);
+  const share = (value: number | string | null) => percent(Number(value), whole);
+  return [
+    { id: "name", label: "Function", value: (row) => row.name, width: "minmax(120px, 3fr)" },
+    {
+      id: "self",
+      label: "Self",
+      value: (row) => row.own,
+      format: weight,
+      align: "end",
+      width: NUMBER,
+    },
+    {
+      id: "self-share",
+      label: "Self %",
+      value: (row) => row.own,
+      format: share,
+      align: "end",
+      width: NUMBER,
+    },
+    {
+      id: "total",
+      label: "Total",
+      value: (row) => row.total,
+      format: weight,
+      align: "end",
+      width: NUMBER,
+    },
+    {
+      id: "total-share",
+      label: "Total %",
+      value: (row) => row.total,
+      format: share,
+      align: "end",
+      width: NUMBER,
+    },
+    ...(answer?.base
+      ? [
+          {
+            id: "change",
+            label: "Change",
+            value: (row: FunctionRow) => row.change,
+            format: (value: number | string | null) => formatChange(Number(value)),
+            align: "end" as const,
+            width: NUMBER,
+          },
+        ]
+      : []),
+  ];
+}
+
 /** Top Functions: a sortable table; opening a row shows its callers and callees below it. */
 export function FunctionsPane(props: { session: Session }) {
   const session = props.session;
@@ -61,60 +118,10 @@ export function FunctionsPane(props: { session: Session }) {
         .then((answer) => answer.value),
   );
   const unit = () => session.shown().capture.summary.unit;
-  const weight = (value: number | string | null) => formatWeight(Number(value), unit());
 
-  const columns = createMemo((): Column<FunctionRow>[] => {
+  const columns = createMemo(() => {
     const now = state();
-    const answer = now.kind === "ready" ? now.value : now.last;
-    const whole = answer?.weight ?? 0;
-    const share = (value: number | string | null) => percent(Number(value), whole);
-    return [
-      { id: "name", label: "Function", value: (row) => row.name, width: "minmax(120px, 3fr)" },
-      {
-        id: "self",
-        label: "Self",
-        value: (row) => row.own,
-        format: weight,
-        align: "end",
-        width: NUMBER,
-      },
-      {
-        id: "self-share",
-        label: "Self %",
-        value: (row) => row.own,
-        format: share,
-        align: "end",
-        width: NUMBER,
-      },
-      {
-        id: "total",
-        label: "Total",
-        value: (row) => row.total,
-        format: weight,
-        align: "end",
-        width: NUMBER,
-      },
-      {
-        id: "total-share",
-        label: "Total %",
-        value: (row) => row.total,
-        format: share,
-        align: "end",
-        width: NUMBER,
-      },
-      ...(answer?.base
-        ? [
-            {
-              id: "change",
-              label: "Change",
-              value: (row: FunctionRow) => row.change,
-              format: (value: number | string | null) => formatChange(Number(value)),
-              align: "end" as const,
-              width: NUMBER,
-            },
-          ]
-        : []),
-    ];
+    return functionColumns(now.kind === "ready" ? now.value : now.last, unit());
   });
 
   return (
