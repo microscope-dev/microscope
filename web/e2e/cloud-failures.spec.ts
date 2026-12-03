@@ -73,3 +73,32 @@ test("a rate-limited login code says how long to wait, and works after", async (
   await expect(page).toHaveURL(`${auth.origin}/app/machines`);
   expect(errors()).toEqual([]);
 });
+
+test("a session that expires mid-use sends to sign in, and back to the same page", async ({
+  page,
+  auth,
+}) => {
+  const errors = await watchErrors(page);
+  const who = await confirmedAccount(page, auth);
+  await page.goto(`${auth.origin}/app/login?next=%2Fapp%2Fmachines`);
+  await signIn(page, who);
+  await page
+    .getByLabel("Code from the email")
+    .fill(codeIn(await auth.mail.next(who.email, /login code/u)));
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("No machines yet")).toBeVisible();
+
+  // The cookie expires while the page is open; the next page's requests are refused.
+  await page.context().clearCookies();
+  await page.getByRole("link", { name: "Enrollment keys" }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/login?next=%2Fapp%2Fmachines%2Fkeys`);
+
+  await signIn(page, who);
+  await page
+    .getByLabel("Code from the email")
+    .fill(codeIn(await auth.mail.next(who.email, /login code/u)));
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page).toHaveURL(`${auth.origin}/app/machines/keys`);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(errors()).toEqual([]);
+});

@@ -42,6 +42,14 @@ export async function failure(response: Response, label: string): Promise<ApiErr
   );
 }
 
+const unauthorized = new Set<() => void>();
+
+/** Hears every 401, so the app notices a session that ended while a page was open. */
+export function onUnauthorized(listener: () => void): () => void {
+  unauthorized.add(listener);
+  return () => unauthorized.delete(listener);
+}
+
 /** Fetches JSON from the server the page came from. Any non-2xx answer throws an ApiError. */
 export async function getJson(path: string, init?: RequestInit): Promise<unknown> {
   let response: Response;
@@ -56,6 +64,11 @@ export async function getJson(path: string, init?: RequestInit): Promise<unknown
       throw error;
     }
     throw new ApiError(NO_ANSWER, `${init?.method ?? "GET"} ${path}: no answer`);
+  }
+  if (response.status === 401) {
+    for (const listener of unauthorized) {
+      listener();
+    }
   }
   if (!response.ok) {
     throw await failure(response, `${init?.method ?? "GET"} ${path}`);

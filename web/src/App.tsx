@@ -1,6 +1,7 @@
 import { createRouter, type RouterHistory } from "@solidjs/router";
 import { createSignal, onSettled, Show, untrack } from "solid-js";
 
+import { onUnauthorized } from "./api";
 import { createProducts, type Product, ProductsContext } from "./product";
 import { PRODUCTS } from "./products";
 import { appRoutes } from "./routes";
@@ -43,9 +44,22 @@ function Routed(props: {
   };
 
   onSettled(() => {
-    if (!local) {
-      void session.refresh();
+    if (local) {
+      return;
     }
+    void session.refresh();
+    // A 401 while signed in means the session ended, such as when its cookie expired. Asking
+    // again clears the account, so the page's guard sends the person to sign in and back. The
+    // check's own 401 must not start another.
+    let checking = false;
+    return onUnauthorized(() => {
+      if (account() && !checking) {
+        checking = true;
+        void session.refresh().finally(() => {
+          checking = false;
+        });
+      }
+    });
   });
 
   return (
