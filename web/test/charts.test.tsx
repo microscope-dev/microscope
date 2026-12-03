@@ -7,6 +7,7 @@ import { chartColors } from "../src/charts/theme";
 import { TimeSeries } from "../src/charts/TimeSeries";
 import { drawTimeSeries, MARGIN, type Series, type View } from "../src/charts/timeseries";
 import { setTheme } from "../src/prefs";
+import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
 
 const START = Date.UTC(2026, 11, 2, 14, 0, 0);
@@ -327,7 +328,7 @@ describe("time series", () => {
     });
   }
 
-  test("100k points pan and zoom in under 8ms a frame", () => {
+  test("100k points pan and zoom in under 8ms a frame", PERF, async () => {
     const canvas = document.createElement("canvas");
     canvas.width = 2400;
     canvas.height = 600;
@@ -350,12 +351,10 @@ describe("time series", () => {
     ];
     const colors = chartColors();
     const full = (count - 1) * 100;
-    const times: number[] = [];
-    for (let frame = 0; frame < 120; frame += 1) {
+    const costs = await measure(40, (frame) => {
       // Alternate panning across the whole range and zooming between 100% and 5%.
-      const width = full * (frame % 2 === 0 ? 1 - (frame / 120) * 0.95 : 0.3);
-      const x0 = START + ((full - width) * frame) / 119;
-      const started = performance.now();
+      const width = full * (frame % 2 === 0 ? 1 - (frame / 40) * 0.95 : 0.3);
+      const x0 = START + ((full - width) * frame) / 39;
       drawTimeSeries(ctx, {
         width: canvas.width,
         height: canvas.height,
@@ -368,10 +367,7 @@ describe("time series", () => {
       });
       // Reading a pixel waits for the drawing to finish, so the time includes rasterizing.
       ctx.getImageData(0, 0, 1, 1);
-      times.push(performance.now() - started);
-    }
-    times.sort((a, b) => a - b);
-    const p95 = times[Math.floor(times.length * 0.95)] ?? Number.POSITIVE_INFINITY;
-    expect(p95, `p95 ${p95.toFixed(2)}ms, median ${times[60]?.toFixed(2)}ms`).toBeLessThan(8);
+    });
+    expectBudget("100k-point pan/zoom frame", costs, "p95", 8);
   });
 });

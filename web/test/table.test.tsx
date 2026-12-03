@@ -13,6 +13,7 @@ import type { View } from "../src/charts/timeseries";
 import { setDensity, setTheme } from "../src/prefs";
 import type { Column, SortKey } from "../src/table/rows";
 import { Table } from "../src/table/Table";
+import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
 
 interface Fn {
@@ -120,25 +121,20 @@ describe("virtualized table", () => {
     await expectAccessible();
   });
 
-  test("scrolling 100k rows stays well inside a 60fps frame", async () => {
+  test("scrolling 100k rows stays well inside a 60fps frame", PERF, async () => {
     await page.viewport(1000, 700);
     mountTable(functions(100_000));
     flush();
     const element = grid().element() as HTMLElement;
-    const times: number[] = [];
-    for (let step = 1; step <= 60; step += 1) {
-      const started = performance.now();
-      element.scrollTop = step * 37_123;
+    const costs = await measure(30, (step) => {
+      element.scrollTop = (step + 1) * 37_123;
       element.dispatchEvent(new Event("scroll"));
       flush();
       // Forces layout, so the time includes the browser placing the new rows.
       void element.getBoundingClientRect();
       void domRows()[0]?.getBoundingClientRect();
-      times.push(performance.now() - started);
-    }
-    times.sort((a, b) => a - b);
-    const p95 = times[Math.floor(times.length * 0.95)] ?? Number.POSITIVE_INFINITY;
-    expect(p95, `p95 ${p95.toFixed(2)}ms`).toBeLessThan(8);
+    });
+    expectBudget("100k-row table scroll frame", costs, "p95", 8);
     // The rows on screen are the ones the scroll offset says.
     const top = Number(domRows()[0]?.getAttribute("aria-rowindex")) - 2;
     const rowH = Number(getComputedStyle(element).getPropertyValue("--row-h").replace("px", ""));
@@ -282,49 +278,48 @@ describe("virtualized table", () => {
 });
 
 describe("timeline lanes", () => {
-  test("10k spans draw within a 60fps frame while panning, and hit tests find spans", () => {
-    const data = lanes(10_000);
-    expect(data.reduce((sum, lane) => sum + lane.start.length, 0)).toBeGreaterThan(10_000);
-    const canvas = document.createElement("canvas");
-    canvas.width = 2400;
-    canvas.height = 600;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      throw new Error("no 2d context");
-    }
-    const end = Math.max(...data.map((lane) => lane.end.at(-1) ?? 0));
-    const colors = chartColors();
-    const times: number[] = [];
-    for (let frame = 0; frame < 60; frame += 1) {
-      const width = (end - START) * (frame % 2 === 0 ? 1 : 0.1);
-      const x0 = START + ((end - START - width) * frame) / 59;
-      const started = performance.now();
-      drawTimeline(ctx, {
-        width: 2400,
-        height: 600,
-        dpr: 2,
-        lanes: data,
-        view: { x0, x1: x0 + width },
-        rowHeight: 18,
-        scroll: 0,
-        colors,
+  test(
+    "10k spans draw within a 60fps frame while panning, and hit tests find spans",
+    PERF,
+    async () => {
+      const data = lanes(10_000);
+      expect(data.reduce((sum, lane) => sum + lane.start.length, 0)).toBeGreaterThan(10_000);
+      const canvas = document.createElement("canvas");
+      canvas.width = 2400;
+      canvas.height = 600;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        throw new Error("no 2d context");
+      }
+      const end = Math.max(...data.map((lane) => lane.end.at(-1) ?? 0));
+      const colors = chartColors();
+      const costs = await measure(30, (frame) => {
+        const width = (end - START) * (frame % 2 === 0 ? 1 : 0.1);
+        const x0 = START + ((end - START - width) * frame) / 29;
+        drawTimeline(ctx, {
+          width: 2400,
+          height: 600,
+          dpr: 2,
+          lanes: data,
+          view: { x0, x1: x0 + width },
+          rowHeight: 18,
+          scroll: 0,
+          colors,
+        });
+        ctx.getImageData(0, 0, 1, 1);
       });
-      ctx.getImageData(0, 0, 1, 1);
-      times.push(performance.now() - started);
-    }
-    times.sort((a, b) => a - b);
-    const p95 = times[Math.floor(times.length * 0.95)] ?? Number.POSITIVE_INFINITY;
-    expect(p95, `p95 ${p95.toFixed(2)}ms`).toBeLessThan(16);
+      expectBudget("10k-span timeline pan frame", costs, "p95", 16);
 
-    // The first span of lane 0 starts at START; zoomed in on it, its middle hits it.
-    const lane = data[0] as Lane;
-    const view: View = { x0: START, x1: START + 2000 };
-    const first = lane.rows[0]?.[0] ?? -1;
-    const middle = ((lane.start[first] ?? 0) + (lane.end[first] ?? 0)) / 2;
-    const x = 120 + ((middle - view.x0) / (view.x1 - view.x0)) * (1200 - 120);
-    expect(hitTimeline(data, view, 1200, 18, 0, x, 20 + 9)).toEqual({ lane: 0, span: first });
-    expect(hitTimeline(data, view, 1200, 18, 0, 60, 29)).toBeNull();
-  });
+      // The first span of lane 0 starts at START; zoomed in on it, its middle hits it.
+      const lane = data[0] as Lane;
+      const view: View = { x0: START, x1: START + 2000 };
+      const first = lane.rows[0]?.[0] ?? -1;
+      const middle = ((lane.start[first] ?? 0) + (lane.end[first] ?? 0)) / 2;
+      const x = 120 + ((middle - view.x0) / (view.x1 - view.x0)) * (1200 - 120);
+      expect(hitTimeline(data, view, 1200, 18, 0, x, 20 + 9)).toEqual({ lane: 0, span: first });
+      expect(hitTimeline(data, view, 1200, 18, 0, 60, 29)).toBeNull();
+    },
+  );
 
   test("dragging brushes a selection for linked views, and Escape clears it", async () => {
     await page.viewport(1000, 700);

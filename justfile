@@ -249,10 +249,13 @@ wasm:
     mkdir -p web/generated
     cp target/wasm32-unknown-unknown/wasm/microscope_wasm.wasm web/generated/microscope.wasm
 
+[doc("Writes the 10 MB capture the engine Worker benchmark opens, under target/wasm-bench.")]
+wasm-bench-capture:
+    cargo nextest run --cargo-quiet --status-level none --final-status-level none -p microscope-wasm --test parity --run-ignored only
+
 [doc("Times a 10 MB capture's open and slices in the engine Worker, in headless Chromium.")]
-wasm-bench: wasm
-    cargo nextest run --cargo-quiet --status-level none -p microscope-wasm --test parity --run-ignored only
-    cd web && WASM_BENCH_CAPTURE="$PWD/../target/wasm-bench/shop-10mb.usprof" ./node_modules/.bin/vitest run --project bench --silent=false
+wasm-bench: wasm wasm-bench-capture
+    cd web && ./node_modules/.bin/vitest run --project bench --silent=false
 
 [script]
 web-build: web-deps wasm
@@ -276,7 +279,7 @@ web-lint: web-deps
     web/node_modules/.bin/oxfmt --check {{ js_files }}
     cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web
 
-web-test *ARGS: web-lint wasm
+web-test *ARGS: web-lint wasm wasm-bench-capture
     cd web && ./node_modules/.bin/vitest run "$@"
 
 web-watch: web-deps wasm

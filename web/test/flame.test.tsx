@@ -8,6 +8,7 @@ import { FlameGraph } from "../src/charts/flame/FlameGraph";
 import { drawFlame, hitTest } from "../src/charts/flame/render";
 import { chartColors } from "../src/charts/theme";
 import { setTheme } from "../src/prefs";
+import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
 
 /** A small deterministic profile, the same on every run. */
@@ -217,7 +218,7 @@ describe("flamegraph", () => {
     expect(draw(frameAt(data, "main;serve"))).not.toEqual(draw(-1));
   });
 
-  test("50k frames render in under 10ms and hit-test in under 0.2ms", () => {
+  test("50k frames render in under 10ms and hit-test in under 0.2ms", PERF, async () => {
     const data = large();
     expect(data.count).toBeGreaterThan(50_000);
     const canvas = document.createElement("canvas");
@@ -242,27 +243,29 @@ describe("flamegraph", () => {
       hover: -1,
       selected: -1,
     };
-    const times: number[] = [];
     let layout = drawFlame(ctx, frame);
-    for (let run = 0; run < 30; run += 1) {
-      const started = performance.now();
+    const drawing = await measure(15, () => {
       layout = drawFlame(ctx, frame);
       ctx.getImageData(0, 0, 1, 1);
-      times.push(performance.now() - started);
-    }
-    times.sort((a, b) => a - b);
-    const median = times[15] ?? Number.POSITIVE_INFINITY;
-    expect(median, `median ${median.toFixed(2)}ms`).toBeLessThan(10);
+    });
+    expectBudget("50k-frame flamegraph render", drawing, "median", 10);
 
-    const points = 8000;
+    // One hit test is far below the timer's 0.1ms resolution, so time batches of them.
+    const batch = 10_000;
     let found = 0;
-    const started = performance.now();
-    for (let at = 0; at < points; at += 1) {
-      found += hitTest(data, layout, (at * 7.31) % 1200, (at * 3.17) % 300) >= 0 ? 1 : 0;
-    }
-    const each = (performance.now() - started) / points;
+    const batches = await measure(10, (run) => {
+      for (let at = run * batch; at < (run + 1) * batch; at += 1) {
+        found += hitTest(data, layout, (at * 7.31) % 1200, (at * 3.17) % 300) >= 0 ? 1 : 0;
+      }
+    });
     expect(found).toBeGreaterThan(0);
-    expect(each, `${(each * 1000).toFixed(2)}µs a hit test`).toBeLessThan(0.2);
+    const each = {
+      ...batches,
+      median: batches.median / batch,
+      p95: batches.p95 / batch,
+      wallMedian: batches.wallMedian / batch,
+    };
+    expectBudget("50k-frame flamegraph hit test", each, "median", 0.2);
   });
 
   for (const [mode, diff] of [

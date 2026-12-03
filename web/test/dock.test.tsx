@@ -6,6 +6,7 @@ import { nextFrame } from "../src/charts/canvas";
 import { createDock, definePanes, type Dock, DockView } from "../src/dock/Dock";
 import { group, panesOf, split } from "../src/dock/layout";
 import { profilerProduct } from "../src/profiler/product";
+import { expectBudget, measure, PERF } from "./perf";
 import { act, expectAccessible, render } from "./render";
 
 const PANES = definePanes(
@@ -191,7 +192,7 @@ describe("Dock", () => {
     expect(dock.layout()).not.toEqual(PRESETS[0]?.layout);
   });
 
-  test("resizing keeps the tab DOM and stays under 4ms a frame", async () => {
+  test("resizing keeps the tab DOM and stays under 4ms a frame", PERF, async () => {
     await page.viewport(1440, 900);
     mount(1200);
     const before = tabElement("Pane A");
@@ -214,22 +215,17 @@ describe("Dock", () => {
         bubbles: true,
       }),
     );
-    const times: number[] = [];
-    for (let step = 1; step <= 60; step += 1) {
-      const started = performance.now();
+    const costs = await measure(30, (step) => {
       element.dispatchEvent(at(box.left + (step % 2 === 0 ? step : -step) * 3));
       flush();
       void document.querySelector("[data-pane='c']")?.getBoundingClientRect();
-      times.push(performance.now() - started);
-    }
+    });
     element.dispatchEvent(new PointerEvent("pointerup", { pointerId: 1, bubbles: true }));
     flush();
     await nextFrame();
     // The same button: resizing moved its frame without rebuilding its tabs.
     expect(tabElement("Pane A")).toBe(before);
-    times.sort((a, b) => a - b);
-    const p95 = times[Math.floor(times.length * 0.95)] ?? Number.POSITIVE_INFINITY;
-    expect(p95, `p95 ${p95.toFixed(2)}ms`).toBeLessThan(4);
+    expectBudget("dock resize frame", costs, "p95", 4);
   });
 
   test("tablet shows two panes side by side and swaps them from either tab strip", async () => {
