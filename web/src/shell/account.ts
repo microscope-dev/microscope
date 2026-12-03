@@ -27,8 +27,15 @@ export async function fetchAccount(): Promise<Account | null> {
   }
 }
 
+/** Ends this browser's session. A session that already ended is as good as one ended now. */
 export async function signOut(): Promise<void> {
-  await getJson("/api/logout", { method: "POST" });
+  try {
+    await getJson("/api/logout", { method: "POST" });
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 401)) {
+      throw error;
+    }
+  }
 }
 
 /** Who is signed in, shared by the shell and every page that needs to know. */
@@ -37,6 +44,11 @@ export interface Session {
   account(): Account | null | undefined;
   /** Asks services again, after something signed in or out. */
   refresh(): Promise<Account | null>;
+  /**
+   * Forgets the account, after signing out. Leave the page in the same step: a page behind
+   * sign-in that sees nobody signed in first sends you to sign in with a way back to it.
+   */
+  signedOut(): void;
 }
 
 export const SessionContext = createContext<Session>();

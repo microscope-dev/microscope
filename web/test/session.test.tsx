@@ -1,6 +1,6 @@
 import { memoryHistory } from "@solidjs/router";
 import { afterEach, expect, test, vi } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 
 import { reportUnauthorized } from "../src/api";
 import { App } from "../src/App";
@@ -103,4 +103,64 @@ test("a burst of 401s asks who is signed in once, and only a 401 from that signs
   answer();
   await expect.poll(() => history.get()).toBe("/app/login?next=%2Fapp%2Faccount");
   expect(asked).toBe(4);
+});
+
+/** services signed in as ada, with `logout` answering the sign-out requests. */
+function signedInAs(logout: number) {
+  const asked: string[] = [];
+  let signedIn = true;
+  vi.spyOn(window, "fetch").mockImplementation((input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    asked.push(`${init?.method ?? "GET"} ${url}`);
+    if (url.endsWith("/api/local")) {
+      return Promise.resolve(Response.json({ mode: "cloud" }));
+    }
+    if (url.endsWith("/api/features")) {
+      return Promise.resolve(Response.json(FEATURES));
+    }
+    if (url.endsWith("/api/users/me") && signedIn) {
+      return Promise.resolve(Response.json({ username: "ada", email: "ada@example.com" }));
+    }
+    if (url.includes("/api/logout")) {
+      signedIn = false;
+      return Promise.resolve(
+        logout === 204
+          ? new Response(null, { status: 204 })
+          : Response.json({}, { status: logout }),
+      );
+    }
+    return Promise.resolve(Response.json({ error: "sign in" }, { status: 401 }));
+  });
+  const history = memoryHistory("/app/account");
+  const visited: string[] = [];
+  const set = history.set.bind(history);
+  history.set = (change) => {
+    visited.push(change.value);
+    set(change);
+  };
+  render(() => <App history={history} />);
+  return { asked, history, visited };
+}
+
+test("signing out everywhere lands on sign in without asking to come back", async () => {
+  const { history, visited } = signedInAs(204);
+  await userEvent.click(page.getByRole("button", { name: "Sign out everywhere" }));
+  const dialog = page.getByRole("dialog", { name: "Sign out everywhere?" });
+  await userEvent.click(dialog.getByRole("button", { name: "Sign out everywhere" }));
+  await expect.element(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(history.get()).toBe("/app/login");
+  expect(visited.filter((each) => each.includes("next="))).toEqual([]);
+});
+
+test("signing out of a session that already ended just goes to sign in", async () => {
+  const { asked, history, visited } = signedInAs(401);
+  await expect.element(page.getByText("ada@example.com")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: /^Account:/u }));
+  await userEvent.click(page.getByRole("menuitem", { name: "Sign out" }));
+  await expect.element(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(history.get()).toBe("/app/login");
+  expect(visited.filter((each) => each.includes("next="))).toEqual([]);
+  expect(document.body.textContent).not.toContain("Could not sign out");
+  // The 401 was the answer, not news of an expired session to check on.
+  expect(asked.filter((each) => each.endsWith("/api/users/me"))).toHaveLength(1);
 });

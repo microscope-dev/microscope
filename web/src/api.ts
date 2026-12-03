@@ -57,6 +57,8 @@ export function reportUnauthorized(): void {
   }
 }
 
+const QUIET_401 = new Set(["/api/users/me", "/api/logout"]);
+
 /** Fetches JSON from the server the page came from. Any non-2xx answer throws an ApiError. */
 export async function getJson(path: string, init?: RequestInit): Promise<unknown> {
   let response: Response;
@@ -72,8 +74,8 @@ export async function getJson(path: string, init?: RequestInit): Promise<unknown
     }
     throw new ApiError(NO_ANSWER, `${init?.method ?? "GET"} ${path}: no answer`);
   }
-  // The session check answers 401 whenever nobody is signed in, and handles that itself.
-  if (response.status === 401 && path !== "/api/users/me") {
+  // These answer 401 whenever nobody is signed in, and their callers handle that.
+  if (response.status === 401 && !QUIET_401.has(path)) {
     reportUnauthorized();
   }
   if (!response.ok) {

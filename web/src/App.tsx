@@ -28,6 +28,10 @@ function Routed(props: {
   let asked = 0;
   const session: Session = {
     account,
+    signedOut: () => {
+      asked += 1;
+      setAccount(null);
+    },
     refresh: async () => {
       asked += 1;
       const mine = asked;
@@ -47,10 +51,6 @@ function Routed(props: {
       }
       return found;
     },
-  };
-  const signedOut = () => {
-    asked += 1;
-    setAccount(null);
   };
 
   onSettled(() => {
@@ -81,7 +81,7 @@ function Routed(props: {
         <SessionContext value={session}>
           <Router>
             {(section) => (
-              <Shell account={account() ?? null} onSignedOut={signedOut}>
+              <Shell account={account() ?? null} onSignedOut={session.signedOut}>
                 {section.children}
               </Shell>
             )}
