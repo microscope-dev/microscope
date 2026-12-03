@@ -71,19 +71,23 @@ export function parseLocal(body: unknown): LocalInfo {
 }
 
 /**
- * Asks both endpoints at once. Only the local server answers /api/local, and services answers
- * it with 404, so a 404 there means cloud mode.
+ * Asks both endpoints at once. Services answers /api/local with mode "cloud", so pages load
+ * without a failed request; an older one answers 404, which means cloud mode too.
  */
 export async function detectRuntime(): Promise<Runtime> {
   const [local, features] = await Promise.allSettled([
     getJson("/api/local"),
     getJson("/api/features"),
   ]);
-  if (local.status === "fulfilled") {
+  const cloud =
+    local.status === "fulfilled"
+      ? isRecord(local.value) && local.value.mode === "cloud"
+      : local.reason instanceof ApiError && local.reason.status === 404;
+  if (!cloud) {
+    if (local.status === "rejected") {
+      throw local.reason;
+    }
     return { mode: "local", local: parseLocal(local.value) };
-  }
-  if (!(local.reason instanceof ApiError && local.reason.status === 404)) {
-    throw local.reason;
   }
   if (features.status === "rejected") {
     throw features.reason;
