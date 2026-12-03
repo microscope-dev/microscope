@@ -6,6 +6,7 @@ import { errorMessage } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
 import { bytes } from "../data/parts";
 import { fetchOrgs, fetchProjects } from "../orgs/api";
+import { createLoad, type Loaded } from "../profiler/async";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
@@ -34,6 +35,9 @@ export type Saved =
   | { kind: "session"; session: Session; canUnpin: boolean };
 
 export const sessionName = (session: Session) => session.name ?? `Session ${session.id}`;
+
+const failed = (state: Loaded<unknown>) =>
+  state.kind === "error" ? errorMessage(state.error) : null;
 
 /** Where a new dashboard can live, and who may see it. */
 interface Place {
@@ -83,17 +87,22 @@ function NewDashboard(props: {
 }) {
   const navigate = useNavigate();
   const [name, setName] = createSignal("");
-  const [places, setPlaces] = createSignal<Place[] | null>(null);
   const [place, setPlace] = createSignal(0);
   const placeId = uniqueId("place");
-  const load = useAction(async () => {
-    setPlaces(await placesFor(props.org));
-  });
+  // Loaded each time the dialog opens, for the org the workspace shows then.
+  const loaded = createLoad(
+    () => (props.open ? props.org : null),
+    (org) => placesFor(org),
+  );
+  const places = () => {
+    const state = loaded();
+    return state.kind === "ready" ? state.value : null;
+  };
   createEffect(
     () => props.open,
     (open) => {
-      if (open && places() === null) {
-        void load.start();
+      if (open) {
+        setPlace(0);
       }
     },
   );
@@ -116,12 +125,14 @@ function NewDashboard(props: {
         class={styles.dialogForm}
         onSubmit={(event) => {
           event.preventDefault();
-          void save.start();
+          if (!save.busy() && (places()?.length ?? 0) > 0) {
+            void save.start();
+          }
         }}
       >
         <p class={styles.note}>The dashboard keeps this scope and these panes.</p>
         <NameField label="Name" value={name()} onInput={setName} />
-        <Show when={places()} fallback={<FormError error={load.error()} />}>
+        <Show when={places()} fallback={<FormError error={failed(loaded())} />}>
           {(found) => (
             <Show
               when={found().length > 0}
@@ -298,7 +309,11 @@ function PinDialog(props: {
         class={styles.dialogForm}
         onSubmit={(event) => {
           event.preventDefault();
-          void pin.start();
+          // Enter in the name field submits too, so the button's disabled state is checked here.
+          const known = estimate();
+          if (!pin.busy() && known !== null && !known.wouldExceedCap) {
+            void pin.start();
+          }
         }}
       >
         <NameField label="Name" value={name()} onInput={setName} />
@@ -409,7 +424,23 @@ export function useSavedControls(props: {
           item("investigate", "Start an investigation session", () => void investigate()),
         ]),
     ...(props.saved.kind === "session" && (props.saved.session.isOwner || canUnpin)
-      ? [item("pin-session", "Pin session…", () => setDialog("pin"))]
+      ? [
+          {
+            kind: "item" as const,
+            id: "pin-session",
+            // The menu is built once; the label follows the session as it is pinned.
+            get label() {
+              return session()?.pinStatus === "pinned" ? "Unpin session" : "Pin session…";
+            },
+            run: () => {
+              if (session()?.pinStatus === "pinned") {
+                void unpin();
+              } else {
+                setDialog("pin");
+              }
+            },
+          },
+        ]
       : []),
   ];
 

@@ -187,14 +187,40 @@ test("pinning a session shows its size first, and it unpins from the session and
     await expect(
       machines.getByRole("button", { name: new RegExp(fleet.hostname, "u") }),
     ).toBeVisible({ timeout: 30_000 });
+    // The session's filter picker reads what the session holds, past retention too.
+    const asked = page.waitForRequest(
+      (request) =>
+        request.url().endsWith("/api/query/dimensions") &&
+        typeof (request.postDataJSON() as { session_id?: unknown }).session_id === "number",
+    );
     await fileMenu(page, "Start an investigation session");
     await expect(page).toHaveURL(/\/app\/profiler\/sessions\/\d+\?/u);
     const id = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
     // The session freezes the window it was started on.
     await expect(page).toHaveURL(/[?&]range=\d+-\d+(&|$)/u);
 
+    await asked;
+
+    // Enter in the name field while the estimate loads must not pin.
+    let release = () => {};
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    const kept: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/keep")) {
+        kept.push(request.url());
+      }
+    });
+    await page.route("**/pin-estimate", async (route) => {
+      await held;
+      await route.fallback();
+    });
     await page.locator("[data-saved=session]").getByRole("button", { name: "Pin…" }).click();
     const dialog = page.getByRole("dialog", { name: "Pin this session" });
+    await expect(dialog.locator("[data-estimate]")).toHaveText("Measuring what pinning holds…");
+    await dialog.getByLabel("Name").press("Enter");
+    release();
     await expect(dialog.locator("[data-estimate]")).toHaveText(
       /^Pinning holds about [\d.]+ [KMG]?B from 1 machine past retention\./u,
     );
@@ -205,6 +231,11 @@ test("pinning a session shows its size first, and it unpins from the session and
     const badge = page.locator("[data-saved=session] [data-pinned]");
     await expect(badge).toHaveText(/^Pinned · [\d.]+ [KMG]?B$/u);
     await expect(page.locator("[data-saved=session]")).toContainText(name);
+    expect(kept).toHaveLength(1);
+    // The File menu follows the pin.
+    await page.getByRole("button", { name: "File", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "Unpin session" })).toBeVisible();
+    await page.keyboard.press("Escape");
 
     await page.goto(`${auth.origin}/app/profiler?owner=${fleet.org}`);
     const pinned = page.getByRole("list", { name: "Pinned sessions" });
