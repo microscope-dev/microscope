@@ -5,6 +5,7 @@ import { NotFound, Placeholder } from "./pages/Placeholder";
 import { useRuntime } from "./runtime";
 
 // Each product area is its own chunk, so the shell's first load stays inside the JS budget.
+const HomePage = lazy(() => import("./pages/Home"), { export: "HomePage" });
 const ProfilerHub = lazy(() => import("./pages/ProfilerHub"), { export: "ProfilerHub" });
 const DebugWorkspace = lazy(() => import("./debugger/DebugWorkspace"), {
   export: "DebugWorkspace",
@@ -64,11 +65,7 @@ function Redirect(props: { to: string }) {
 
 function Home() {
   const runtime = useRuntime();
-  return runtime.mode === "local" ? (
-    <Redirect to="/app/debug/start" />
-  ) : (
-    <Placeholder title="Home" epic={9} />
-  );
+  return runtime.mode === "local" ? <Redirect to="/app/debug/start" /> : <HomePage />;
 }
 
 const page = (title: string, epic: number) => () => <Placeholder title={title} epic={epic} />;
