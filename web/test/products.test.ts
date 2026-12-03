@@ -68,6 +68,8 @@ describe("a new product module", () => {
   test.each([
     ["a taken id", { id: "profiler", base: "/app/mock" }],
     ["a malformed id", { id: "Mock" }],
+    ["the sign-in pages' id", { id: "auth" }],
+    ["the not-found id", { id: "missing" }],
     ["another product's base", { base: "/app/debug" }],
     ["a base inside another product", { base: "/app/profiler/mock" }],
     ["a base around another product", { id: "app", base: "/app" }],

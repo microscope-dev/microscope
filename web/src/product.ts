@@ -70,7 +70,8 @@ export interface Products {
 
 /** Checks a product list and answers path questions about it. Throws on a bad list. */
 export function createProducts(list: readonly Product[]): Products {
-  const seen = new Set<string>();
+  // The shell tells these areas apart by id, so no product may take theirs.
+  const seen = new Set<string>([AUTH.id, MISSING.id]);
   for (const product of list) {
     if (!ID.test(product.id) || seen.has(product.id)) {
       throw new Error(`product id ${product.id} is malformed or taken`);
