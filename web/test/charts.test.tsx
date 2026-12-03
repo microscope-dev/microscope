@@ -108,6 +108,40 @@ describe("time series", () => {
     }
   });
 
+  test("y labels wider than the gutter push the plot right instead of being cut off", () => {
+    for (const dpr of [1, 2]) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 400 * dpr;
+      canvas.height = 200 * dpr;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) {
+        throw new Error("no 2d context");
+      }
+      const colors = chartColors();
+      const xs = [0, 1, 2];
+      const plot = drawTimeSeries(ctx, {
+        width: canvas.width,
+        height: canvas.height,
+        dpr,
+        view: { x0: 0, x1: 2 },
+        series: [{ id: "s", label: "s", xs, ys: [0.2, 0.9, 1.4] }],
+        colors,
+        xAxis: "number",
+        yMin: 0,
+        formatY: (value) => `${value} cores of CPU`,
+      });
+      expect(plot.left).toBeGreaterThan(Math.round(MARGIN.left * dpr));
+      // The first two device pixel columns hold nothing but the background.
+      const surface = rgb(colors.surface);
+      const edge = ctx.getImageData(0, 0, 2, canvas.height).data;
+      for (let at = 0; at < edge.length; at += 4) {
+        expect([edge[at], edge[at + 1], edge[at + 2]], `dpr ${dpr} pixel ${at / 4}`).toEqual(
+          surface,
+        );
+      }
+    }
+  });
+
   test("drag brushes a zoom window, double-click resets, and an empty chart says so", async () => {
     await page.viewport(1000, 700);
     const { view } = mountChart();

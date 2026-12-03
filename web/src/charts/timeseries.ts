@@ -31,7 +31,7 @@ export interface View {
 
 export type XAxis = "time" | "number";
 
-/** Space for the axis labels, in CSS pixels. */
+/** Space for the axis labels, in CSS pixels. The left gutter grows to fit wide y labels. */
 export const MARGIN = { left: 44, right: 8, top: 8, bottom: 20 } as const;
 
 /** Where the plot area sits, in device pixels, and the value range it shows. */
@@ -63,6 +63,8 @@ export interface Frame {
   brush?: readonly [number, number] | null | undefined;
   /** The crosshair's x value. */
   cursor?: number | null | undefined;
+  /** Spans to shade behind the lines, such as windows whose data is missing. */
+  bands?: readonly View[] | undefined;
 }
 
 /** The x range covered by all series, or null when there is no data. */
@@ -117,9 +119,7 @@ export function xStep(axis: XAxis, span: number, cssWidth: number): number {
 /** Draws a time series chart and returns where its plot area ended up. */
 export function drawTimeSeries(ctx: CanvasRenderingContext2D, frame: Frame): Plot {
   const { dpr, colors } = frame;
-  const left = Math.round(MARGIN.left * dpr);
   const top = Math.round(MARGIN.top * dpr);
-  const width = Math.max(1, frame.width - left - Math.round(MARGIN.right * dpr));
   const height = Math.max(1, frame.height - top - Math.round(MARGIN.bottom * dpr));
   const { x0, x1 } = frame.view;
 
@@ -127,8 +127,12 @@ export function drawTimeSeries(ctx: CanvasRenderingContext2D, frame: Frame): Plo
   ctx.fillStyle = colors.surface;
   ctx.fillRect(0, 0, frame.width, frame.height);
 
-  // Decimate first: the visible envelope is exact, so it also gives the y range.
-  const shapes = frame.series.map((series) => decimate(series.xs, series.ys, x0, x1, width));
+  // Decimate first: the visible envelope is exact at any width, so it also gives the y range.
+  const right = Math.round(MARGIN.right * dpr);
+  const least = Math.round(MARGIN.left * dpr);
+  const shapeAt = (columns: number) =>
+    frame.series.map((series) => decimate(series.xs, series.ys, x0, x1, columns));
+  let shapes = shapeAt(Math.max(1, frame.width - least - right));
   let lo = Number.POSITIVE_INFINITY;
   let hi = Number.NEGATIVE_INFINITY;
   for (const shape of shapes) {
@@ -146,6 +150,17 @@ export function drawTimeSeries(ctx: CanvasRenderingContext2D, frame: Frame): Plo
   }
   const yTarget = Math.max(2, Math.floor(height / dpr / 40));
   const [y0, y1] = niceDomain(lo, hi, yTarget);
+  const formatY = frame.formatY ?? formatNumber;
+  ctx.font = `${Math.round(11 * dpr)}px ${colors.font}`;
+  const yLabels = niceTicks(y0, y1, yTarget).map((tick) => ({ tick, label: formatY(tick) }));
+  // The gutter grows to fit the widest label, so a label such as "0.5 cores" is never cut.
+  const widest = Math.max(0, ...yLabels.map((each) => ctx.measureText(each.label).width));
+  const left = Math.max(least, Math.ceil(widest) + Math.round(10 * dpr));
+  const width = Math.max(1, frame.width - left - right);
+  if (left !== least) {
+    // Decimated points are pixel columns, so a narrower plot needs its own.
+    shapes = shapeAt(width);
+  }
   const plot: Plot = { dpr, left, top, width, height, x0, x1, y0, y1 };
 
   const line = hairline(dpr);
@@ -156,16 +171,14 @@ export function drawTimeSeries(ctx: CanvasRenderingContext2D, frame: Frame): Plo
   ctx.lineWidth = 1;
   ctx.strokeStyle = colors.grid;
   ctx.fillStyle = colors.axis;
-  ctx.font = `${Math.round(11 * dpr)}px ${colors.font}`;
   ctx.beginPath();
-  const formatY = frame.formatY ?? formatNumber;
   ctx.textAlign = "right";
   ctx.textBaseline = "middle";
-  for (const tick of niceTicks(y0, y1, yTarget)) {
+  for (const { tick, label } of yLabels) {
     const y = snap(toY(tick), 1);
     ctx.moveTo(left, y);
     ctx.lineTo(left + width, y);
-    ctx.fillText(formatY(tick), left - Math.round(6 * dpr), y);
+    ctx.fillText(label, left - Math.round(6 * dpr), y);
   }
   const step = xStep(frame.xAxis, x1 - x0, width / dpr);
   const xTicks =
@@ -191,6 +204,19 @@ export function drawTimeSeries(ctx: CanvasRenderingContext2D, frame: Frame): Plo
   ctx.beginPath();
   ctx.rect(left, top, width, height);
   ctx.clip();
+
+  if (frame.bands && frame.bands.length > 0) {
+    ctx.globalAlpha = 0.14;
+    ctx.fillStyle = colors.muted;
+    for (const band of frame.bands) {
+      const from = Math.max(left, Math.floor(toX(band.x0)));
+      const to = Math.min(left + width, Math.ceil(toX(band.x1)));
+      if (to > from) {
+        ctx.fillRect(from, top, to - from, height);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
 
   // Series. Coordinates snap to whole pixels so flat and vertical runs stay one line wide.
   ctx.lineWidth = line;

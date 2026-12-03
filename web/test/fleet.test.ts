@@ -322,5 +322,8 @@ describe("over time", () => {
   test("fractions of a core do not round to nothing", () => {
     expect(formatValue(0.001_239_6, "cores")).toBe("0.00124 cores");
     expect(formatValue(2e6, "nanoseconds")).toBe("2 ms");
+    expect(formatValue(1, "cores")).toBe("1 core");
+    expect(formatValue(0.5, "cores")).toBe("0.5 cores");
+    expect(formatValue(12.25, "percent")).toBe("12.3%");
   });
 });

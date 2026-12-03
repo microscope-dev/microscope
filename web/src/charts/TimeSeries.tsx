@@ -33,6 +33,8 @@ export interface TimeSeriesProps {
   sync?: string;
   yMin?: number;
   formatY?: (value: number) => string;
+  /** Spans to shade, such as gaps in the data. */
+  bands?: readonly View[];
 }
 
 /**
@@ -52,6 +54,8 @@ export function TimeSeries(props: TimeSeriesProps) {
   const shared = () => (props.sync ? syncGroup(props.sync) : local);
   const cursor = createMemo(() => hover() ?? shared()[0]()?.x ?? null);
   const [said, setSaid] = createSignal("");
+  // Where the plot starts, in CSS pixels; the last draw sets it from its widest y label.
+  const [left, setLeft] = createSignal<number>(MARGIN.left);
 
   let canvas: HTMLCanvasElement | undefined;
   let plot: Plot | null = null;
@@ -70,8 +74,8 @@ export function TimeSeries(props: TimeSeriesProps) {
     full,
     view: () => props.view,
     onView: () => props.onView,
-    plotLeft: () => MARGIN.left,
-    plotWidth: () => Math.max(1, size().width - MARGIN.left - MARGIN.right),
+    plotLeft: left,
+    plotWidth: () => Math.max(1, size().width - left() - MARGIN.right),
     onHover: point,
   });
   const { view, brush, zoom, setView } = zoomer;
@@ -100,12 +104,24 @@ export function TimeSeries(props: TimeSeriesProps) {
       formatY: props.formatY,
       brush: brush(),
       cursor: cursor(),
+      bands: props.bands,
     });
+    setLeft(plot.left / dpr);
     canvas.dataset.drawn = String(Number(canvas.dataset.drawn ?? 0) + 1);
   };
 
   createEffect(
-    () => [view(), size(), brush(), cursor(), themeVersion(), props.series, props.yMin] as const,
+    () =>
+      [
+        view(),
+        size(),
+        brush(),
+        cursor(),
+        themeVersion(),
+        props.series,
+        props.yMin,
+        props.bands,
+      ] as const,
     () => {
       if (pending === 0) {
         pending = requestAnimationFrame(draw);
@@ -137,7 +153,7 @@ export function TimeSeries(props: TimeSeriesProps) {
     if (x === null || !shown) {
       return null;
     }
-    const step = xStep(axis(), shown.x1 - shown.x0, Math.max(1, size().width - MARGIN.left));
+    const step = xStep(axis(), shown.x1 - shown.x0, Math.max(1, size().width - left()));
     const format = props.formatY ?? formatNumber;
     return {
       x,

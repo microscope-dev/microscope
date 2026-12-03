@@ -407,9 +407,14 @@ export function buffersOf(value: unknown, into = new Set<ArrayBuffer>()): ArrayB
 
 /** Fleet values are often fractions of a core, which a whole-number format shows as 0. */
 export function formatValue(value: number, unit: string): string {
-  return unit === "nanoseconds"
-    ? formatWeight(value, unit)
-    : `${Number(value.toPrecision(3))}${unit === "cores" ? " cores" : ""}`;
+  if (unit === "nanoseconds") {
+    return formatWeight(value, unit);
+  }
+  const shown = Number(value.toPrecision(3));
+  if (unit === "cores") {
+    return `${shown} ${shown === 1 ? "core" : "cores"}`;
+  }
+  return unit === "percent" ? `${shown}%` : String(shown);
 }
 
 /**
