@@ -31,12 +31,10 @@ export function AccountFrame(props: { title: string; children: JSX.Element }) {
   const navigate = useNavigate();
 
   createEffect(
-    () => session.account(),
-    (account) => {
+    () => ({ account: session.account(), here: `${location.pathname}${location.search}` }),
+    ({ account, here }) => {
       if (account === null) {
-        navigate(withNext("/app/login", `${location.pathname}${location.search}`), {
-          replace: true,
-        });
+        navigate(withNext("/app/login", here), { replace: true });
       }
     },
   );
