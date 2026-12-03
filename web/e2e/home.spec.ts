@@ -6,7 +6,7 @@ import type { Page } from "@playwright/test";
 import { expect, signedIn, test } from "./accounts";
 import { fleetOfOne } from "./agents";
 import { fixture } from "./drawings";
-import { projectByApi } from "./orgs";
+import { orgByApi, projectByApi } from "./orgs";
 import {
   capture,
   createProject,
@@ -130,5 +130,46 @@ test("Home links to the running debug session, the fleet, and recent sessions", 
   } finally {
     program.kill("SIGKILL");
     await agent.stop();
+  }
+});
+
+test("Home and the hub open on the owner last shown, and never show one owner's lists as another's", async ({
+  page,
+  auth,
+}) => {
+  await signedIn(page, auth);
+  const name = unique("Owner ");
+  const org = await orgByApi(page, auth, name);
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await page.goto(`${auth.origin}/app`);
+  await expect(section(page, "Fleet")).toContainText("in Personal.");
+  await page.getByLabel("Owner").selectOption({ label: name });
+  await expect(page).toHaveURL(`${auth.origin}/app?owner=${org}`);
+  await expect(section(page, "Fleet")).toContainText(`in ${name}.`);
+
+  // A bare link opens the owner last shown, on Home and the hub alike.
+  await page.goto(`${auth.origin}/app`);
+  await expect(page).toHaveURL(`${auth.origin}/app?owner=${org}`);
+  await expect(section(page, "Fleet")).toContainText(`in ${name}.`);
+  await page.goto(`${auth.origin}/app/profiler`);
+  await expect(page).toHaveURL(`${auth.origin}/app/profiler?owner=${org}`);
+  await expect(page.getByLabel("Owner")).toHaveValue(String(org));
+  await page.getByLabel("Owner").selectOption("0");
+  await expect(page).toHaveURL(`${auth.origin}/app/profiler`);
+  await page.goto(`${auth.origin}/app`);
+  await expect(section(page, "Fleet")).toContainText("in Personal.");
+  await expect(page).toHaveURL(`${auth.origin}/app`);
+
+  // An org you are not in fails on its own; Back to it must not keep the last owner's lists.
+  for (const where of ["/app", "/app/profiler"]) {
+    await page.goto(`${auth.origin}${where}?owner=999999999`);
+    const failed = page.getByText("Could not load the dashboards");
+    await expect(failed).toBeVisible();
+    await page.getByLabel("Owner").selectOption({ label: name });
+    const dashboards = page.getByRole("list", { name: "Dashboards" });
+    await expect(dashboards).toBeVisible();
+    await page.goBack();
+    await expect(failed).toBeVisible();
+    await expect(dashboards).toBeHidden();
   }
 });

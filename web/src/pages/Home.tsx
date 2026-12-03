@@ -8,8 +8,8 @@ import { SignedIn } from "../orgs/Frame";
 import { get, list, num, record, str } from "../orgs/shape";
 import { createLoad } from "../profiler/async";
 import { EmptyState } from "../ui/States";
-import { encode, int } from "../url";
-import { useQuery } from "../useQuery";
+import { encode } from "../url";
+import { useOwner } from "./owner";
 import { AppPage } from "./Placeholder";
 import { fetchCaptures, Listed, Section, size } from "./ProfilerHub";
 
@@ -17,8 +17,6 @@ import styles from "./pages.module.css";
 
 const active = list(record({ id: num, hostname: str, pid: num, started_at: num }));
 const fetchActive = () => get("/api/debug/active", active);
-
-const HOME = { owner: int(0) };
 
 /** /app in the cloud: a few links into what someone was doing, and how the fleet is. */
 export function HomePage() {
@@ -32,20 +30,20 @@ export function HomePage() {
 }
 
 function Launcher() {
-  const [query, setQuery] = useQuery(HOME);
   const orgs = useOrgs();
-  const org = () => query().owner;
+  const whose = useOwner(orgs);
+  const org = () => whose.shown();
   const debugging = createLoad(() => 0, fetchActive);
   const pulse = createLoad(
-    () => org(),
+    () => whose.org(),
     (owner) => fetchOverview(ownerOf(owner)),
   );
   const saved = createLoad(
-    () => org(),
+    () => whose.org(),
     (owner) => fetchDashboards(owner),
   );
   const captures = createLoad(
-    () => org(),
+    () => whose.org(),
     (owner) => fetchCaptures(owner),
   );
   const ownerQuery = () => (org() === 0 ? "" : `?owner=${org()}`);
@@ -56,7 +54,7 @@ function Launcher() {
         <OwnerSelect
           orgs={orgs()}
           value={ownerOf(org())}
-          onChange={(next) => setQuery({ owner: next ?? 0 })}
+          onChange={(next) => whose.pick(next ?? 0)}
         />
       </div>
 

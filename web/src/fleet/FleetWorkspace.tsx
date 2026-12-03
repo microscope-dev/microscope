@@ -45,15 +45,28 @@ export function FleetWorkspace(props: { saved?: Saved }) {
     Math.max(last ?? 0, Math.floor((live.byMachine()?.newestDataNs ?? 0) / 60e9)),
   );
   // What to offer in the filter picker: everything seen in the window, whatever is filtered.
+  // A pinned session's id lets services read its blocks past retention here too.
   const dimensions = createLoad(
     () => ({ org: query().org, range: query().range, minute: minute() }),
-    (key, signal) =>
-      live.client.query(
+    async (key, signal) => ({
+      org: key.org,
+      answer: await live.client.query(
         "dimensions",
-        { scope: viewScope({ ...decode(SCOPE, ""), org: key.org, range: key.range }) },
+        {
+          scope: viewScope({ ...decode(SCOPE, ""), org: key.org, range: key.range }),
+          ...(saved.kind === "session" ? { session_id: saved.session.id } : {}),
+        },
         signal,
       ),
+    }),
   );
+  // The last answer stands in while the next minute's loads, but never for another org, and
+  // not once a load fails, which may mean the person cannot see this org.
+  const knownDimensions = () => {
+    const state = dimensions();
+    const last = state.kind === "error" ? null : shown(state);
+    return last !== null && last.org === query().org ? last.answer : null;
+  };
 
   // The layout lives in the URL. Its text is what changes, so other URL changes do not
   // hand the dock a fresh copy of the same layout.
@@ -81,7 +94,7 @@ export function FleetWorkspace(props: { saved?: Saved }) {
     setScope: setQuery,
     view,
     setView,
-    dimensions: () => shown(dimensions()),
+    dimensions: knownDimensions,
     showFlame: (path, q) => {
       // One URL change, so the zoom and the tab land together.
       setView({ fg: path, q, layout: activate(open(dock.layout(), PANE.flame), PANE.flame) });

@@ -8,13 +8,13 @@ import { ago } from "../machines/api";
 import { OwnerSelect, ownerName, ownerOf, useOrgs } from "../machines/parts";
 import { SignedIn } from "../orgs/Frame";
 import { get, list, nullable, num, record, str } from "../orgs/shape";
-import { createLoad, type Loaded, shown } from "../profiler/async";
+import { createLoad, type Loaded } from "../profiler/async";
 import { handOff } from "../profiler/handoff";
 import { useRuntime } from "../runtime";
 import { Button } from "../ui/Button";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";
-import { encode, int } from "../url";
-import { useQuery } from "../useQuery";
+import { encode } from "../url";
+import { useOwner } from "./owner";
 import { AppPage } from "./Placeholder";
 
 import styles from "./pages.module.css";
@@ -31,8 +31,6 @@ const capturesList = record({ orgId: num, captures: list(listedCapture) });
 
 export const fetchCaptures = (org: number) =>
   get(org === 0 ? "/api/captures" : `/api/captures?org=${org}`, capturesList);
-
-const HUB = { owner: int(0) };
 
 export const failure = <T,>(state: Loaded<T>) =>
   state.kind === "error" ? { error: state.error } : null;
@@ -76,7 +74,10 @@ export function Section(props: { title: string; children: JSX.Element }) {
   );
 }
 
-/** A list that loads, or says why it could not. */
+/**
+ * A list that loads, or says why it could not. It shows only the current answer: these lists
+ * load again only for a new owner, so the last answer belongs to someone else.
+ */
 export function Listed<T>(props: {
   state: Loaded<T>;
   what: string;
@@ -84,7 +85,7 @@ export function Listed<T>(props: {
 }) {
   return (
     <Show
-      when={shown(props.state)}
+      when={props.state.kind === "ready" ? props.state.value : null}
       fallback={
         <Show
           when={failure(props.state)}
@@ -103,19 +104,19 @@ export function Listed<T>(props: {
 
 /** The cloud hub: whose fleet, a way into it, and the captures people uploaded. */
 function FleetHub() {
-  const [query, setQuery] = useQuery(HUB);
   const orgs = useOrgs();
-  const org = () => query().owner;
+  const whose = useOwner(orgs);
+  const org = () => whose.shown();
   const captures = createLoad(
-    () => org(),
+    () => whose.org(),
     (owner) => fetchCaptures(owner),
   );
   const dashboards = createLoad(
-    () => org(),
+    () => whose.org(),
     (owner) => fetchDashboards(owner),
   );
   const pinned = createLoad(
-    () => org(),
+    () => whose.org(),
     async (owner) =>
       (await fetchSessions(owner)).sessions.filter((each) => each.pinStatus === "pinned"),
   );
@@ -127,7 +128,7 @@ function FleetHub() {
         <OwnerSelect
           orgs={orgs()}
           value={ownerOf(org())}
-          onChange={(next) => setQuery({ owner: next ?? 0 })}
+          onChange={(next) => whose.pick(next ?? 0)}
         />
         <a class={styles.primary} href={liveHref()}>
           Explore the live fleet
@@ -188,16 +189,7 @@ function FleetHub() {
         </Listed>
       </Section>
       <Section title="Uploaded captures">
-        <Show
-          when={shown(captures())}
-          fallback={
-            <Show when={failure(captures())} fallback={<LoadingState label="Loading captures…" />}>
-              {(failed) => (
-                <ErrorState title="Could not load the captures" error={failed().error} />
-              )}
-            </Show>
-          }
-        >
+        <Listed state={captures()} what="captures">
           {(found) => (
             <Show
               when={found().captures.length > 0}
@@ -224,7 +216,7 @@ function FleetHub() {
               </ul>
             </Show>
           )}
-        </Show>
+        </Listed>
       </Section>
       <Dropzone />
     </>
