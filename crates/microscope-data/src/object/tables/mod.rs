@@ -8,9 +8,9 @@ mod encode_events;
 mod encode_syscalls;
 
 pub use decode::{
-    FlameBundle, SharedSymbols, decode_event_bundle, decode_event_bundle_budgeted,
-    decode_flame_bundle, decode_flame_tables, decode_flame_tables_budgeted, decode_tables,
-    decode_tables_budgeted,
+    CheckedSymbols, FlameBundle, SharedSymbols, decode_event_bundle, decode_event_bundle_budgeted,
+    decode_event_bundle_lent, decode_flame_bundle, decode_flame_tables,
+    decode_flame_tables_budgeted, decode_tables, decode_tables_budgeted,
 };
 pub use encode_core::{
     SharedStringIndex, encode_event_bundle, encode_event_bundle_with_index, encode_tables,

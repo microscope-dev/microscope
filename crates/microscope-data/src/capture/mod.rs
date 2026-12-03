@@ -10,6 +10,7 @@ mod tests;
 use zerocopy::IntoBytes as _;
 
 use crate::image::{StrId, Strings};
+use crate::object::SharedSymbols;
 
 pub use builder::CaptureBuilder;
 pub use records::*;
@@ -264,18 +265,38 @@ impl Capture {
     /// Enforces that stack parents precede children, per-thread sample and
     /// off-CPU ranges tile their tables in time order, zones at one depth do
     /// not overlap, and gaps are disjoint.
+    pub fn validate(&self) -> Result<(), String> {
+        let _span = crate::span!("capture validate");
+        let symbols = self.symbols();
+        validate_symbols(&symbols)?;
+        self.validate_references(&symbols)
+    }
+
+    /// This capture's symbol tables, the ones a detail part shares among its chunks.
+    #[must_use]
+    pub fn symbols(&self) -> SharedSymbols<'_> {
+        SharedSymbols {
+            strings: &self.strings,
+            modules: &self.modules,
+            processes: &self.processes,
+            frames: &self.frames,
+            frame_symbols: &self.frame_symbols,
+            lines: &self.lines,
+            functions: &self.functions,
+            stacks: &self.stacks,
+            sites: &self.sites,
+        }
+    }
+
+    /// Checks every table but the shared symbols: that its references land in `symbols` and its
+    /// rows keep their order. `symbols` must already have passed [`validate_symbols`].
     #[expect(
         clippy::too_many_lines,
         reason = "one check per table keeps every promise the tables make in one place"
     )]
-    pub fn validate(&self) -> Result<(), String> {
-        let _span = crate::span!("capture validate");
-        if !crate::image::valid_pool(&self.strings, true) {
-            return Err("the string pool is not NUL-terminated UTF-8".into());
-        }
-
+    pub(crate) fn validate_references(&self, symbols: &SharedSymbols<'_>) -> Result<(), String> {
         let string = |id: u32, what: &str| {
-            if id == NONE || crate::image::valid_reference(&self.strings, id, true) {
+            if id == NONE || crate::image::valid_reference(symbols.strings, id, true) {
                 Ok(())
             } else {
                 Err(format!("{what} refers to a missing string"))
@@ -303,11 +324,6 @@ impl Capture {
             string(setting.value.get(), "a setting's value")?;
         }
 
-        for module in &self.modules {
-            string(module.path.get(), "a module")?;
-            string(module.build_id.get(), "a build id")?;
-        }
-
         for process in &self.processes {
             string(process.name.get(), "a process")?;
         }
@@ -329,37 +345,9 @@ impl Capture {
             )?;
             index(
                 mapping.module.get(),
-                self.modules.len(),
+                symbols.modules.len(),
                 "a mapping's module",
             )?;
-        }
-
-        for frame in &self.frames {
-            index(frame.module.get(), self.modules.len(), "a frame's module")?;
-            let Some(kind) = FrameKind::from_number(frame.kind) else {
-                return Err(format!("a frame has unknown kind {}", frame.kind));
-            };
-
-            if kind.named() {
-                let name = u32::try_from(frame.address.get())
-                    .map_err(|_| "a named frame's key refers to a missing string".to_owned())?;
-                string(name, "a named frame's key")?;
-            }
-
-            if role_of(frame.role).is_none() {
-                return Err(format!("a frame has unknown role {}", frame.role));
-            }
-        }
-
-        for (position, stack) in self.stacks.iter().enumerate() {
-            let parent = stack.parent.get();
-            if parent != NONE && parent as usize >= position {
-                return Err("a stack's parent does not precede it".into());
-            }
-
-            if stack.frame.get() as usize >= self.frames.len() {
-                return Err("a stack names no frame".into());
-            }
         }
 
         grouped(
@@ -371,7 +359,7 @@ impl Capture {
         )?;
 
         for sample in &self.samples {
-            index(sample.stack.get(), self.stacks.len(), "samples")?;
+            index(sample.stack.get(), symbols.stacks.len(), "samples")?;
             index(sample.task.get(), self.tasks.len(), "samples")?;
         }
 
@@ -405,45 +393,6 @@ impl Capture {
             .any(|interval| interval.flags & !known != 0)
         {
             return Err("an off-CPU interval has unknown flags".into());
-        }
-
-        if !self.frame_symbols.is_empty() && self.frame_symbols.len() != self.frames.len() {
-            return Err("symbols do not describe every frame".into());
-        }
-
-        for range in &self.frame_symbols {
-            let end = u64::from(range.start.get()) + u64::from(range.count.get());
-            if end > self.lines.len() as u64 {
-                return Err("a frame's lines are out of bounds".into());
-            }
-        }
-
-        for line in &self.lines {
-            if line.function.get() as usize >= self.functions.len() {
-                return Err("a line names no function".into());
-            }
-
-            string(line.file.get(), "a line's file")?;
-        }
-
-        for function in &self.functions {
-            if role_of(function.role).is_none() || function.reserved != [0; 3] {
-                return Err("a function has an unknown role".into());
-            }
-
-            string(function.name.get(), "a function")?;
-            string(function.file.get(), "a function's file")?;
-            index(
-                function.module.get(),
-                self.modules.len(),
-                "a function's module",
-            )?;
-        }
-
-        for site in &self.sites {
-            string(site.name.get(), "a site")?;
-            string(site.file.get(), "a site's file")?;
-            index(site.module.get(), self.modules.len(), "a site's module")?;
         }
 
         let mut next = 0;
@@ -480,7 +429,7 @@ impl Capture {
         }
 
         for zone in &self.zones {
-            if zone.site.get() as usize >= self.sites.len() {
+            if zone.site.get() as usize >= symbols.sites.len() {
                 return Err("a zone names no site".into());
             }
 
@@ -496,7 +445,7 @@ impl Capture {
         }
 
         for plot in &self.plots {
-            index(plot.site.get(), self.sites.len(), "a plot's site")?;
+            index(plot.site.get(), symbols.sites.len(), "a plot's site")?;
             index(plot.thread.get(), self.threads.len(), "a plot's thread")?;
         }
 
@@ -506,19 +455,19 @@ impl Capture {
             }
 
             index(marker.thread.get(), self.threads.len(), "a marker's thread")?;
-            index(marker.site.get(), self.sites.len(), "a marker's site")?;
+            index(marker.site.get(), symbols.sites.len(), "a marker's site")?;
             string(marker.text.get(), "a marker's text")?;
         }
 
         for task in &self.tasks {
             string(task.runtime.get(), "a task's runtime")?;
             string(task.labels.get(), "a task's labels")?;
-            index(task.root.get(), self.frames.len(), "a task's root")?;
+            index(task.root.get(), symbols.frames.len(), "a task's root")?;
         }
 
         for wait in &self.task_waits {
             required(wait.task.get(), self.tasks.len(), "a wait's task")?;
-            index(wait.stack.get(), self.stacks.len(), "a wait's stack")?;
+            index(wait.stack.get(), symbols.stacks.len(), "a wait's stack")?;
             string(wait.state.get(), "a wait's state")?;
         }
 
@@ -540,10 +489,10 @@ impl Capture {
             return Err("gaps overlap or are out of time order".into());
         }
 
-        self.validate_syscalls()
+        self.validate_syscalls(symbols)
     }
 
-    fn validate_syscalls(&self) -> Result<(), String> {
+    fn validate_syscalls(&self, symbols: &SharedSymbols<'_>) -> Result<(), String> {
         let index = |id: u32, len: usize, what: &str| {
             if id == NONE || (id as usize) < len {
                 Ok(())
@@ -564,7 +513,7 @@ impl Capture {
 
         for call in &self.syscalls {
             index(call.thread.get(), self.threads.len(), "a call's thread")?;
-            index(call.stack.get(), self.stacks.len(), "a call's stack")?;
+            index(call.stack.get(), symbols.stacks.len(), "a call's stack")?;
             blob(call.captures.get(), call.captures_len.get(), "a call's")?;
             let start = call.captures.get() as usize;
             if start != NONE as usize {
@@ -597,10 +546,10 @@ impl Capture {
 
             index(note.thread.get(), self.threads.len(), "a note's thread")?;
             index(note.process.get(), self.processes.len(), "a note's process")?;
-            index(note.stack.get(), self.stacks.len(), "a note's stack")?;
+            index(note.stack.get(), symbols.stacks.len(), "a note's stack")?;
 
             if note.text.get() != NONE
-                && !crate::image::valid_reference(&self.strings, note.text.get(), true)
+                && !crate::image::valid_reference(symbols.strings, note.text.get(), true)
             {
                 return Err("a note's text refers to a missing string".into());
             }
@@ -623,6 +572,108 @@ impl Capture {
 
         Ok(())
     }
+}
+
+/// Checks the symbol tables a detail part shares among its chunks against each other: the string
+/// pool, modules, frames, stacks, and the lines, functions and sites symbolization adds.
+pub fn validate_symbols(symbols: &SharedSymbols<'_>) -> Result<(), String> {
+    if !crate::image::valid_pool(symbols.strings, true) {
+        return Err("the string pool is not NUL-terminated UTF-8".into());
+    }
+
+    let string = |id: u32, what: &str| {
+        if id == NONE || crate::image::valid_reference(symbols.strings, id, true) {
+            Ok(())
+        } else {
+            Err(format!("{what} refers to a missing string"))
+        }
+    };
+
+    let index = |id: u32, len: usize, what: &str| {
+        if id == NONE || (id as usize) < len {
+            Ok(())
+        } else {
+            Err(format!("{what} {id} is out of bounds"))
+        }
+    };
+
+    for module in symbols.modules {
+        string(module.path.get(), "a module")?;
+        string(module.build_id.get(), "a build id")?;
+    }
+
+    for frame in symbols.frames {
+        index(
+            frame.module.get(),
+            symbols.modules.len(),
+            "a frame's module",
+        )?;
+        let Some(kind) = FrameKind::from_number(frame.kind) else {
+            return Err(format!("a frame has unknown kind {}", frame.kind));
+        };
+
+        if kind.named() {
+            let name = u32::try_from(frame.address.get())
+                .map_err(|_| "a named frame's key refers to a missing string".to_owned())?;
+            string(name, "a named frame's key")?;
+        }
+
+        if role_of(frame.role).is_none() {
+            return Err(format!("a frame has unknown role {}", frame.role));
+        }
+    }
+
+    for (position, stack) in symbols.stacks.iter().enumerate() {
+        let parent = stack.parent.get();
+        if parent != NONE && parent as usize >= position {
+            return Err("a stack's parent does not precede it".into());
+        }
+
+        if stack.frame.get() as usize >= symbols.frames.len() {
+            return Err("a stack names no frame".into());
+        }
+    }
+
+    if !symbols.frame_symbols.is_empty() && symbols.frame_symbols.len() != symbols.frames.len() {
+        return Err("symbols do not describe every frame".into());
+    }
+
+    for range in symbols.frame_symbols {
+        let end = u64::from(range.start.get()) + u64::from(range.count.get());
+        if end > symbols.lines.len() as u64 {
+            return Err("a frame's lines are out of bounds".into());
+        }
+    }
+
+    for line in symbols.lines {
+        if line.function.get() as usize >= symbols.functions.len() {
+            return Err("a line names no function".into());
+        }
+
+        string(line.file.get(), "a line's file")?;
+    }
+
+    for function in symbols.functions {
+        if role_of(function.role).is_none() || function.reserved != [0; 3] {
+            return Err("a function has an unknown role".into());
+        }
+
+        string(function.name.get(), "a function")?;
+        string(function.file.get(), "a function's file")?;
+        index(
+            function.module.get(),
+            symbols.modules.len(),
+            "a function's module",
+        )?;
+    }
+
+    for site in symbols.sites {
+        string(site.name.get(), "a site")?;
+        string(site.file.get(), "a site's file")?;
+        index(site.module.get(), symbols.modules.len(), "a site's module")?;
+    }
+
+    Ok(())
 }
 
 fn grouped<T>(

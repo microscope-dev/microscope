@@ -1167,6 +1167,129 @@ proptest! {
     }
 }
 
+/// `capture` as one detail bundle that keeps its symbols in shared tables, and those strings.
+fn bundle_of(capture: &Capture) -> (Vec<u8>, Vec<crate::object::EncodedSection>) {
+    let data = crate::object::ChunkData {
+        capture: capture.clone(),
+        chunks: vec![crate::object::ChunkRow {
+            agent: 1,
+            number: 1,
+            start: 0,
+            end: END,
+            sampled_ns: 1,
+            preset: 0,
+            time_unit: crate::object::TimeUnit::Ns,
+            policy: 0,
+            rules: "default".into(),
+        }],
+        dimensions: Vec::new(),
+        sanitizer_counts: Vec::new(),
+    };
+    let mut strings = capture.strings.clone();
+    strings.extend_from_slice(b"default\0");
+    let processes: Vec<u32> = (0..capture.processes.len() as u32).collect();
+    let sections = crate::object::encode_event_bundle(
+        &data,
+        &strings,
+        &processes,
+        crate::object::TimeUnit::Ns,
+        crate::object::DEFAULT_ZSTD_LEVEL,
+        1,
+    )
+    .expect("the bundle");
+    (strings, sections)
+}
+
+fn raw_of(sections: &[crate::object::EncodedSection]) -> Vec<crate::object::RawSection<'_>> {
+    sections
+        .iter()
+        .map(|section| crate::object::RawSection {
+            kind: section.kind,
+            key: section.key,
+            rows: section.rows,
+            checksum: 0,
+            bytes: &section.bytes,
+        })
+        .collect()
+}
+
+/// Decodes against `shared` without copying it, then moves copies of its tables in, as a detail
+/// part lends them to each chunk.
+fn lent(
+    raw: &[crate::object::RawSection<'_>],
+    shared: crate::object::SharedSymbols<'_>,
+) -> Result<crate::object::ChunkData, crate::object::ObjectError> {
+    let budget =
+        crate::object::codec::DecodeBudget::new(crate::object::MAX_DECOMPRESSED_OBJECT_BYTES);
+    let mut data = crate::object::decode_event_bundle_lent(raw, &shared.check()?, &budget)?;
+    let capture = &mut data.capture;
+    capture.strings = shared.strings.to_vec();
+    capture.modules = shared.modules.to_vec();
+    capture.frames = shared.frames.to_vec();
+    capture.frame_symbols = shared.frame_symbols.to_vec();
+    capture.lines = shared.lines.to_vec();
+    capture.functions = shared.functions.to_vec();
+    capture.stacks = shared.stacks.to_vec();
+    capture.sites = shared.sites.to_vec();
+    Ok(data)
+}
+
+/// Drops the last `count` rows of one shared table, leaving rows that may refer past its end.
+fn shortened(
+    shared: crate::object::SharedSymbols<'_>,
+    table: usize,
+    count: usize,
+) -> crate::object::SharedSymbols<'_> {
+    fn cut<T>(rows: &[T], count: usize) -> &[T] {
+        &rows[..rows.len().saturating_sub(count)]
+    }
+    let mut shared = shared;
+    match table {
+        0 => shared.stacks = cut(shared.stacks, count),
+        1 => shared.frames = cut(shared.frames, count),
+        2 => shared.sites = cut(shared.sites, count),
+        3 => shared.modules = cut(shared.modules, count),
+        4 => shared.functions = cut(shared.functions, count),
+        _ => shared.lines = cut(shared.lines, count),
+    }
+    shared
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn a_bundle_decodes_the_same_with_its_symbols_copied_or_lent(model in model()) {
+        let capture = build(&model, true).finish();
+        let (strings, sections) = bundle_of(&capture);
+        let raw = raw_of(&sections);
+        let shared = crate::object::SharedSymbols { strings: &strings, ..capture.symbols() };
+
+        let copied = crate::object::decode_event_bundle(&raw, &shared, false).expect("copied");
+        prop_assert_eq!(lent(&raw, shared).expect("lent"), copied);
+    }
+
+    #[test]
+    fn a_lent_decode_refuses_what_a_copied_decode_refuses(
+        model in model(),
+        table in 0..6_usize,
+        count in 1..4_usize,
+    ) {
+        let capture = build(&model, true).finish();
+        let (strings, sections) = bundle_of(&capture);
+        let raw = raw_of(&sections);
+        let shared = crate::object::SharedSymbols { strings: &strings, ..capture.symbols() };
+        let shared = shortened(shared, table, count);
+
+        let copied = crate::object::decode_event_bundle(&raw, &shared, false);
+        let lent = lent(&raw, shared);
+        prop_assert_eq!(lent.is_ok(), copied.is_ok(), "{:?} vs {:?}", lent.as_ref().err(), copied.as_ref().err());
+        if let (Ok(lent), Ok(copied)) = (lent, copied) {
+            prop_assert_eq!(lent, copied);
+        }
+    }
+}
+
 fn read_whole(bytes: &[u8]) -> Capture {
     file::read(bytes).expect("the file").capture
 }

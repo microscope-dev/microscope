@@ -51,9 +51,28 @@ pub struct SharedSymbols<'a> {
     pub sites: &'a [Site],
 }
 
+/// Shared symbols that passed [`crate::capture::validate_symbols`], so chunks can decode against
+/// them without copying them; see [`decode_event_bundle_lent`].
+#[derive(Debug, Clone, Copy)]
+pub struct CheckedSymbols<'a>(SharedSymbols<'a>);
+
+impl<'a> SharedSymbols<'a> {
+    pub fn check(self) -> Result<CheckedSymbols<'a>, ObjectError> {
+        crate::capture::validate_symbols(&self).map_err(ObjectError::Capture)?;
+        Ok(CheckedSymbols(self))
+    }
+}
+
+impl<'a> CheckedSymbols<'a> {
+    #[must_use]
+    pub const fn get(&self) -> &SharedSymbols<'a> {
+        &self.0
+    }
+}
+
 pub fn decode_tables(sections: &[RawSection<'_>]) -> Result<ChunkData, ObjectError> {
     let budget = DecodeBudget::new(MAX_DECOMPRESSED_OBJECT_BYTES);
-    decode_selected(sections, None, &budget, |_| true)
+    decode_selected(sections, None, false, &budget, |_| true)
 }
 
 pub fn decode_tables_budgeted(
@@ -61,12 +80,18 @@ pub fn decode_tables_budgeted(
     max_bytes: usize,
 ) -> Result<ChunkData, ObjectError> {
     let budget = DecodeBudget::new(max_bytes);
-    decode_selected(sections, None, &budget, |_| true)
+    decode_selected(sections, None, false, &budget, |_| true)
 }
 
 pub fn decode_flame_tables(sections: &[RawSection<'_>]) -> Result<ChunkData, ObjectError> {
     let budget = DecodeBudget::new(MAX_DECOMPRESSED_OBJECT_BYTES);
-    decode_selected(sections, None, &budget, SectionKind::needed_for_flame)
+    decode_selected(
+        sections,
+        None,
+        false,
+        &budget,
+        SectionKind::needed_for_flame,
+    )
 }
 
 pub fn decode_flame_tables_budgeted(
@@ -74,7 +99,13 @@ pub fn decode_flame_tables_budgeted(
     max_bytes: usize,
 ) -> Result<ChunkData, ObjectError> {
     let budget = DecodeBudget::new(max_bytes);
-    decode_selected(sections, None, &budget, SectionKind::needed_for_flame)
+    decode_selected(
+        sections,
+        None,
+        false,
+        &budget,
+        SectionKind::needed_for_flame,
+    )
 }
 
 #[derive(Debug, Default, Clone)]
@@ -186,12 +217,26 @@ pub fn decode_event_bundle_budgeted(
         decode_selected(
             sections,
             Some(shared),
+            false,
             budget,
             SectionKind::needed_for_flame,
         )
     } else {
-        decode_selected(sections, Some(shared), budget, |_| true)
+        decode_selected(sections, Some(shared), false, budget, |_| true)
     }
+}
+
+/// Decodes a bundle like [`decode_event_bundle_budgeted`] without copying `shared` into it.
+///
+/// The capture's strings, modules, frames, frame symbols, lines, functions, stacks and sites stay
+/// empty, and its rows index `shared`'s tables instead. A caller holding one copy of those tables
+/// lends it to each chunk in turn, where copying it into every chunk cost as much as the chunks.
+pub fn decode_event_bundle_lent(
+    sections: &[RawSection<'_>],
+    shared: &CheckedSymbols<'_>,
+    budget: &DecodeBudget,
+) -> Result<ChunkData, ObjectError> {
+    decode_selected(sections, Some(&shared.0), true, budget, |_| true)
 }
 
 /// Tracks per-thread range boundaries so delta-encoded timestamps reset to
@@ -308,9 +353,11 @@ fn decode_samples_section(
     clippy::too_many_lines,
     reason = "decodes each chunk table section into Capture and metadata"
 )]
+/// With `lend`, the shared tables stay out of the capture; see [`decode_event_bundle_lent`].
 fn decode_selected(
     sections: &[RawSection<'_>],
     shared: Option<&SharedSymbols<'_>>,
+    lend: bool,
     budget: &DecodeBudget,
     include: impl Fn(SectionKind) -> bool,
 ) -> Result<ChunkData, ObjectError> {
@@ -363,15 +410,17 @@ fn decode_selected(
             .saturating_add(sym.functions.len().saturating_mul(size_of::<Function>()))
             .saturating_add(sym.stacks.len().saturating_mul(size_of::<Stack>()))
             .saturating_add(sym.sites.len().saturating_mul(size_of::<Site>()));
-        budget.take(shared_bytes)?;
-        capture.strings.extend_from_slice(sym.strings);
-        capture.modules.extend_from_slice(sym.modules);
-        capture.frames.extend_from_slice(sym.frames);
-        capture.frame_symbols.extend_from_slice(sym.frame_symbols);
-        capture.lines.extend_from_slice(sym.lines);
-        capture.functions.extend_from_slice(sym.functions);
-        capture.stacks.extend_from_slice(sym.stacks);
-        capture.sites.extend_from_slice(sym.sites);
+        if !lend {
+            budget.take(shared_bytes)?;
+            capture.strings.extend_from_slice(sym.strings);
+            capture.modules.extend_from_slice(sym.modules);
+            capture.frames.extend_from_slice(sym.frames);
+            capture.frame_symbols.extend_from_slice(sym.frame_symbols);
+            capture.lines.extend_from_slice(sym.lines);
+            capture.functions.extend_from_slice(sym.functions);
+            capture.stacks.extend_from_slice(sym.stacks);
+            capture.sites.extend_from_slice(sym.sites);
+        }
 
         if let Some(sec) = by_kind.get(&SectionKind::Processes) {
             let mut remap = BTreeMap::new();
@@ -410,12 +459,15 @@ fn decode_selected(
         }
     }
 
-    if !crate::image::valid_pool(&capture.strings, true) {
+    // A lent pool passed `CheckedSymbols` once for every chunk.
+    let borrowed = shared.filter(|_| lend);
+    let pool: &[u8] = borrowed.map_or(&capture.strings, |sym| sym.strings);
+    if borrowed.is_none() && !crate::image::valid_pool(pool, true) {
         return Err(ObjectError::Capture(
             "string pool is not NUL-terminated UTF-8".into(),
         ));
     }
-    let str_map = StringDecodeMap::from_pool(&capture.strings)?;
+    let str_map = StringDecodeMap::from_pool(pool)?;
 
     if let Some(sec) = by_kind.get(&SectionKind::Settings) {
         let r = open_table_section(sec.bytes, SectionKind::Settings, budget)?;
@@ -995,16 +1047,17 @@ fn decode_selected(
             .collect::<Result<Vec<_>, ObjectError>>()?;
     }
 
+    let pool: &[u8] = borrowed.map_or(&capture.strings, |sym| sym.strings);
     let lookup_string = |id: u32| -> Result<String, ObjectError> {
         if id == NONE {
             return Ok(String::new());
         }
-        if !crate::image::valid_reference(&capture.strings, id, true) {
+        if !crate::image::valid_reference(pool, id, true) {
             return Err(ObjectError::Capture(
                 "string reference out of bounds".into(),
             ));
         }
-        let text = Strings(&capture.strings).get(StrId(id));
+        let text = Strings(pool).get(StrId(id));
         budget.take(text.len())?;
         Ok(text.to_owned())
     };
@@ -1110,7 +1163,12 @@ fn decode_selected(
         }
     }
 
-    capture.validate().map_err(ObjectError::Capture)?;
+    borrowed
+        .map_or_else(
+            || capture.validate(),
+            |sym| capture.validate_references(sym),
+        )
+        .map_err(ObjectError::Capture)?;
     Ok(ChunkData {
         capture,
         chunks,
