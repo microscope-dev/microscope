@@ -36,9 +36,13 @@ const textOf = <Row,>(column: Column<Row>, row: Row) => {
  */
 export function Table<Row>(props: TableProps<Row>) {
   const id = uniqueId("table");
+  // Callers often build rows inline, as rows={functionRows(...)}; every row and cell reads them,
+  // so read each prop once per update.
+  const rows = createMemo(() => props.rows);
+  const columns = createMemo(() => props.columns);
   const [ownSort, setOwnSort] = createSignal<readonly SortKey[]>([]);
   const keys = () => (props.onSort ? (props.sort ?? []) : ownSort());
-  const order = createMemo(() => sortRows(props.rows, props.columns, keys()));
+  const order = createMemo(() => sortRows(rows(), columns(), keys()));
 
   const [rowHeight, setRowHeight] = createSignal(24);
   const [viewport, setViewport] = createSignal(400);
@@ -53,7 +57,7 @@ export function Table<Row>(props: TableProps<Row>) {
 
   // A shorter row list, such as after filtering, must not leave the cursor on a missing row.
   createEffect(
-    () => props.rows.length,
+    () => rows().length,
     (length) => {
       setActive((at) => Math.min(at, length - 1));
       setAnchor((at) => Math.min(at, length - 1));
@@ -62,7 +66,7 @@ export function Table<Row>(props: TableProps<Row>) {
     },
   );
 
-  const count = () => props.rows.length;
+  const count = () => rows().length;
   const first = createMemo(() => Math.max(0, Math.floor(scrollTop() / rowHeight()) - OVERSCAN));
   const shown = createMemo(() =>
     Math.max(
@@ -71,7 +75,9 @@ export function Table<Row>(props: TableProps<Row>) {
     ),
   );
   const template = () =>
-    props.columns.map((column) => column.width ?? "minmax(80px, 1fr)").join(" ");
+    columns()
+      .map((column) => column.width ?? "minmax(80px, 1fr)")
+      .join(" ");
   const selected = (position: number) => {
     const from = Math.min(anchor(), active());
     const to = Math.max(anchor(), active());
@@ -115,7 +121,7 @@ export function Table<Row>(props: TableProps<Row>) {
   };
 
   const copy = (all: boolean) => {
-    const csv = toCsv(props.rows, props.columns, all ? order() : selection());
+    const csv = toCsv(rows(), columns(), all ? order() : selection());
     navigator.clipboard.writeText(csv).then(
       () => toast({ message: "Copied as CSV", tone: "ok" }),
       () => toast({ message: "Could not copy", tone: "err" }),
@@ -124,7 +130,7 @@ export function Table<Row>(props: TableProps<Row>) {
 
   const exportCsv = () => {
     const url = URL.createObjectURL(
-      new Blob([toCsv(props.rows, props.columns, order())], { type: "text/csv" }),
+      new Blob([toCsv(rows(), columns(), order())], { type: "text/csv" }),
     );
     const link = document.createElement("a");
     link.href = url;
@@ -181,7 +187,7 @@ export function Table<Row>(props: TableProps<Row>) {
     } else if (mod && event.key.toLowerCase() === "c") {
       copy(false);
     } else if (event.key === "Enter" && at >= 0) {
-      const row = props.rows[order()[at] ?? -1];
+      const row = rows()[order()[at] ?? -1];
       if (row !== undefined) {
         props.onActivate?.(row);
       }
@@ -215,7 +221,7 @@ export function Table<Row>(props: TableProps<Row>) {
         tabindex="0"
         aria-label={props.label}
         aria-rowcount={count() + 1}
-        aria-colcount={props.columns.length}
+        aria-colcount={columns().length}
         aria-multiselectable="true"
         aria-activedescendant={active() >= 0 ? `${id}-r${active()}-c0` : undefined}
         class={styles.grid}
@@ -229,7 +235,7 @@ export function Table<Row>(props: TableProps<Row>) {
         }}
       >
         <div role="row" aria-rowindex={1} class={styles.header}>
-          <For each={props.columns}>
+          <For each={columns()}>
             {(column, index) => (
               <div
                 role="columnheader"
@@ -267,7 +273,7 @@ export function Table<Row>(props: TableProps<Row>) {
         <div class={styles.body} style={{ height: `${count() * rowHeight()}px` }}>
           <Repeat count={shown()} from={first()}>
             {(position) => {
-              const row = () => props.rows[order()[position] ?? -1];
+              const row = () => rows()[order()[position] ?? -1];
               return (
                 <Show when={row() !== undefined}>
                   {/* The grid owns the keyboard: arrows move the active row, Enter opens it. */}
@@ -287,7 +293,7 @@ export function Table<Row>(props: TableProps<Row>) {
                       }
                     }}
                   >
-                    <For each={props.columns}>
+                    <For each={columns()}>
                       {(column, index) => (
                         <div
                           role="gridcell"

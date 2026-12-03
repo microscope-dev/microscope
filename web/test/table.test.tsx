@@ -250,6 +250,30 @@ describe("virtualized table", () => {
     expect(grid().element().getAttribute("aria-activedescendant")).toBeNull();
   });
 
+  test("rows built inline are built once per update, not once per visible row", async () => {
+    // The function panes pass rows={functionRows(...)}; building that per row froze the page.
+    await page.viewport(1440, 900);
+    const [size, setSize] = createSignal(2000);
+    let builds = 0;
+    const build = () => {
+      builds += 1;
+      return functions(size());
+    };
+    render(() => (
+      <div style={{ width: "700px", height: "400px" }}>
+        <Table label="Top functions" rows={build()} columns={COLUMNS} />
+      </div>
+    ));
+    flush();
+    expect(domRows().length).toBeGreaterThan(10);
+    expect(builds).toBe(1);
+
+    setSize(1500);
+    flush();
+    expect(builds).toBe(2);
+    expect(grid().element().getAttribute("aria-rowcount")).toBe("1501");
+  });
+
   for (const [name, width, height] of [
     ["tablet", 820, 1180],
     ["phone", 390, 844],
