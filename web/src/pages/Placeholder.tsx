@@ -1,5 +1,6 @@
+import { useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { Show } from "solid-js";
+import { onSettled, Show } from "solid-js";
 
 import styles from "./pages.module.css";
 
@@ -30,4 +31,11 @@ export function NotFound() {
       </p>
     </AppPage>
   );
+}
+
+/** Replaces this address with another, such as /app/debug with its start page. */
+export function Redirect(props: { to: string }) {
+  const navigate = useNavigate();
+  onSettled(() => navigate(props.to, { replace: true }));
+  return null;
 }

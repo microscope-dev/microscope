@@ -2,9 +2,9 @@ import { useLocation, useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, Loading, onSettled, Show } from "solid-js";
 
-import { AREAS, areaOf, isWorkspace } from "../areas";
 import { NotFound } from "../pages/Placeholder";
 import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
+import { useProducts } from "../product";
 import { useRuntime } from "../runtime";
 import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
@@ -13,7 +13,7 @@ import { toast, ToastRegion } from "../ui/Toast";
 import { type Account, signOut } from "./account";
 import { pageCommands, workspaceMenus } from "./chrome";
 import { Drawer } from "./Drawer";
-import { TopBar, useArea, useVisibleAreas } from "./TopBar";
+import { TopBar, useArea, useNavProducts } from "./TopBar";
 
 import styles from "./Shell.module.css";
 
@@ -31,14 +31,17 @@ export function Shell(props: ShellProps) {
   const runtime = useRuntime();
   const location = useLocation();
   const navigate = useNavigate();
-  const areas = useVisibleAreas();
+  const products = useProducts();
+  const nav = useNavProducts();
   const [palette, setPalette] = createSignal(false);
   const [drawer, setDrawer] = createSignal(false);
 
   const area = useArea();
   // A real page that this mode hides, such as Machines under `microscope web`.
-  const hidden = createMemo(() => area() === "missing" && areaOf(location.pathname) !== "missing");
-  const workspace = createMemo(() => !hidden() && isWorkspace(location.pathname));
+  const hidden = createMemo(
+    () => area().id === "missing" && products.area(location.pathname, "cloud").id !== "missing",
+  );
+  const workspace = createMemo(() => !hidden() && products.isWorkspace(location.pathname));
 
   const doSignOut = () => {
     signOut().then(
@@ -51,11 +54,11 @@ export function Shell(props: ShellProps) {
   };
 
   const commands = createMemo((): Command[] => {
-    const goTo = areas().map((each): Command => ({
-      id: `go-${each}`,
+    const goTo = nav().map((each): Command => ({
+      id: `go-${each.id}`,
       group: "Go to",
-      title: AREAS[each].label,
-      run: () => navigate(AREAS[each].href),
+      title: each.label,
+      run: () => navigate(each.href ?? each.base),
     }));
     const fromMenus = workspaceMenus().flatMap((menu) =>
       menu.items.flatMap((entry): Command[] =>
@@ -123,7 +126,11 @@ export function Shell(props: ShellProps) {
   });
 
   return (
-    <div class={styles.shell} data-area={area()} data-layout={workspace() ? "workspace" : "page"}>
+    <div
+      class={styles.shell}
+      data-area={area().id}
+      data-layout={workspace() ? "workspace" : "page"}
+    >
       <a
         href="#main"
         class={styles.skip}

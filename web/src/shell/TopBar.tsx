@@ -1,9 +1,9 @@
 import { useLocation, useNavigate } from "@solidjs/router";
 import { createMemo, For, Show } from "solid-js";
 
-import { type Area, AREAS, areaIn, NAV_AREAS } from "../areas";
 import { isSignInPage, nextFrom, withNext } from "../auth/next";
 import { DENSITIES, density, setDensity, setTheme, theme, THEMES } from "../prefs";
+import { type Area, type Product, useProducts } from "../product";
 import { useRuntime } from "../runtime";
 import { MenuIcon, SearchIcon, SettingsIcon } from "../ui/icons";
 import { Menu, type MenuEntry, MenuGroup } from "../ui/Menu";
@@ -42,13 +42,11 @@ export function prefEntries(): MenuEntry[] {
   ];
 }
 
-export function useVisibleAreas(): () => Area[] {
+/** The products in the nav for the server this runs on. */
+export function useNavProducts(): () => readonly Product[] {
   const runtime = useRuntime();
-  // Home is the cloud launcher; offline, /app only redirects to the Debugger.
-  return () =>
-    runtime.mode === "cloud"
-      ? NAV_AREAS
-      : NAV_AREAS.filter((area) => area !== "home" && !AREAS[area].cloudOnly);
+  const products = useProducts();
+  return () => products.nav(runtime.mode);
 }
 
 /** The sign-in link, which comes back to this page afterwards. */
@@ -65,13 +63,14 @@ export function useSignInHref(): () => string {
 export function useArea(): () => Area {
   const runtime = useRuntime();
   const location = useLocation();
-  return createMemo(() => areaIn(location.pathname, runtime.mode));
+  const products = useProducts();
+  return createMemo(() => products.area(location.pathname, runtime.mode));
 }
 
 export function TopBar(props: TopBarProps) {
   const runtime = useRuntime();
   const area = useArea();
-  const areas = useVisibleAreas();
+  const nav = useNavProducts();
   const go = useNavigate();
   const signInHref = useSignInHref();
 
@@ -106,17 +105,17 @@ export function TopBar(props: TopBarProps) {
         <span class={styles.wideText}>Microscope</span>
       </a>
 
-      <span class={[styles.title, styles.phoneOnly]}>{AREAS[area()].label}</span>
+      <span class={[styles.title, styles.phoneOnly]}>{area().label}</span>
 
       <nav class={[styles.nav, styles.notPhone]} aria-label="Products">
-        <For each={areas()}>
+        <For each={nav()}>
           {(each) => (
             <a
-              href={AREAS[each].href}
+              href={each.href ?? each.base}
               class={styles.navLink}
-              aria-current={area() === each ? "page" : undefined}
+              aria-current={area().id === each.id ? "page" : undefined}
             >
-              {AREAS[each].label}
+              {each.label}
             </a>
           )}
         </For>

@@ -1,13 +1,12 @@
 import { For, Show } from "solid-js";
 
-import { AREAS } from "../areas";
 import { useRuntime } from "../runtime";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
 import type { MenuEntry } from "../ui/Menu";
 import type { Account } from "./account";
 import { workspaceMenus } from "./chrome";
-import { prefEntries, useArea, useSignInHref, useVisibleAreas } from "./TopBar";
+import { prefEntries, useArea, useNavProducts, useSignInHref } from "./TopBar";
 
 import styles from "./Drawer.module.css";
 
@@ -22,7 +21,7 @@ export interface DrawerProps {
 export function Drawer(props: DrawerProps) {
   const runtime = useRuntime();
   const area = useArea();
-  const areas = useVisibleAreas();
+  const nav = useNavProducts();
   const settingsId = uniqueId("drawer-settings");
   const signInHref = useSignInHref();
 
@@ -68,15 +67,15 @@ export function Drawer(props: DrawerProps) {
       >
         <nav aria-label="Products">
           <ul class={styles.list}>
-            <For each={areas()}>
+            <For each={nav()}>
               {(each) => (
                 <li>
                   <a
-                    href={AREAS[each].href}
+                    href={each.href ?? each.base}
                     class={styles.row}
-                    aria-current={area() === each ? "page" : undefined}
+                    aria-current={area().id === each.id ? "page" : undefined}
                   >
-                    {AREAS[each].label}
+                    {each.label}
                   </a>
                 </li>
               )}

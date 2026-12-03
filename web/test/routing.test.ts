@@ -1,10 +1,13 @@
 import { describe, expect, test } from "vitest";
 
-import { areaIn, areaOf, isWorkspace } from "../src/areas";
+import { createProducts } from "../src/product";
+import { PRODUCTS } from "../src/products";
 import { parseFeatures, parseLocal } from "../src/runtime";
 import { matchCommands, type Command } from "../src/ui/commands";
 
 describe("areas", () => {
+  const products = createProducts(PRODUCTS);
+
   test.each([
     ["/app", "home"],
     ["/app/", "home"],
@@ -23,7 +26,7 @@ describe("areas", () => {
     ["/", "missing"],
     ["/machines", "missing"],
   ] as const)("%s is in %s", (path, area) => {
-    expect(areaOf(path)).toBe(area);
+    expect(products.area(path, "cloud").id).toBe(area);
   });
 
   test.each([
@@ -39,19 +42,24 @@ describe("areas", () => {
     ["/app/debug/s/local", "debugger"],
     ["/app", "home"],
   ] as const)("local mode shows %s as %s", (path, area) => {
-    expect(areaIn(path, "local")).toBe(area);
-    expect(areaIn(path, "cloud")).toBe(areaOf(path));
+    expect(products.area(path, "local").id).toBe(area);
   });
 
   test("only active sessions are workspaces", () => {
-    expect(isWorkspace("/app/debug/s/local")).toBe(true);
-    expect(isWorkspace("/app/profiler/dashboards/7/")).toBe(true);
-    expect(isWorkspace("/app/profiler/local")).toBe(true);
-    expect(isWorkspace("/app/debug/start")).toBe(false);
-    expect(isWorkspace("/app/debug/s")).toBe(false);
-    expect(isWorkspace("/app/debug/s/a/b")).toBe(false);
-    expect(isWorkspace("/app/profiler")).toBe(false);
-    expect(isWorkspace("/app/machines/7")).toBe(false);
+    expect(products.isWorkspace("/app/debug/s/local")).toBe(true);
+    expect(products.isWorkspace("/app/profiler/dashboards/7/")).toBe(true);
+    expect(products.isWorkspace("/app/profiler/local")).toBe(true);
+    expect(products.isWorkspace("/app/debug/start")).toBe(false);
+    expect(products.isWorkspace("/app/debug/s")).toBe(false);
+    expect(products.isWorkspace("/app/debug/s/a/b")).toBe(false);
+    expect(products.isWorkspace("/app/profiler")).toBe(false);
+    expect(products.isWorkspace("/app/machines/7")).toBe(false);
+  });
+
+  test("the nav lists Home and Machines only in the cloud", () => {
+    const labels = (mode: "local" | "cloud") => products.nav(mode).map((each) => each.label);
+    expect(labels("cloud")).toEqual(["Home", "Debugger", "Profiler", "Machines"]);
+    expect(labels("local")).toEqual(["Debugger", "Profiler"]);
   });
 });
 
