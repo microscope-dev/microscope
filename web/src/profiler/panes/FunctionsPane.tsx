@@ -22,6 +22,8 @@ export interface FunctionRow {
 
 /** Number columns stay narrow so a half-width pane fits every column. */
 const NUMBER = "minmax(64px, 1fr)";
+// Room for the widest change, "−100.0 pts", which an even share of a narrow pane cuts off.
+const CHANGE = "minmax(88px, 1fr)";
 
 /** The functions whose names contain the search, heaviest self time first. */
 export function functionRows(answer: FunctionsAnswer, search: string): FunctionRow[] {
@@ -99,7 +101,7 @@ export function functionColumns(
             value: (row: FunctionRow) => row.change,
             format: (value: number | string | null) => formatChange(Number(value)),
             align: "end" as const,
-            width: NUMBER,
+            width: CHANGE,
           },
         ]
       : []),
