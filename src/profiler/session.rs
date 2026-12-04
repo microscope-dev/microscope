@@ -777,7 +777,7 @@ fn settings(
         builder.setting(
             "ring warning",
             &format!(
-                "perf rings shrank from {} to {ring_pages} pages per CPU ({} KiB); raise ulimit -l or kernel.perf_event_mlock_kb",
+                "perf rings shrank from {} to {ring_pages} pages per CPU ({} KiB); raise ulimit -l or kernel.perf_event_mlock_kb, or pin single-threaded targets with taskset -c",
                 options.ring_pages.next_power_of_two(),
                 ring_pages * perf::sys::page_size() / 1024,
             ),

@@ -305,15 +305,19 @@ fn min_pages(stack_bytes: u32) -> usize {
 
 impl Events {
     pub fn open(pid: u32, options: &EventOptions) -> Result<Self, OpenError> {
-        let cpus = online_cpus().map_err(OpenError::Cpus)?;
+        let cpus = affinity_cpus(pid).map_err(OpenError::Cpus)?;
         let leased = Leased::take(options, cpus.len());
-        Self::open_leased(pid, options, leased)
+        Self::open_leased(pid, options, leased, cpus)
     }
 
-    fn open_leased(pid: u32, options: &EventOptions, leased: Leased) -> Result<Self, OpenError> {
+    fn open_leased(
+        pid: u32,
+        options: &EventOptions,
+        leased: Leased,
+        cpus: Vec<u32>,
+    ) -> Result<Self, OpenError> {
         let start = sys::flag::DISABLED | sys::flag::ENABLE_ON_EXEC;
         let pid = i32::try_from(pid).map_err(|_| OpenError::Cpus(std::io::Error::other("pid")))?;
-        let cpus = online_cpus().map_err(OpenError::Cpus)?;
         let (rings, pages, _, lease) =
             rings(attr(options, start, true), pid, &cpus, options, leased)?;
         let sideband = match sideband_attr(options, start, true) {
@@ -344,7 +348,7 @@ impl Events {
     }
 
     pub fn attach(pid: u32, options: &EventOptions, budget: usize) -> Result<Self, OpenError> {
-        let cpus = online_cpus().map_err(OpenError::Cpus)?;
+        let cpus = affinity_cpus(pid).map_err(OpenError::Cpus)?;
         Self::attach_on(pid, options, budget, &cpus)
     }
 
@@ -354,12 +358,12 @@ impl Events {
         options: &EventOptions,
         budget: usize,
     ) -> Result<Self, OpenError> {
-        let cpus = online_cpus().map_err(OpenError::Cpus)?;
+        let cpus = affinity_cpus_many(pids).map_err(OpenError::Cpus)?;
         Self::attach_starting(pids, inherit, options, budget, &cpus, 0)
     }
 
     fn attach_held(pid: u32, options: &EventOptions, budget: usize) -> Result<Self, OpenError> {
-        let cpus = online_cpus().map_err(OpenError::Cpus)?;
+        let cpus = affinity_cpus(pid).map_err(OpenError::Cpus)?;
         Self::attach_starting(&[pid], true, options, budget, &cpus, sys::flag::DISABLED)
     }
 
@@ -369,7 +373,7 @@ impl Events {
         options: &EventOptions,
         budget: usize,
     ) -> Result<Self, OpenError> {
-        let cpus = online_cpus().map_err(OpenError::Cpus)?;
+        let cpus = affinity_cpus_many(pids).map_err(OpenError::Cpus)?;
         Self::attach_starting(pids, inherit, options, budget, &cpus, sys::flag::DISABLED)
     }
 
@@ -527,6 +531,11 @@ impl Events {
 
     pub const fn pages(&self) -> usize {
         self.pages
+    }
+
+    #[cfg(test)]
+    pub const fn ring_count(&self) -> usize {
+        self.rings.len()
     }
 
     pub fn run_program(&self, program: std::os::fd::BorrowedFd<'_>) -> std::io::Result<()> {
@@ -1159,6 +1168,46 @@ pub fn online_cpus() -> std::io::Result<Vec<u32>> {
     Ok(cpus)
 }
 
+/// Online CPUs allowed by `pid`'s CPU affinity mask (`pid == 0` queries the current thread).
+pub fn affinity_cpus(pid: u32) -> std::io::Result<Vec<u32>> {
+    let online = online_cpus()?;
+    let target = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap_or(0));
+    let Ok(allowed) = nix::sched::sched_getaffinity(target) else {
+        return Ok(online);
+    };
+    let filtered: Vec<u32> = online
+        .iter()
+        .copied()
+        .filter(|&cpu| usize::try_from(cpu).is_ok_and(|cpu| allowed.is_set(cpu).unwrap_or(false)))
+        .collect();
+    if filtered.is_empty() {
+        Ok(online)
+    } else {
+        Ok(filtered)
+    }
+}
+
+fn affinity_cpus_many(pids: &[u32]) -> std::io::Result<Vec<u32>> {
+    let online = online_cpus()?;
+    let mut union = std::collections::BTreeSet::new();
+    for &pid in pids {
+        let target = nix::unistd::Pid::from_raw(i32::try_from(pid).unwrap_or(0));
+        let Ok(allowed) = nix::sched::sched_getaffinity(target) else {
+            return Ok(online);
+        };
+        for &cpu in &online {
+            if usize::try_from(cpu).is_ok_and(|cpu| allowed.is_set(cpu).unwrap_or(false)) {
+                union.insert(cpu);
+            }
+        }
+    }
+    if union.is_empty() {
+        Ok(online)
+    } else {
+        Ok(union.into_iter().collect())
+    }
+}
+
 #[derive(Debug)]
 pub struct Attached {
     pub events: Events,
@@ -1309,7 +1358,7 @@ pub fn launch(
     launch: &LaunchOptions,
     held: impl FnOnce(u32, &Events) -> Result<(), String>,
 ) -> Result<Launched, LaunchError> {
-    let cpus = online_cpus().map_err(|error| LaunchError::Events(OpenError::Cpus(error)))?;
+    let cpus = affinity_cpus(0).map_err(|error| LaunchError::Events(OpenError::Cpus(error)))?;
     let leased = Leased::take(options, cpus.len());
     let (pid_read, pid_write) = pipe()?;
     let (go_read, go_write) = pipe()?;
@@ -1362,7 +1411,7 @@ pub fn launch(
         }
     };
 
-    let events = match Events::open_leased(pid, options, leased) {
+    let events = match Events::open_leased(pid, options, leased, cpus) {
         Ok(events) => events,
         Err(error) => {
             record!("perf launch: closing {pid}'s gate unopened: {error}");
@@ -2284,5 +2333,42 @@ mod tests {
         let mut bytes = [0; 8];
         let mut reads = [(crate::VirtualAddress::new(0x40_0000), &mut bytes[..])];
         assert_eq!(read_memory_each(pid, &mut reads), [false]);
+    }
+
+    #[test]
+    fn affinity_cpus_limits_rings_to_allowed_cpus() {
+        let online = online_cpus().expect("online CPUs");
+        let target_cpu = online[0];
+        let handle = std::thread::spawn(move || {
+            let mut set = nix::sched::CpuSet::new();
+            set.set(target_cpu as usize).expect("set CPU");
+            nix::sched::sched_setaffinity(nix::unistd::Pid::from_raw(0), &set)
+                .expect("pin thread to one CPU");
+
+            assert_eq!(affinity_cpus(0).expect("affinity"), vec![target_cpu]);
+
+            let options = EventOptions {
+                source: Source::Clock {
+                    period: Duration::from_millis(1),
+                },
+                stack_bytes: 512,
+                kernel: false,
+                ring_pages: 1024,
+                switches: false,
+            };
+            let launched = launch(
+                Command::new("true"),
+                &options,
+                &LaunchOptions::default(),
+                |_, _| Ok(()),
+            )
+            .expect("launch pinned target");
+            assert_eq!(launched.events.ring_count(), 1);
+            assert!(launched.events.pages() >= min_pages(options.stack_bytes));
+            launched.gate.open().expect("open gate");
+            let status = launched.exit.join().expect("join").expect("wait");
+            assert!(status.success(), "{status}");
+        });
+        handle.join().expect("pinned thread");
     }
 }
