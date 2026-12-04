@@ -68,6 +68,7 @@
   margin: 0;
   color: var(--ink-muted);
   font-size: 0.9em;
+  overflow-wrap: anywhere;
 }
 
 .counts {
