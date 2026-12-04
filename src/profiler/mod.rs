@@ -130,11 +130,71 @@ pub enum StackCopy {
     Bytes(u32),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileEvent {
+    CpuClock,
+    Cycles,
+    Instructions,
+    BranchMisses,
+    CacheMisses,
+    PageFaults,
+    MinorFaults,
+    MajorFaults,
+}
+
+impl ProfileEvent {
+    #[must_use]
+    pub const fn unit(self) -> &'static str {
+        match self {
+            Self::CpuClock => "nanoseconds",
+            Self::Cycles => "cycles",
+            Self::Instructions => "instructions",
+            Self::BranchMisses => "branch misses",
+            Self::CacheMisses => "cache misses",
+            Self::PageFaults => "page faults",
+            Self::MinorFaults => "minor faults",
+            Self::MajorFaults => "major faults",
+        }
+    }
+
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::CpuClock => "cpu-clock",
+            Self::Cycles => "cycles",
+            Self::Instructions => "instructions",
+            Self::BranchMisses => "branch-misses",
+            Self::CacheMisses => "cache-misses",
+            Self::PageFaults => "page-faults",
+            Self::MinorFaults => "minor-faults",
+            Self::MajorFaults => "major-faults",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_fault(self) -> bool {
+        matches!(
+            self,
+            Self::PageFaults | Self::MinorFaults | Self::MajorFaults
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SampleSource {
-    Clock { rate: u32 },
+    Clock {
+        rate: u32,
+    },
 
-    Function { symbol: String },
+    Event {
+        event: ProfileEvent,
+        period: Option<u64>,
+        rate: u32,
+    },
+
+    Function {
+        symbol: String,
+    },
 }
 
 impl SampleSource {
@@ -142,6 +202,7 @@ impl SampleSource {
     pub const fn unit(&self) -> &'static str {
         match self {
             Self::Clock { .. } => "nanoseconds",
+            Self::Event { event, .. } => event.unit(),
             Self::Function { .. } => "executions",
         }
     }
@@ -151,6 +212,24 @@ impl std::fmt::Display for SampleSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Clock { rate } => write!(f, "CPU time at {rate} Hz"),
+            Self::Event {
+                event,
+                period: Some(period),
+                ..
+            } => write!(f, "{} every {period}", event.name()),
+            Self::Event {
+                event,
+                period: None,
+                rate,
+            } if event.is_fault() => {
+                let _ = rate;
+                write!(f, "{} (every fault)", event.name())
+            }
+            Self::Event {
+                event,
+                period: None,
+                rate,
+            } => write!(f, "{} at {rate} Hz", event.name()),
             Self::Function { symbol } => write!(f, "each call of {symbol}"),
         }
     }

@@ -112,9 +112,46 @@ pub fn rust_role(namespace: &str, name: &str) -> Option<CodeRole> {
         || within("core::mem")
         || within("core::convert")
         || within("core::iter::range")
+        || within("core::slice")
+        || within("core::str")
+        || ((within("core::option") || within("core::result"))
+            && is_trivial_option_result_wrapper(name))
         || is_rust_primitive_or_core_trait_impl(namespace)
         || (within("alloc::boxed") && (named("poll") || named("deref_mut"))))
     .then_some(CodeRole::Wrapper)
+}
+
+fn is_trivial_option_result_wrapper(name: &str) -> bool {
+    let base = name.split_once('<').map_or(name, |(head, _)| head);
+    matches!(
+        base,
+        "as_ref"
+            | "as_mut"
+            | "as_deref"
+            | "as_deref_mut"
+            | "map"
+            | "map_or"
+            | "map_or_else"
+            | "map_err"
+            | "ok"
+            | "err"
+            | "ok_or"
+            | "ok_or_else"
+            | "and_then"
+            | "or_else"
+            | "unwrap_or"
+            | "unwrap_or_else"
+            | "unwrap_or_default"
+            | "is_some"
+            | "is_none"
+            | "is_ok"
+            | "is_err"
+            | "copied"
+            | "cloned"
+            | "filter"
+            | "flatten"
+            | "transpose"
+    )
 }
 
 fn is_rust_primitive_or_core_trait_impl(namespace: &str) -> bool {
@@ -141,7 +178,9 @@ fn is_rust_primitive_or_core_trait_impl(namespace: &str) -> bool {
             | "f64"
             | "bool"
             | "char"
-    ) {
+            | "str"
+    ) || (inner.starts_with('[') && inner.ends_with(']'))
+    {
         return true;
     }
     inner.split_once(" as ").is_some_and(|(_, trait_path)| {
@@ -151,6 +190,8 @@ fn is_rust_primitive_or_core_trait_impl(namespace: &str) -> bool {
             "core::convert::",
             "core::num::",
             "core::iter::range::",
+            "core::slice::",
+            "core::str::",
         ]
         .iter()
         .any(|prefix| trait_path.starts_with(prefix))
@@ -546,6 +587,16 @@ mod tests {
                 "<core::ops::range::Range<u64> as core::iter::range::RangeIteratorImpl>",
                 "spec_next",
             ),
+            ("core::slice", "from_raw_parts<u8>"),
+            ("<[u8]>", "is_empty"),
+            ("<[u8]>", "split_at_unchecked"),
+            ("<[u8]>", "split_first"),
+            ("<str>", "as_bytes"),
+            ("<str>", "len"),
+            ("core::str", "from_utf8_unchecked"),
+            ("core::option::Option<usize>", "map_or<usize, _>"),
+            ("core::result::Result<u32, i32>", "ok_or"),
+            ("core::option::Option<&u8>", "unwrap_or"),
         ] {
             assert_eq!(
                 rust_role(namespace, name),

@@ -955,6 +955,11 @@ pub fn stop(reason: &StopReason, renderer: Renderer) -> String {
             renderer.paint(Role::Warning, "exited"),
             match status {
                 ExitStatus::Code(code) => format!("status {}", exit_code(*code, renderer)),
+                ExitStatus::CodeWithRaw { code, raw } => format!(
+                    "status {} (exit_group code {})",
+                    exit_code(*code, renderer),
+                    exit_code(*raw, renderer)
+                ),
                 ExitStatus::Terminated(info) => exception(&info.description, info.code, renderer),
             }
         ),
@@ -977,6 +982,12 @@ pub fn stop(reason: &StopReason, renderer: Renderer) -> String {
             "inferior {} with status {}",
             renderer.paint(exit_role(*code), "exited"),
             exit_code(*code, renderer)
+        ),
+        StopReason::Exited(ExitStatus::CodeWithRaw { code, raw }) => format!(
+            "inferior {} with status {} (exit_group code {})",
+            renderer.paint(exit_role(*code), "exited"),
+            exit_code(*code, renderer),
+            exit_code(*raw, renderer)
         ),
         StopReason::Exited(ExitStatus::Terminated(info)) => format!(
             "inferior {} by {}",
@@ -1276,12 +1287,30 @@ pub fn registers_filtered(
     filters: &[&str],
     renderer: Renderer,
 ) -> std::result::Result<String, String> {
-    if filters.is_empty()
-        || filters
-            .iter()
-            .any(|filter| filter.eq_ignore_ascii_case("all"))
+    if filters
+        .iter()
+        .any(|filter| filter.eq_ignore_ascii_case("all"))
     {
         return Ok(self::registers(registers, renderer));
+    }
+
+    if filters.is_empty() {
+        let general: Vec<_> = registers
+            .registers
+            .iter()
+            .filter(|value| is_general_purpose_register(&value.register.name.to_ascii_lowercase()))
+            .cloned()
+            .collect();
+        let shown = if general.is_empty() {
+            registers.registers.as_ref()
+        } else {
+            general.as_slice()
+        };
+        return Ok(format_register_list(
+            shown,
+            registers.target.byte_order,
+            renderer,
+        ));
     }
 
     let mut selected = vec![false; registers.registers.len()];
@@ -3121,6 +3150,12 @@ fn exit_description(status: &ExitStatus, renderer: Renderer) -> String {
             "{} with status {}",
             renderer.paint(exit_role(*code), "exited"),
             exit_code(*code, renderer)
+        ),
+        ExitStatus::CodeWithRaw { code, raw } => format!(
+            "{} with status {} (exit_group code {})",
+            renderer.paint(exit_role(*code), "exited"),
+            exit_code(*code, renderer),
+            exit_code(*raw, renderer)
         ),
         ExitStatus::Terminated(info) => format!(
             "{} by {}",

@@ -40,6 +40,13 @@ const NO_STRING: u64 = 1 << 63;
 
 const MAX_MESSAGE: u64 = 1 << 16;
 
+pub fn has_panic_hook(image: &crate::ModuleImage) -> bool {
+    crate::rust_names::RUST_PANIC.iter().any(|name| {
+        image.functions_located(name, None).is_ok()
+            || image.symbols_answering(name).next().is_some()
+    })
+}
+
 pub fn detect(image: &Arc<dyn RuntimeImage + Send + Sync>) -> Option<Arc<dyn RuntimeModel>> {
     let rust = image
         .producers()

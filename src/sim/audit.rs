@@ -285,9 +285,11 @@ fn tgid_of(process: u64) -> Tgid {
 
 fn same_exit(kernel: ExitStatus, reported: &crate::ExitStatus) -> bool {
     match (kernel, reported) {
-        (ExitStatus::Code(code), crate::ExitStatus::Code(reported)) => {
-            i64::from(code & 0xff) == *reported
-        }
+        (
+            ExitStatus::Code(code),
+            crate::ExitStatus::Code(reported)
+            | crate::ExitStatus::CodeWithRaw { code: reported, .. },
+        ) => i64::from(code & 0xff) == *reported,
         (ExitStatus::Signal(signal, _), crate::ExitStatus::Terminated(info)) => {
             u64::try_from(signal).is_ok_and(|signal| signal == info.code)
         }

@@ -854,6 +854,8 @@ struct Inferior {
 
     terminating: Option<Terminating>,
 
+    raw_exit_code: Option<i32>,
+
     holdings: RefCell<holdings::HoldingNumbers>,
 }
 
@@ -904,6 +906,7 @@ impl Inferior {
             inspectors: inspector::Inspectors::default(),
             watch: WatchState::default(),
             terminating: None,
+            raw_exit_code: None,
             holdings: RefCell::default(),
         }
     }

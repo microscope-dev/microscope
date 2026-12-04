@@ -145,6 +145,10 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn launch(&mut self, mut options: LaunchOptions, reply: Reply<ExecutionId>) {
         self.restore_launched_program();
+        if let Err(error) = crate::debug_info::check_architecture_target(self.main.image.target()) {
+            let _ = reply.send(Err(error));
+            return;
+        }
         let stop_at_entry = options.stop_at_entry;
         let follows = self
             .group
@@ -291,6 +295,10 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn attach(&mut self, requested: ProcessId, observe: bool, reply: Reply<StopId>) {
         self.restore_launched_program();
+        if let Err(error) = crate::debug_info::check_architecture_target(self.main.image.target()) {
+            let _ = reply.send(Err(error));
+            return;
+        }
         let (tgid, seized, unseized, waiter) = match self.seize_process(requested) {
             Ok(seized) => seized,
             Err(error) => {
@@ -850,6 +858,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
             libc::PTRACE_EVENT_EXIT => {
                 thread.state = NativeThreadState::Exiting;
+                self.record_raw_exit_code(pid);
                 let alone = self.leader_exiting_alone(pid)?;
                 self.adopt_unannounced_fork_children(pid);
                 self.release_exiting_thread(pid)?;
@@ -868,6 +877,16 @@ impl<P: LinuxTraceOps> Controller<P> {
                     description: format!("unsupported ptrace event {other}").into(),
                 },
             ),
+        }
+    }
+
+    fn record_raw_exit_code(&mut self, pid: Pid) {
+        if let Ok(registers) = self.ptrace.registers(pid)
+            && let Some(raw) = registers.exit_syscall_code()
+            && let Some(inferior) = self.session.inferior_mut()
+            && pid == inferior.tgid
+        {
+            inferior.raw_exit_code = Some(raw);
         }
     }
 
@@ -1432,9 +1451,19 @@ impl<P: LinuxTraceOps> Controller<P> {
 }
 
 impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn handle_terminal(&mut self, pid: Pid, status: ExitStatus) -> Result<()> {
+    pub(super) fn handle_terminal(&mut self, pid: Pid, mut status: ExitStatus) -> Result<()> {
         let thread_id = debug_thread_id(pid);
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
+        if pid == inferior.tgid
+            && let ExitStatus::Code(code) = status
+            && let Some(raw) = inferior.raw_exit_code
+            && i64::from(raw & 0xff) == code
+        {
+            status = ExitStatus::CodeWithRaw {
+                code,
+                raw: i64::from(raw),
+            };
+        }
         let exited = inferior
             .threads
             .remove(&pid)

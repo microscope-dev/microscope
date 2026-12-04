@@ -1128,6 +1128,8 @@ impl ExceptionInfo {
 pub enum ExitStatus {
     Code(i64),
 
+    CodeWithRaw { code: i64, raw: i64 },
+
     Terminated(ExceptionInfo),
 }
 

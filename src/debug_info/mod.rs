@@ -485,13 +485,28 @@ pub fn load_bytes(path: &Path, data: &[u8]) -> Result<DebugInfo> {
 }
 
 pub fn load_program(path: &Path, data: &[u8], search: &DebugFileSearch) -> Result<DebugInfo> {
-    let info = dwarf::load_bytes(path, data, crate::ModuleImageId::new(0), search)?;
+    let info = load_program_static(path, data, search)?;
     check_architecture(&info)?;
     Ok(info)
 }
 
+/// Loads a program for static inspection without requiring it to match the
+/// host architecture; live `run`/`attach`/`--core` still enforce
+/// [`check_architecture_target`].
+pub fn load_program_static(
+    path: &Path,
+    data: &[u8],
+    search: &DebugFileSearch,
+) -> Result<DebugInfo> {
+    dwarf::load_bytes(path, data, crate::ModuleImageId::new(0), search)
+}
+
 pub fn check_architecture(info: &DebugInfo) -> Result<()> {
-    let architecture = info.image.target().architecture;
+    check_architecture_target(info.image.target())
+}
+
+pub fn check_architecture_target(target: crate::TargetDescription) -> Result<()> {
+    let architecture = target.architecture;
     if architecture != HOST_ARCHITECTURE {
         return Err(crate::Error::UnsupportedFile(
             format!(

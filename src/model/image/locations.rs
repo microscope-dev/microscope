@@ -79,6 +79,19 @@ impl ModuleImage {
         if found.is_empty() {
             found = self.packaged_functions(location);
         }
+        if found.is_empty() {
+            let clue = crate::demangle::Clue::of(location);
+            found = self
+                .functions()
+                .filter(|function| Self::locatable(*function))
+                .filter(|function| {
+                    function.linkage_name().is_some_and(|linkage| {
+                        linkage == location
+                            || (clue.is_in(linkage) && crate::demangle::spells(linkage, location))
+                    })
+                })
+                .collect();
+        }
 
         let names = self.packages();
         let identity = |function: &Function<'_>| {

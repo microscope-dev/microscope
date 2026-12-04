@@ -1409,7 +1409,10 @@ impl ModuleImage {
     pub fn breakpoint_line(&self, file: SourceFileId, line: LineNumber) -> Option<LineNumber> {
         let next = self.next_statement_line(file, line)?;
         if next == line {
-            return Some(line);
+            return Some(
+                self.enclosing_try_statement_line(file, line)
+                    .unwrap_or(line),
+            );
         }
 
         if self.keeps_line_breakpoints(file) {
@@ -1424,11 +1427,103 @@ impl ModuleImage {
                 .any(|key| instance.contains(lines.address(key.row.get())))
         };
 
-        self.statement_addresses(file, next)
+        let enclosed = self
+            .statement_addresses(file, next)
             .flat_map(|address| self.instances_containing(address))
             .filter(|instance| instance.is_out_of_line())
-            .any(encloses_request)
-            .then_some(next)
+            .any(encloses_request);
+        if !enclosed {
+            return None;
+        }
+
+        Some(
+            self.enclosing_try_statement_line(file, next)
+                .unwrap_or(next),
+        )
+    }
+
+    /// Detects when `candidate` in a Rust function maps exclusively to a cold
+    /// `?` residual-extraction block (which `rustc` sandwiches between two rows
+    /// of the enclosing statement's start line, or emits inside an inlined
+    /// `FromResidual::from_residual` scope) and returns that enclosing line so
+    /// breakpoints fire on `Ok` runs too.
+    fn enclosing_try_statement_line(
+        &self,
+        file: SourceFileId,
+        candidate: LineNumber,
+    ) -> Option<LineNumber> {
+        let mut instances: Vec<CodeInstance<'_>> = self
+            .statement_addresses(file, candidate)
+            .flat_map(|address| self.instances_containing(address))
+            .filter(|instance| {
+                instance.is_out_of_line()
+                    && self
+                        .function(instance.function())
+                        .is_some_and(|f| f.language() == SourceLanguage::Rust)
+            })
+            .collect();
+        instances.sort_unstable_by_key(|instance| instance.id());
+        instances.dedup_by_key(|instance| instance.id());
+        if instances.is_empty() {
+            return None;
+        }
+
+        let lines = self.lines();
+        let mut enclosing: Option<LineNumber> = None;
+
+        for instance in instances {
+            let mut rows: Vec<(ImageAddress, LineNumber)> = Vec::new();
+            for entry in lines.line_entries_starting_in(instance.ranges()) {
+                if !entry.statement || entry.location.file != file {
+                    continue;
+                }
+                if rows
+                    .last()
+                    .is_some_and(|&(_, prev)| prev == entry.location.line)
+                {
+                    continue;
+                }
+                rows.push((entry.range.start, entry.location.line));
+            }
+
+            let mut matched_any = false;
+            for (index, &(address, row_line)) in rows.iter().enumerate() {
+                if row_line != candidate {
+                    continue;
+                }
+                matched_any = true;
+
+                let prev_line = index
+                    .checked_sub(1)
+                    .and_then(|prev| rows.get(prev))
+                    .map(|&(_, line)| line);
+                let next_line = rows.get(index + 1).map(|&(_, line)| line);
+
+                let start_line = prev_line.filter(|&prev| prev < candidate)?;
+
+                let sandwiched = next_line == Some(start_line);
+                let in_from_residual = self
+                    .locate(address)
+                    .function
+                    .is_some_and(|f| f.name.contains("from_residual"));
+
+                if !(sandwiched || in_from_residual) {
+                    return None;
+                }
+
+                match enclosing {
+                    None => enclosing = Some(start_line),
+                    Some(prev) if prev == start_line => {}
+                    Some(_) => return None,
+                }
+            }
+
+            if !matched_any {
+                return None;
+            }
+        }
+
+        enclosing
     }
 
     pub fn function_named(&self, name: &str) -> Result<Function<'_>> {

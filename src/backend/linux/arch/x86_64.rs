@@ -179,6 +179,20 @@ impl Registers {
         self.0.rax
     }
 
+    /// Returns the full signed 32-bit `exit_group`/`exit` argument when it
+    /// differs from the 8-bit `wait4` status (`raw & 0xff`).
+    pub(in crate::backend::linux) const fn exit_syscall_code(&self) -> Option<i32> {
+        let nr = self.0.orig_rax.cast_signed();
+        if nr == libc::SYS_exit_group || nr == libc::SYS_exit {
+            let bytes = self.0.rdi.to_le_bytes();
+            let raw = i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            if (raw & 0xff) != raw {
+                return Some(raw);
+            }
+        }
+        None
+    }
+
     pub(in crate::backend::linux) fn breakpoint_address(&self) -> Option<VirtualAddress> {
         self.0
             .rip
@@ -354,6 +368,7 @@ impl Registers {
 
     pub(in crate::backend::linux) fn snapshot(
         registers: Option<&Self>,
+        floating: Option<&FloatingRegisters>,
         revision: u64,
         context: ExecutionContext,
         target: crate::TargetDescription,
@@ -364,6 +379,7 @@ impl Registers {
             context,
             target,
             registers.map(|registers| &registers.0),
+            floating,
             caller,
         )
     }
@@ -514,6 +530,7 @@ pub(in crate::backend::linux) const FLOATING_REGISTERS_SIZE: usize = 512;
 /// Raw 512-byte `FXSAVE` area returned by `PTRACE_GETFPREGS`.
 pub(in crate::backend::linux) type FloatingRegisters = Arc<[u8; FLOATING_REGISTERS_SIZE]>;
 
+const FXSAVE_MXCSR_OFFSET: usize = 24;
 const FXSAVE_X87_OFFSET: usize = 32;
 const FXSAVE_XMM_OFFSET: usize = 160;
 
@@ -595,6 +612,7 @@ fn register_snapshot(
     context: ExecutionContext,
     target: crate::TargetDescription,
     native: Option<&libc::user_regs_struct>,
+    floating: Option<&FloatingRegisters>,
     caller: Option<&RegisterFile>,
 ) -> RegisterSnapshot {
     let general = native.map_or([None; GENERAL_REGISTERS.len()], |native| {
@@ -603,7 +621,7 @@ fn register_snapshot(
     let special = native.map_or([None; SPECIAL_REGISTERS.len()], |native| {
         special_values(native).map(Some)
     });
-    let registers = GENERAL_REGISTERS
+    let mut registers: Vec<RegisterValue> = GENERAL_REGISTERS
         .iter()
         .zip(general)
         .enumerate()
@@ -628,13 +646,47 @@ fn register_snapshot(
                 }
             },
         ))
-        .collect::<Vec<_>>()
-        .into();
+        .collect();
+
+    if let Some(fp) = floating.filter(|_| caller.is_none()) {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "FXSAVE mxcsr sits at bytes 24..28 of the 512-byte FXSAVE area"
+        )]
+        let mxcsr_bytes = Arc::from(&fp[FXSAVE_MXCSR_OFFSET..FXSAVE_MXCSR_OFFSET + 4]);
+        registers.push(RegisterValue {
+            register: RegisterDescriptor {
+                id: RegisterId::new(51),
+                name: Arc::from("mxcsr"),
+                bits: 32,
+                role: None,
+            },
+            bytes: Some(mxcsr_bytes),
+        });
+
+        for index in 0_u32..16 {
+            let start = FXSAVE_XMM_OFFSET + (index as usize) * 16;
+            #[expect(
+                clippy::indexing_slicing,
+                reason = "xmm0..xmm15 sit at bytes 160..416 of the 512-byte FXSAVE area"
+            )]
+            let bytes = Arc::from(&fp[start..start + 16]);
+            registers.push(RegisterValue {
+                register: RegisterDescriptor {
+                    id: RegisterId::new(27 + index),
+                    name: Arc::from(format!("xmm{index}")),
+                    bits: 128,
+                    role: None,
+                },
+                bytes: Some(bytes),
+            });
+        }
+    }
 
     RegisterSnapshot {
         revision,
         context,
         target,
-        registers,
+        registers: registers.into(),
     }
 }

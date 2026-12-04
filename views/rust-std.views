@@ -235,6 +235,14 @@ view rust core::**::Pin<_> {
     show value(pointer)
 }
 
+view rust core::**::ManuallyDrop<T> {
+    show value(inner(value))
+}
+
+view rust core::**::MaybeUninit<T> {
+    show value(inner(value.value))
+}
+
 
 
 view rust core::**::Duration {

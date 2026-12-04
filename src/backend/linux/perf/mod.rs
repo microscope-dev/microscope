@@ -17,11 +17,68 @@ use super::modules::{ModuleMapping, identify_mapped_module};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
-    Clock { period: Duration },
+    Clock {
+        period: Duration,
+    },
 
-    Breakpoint { address: u64, period: u64 },
+    Event {
+        kind: u32,
+        config: u64,
+        period: u64,
+        freq: bool,
+    },
+
+    Breakpoint {
+        address: u64,
+        period: u64,
+    },
 
     Mappings,
+}
+
+/// Opportunistic non-sampling hardware PMU counters (`cycles`, `instructions`)
+/// attached alongside a recording to compute effective clock (GHz) and IPC.
+#[derive(Debug, Default)]
+pub struct PmuCounters {
+    cycles: Option<OwnedFd>,
+    instructions: Option<OwnedFd>,
+}
+
+impl PmuCounters {
+    #[must_use]
+    pub fn open_opportunistic(pid: u32, enable_on_exec: bool) -> Self {
+        let cycles = sys::open_counter(
+            pid,
+            sys::TYPE_HARDWARE,
+            sys::COUNT_HW_CPU_CYCLES,
+            enable_on_exec,
+        )
+        .ok();
+        let instructions = sys::open_counter(
+            pid,
+            sys::TYPE_HARDWARE,
+            sys::COUNT_HW_INSTRUCTIONS,
+            enable_on_exec,
+        )
+        .ok();
+        Self {
+            cycles,
+            instructions,
+        }
+    }
+
+    #[must_use]
+    pub fn read(&self) -> (Option<u64>, Option<u64>) {
+        let cycles = self
+            .cycles
+            .as_ref()
+            .and_then(|fd| sys::read_counter(fd).ok());
+        let instructions = self
+            .instructions
+            .as_ref()
+            .and_then(|fd| sys::read_counter(fd).ok());
+        (cycles, instructions)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +106,11 @@ pub enum OpenError {
 
     #[error("opening a perf event on CPU {cpu} failed: {error}")]
     Event { cpu: u32, error: std::io::Error },
+
+    #[error(
+        "hardware PMU counter is unavailable on this host/VM (try --event cpu-clock or --event page-faults): {error}"
+    )]
+    HardwareUnavailable { error: std::io::Error },
 
     #[error("mapping a perf ring failed: {0}")]
     Ring(std::io::Error),
@@ -960,6 +1022,19 @@ fn attr(options: &EventOptions, start: u64, follow_descendants: bool) -> sys::At
             attr.config = sys::COUNT_SW_CPU_CLOCK;
             attr.sample_period = u64::try_from(period.as_nanos()).unwrap_or(u64::MAX).max(1);
         }
+        Source::Event {
+            kind,
+            config,
+            period,
+            freq,
+        } => {
+            attr.kind = kind;
+            attr.config = config;
+            attr.sample_period = period.max(1);
+            if freq {
+                attr.flags |= flag::FREQ;
+            }
+        }
         Source::Breakpoint { address, period } => {
             attr.kind = sys::TYPE_BREAKPOINT;
             if period > 1 {
@@ -1144,6 +1219,11 @@ fn open_each(attr: &sys::Attr, pid: i32, cpus: &[u32]) -> Result<Vec<OwnedFd>, O
                             .map_or_else(|_| "unknown".into(), |text| text.trim().to_owned()),
                         error,
                     },
+                    Some(libc::ENOENT | libc::EOPNOTSUPP | libc::ENODEV)
+                        if attr.kind == sys::TYPE_HARDWARE =>
+                    {
+                        OpenError::HardwareUnavailable { error }
+                    }
                     _ => OpenError::Event { cpu, error },
                 },
             )

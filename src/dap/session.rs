@@ -3108,7 +3108,7 @@ pub(super) fn error(error: Error) -> ErrorBody {
 
 fn exit_code(status: &ExitStatus) -> i64 {
     match status {
-        ExitStatus::Code(code) => *code,
+        ExitStatus::Code(code) | ExitStatus::CodeWithRaw { code, .. } => *code,
         ExitStatus::Terminated(info) => 128 + i64::try_from(info.code).unwrap_or(0),
     }
 }

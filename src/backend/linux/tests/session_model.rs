@@ -188,7 +188,7 @@ impl Model {
             return;
         };
         self.last = match status {
-            ExitStatus::Code(_) => "exited",
+            ExitStatus::Code(_) | ExitStatus::CodeWithRaw { .. } => "exited",
             ExitStatus::Terminated(_) => "killed",
         };
         self.answer(process.startup, &exited_before_stop(status));

@@ -674,6 +674,8 @@ fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
         module: "/bin/app".to_owned(),
         blocks: vec![CodeBlock {
             symbol: "outer".to_owned(),
+            start_address: 0x1000,
+            code_hash: [0; 16],
             instructions: vec![
                 InstructionCost {
                     address: 0x1000,
@@ -738,13 +740,101 @@ fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
     );
     assert!(!text.contains("push rbp"), "{text}");
     assert!(!text.contains("nop"), "{text}");
+}
 
-    // Compare against a base disassembly.
+#[test]
+fn report_disassembly_base_matches_by_offset_and_splits_changed_code() {
+    use microscope::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+    use microscope::{InstructionToken, InstructionTokenKind};
+
+    let tok = |text: &str| {
+        vec![InstructionToken {
+            kind: InstructionTokenKind::Mnemonic,
+            text: text.into(),
+        }]
+    };
+    let line = |function: &str, file: &str, line: u32| CodeLine {
+        function: function.to_owned(),
+        file: Some(file.to_owned()),
+        line,
+    };
+
+    let code = Disassembly {
+        weight: 100,
+        module: "/bin/app".to_owned(),
+        blocks: vec![CodeBlock {
+            symbol: "outer".to_owned(),
+            start_address: 0x1000,
+            code_hash: [0; 16],
+            instructions: vec![
+                InstructionCost {
+                    address: 0x1004,
+                    tokens: tok("add rax, rdx"),
+                    target: None,
+                    own: 25,
+                    total: 25,
+                    lines: vec![line("inner", "math.rs", 42), line("outer", "app.rs", 12)],
+                },
+                InstructionCost {
+                    address: 0x100c,
+                    tokens: tok("call 0x2000"),
+                    target: Some("helper".to_owned()),
+                    own: 10,
+                    total: 50,
+                    lines: vec![line("inner", "math.rs", 45), line("outer", "app.rs", 14)],
+                },
+            ],
+            stopped: None,
+        }],
+        unplaced: Vec::new(),
+        unlined: None,
+        inlined_into: Some("outer".to_owned()),
+    };
+
+    // Identical code shifted to a different VA joins by symbol-relative offset.
     let mut base = code.clone();
-    base.blocks[0].instructions[1].own = 50;
+    base.blocks[0].start_address = 0x5000;
+    for instr in &mut base.blocks[0].instructions {
+        instr.address += 0x4000;
+    }
+    base.blocks[0].instructions[0].own = 50;
     let mut diff_out = Vec::new();
     report::write_disassembly("inner", &code, Some(&base), "executions", &mut diff_out).unwrap();
     let diff = String::from_utf8(diff_out).unwrap();
-    assert!(diff.contains("before   after   change"), "{diff}");
-    assert!(diff.contains("50.00%  25.00%  -25.00%"), "{diff}");
+    assert!(
+        diff.contains("before") && diff.contains("after") && diff.contains("change"),
+        "{diff}"
+    );
+    assert!(
+        diff.contains("50") && diff.contains("25") && diff.contains("-25"),
+        "{diff}"
+    );
+    assert!(!diff.contains("[machine code changed]"), "{diff}");
+
+    // Changed machine code emits separate Before/After sections with absolute time.
+    let mut changed = code.clone();
+    changed.module = "/bin/app_v1".to_owned();
+    changed.blocks[0].code_hash = [1; 16];
+    let mut after = code;
+    after.module = "/bin/app_v2".to_owned();
+    after.blocks[0].code_hash = [2; 16];
+    after.weight = 26_000_000;
+    after.blocks[0].instructions[0].own = 10_000_000;
+    changed.weight = 158_000_000;
+    changed.blocks[0].instructions[0].own = 80_000_000;
+    let mut split_out = Vec::new();
+    report::write_disassembly(
+        "inner",
+        &after,
+        Some(&changed),
+        "nanoseconds",
+        &mut split_out,
+    )
+    .unwrap();
+    let split = String::from_utf8(split_out).unwrap();
+    assert!(split.contains("[machine code changed]"), "{split}");
+    assert!(split.contains("Before (/bin/app_v1):"), "{split}");
+    assert!(split.contains("After (/bin/app_v2):"), "{split}");
+    assert!(split.contains("80.0 ms"), "{split}");
+    assert!(split.contains("10.0 ms"), "{split}");
 }

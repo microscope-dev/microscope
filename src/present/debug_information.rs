@@ -30,11 +30,16 @@ pub fn warnings(image: &ModuleImage, program: bool) -> Vec<String> {
         && image.functions().len() == 0
         && !interprets_python(image)
     {
-        problems.push(
+        let mut msg =
             "it has no debug information, so only its symbols describe its code: source lines, \
              variables, and types are unavailable"
-                .to_owned(),
-        );
+                .to_owned();
+        if looks_like_rust(image) {
+            msg.push_str(
+                "\nhint: for Cargo release builds, compile with --config 'profile.release.strip=\"none\"' --config 'profile.release.debug=2'",
+            );
+        }
+        problems.push(msg);
     }
 
     problems
@@ -111,4 +116,17 @@ pub fn interprets_python(image: &ModuleImage) -> bool {
         || ["Py_BytesMain", "Py_Main"]
             .into_iter()
             .any(|entry| image.imports_function(entry))
+}
+
+fn looks_like_rust(image: &ModuleImage) -> bool {
+    image
+        .sections()
+        .iter()
+        .any(|section| section.name.as_ref() == ".rustc")
+        || image.symbols().any(|symbol| {
+            let name = symbol.name();
+            name.contains("__rust_")
+                || name.contains("rust_eh_personality")
+                || name.starts_with("_RN")
+        })
 }

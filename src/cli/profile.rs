@@ -60,6 +60,33 @@ pub enum OnOff {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum EventArg {
+    CpuClock,
+    Cycles,
+    Instructions,
+    BranchMisses,
+    CacheMisses,
+    PageFaults,
+    MinorFaults,
+    MajorFaults,
+}
+
+impl From<EventArg> for microscope::profiler::ProfileEvent {
+    fn from(arg: EventArg) -> Self {
+        match arg {
+            EventArg::CpuClock => Self::CpuClock,
+            EventArg::Cycles => Self::Cycles,
+            EventArg::Instructions => Self::Instructions,
+            EventArg::BranchMisses => Self::BranchMisses,
+            EventArg::CacheMisses => Self::CacheMisses,
+            EventArg::PageFaults => Self::PageFaults,
+            EventArg::MinorFaults => Self::MinorFaults,
+            EventArg::MajorFaults => Self::MajorFaults,
+        }
+    }
+}
+
 #[derive(Debug, clap::Args)]
 pub struct RecordArgs {
     /// Write the profile to FILE.
@@ -71,8 +98,24 @@ pub struct RecordArgs {
     preset: PresetArg,
 
     /// Samples a second of each thread's CPU time, over the preset's.
-    #[arg(long, value_name = "HZ")]
+    #[arg(long, alias = "freq", value_name = "HZ")]
     rate: Option<u32>,
+
+    /// Event to sample instead of CPU time (e.g. cycles, instructions,
+    /// branch-misses, cache-misses, page-faults, minor-faults, major-faults).
+    #[arg(long, value_enum, value_name = "EVENT", conflicts_with = "function")]
+    event: Option<EventArg>,
+
+    /// Sample every N occurrences of --event (default: 1 for page-faults,
+    /// or frequency-based at --rate for hardware counters).
+    #[arg(
+        long,
+        value_name = "N",
+        requires = "event",
+        conflicts_with = "rate",
+        value_parser = clap::value_parser!(u64).range(1..)
+    )]
+    period: Option<u64>,
 
     /// Include kernel CPU time in samples, naming the system call on its
     /// calling user stack. Requires `CAP_PERFMON` and `CAP_BPF` (or
@@ -565,6 +608,25 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
 
     if let Some(rate) = args.rate {
         options.source = SampleSource::Clock { rate };
+    }
+
+    if let Some(event) = args.event {
+        let event = microscope::profiler::ProfileEvent::from(event);
+        let rate = args.rate.unwrap_or_else(|| match args.preset {
+            PresetArg::Prod => Preset::Production.rate(),
+            PresetArg::Dev => Preset::Development.rate(),
+            PresetArg::Max => Preset::Maximum.rate(),
+        });
+        options.source =
+            if event == microscope::profiler::ProfileEvent::CpuClock && args.period.is_none() {
+                SampleSource::Clock { rate }
+            } else {
+                SampleSource::Event {
+                    event,
+                    period: args.period,
+                    rate,
+                }
+            };
     }
 
     if let Some(symbol) = &args.function {
@@ -1477,6 +1539,9 @@ fn selected_report(
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     let base = read_base_profile(profile, args, out)?;
+    if let Some(base) = base.as_ref() {
+        pmu_diff_summary(base, profile, out)?;
+    }
     report::write(
         profile,
         base.as_ref(),
@@ -1808,11 +1873,90 @@ fn summary(profile: &Profile, limit: usize, out: &mut impl std::io::Write) -> Re
     }
 
     coverage(profile, unit, lost, out)?;
+    pmu_summary(profile, unit, out)?;
     cost(profile, out)?;
     snapshots(profile, out)?;
 
     off_cpu(profile, out)?;
     instrumentation(profile, limit, out)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "GHz and IPC display need no more precision than f64's"
+)]
+fn pmu_summary(profile: &Profile, unit: &str, out: &mut impl std::io::Write) -> Result<()> {
+    let cycles = profile
+        .setting("pmu cycles")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&c| c > 0);
+    let instructions = profile
+        .setting("pmu instructions")
+        .and_then(|v| v.parse::<u64>().ok());
+    let Some(cycles) = cycles else {
+        return Ok(());
+    };
+    let mut parts = Vec::new();
+    if unit == "nanoseconds" {
+        let cpu_ns = profile.counted().max(profile.sampled_cpu());
+        if cpu_ns > 0 {
+            let ghz = cycles as f64 / cpu_ns as f64;
+            parts.push(format!("Effective clock: {ghz:.2} GHz"));
+        }
+    }
+    if let Some(insns) = instructions {
+        let ipc = insns as f64 / cycles as f64;
+        parts.push(format!("IPC: {ipc:.2}"));
+        writeln!(
+            out,
+            "{} ({cycles} cycles, {insns} instructions)",
+            parts.join(", ")
+        )?;
+    } else if !parts.is_empty() {
+        writeln!(out, "{} ({cycles} cycles)", parts.join(", "))?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "percentage and IPC deltas need no more precision than f64's"
+)]
+fn pmu_diff_summary(
+    base: &Profile,
+    current: &Profile,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let parse = |p: &Profile, key: &str| p.setting(key).and_then(|v| v.parse::<u64>().ok());
+    let (Some(c0), Some(c1)) = (parse(base, "pmu cycles"), parse(current, "pmu cycles")) else {
+        return Ok(());
+    };
+    if c0 == 0 || c1 == 0 {
+        return Ok(());
+    }
+    let c_pct = (c1 as f64 - c0 as f64) * 100.0 / c0 as f64;
+    if let (Some(i0), Some(i1)) = (
+        parse(base, "pmu instructions"),
+        parse(current, "pmu instructions"),
+    ) {
+        let i_pct = if i0 > 0 {
+            (i1 as f64 - i0 as f64) * 100.0 / i0 as f64
+        } else {
+            0.0
+        };
+        let ipc0 = i0 as f64 / c0 as f64;
+        let ipc1 = i1 as f64 / c1 as f64;
+        writeln!(
+            out,
+            "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%), {i0} \u{2192} {i1} instructions ({i_pct:+.1}%), IPC {ipc0:.2} \u{2192} {ipc1:.2}"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%)"
+        )?;
+    }
+    Ok(())
 }
 
 #[expect(

@@ -614,10 +614,59 @@ fn tree_order(tree: &DiffTree) -> Vec<usize> {
 
 #[derive(Clone, Copy)]
 struct BaseDisassembly<'a> {
-    costs: &'a BTreeMap<u64, (u64, u64)>,
-    weight: u64,
+    costs_by_offset: &'a BTreeMap<u64, (u64, u64)>,
+    unit: &'a str,
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "millisecond and second displays need no more precision than f64's"
+)]
+fn compact_weight(value: i128, unit: &str, signed: bool) -> String {
+    let sign = if value < 0 {
+        "-"
+    } else if signed && value > 0 {
+        "+"
+    } else {
+        ""
+    };
+    let abs = value.unsigned_abs();
+    if unit == "nanoseconds" {
+        let ms = abs as f64 / 1_000_000.0;
+        if ms >= 1000.0 {
+            format!("{sign}{:.2} s", ms / 1000.0)
+        } else {
+            format!("{sign}{ms:.1} ms")
+        }
+    } else {
+        format!("{sign}{abs}")
+    }
+}
+
+fn blocks_match_code(before: &CodeBlock, after: &CodeBlock) -> bool {
+    if before.code_hash != [0; 16] || after.code_hash != [0; 16] {
+        return before.code_hash == after.code_hash;
+    }
+    before.instructions.len() == after.instructions.len()
+        && before
+            .instructions
+            .iter()
+            .zip(&after.instructions)
+            .all(|(a, b)| {
+                let before_off = a.address.saturating_sub(before.start_address);
+                let after_off = b.address.saturating_sub(after.start_address);
+                before_off == after_off && a.text() == b.text()
+            })
+}
+
+fn block_own(block: &CodeBlock) -> u64 {
+    block.instructions.iter().map(|i| i.own).sum()
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "formats single-profile and before/after diff disassembly sections"
+)]
 pub fn write_disassembly(
     name: &str,
     current: &Disassembly,
@@ -640,28 +689,137 @@ pub fn write_disassembly(
         writeln!(out, "Note: {note}")?;
     }
 
-    let base_costs: BTreeMap<u64, (u64, u64)> = base
-        .into_iter()
-        .flat_map(|code| &code.blocks)
-        .flat_map(|block| &block.instructions)
-        .map(|instruction| (instruction.address, (instruction.own, instruction.total)))
-        .collect();
-    let base_weight = base.map_or(0, |code| code.weight);
+    if let Some(base) = base {
+        let base_blocks: BTreeMap<&str, &CodeBlock> = base
+            .blocks
+            .iter()
+            .map(|block| (block.symbol.as_str(), block))
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
 
-    let base_ref = base.map(|_| BaseDisassembly {
-        costs: &base_costs,
-        weight: base_weight,
-    });
+        for block in &current.blocks {
+            seen.insert(block.symbol.as_str());
+            let after_own = block_own(block);
+            if let Some(&base_block) = base_blocks.get(block.symbol.as_str()) {
+                let before_own = block_own(base_block);
+                if blocks_match_code(base_block, block) {
+                    writeln!(
+                        out,
+                        "\n<{}>: {} \u{2192} {} ({})",
+                        block.symbol,
+                        weight(before_own.into(), unit, false),
+                        weight(after_own.into(), unit, false),
+                        relative(before_own, after_own),
+                    )?;
+                    let costs_by_offset: BTreeMap<u64, (u64, u64)> = base_block
+                        .instructions
+                        .iter()
+                        .map(|instruction| {
+                            (
+                                instruction.address.saturating_sub(base_block.start_address),
+                                (instruction.own, instruction.total),
+                            )
+                        })
+                        .collect();
+                    write_disassembly_block(
+                        name,
+                        current.inlined_into.is_some(),
+                        block,
+                        current.weight,
+                        Some(BaseDisassembly {
+                            costs_by_offset: &costs_by_offset,
+                            unit,
+                        }),
+                        None,
+                        out,
+                    )?;
+                } else {
+                    writeln!(
+                        out,
+                        "\n<{}>: {} \u{2192} {} ({}) [machine code changed]",
+                        block.symbol,
+                        weight(before_own.into(), unit, false),
+                        weight(after_own.into(), unit, false),
+                        relative(before_own, after_own),
+                    )?;
+                    writeln!(out, "\nBefore ({}):", base.module)?;
+                    write_disassembly_block(
+                        name,
+                        base.inlined_into.is_some(),
+                        base_block,
+                        base.weight,
+                        None,
+                        Some(unit),
+                        out,
+                    )?;
+                    writeln!(out, "\nAfter ({}):", current.module)?;
+                    write_disassembly_block(
+                        name,
+                        current.inlined_into.is_some(),
+                        block,
+                        current.weight,
+                        None,
+                        Some(unit),
+                        out,
+                    )?;
+                }
+            } else {
+                writeln!(
+                    out,
+                    "\n<{}>: {} \u{2192} {} (new)",
+                    block.symbol,
+                    weight(0, unit, false),
+                    weight(after_own.into(), unit, false),
+                )?;
+                writeln!(out, "\nAfter ({}):", current.module)?;
+                write_disassembly_block(
+                    name,
+                    current.inlined_into.is_some(),
+                    block,
+                    current.weight,
+                    None,
+                    Some(unit),
+                    out,
+                )?;
+            }
+        }
 
-    for block in &current.blocks {
-        write_disassembly_block(
-            name,
-            current.inlined_into.is_some(),
-            block,
-            current.weight,
-            base_ref,
-            out,
-        )?;
+        for base_block in &base.blocks {
+            if seen.contains(base_block.symbol.as_str()) {
+                continue;
+            }
+            let before_own = block_own(base_block);
+            writeln!(
+                out,
+                "\n<{}>: {} \u{2192} {} (gone)",
+                base_block.symbol,
+                weight(before_own.into(), unit, false),
+                weight(0, unit, false),
+            )?;
+            writeln!(out, "\nBefore ({}):", base.module)?;
+            write_disassembly_block(
+                name,
+                base.inlined_into.is_some(),
+                base_block,
+                base.weight,
+                None,
+                Some(unit),
+                out,
+            )?;
+        }
+    } else {
+        for block in &current.blocks {
+            writeln!(out, "\n<{}>:", block.symbol)?;
+            write_disassembly_block(
+                name,
+                current.inlined_into.is_some(),
+                block,
+                current.weight,
+                None,
+                None,
+                out,
+            )?;
+        }
     }
 
     if !current.unplaced.is_empty() {
@@ -680,14 +838,20 @@ fn write_disassembly_block(
     block: &CodeBlock,
     total_weight: u64,
     base: Option<BaseDisassembly<'_>>,
+    absolute_unit: Option<&str>,
     out: &mut impl Write,
 ) -> Result<()> {
-    writeln!(out, "\n<{}>:", block.symbol)?;
     if base.is_some() {
         writeln!(
             out,
-            "{:>7} {:>7} {:>8}  {:<18}  instruction",
+            "{:>9} {:>9} {:>10}  {:<18}  instruction",
             "before", "after", "change", "address"
+        )?;
+    } else if absolute_unit.is_some() {
+        writeln!(
+            out,
+            "{:>9} {:>9}  {:<18}  instruction",
+            "own", "total", "address"
         )?;
     } else {
         writeln!(
@@ -719,7 +883,14 @@ fn write_disassembly_block(
         prev_shown = Some(index);
 
         write_source_header(instruction, &block.symbol, &mut last_line, out)?;
-        write_instruction_line(instruction, total_weight, base, out)?;
+        write_instruction_line(
+            instruction,
+            block.start_address,
+            total_weight,
+            base,
+            absolute_unit,
+            out,
+        )?;
     }
 
     if let Some(stopped) = &block.stopped {
@@ -755,8 +926,10 @@ fn write_source_header<'a>(
 
 fn write_instruction_line(
     instruction: &InstructionCost,
+    block_start: u64,
     total_weight: u64,
     base: Option<BaseDisassembly<'_>>,
+    absolute_unit: Option<&str>,
     out: &mut impl Write,
 ) -> Result<()> {
     let text = instruction.text();
@@ -766,30 +939,51 @@ fn write_instruction_line(
         .map_or_else(String::new, |target| format!("  # <{target}>"));
 
     if let Some(base) = base {
+        let rel_offset = instruction.address.saturating_sub(block_start);
         let (base_own, _) = base
-            .costs
-            .get(&instruction.address)
+            .costs_by_offset
+            .get(&rel_offset)
             .copied()
             .unwrap_or_default();
-        let before = percent(base_own, base.weight);
-        let after = percent(instruction.own, total_weight);
-        let delta = after - before;
         let (before_col, after_col, delta_col) = if base_own == 0 && instruction.own == 0 {
             (
-                "       ".to_owned(),
-                "       ".to_owned(),
-                "        ".to_owned(),
+                "         ".to_owned(),
+                "         ".to_owned(),
+                "          ".to_owned(),
             )
         } else {
+            let delta = i128::from(instruction.own) - i128::from(base_own);
             (
-                format!("{before:6.2}%"),
-                format!("{after:6.2}%"),
-                format!("{delta:+7.2}%"),
+                format!("{:>9}", compact_weight(base_own.into(), base.unit, false)),
+                format!(
+                    "{:>9}",
+                    compact_weight(instruction.own.into(), base.unit, false)
+                ),
+                format!("{:>10}", compact_weight(delta, base.unit, true)),
             )
         };
         writeln!(
             out,
             "{before_col} {after_col} {delta_col}  {:#018x}  {text}{comment}",
+            instruction.address
+        )?;
+    } else if let Some(unit) = absolute_unit {
+        let own_col = if instruction.own > 0 {
+            format!("{:>9}", compact_weight(instruction.own.into(), unit, false))
+        } else {
+            "         ".to_owned()
+        };
+        let total_col = if instruction.total > 0 {
+            format!(
+                "{:>9}",
+                compact_weight(instruction.total.into(), unit, false)
+            )
+        } else {
+            "         ".to_owned()
+        };
+        writeln!(
+            out,
+            "{own_col} {total_col}  {:#018x}  {text}{comment}",
             instruction.address
         )?;
     } else {

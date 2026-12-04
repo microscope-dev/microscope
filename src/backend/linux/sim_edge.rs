@@ -388,6 +388,10 @@ impl InspectionOps for SimTrace {
         self.gap("floating-point registers")
     }
 
+    fn optional_floating_registers(&self, _pid: Pid) -> Option<FloatingRegisters> {
+        None
+    }
+
     fn tls_address(
         &self,
         _thread: Pid,

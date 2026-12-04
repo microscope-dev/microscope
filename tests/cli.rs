@@ -5302,16 +5302,18 @@ fn files_that_are_no_program_to_debug_say_what_they_are() {
             SEGV_CORE.to_owned(),
             "it is a core dump, not a program; open it as a core dump".to_owned(),
         ),
-        (
-            aarch64.display().to_string(),
-            "it is a program for AArch64, and this debugger debugs x86-64 programs".to_owned(),
-        ),
     ] {
         assert_failure(
             &batch_output(&[&program], &["info modules"]),
             &format!("error: failed to initialize debugger for {program}: {reason}\n"),
         );
     }
+
+    // Foreign-architecture ELFs open for static inspection, and only fail when launched.
+    assert_failure(
+        &batch_output(&[&aarch64.display().to_string()], &["run"]),
+        "it is a program for AArch64, and this debugger debugs x86-64 programs",
+    );
 }
 
 #[test]
@@ -6944,4 +6946,804 @@ fn ptype_layout_star_address_breakpoints_and_filtered_registers() {
         .count();
     assert!(reg_count >= 2, "{star_and_regs}");
     assert!(star_and_regs.contains("rip "), "{star_and_regs}");
+}
+
+fn compile_rust_fixture(
+    scratch: &support::ScratchDir,
+    name: &str,
+    source: &str,
+    extra_args: &[&str],
+) -> PathBuf {
+    let src = scratch.path().join(format!("{name}.rs"));
+    let bin = scratch.path().join(name);
+    fs::write(&src, source).expect("write rust fixture source");
+    let output = Command::new("rustc")
+        .args(["-C", "opt-level=0", "-C", "debuginfo=2"])
+        .args(extra_args)
+        .arg(&src)
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .expect("run rustc");
+    assert!(
+        output.status.success(),
+        "rustc failed for {name}:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    bin
+}
+
+#[test]
+fn function_breakpoints_skip_prologue_for_qualified_rust_and_c_functions() {
+    let scratch = support::ScratchDir::new("cli-prologue-skip");
+    let bin = compile_rust_fixture(
+        &scratch,
+        "repro_prologue",
+        r"
+#[inline(never)]
+fn check(cond: bool, code: i32) -> Result<(), i32> {
+    if cond { Ok(()) } else { Err(code) }
+}
+
+#[inline(never)]
+fn non_leaf(cond: bool, code: i32) -> Result<(), i32> {
+    let res = check(cond, code);
+    std::hint::black_box(res)
+}
+
+fn main() {
+    let _ = non_leaf(std::hint::black_box(true), 1);
+    let _ = non_leaf(std::hint::black_box(false), 42);
+}
+",
+        &[],
+    );
+    let bin = bin.to_string_lossy();
+
+    // Unconditional qualified breakpoint on leaf (red-zone) function sees initialized args.
+    let leaf = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin,
+        "-e",
+        "b repro_prologue::check",
+        "-e",
+        "run",
+        "-e",
+        "p cond",
+        "-e",
+        "p code",
+    ]));
+    assert!(leaf.contains("(bool) cond = true"), "{leaf}");
+    assert!(leaf.contains("(i32) code = 1"), "{leaf}");
+
+    // Conditional breakpoint on leaf function skips check(true, 1) and stops on check(false, 42).
+    let cond_leaf = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin,
+        "-e",
+        "b repro_prologue::check if !cond",
+        "-e",
+        "run",
+        "-e",
+        "p cond",
+        "-e",
+        "p code",
+    ]));
+    assert!(!cond_leaf.contains("could not be evaluated"), "{cond_leaf}");
+    assert!(cond_leaf.contains("(bool) cond = false"), "{cond_leaf}");
+    assert!(cond_leaf.contains("(i32) code = 42"), "{cond_leaf}");
+
+    // Non-leaf function with stack allocation also skips prologue.
+    let non_leaf = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin,
+        "-e",
+        "b repro_prologue::non_leaf if !cond",
+        "-e",
+        "run",
+        "-e",
+        "p cond",
+        "-e",
+        "p code",
+    ]));
+    assert!(non_leaf.contains("(bool) cond = false"), "{non_leaf}");
+    assert!(non_leaf.contains("(i32) code = 42"), "{non_leaf}");
+
+    // rbreak on qualified name also skips prologue.
+    let rbreak_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin,
+        "-e",
+        "rbreak ^repro_prologue::check$",
+        "-e",
+        "run",
+        "-e",
+        "p cond",
+        "-e",
+        "p code",
+    ]));
+    assert!(rbreak_out.contains("(bool) cond = true"), "{rbreak_out}");
+    assert!(rbreak_out.contains("(i32) code = 1"), "{rbreak_out}");
+
+    // C -O0 function breakpoint skips prologue and reads arguments accurately.
+    let c_prog = fixture("build/test-programs/profile-stacks-gcc-o0");
+    let c_prog = c_prog.to_string_lossy();
+    let c_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        "-e",
+        "b main",
+        "-e",
+        "run",
+        "-e",
+        "p argc",
+        "--",
+        &c_prog,
+        "123",
+    ]));
+    assert!(c_out.contains("= 2"), "{c_out}");
+}
+
+#[test]
+fn ptype_layout_handles_repr_rust_reordering_zsts_unions_and_rust_enums() {
+    let scratch = support::ScratchDir::new("cli-ptype-rust");
+    let bin = compile_rust_fixture(
+        &scratch,
+        "repro_ptype",
+        r"
+use std::hint::black_box;
+use std::marker::PhantomData;
+
+pub struct Reordered {
+    pub a: [u64; 4],
+    pub b: usize,
+    pub c: u8,
+    pub d: u8,
+    pub e: u16,
+    pub f: [u64; 5],
+}
+
+pub struct WithZst {
+    pub tag: u8,
+    pub marker: PhantomData<u64>,
+    pub val: u32,
+}
+
+#[repr(C)]
+pub union RawBits {
+    pub as_u64: u64,
+    pub as_bytes: [u8; 8],
+}
+
+pub enum Endpoint {
+    V4([u8; 4], u16),
+    V6([u8; 16], u16, u32),
+}
+
+fn main() {
+    let r = black_box(Reordered { a: [1; 4], b: 2, c: 3, d: 4, e: 5, f: [6; 5] });
+    let z = black_box(WithZst { tag: 1, marker: PhantomData, val: 2 });
+    let u = black_box(RawBits { as_u64: 0xdead_beef });
+    let ep = black_box(Endpoint::V4([127, 0, 0, 1], 80));
+    black_box((r.c, z.val, unsafe { u.as_u64 }, ep));
+}
+",
+        &[],
+    );
+    let bin = bin.to_string_lossy();
+
+    let out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin,
+        "-e",
+        "ptype/o repro_ptype::Reordered",
+        "-e",
+        "ptype/o repro_ptype::WithZst",
+        "-e",
+        "ptype/o repro_ptype::RawBits",
+        "-e",
+        "ptype/o repro_ptype::Endpoint",
+    ]));
+
+    // Reordered: monotonic offsets, no bogus interior padding, accurate tail padding & total size.
+    assert!(
+        !out.contains("/* 0x28 (42) */  /* padding */"),
+        "bogus padding overlapping reordered fields:\n{out}"
+    );
+    assert_in_order(
+        &out,
+        &[
+            "/* 0x00 (32) */ u64[4] a;",
+            "/* 0x20 (8) */ usize b;",
+            "/* 0x28 (40) */ u64[5] f;",
+            "/* 0x50 (2) */ u16 e;",
+            "/* 0x52 (1) */ u8 c;",
+            "/* 0x53 (1) */ u8 d;",
+            "/* 0x54 (4) */  /* tail padding */",
+            "/* total size: 88 */",
+        ],
+    );
+
+    // Union: no fake padding between overlapping fields at 0x00.
+    assert!(out.contains("type = union repro_ptype::RawBits"), "{out}");
+    assert!(out.contains("/* 0x00 (8) */ u64 as_u64;"), "{out}");
+    assert!(out.contains("/* 0x00 (8) */ u8[8] as_bytes;"), "{out}");
+
+    // Rust enum (DW_TAG_variant_part): discriminant, variants, fields, offsets, total size.
+    assert!(out.contains("type = enum repro_ptype::Endpoint"), "{out}");
+    assert!(out.contains("discriminant:"), "{out}");
+    assert!(out.contains("variant V4 (discriminant = 0)"), "{out}");
+    assert!(out.contains("variant V6 (discriminant = 1)"), "{out}");
+    assert!(out.contains("u8[16]"), "{out}");
+    assert!(out.contains("/* total size: 24 */"), "{out}");
+
+    // Missing type reports "no type or symbol named ..." rather than "no symbol named ...".
+    assert_failure(
+        &microscope(&[
+            "--batch",
+            "--no-config",
+            &bin,
+            "-e",
+            "ptype NonExistentType",
+        ]),
+        "no type or symbol named 'NonExistentType' was found",
+    );
+}
+
+#[test]
+fn pp_avoids_value_node_truncation_spam_preserves_siblings_and_views_maybe_uninit() {
+    let scratch = support::ScratchDir::new("cli-views-maybe-uninit");
+    let bin = compile_rust_fixture(
+        &scratch,
+        "repro_views",
+        r"
+use std::hint::black_box;
+use std::mem::{ManuallyDrop, MaybeUninit};
+
+pub struct Stats {
+    pub ok_count: u64,
+    pub drop_count: u64,
+}
+
+pub struct RingHolder {
+    pub buf: [MaybeUninit<u8>; 512],
+    pub md: ManuallyDrop<u64>,
+    pub stats: Stats,
+}
+
+fn main() {
+    let holder = black_box(RingHolder {
+        buf: [MaybeUninit::new(0x5a); 512],
+        md: ManuallyDrop::new(99),
+        stats: Stats { ok_count: 10, drop_count: 2 },
+    });
+    black_box(holder.stats.ok_count);
+}
+",
+        &[],
+    );
+    let bin_str = bin.to_string_lossy();
+    let src_str = scratch.path().join("repro_views.rs");
+    let src_str = src_str.to_string_lossy();
+
+    // Normal pp: MaybeUninit<u8> and ManuallyDrop<u64> views apply cleanly, stats is visible.
+    let pp_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin_str,
+        "-e",
+        &format!("b {src_str}:22"),
+        "-e",
+        "run",
+        "-e",
+        "pp holder",
+    ]));
+    assert!(
+        !pp_out.contains("<truncated: ValueNodes>"),
+        "unexpected ValueNodes spam in pp:\n{pp_out}"
+    );
+    assert!(pp_out.contains("md = 99"), "{pp_out}");
+    assert!(pp_out.contains("ok_count = 10"), "{pp_out}");
+    assert!(pp_out.contains("drop_count = 2"), "{pp_out}");
+    assert!(
+        !pp_out.contains("<active member unknown>"),
+        "MaybeUninit view did not apply:\n{pp_out}"
+    );
+
+    // Raw pp/r: bypasses views, hits ValueNodes limit inside buf, collapses to a single
+    // omitted summary line, and still reserves budget so stats renders completely.
+    let raw_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin_str,
+        "-e",
+        &format!("b {src_str}:22"),
+        "-e",
+        "run",
+        "-e",
+        "pp/r holder",
+    ]));
+    assert!(
+        raw_out.matches("<truncated: ValueNodes>").count() <= 1,
+        "raw pp/r emitted repeated <truncated: ValueNodes>:\n{raw_out}"
+    );
+    assert!(
+        raw_out.contains("omitted (ValueNodes limit)>"),
+        "raw pp/r missing single omitted summary:\n{raw_out}"
+    );
+    assert_eq!(
+        raw_out.matches("omitted (ValueNodes limit)>").count(),
+        1,
+        "raw pp/r should emit exactly one omitted summary:\n{raw_out}"
+    );
+    assert!(raw_out.contains("ok_count = 10"), "{raw_out}");
+    assert!(raw_out.contains("drop_count = 2"), "{raw_out}");
+
+    // views check binds MaybeUninit and ManuallyDrop cleanly.
+    let check_out = assert_success(microscope(&["views", "check", &bin_str]));
+    assert!(
+        check_out.contains("MaybeUninit") || check_out.contains("bound"),
+        "{check_out}"
+    );
+}
+
+#[test]
+fn line_breakpoints_inside_multiline_try_operator_stop_on_ok_path() {
+    let scratch = support::ScratchDir::new("cli-qmark-breakpoint");
+    let bin = compile_rust_fixture(
+        &scratch,
+        "repro_qmark",
+        r"// line 1
+#[inline(never)]
+const fn validate(flags: u32, mode: u32, resolve: u32) -> Result<u32, i32> {
+    if flags == 0 && mode != 0 { Err(22) } else { Ok(flags ^ resolve) }
+}
+
+#[inline(never)]
+fn check(cond: bool, code: i32) -> Result<(), i32> {
+    if cond { Ok(()) } else { Err(code) }
+}
+
+#[inline(never)]
+fn run_checks() -> Result<(), i32> {
+    check(
+        validate(
+            0,
+            0o600,
+            0x08,
+        ) == Err(22),
+        200,
+    )?;
+    Ok(())
+}
+
+fn main() {
+    let _ = run_checks();
+}
+",
+        &[],
+    );
+    let bin_str = bin.to_string_lossy();
+    let src_str = scratch.path().join("repro_qmark.rs");
+    let src_str = src_str.to_string_lossy();
+
+    // Breaking on line 18 (inside the argument list) must stop on an Ok(()) run.
+    let mid = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin_str,
+        "-e",
+        &format!("b {src_str}:18"),
+        "-e",
+        "run",
+        "-e",
+        "continue",
+    ]));
+    assert!(mid.contains("stopped at breakpoint 1 (hit 1)"), "{mid}");
+    assert!(mid.contains("inferior exited with status 0"), "{mid}");
+
+    // Breaking directly on line 21 (`)?;`) must also stop once on an Ok(()) run.
+    let end = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin_str,
+        "-e",
+        &format!("b {src_str}:21"),
+        "-e",
+        "run",
+        "-e",
+        "continue",
+    ]));
+    assert!(end.contains("stopped at breakpoint 1 (hit 1)"), "{end}");
+    assert!(end.contains("inferior exited with status 0"), "{end}");
+}
+
+#[test]
+fn registers_xmm_and_vector_expression_evaluation_work_on_live_linux_process() {
+    let scratch = support::ScratchDir::new("cli-xmm-regs");
+    let bin = compile_rust_fixture(
+        &scratch,
+        "repro_xmm",
+        r#"
+#[inline(never)]
+fn inspect_xmm() {
+    let val: [u64; 2] = [0x1122_3344_5566_7788, 0x99aa_bbcc_ddee_ff00];
+    unsafe {
+        core::arch::asm!(
+            "movdqu xmm0, [{ptr}]",
+            "nop",
+            ptr = in(reg) val.as_ptr(),
+            out("xmm0") _,
+            options(readonly, nostack),
+        );
+    }
+}
+
+fn main() {
+    inspect_xmm();
+}
+"#,
+        &[],
+    );
+    let bin_str = bin.to_string_lossy();
+    let src_str = scratch.path().join("repro_xmm.rs");
+    let src_str = src_str.to_string_lossy();
+
+    // Stop right after `movdqu xmm0, [ptr]` by breaking at inspect_xmm, stepping to the asm,
+    // or breaking on the closing line right after the asm block.
+    let out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin_str,
+        "-e",
+        &format!("b {src_str}:14"),
+        "-e",
+        "run",
+        "-e",
+        "registers",
+        "-e",
+        "registers xmm",
+        "-e",
+        "registers xmm0",
+        "-e",
+        "registers fp",
+        "-e",
+        "registers all",
+        "-e",
+        "print/x $xmm0",
+    ]));
+
+    // Exact 128-bit pattern loaded into xmm0: 0x99aabbccddeeff001122334455667788.
+    assert!(
+        out.contains("xmm0  0x99aabbccddeeff001122334455667788")
+            || out.contains("xmm0 0x99aabbccddeeff001122334455667788"),
+        "xmm0 value mismatch:\n{out}"
+    );
+    assert!(out.contains("xmm15 "), "{out}");
+    assert!(out.contains("mxcsr "), "{out}");
+    assert!(
+        out.contains("0x99aabbccddeeff001122334455667788"),
+        "print/x $xmm0 did not match:\n{out}"
+    );
+
+    // Bare `registers` alone must stay concise (no xmm0..xmm15).
+    let bare = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin_str,
+        "-e",
+        &format!("b {src_str}:14"),
+        "-e",
+        "run",
+        "-e",
+        "registers",
+    ]));
+    assert!(bare.contains("rax "), "{bare}");
+    assert!(bare.contains("rip "), "{bare}");
+    assert!(
+        !bare.contains("xmm0"),
+        "bare registers should omit xmm:\n{bare}"
+    );
+}
+
+#[test]
+fn static_inspection_and_disassembly_work_on_aarch64_elf() {
+    let scratch = support::ScratchDir::new("cli-aarch64-static");
+    let mut elf = fs::read(fixture(BASIC)).expect("read basic fixture");
+    // Patch e_machine from EM_X86_64 (62) to EM_AARCH64 (183).
+    elf[18..20].copy_from_slice(&183_u16.to_le_bytes());
+
+    // Patch `add_one` (or `main`) machine code bytes with real AArch64 instructions:
+    //   add x0, x0, #0x2a   (0x9100a800)
+    //   ret                 (0xd65f03c0)
+    let parsed = object::File::parse(elf.as_slice()).expect("parse patched ELF");
+    let main_sym = object::Object::symbols(&parsed)
+        .find(|sym| object::ObjectSymbol::name(sym).ok() == Some("main"))
+        .expect("find main symbol");
+    let main_addr = object::ObjectSymbol::address(&main_sym);
+    let text = object::Object::section_by_name(&parsed, ".text").expect("find .text");
+    let (file_off, _) = object::ObjectSection::file_range(&text).expect(".text file range");
+    let patch_at = usize::try_from(file_off + (main_addr - object::ObjectSection::address(&text)))
+        .expect("file offset fits usize");
+    drop(parsed);
+
+    let a64_code: [u8; 8] = [
+        0x00, 0xa8, 0x00, 0x91, // add x0, x0, #0x2a
+        0xc0, 0x03, 0x5f, 0xd6, // ret
+    ];
+    elf[patch_at..patch_at + a64_code.len()].copy_from_slice(&a64_code);
+
+    let bin = scratch.path().join("repro_arm64");
+    fs::write(&bin, &elf).expect("write aarch64 ELF");
+    let bin_str = bin.to_string_lossy();
+
+    let out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &bin_str,
+        "-e",
+        "address main",
+        "-e",
+        "disassemble main",
+    ]));
+    assert!(out.contains("main: 0x"), "{out}");
+    assert!(out.contains("add x0, x0, #0x2a"), "{out}");
+    assert!(out.contains("ret"), "{out}");
+
+    // Launching still reports the host architecture mismatch cleanly.
+    assert_failure(
+        &microscope(&["--batch", "--no-config", &bin_str, "-e", "run"]),
+        "it is a program for AArch64, and this debugger debugs x86-64 programs",
+    );
+}
+
+#[test]
+fn record_event_page_faults_pinpoints_faulting_function() {
+    let scratch = support::ScratchDir::new("cli-event-page-faults");
+    let bin = compile_rust_fixture(
+        &scratch,
+        "repro_faults",
+        r"
+#[cold]
+#[inline(never)]
+fn cold_wraparound_path(buf: &mut [u8]) {
+    for i in (0..buf.len()).step_by(4096) {
+        buf[i] = 1;
+    }
+}
+
+fn main() {
+    let mut buf = vec![0u8; 256 * 1024];
+    cold_wraparound_path(&mut buf);
+    std::hint::black_box(&buf);
+}
+",
+        &[],
+    );
+    let profile = scratch.path().join("faults.usprof");
+    let recorded = microscope_command()
+        .args([
+            "record",
+            "--event",
+            "page-faults",
+            "--stack-bytes",
+            "2048",
+            "--syscalls",
+            "off",
+            "-o",
+        ])
+        .arg(&profile)
+        .arg("--")
+        .arg(&bin)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record --event page-faults");
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+
+    let report = assert_success(microscope(&["report", &profile.to_string_lossy()]));
+    assert!(report.contains("page faults"), "{report}");
+    assert!(report.contains("cold_wraparound_path"), "{report}");
+}
+
+#[test]
+fn nostd_panic_catchpoint_full_exit_code_and_cli_ergonomics() {
+    let scratch = support::ScratchDir::new("cli-issue10");
+
+    // 10A: catch rust-panic stops on #![no_std] panic=abort binary (via core::panicking::panic_fmt).
+    let nostd_panic = compile_rust_fixture(
+        &scratch,
+        "repro_nostd_panic",
+        r#"
+#![no_std]
+#![no_main]
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    unsafe { core::arch::asm!("ud2", options(noreturn)); }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_eh_personality() {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    let xs = [1u32, 2];
+    let _ = xs[core::hint::black_box(5)];
+    loop {}
+}
+"#,
+        &[
+            "--edition=2024",
+            "-C",
+            "panic=abort",
+            "-C",
+            "relocation-model=static",
+            "-C",
+            "link-arg=-nostartfiles",
+            "-C",
+            "link-arg=-static",
+        ],
+    );
+    let panic_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &nostd_panic.to_string_lossy(),
+        "-e",
+        "catch rust-panic",
+        "-e",
+        "run",
+    ]));
+    assert!(
+        !panic_out.contains("0 armed locations"),
+        "expected panic_fmt to be found:\n{panic_out}"
+    );
+    assert!(
+        panic_out.contains("stopped") && !panic_out.contains("SIGILL"),
+        "expected rust-panic catchpoint stop before ud2:\n{panic_out}"
+    );
+
+    // 10A warning when zero panic symbols exist (C binary).
+    let c_warn = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &fixture(BASIC).to_string_lossy(),
+        "-e",
+        "catch rust-panic",
+    ]));
+    assert!(c_warn.contains("0 armed locations"), "{c_warn}");
+
+    // 10B: full 32-bit exit_group(370) reported alongside 8-bit wait4 status (114).
+    let exit370 = compile_rust_fixture(
+        &scratch,
+        "repro_exit370",
+        r#"
+#![no_std]
+#![no_main]
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            in("rax") 231usize,
+            in("rdi") 370usize,
+            options(noreturn)
+        );
+    }
+}
+"#,
+        &[
+            "--edition=2024",
+            "-C",
+            "panic=abort",
+            "-C",
+            "relocation-model=static",
+            "-C",
+            "link-arg=-nostartfiles",
+            "-C",
+            "link-arg=-static",
+        ],
+    );
+    let exit_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &exit370.to_string_lossy(),
+        "-e",
+        "run",
+    ]));
+    assert!(
+        exit_out.contains("inferior exited with status 114 (exit_group code 370)"),
+        "{exit_out}"
+    );
+}
+
+#[test]
+fn cli_post_exit_message_locals_alias_freq_and_stripped_rust_hint() {
+    let scratch = support::ScratchDir::new("cli-issue10c");
+
+    // 10C.1: post-exit error says "the inferior has exited (status 0)", not "has not been launched".
+    let post_exit = microscope(&[
+        "--batch",
+        "--no-config",
+        &fixture(BASIC).to_string_lossy(),
+        "-e",
+        "run",
+        "-e",
+        "bt",
+    ]);
+    assert_failure(&post_exit, "the inferior has exited (status 0)");
+
+    // 10C.2: `locals` and `info locals` aliases work.
+    let locals_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &fixture(BASIC).to_string_lossy(),
+        "-e",
+        "b main",
+        "-e",
+        "run",
+        "-e",
+        "locals",
+        "-e",
+        "info locals",
+    ]));
+    assert!(!locals_out.contains("unknown command"), "{locals_out}");
+
+    // 10C.2: `--freq` alias for `--rate` in `microscope record`.
+    let freq_prof = scratch.path().join("freq.usprof");
+    let freq_out = microscope_command()
+        .args(["record", "--freq", "999", "--syscalls", "off", "-o"])
+        .arg(&freq_prof)
+        .arg("--")
+        .arg(fixture(BASIC))
+        .stdin(Stdio::null())
+        .output()
+        .expect("run microscope record --freq");
+    assert!(
+        freq_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&freq_out.stderr)
+    );
+
+    // 10C.3: stripped Rust binary emits Cargo release debuginfo hint.
+    let stripped_src = scratch.path().join("stripped_rust.rs");
+    let stripped_bin = scratch.path().join("stripped_rust");
+    fs::write(&stripped_src, "fn main() { std::hint::black_box(42); }\n")
+        .expect("write stripped rust source");
+    let rustc_out = Command::new("rustc")
+        .args(["-C", "opt-level=2", "-C", "strip=debuginfo"])
+        .arg(&stripped_src)
+        .arg("-o")
+        .arg(&stripped_bin)
+        .output()
+        .expect("compile stripped rust binary");
+    assert!(rustc_out.status.success());
+    let hint_out = microscope(&[
+        "--batch",
+        "--no-config",
+        &stripped_bin.to_string_lossy(),
+        "-e",
+        "info modules",
+    ]);
+    let hint_combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&hint_out.stdout),
+        String::from_utf8_lossy(&hint_out.stderr)
+    );
+    assert!(
+        hint_combined.contains("profile.release.strip=\"none\""),
+        "missing stripped Rust hint:\n{hint_combined}"
+    );
 }

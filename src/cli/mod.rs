@@ -8,6 +8,7 @@ mod group;
 pub mod help;
 mod highlight;
 pub mod profile;
+mod ptype;
 pub mod query;
 mod repl;
 mod saved;

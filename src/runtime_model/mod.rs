@@ -27,6 +27,14 @@ mod records;
 pub mod rust;
 
 #[must_use]
+pub fn has_exception_hook(image: &crate::ModuleImage, filter_id: &str) -> bool {
+    match filter_id {
+        "rust-panic" => rust::has_panic_hook(image),
+        _ => true,
+    }
+}
+
+#[must_use]
 pub fn names_runtime_function(name: &str) -> bool {
     ["py:", "js:"].iter().any(|prefix| {
         name.strip_prefix(prefix)

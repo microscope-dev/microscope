@@ -132,6 +132,10 @@ impl<P: InspectionOps> InspectionOps for Recorded<P> {
         self.0.floating_registers(pid)
     }
 
+    fn optional_floating_registers(&self, pid: Pid) -> Option<FloatingRegisters> {
+        self.0.optional_floating_registers(pid)
+    }
+
     fn tls_address(
         &self,
         thread: Pid,

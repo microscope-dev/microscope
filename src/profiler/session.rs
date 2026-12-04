@@ -122,7 +122,9 @@ pub fn record_watched(
     let mut unwalked = None;
     let mut thin = None;
     let mut refused = None;
+    let mut pmu = perf::PmuCounters::default();
     let launched = perf::launch(command, &events, &launch, |pid, events| {
+        pmu = perf::PmuCounters::open_opportunistic(pid, true);
         match Walker::beside(events, &mut processor, &options, &mut unwalked) {
             Ok(attached) => {
                 walker = attached.map(|mut attached| {
@@ -198,6 +200,17 @@ pub fn record_watched(
         .map_err(RecordError::Start)?;
     record!("record: the program ended: {status}");
     processor.exited(Pid::new(pid));
+    let (pmu_cycles, pmu_instructions) = pmu.read();
+    if let Some(cycles) = pmu_cycles {
+        processor
+            .builder()
+            .setting("pmu cycles", &cycles.to_string());
+    }
+    if let Some(instructions) = pmu_instructions {
+        processor
+            .builder()
+            .setting("pmu instructions", &instructions.to_string());
+    }
     let mut capture = processor.finish();
 
     if let Some(syscalls) = syscalls {
@@ -1467,7 +1480,9 @@ impl<'a> Pacer<'a> {
     ) -> Self {
         let rate = match options.source {
             SampleSource::Clock { rate } if thin.is_some() => Some(rate),
-            SampleSource::Clock { .. } | SampleSource::Function { .. } => None,
+            SampleSource::Clock { .. }
+            | SampleSource::Event { .. }
+            | SampleSource::Function { .. } => None,
         };
         let cpus = perf::online_cpus().map_or(1, |cpus| cpus.len());
         let model = Model::new(budget, rate, cpus);
@@ -1790,6 +1805,58 @@ fn perf_source(
             },
             None,
         ),
+        SampleSource::Event {
+            event,
+            period: event_period,
+            rate,
+        } => {
+            use super::ProfileEvent;
+            let (kind, config) = match event {
+                ProfileEvent::CpuClock => {
+                    return Ok((
+                        perf::Source::Clock {
+                            period: Duration::from_nanos(1_000_000_000 / u64::from((*rate).max(1))),
+                        },
+                        None,
+                    ));
+                }
+                ProfileEvent::Cycles => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CPU_CYCLES),
+                ProfileEvent::Instructions => {
+                    (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_INSTRUCTIONS)
+                }
+                ProfileEvent::BranchMisses => {
+                    (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_BRANCH_MISSES)
+                }
+                ProfileEvent::CacheMisses => {
+                    (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CACHE_MISSES)
+                }
+                ProfileEvent::PageFaults => {
+                    (perf::sys::TYPE_SOFTWARE, perf::sys::COUNT_SW_PAGE_FAULTS)
+                }
+                ProfileEvent::MinorFaults => (
+                    perf::sys::TYPE_SOFTWARE,
+                    perf::sys::COUNT_SW_PAGE_FAULTS_MIN,
+                ),
+                ProfileEvent::MajorFaults => (
+                    perf::sys::TYPE_SOFTWARE,
+                    perf::sys::COUNT_SW_PAGE_FAULTS_MAJ,
+                ),
+            };
+            let (sample_period, freq) = match event_period {
+                Some(p) => ((*p).max(1), false),
+                None if event.is_fault() => (1, false),
+                None => (u64::from((*rate).max(1)), true),
+            };
+            (
+                perf::Source::Event {
+                    kind,
+                    config,
+                    period: sample_period,
+                    freq,
+                },
+                None,
+            )
+        }
         SampleSource::Function { symbol } => {
             let calls = calls::plan(program, symbol, bias)?;
             (

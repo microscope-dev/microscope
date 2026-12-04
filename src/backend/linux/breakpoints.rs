@@ -1329,9 +1329,35 @@ fn symbol_locations(
         return Err(Error::FunctionNotFound(name.to_owned()));
     }
 
-    Ok(entries
+    let mut by_address = BTreeMap::<_, Vec<_>>::new();
+    for address in entries {
+        if let Some(instance_id) = image.locate(address).physical_instance
+            && let Some(instance) = image.code_instance(instance_id)
+            && (instance.ranges().any(|range| range.start == address)
+                || instance
+                    .breakpoint_entry()
+                    .is_some_and(|entry| entry.address == address))
+        {
+            let mut recommended = image
+                .recommended_entries_for_instance(instance_id)
+                .peekable();
+            if recommended.peek().is_some() {
+                for entry in recommended {
+                    let instances = by_address.entry(entry.address).or_default();
+                    if !instances.contains(&instance_id) {
+                        instances.push(instance_id);
+                    }
+                }
+                continue;
+            }
+        }
+
+        by_address.entry(address).or_default();
+    }
+
+    Ok(by_address
         .into_iter()
-        .map(|address| (address, Arc::from([])))
+        .map(|(address, code_instances)| (address, code_instances.into()))
         .collect())
 }
 

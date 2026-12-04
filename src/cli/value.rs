@@ -1,4 +1,3 @@
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use microscope::{
@@ -662,6 +661,145 @@ enum Work {
     Text(String),
     Separate,
     Close(String),
+    CloseSequence {
+        closing: String,
+        depth: u64,
+        omitted: u64,
+        has_items: bool,
+    },
+    WithholdBudget {
+        remaining_siblings: u64,
+    },
+    RestoreBudget,
+}
+
+fn exhausted_resource(remaining: &InspectionLimits) -> Option<InspectionLimit> {
+    [
+        (InspectionLimit::ValueNodes, remaining.value_nodes),
+        (InspectionLimit::MemoryReads, remaining.memory_reads),
+        (InspectionLimit::MemoryBytes, remaining.memory_bytes),
+        (InspectionLimit::ExpressionWork, remaining.expression_work),
+    ]
+    .into_iter()
+    .find_map(|(resource, left)| (left == 0).then_some(resource))
+}
+
+fn reserve_for_siblings(remaining: &mut InspectionLimits, siblings: u64) -> InspectionLimits {
+    let split = |total: u64, cap: u64| -> u64 {
+        if total <= 1 || siblings == 0 {
+            return 0;
+        }
+        let per = (total / (siblings + 1)).min(cap);
+        per.saturating_mul(siblings).min(total - 1)
+    };
+
+    let withheld = InspectionLimits {
+        variables: 0,
+        value_nodes: split(remaining.value_nodes, 64),
+        aggregate_depth: 0,
+        memory_reads: split(remaining.memory_reads, 32),
+        memory_bytes: split(remaining.memory_bytes, 4096),
+        expression_work: split(remaining.expression_work, 256),
+    };
+    remaining.value_nodes -= withheld.value_nodes;
+    remaining.memory_reads -= withheld.memory_reads;
+    remaining.memory_bytes -= withheld.memory_bytes;
+    remaining.expression_work -= withheld.expression_work;
+    withheld
+}
+
+const fn restore_budget(remaining: &mut InspectionLimits, withheld: InspectionLimits) {
+    remaining.value_nodes = remaining.value_nodes.saturating_add(withheld.value_nodes);
+    remaining.memory_reads = remaining.memory_reads.saturating_add(withheld.memory_reads);
+    remaining.memory_bytes = remaining.memory_bytes.saturating_add(withheld.memory_bytes);
+    remaining.expression_work = remaining
+        .expression_work
+        .saturating_add(withheld.expression_work);
+}
+
+fn is_direct_sequence_element(work: &[Work], depth: u64) -> bool {
+    for item in work.iter().rev() {
+        match item {
+            Work::CloseSequence {
+                depth: seq_depth, ..
+            } => return *seq_depth == depth,
+            Work::Close(_) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn finish_truncated_sequence(
+    work: &mut Vec<Work>,
+    output: &mut Builder,
+    remaining: &mut InspectionLimits,
+    budget_stack: &mut Vec<InspectionLimits>,
+    depth: u64,
+    resource: InspectionLimit,
+) {
+    let mut skipped = 1_u64;
+    while let Some(item) = work.pop() {
+        match item {
+            Work::CloseSequence {
+                closing,
+                depth: seq_depth,
+                omitted,
+                ..
+            } if seq_depth == depth => {
+                let total_omitted = skipped.saturating_add(omitted);
+                output.text(format!("<{total_omitted} omitted ({resource:?} limit)>"));
+                output.close(closing);
+                return;
+            }
+            Work::State(_, item_depth) if item_depth == depth => {
+                skipped = skipped.saturating_add(1);
+            }
+            Work::RestoreBudget => {
+                if let Some(withheld) = budget_stack.pop() {
+                    restore_budget(remaining, withheld);
+                }
+            }
+            _ => {}
+        }
+    }
+    output.text(format!("<truncated: {resource:?}>"));
+}
+
+fn has_expandable_children(child: &microscope::ValueChild, raw: bool) -> bool {
+    let VariableState::Available {
+        value,
+        children,
+        presentation,
+        ..
+    } = &child.state
+    else {
+        return false;
+    };
+
+    if !raw
+        && let Some(presentation) = presentation.as_deref()
+        && presentation.shape != PresentedShape::Raw
+    {
+        return matches!(
+            (
+                presentation.shape,
+                &presentation.children,
+                presentation.count
+            ),
+            (
+                PresentedShape::Sequence | PresentedShape::Map,
+                ValueChildren::Available(_),
+                Some(_),
+            )
+        );
+    }
+
+    if stored_text(&child.state).is_some() || is_leaf(value) {
+        return false;
+    }
+
+    matches!(children, ValueChildren::Available(_))
 }
 
 fn hexadecimal_text(type_info: &TypeInfo, state: &VariableState) -> Option<String> {
@@ -720,6 +858,7 @@ pub async fn expanded(
     let raw = layout.raw;
     let mut output = Builder::default();
     let mut work = vec![Work::State(Box::new((type_info.clone(), state.clone())), 0)];
+    let mut budget_stack = Vec::new();
 
     while let Some(item) = work.pop() {
         if output.full() {
@@ -737,6 +876,31 @@ pub async fn expanded(
             }
             Work::Close(close) => {
                 output.close(close);
+                continue;
+            }
+            Work::CloseSequence {
+                closing,
+                omitted,
+                has_items,
+                ..
+            } => {
+                if omitted > 0 {
+                    if has_items {
+                        output.separate();
+                    }
+                    output.text(format!("<{omitted} omitted>"));
+                }
+                output.close(closing);
+                continue;
+            }
+            Work::WithholdBudget { remaining_siblings } => {
+                budget_stack.push(reserve_for_siblings(&mut remaining, remaining_siblings));
+                continue;
+            }
+            Work::RestoreBudget => {
+                if let Some(withheld) = budget_stack.pop() {
+                    restore_budget(&mut remaining, withheld);
+                }
                 continue;
             }
             Work::State(boxed, depth) => (boxed, depth),
@@ -792,6 +956,22 @@ pub async fn expanded(
                 }
             };
 
+            if let Some(resource) = exhausted_resource(&remaining) {
+                if is_direct_sequence_element(&work, depth) {
+                    finish_truncated_sequence(
+                        &mut work,
+                        &mut output,
+                        &mut remaining,
+                        &mut budget_stack,
+                        depth,
+                        resource,
+                    );
+                } else {
+                    output.text(format!("<truncated: {resource:?}>"));
+                }
+                continue;
+            }
+
             let count = count.known();
             let page = first_children(debugger, reference, count, layout, &mut remaining).await?;
             let (opening, closing) = if shape == PresentedShape::Map {
@@ -800,9 +980,19 @@ pub async fn expanded(
                 ("[", "]")
             };
 
+            let omitted =
+                count.saturating_sub(page.as_ref().map_or(0, |page| page.children.len() as u64));
+            let has_items = page.as_ref().is_some_and(|page| {
+                !page.children.is_empty() || page.completion.exhaustion().is_some()
+            });
             output.open(format!("{length} {opening}"));
-            work.push(Work::Close(closing.to_owned()));
-            schedule_children(&mut work, count, page.as_ref(), depth + 1, raw, &[]);
+            work.push(Work::CloseSequence {
+                closing: closing.to_owned(),
+                depth: depth + 1,
+                omitted,
+                has_items,
+            });
+            schedule_children(&mut work, count, page.as_ref(), depth + 1, raw, &[], true);
             continue;
         }
 
@@ -829,16 +1019,19 @@ pub async fn expanded(
             continue;
         };
 
-        if let Some(resource) = [
-            (InspectionLimit::ValueNodes, remaining.value_nodes),
-            (InspectionLimit::MemoryReads, remaining.memory_reads),
-            (InspectionLimit::MemoryBytes, remaining.memory_bytes),
-            (InspectionLimit::ExpressionWork, remaining.expression_work),
-        ]
-        .into_iter()
-        .find_map(|(resource, remaining)| (remaining == 0).then_some(resource))
-        {
-            output.text(format!("<truncated: {resource:?}>"));
+        if let Some(resource) = exhausted_resource(&remaining) {
+            if is_direct_sequence_element(&work, depth) {
+                finish_truncated_sequence(
+                    &mut work,
+                    &mut output,
+                    &mut remaining,
+                    &mut budget_stack,
+                    depth,
+                    resource,
+                );
+            } else {
+                output.text(format!("<truncated: {resource:?}>"));
+            }
             continue;
         }
 
@@ -850,6 +1043,10 @@ pub async fn expanded(
             &mut remaining,
         )
         .await?;
+        let is_sequence = matches!(
+            value,
+            VariableValue::Array { .. } | VariableValue::Slice { .. }
+        );
         let (opening, closing) = match value {
             VariableValue::Array { .. } | VariableValue::Slice { .. } => {
                 ("[".to_owned(), "]".to_owned())
@@ -879,7 +1076,22 @@ pub async fn expanded(
         };
 
         output.open(opening);
-        work.push(Work::Close(closing));
+        if is_sequence {
+            let omitted = reference
+                .total()
+                .saturating_sub(page.as_ref().map_or(0, |page| page.children.len() as u64));
+            let has_items = page.as_ref().is_some_and(|page| {
+                !page.children.is_empty() || page.completion.exhaustion().is_some()
+            });
+            work.push(Work::CloseSequence {
+                closing,
+                depth: depth + 1,
+                omitted,
+                has_items,
+            });
+        } else {
+            work.push(Work::Close(closing));
+        }
         schedule_children(
             &mut work,
             reference.total(),
@@ -887,6 +1099,7 @@ pub async fn expanded(
             depth + 1,
             raw,
             dimensions,
+            is_sequence,
         );
     }
 
@@ -942,17 +1155,36 @@ fn schedule_children(
     depth: u64,
     raw: bool,
     dimensions: &[ArrayDimension],
+    is_sequence: bool,
 ) {
     let children = page.map_or(&[][..], |page| page.children.as_ref());
-    let omitted = total.saturating_sub(children.len() as u64);
-    let rendered = children.iter().filter(|child| {
-        !matches!(
-            &child.relationship,
-            ValueChildRelationship::Member(member) if member.artificial
-        ) && (!raw || !matches!(child.relationship, ValueChildRelationship::Raw))
-    });
+    let omitted = if is_sequence {
+        0
+    } else {
+        total.saturating_sub(children.len() as u64)
+    };
+    let rendered: Vec<_> = children
+        .iter()
+        .filter(|child| {
+            !matches!(
+                &child.relationship,
+                ValueChildRelationship::Member(member) if member.artificial
+            ) && (!raw || !matches!(child.relationship, ValueChildRelationship::Raw))
+        })
+        .collect();
+
+    let mut remaining_expandable = if is_sequence {
+        0
+    } else {
+        rendered
+            .iter()
+            .filter(|child| has_expandable_children(child, raw))
+            .count() as u64
+    };
+
     let mut open_rows = 0;
     let mut items = rendered
+        .into_iter()
         .map(|child| {
             let label = match &child.relationship {
                 ValueChildRelationship::Member(member) => {
@@ -977,14 +1209,30 @@ fn schedule_children(
 
             open_rows += opened;
             open_rows -= closed.min(open_rows);
-            vec![
-                Work::Text(format!("{}{label}", "[".repeat(opened))),
-                Work::State(
-                    Box::new((child.type_info.clone(), child.state.clone())),
-                    depth,
-                ),
-                Work::Text("]".repeat(closed)),
-            ]
+
+            let withhold = if !is_sequence && has_expandable_children(child, raw) {
+                remaining_expandable = remaining_expandable.saturating_sub(1);
+                remaining_expandable
+            } else {
+                0
+            };
+
+            let mut steps = Vec::with_capacity(5);
+            steps.push(Work::Text(format!("{}{label}", "[".repeat(opened))));
+            if withhold > 0 {
+                steps.push(Work::WithholdBudget {
+                    remaining_siblings: withhold,
+                });
+            }
+            steps.push(Work::State(
+                Box::new((child.type_info.clone(), child.state.clone())),
+                depth,
+            ));
+            if withhold > 0 {
+                steps.push(Work::RestoreBudget);
+            }
+            steps.push(Work::Text("]".repeat(closed)));
+            steps
         })
         .collect::<Vec<_>>();
 
@@ -1146,185 +1394,7 @@ fn watched_scalar(type_info: &TypeInfo, image: Option<&ModuleImage>) -> Option<W
     None
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "formats a single record definition"
-)]
-fn format_record_members<'a>(
-    keyword: &str,
-    name: &str,
-    is_union: bool,
-    members: &[microscope::RecordMember],
-    total_size: Option<u64>,
-    show_layout: bool,
-    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
-    renderer: Renderer,
-) -> String {
-    let mut output = format!("type = {keyword} {name} {{\n");
-    let mut cursor = 0_u64;
-
-    for member in members {
-        let bits = match member.layout {
-            microscope::RecordMemberLayout::BitRange { bit_size, .. } => format!(" : {bit_size}"),
-            _ => String::new(),
-        };
-        let type_name = info_of(member.type_ref)
-            .map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string());
-
-        if show_layout {
-            let offset = match member.layout {
-                microscope::RecordMemberLayout::ByteOffset(offset) => Some(offset),
-                microscope::RecordMemberLayout::BitRange { bit_offset, .. } => Some(bit_offset / 8),
-                _ => None,
-            };
-            let size = info_of(member.type_ref).and_then(|info| info.byte_size);
-            if !is_union && let Some(offset) = offset {
-                if offset > cursor {
-                    let pad = offset - cursor;
-                    let _ = writeln!(output, "    /* {cursor:#04x} ({pad}) */  /* padding */");
-                }
-                if let Some(size) = size {
-                    cursor = cursor.max(offset.saturating_add(size));
-                }
-            }
-            let prefix = match (offset, size) {
-                (Some(offset), Some(size)) => format!("/* {offset:#04x} ({size}) */ "),
-                (Some(offset), None) => format!("/* {offset:#04x} */ "),
-                (None, Some(size)) => format!("/* ({size}) */ "),
-                (None, None) => String::new(),
-            };
-            let _ = writeln!(
-                output,
-                "    {prefix}{} {}{bits};",
-                renderer.paint(Role::Type, type_name),
-                member.name.as_deref().unwrap_or("<anonymous>"),
-            );
-        } else {
-            let _ = writeln!(
-                output,
-                "    {} {}{bits};",
-                renderer.paint(Role::Type, type_name),
-                member.name.as_deref().unwrap_or("<anonymous>"),
-            );
-        }
-    }
-
-    if show_layout
-        && !is_union
-        && let Some(total) = total_size
-        && total > cursor
-    {
-        let pad = total - cursor;
-        let _ = writeln!(
-            output,
-            "    /* {cursor:#04x} ({pad}) */  /* tail padding */"
-        );
-    }
-
-    output.push('}');
-    if show_layout && let Some(total) = total_size {
-        let _ = write!(output, "\n/* total size: {total} */");
-    }
-    output
-}
-
-pub fn type_definition(
-    type_info: &TypeInfo,
-    images: &[std::sync::Arc<ModuleImage>],
-    show_layout: bool,
-    renderer: Renderer,
-) -> String {
-    let info_of = |reference: microscope::TypeReference| {
-        images.iter().find_map(|image| image.type_info(reference))
-    };
-
-    let name = type_info.qualified_name();
-    let mut output = match &type_info.kind {
-        TypeKind::Record {
-            kind,
-            members: fields,
-            ..
-        } => format_record_members(
-            if *kind == microscope::RecordKind::Class {
-                "class"
-            } else {
-                "struct"
-            },
-            &name,
-            false,
-            fields,
-            type_info.byte_size,
-            show_layout,
-            &info_of,
-            renderer,
-        ),
-        TypeKind::Union {
-            members: fields, ..
-        } => format_record_members(
-            "union",
-            &name,
-            true,
-            fields,
-            type_info.byte_size,
-            show_layout,
-            &info_of,
-            renderer,
-        ),
-        TypeKind::Enumeration { enumerators, .. } => {
-            let mut text = format!(
-                "type = enum {name} {{{}}}",
-                enumerators
-                    .iter()
-                    .map(|enumerator| {
-                        let value = match enumerator.value {
-                            IntegerValue::Signed(value) => value.to_string(),
-                            IntegerValue::Unsigned(value) => value.to_string(),
-                            _ => "?".to_owned(),
-                        };
-
-                        format!("{} = {value}", enumerator.name)
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            );
-            if show_layout && let Some(size) = type_info.byte_size {
-                let _ = write!(text, " /* size: {size} */");
-            }
-            text
-        }
-        _ => {
-            let mut text = format!("type = {}", renderer.paint(Role::Type, &type_info.name));
-            if show_layout && let Some(size) = type_info.byte_size {
-                let _ = write!(text, " /* size: {size} */");
-            }
-            text
-        }
-    };
-
-    if let Some(identity) = type_info.identity.as_deref()
-        && !identity.arguments.is_empty()
-    {
-        let arguments = identity
-            .arguments
-            .iter()
-            .map(|argument| match argument {
-                microscope::TypeArgument::Type(reference) => info_of(*reference).map_or_else(
-                    || "<unknown>".to_owned(),
-                    microscope::TypeInfo::qualified_name,
-                ),
-                microscope::TypeArgument::Value(IntegerValue::Signed(value)) => value.to_string(),
-                microscope::TypeArgument::Value(IntegerValue::Unsigned(value)) => value.to_string(),
-                microscope::TypeArgument::Unknown(text) => text.to_string(),
-                _ => "?".to_owned(),
-            })
-            .map(|argument| renderer.paint(Role::Type, argument).to_string())
-            .collect::<Vec<_>>();
-
-        let _ = write!(output, "\narguments: {}", arguments.join(", "));
-    }
-
-    output
-}
+pub use super::ptype::type_definition;
 
 #[cfg(test)]
 mod tests {

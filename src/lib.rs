@@ -167,6 +167,7 @@ pub use model::{
     VariantSelection, VariantSelector, VariantStorageKind, ViewName, ViewProblem, VirtualAddress,
     Visualizer, VisualizerReference,
 };
+pub use runtime_model::has_exception_hook;
 
 pub use group::{
     GroupEvent, GroupExecutionId, GroupHandle, GroupStop, Member, MemberNumber, MemberState,
@@ -472,7 +473,7 @@ impl Program {
     }
 
     fn from_executable_source(executable: backend::ExecutableSource) -> Result<Self> {
-        let debug_info = debug_info::load_program(
+        let debug_info = debug_info::load_program_static(
             &executable.display_path,
             &executable.data,
             &executable.debug_files,

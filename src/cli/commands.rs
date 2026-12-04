@@ -311,7 +311,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     command!(
         Print,
         "print",
-        ["p"],
+        ["p", "locals"],
         "print [expression...]",
         "Print an expression's value, or every variable; print/x shows integers in hexadecimal, /d in decimal, /r values as stored, without views, /p laid out to the width, and /l on one line"
     ),
@@ -695,8 +695,43 @@ impl Cli {
         })
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm per command")]
     pub(super) async fn execute(&self, line: &str) -> Result<Control> {
+        match self.execute_inner(line).await {
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<microscope::Error>(),
+                    Some(microscope::Error::NotRunning)
+                ) =>
+            {
+                if let Ok(snapshot) = self.debugger().snapshot().await
+                    && let microscope::InferiorState::Exited { status, .. } = snapshot.inferior
+                {
+                    let detail = match status {
+                        microscope::ExitStatus::Code(code) => {
+                            format!("the inferior has exited (status {code})")
+                        }
+                        microscope::ExitStatus::CodeWithRaw { code, raw } => {
+                            format!(
+                                "the inferior has exited (status {code}, exit_group code {raw})"
+                            )
+                        }
+                        microscope::ExitStatus::Terminated(info) => {
+                            format!(
+                                "the inferior has exited (terminated by {})",
+                                info.description
+                            )
+                        }
+                    };
+                    return Err(anyhow!(detail));
+                }
+                Err(error)
+            }
+            other => other,
+        }
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per command")]
+    async fn execute_inner(&self, line: &str) -> Result<Control> {
         let expanded = self.expand_alias(line);
         let line = expanded.as_deref().unwrap_or(line);
         let (spec, format, rest, arguments) = command_line(line)?;
@@ -865,6 +900,10 @@ impl Cli {
                 renderer,
             ),
             ("signals" | "handle", None) => self.list_signals().await?,
+            ("locals", None) => {
+                let layout = self.layout(Command::Print, "")?;
+                self.print_locals(layout).await?
+            }
             ("modules" | "sharedlibrary" | "shared", None) => self.list_modules().await?,
             ("calls", None) => format::step_targets(&debugger.step_targets().await?, renderer),
             ("view", Some(_)) => {
@@ -1113,10 +1152,14 @@ impl Cli {
 
         for image in self.loaded_images().await {
             for function in image.functions() {
-                if image.instances_for_function(function.id()).next().is_some()
-                    && regex.is_match(function.name())
-                {
-                    names.insert(function.name().to_string());
+                if image.instances_for_function(function.id()).next().is_some() {
+                    if regex.is_match(function.name()) {
+                        names.insert(function.name().to_string());
+                    } else if let Some(demangled) = function.demangled_linkage_name()
+                        && regex.is_match(&demangled)
+                    {
+                        names.insert(demangled);
+                    }
                 }
             }
 
@@ -2294,13 +2337,19 @@ impl Cli {
             Err(error) => Err(microscope::Error::Expression(error)),
         };
 
+        let static_lookup = |image: std::sync::Arc<microscope::ModuleImage>| -> Result<_> {
+            match microscope::static_type_info(&image, text) {
+                Ok(type_info) => Ok((type_info, vec![image])),
+                Err(microscope::Error::SymbolNotFound(_)) => {
+                    bail!("no type or symbol named '{text}' was found")
+                }
+                Err(error) => Err(error.into()),
+            }
+        };
+
         let (type_info, images) = match as_expression {
             Ok(type_info) => (type_info, self.module_images().await?),
-            Err(microscope::Error::NotRunning) => {
-                let image = self.debugger().module_image();
-                let type_info = microscope::static_type_info(&image, text)?;
-                (type_info, vec![image])
-            }
+            Err(microscope::Error::NotRunning) => static_lookup(self.debugger().module_image())?,
             Err(expression_failure) => {
                 let through = microscope::Expression::parse(&format!("*({text}*)null"));
                 let found = match through {
@@ -2310,9 +2359,7 @@ impl Cli {
                 match found {
                     Ok(type_info) => (type_info, self.module_images().await?),
                     Err(microscope::Error::NotRunning) => {
-                        let image = self.debugger().module_image();
-                        let type_info = microscope::static_type_info(&image, text)?;
-                        (type_info, vec![image])
+                        static_lookup(self.debugger().module_image())?
                     }
                     Err(_)
                         if matches!(
@@ -2320,11 +2367,14 @@ impl Cli {
                             Err(microscope::Error::NotRunning)
                         ) =>
                     {
-                        let image = self.debugger().module_image();
-                        let type_info = microscope::static_type_info(&image, text)?;
-                        (type_info, vec![image])
+                        static_lookup(self.debugger().module_image())?
                     }
-                    Err(_) => return Err(expression_error(text, expression_failure)),
+                    Err(_) => match expression_failure {
+                        microscope::Error::SymbolNotFound(_) => {
+                            bail!("no type or symbol named '{text}' was found")
+                        }
+                        other => return Err(expression_error(text, other)),
+                    },
                 }
             }
         };
@@ -3858,7 +3908,7 @@ impl Cli {
             .max()
             .unwrap_or(0);
 
-        Ok(shown
+        let mut out = shown
             .iter()
             .map(|filter| {
                 format!(
@@ -3869,7 +3919,22 @@ impl Cli {
                 )
             })
             .collect::<Vec<_>>()
-            .join("\n"))
+            .join("\n");
+
+        if shown.iter().any(|filter| filter.id == "rust-panic") && stops.stops("rust-panic") {
+            let images = self.loaded_images().await;
+            let has_panic = images
+                .iter()
+                .any(|image| microscope::has_exception_hook(image, "rust-panic"));
+            if !has_panic {
+                out.push_str(
+                    "\nwarning: no Rust panic symbol was found in any loaded module; \
+                     'catch rust-panic' has 0 armed locations",
+                );
+            }
+        }
+
+        Ok(out)
     }
 }
 

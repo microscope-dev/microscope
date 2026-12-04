@@ -122,6 +122,10 @@ pub(super) trait InspectionOps {
         Err(backend_error(LinuxError::UnsupportedFloatingRegisters))
     }
 
+    fn optional_floating_registers(&self, pid: Pid) -> Option<FloatingRegisters> {
+        self.floating_registers(pid).ok()
+    }
+
     fn tls_address(
         &self,
         _thread: Pid,

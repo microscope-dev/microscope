@@ -36,11 +36,27 @@ pub struct Attr {
 pub const ATTR_SIZE: u32 = 136;
 const _: () = assert!(std::mem::size_of::<Attr>() == ATTR_SIZE as usize);
 
+pub const TYPE_HARDWARE: u32 = 0;
+
 pub const TYPE_SOFTWARE: u32 = 1;
 
 pub const TYPE_BREAKPOINT: u32 = 5;
 
+pub const COUNT_HW_CPU_CYCLES: u64 = 0;
+
+pub const COUNT_HW_INSTRUCTIONS: u64 = 1;
+
+pub const COUNT_HW_CACHE_MISSES: u64 = 3;
+
+pub const COUNT_HW_BRANCH_MISSES: u64 = 5;
+
 pub const COUNT_SW_CPU_CLOCK: u64 = 0;
+
+pub const COUNT_SW_PAGE_FAULTS: u64 = 2;
+
+pub const COUNT_SW_PAGE_FAULTS_MIN: u64 = 5;
+
+pub const COUNT_SW_PAGE_FAULTS_MAJ: u64 = 6;
 
 pub const COUNT_SW_DUMMY: u64 = 9;
 
@@ -63,6 +79,8 @@ pub mod flag {
     pub const MMAP: u64 = 1 << 8;
 
     pub const COMM: u64 = 1 << 9;
+
+    pub const FREQ: u64 = 1 << 10;
 
     pub const ENABLE_ON_EXEC: u64 = 1 << 12;
 
@@ -178,6 +196,39 @@ pub fn open(attr: &Attr, pid: i32, cpu: i32) -> std::io::Result<OwnedFd> {
     // SAFETY: the kernel just returned this descriptor, which nothing else
     // owns.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+pub fn open_counter(
+    pid: u32,
+    kind: u32,
+    config: u64,
+    enable_on_exec: bool,
+) -> std::io::Result<OwnedFd> {
+    let mut flags = flag::INHERIT | flag::EXCLUDE_KERNEL | flag::EXCLUDE_HV;
+    if enable_on_exec {
+        flags |= flag::DISABLED | flag::ENABLE_ON_EXEC;
+    }
+    let attr = Attr {
+        kind,
+        size: ATTR_SIZE,
+        config,
+        flags,
+        ..Attr::default()
+    };
+    let pid = i32::try_from(pid).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+    open(&attr, pid, -1)
+}
+
+pub fn read_counter(fd: &OwnedFd) -> std::io::Result<u64> {
+    let mut bytes = [0_u8; 8];
+    let read = rustix::io::read(fd, &mut bytes[..])?;
+    if read != bytes.len() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            format!("a perf counter read {read} of 8 bytes"),
+        ));
+    }
+    Ok(u64::from_ne_bytes(bytes))
 }
 
 #[repr(C)]

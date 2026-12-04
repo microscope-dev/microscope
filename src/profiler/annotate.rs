@@ -56,6 +56,8 @@ impl InstructionCost {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeBlock {
     pub symbol: String,
+    pub start_address: u64,
+    pub code_hash: [u8; 16],
     pub instructions: Vec<InstructionCost>,
 
     pub stopped: Option<String>,
@@ -183,17 +185,22 @@ impl Profile {
                 .last()
                 .map(|line| function_name(line.function.get()))
         };
+
+        // Resolve unqualified unique function names (e.g. `parse_tokens` -> `bench_repro::parse_tokens`)
+        // to match `Keys::named` and debugger `disassemble`.
+        let resolved_name = resolve_symbol_name(capture, &frames, name)?;
+
         let mut shown: Vec<&str> = Vec::new();
         if !frames
             .iter()
-            .any(|&(frame, ..)| physical(frame) == Some(name))
+            .any(|&(frame, ..)| physical(frame) == Some(resolved_name))
         {
             for &(frame, ..) in &frames {
                 let lines = capture.frame_lines(frame);
                 let inlined = lines.split_last().is_some_and(|(_, inner)| {
                     inner
                         .iter()
-                        .any(|line| function_name(line.function.get()) == name)
+                        .any(|line| function_name(line.function.get()) == resolved_name)
                 });
                 if let Some(outer) =
                     physical(frame).filter(|outer| inlined && !shown.contains(outer))
@@ -205,7 +212,7 @@ impl Profile {
         }
         let inlined_into = (!shown.is_empty()).then(|| shown.join(", "));
         if shown.is_empty() {
-            shown.push(name);
+            shown.push(resolved_name);
         }
 
         let mut sampled: BTreeMap<u32, BTreeMap<u64, (u64, u64)>> = BTreeMap::new();
@@ -294,6 +301,54 @@ impl Profile {
     }
 }
 
+fn resolve_symbol_name<'a>(
+    capture: &'a crate::capture::Capture,
+    frames: &[(u32, u64, u64)],
+    name: &'a str,
+) -> Result<&'a str, String> {
+    let mut all_names: Vec<&str> = Vec::new();
+    for &(frame, ..) in frames {
+        for line in capture.frame_lines(frame) {
+            let candidate = super::function_name(capture, line.function.get());
+            if !all_names.contains(&candidate) {
+                all_names.push(candidate);
+            }
+        }
+    }
+    if all_names.contains(&name) {
+        return Ok(name);
+    }
+    let mut short_matches: Vec<&str> = all_names
+        .iter()
+        .copied()
+        .filter(|candidate| candidate.rsplit("::").next() == Some(name))
+        .collect();
+    short_matches.sort_unstable();
+    match short_matches.as_slice() {
+        [only] => Ok(*only),
+        [] => Ok(name),
+        many => Err(format!(
+            "{name} matches multiple functions: {} (use a qualified name)",
+            many.join(", ")
+        )),
+    }
+}
+
+fn target_for_object(file: &object::File<'_>) -> TargetDescription {
+    match file.architecture() {
+        object::Architecture::Aarch64 => TargetDescription {
+            architecture: crate::Architecture::Aarch64,
+            byte_order: if file.is_little_endian() {
+                crate::ByteOrder::Little
+            } else {
+                crate::ByteOrder::Big
+            },
+            pointer_width: crate::PointerWidth::Bits64,
+        },
+        _ => TargetDescription::X86_64,
+    }
+}
+
 fn decode(
     file: &object::File<'_>,
     module: String,
@@ -322,7 +377,7 @@ fn decode(
     };
 
     let mut decoder =
-        decoder_for(TargetDescription::X86_64, syntax).map_err(|error| error.to_string())?;
+        decoder_for(target_for_object(file), syntax).map_err(|error| error.to_string())?;
     let mut blocks = Vec::new();
 
     for symbol in &symbols {
@@ -339,6 +394,8 @@ fn decode(
         let name = symbol.name().unwrap_or("?");
         let mut block = CodeBlock {
             symbol: crate::demangle::qualified_name(name).unwrap_or_else(|| name.to_owned()),
+            start_address: start,
+            code_hash: twox_hash::XxHash3_128::oneshot(code).to_le_bytes(),
             instructions: Vec::new(),
             stopped: None,
         };
@@ -544,6 +601,8 @@ mod tests {
             module: "app".to_owned(),
             blocks: vec![CodeBlock {
                 symbol: "scan".to_owned(),
+                start_address: 1,
+                code_hash: [0; 16],
                 instructions: vec![
                     instruction(
                         5,

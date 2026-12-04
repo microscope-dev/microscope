@@ -82,8 +82,16 @@ impl<P: InspectionOps> Controller<P> {
             Some(FrameRegisters::Thread(_)) | None => None,
         };
 
+        let floating = if caller.is_none() {
+            root.thread()
+                .and_then(|pid| self.ptrace.optional_floating_registers(pid))
+        } else {
+            None
+        };
+
         Ok(Registers::snapshot(
             native.as_ref(),
+            floating.as_ref(),
             self.revision,
             root.context,
             self.main.image.target(),

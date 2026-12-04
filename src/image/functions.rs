@@ -696,6 +696,11 @@ impl<'a> Function<'a> {
     }
 
     #[must_use]
+    pub fn demangled_linkage_name(self) -> Option<String> {
+        self.linkage_name().and_then(crate::demangle::demangle)
+    }
+
+    #[must_use]
     pub fn declaration(self) -> Option<SourceLocation> {
         self.record.declaration.get()
     }

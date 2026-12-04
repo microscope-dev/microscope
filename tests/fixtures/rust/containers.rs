@@ -197,8 +197,12 @@ fn main() {
     let pinned = Box::pin(11_i32); // VIEW: pinned => 11
     // VIEW: *pinned => 11
     let pinned_ref: Pin<&mut Vec<u8>> = Pin::new(&mut pin_target);
+    let manually_drop = std::mem::ManuallyDrop::new(77_i32); // VIEW: manually_drop => 77
+    let maybe_uninit = std::mem::MaybeUninit::new(90_u8); // VIEW: maybe_uninit => 90
 
     black_box((
+        &manually_drop,
+        &maybe_uninit,
         &text,
         &empty_text,
         &long_text,
