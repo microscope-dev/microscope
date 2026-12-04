@@ -100,7 +100,7 @@ export function OverTimePane(props: { ws: Workspace }) {
     ws.setScope({ range: { kind: "absolute", startMs, endMs } });
   };
   return (
-    <Streamed ws={ws} value={ws.live.byMachine()} has={has}>
+    <Streamed ws={ws} value={ws.live.byMachine()} has={has} failed={ws.live.failed("by_machine")}>
       {(answer) => (
         <>
           <p class={styles.legend}>
@@ -183,7 +183,7 @@ export function MachinesPane(props: { ws: Workspace }) {
   const picked = (hostname: string) =>
     ws.scope().filter.some((each) => each.key === HOST && each.value === hostname);
   return (
-    <Streamed ws={ws} value={ws.live.byMachine()} has={has}>
+    <Streamed ws={ws} value={ws.live.byMachine()} has={has} failed={ws.live.failed("by_machine")}>
       {(answer) => {
         const max = createMemo(() => highest(answer().machines));
         const unit = () => answer().unit;
@@ -263,7 +263,12 @@ export function BreakdownPane(props: { ws: Workspace }) {
           </For>
         </select>
       </div>
-      <Streamed ws={ws} value={answer()} has={(now) => now.rows.length > 0}>
+      <Streamed
+        ws={ws}
+        value={answer()}
+        has={(now) => now.rows.length > 0}
+        failed={ws.live.failed("breakdown")}
+      >
         {(now) => (
           <ul class={styles.rows} aria-label={`Time by ${dimension()}`}>
             <For each={now().rows}>

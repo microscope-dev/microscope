@@ -90,6 +90,8 @@ export function Streamed<T>(props: {
   ws: Workspace;
   value: T | null;
   has: (value: T) => boolean;
+  /** Why services could not answer this pane, which replaces the wait or a stale answer. */
+  failed: string | null;
   children: (value: () => T) => JSX.Element;
 }) {
   const stopped = () => {
@@ -99,22 +101,31 @@ export function Streamed<T>(props: {
   return (
     <div class={styles.pane}>
       <Show
-        when={props.value}
+        when={props.failed === null}
         fallback={
-          <Show when={stopped()} fallback={<p class={styles.note}>Waiting for the fleet…</p>}>
-            {(state) => (
-              <EmptyState title="Not streaming">
-                <p>{stoppedWhy(state().status)}</p>
-              </EmptyState>
-            )}
-          </Show>
+          <EmptyState title="Services could not answer this pane">
+            <p>{props.failed}</p>
+          </EmptyState>
         }
       >
-        {(value) => (
-          <Show when={props.has(value())} fallback={<EmptyWindow ws={props.ws} />}>
-            {props.children(value)}
-          </Show>
-        )}
+        <Show
+          when={props.value}
+          fallback={
+            <Show when={stopped()} fallback={<p class={styles.note}>Waiting for the fleet…</p>}>
+              {(state) => (
+                <EmptyState title="Not streaming">
+                  <p>{stoppedWhy(state().status)}</p>
+                </EmptyState>
+              )}
+            </Show>
+          }
+        >
+          {(value) => (
+            <Show when={props.has(value())} fallback={<EmptyWindow ws={props.ws} />}>
+              {props.children(value)}
+            </Show>
+          )}
+        </Show>
       </Show>
     </div>
   );

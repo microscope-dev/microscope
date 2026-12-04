@@ -313,6 +313,17 @@ describe("live stream", () => {
     expect(seen.at(-1)).toMatchObject({ state: { why: "the stream went quiet" } });
   });
 
+  test("a pane services could not answer says why", async () => {
+    const failed =
+      'event: pane_error\ndata: {"id":"machines","kind":"by_machine","serverTimeNs":1,"message":"internal error"}\n\n';
+    const { seen } = await follow([() => streamed([STATUS, failed, paneEvent("f")], true)], (all) =>
+      all.some((each) => each.type === "pane"),
+    );
+    expect(seen.filter((each) => each.type === "pane_error")).toStrictEqual([
+      { type: "pane_error", id: "machines", kind: "by_machine", message: "internal error" },
+    ]);
+  });
+
   test("a malformed event drops the connection rather than the page", async () => {
     const { seen } = await follow(
       [

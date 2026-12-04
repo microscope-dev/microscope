@@ -69,7 +69,7 @@ async function handle(request: Exclude<ToWorker, { type: "cancel" }>, signal: Ab
       request.body,
       signal,
       (message) => {
-        const transfer = message.type === "state" ? [] : buffersOf(message.value);
+        const transfer = "value" in message ? buffersOf(message.value) : [];
         reply({ id: request.id, type: "stream", message }, transfer);
       },
       { ...STREAM_DEFAULTS, fetch: (...args) => fetch(...args) },

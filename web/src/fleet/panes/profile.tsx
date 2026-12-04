@@ -22,7 +22,7 @@ const has = (answer: FleetFlame) => answer.tree.count > 0;
 export function FlamePane(props: { ws: Workspace }) {
   const ws = props.ws;
   return (
-    <Streamed ws={ws} value={ws.live.flame()} has={has}>
+    <Streamed ws={ws} value={ws.live.flame()} has={has} failed={ws.live.failed("flame")}>
       {(answer) => {
         const data = createMemo(() => toFlame(answer().tree, ROOT));
         return (
@@ -77,7 +77,7 @@ function Sandwich(props: { ws: Workspace; tree: CallTree; name: string }) {
 export function FunctionsPane(props: { ws: Workspace }) {
   const ws = props.ws;
   return (
-    <Streamed ws={ws} value={ws.live.flame()} has={has}>
+    <Streamed ws={ws} value={ws.live.flame()} has={has} failed={ws.live.failed("flame")}>
       {(answer) => {
         const functions = createMemo(() => functionsOf(answer().tree));
         return (
@@ -116,7 +116,7 @@ export function TreePane(props: { ws: Workspace }) {
           onChange={(bottom) => ws.setView({ tree: bottom ? "bottom" : "top" })}
         />
       </div>
-      <Streamed ws={ws} value={ws.live.flame()} has={has}>
+      <Streamed ws={ws} value={ws.live.flame()} has={has} failed={ws.live.failed("flame")}>
         {(answer) => {
           const tree = createMemo(() => (bottomUp() ? invertTree(answer().tree) : answer().tree));
           return <CallTreeView tree={tree()} unit={answer().unit} />;

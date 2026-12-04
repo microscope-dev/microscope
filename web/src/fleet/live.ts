@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import { FleetClient } from "./client";
 import type { FleetBreakdown, FleetByMachine, FleetFlame } from "./model";
 import type { Scope } from "./scope";
-import type { StreamState } from "./stream";
+import type { StreamKind, StreamState } from "./stream";
 
 export interface Live {
   client: FleetClient;
@@ -13,6 +13,8 @@ export interface Live {
   /** When services answered byMachine, in epoch nanoseconds; a relative window ends here. */
   byMachineAtNs: () => number | null;
   breakdown: () => FleetBreakdown | null;
+  /** Why services could not answer a pane of this kind, until it next answers. */
+  failed: (kind: StreamKind) => string | null;
 }
 
 /**
@@ -33,6 +35,9 @@ export function createLive(
   const [byMachine, setByMachine] = createSignal<FleetByMachine | null>(null);
   const [byMachineAtNs, setByMachineAtNs] = createSignal<number | null>(null);
   const [split, setSplit] = createSignal<FleetBreakdown | null>(null);
+  const [failures, setFailures] = createSignal<Partial<Record<StreamKind, string>>>({});
+  const settle = (kind: StreamKind, message: string | undefined) =>
+    setFailures((now) => ({ ...now, [kind]: message }));
   const scopeText = createMemo(() => JSON.stringify(scope()));
   const body = createMemo(() =>
     JSON.stringify({
@@ -55,11 +60,18 @@ export function createLive(
         setFlame(null);
         setByMachine(null);
         setByMachineAtNs(null);
+        setFailures({});
       }
       setSplit(null);
+      settle("breakdown", undefined);
       return client.stream(JSON.parse(raw), (message) => {
+        if (message.type === "pane") {
+          settle(message.kind, undefined);
+        }
         if (message.type === "state") {
           setState(message.state);
+        } else if (message.type === "pane_error") {
+          settle(message.kind, message.message);
         } else if (message.type === "pane" && message.kind === "flame") {
           setFlame(message.value);
         } else if (message.type === "pane" && message.kind === "by_machine") {
@@ -71,7 +83,15 @@ export function createLive(
       });
     },
   );
-  return { client, state, flame, byMachine, byMachineAtNs, breakdown: split };
+  return {
+    client,
+    state,
+    flame,
+    byMachine,
+    byMachineAtNs,
+    breakdown: split,
+    failed: (kind) => failures()[kind] ?? null,
+  };
 }
 
 type Moving = Pick<Scope, "range" | "refresh">;

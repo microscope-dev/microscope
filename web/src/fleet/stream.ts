@@ -27,7 +27,9 @@ export type StreamMessage =
         value: Answers[K];
       };
     }[StreamKind]
-  | { type: "dimensions"; serverTimeNs: number; value: Answers["dimensions"] };
+  | { type: "dimensions"; serverTimeNs: number; value: Answers["dimensions"] }
+  /** Services could not answer a pane; `message` says why in words a person may read. */
+  | { type: "pane_error"; id: string; kind: StreamKind; message: string };
 
 export interface StreamOptions {
   fetch: typeof fetch;
@@ -55,7 +57,7 @@ const STREAM_KINDS: ReadonlySet<string> = new Set([
 
 /** One event's message for the page, or null for events it does not need. */
 export function messageOf(event: string, data: string): StreamMessage | null {
-  if (event !== "pane" && event !== "dimensions" && event !== "status") {
+  if (event !== "pane" && event !== "pane_error" && event !== "dimensions" && event !== "status") {
     return null;
   }
   const body = JSON.parse(data) as unknown;
@@ -75,6 +77,22 @@ export function messageOf(event: string, data: string): StreamMessage | null {
         newestDataNs,
         serverTimeNs: body.serverTimeNs,
       },
+    };
+  }
+  if (event === "pane_error") {
+    if (
+      typeof body.id !== "string" ||
+      typeof body.kind !== "string" ||
+      !STREAM_KINDS.has(body.kind) ||
+      typeof body.message !== "string"
+    ) {
+      throw new Error("a pane_error event names no known pane");
+    }
+    return {
+      type: "pane_error",
+      id: body.id,
+      kind: body.kind as StreamKind,
+      message: body.message,
     };
   }
   if (event === "dimensions") {
