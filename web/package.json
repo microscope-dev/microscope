@@ -22,6 +22,7 @@
     "solid-js": "2.0.3"
   },
   "devDependencies": {
+    "@antithesishq/bombadil": "0.8.0",
     "@playwright/test": "1.59.1",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "24.19.1",

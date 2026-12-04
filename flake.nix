@@ -80,6 +80,15 @@
       muslClang = pkgs.writeShellScriptBin "musl-clang" ''
         exec ${musl64.buildPackages.clang}/bin/x86_64-unknown-linux-musl-clang "$@"
       '';
+      bombadil = pkgs.runCommand "bombadil-0.8.0" {
+        src = pkgs.fetchurl {
+          url = "https://github.com/antithesishq/bombadil/releases/download/v0.8.0/bombadil-x86_64-linux";
+          hash = "sha256-2dHSgyyyPIdHRKTyBSbSBkzoVxwx+OzQHd+OHETaSBQ=";
+        };
+      } ''
+        mkdir -p "$out/bin"
+        install -m755 "$src" "$out/bin/bombadil"
+      '';
 
 
 
@@ -1191,6 +1200,7 @@
           util-linux
           jsPkgs.nodejs_24
           jsPkgs.pnpm_12
+          bombadil
 
 
           xvfb

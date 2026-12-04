@@ -8,7 +8,7 @@ test_features := "tools,ring-lease,bpf-faults"
 
 decoding_fuzz_targets := "disassembly dispatch elf-symbols dwarf-load jit-code runtime-go runtime-tokio runtime-python runtime-node"
 
-js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
+js_files := "web/src web/test web/e2e web/bombadil web/*.ts web/*.json editors/vscode views/visualizers"
 
 default: check
 
@@ -295,6 +295,10 @@ web-e2e *ARGS: web-build
     cargo build --quiet --profile test --bin microscope
     node web/bundle-size.ts
     cd web && ./node_modules/.bin/playwright test "$@"
+
+web-bombadil *ARGS: web-build
+    cargo build --quiet --profile test --bin microscope
+    node web/bombadil/run.ts "$@"
 
 web-fmt: web-deps
     web/node_modules/.bin/oxfmt {{ js_files }}
