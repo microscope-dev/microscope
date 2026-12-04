@@ -240,6 +240,23 @@ pub struct ReportArgs {
     #[arg(long, value_name = "SYMBOL")]
     focus: Option<String>,
 
+    /// Show profile-annotated disassembly for SYMBOL.
+    #[arg(
+        long,
+        value_name = "SYMBOL",
+        conflicts_with_all = ["syscalls", "focus", "tree"]
+    )]
+    disassemble: Option<String>,
+
+    /// The assembly syntax `--disassemble` renders (`intel` or `att`).
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = super::DisassemblySyntax::Intel,
+        requires = "disassemble"
+    )]
+    disassembly_syntax: super::DisassemblySyntax,
+
     /// Print the system calls the recording kept, in the order they
     /// returned, or those FILTER keeps: `trace=openat status=failed`, with
     /// expressions apart by spaces.
@@ -1003,6 +1020,10 @@ fn report(args: &ReportArgs, out: &mut impl std::io::Write) -> Result<()> {
         return calls_report(&profile, args, text, out);
     }
 
+    if let Some(symbol) = &args.disassemble {
+        return disassemble_report(&profile, args, symbol, out);
+    }
+
     if args.base.is_some() || args.focus.is_some() {
         return selected_report(&profile, args, out);
     }
@@ -1379,13 +1400,12 @@ fn shortened(command: String, widest: usize) -> String {
     }
 }
 
-fn selected_report(
+fn read_base_profile(
     profile: &Profile,
     args: &ReportArgs,
     out: &mut impl std::io::Write,
-) -> Result<()> {
-    let base = args
-        .base
+) -> Result<Option<Profile>> {
+    args.base
         .as_ref()
         .map(|file| -> Result<Profile> {
             let read = {
@@ -1408,7 +1428,55 @@ fn selected_report(
             }
             Ok(base)
         })
+        .transpose()
+}
+
+fn disassemble_report(
+    profile: &Profile,
+    args: &ReportArgs,
+    symbol: &str,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let base = read_base_profile(profile, args, out)?;
+    let source = if args.waits {
+        Source::Waits
+    } else {
+        Source::Samples
+    };
+    let syntax: microscope::AssemblySyntax = args.disassembly_syntax.into();
+    let query = microscope::profiler::Query {
+        source,
+        look: look(args.look.view()),
+        threads: selected_threads(profile, args, false)?,
+        ..microscope::profiler::Query::default()
+    };
+    let current = profile
+        .disassemble_with_syntax(&query, symbol, syntax)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let base_code = base
+        .as_ref()
+        .map(|base| -> Result<microscope::profiler::Disassembly> {
+            let base_query = microscope::profiler::Query {
+                threads: selected_threads(base, args, true)?,
+                ..query.clone()
+            };
+            base.disassemble_with_syntax(&base_query, symbol, syntax)
+                .map_err(|error| anyhow::anyhow!("disassembling --base profile: {error}"))
+        })
         .transpose()?;
+    let unit = match source {
+        Source::Waits => "nanoseconds",
+        Source::Samples => profile.setting("weight").unwrap_or("nanoseconds"),
+    };
+    report::write_disassembly(symbol, &current, base_code.as_ref(), unit, out)
+}
+
+fn selected_report(
+    profile: &Profile,
+    args: &ReportArgs,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let base = read_base_profile(profile, args, out)?;
     report::write(
         profile,
         base.as_ref(),

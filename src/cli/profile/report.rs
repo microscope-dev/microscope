@@ -3,8 +3,8 @@ use std::io::Write;
 
 use anyhow::{Context as _, Result, ensure};
 use microscope::profiler::{
-    CallTree, Cost, Costs, DiffTree, Granularity, Keys, Look, NO_KEY, Profile, Query, Side, Source,
-    Transform, diff_costs, diff_trees,
+    CallTree, CodeBlock, Cost, Costs, DiffTree, Disassembly, Granularity, InstructionCost, Keys,
+    Look, NO_KEY, Profile, Query, Side, Source, Transform, diff_costs, diff_trees,
 };
 
 pub struct Options<'a> {
@@ -610,4 +610,204 @@ fn tree_order(tree: &DiffTree) -> Vec<usize> {
         pending.extend(children[node].iter().rev().copied());
     }
     ordered
+}
+
+#[derive(Clone, Copy)]
+struct BaseDisassembly<'a> {
+    costs: &'a BTreeMap<u64, (u64, u64)>,
+    weight: u64,
+}
+
+pub fn write_disassembly(
+    name: &str,
+    current: &Disassembly,
+    base: Option<&Disassembly>,
+    unit: &str,
+    out: &mut impl Write,
+) -> Result<()> {
+    writeln!(out, "Module: {}", current.module)?;
+    if let Some(outer) = &current.inlined_into {
+        writeln!(out, "Symbol: {name} (inlined into {outer})")?;
+    } else {
+        writeln!(out, "Symbol: {name}")?;
+    }
+    if let Some(base) = base {
+        total(base.weight, current.weight, unit, out)?;
+    } else {
+        writeln!(out, "Total: {}", weight(current.weight.into(), unit, false))?;
+    }
+    if let Some(note) = &current.unlined {
+        writeln!(out, "Note: {note}")?;
+    }
+
+    let base_costs: BTreeMap<u64, (u64, u64)> = base
+        .into_iter()
+        .flat_map(|code| &code.blocks)
+        .flat_map(|block| &block.instructions)
+        .map(|instruction| (instruction.address, (instruction.own, instruction.total)))
+        .collect();
+    let base_weight = base.map_or(0, |code| code.weight);
+
+    let base_ref = base.map(|_| BaseDisassembly {
+        costs: &base_costs,
+        weight: base_weight,
+    });
+
+    for block in &current.blocks {
+        write_disassembly_block(
+            name,
+            current.inlined_into.is_some(),
+            block,
+            current.weight,
+            base_ref,
+            out,
+        )?;
+    }
+
+    if !current.unplaced.is_empty() {
+        writeln!(
+            out,
+            "\nNote: {} sampled addresses fell outside any named ELF function",
+            current.unplaced.len()
+        )?;
+    }
+    Ok(())
+}
+
+fn write_disassembly_block(
+    name: &str,
+    inlined: bool,
+    block: &CodeBlock,
+    total_weight: u64,
+    base: Option<BaseDisassembly<'_>>,
+    out: &mut impl Write,
+) -> Result<()> {
+    writeln!(out, "\n<{}>:", block.symbol)?;
+    if base.is_some() {
+        writeln!(
+            out,
+            "{:>7} {:>7} {:>8}  {:<18}  instruction",
+            "before", "after", "change", "address"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "{:>7} {:>7}  {:<18}  instruction",
+            "own", "total", "address"
+        )?;
+    }
+
+    let filter_inlined = inlined
+        && block
+            .instructions
+            .iter()
+            .any(|instruction| instruction.lines.iter().any(|line| line.function == name));
+
+    let mut last_line: Option<(&str, u32, &str)> = None;
+    let mut prev_shown: Option<usize> = None;
+
+    for (index, instruction) in block.instructions.iter().enumerate() {
+        if filter_inlined && !instruction.lines.iter().any(|line| line.function == name) {
+            continue;
+        }
+        if let Some(prev) = prev_shown
+            && index > prev + 1
+        {
+            writeln!(out, "  ...")?;
+            last_line = None;
+        }
+        prev_shown = Some(index);
+
+        write_source_header(instruction, &block.symbol, &mut last_line, out)?;
+        write_instruction_line(instruction, total_weight, base, out)?;
+    }
+
+    if let Some(stopped) = &block.stopped {
+        writeln!(out, "  ... ({stopped})")?;
+    }
+    Ok(())
+}
+
+fn write_source_header<'a>(
+    instruction: &'a InstructionCost,
+    block_symbol: &str,
+    last_line: &mut Option<(&'a str, u32, &'a str)>,
+    out: &mut impl Write,
+) -> Result<()> {
+    let Some(line) = instruction.lines.first() else {
+        return Ok(());
+    };
+    let Some(file) = line.file.as_deref().filter(|_| line.line > 0) else {
+        return Ok(());
+    };
+    let current = (file, line.line, line.function.as_str());
+    if *last_line == Some(current) {
+        return Ok(());
+    }
+    *last_line = Some(current);
+    if line.function == block_symbol {
+        writeln!(out, "  ; {file}:{}", line.line)?;
+    } else {
+        writeln!(out, "  ; {file}:{} [{}]", line.line, line.function)?;
+    }
+    Ok(())
+}
+
+fn write_instruction_line(
+    instruction: &InstructionCost,
+    total_weight: u64,
+    base: Option<BaseDisassembly<'_>>,
+    out: &mut impl Write,
+) -> Result<()> {
+    let text = instruction.text();
+    let comment = instruction
+        .target
+        .as_deref()
+        .map_or_else(String::new, |target| format!("  # <{target}>"));
+
+    if let Some(base) = base {
+        let (base_own, _) = base
+            .costs
+            .get(&instruction.address)
+            .copied()
+            .unwrap_or_default();
+        let before = percent(base_own, base.weight);
+        let after = percent(instruction.own, total_weight);
+        let delta = after - before;
+        let (before_col, after_col, delta_col) = if base_own == 0 && instruction.own == 0 {
+            (
+                "       ".to_owned(),
+                "       ".to_owned(),
+                "        ".to_owned(),
+            )
+        } else {
+            (
+                format!("{before:6.2}%"),
+                format!("{after:6.2}%"),
+                format!("{delta:+7.2}%"),
+            )
+        };
+        writeln!(
+            out,
+            "{before_col} {after_col} {delta_col}  {:#018x}  {text}{comment}",
+            instruction.address
+        )?;
+    } else {
+        let own_col = if instruction.own > 0 {
+            format!("{:6.2}%", percent(instruction.own, total_weight))
+        } else {
+            "       ".to_owned()
+        };
+        let total_col = if instruction.total > 0 {
+            format!("{:6.2}%", percent(instruction.total, total_weight))
+        } else {
+            "       ".to_owned()
+        };
+        writeln!(
+            out,
+            "{own_col} {total_col}  {:#018x}  {text}{comment}",
+            instruction.address
+        )?;
+    }
+    Ok(())
 }

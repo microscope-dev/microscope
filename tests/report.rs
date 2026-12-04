@@ -651,3 +651,100 @@ fn report_focus_with_lines_handles_reshapes_on_function_names() {
     assert!(text.contains("keep fixture.c:40"), "{text}");
     assert!(!text.contains("noise"), "{text}");
 }
+
+#[test]
+fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
+    use microscope::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+    use microscope::{InstructionToken, InstructionTokenKind};
+
+    let tok = |text: &str| {
+        vec![InstructionToken {
+            kind: InstructionTokenKind::Mnemonic,
+            text: text.into(),
+        }]
+    };
+    let line = |function: &str, file: &str, line: u32| CodeLine {
+        function: function.to_owned(),
+        file: Some(file.to_owned()),
+        line,
+    };
+
+    let code = Disassembly {
+        weight: 100,
+        module: "/bin/app".to_owned(),
+        blocks: vec![CodeBlock {
+            symbol: "outer".to_owned(),
+            instructions: vec![
+                InstructionCost {
+                    address: 0x1000,
+                    tokens: tok("push rbp"),
+                    target: None,
+                    own: 0,
+                    total: 0,
+                    lines: vec![line("outer", "app.rs", 10)],
+                },
+                InstructionCost {
+                    address: 0x1004,
+                    tokens: tok("add rax, rdx"),
+                    target: None,
+                    own: 25,
+                    total: 25,
+                    lines: vec![line("inner", "math.rs", 42), line("outer", "app.rs", 12)],
+                },
+                InstructionCost {
+                    address: 0x1008,
+                    tokens: tok("nop"),
+                    target: None,
+                    own: 0,
+                    total: 0,
+                    lines: vec![line("outer", "app.rs", 13)],
+                },
+                InstructionCost {
+                    address: 0x100c,
+                    tokens: tok("call 0x2000"),
+                    target: Some("helper".to_owned()),
+                    own: 10,
+                    total: 50,
+                    lines: vec![line("inner", "math.rs", 45), line("outer", "app.rs", 14)],
+                },
+            ],
+            stopped: None,
+        }],
+        unplaced: Vec::new(),
+        unlined: None,
+        inlined_into: Some("outer".to_owned()),
+    };
+
+    let mut out = Vec::new();
+    report::write_disassembly("inner", &code, None, "executions", &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+
+    assert!(text.contains("Module: /bin/app"), "{text}");
+    assert!(
+        text.contains("Symbol: inner (inlined into outer)"),
+        "{text}"
+    );
+    assert!(text.contains("Total: 100 executions"), "{text}");
+    assert!(text.contains("<outer>:"), "{text}");
+    assert!(text.contains("; math.rs:42 [inner]"), "{text}");
+    assert!(
+        text.contains("25.00%  25.00%  0x0000000000001004  add rax, rdx"),
+        "{text}"
+    );
+    assert!(text.contains("\n  ...\n"), "{text}");
+    assert!(
+        text.contains("10.00%  50.00%  0x000000000000100c  call 0x2000  # <helper>"),
+        "{text}"
+    );
+    assert!(!text.contains("push rbp"), "{text}");
+    assert!(!text.contains("nop"), "{text}");
+
+    // Compare against a base disassembly.
+    let mut base = code.clone();
+    base.blocks[0].instructions[1].own = 50;
+    let mut diff_out = Vec::new();
+    report::write_disassembly("inner", &code, Some(&base), "executions", &mut diff_out).unwrap();
+    let diff = String::from_utf8(diff_out).unwrap();
+    assert!(diff.contains("before   after   change"), "{diff}");
+    assert!(diff.contains("50.00%  25.00%  -25.00%"), "{diff}");
+}

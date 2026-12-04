@@ -154,6 +154,15 @@ impl Profile {
     }
 
     pub fn disassemble(&self, query: &Query, name: &str) -> Result<Disassembly, String> {
+        self.disassemble_with_syntax(query, name, AssemblySyntax::Intel)
+    }
+
+    pub fn disassemble_with_syntax(
+        &self,
+        query: &Query,
+        name: &str,
+        syntax: AssemblySyntax,
+    ) -> Result<Disassembly, String> {
         let keys = self.keys(Granularity::Address);
         let capture = &self.capture;
 
@@ -243,7 +252,7 @@ impl Profile {
 
         let file = object::File::parse(bytes.as_slice())
             .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
-        let mut code = decode(&file, path.clone(), addresses)?;
+        let mut code = decode(&file, path.clone(), addresses, syntax)?;
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
         code.unlined = place_lines(&path, &bytes, record.digest, &mut code).err();
@@ -289,6 +298,7 @@ fn decode(
     file: &object::File<'_>,
     module: String,
     mut addresses: BTreeMap<u64, (u64, u64)>,
+    syntax: AssemblySyntax,
 ) -> Result<Disassembly, String> {
     let mut symbols: Vec<object::Symbol<'_, '_>> = file
         .symbols()
@@ -311,8 +321,8 @@ fn decode(
         })
     };
 
-    let mut decoder = decoder_for(TargetDescription::X86_64, AssemblySyntax::Intel)
-        .map_err(|error| error.to_string())?;
+    let mut decoder =
+        decoder_for(TargetDescription::X86_64, syntax).map_err(|error| error.to_string())?;
     let mut blocks = Vec::new();
 
     for symbol in &symbols {
