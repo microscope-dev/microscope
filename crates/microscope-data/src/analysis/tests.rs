@@ -359,10 +359,10 @@ proptest! {
         for (kind, chosen) in &transforms {
             let (name, key) = chosen.get(&shown_keys).clone();
             let (named, transform) = match kind {
-                0 => (Named::Focus(name), Transform::Focus(key)),
+                0 => (Named::Focus(name), Transform::Focus(vec![key])),
                 1 => (Named::Merge(name), Transform::Merge(key)),
                 2 => (Named::Drop(name), Transform::Drop(key)),
-                3 => (Named::Collapse(name), Transform::CollapseRecursion(key)),
+                3 => (Named::Collapse(name), Transform::CollapseRecursion(vec![key])),
                 _ => (Named::Cycles, Transform::CollapseCycles),
             };
             naive_transforms.push(named);
@@ -1118,7 +1118,7 @@ fn collapsing_cycles_cuts_each_path_back_to_the_first_call() {
     );
 
     let self_key = keys.named("self")[0];
-    let one = paths(vec![Transform::CollapseRecursion(self_key)], false);
+    let one = paths(vec![Transform::CollapseRecursion(vec![self_key])], false);
     assert_eq!(one[&path(&["main", "self", "work"])], 1);
     assert_eq!(
         one[&path(&["main", "visit", "children", "visit", "children", "work"])],
@@ -2052,7 +2052,10 @@ fn a_query_keeps_the_calls_made_under_its_function_on_its_threads_and_in_its_zon
     let all = Query::default();
 
     assert_eq!(kept_calls(&capture, &all, None), [0, 1, 2, 3, 4]);
-    let under_b = Some((Transform::Focus as fn(u32) -> Transform, "b"));
+    let under_b = Some((
+        (|key| Transform::Focus(vec![key])) as fn(u32) -> Transform,
+        "b",
+    ));
     assert_eq!(kept_calls(&capture, &all, under_b), [0, 1, 4]);
     assert_eq!(
         kept_calls(&capture, &all, Some((Transform::Drop, "b"))),
@@ -2153,7 +2156,11 @@ proptest! {
             ..Query::default()
         };
         let named: Option<OfFunction<'_>> = transform.map(|(focus, function)| {
-            let make: fn(u32) -> Transform = if focus { Transform::Focus } else { Transform::Drop };
+            let make: fn(u32) -> Transform = if focus {
+                |key| Transform::Focus(vec![key])
+            } else {
+                Transform::Drop
+            };
             (make, FUNCTIONS[function])
         });
 
@@ -2354,7 +2361,7 @@ fn calls_as_leaves_weigh_what_no_sample_of_their_thread_stands_for() {
     );
 
     let focus = Query {
-        transforms: vec![Transform::Focus(keys.syscall(0, number))],
+        transforms: vec![Transform::Focus(vec![keys.syscall(0, number)])],
         ..leaves.clone()
     };
     assert_eq!(paths(&focus), BTreeMap::from([(path(&[&first]), 70)]));

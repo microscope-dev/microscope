@@ -96,7 +96,7 @@ fn resolve_in(
         let named = keys.named(&transform.name);
         if named.is_empty() && base {
             if transform.op == TransformOp::Focus {
-                transforms.push(Transform::Focus(NONE));
+                transforms.push(Transform::Focus(Vec::new()));
             }
             continue;
         }
@@ -118,7 +118,7 @@ fn resolve_in(
             ));
         }
 
-        if transform.op == TransformOp::Focus && named.len() > 1 {
+        if transform.op == TransformOp::Focus && named.len() > 1 && !keys.same_function(&named) {
             return Err(ViewError::Invalid(format!(
                 "{} things are named {}",
                 named.len(),
@@ -126,12 +126,12 @@ fn resolve_in(
             )));
         }
 
-        transforms.extend(named.into_iter().map(|key| match transform.op {
-            TransformOp::Focus => Transform::Focus(key),
-            TransformOp::Merge => Transform::Merge(key),
-            TransformOp::Drop => Transform::Drop(key),
-            TransformOp::CollapseCycles => Transform::CollapseCycles,
-        }));
+        match transform.op {
+            TransformOp::Focus => transforms.push(Transform::Focus(named)),
+            TransformOp::Merge => transforms.extend(named.into_iter().map(Transform::Merge)),
+            TransformOp::Drop => transforms.extend(named.into_iter().map(Transform::Drop)),
+            TransformOp::CollapseCycles => transforms.push(Transform::CollapseCycles),
+        }
     }
 
     Ok(Query {

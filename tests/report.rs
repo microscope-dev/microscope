@@ -463,3 +463,191 @@ fn report_collapse_merges_direct_recursion_into_its_first_call() {
         assert_eq!(tree, expected, "{text}");
     }
 }
+
+#[test]
+fn report_focus_with_lines_matches_all_lines_of_a_function() {
+    let profile = fixture(
+        "executions",
+        &[
+            (&[("main", 1), ("work", 10)], 30),
+            (&[("main", 1), ("work", 20), ("helper", 40)], 20),
+            (&[("main", 1), ("work", 20)], 10),
+            (&[("main", 1), ("other", 50)], 40),
+        ],
+    );
+
+    // Butterfly view with --focus work --lines: combined total/own, per-line own, callers, callees.
+    let butterfly = render(
+        &profile,
+        None,
+        &report::Options {
+            granularity: Granularity::Line,
+            focus: Some("work"),
+            ..options()
+        },
+    );
+    assert!(butterfly.contains("Focus: work"), "{butterfly}");
+    assert!(butterfly.contains("Total: 60 executions"), "{butterfly}");
+    assert!(butterfly.contains("Own: 40 executions"), "{butterfly}");
+    assert!(butterfly.contains("Lines (own):"), "{butterfly}");
+    assert!(
+        butterfly.contains("30 executions  work fixture.c:10"),
+        "{butterfly}"
+    );
+    assert!(
+        butterfly.contains("10 executions  work fixture.c:20"),
+        "{butterfly}"
+    );
+    assert!(
+        butterfly.contains("60 executions  main fixture.c:1"),
+        "{butterfly}"
+    );
+    assert!(
+        butterfly.contains("20 executions  helper fixture.c:40"),
+        "{butterfly}"
+    );
+
+    // Tree view with --focus work --lines --tree.
+    let tree = render(
+        &profile,
+        None,
+        &report::Options {
+            granularity: Granularity::Line,
+            focus: Some("work"),
+            tree: true,
+            ..options()
+        },
+    );
+    assert!(tree.contains("work fixture.c:10"), "{tree}");
+    assert!(tree.contains("work fixture.c:20"), "{tree}");
+    assert!(tree.contains("helper fixture.c:40"), "{tree}");
+    assert!(!tree.contains("other"), "{tree}");
+
+    // Exact single-line focus still selects only that line.
+    let single = render(
+        &profile,
+        None,
+        &report::Options {
+            granularity: Granularity::Line,
+            focus: Some("work fixture.c:10"),
+            tree: true,
+            ..options()
+        },
+    );
+    assert!(single.contains("Total: 30 executions"), "{single}");
+    assert!(single.contains("work fixture.c:10"), "{single}");
+    assert!(!single.contains("work fixture.c:20"), "{single}");
+}
+
+#[test]
+fn report_focus_with_lines_includes_lineless_and_line_attributed_samples() {
+    // A sample with no file/line produces a bare KeyKind::Line whose name is "work".
+    // Focusing "work" under --lines must include both the lineless sample and line-attributed ones.
+    let profile = Profile::of_stacks(
+        "executions",
+        &[
+            (&[("main", "app.c", 1), ("work", "", 0)], 5),
+            (&[("main", "app.c", 1), ("work", "app.c", 12)], 25),
+            (&[("main", "app.c", 1), ("work", "app.c", 18)], 15),
+        ],
+    );
+    let text = render(
+        &profile,
+        None,
+        &report::Options {
+            granularity: Granularity::Line,
+            focus: Some("work"),
+            tree: true,
+            ..options()
+        },
+    );
+    assert!(text.contains("Total: 45 executions"), "{text}");
+    assert!(text.contains("work app.c:12"), "{text}");
+    assert!(text.contains("work app.c:18"), "{text}");
+}
+
+#[test]
+fn report_focus_with_lines_and_base_diffs_combined_and_tree() {
+    let base = fixture(
+        "executions",
+        &[
+            (&[("main", 1), ("work", 10)], 40),
+            (&[("main", 1), ("work", 20)], 10),
+        ],
+    );
+    let current = fixture(
+        "executions",
+        &[
+            (&[("main", 1), ("work", 10)], 10),
+            (&[("main", 1), ("work", 20)], 20),
+        ],
+    );
+    let text = render(
+        &current,
+        Some(&base),
+        &report::Options {
+            granularity: Granularity::Line,
+            focus: Some("work"),
+            tree: true,
+            ..options()
+        },
+    );
+    assert!(text.contains("Focus: work"), "{text}");
+    assert!(text.contains("-20 executions"), "{text}");
+    assert!(text.contains("work fixture.c:10"), "{text}");
+    assert!(text.contains("work fixture.c:20"), "{text}");
+}
+
+#[test]
+fn report_focus_with_lines_rejects_ambiguous_distinct_functions() {
+    let profile = fixture(
+        "executions",
+        &[
+            (&[("main", 1), ("dup@a.c", 10)], 10),
+            (&[("main", 1), ("dup@b.c", 20)], 20),
+        ],
+    );
+    let mut out = Vec::new();
+    let error = report::write(
+        &profile,
+        None,
+        &report::Options {
+            granularity: Granularity::Line,
+            focus: Some("dup"),
+            ..options()
+        },
+        &mut out,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("2 things are named dup"),
+        "{error}"
+    );
+}
+
+#[test]
+fn report_focus_with_lines_handles_reshapes_on_function_names() {
+    let profile = fixture(
+        "executions",
+        &[
+            (&[("main", 1), ("work", 10), ("noise", 30)], 15),
+            (&[("main", 1), ("work", 10), ("noise", 31)], 5),
+            (&[("main", 1), ("work", 20), ("keep", 40)], 30),
+        ],
+    );
+    let reshapes = [report::Reshape::Drop("noise".into())];
+    let text = render(
+        &profile,
+        None,
+        &report::Options {
+            granularity: Granularity::Line,
+            focus: Some("work"),
+            tree: true,
+            reshapes: &reshapes,
+            ..options()
+        },
+    );
+    assert!(text.contains("Total: 30 executions"), "{text}");
+    assert!(text.contains("keep fixture.c:40"), "{text}");
+    assert!(!text.contains("noise"), "{text}");
+}

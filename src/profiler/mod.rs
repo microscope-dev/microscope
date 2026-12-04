@@ -512,12 +512,13 @@ impl Profile {
                     let next = frames.len() as u64;
                     *frames.entry((function, file, line)).or_insert_with(|| {
                         let frame = builder.frame(FrameKind::Native, NONE, next, 0);
+                        let has_file = !file.is_empty();
                         let line = LineInput {
                             function,
-                            file: Some(file),
+                            file: has_file.then_some(file),
                             line,
                             column: 0,
-                            declared: Some((file, 1)),
+                            declared: has_file.then_some((file, 1)),
                             role: 0,
                         };
                         builder.symbolize(frame, NONE, &[line]);

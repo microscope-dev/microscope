@@ -392,11 +392,34 @@ impl<'a> Keys<'a> {
 
     #[must_use]
     pub fn named(&self, name: &str) -> Vec<u32> {
-        let named: Vec<u32> = (0..index(self.count()))
-            .filter(|key| self.name(*key) == name)
+        // Exact match on formatted key name, excluding line-less `KeyKind::Line`
+        // keys so a bare function name doesn't match only the line-less key and
+        // hide line-attributed keys of the same function.
+        let exact: Vec<u32> = (0..index(self.count()))
+            .filter(|&key| {
+                !matches!(
+                    self.kind(key),
+                    KeyKind::Line {
+                        file: NONE,
+                        line: 0,
+                        ..
+                    }
+                ) && self.name(key) == name
+            })
             .collect();
-        if !named.is_empty() {
-            return named;
+        if !exact.is_empty() {
+            return exact;
+        }
+        if self.granularity == Granularity::Line {
+            let lines: Vec<u32> = (0..index(self.count()))
+                .filter(|&key| match self.kind(key) {
+                    KeyKind::Line { function, .. } => self.function_name(function) == name,
+                    _ => false,
+                })
+                .collect();
+            if !lines.is_empty() {
+                return lines;
+            }
         }
         let qualified: Vec<u32> = (0..index(self.count()))
             .filter(|key| self.qualified(*key) == name)
@@ -405,12 +428,48 @@ impl<'a> Keys<'a> {
             return qualified;
         }
         (0..index(self.count()))
-            .filter(|key| {
-                self.name(*key)
+            .filter(|&key| {
+                let candidate = match self.kind(key) {
+                    KeyKind::Line { function, .. } => self.function_name(function),
+                    _ => Cow::Owned(self.name(key)),
+                };
+                candidate
                     .strip_prefix(name)
                     .is_some_and(|rest| rest.starts_with('('))
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn same_function(&self, keys: &[u32]) -> bool {
+        let mut identity: Option<(u32, u32)> = None;
+        let mut declared: Option<(u32, u32)> = None;
+        for &key in keys {
+            let (KeyKind::Function { function } | KeyKind::Line { function, .. }) = self.kind(key)
+            else {
+                return false;
+            };
+            let record = self.capture.function(function);
+            let module_path = match record.module.get() {
+                NONE => NONE,
+                module => self.capture.module(module).path.get(),
+            };
+            let key_identity = (record.name.get(), module_path);
+            match identity {
+                None => identity = Some(key_identity),
+                Some(first) if first != key_identity => return false,
+                Some(_) => {}
+            }
+            let decl = (record.file.get(), record.line.get());
+            if decl.0 != NONE {
+                match declared {
+                    None => declared = Some(decl),
+                    Some(first) if first != decl => return false,
+                    Some(_) => {}
+                }
+            }
+        }
+        identity.is_some()
     }
 
     #[must_use]

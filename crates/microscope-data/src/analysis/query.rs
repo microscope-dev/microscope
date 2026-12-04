@@ -168,15 +168,15 @@ pub enum Look {
     Code,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Transform {
-    Focus(u32),
+    Focus(Vec<u32>),
 
     Merge(u32),
 
     Drop(u32),
 
-    CollapseRecursion(u32),
+    CollapseRecursion(Vec<u32>),
 
     CollapseCycles,
 }
@@ -768,22 +768,23 @@ impl<'a> Paths<'a> {
         }
 
         for transform in &self.query.transforms {
-            match *transform {
-                Transform::Focus(key) => {
-                    let first = path.iter().position(|candidate| *candidate == key)?;
+            match transform {
+                Transform::Focus(keys) => {
+                    let first = path.iter().position(|candidate| keys.contains(candidate))?;
                     path.drain(..first);
                 }
-                Transform::Merge(key) => path.retain(|candidate| *candidate != key),
+                Transform::Merge(key) => path.retain(|candidate| candidate != key),
                 Transform::Drop(key) => {
-                    if path.contains(&key) {
+                    if path.contains(key) {
                         return None;
                     }
                 }
-                Transform::CollapseRecursion(key) => {
-                    let mut previous = NONE;
+                Transform::CollapseRecursion(keys) => {
+                    let mut previous = false;
                     path.retain(|candidate| {
-                        let repeat = *candidate == key && previous == key;
-                        previous = *candidate;
+                        let matched = keys.contains(candidate);
+                        let repeat = matched && previous;
+                        previous = matched;
                         !repeat
                     });
                 }

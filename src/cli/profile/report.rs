@@ -38,18 +38,26 @@ pub enum Reshape {
 pub fn transforms(keys: &Keys<'_>, reshapes: &[Reshape], base: bool) -> Result<Vec<Transform>> {
     let mut transforms = Vec::new();
     for reshape in reshapes {
-        let (name, make): (&str, fn(u32) -> Transform) = match reshape {
-            Reshape::Merge(name) => (name, Transform::Merge),
-            Reshape::Drop(name) => (name, Transform::Drop),
-            Reshape::Collapse(name) => (name, Transform::CollapseRecursion),
+        match reshape {
+            Reshape::Merge(name) => {
+                for key in resolve(keys, name, base)? {
+                    transforms.push(Transform::Merge(key));
+                }
+            }
+            Reshape::Drop(name) => {
+                for key in resolve(keys, name, base)? {
+                    transforms.push(Transform::Drop(key));
+                }
+            }
+            Reshape::Collapse(name) => {
+                let resolved = resolve(keys, name, base)?;
+                if !resolved.is_empty() {
+                    transforms.push(Transform::CollapseRecursion(resolved));
+                }
+            }
             Reshape::Cycles => {
                 transforms.push(Transform::CollapseCycles);
-                continue;
             }
-        };
-        let key = resolve(keys, name, base)?;
-        if key != NO_KEY {
-            transforms.push(make(key));
         }
     }
 
@@ -183,10 +191,10 @@ fn compared_tree(
     )
 }
 
-fn resolve(keys: &Keys<'_>, name: &str, base: bool) -> Result<u32> {
+fn resolve(keys: &Keys<'_>, name: &str, base: bool) -> Result<Vec<u32>> {
     let named = keys.named(name);
     if named.is_empty() && base {
-        return Ok(NO_KEY);
+        return Ok(Vec::new());
     }
     if named.is_empty() {
         let similar = keys.similar(name, 10);
@@ -202,7 +210,7 @@ fn resolve(keys: &Keys<'_>, name: &str, base: bool) -> Result<u32> {
             "nothing in the profile is named {name}; names that contain it:\n{candidates}"
         );
     }
-    if named.len() > 1 {
+    if named.len() > 1 && !keys.same_function(&named) {
         let candidates = named
             .iter()
             .map(|&key| format!("  {}", keys.qualified(key)))
@@ -213,15 +221,13 @@ fn resolve(keys: &Keys<'_>, name: &str, base: bool) -> Result<u32> {
             named.len()
         );
     }
-    named
-        .first()
-        .copied()
-        .context("a name neither missing nor ambiguous names one key")
+    Ok(named)
 }
 
 struct Butterfly {
     total: u64,
     own: u64,
+    lines: Costs,
     callers: Costs,
     callees: Costs,
 }
@@ -230,20 +236,29 @@ struct Butterfly {
     clippy::indexing_slicing,
     reason = "a tree has one entry per node in each column, and its links name its own nodes"
 )]
-fn butterfly(keys: &Keys<'_>, query: &Query, key: u32) -> Butterfly {
+fn butterfly(keys: &Keys<'_>, query: &Query, focused: &[u32]) -> Butterfly {
     let costs = keys.functions(query);
-    let cost = costs.rows.iter().find(|cost| cost.key == key);
-    let total = cost.map_or(0, |cost| cost.total);
-    let own = cost.map_or(0, |cost| cost.own);
+    let mut own = 0u64;
+    let mut lines = BTreeMap::<u32, u64>::new();
+    for cost in &costs.rows {
+        if focused.contains(&cost.key) {
+            own += cost.own;
+            if cost.own > 0 {
+                *lines.entry(cost.key).or_default() += cost.own;
+            }
+        }
+    }
     let tree = keys.aggregate(query);
+    let mut total = 0u64;
     let mut incoming = BTreeMap::<u32, u64>::new();
     let mut outgoing = BTreeMap::<u32, u64>::new();
     let mut node = 0;
     while node < tree.len() {
-        if tree.key[node] != key {
+        if !focused.contains(&tree.key[node]) {
             node += 1;
             continue;
         }
+        total += tree.total[node];
         let parent = tree.parent[node];
         if parent != NO_KEY {
             *incoming.entry(tree.key[parent as usize]).or_default() += tree.total[node];
@@ -269,6 +284,7 @@ fn butterfly(keys: &Keys<'_>, query: &Query, key: u32) -> Butterfly {
     Butterfly {
         total,
         own,
+        lines: costs(lines),
         callers: costs(incoming),
         callees: costs(outgoing),
     }
@@ -290,9 +306,9 @@ fn focus(
         "{name} is only ever inlined, so --fold-inlines folds it into its callers; \
          focus on it without --fold-inlines"
     );
-    let key = resolve(&keys, name, false)?;
+    let focused_keys = resolve(&keys, name, false)?;
     let base_keys = base.map(|base| base.keys(options.granularity));
-    let base_key = base_keys
+    let base_focused = base_keys
         .as_ref()
         .map(|keys| resolve(keys, name, true))
         .transpose()
@@ -316,12 +332,12 @@ fn focus(
         })
         .transpose()?;
     let unit = unit(current, options.source);
-    let focused = butterfly(&keys, &query, key);
+    let focused = butterfly(&keys, &query, &focused_keys);
     let before = base_keys
         .as_ref()
-        .zip(base_key)
+        .zip(base_focused.as_deref())
         .zip(base_query.as_ref())
-        .map(|((keys, key), query)| butterfly(keys, query, key));
+        .map(|((keys, focused), query)| butterfly(keys, query, focused));
     if let Some((base_keys, base_query)) = base_keys.as_ref().zip(base_query.as_ref()) {
         let before = base_keys.functions(base_query).weight;
         total(before, keys.functions(&query).weight, unit, out)?;
@@ -340,43 +356,67 @@ fn focus(
     }
     if options.tree {
         let mut selected = query;
-        selected.transforms.push(Transform::Focus(key));
+        selected.transforms.push(Transform::Focus(focused_keys));
         selected.invert = options.invert;
         let tree = keys.aggregate(&selected);
-        if let Some(((base_keys, base_key), mut base_query)) =
-            base_keys.as_ref().zip(base_key).zip(base_query)
+        if let Some(((base_keys, base_focused), mut base_query)) =
+            base_keys.as_ref().zip(base_focused).zip(base_query)
         {
-            base_query.transforms.push(Transform::Focus(base_key));
+            base_query.transforms.push(Transform::Focus(base_focused));
             base_query.invert = options.invert;
             let base_tree = base_keys.aggregate(&base_query);
             return compared_tree((&keys, &tree), (base_keys, &base_tree), options, unit, out);
         }
         focused_tree(&keys, &tree, options, unit, out)?;
     } else {
-        writeln!(out, "Callers (outermost occurrence):")?;
-        relations(
-            (&keys, &focused.callers),
-            base_keys
-                .as_ref()
-                .zip(before.as_ref())
-                .map(|(keys, before)| (keys, &before.callers)),
-            options,
-            unit,
-            out,
-        )?;
-        writeln!(out, "Callees (outermost occurrence):")?;
-        relations(
-            (&keys, &focused.callees),
-            base_keys
-                .as_ref()
-                .zip(before.as_ref())
-                .map(|(keys, before)| (keys, &before.callees)),
+        let multi_line =
+            focused_keys.len() > 1 || base_focused.as_ref().is_some_and(|keys| keys.len() > 1);
+        write_butterfly(
+            (&keys, &focused),
+            base_keys.as_ref().zip(before.as_ref()),
+            multi_line,
             options,
             unit,
             out,
         )?;
     }
     Ok(())
+}
+
+fn write_butterfly(
+    (keys, focused): (&Keys<'_>, &Butterfly),
+    base: Option<(&Keys<'_>, &Butterfly)>,
+    multi_line: bool,
+    options: &Options<'_>,
+    unit: &str,
+    out: &mut impl Write,
+) -> Result<()> {
+    if multi_line {
+        writeln!(out, "Lines (own):")?;
+        relations(
+            (keys, &focused.lines),
+            base.map(|(keys, before)| (keys, &before.lines)),
+            options,
+            unit,
+            out,
+        )?;
+    }
+    writeln!(out, "Callers (outermost occurrence):")?;
+    relations(
+        (keys, &focused.callers),
+        base.map(|(keys, before)| (keys, &before.callers)),
+        options,
+        unit,
+        out,
+    )?;
+    writeln!(out, "Callees (outermost occurrence):")?;
+    relations(
+        (keys, &focused.callees),
+        base.map(|(keys, before)| (keys, &before.callees)),
+        options,
+        unit,
+        out,
+    )
 }
 
 fn focused_tree(
