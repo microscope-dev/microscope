@@ -110,6 +110,10 @@ use backend::ControllerMessage;
 use protocol::Request;
 
 pub use condition::{Condition, LogMessage, LogSegment};
+pub use disassembly::static_elf::{
+    StaticDisassemblyTarget, disassemble_image, disassemble_inlined_symbol, static_module_snapshot,
+    static_symbol_address, static_type_info,
+};
 pub use disassembly::{
     AssemblySyntax, BlockCompletion, BoundaryConflict, BoundaryEvidence, ContextShortfall,
     ControlFlow, DecodedInstruction, DisassembledFunction, DisassembledInstruction, Disassembly,

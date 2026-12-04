@@ -6785,3 +6785,72 @@ fn tasks_read_no_stack_of_a_stackless_task() {
         "{stdout}"
     );
 }
+
+#[test]
+fn static_inspection_and_inlined_disassembly_work_without_run() {
+    let stacks = fixture("build/test-programs/profile-stacks-gcc-o0");
+    let stacks = stacks.to_string_lossy();
+    let static_disas = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &stacks,
+        "-e",
+        "address leaf",
+        "-e",
+        "disassemble leaf",
+    ]));
+    assert!(static_disas.contains("leaf: 0x"), "{static_disas}");
+    assert!(
+        static_disas.contains("function leaf in profile-stacks-gcc-o0:"),
+        "{static_disas}"
+    );
+    assert!(static_disas.contains("profile-stacks.c:"), "{static_disas}");
+
+    let types = fixture("build/test-programs/function-types-gcc-o0");
+    let types = types.to_string_lossy();
+    let static_types = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &types,
+        "-e",
+        "ptype struct callbacks",
+        "-e",
+        "whatis callbacks",
+    ]));
+    assert!(
+        static_types.contains("struct callbacks {"),
+        "{static_types}"
+    );
+    assert!(static_types.contains("on_event"), "{static_types}");
+    assert!(static_types.contains("type = callbacks"), "{static_types}");
+
+    let inline = fixture("build/test-programs/inline-gcc-o2");
+    let inline = inline.to_string_lossy();
+    let static_inlined = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &inline,
+        "-e",
+        "disassemble branchy",
+    ]));
+    assert!(
+        static_inlined.contains("function branchy (inlined into caller) in inline-gcc-o2:"),
+        "{static_inlined}"
+    );
+
+    let live_inlined = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &inline,
+        "-e",
+        "tbreak main",
+        "-e",
+        "run",
+        "-e",
+        "disassemble branchy",
+    ]));
+    assert!(
+        live_inlined.contains("function branchy (inlined into caller) in inline-gcc-o2:"),
+        "{live_inlined}"
+    );
+}

@@ -938,13 +938,18 @@ impl Cli {
 
     async fn address(&self, symbol: &str) -> Result<String> {
         let renderer = self.renderers.stdout;
+        let address = match self.debugger().runtime_address(symbol).await {
+            Ok(address) => address.to_string(),
+            Err(microscope::Error::NotRunning) => {
+                let image = self.debugger().module_image();
+                microscope::static_symbol_address(&image, symbol)?.to_string()
+            }
+            Err(error) => return Err(error.into()),
+        };
         Ok(format!(
             "{}: {}",
             renderer.paint(Role::Name, symbol),
-            renderer.paint(
-                Role::Metadata,
-                self.debugger().runtime_address(symbol).await?
-            )
+            renderer.paint(Role::Metadata, address)
         ))
     }
 
@@ -2235,12 +2240,30 @@ impl Cli {
     }
 
     async fn whatis(&self, text: &str) -> Result<String> {
-        let expression = parse_expression(text)?;
-        let type_info = self
-            .debugger()
-            .expression_type(&expression)
-            .await
-            .map_err(|error| expression_error(text, error))?;
+        let type_info = match microscope::Expression::parse(text) {
+            Ok(expression) => match self.debugger().expression_type(&expression).await {
+                Ok(type_info) => type_info,
+                Err(microscope::Error::NotRunning) => {
+                    let image = self.debugger().module_image();
+                    microscope::static_type_info(&image, text)?
+                }
+                Err(error) => return Err(expression_error(text, error)),
+            },
+            Err(parse_error) => {
+                if matches!(
+                    self.debugger().loaded_modules().await,
+                    Err(microscope::Error::NotRunning)
+                ) {
+                    let image = self.debugger().module_image();
+                    microscope::static_type_info(&image, text)?
+                } else {
+                    return Err(expression_error(
+                        text,
+                        microscope::Error::Expression(parse_error),
+                    ));
+                }
+            }
+        };
         Ok(format!(
             "type = {}",
             self.renderers.stdout.paint(Role::Type, &type_info.name)
@@ -2253,20 +2276,40 @@ impl Cli {
             Err(error) => Err(microscope::Error::Expression(error)),
         };
 
-        let type_info = match as_expression {
-            Ok(type_info) => type_info,
+        let (type_info, images) = match as_expression {
+            Ok(type_info) => (type_info, self.module_images().await?),
+            Err(microscope::Error::NotRunning) => {
+                let image = self.debugger().module_image();
+                let type_info = microscope::static_type_info(&image, text)?;
+                (type_info, vec![image])
+            }
             Err(expression_failure) => {
                 let through = microscope::Expression::parse(&format!("*({text}*)null"));
                 let found = match through {
-                    Ok(expression) => self.debugger().expression_type(&expression).await.ok(),
-                    Err(_) => None,
+                    Ok(expression) => self.debugger().expression_type(&expression).await,
+                    Err(error) => Err(microscope::Error::Expression(error)),
                 };
-
-                found.ok_or_else(|| expression_error(text, expression_failure))?
+                match found {
+                    Ok(type_info) => (type_info, self.module_images().await?),
+                    Err(microscope::Error::NotRunning) => {
+                        let image = self.debugger().module_image();
+                        let type_info = microscope::static_type_info(&image, text)?;
+                        (type_info, vec![image])
+                    }
+                    Err(_)
+                        if matches!(
+                            self.debugger().loaded_modules().await,
+                            Err(microscope::Error::NotRunning)
+                        ) =>
+                    {
+                        let image = self.debugger().module_image();
+                        let type_info = microscope::static_type_info(&image, text)?;
+                        (type_info, vec![image])
+                    }
+                    Err(_) => return Err(expression_error(text, expression_failure)),
+                }
             }
         };
-
-        let images = self.module_images().await?;
 
         Ok(value::type_definition(
             &type_info,
@@ -2474,7 +2517,6 @@ impl Cli {
     }
 
     async fn disassemble(&self, target: Option<&str>, count: Option<&str>) -> Result<String> {
-        let (code_address, marked) = self.selected_code().await?;
         let count = count
             .map(|count| {
                 parse_count(count)
@@ -2485,10 +2527,39 @@ impl Cli {
                     })
             })
             .transpose()?;
+
+        let (code_address, marked) = match target {
+            None => self.selected_code().await?,
+            Some(target) => match self.selected_code().await {
+                Ok(selected) => selected,
+                Err(error)
+                    if matches!(
+                        error.downcast_ref::<microscope::Error>(),
+                        Some(microscope::Error::NotRunning)
+                    ) =>
+                {
+                    return self.disassemble_static(target, count);
+                }
+                Err(error) => return Err(error),
+            },
+        };
+
         let address = match target {
             None => code_address,
-            Some(target) if target.starts_with("0x") => parse_address(target)?,
-            Some(name) => self.debugger().runtime_address(name).await?,
+            Some(target) if target.strip_prefix('*').unwrap_or(target).starts_with("0x") => {
+                parse_address(target.strip_prefix('*').unwrap_or(target))?
+            }
+            Some(name) => match self.debugger().runtime_address(name).await {
+                Ok(address) => address,
+                Err(runtime_error) => {
+                    if let Some(rendered) =
+                        self.disassemble_live_inlined(name, count, marked).await?
+                    {
+                        return Ok(rendered);
+                    }
+                    return Err(runtime_error.into());
+                }
+            },
         };
 
         let range = count.map_or(DisassemblyRange::Function(address), |after| {
@@ -2516,6 +2587,73 @@ impl Cli {
         };
 
         self.render_disassembly(&disassembly, marked).await
+    }
+
+    fn disassemble_static(&self, target: &str, count: Option<u32>) -> Result<String> {
+        let executable = self.debugger().executable();
+        let image = self.debugger().module_image();
+        let (modules, module_id) = microscope::static_module_snapshot(executable.clone(), &image);
+        let stripped = target.strip_prefix('*').unwrap_or(target);
+        let static_target = if stripped.starts_with("0x") {
+            microscope::StaticDisassemblyTarget::Address(parse_address(stripped)?)
+        } else {
+            microscope::StaticDisassemblyTarget::Symbol(target)
+        };
+        let disassembly = match microscope::disassemble_image(
+            &executable,
+            &image,
+            module_id,
+            microscope::LoadBias::new(0),
+            static_target,
+            count,
+            self.syntax,
+        ) {
+            Err(microscope::Error::NoFunctionContainsAddress(address)) => {
+                bail!(
+                    "no function or code symbol contains {address}; give an instruction count to disassemble from it"
+                )
+            }
+            result => result?,
+        };
+
+        let mut images = BTreeMap::new();
+        images.insert(module_id, image);
+
+        Ok(format::disassembly(
+            &disassembly,
+            None,
+            &modules,
+            &images,
+            self.settings.config.disassembly.show_bytes,
+            self.renderers.stdout,
+        ))
+    }
+
+    async fn disassemble_live_inlined(
+        &self,
+        name: &str,
+        count: Option<u32>,
+        marked: VirtualAddress,
+    ) -> Result<Option<String>> {
+        let modules = self.debugger().loaded_modules().await?;
+        for record in modules.modules.iter() {
+            let image = self
+                .debugger()
+                .loaded_module_image(record.module.id)
+                .await?;
+            if let Some(disassembly) = microscope::disassemble_inlined_symbol(
+                &record.path,
+                &image,
+                record.module.id,
+                record.module.load_bias,
+                name,
+                count,
+                self.syntax,
+            )? {
+                return Ok(Some(self.render_disassembly(&disassembly, marked).await?));
+            }
+        }
+        Ok(None)
     }
 
     pub(super) async fn render_disassembly(
