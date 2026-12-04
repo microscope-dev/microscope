@@ -204,6 +204,34 @@ describe("time series", () => {
     expect(swatches.at(-1)).toBe("var(--chart-series-1)");
   });
 
+  test("the readout stays in the chart beside the crosshair on either half", async () => {
+    // Past the middle it flips to the crosshair's left. It once moved left by the chart's whole
+    // width instead of its own, off the chart's left edge.
+    await page.viewport(1000, 700);
+    mountChart();
+    await nextFrames();
+    const box = (chart().element() as HTMLElement).getBoundingClientRect();
+    const widths = new Set<number>();
+    // Back and forth, so a side left set from the last hover would stretch it.
+    for (const x of [100, 500, 100, 500]) {
+      await userEvent.hover(chart(), { position: { x, y: 100 } });
+      flush();
+      const shown = document.querySelector<HTMLElement>("canvas ~ div[aria-hidden='true']");
+      expect(shown).not.toBeNull();
+      const readout = (shown as HTMLElement).getBoundingClientRect();
+      widths.add(Math.round(readout.width));
+      const crosshair = box.left + x;
+      expect(readout.left).toBeGreaterThanOrEqual(box.left);
+      expect(readout.right).toBeLessThanOrEqual(box.right);
+      if (x < box.width / 2) {
+        expect(readout.left).toBeGreaterThan(crosshair);
+      } else {
+        expect(readout.right).toBeLessThan(crosshair);
+      }
+    }
+    expect(widths.size).toBe(1);
+  });
+
   test("touch: one finger pans, two fingers pinch-zoom around their midpoint, a tap reads out", async () => {
     await page.viewport(390, 844);
     const { view } = mountChart({ width: 360 });

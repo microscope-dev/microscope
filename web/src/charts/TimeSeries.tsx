@@ -234,14 +234,15 @@ export function TimeSeries(props: TimeSeriesProps) {
     return `${props.series.length} series from ${formatX(axis(), shown.x0, step)} to ${formatX(axis(), shown.x1, step)}. Arrow keys move the crosshair, plus and minus zoom, 0 resets.`;
   };
 
-  const readoutLeft = () => {
+  const readoutPlace = () => {
     const shown = readout();
     if (!shown || !plot) {
-      return "0px";
+      return { left: "0px" };
     }
     const x = positionOf(plot, shown.x);
-    // Flip to the left of the crosshair past the middle, so it never leaves the chart.
-    return x > size().width / 2 ? `calc(${x - 8}px - 100%)` : `${x + 8}px`;
+    // Past the middle it sits left of the crosshair, so it never leaves the chart. It is pinned
+    // by its right edge: a percentage in `left` is of the chart's width, not the readout's.
+    return x > size().width / 2 ? { right: `${size().width - x + 8}px` } : { left: `${x + 8}px` };
   };
 
   return (
@@ -278,7 +279,7 @@ export function TimeSeries(props: TimeSeriesProps) {
       </p>
       <Show when={readout()}>
         {(shown) => (
-          <div class={styles.readout} style={{ left: readoutLeft() }} aria-hidden="true">
+          <div class={styles.readout} style={readoutPlace()} aria-hidden="true">
             <div class={styles.readoutTitle}>{shown().title}</div>
             <For each={shown().rows}>
               {(row) => (
