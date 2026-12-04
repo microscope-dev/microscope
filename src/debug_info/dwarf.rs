@@ -3756,14 +3756,20 @@ fn origin_role(origin: &RawFunction, name: &str, futures: &Futures) -> crate::Co
         origin.trampoline || builds_future(origin, futures),
     );
 
-    match (&origin.namespace, &origin.name) {
-        (Some(namespace), Some(own))
-            if origin.language == SourceLanguage::Rust && role != crate::CodeRole::Wrapper =>
+    if origin.language == SourceLanguage::Rust && role != crate::CodeRole::Wrapper {
+        if let (Some(namespace), Some(own)) = (&origin.namespace, &origin.name)
+            && let Some(rust) = super::roles::rust_role(namespace, own)
         {
-            super::roles::rust_role(namespace, own).unwrap_or(role)
+            return rust;
         }
-        _ => role,
+        if let Some((namespace, own)) = name.rsplit_once("::")
+            && let Some(rust) = super::roles::rust_role(namespace, own)
+        {
+            return rust;
+        }
     }
+
+    role
 }
 
 fn written_name(language: SourceLanguage, name: &str) -> Option<String> {
