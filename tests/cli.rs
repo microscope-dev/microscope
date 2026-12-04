@@ -6874,3 +6874,74 @@ fn double_dash_accepts_executable_and_arguments() {
     ]));
     assert!(output.contains("= 2"), "{output}");
 }
+
+#[test]
+fn ptype_layout_star_address_breakpoints_and_filtered_registers() {
+    // 7A: ptype/o and ptype /o show byte offsets, sizes, padding holes, and total size.
+    let vars = fixture("build/test-programs/expressions-c-gcc-o0-pie");
+    let vars = vars.to_string_lossy();
+    let layout = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &vars,
+        "-e",
+        "ptype/o struct inner",
+        "-e",
+        "ptype /o struct inner",
+    ]));
+    assert!(layout.contains("/* 0x00 (2) */ short int s;"), "{layout}");
+    assert!(layout.contains("/* 0x02 (6) */  /* padding */"), "{layout}");
+    assert!(
+        layout.contains("/* 0x08 (8) */ long long int ll;"),
+        "{layout}"
+    );
+    assert!(layout.contains("/* total size: 16 */"), "{layout}");
+
+    // 7B & 7C: tbreak *0xADDR and registers <name...> / groups.
+    let stacks = fixture("build/test-programs/profile-stacks-gcc-o0");
+    let stacks = stacks.to_string_lossy();
+    let addr_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &stacks,
+        "-e",
+        "tbreak main",
+        "-e",
+        "run",
+        "-e",
+        "address leaf",
+    ]));
+    let leaf_addr = addr_out
+        .lines()
+        .find_map(|line| line.strip_prefix("leaf: "))
+        .expect("leaf address")
+        .trim();
+
+    let star_and_regs = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &stacks,
+        "-e",
+        "tbreak main",
+        "-e",
+        "run",
+        "-e",
+        &format!("tbreak *{leaf_addr}"),
+        "-e",
+        "registers rax rdx",
+        "-e",
+        "registers gp",
+        "-e",
+        "registers all",
+    ]));
+    assert!(
+        star_and_regs.contains("temporary breakpoint 2 set at leaf"),
+        "{star_and_regs}"
+    );
+    let reg_count = star_and_regs
+        .lines()
+        .filter(|line| line.starts_with("rax ") || line.starts_with("rdx "))
+        .count();
+    assert!(reg_count >= 2, "{star_and_regs}");
+    assert!(star_and_regs.contains("rip "), "{star_and_regs}");
+}

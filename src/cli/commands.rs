@@ -510,7 +510,7 @@ pub const COMMANDS: &[CommandSpec] = &[
         Registers,
         "registers",
         ["regs"],
-        "registers",
+        "registers [name...]",
         "Show native registers"
     ),
     command!(Threads, "threads", [], "threads", "List threads"),
@@ -758,7 +758,7 @@ impl Cli {
             Command::Display => self.add_display(format, rest).await?,
             Command::Undisplay => self.undisplay(&arguments, spec)?,
             Command::Whatis => self.whatis(rest).await?,
-            Command::Ptype => self.ptype(rest).await?,
+            Command::Ptype => self.ptype(format, rest).await?,
             Command::Globals => self.globals(first).await?,
             Command::Views => self.views(&arguments).await?,
             Command::Set => self.set(rest, spec).await?,
@@ -795,7 +795,10 @@ impl Cli {
             Command::Frame | Command::Up | Command::Down => {
                 self.frame(parse_frame_target(spec, first)?).await?
             }
-            Command::Registers => format::registers(&debugger.registers().await?, renderer),
+            Command::Registers => {
+                format::registers_filtered(&debugger.registers().await?, &arguments, renderer)
+                    .map_err(|error| anyhow!("{error}"))?
+            }
             Command::Threads => format::threads(&debugger.snapshot().await?, renderer),
             Command::Thread => self.select_thread(required(0)?).await?,
             Command::Processes => self.processes()?,
@@ -2270,7 +2273,22 @@ impl Cli {
         ))
     }
 
-    async fn ptype(&self, text: &str) -> Result<String> {
+    async fn ptype(&self, format: &str, text: &str) -> Result<String> {
+        let (show_layout, text) = if format == "o" {
+            (true, text.trim())
+        } else if let Some(after) = text
+            .trim_start()
+            .strip_prefix("/o")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            (true, after.trim())
+        } else {
+            (false, text)
+        };
+        if text.is_empty() {
+            bail!("usage: ptype [/o] <expression-or-type...>");
+        }
+
         let as_expression = match microscope::Expression::parse(text) {
             Ok(expression) => self.debugger().expression_type(&expression).await,
             Err(error) => Err(microscope::Error::Expression(error)),
@@ -2314,6 +2332,7 @@ impl Cli {
         Ok(value::type_definition(
             &type_info,
             &images,
+            show_layout,
             self.renderers.stdout,
         ))
     }
@@ -3175,6 +3194,7 @@ fn parse_frame_target(spec: &CommandSpec, argument: Option<&str>) -> Result<Fram
 fn parse_address(value: &str) -> Result<VirtualAddress> {
     value
         .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
         .and_then(|digits| u64::from_str_radix(digits, 16).ok())
         .map(VirtualAddress::new)
         .ok_or_else(|| anyhow!("invalid address '{value}'; addresses are 0x-prefixed hexadecimal"))
@@ -3554,8 +3574,9 @@ fn parse_watch_location(argument: &str, spec: &CommandSpec) -> Result<Option<Wat
 }
 
 pub fn parse_breakpoint_location(argument: &str) -> Result<Option<BreakpointSpec>> {
-    if argument.starts_with("0x") {
-        return Ok(Some(BreakpointSpec::Address(parse_address(argument)?)));
+    let address = argument.strip_prefix('*').unwrap_or(argument);
+    if address.starts_with("0x") || address.starts_with("0X") {
+        return Ok(Some(BreakpointSpec::Address(parse_address(address)?)));
     }
 
     if microscope::names_runtime_function(argument) {
@@ -3887,17 +3908,20 @@ fn command_line(line: &str) -> Result<(&'static CommandSpec, &str, &str, Vec<&st
     let spec = resolve_command(entered)?;
     let arguments = words.collect::<Vec<_>>();
 
-    if !format.is_empty()
-        && !matches!(
-            spec.command,
-            Command::Print | Command::Pp | Command::Display
-        )
-    {
-        bail!("unknown format '/{format}'; {} takes none", spec.name);
-    }
-
-    if let Some(letter) = format.chars().find(|letter| !"xdrpl".contains(*letter)) {
-        bail!("unknown format '/{letter}'; print takes /x, /d, /r, /p, and /l");
+    if !format.is_empty() {
+        match spec.command {
+            Command::Print | Command::Pp | Command::Display => {
+                if let Some(letter) = format.chars().find(|letter| !"xdrpl".contains(*letter)) {
+                    bail!("unknown format '/{letter}'; print takes /x, /d, /r, /p, and /l");
+                }
+            }
+            Command::Ptype => {
+                if format != "o" {
+                    bail!("unknown format '/{format}'; ptype takes /o");
+                }
+            }
+            _ => bail!("unknown format '/{format}'; {} takes none", spec.name),
+        }
     }
 
     let (minimum, maximum) = spec.arity();

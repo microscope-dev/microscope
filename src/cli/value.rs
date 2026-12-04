@@ -1146,76 +1146,159 @@ fn watched_scalar(type_info: &TypeInfo, image: Option<&ModuleImage>) -> Option<W
     None
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "formats a single record definition"
+)]
+fn format_record_members<'a>(
+    keyword: &str,
+    name: &str,
+    is_union: bool,
+    members: &[microscope::RecordMember],
+    total_size: Option<u64>,
+    show_layout: bool,
+    info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
+    renderer: Renderer,
+) -> String {
+    let mut output = format!("type = {keyword} {name} {{\n");
+    let mut cursor = 0_u64;
+
+    for member in members {
+        let bits = match member.layout {
+            microscope::RecordMemberLayout::BitRange { bit_size, .. } => format!(" : {bit_size}"),
+            _ => String::new(),
+        };
+        let type_name = info_of(member.type_ref)
+            .map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string());
+
+        if show_layout {
+            let offset = match member.layout {
+                microscope::RecordMemberLayout::ByteOffset(offset) => Some(offset),
+                microscope::RecordMemberLayout::BitRange { bit_offset, .. } => Some(bit_offset / 8),
+                _ => None,
+            };
+            let size = info_of(member.type_ref).and_then(|info| info.byte_size);
+            if !is_union && let Some(offset) = offset {
+                if offset > cursor {
+                    let pad = offset - cursor;
+                    let _ = writeln!(output, "    /* {cursor:#04x} ({pad}) */  /* padding */");
+                }
+                if let Some(size) = size {
+                    cursor = cursor.max(offset.saturating_add(size));
+                }
+            }
+            let prefix = match (offset, size) {
+                (Some(offset), Some(size)) => format!("/* {offset:#04x} ({size}) */ "),
+                (Some(offset), None) => format!("/* {offset:#04x} */ "),
+                (None, Some(size)) => format!("/* ({size}) */ "),
+                (None, None) => String::new(),
+            };
+            let _ = writeln!(
+                output,
+                "    {prefix}{} {}{bits};",
+                renderer.paint(Role::Type, type_name),
+                member.name.as_deref().unwrap_or("<anonymous>"),
+            );
+        } else {
+            let _ = writeln!(
+                output,
+                "    {} {}{bits};",
+                renderer.paint(Role::Type, type_name),
+                member.name.as_deref().unwrap_or("<anonymous>"),
+            );
+        }
+    }
+
+    if show_layout
+        && !is_union
+        && let Some(total) = total_size
+        && total > cursor
+    {
+        let pad = total - cursor;
+        let _ = writeln!(
+            output,
+            "    /* {cursor:#04x} ({pad}) */  /* tail padding */"
+        );
+    }
+
+    output.push('}');
+    if show_layout && let Some(total) = total_size {
+        let _ = write!(output, "\n/* total size: {total} */");
+    }
+    output
+}
+
 pub fn type_definition(
     type_info: &TypeInfo,
     images: &[std::sync::Arc<ModuleImage>],
+    show_layout: bool,
     renderer: Renderer,
 ) -> String {
     let info_of = |reference: microscope::TypeReference| {
         images.iter().find_map(|image| image.type_info(reference))
     };
 
-    let name_of = |reference: microscope::TypeReference| {
-        info_of(reference).map_or_else(|| "<unknown>".to_owned(), |info| info.name.to_string())
-    };
-
     let name = type_info.qualified_name();
-    let members = |keyword: &str, members: &[microscope::RecordMember]| {
-        let mut output = format!("type = {keyword} {name} {{\n");
-
-        for member in members {
-            let bits = match member.layout {
-                microscope::RecordMemberLayout::BitRange { bit_size, .. } => {
-                    format!(" : {bit_size}")
-                }
-                _ => String::new(),
-            };
-
-            let _ = writeln!(
-                output,
-                "    {} {}{bits};",
-                renderer.paint(Role::Type, name_of(member.type_ref)),
-                member.name.as_deref().unwrap_or("<anonymous>"),
-            );
-        }
-
-        output.push('}');
-        output
-    };
-
     let mut output = match &type_info.kind {
         TypeKind::Record {
             kind,
             members: fields,
             ..
-        } => members(
+        } => format_record_members(
             if *kind == microscope::RecordKind::Class {
                 "class"
             } else {
                 "struct"
             },
+            &name,
+            false,
             fields,
+            type_info.byte_size,
+            show_layout,
+            &info_of,
+            renderer,
         ),
         TypeKind::Union {
             members: fields, ..
-        } => members("union", fields),
-        TypeKind::Enumeration { enumerators, .. } => format!(
-            "type = enum {name} {{{}}}",
-            enumerators
-                .iter()
-                .map(|enumerator| {
-                    let value = match enumerator.value {
-                        IntegerValue::Signed(value) => value.to_string(),
-                        IntegerValue::Unsigned(value) => value.to_string(),
-                        _ => "?".to_owned(),
-                    };
-
-                    format!("{} = {value}", enumerator.name)
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+        } => format_record_members(
+            "union",
+            &name,
+            true,
+            fields,
+            type_info.byte_size,
+            show_layout,
+            &info_of,
+            renderer,
         ),
-        _ => format!("type = {}", renderer.paint(Role::Type, &type_info.name)),
+        TypeKind::Enumeration { enumerators, .. } => {
+            let mut text = format!(
+                "type = enum {name} {{{}}}",
+                enumerators
+                    .iter()
+                    .map(|enumerator| {
+                        let value = match enumerator.value {
+                            IntegerValue::Signed(value) => value.to_string(),
+                            IntegerValue::Unsigned(value) => value.to_string(),
+                            _ => "?".to_owned(),
+                        };
+
+                        format!("{} = {value}", enumerator.name)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if show_layout && let Some(size) = type_info.byte_size {
+                let _ = write!(text, " /* size: {size} */");
+            }
+            text
+        }
+        _ => {
+            let mut text = format!("type = {}", renderer.paint(Role::Type, &type_info.name));
+            if show_layout && let Some(size) = type_info.byte_size {
+                let _ = write!(text, " /* size: {size} */");
+            }
+            text
+        }
     };
 
     if let Some(identity) = type_info.identity.as_deref()

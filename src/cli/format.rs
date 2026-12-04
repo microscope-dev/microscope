@@ -1268,15 +1268,93 @@ pub fn task_group(noun: &str, place: &str, numbers: &[u64], renderer: Renderer) 
 }
 
 pub fn registers(registers: &RegisterSnapshot, renderer: Renderer) -> String {
-    let name_width = registers
+    format_register_list(&registers.registers, registers.target.byte_order, renderer)
+}
+
+pub fn registers_filtered(
+    registers: &RegisterSnapshot,
+    filters: &[&str],
+    renderer: Renderer,
+) -> std::result::Result<String, String> {
+    if filters.is_empty()
+        || filters
+            .iter()
+            .any(|filter| filter.eq_ignore_ascii_case("all"))
+    {
+        return Ok(self::registers(registers, renderer));
+    }
+
+    let mut selected = vec![false; registers.registers.len()];
+    for &raw in filters {
+        let token = raw.trim_start_matches(['$', '%']);
+        let lower = token.to_ascii_lowercase();
+        let mut matched = false;
+        for (index, value) in registers.registers.iter().enumerate() {
+            let name = value.register.name.to_ascii_lowercase();
+            let hits = match lower.as_str() {
+                "gp" | "gpr" | "general" => is_general_purpose_register(&name),
+                "fp" | "fpu" | "float" => is_fpu_register(&name),
+                "vec" | "vector" | "simd" => {
+                    name.starts_with("xmm") || name.starts_with("ymm") || name.starts_with("zmm")
+                }
+                "xmm" | "ymm" | "zmm" => name.starts_with(&lower),
+                _ => name == lower,
+            };
+            if hits {
+                if let Some(slot) = selected.get_mut(index) {
+                    *slot = true;
+                }
+                matched = true;
+            }
+        }
+        if !matched {
+            return Err(format!("no register matched '{raw}'"));
+        }
+    }
+
+    let filtered: Vec<_> = registers
         .registers
+        .iter()
+        .zip(selected)
+        .filter(|&(_, keep)| keep)
+        .map(|(value, _)| value.clone())
+        .collect();
+    Ok(format_register_list(
+        &filtered,
+        registers.target.byte_order,
+        renderer,
+    ))
+}
+
+fn is_fpu_register(name: &str) -> bool {
+    name.starts_with("st")
+        || name.starts_with("mm")
+        || matches!(
+            name,
+            "fcw" | "fsw" | "ftw" | "fop" | "frip" | "frdp" | "mxcsr"
+        )
+}
+
+fn is_general_purpose_register(name: &str) -> bool {
+    !is_fpu_register(name)
+        && !name.starts_with("xmm")
+        && !name.starts_with("ymm")
+        && !name.starts_with("zmm")
+        && !name.starts_with('k')
+}
+
+fn format_register_list(
+    values: &[microscope::RegisterValue],
+    byte_order: ByteOrder,
+    renderer: Renderer,
+) -> String {
+    let name_width = values
         .iter()
         .map(|value| value.register.name.len())
         .max()
         .unwrap_or(0);
 
-    registers
-        .registers
+    values
         .iter()
         .map(|value| {
             format!(
@@ -1288,10 +1366,7 @@ pub fn registers(registers: &RegisterSnapshot, renderer: Renderer) -> String {
                 value.bytes.as_ref().map_or_else(
                     || renderer.paint(Role::Muted, "<not saved>").to_string(),
                     |bytes| renderer
-                        .paint(
-                            Role::Value,
-                            register_bytes(bytes, registers.target.byte_order)
-                        )
+                        .paint(Role::Value, register_bytes(bytes, byte_order))
                         .to_string()
                 )
             )
