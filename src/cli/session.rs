@@ -88,7 +88,8 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
     };
 
     let explicit = args.executable.is_some() || args.attach.is_some() || args.core.is_some();
-    let chosen = match (&args.launch, explicit) {
+    let after_separator = take_separator_executable(args, &settings, explicit, &mut launch);
+    let chosen = match (&args.launch, explicit || after_separator.is_some()) {
         (Some(name), _) => Some(chosen_launch(&settings, &files, trusted, name)?),
         (None, true) => None,
         (None, false) => match settings.config.launch.as_slice() {
@@ -108,8 +109,8 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
         },
     };
 
-    let target = match chosen {
-        Some(chosen) => {
+    let target = match (chosen, after_separator) {
+        (Some(chosen), _) => {
             let origin = settings.origin(&format!("launch.{}", chosen.name));
             for (index, text) in chosen.startup.iter().enumerate() {
                 startup.push(StartupCommand {
@@ -122,7 +123,8 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
             views.extend(chosen.views.iter().map(|path| settings.root.join(path)));
             launch_target(chosen, &settings.root, args, &mut launch)?
         }
-        None => explicit_target(args)?,
+        (None, Some(executable)) => Target::Program(executable),
+        (None, None) => explicit_target(args)?,
     };
 
     views.extend(args.views.iter().cloned());
@@ -271,6 +273,20 @@ fn launch_target(
             }
         }
     })
+}
+
+fn take_separator_executable(
+    args: &Args,
+    settings: &Settings,
+    explicit: bool,
+    launch: &mut LaunchSettings,
+) -> Option<PathBuf> {
+    if args.launch.is_some() || explicit || !settings.config.launch.is_empty() {
+        return None;
+    }
+    let (first, rest) = args.arguments.split_first()?;
+    launch.arguments = rest.to_vec();
+    Some(PathBuf::from(first))
 }
 
 fn explicit_target(args: &Args) -> Result<Target> {

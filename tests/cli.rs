@@ -6854,3 +6854,23 @@ fn static_inspection_and_inlined_disassembly_work_without_run() {
         "{live_inlined}"
     );
 }
+
+#[test]
+fn double_dash_accepts_executable_and_arguments() {
+    let program = fixture("build/test-programs/profile-stacks-gcc-o0");
+    let program = program.to_string_lossy();
+    let output = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        "-e",
+        "tbreak main",
+        "-e",
+        "run",
+        "-e",
+        "print argc",
+        "--",
+        &program,
+        "123",
+    ]));
+    assert!(output.contains("= 2"), "{output}");
+}
