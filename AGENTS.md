@@ -26,6 +26,7 @@ Use the `justfile` for project tasks. Run `just --list` to see available recipes
 - Use a variety of testing techniques as appropriate for the task at hand and test in-depth (integration tests, e2e tests, user acceptance tests, fuzz tests, property tests, swarm tests, miri, loom, benchmarks, etc.).
 - Use unit tests sparingly
 - Use `just check` and scope test runs down for fast linter/test runs as you iterate. Then when you reach critical points and want to ensure no regressions, run `just all`, which takes a long time.
+- For exploratory browser property testing of the web UI (kept out of `just check` to preserve fast loops), run `just web-bombadil --target profiler|debugger|cloud --time-limit 60s` (`cloud` requires `just up` in `../services`).
 
 ## Style Guide
 
@@ -52,7 +53,7 @@ Rust workspace (`src/`, `crates/microscope-data/`, `crates/microscope-test-strat
 - `src/agent/`: remote machine agent, cloud, inventory, wire protocol
 - `src/group.rs`: multi-process groups; `src/model.rs`: core newtypes (`Pid`, `Tid`, ...); `src/protocol.rs`: shared query types
 - `src/sim/`: deterministic simulation (`just sim`); `src/tools/` + `src/bin/`: internal tools
-- `web/src/` UI
+- `web/src/` UI; `web/bombadil/` Bombadil browser property tests and cloud seed helpers (`seed.ts`)
 - `tests/`: integration tests by area (`debugger/`, `dap/`, `go/`, `python/`, `node/`, `tokio/`, `golden/`); `tests/fixtures/<lang>/` debuggee programs; `tests/support/` harness helpers
 - `fuzz/`, `loom/`, `proptest-regressions/`, `bench/`: fuzz targets, loom models, saved proptest cases, benchmarks
 - `sdk/`: in-process probe SDKs per language; `editors/`: VS Code and Neovim integrations; `docs/`: user docs (VitePress)
