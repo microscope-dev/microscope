@@ -498,7 +498,6 @@ impl InspectionOps for LinuxPtrace {
     fn floating_registers(&self, pid: Pid) -> Result<FloatingRegisters> {
         self.assert_owner_thread();
         super::sys::floating_registers(pid)
-            .map(Arc::new)
             .map_err(|error| backend_error(LinuxError::System(error)))
     }
 

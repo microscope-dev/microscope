@@ -1,6 +1,6 @@
 use crate::backend::linux::Registers;
 use crate::backend::linux::arch::{
-    ELF_MACHINE, FLOATING_REGISTERS_SIZE, GENERAL_REGISTER_COUNT, PRSTATUS_SIZE,
+    ELF_MACHINE, FLOATING_REGISTERS_SIZE, FloatingRegisters, GENERAL_REGISTER_COUNT, PRSTATUS_SIZE,
 };
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -142,6 +142,7 @@ pub(super) struct CoreThread {
     pub(super) current_signal: u16,
     pub(super) registers: Registers,
     pub(super) fxsave: Option<Arc<[u8; FLOATING_REGISTERS_SIZE]>>,
+    pub(super) xstate: Option<FloatingRegisters>,
     pub(super) signal: Option<CoreSignal>,
 }
 
@@ -438,6 +439,21 @@ fn parse_notes(
         .next()
         .map_err(|error| invalid(format!("note is malformed: {error}")))?
     {
+        if note.name() == b"LINUX" {
+            if note.n_type(LittleEndian) == elf::NT_X86_XSTATE
+                && let Some(xstate) = FloatingRegisters::from_xstate(note.desc())
+            {
+                let thread = current_thread(state, "NT_X86_XSTATE")?;
+                if thread.xstate.replace(xstate).is_some() {
+                    return Err(invalid(format!(
+                        "thread {} has two NT_X86_XSTATE notes",
+                        thread.tid
+                    )));
+                }
+            }
+            continue;
+        }
+
         if note.name() != b"CORE" {
             continue;
         }
@@ -551,6 +567,7 @@ fn parse_prstatus(bytes: &[u8]) -> Result<CoreThread, CoreError> {
         current_signal: u16_at(bytes, PRSTATUS_SIGNAL_OFFSET)?,
         registers: Registers::from_general_registers(values),
         fxsave: None,
+        xstate: None,
         signal: None,
     })
 }

@@ -1501,6 +1501,33 @@ pub(super) fn install_logical_breakpoint(
                 }
             }
 
+            if matches!(breakpoint.spec, BreakpointSpec::Address(_))
+                && matches!(
+                    &cause,
+                    Error::Backend(err)
+                        if matches!(
+                            err.downcast_ref::<LinuxError>(),
+                            Some(LinuxError::System(
+                                nix::errno::Errno::EIO | nix::errno::Errno::EFAULT
+                            ))
+                        )
+                )
+            {
+                let bias = inferior.loaded_module.load_bias;
+                let as_image = crate::ImageAddress::new(address.get());
+                if address.get() > 0
+                    && let Some(relocated) = bias.load(as_image)
+                    && relocated != address
+                    && ptrace.read_word(pid, relocated.get()).is_ok()
+                {
+                    return Err(backend_error(LinuxError::UnrelocatedAddressBreakpoint {
+                        address,
+                        relocated,
+                    }));
+                }
+                return Err(backend_error(LinuxError::MemoryInaccessible { address }));
+            }
+
             return Err(cause);
         }
 

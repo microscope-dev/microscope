@@ -1223,6 +1223,14 @@ enum LinuxError {
     #[error("target memory is inaccessible at {address}")]
     MemoryInaccessible { address: VirtualAddress },
 
+    #[error(
+        "target memory is inaccessible at {address} (looks like an unrelocated PIE offset; runtime address is {relocated})"
+    )]
+    UnrelocatedAddressBreakpoint {
+        address: VirtualAddress,
+        relocated: VirtualAddress,
+    },
+
     #[error("the core dump does not describe thread {0}")]
     UnknownCoreThread(i32),
 

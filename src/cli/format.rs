@@ -1324,9 +1324,13 @@ pub fn registers_filtered(
                 "gp" | "gpr" | "general" => is_general_purpose_register(&name),
                 "fp" | "fpu" | "float" => is_fpu_register(&name),
                 "vec" | "vector" | "simd" => {
-                    name.starts_with("xmm") || name.starts_with("ymm") || name.starts_with("zmm")
+                    name.starts_with("xmm")
+                        || name.starts_with("ymm")
+                        || name.starts_with("zmm")
+                        || is_opmask_register(&name)
                 }
                 "xmm" | "ymm" | "zmm" => name.starts_with(&lower),
+                "k" | "opmask" => is_opmask_register(&name),
                 _ => name == lower,
             };
             if hits {
@@ -1364,12 +1368,16 @@ fn is_fpu_register(name: &str) -> bool {
         )
 }
 
+fn is_opmask_register(name: &str) -> bool {
+    matches!(name, "k0" | "k1" | "k2" | "k3" | "k4" | "k5" | "k6" | "k7")
+}
+
 fn is_general_purpose_register(name: &str) -> bool {
     !is_fpu_register(name)
         && !name.starts_with("xmm")
         && !name.starts_with("ymm")
         && !name.starts_with("zmm")
-        && !name.starts_with('k')
+        && !is_opmask_register(name)
 }
 
 fn format_register_list(

@@ -7,9 +7,9 @@ pub const RUST_PANIC: [&str; 6] = [
     "__rustc::rust_panic",
     "rust_panic",
     "__rust_start_panic",
+    "core::panicking::panic_fmt",
     "__rustc::rust_begin_unwind",
     "rust_begin_unwind",
-    "core::panicking::panic_fmt",
 ];
 
 pub const THREAD_LOCAL_STORAGE: [&str; 2] = ["__RUST_STD_INTERNAL_VAL", "VAL"];

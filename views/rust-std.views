@@ -236,11 +236,13 @@ view rust core::**::Pin<_> {
 }
 
 view rust core::**::ManuallyDrop<T> {
-    show value(inner(value))
+    let held = value.0 or value
+    show value(held)
 }
 
 view rust core::**::MaybeUninit<T> {
-    show value(inner(value.value))
+    let held = value.value.0 or value.value
+    show value(held)
 }
 
 

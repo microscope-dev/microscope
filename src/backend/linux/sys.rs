@@ -8,7 +8,7 @@ use nix::libc;
 use nix::sys::ptrace;
 use nix::unistd::Pid;
 
-use super::arch::FLOATING_REGISTERS_SIZE;
+use super::arch::{FLOATING_REGISTERS_SIZE, FloatingRegisters, XSTATE_MAX_SIZE};
 
 const PTRACE_GET_SYSCALL_INFO: u16 = 0x420e;
 
@@ -225,7 +225,37 @@ pub(super) fn syscall_info(pid: Pid) -> Result<[u8; 88], Errno> {
 }
 
 #[allow(unsafe_code, reason = "a raw ptrace request")]
-pub(super) fn floating_registers(pid: Pid) -> Result<[u8; FLOATING_REGISTERS_SIZE], Errno> {
+pub(super) fn floating_registers(pid: Pid) -> Result<FloatingRegisters, Errno> {
+    const NT_X86_XSTATE: usize = 0x202;
+    let mut xstate = [0_u8; XSTATE_MAX_SIZE];
+    let mut iov = libc::iovec {
+        iov_base: xstate.as_mut_ptr().cast::<libc::c_void>(),
+        iov_len: xstate.len(),
+    };
+
+    // SAFETY: PTRACE_GETREGSET with NT_X86_XSTATE writes at most `iov.iov_len`
+    // bytes into `xstate` and updates `iov.iov_len` to the byte count written;
+    // both `xstate` and `iov` outlive the call.
+    let regset = unsafe {
+        libc::ptrace(
+            ptrace::Request::PTRACE_GETREGSET as _,
+            pid.as_raw(),
+            std::ptr::without_provenance_mut::<libc::c_void>(NT_X86_XSTATE),
+            (&raw mut iov).cast::<libc::c_void>(),
+        )
+    };
+    match Errno::result(regset) {
+        Ok(_) => {
+            if let Some(slice) = xstate.get(..iov.iov_len)
+                && let Some(registers) = FloatingRegisters::from_xstate(slice)
+            {
+                return Ok(registers);
+            }
+        }
+        Err(Errno::ESRCH) => return Err(Errno::ESRCH),
+        Err(_) => {}
+    }
+
     let mut buffer = [0_u8; FLOATING_REGISTERS_SIZE];
 
     // SAFETY: PTRACE_GETFPREGS writes one 512-byte FXSAVE image on x86-64
@@ -239,7 +269,7 @@ pub(super) fn floating_registers(pid: Pid) -> Result<[u8; FLOATING_REGISTERS_SIZ
         )
     };
 
-    Errno::result(result).map(|_| buffer)
+    Errno::result(result).map(|_| FloatingRegisters::from_fxsave(&buffer))
 }
 
 #[allow(unsafe_code, reason = "neither nix nor rustix wraps tgkill")]

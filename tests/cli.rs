@@ -7746,4 +7746,242 @@ fn cli_post_exit_message_locals_alias_freq_and_stripped_rust_hint() {
         hint_combined.contains("profile.release.strip=\"none\""),
         "missing stripped Rust hint:\n{hint_combined}"
     );
+
+    // 10C.3b: `-C strip=symbols` (Cargo `strip = true`) also emits the Cargo hint via `.comment`.
+    let full_strip_bin = scratch.path().join("stripped_symbols_rust");
+    let full_strip_rustc = Command::new("rustc")
+        .args(["-C", "opt-level=2", "-C", "strip=symbols"])
+        .arg(&stripped_src)
+        .arg("-o")
+        .arg(&full_strip_bin)
+        .output()
+        .expect("compile symbol-stripped rust binary");
+    assert!(full_strip_rustc.status.success());
+    let full_hint_out = microscope(&[
+        "--batch",
+        "--no-config",
+        &full_strip_bin.to_string_lossy(),
+        "-e",
+        "info modules",
+    ]);
+    let full_hint_combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&full_hint_out.stdout),
+        String::from_utf8_lossy(&full_hint_out.stderr)
+    );
+    assert!(
+        full_hint_combined.contains("profile.release.strip=\"none\""),
+        "missing full strip=symbols Rust hint:\n{full_hint_combined}"
+    );
+}
+
+#[test]
+fn struct_views_and_pie_diagnostics_render_cleanly() {
+    let scratch = support::ScratchDir::new("cli-struct-views-pie");
+
+    // 1. ManuallyDrop<Struct> and MaybeUninit<Struct> expand inner fields instead of `{…}`.
+    let views_bin = compile_rust_fixture(
+        &scratch,
+        "repro_struct_views",
+        r"
+use std::hint::black_box;
+use std::mem::{ManuallyDrop, MaybeUninit};
+
+pub struct Stats {
+    pub count: u64,
+    pub ok: bool,
+}
+
+pub struct SingleField {
+    pub total: u64,
+}
+
+fn main() {
+    let md = black_box(ManuallyDrop::new(Stats { count: 42, ok: true }));
+    let mu = black_box(MaybeUninit::new(Stats { count: 7, ok: false }));
+    let single = black_box(ManuallyDrop::new(SingleField { total: 123 }));
+    black_box((&md, &mu, &single));
+}
+",
+        &[],
+    );
+    let views_src = scratch.path().join("repro_struct_views.rs");
+    let views_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &views_bin.to_string_lossy(),
+        "-e",
+        &format!("b {}:18", views_src.display()),
+        "-e",
+        "run",
+        "-e",
+        "p md",
+        "-e",
+        "pp mu",
+        "-e",
+        "p single",
+    ]));
+    assert!(views_out.contains("count = 42"), "{views_out}");
+    assert!(views_out.contains("ok = true"), "{views_out}");
+    assert!(views_out.contains("count = 7"), "{views_out}");
+    assert!(views_out.contains("total = 123"), "{views_out}");
+
+    // Pre-run PIE `address` note and unrelocated `*0xADDR` breakpoint hint.
+    let pre_addr = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &views_bin.to_string_lossy(),
+        "-e",
+        "address main",
+    ]));
+    assert!(
+        pre_addr.contains("unrelocated PIE offset; rebases on run"),
+        "missing PIE note on pre-run address:\n{pre_addr}"
+    );
+    let offset_hex = pre_addr
+        .split_whitespace()
+        .nth(1)
+        .expect("hex offset after `main:`");
+    let pie_bp = microscope(&[
+        "--batch",
+        "--no-config",
+        &views_bin.to_string_lossy(),
+        "-e",
+        &format!("b *{offset_hex}"),
+        "-e",
+        "run",
+    ]);
+    assert_failure(
+        &pie_bp,
+        "looks like an unrelocated PIE offset; runtime address is 0x",
+    );
+}
+
+#[test]
+fn live_avx_ymm_registers_read_full_256_bits_and_refuse_scalar_truncation() {
+    if !std::arch::is_x86_feature_detected!("avx") {
+        return;
+    }
+    let scratch = support::ScratchDir::new("cli-avx-ymm");
+    let avx_bin = compile_rust_fixture(
+        &scratch,
+        "repro_ymm",
+        r#"
+use std::hint::black_box;
+
+#[repr(align(32))]
+struct Aligned32([u8; 32]);
+
+fn main() {
+    let pat = black_box(Aligned32([
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
+        0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+        0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
+    ]));
+    unsafe {
+        core::arch::asm!(
+            "vmovdqu ymm1, [{ptr}]",
+            "nop",
+            ptr = in(reg) pat.0.as_ptr(),
+            out("ymm1") _,
+            options(nostack, preserves_flags),
+        );
+    }
+    black_box(&pat);
+}
+"#,
+        &["-C", "target-feature=+avx"],
+    );
+    let avx_src = scratch.path().join("repro_ymm.rs");
+    let ymm_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &avx_bin.to_string_lossy(),
+        "-e",
+        &format!("b {}:24", avx_src.display()),
+        "-e",
+        "run",
+        "-e",
+        "registers ymm1",
+        "-e",
+        "registers ymm",
+    ]));
+    assert!(
+        ymm_out.contains("1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100"),
+        "missing full 256-bit ymm1 pattern:\n{ymm_out}"
+    );
+
+    let ymm_expr = microscope(&[
+        "--batch",
+        "--no-config",
+        &avx_bin.to_string_lossy(),
+        "-e",
+        &format!("b {}:24", avx_src.display()),
+        "-e",
+        "run",
+        "-e",
+        "p $ymm1",
+    ]);
+    assert_failure(&ymm_expr, "beyond the 128 bits expressions compute with");
+}
+
+#[test]
+fn nostd_panic_stops_cleanly_under_catch_rust_panic() {
+    let scratch = support::ScratchDir::new("cli-nostd-panic");
+    let nostd_bin = compile_rust_fixture(
+        &scratch,
+        "repro_nostd_panic",
+        r#"#![no_std]
+#![no_main]
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
+    unsafe {
+        core::arch::asm!(
+            "syscall",
+            in("rax") 231usize,
+            in("rdi") 1usize,
+            options(noreturn),
+        );
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_eh_personality() {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    panic!("nostd clean panic");
+}
+"#,
+        &[
+            "--edition=2024",
+            "-C",
+            "panic=abort",
+            "-C",
+            "relocation-model=static",
+            "-C",
+            "link-arg=-nostartfiles",
+            "-C",
+            "link-arg=-static",
+        ],
+    );
+    let nostd_out = assert_success(microscope(&[
+        "--batch",
+        "--no-config",
+        &nostd_bin.to_string_lossy(),
+        "-e",
+        "catch rust-panic",
+        "-e",
+        "run",
+    ]));
+    assert!(
+        !nostd_out.contains("its message is unreadable"),
+        "unexpected unreadable panic error:\n{nostd_out}"
+    );
+    assert!(
+        nostd_out.contains("panicked: nostd clean panic"),
+        "expected clean static panic message:\n{nostd_out}"
+    );
 }

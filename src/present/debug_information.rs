@@ -120,9 +120,12 @@ pub fn interprets_python(image: &ModuleImage) -> bool {
 
 fn looks_like_rust(image: &ModuleImage) -> bool {
     image
-        .sections()
-        .iter()
-        .any(|section| section.name.as_ref() == ".rustc")
+        .producers()
+        .any(|producer| producer.contains("rustc version "))
+        || image
+            .sections()
+            .iter()
+            .any(|section| section.name.as_ref() == ".rustc")
         || image.symbols().any(|symbol| {
             let name = symbol.name();
             name.contains("__rust_")

@@ -1523,6 +1523,16 @@ impl<P: InspectionOps> Machine for StopMachine<'_, '_, P> {
             return Err(Stop::missing(VariableState::Unavailable(reason)));
         };
 
+        if value.register.bits > 128 {
+            return Err(Stop::Refused(Refusal::new(
+                ErrorKind::Unsupported,
+                format!(
+                    "register `{}` is {} bits wide, beyond the 128 bits expressions compute with; use `registers {}`",
+                    value.register.name, value.register.bits, value.register.name
+                ),
+            )));
+        }
+
         let mut wide = [0_u8; 16];
         let length = bytes.len().min(16);
         for (to, from) in wide.iter_mut().zip(bytes.iter()) {

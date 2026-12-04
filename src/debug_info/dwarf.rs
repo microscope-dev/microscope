@@ -1775,7 +1775,13 @@ fn load_image(
                 held,
             },
             declarations: crate::image::declarations::Declarations {
-                producers: unit_producers(&dwarf, &catalog)?,
+                producers: {
+                    let mut producers = unit_producers(&dwarf, &catalog)?;
+                    if producers.is_empty() {
+                        producers = comment_producers(&object);
+                    }
+                    producers
+                },
                 ..variables.declarations
             },
             packages: go_packages(&dwarf, &catalog)?,
@@ -1948,6 +1954,20 @@ fn unit_producers<'data>(
     }
 
     Ok(producers)
+}
+
+fn comment_producers(object: &object::File<'_>) -> Vec<Arc<str>> {
+    let Some(section) = object::Object::section_by_name(object, ".comment") else {
+        return Vec::new();
+    };
+    let Ok(data) = object::ObjectSection::data(&section) else {
+        return Vec::new();
+    };
+    data.split(|&byte| byte == 0)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| std::str::from_utf8(entry).ok())
+        .map(Arc::from)
+        .collect()
 }
 
 const DW_AT_GO_PACKAGE_NAME: gimli::DwAt = gimli::DwAt(0x2905);

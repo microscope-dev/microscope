@@ -51,27 +51,46 @@ pub fn detect(image: &Arc<dyn RuntimeImage + Send + Sync>) -> Option<Arc<dyn Run
     let rust = image
         .producers()
         .iter()
-        .any(|producer| producer.contains("(rustc version "));
+        .any(|producer| producer.contains("rustc version "));
     if !rust {
         return None;
     }
 
-    let panic = crate::rust_names::RUST_PANIC
+    let (panic, abi) = crate::rust_names::RUST_PANIC
         .iter()
-        .find_map(|name| image.function_answering(name))?;
+        .find_map(|&name| Some((image.function_answering(name)?, PanicAbi::for_symbol(name))))?;
     Some(Arc::new(RustRuntime {
         image: Arc::clone(image),
         hooks: [RuntimeHook {
             filter: &PANIC,
             address: panic.address,
         }],
+        abi,
     }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanicAbi {
+    BoxedPayload,
+    CorePanicFmt,
+    BeginUnwind,
+}
+
+impl PanicAbi {
+    fn for_symbol(name: &str) -> Self {
+        match name {
+            "core::panicking::panic_fmt" => Self::CorePanicFmt,
+            "__rustc::rust_begin_unwind" | "rust_begin_unwind" => Self::BeginUnwind,
+            _ => Self::BoxedPayload,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct RustRuntime {
     image: Arc<dyn RuntimeImage + Send + Sync>,
     hooks: [RuntimeHook; 1],
+    abi: PanicAbi,
 }
 
 struct Payload<'a> {
@@ -348,25 +367,59 @@ impl RuntimeModel for RustRuntime {
         _hook: ImageAddress,
         registers: &RegisterFile,
     ) -> Result<RuntimeException, Arc<str>> {
-        let argument = |register| {
-            registers
-                .get(register)
-                .ok_or_else(|| Arc::<str>::from("the panic's payload is unavailable"))
-        };
+        match self.abi {
+            PanicAbi::BeginUnwind => Ok(RuntimeException {
+                message: "panicked".into(),
+                value: None,
+            }),
+            PanicAbi::CorePanicFmt => {
+                if let (Some(ptr), Some(tagged_len)) =
+                    (registers.get(ARGUMENTS[0]), registers.get(ARGUMENTS[1]))
+                    && (tagged_len & 1) == 1
+                {
+                    let len = tagged_len >> 1;
+                    if len <= MAX_MESSAGE
+                        && stop.load_bias().unload(VirtualAddress::new(ptr)).is_some()
+                        && let Ok(byte_len) = usize::try_from(len)
+                    {
+                        let mut bytes = vec![0; byte_len];
+                        if stop.read(VirtualAddress::new(ptr), &mut bytes)
+                            && let Ok(text) = std::str::from_utf8(&bytes)
+                        {
+                            return Ok(RuntimeException {
+                                message: format!("panicked: {text}").into(),
+                                value: None,
+                            });
+                        }
+                    }
+                }
+                Ok(RuntimeException {
+                    message: "panicked".into(),
+                    value: None,
+                })
+            }
+            PanicAbi::BoxedPayload => {
+                let argument = |register| {
+                    registers
+                        .get(register)
+                        .ok_or_else(|| Arc::<str>::from("the panic's payload is unavailable"))
+                };
 
-        let payload = Payload {
-            stop,
-            image: self.image.as_ref(),
-        };
+                let payload = Payload {
+                    stop,
+                    image: self.image.as_ref(),
+                };
 
-        let (data, vtable) = (argument(ARGUMENTS[0])?, argument(ARGUMENTS[1])?);
+                let (data, vtable) = (argument(ARGUMENTS[0])?, argument(ARGUMENTS[1])?);
 
-        let size = payload.word(past(vtable, VTABLE_SIZE)?)?;
-        if size > 1 << 12 {
-            return Err(format!("the payload claims to be {size} bytes").into());
+                let size = payload.word(past(vtable, VTABLE_SIZE)?)?;
+                if size > 1 << 12 {
+                    return Err(format!("the payload claims to be {size} bytes").into());
+                }
+
+                payload.report(data, vtable)
+            }
         }
-
-        payload.report(data, vtable)
     }
 
     fn dynamic_value(
@@ -637,6 +690,7 @@ mod tests {
                 filter: &PANIC,
                 address: ImageAddress::new(0),
             }],
+            abi: PanicAbi::BoxedPayload,
         };
         let registers = RegisterFile::new([(ARGUMENTS[0], data), (ARGUMENTS[1], vtable)]);
         runtime.exception(memory, ImageAddress::new(0), &registers)
@@ -673,6 +727,52 @@ mod tests {
         assert!(reported(&memory, DATA, u64::MAX).is_err());
         assert!(reported(&memory, DATA, u64::MAX - 3).is_err());
         assert!(reported(&memory, u64::MAX - 3, VTABLE).is_err());
+    }
+
+    #[test]
+    fn core_panic_fmt_and_begin_unwind_report_cleanly_without_vtable() {
+        let mut memory = Memory::default();
+        memory.bytes(TEXT, b"no_std boom");
+
+        let core_runtime = RustRuntime {
+            image: Arc::new(Symbols),
+            hooks: [RuntimeHook {
+                filter: &PANIC,
+                address: ImageAddress::new(0),
+            }],
+            abi: PanicAbi::CorePanicFmt,
+        };
+        let static_regs =
+            RegisterFile::new([(ARGUMENTS[0], TEXT), (ARGUMENTS[1], (11_u64 << 1) | 1)]);
+        assert_eq!(
+            core_runtime
+                .exception(&memory, ImageAddress::new(0), &static_regs)
+                .map(|e| e.message),
+            Ok("panicked: no_std boom".into())
+        );
+
+        let fmt_regs = RegisterFile::new([(ARGUMENTS[0], TEXT), (ARGUMENTS[1], 0x20_0000)]);
+        assert_eq!(
+            core_runtime
+                .exception(&memory, ImageAddress::new(0), &fmt_regs)
+                .map(|e| e.message),
+            Ok("panicked".into())
+        );
+
+        let unwind_runtime = RustRuntime {
+            image: Arc::new(Symbols),
+            hooks: [RuntimeHook {
+                filter: &PANIC,
+                address: ImageAddress::new(0),
+            }],
+            abi: PanicAbi::BeginUnwind,
+        };
+        assert_eq!(
+            unwind_runtime
+                .exception(&memory, ImageAddress::new(0), &fmt_regs)
+                .map(|e| e.message),
+            Ok("panicked".into())
+        );
     }
 
     proptest! {

@@ -526,13 +526,47 @@ pub(in crate::backend::linux) const fn is_program_counter(register: RegisterId) 
 }
 
 pub(in crate::backend::linux) const FLOATING_REGISTERS_SIZE: usize = 512;
+pub(in crate::backend::linux) const XSTATE_MAX_SIZE: usize = 2688;
 
-/// Raw 512-byte `FXSAVE` area returned by `PTRACE_GETFPREGS`.
-pub(in crate::backend::linux) type FloatingRegisters = Arc<[u8; FLOATING_REGISTERS_SIZE]>;
+/// Raw `FXSAVE` (`512` bytes) or `XSAVE` (`NT_X86_XSTATE`, up to `2688` bytes) register image.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::backend::linux) struct FloatingRegisters(Arc<[u8]>);
+
+impl FloatingRegisters {
+    pub(in crate::backend::linux) fn from_fxsave(bytes: &[u8; FLOATING_REGISTERS_SIZE]) -> Self {
+        Self(Arc::from(bytes.as_slice()))
+    }
+
+    pub(in crate::backend::linux) fn from_xstate(bytes: &[u8]) -> Option<Self> {
+        (bytes.len() >= FLOATING_REGISTERS_SIZE).then(|| Self(Arc::from(bytes)))
+    }
+
+    pub(in crate::backend::linux) fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
 
 const FXSAVE_MXCSR_OFFSET: usize = 24;
 const FXSAVE_X87_OFFSET: usize = 32;
 const FXSAVE_XMM_OFFSET: usize = 160;
+const FXSAVE_SW_MAGIC1_OFFSET: usize = 464;
+const FXSAVE_SW_XFEATURES_OFFSET: usize = 472;
+const USER_XSTATE_MAGIC1: u32 = 0x4650_5853;
+
+const XSTATE_HEADER_END: usize = 576;
+const XSTATE_BV_OFFSET: usize = 512;
+const XSTATE_YMM_HI128_OFFSET: usize = 576;
+const XSTATE_YMM_END: usize = 832;
+const XSTATE_OPMASK_OFFSET: usize = 1088;
+const XSTATE_ZMM_HI256_OFFSET: usize = 1152;
+const XSTATE_HI16_ZMM_OFFSET: usize = 1664;
+
+const XFEATURE_MASK_YMM: u64 = 1 << 2;
+const XFEATURE_MASK_OPMASK: u64 = 1 << 5;
+const XFEATURE_MASK_ZMM_HI256: u64 = 1 << 6;
+const XFEATURE_MASK_HI16_ZMM: u64 = 1 << 7;
+const XFEATURE_MASK_AVX512: u64 =
+    XFEATURE_MASK_OPMASK | XFEATURE_MASK_ZMM_HI256 | XFEATURE_MASK_HI16_ZMM;
 
 pub(in crate::backend::linux) const fn is_floating_register(dwarf: DwarfRegister) -> bool {
     matches!(dwarf.number(), 17..=40)
@@ -556,11 +590,12 @@ fn xmm_variable_register(registers: &FloatingRegisters, dwarf: DwarfRegister) ->
     );
     let index = usize::from(dwarf.number() - 17);
     let start = FXSAVE_XMM_OFFSET + index * 16;
+    let raw = registers.as_bytes();
     #[expect(
         clippy::indexing_slicing,
-        reason = "callers pass xmm0 through xmm15, which end at byte 416 of 512"
+        reason = "callers pass xmm0 through xmm15, which end at byte 416 of >= 512"
     )]
-    let bytes = registers[start..start + 16].to_vec();
+    let bytes = raw[start..start + 16].to_vec();
     VariableRegister {
         descriptor: RegisterDescriptor {
             id: RegisterId::new(27 + u32::from(dwarf.number() - 17)),
@@ -579,11 +614,12 @@ fn x87_variable_register(registers: &FloatingRegisters, dwarf: DwarfRegister) ->
     );
     let index = usize::from(dwarf.number() - 33);
     let start = FXSAVE_X87_OFFSET + index * 16;
+    let raw = registers.as_bytes();
     #[expect(
         clippy::indexing_slicing,
-        reason = "callers pass st0 through st7, which end at byte 154 of 512"
+        reason = "callers pass st0 through st7, which end at byte 154 of >= 512"
     )]
-    let bytes = registers[start..start + 10].to_vec();
+    let bytes = raw[start..start + 10].to_vec();
     VariableRegister {
         descriptor: RegisterDescriptor {
             id: RegisterId::new(43 + u32::from(dwarf.number() - 33)),
@@ -607,6 +643,36 @@ fn low_bytes(value: u64, bits: u16) -> Arc<[u8]> {
     Arc::from(&value.to_le_bytes()[..usize::from(bits / 8)])
 }
 
+fn xstate_features(raw: &[u8]) -> (u64, u64) {
+    if raw.len() < XSTATE_HEADER_END {
+        return (0x3, 0x3);
+    }
+    let xstate_bv = raw
+        .get(XSTATE_BV_OFFSET..XSTATE_BV_OFFSET + 8)
+        .and_then(|s| <[u8; 8]>::try_from(s).ok())
+        .map_or(0, u64::from_le_bytes);
+    let magic = raw
+        .get(FXSAVE_SW_MAGIC1_OFFSET..FXSAVE_SW_MAGIC1_OFFSET + 4)
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .map_or(0, u32::from_le_bytes);
+    let supported = if magic == USER_XSTATE_MAGIC1 {
+        raw.get(FXSAVE_SW_XFEATURES_OFFSET..FXSAVE_SW_XFEATURES_OFFSET + 8)
+            .and_then(|s| <[u8; 8]>::try_from(s).ok())
+            .map_or(0x3, u64::from_le_bytes)
+    } else if raw.len() >= XSTATE_MAX_SIZE {
+        0xe7
+    } else if raw.len() >= XSTATE_YMM_END {
+        0x07
+    } else {
+        0x03
+    };
+    (supported, xstate_bv)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "populates GPR, segment, SSE, AVX, and AVX-512 registers in a single snapshot pass"
+)]
 fn register_snapshot(
     revision: u64,
     context: ExecutionContext,
@@ -649,11 +715,12 @@ fn register_snapshot(
         .collect();
 
     if let Some(fp) = floating.filter(|_| caller.is_none()) {
+        let raw = fp.as_bytes();
         #[expect(
             clippy::indexing_slicing,
-            reason = "FXSAVE mxcsr sits at bytes 24..28 of the 512-byte FXSAVE area"
+            reason = "FXSAVE mxcsr sits at bytes 24..28 of the >= 512-byte register image"
         )]
-        let mxcsr_bytes = Arc::from(&fp[FXSAVE_MXCSR_OFFSET..FXSAVE_MXCSR_OFFSET + 4]);
+        let mxcsr_bytes = Arc::from(&raw[FXSAVE_MXCSR_OFFSET..FXSAVE_MXCSR_OFFSET + 4]);
         registers.push(RegisterValue {
             register: RegisterDescriptor {
                 id: RegisterId::new(51),
@@ -664,13 +731,22 @@ fn register_snapshot(
             bytes: Some(mxcsr_bytes),
         });
 
+        let (supported, xstate_bv) = xstate_features(raw);
+        let has_avx = raw.len() >= XSTATE_YMM_END && (supported & XFEATURE_MASK_YMM) != 0;
+        let has_avx512 = raw.len() >= XSTATE_MAX_SIZE
+            && (supported & XFEATURE_MASK_AVX512) == XFEATURE_MASK_AVX512;
+        let ymm_active = (xstate_bv & XFEATURE_MASK_YMM) != 0;
+        let zmm_hi256_active = (xstate_bv & XFEATURE_MASK_ZMM_HI256) != 0;
+        let hi16_active = (xstate_bv & XFEATURE_MASK_HI16_ZMM) != 0;
+        let opmask_active = (xstate_bv & XFEATURE_MASK_OPMASK) != 0;
+
         for index in 0_u32..16 {
             let start = FXSAVE_XMM_OFFSET + (index as usize) * 16;
             #[expect(
                 clippy::indexing_slicing,
-                reason = "xmm0..xmm15 sit at bytes 160..416 of the 512-byte FXSAVE area"
+                reason = "xmm0..xmm15 sit at bytes 160..416 of the >= 512-byte FXSAVE area"
             )]
-            let bytes = Arc::from(&fp[start..start + 16]);
+            let bytes = Arc::from(&raw[start..start + 16]);
             registers.push(RegisterValue {
                 register: RegisterDescriptor {
                     id: RegisterId::new(27 + index),
@@ -681,6 +757,133 @@ fn register_snapshot(
                 bytes: Some(bytes),
             });
         }
+
+        if has_avx512 {
+            for index in 0_u32..16 {
+                let start = XSTATE_HI16_ZMM_OFFSET + (index as usize) * 64;
+                let bytes: Arc<[u8]> =
+                    if hi16_active && let Some(slice) = raw.get(start..start + 16) {
+                        Arc::from(slice)
+                    } else {
+                        Arc::from([0_u8; 16])
+                    };
+                registers.push(RegisterValue {
+                    register: RegisterDescriptor {
+                        id: RegisterId::new(68 + index),
+                        name: Arc::from(format!("xmm{}", 16 + index)),
+                        bits: 128,
+                        role: None,
+                    },
+                    bytes: Some(bytes),
+                });
+            }
+        }
+
+        if has_avx {
+            for index in 0_u32..16 {
+                let lo_start = FXSAVE_XMM_OFFSET + (index as usize) * 16;
+                let hi_start = XSTATE_YMM_HI128_OFFSET + (index as usize) * 16;
+                let mut ymm = [0_u8; 32];
+                if let Some(lo) = raw.get(lo_start..lo_start + 16) {
+                    ymm[..16].copy_from_slice(lo);
+                }
+                if ymm_active && let Some(hi) = raw.get(hi_start..hi_start + 16) {
+                    ymm[16..].copy_from_slice(hi);
+                }
+                registers.push(RegisterValue {
+                    register: RegisterDescriptor {
+                        id: RegisterId::new(52 + index),
+                        name: Arc::from(format!("ymm{index}")),
+                        bits: 256,
+                        role: None,
+                    },
+                    bytes: Some(Arc::from(ymm)),
+                });
+            }
+            if has_avx512 {
+                for index in 0_u32..16 {
+                    let start = XSTATE_HI16_ZMM_OFFSET + (index as usize) * 64;
+                    let bytes: Arc<[u8]> =
+                        if hi16_active && let Some(slice) = raw.get(start..start + 32) {
+                            Arc::from(slice)
+                        } else {
+                            Arc::from([0_u8; 32])
+                        };
+                    registers.push(RegisterValue {
+                        register: RegisterDescriptor {
+                            id: RegisterId::new(84 + index),
+                            name: Arc::from(format!("ymm{}", 16 + index)),
+                            bits: 256,
+                            role: None,
+                        },
+                        bytes: Some(bytes),
+                    });
+                }
+            }
+        }
+
+        if has_avx512 {
+            for index in 0_u32..16 {
+                let lo_start = FXSAVE_XMM_OFFSET + (index as usize) * 16;
+                let mid_start = XSTATE_YMM_HI128_OFFSET + (index as usize) * 16;
+                let hi_start = XSTATE_ZMM_HI256_OFFSET + (index as usize) * 32;
+                let mut zmm = [0_u8; 64];
+                if let Some(lo) = raw.get(lo_start..lo_start + 16) {
+                    zmm[..16].copy_from_slice(lo);
+                }
+                if ymm_active && let Some(mid) = raw.get(mid_start..mid_start + 16) {
+                    zmm[16..32].copy_from_slice(mid);
+                }
+                if zmm_hi256_active && let Some(hi) = raw.get(hi_start..hi_start + 32) {
+                    zmm[32..].copy_from_slice(hi);
+                }
+                registers.push(RegisterValue {
+                    register: RegisterDescriptor {
+                        id: RegisterId::new(100 + index),
+                        name: Arc::from(format!("zmm{index}")),
+                        bits: 512,
+                        role: None,
+                    },
+                    bytes: Some(Arc::from(zmm)),
+                });
+            }
+            for index in 0_u32..16 {
+                let start = XSTATE_HI16_ZMM_OFFSET + (index as usize) * 64;
+                let bytes: Arc<[u8]> =
+                    if hi16_active && let Some(slice) = raw.get(start..start + 64) {
+                        Arc::from(slice)
+                    } else {
+                        Arc::from([0_u8; 64])
+                    };
+                registers.push(RegisterValue {
+                    register: RegisterDescriptor {
+                        id: RegisterId::new(116 + index),
+                        name: Arc::from(format!("zmm{}", 16 + index)),
+                        bits: 512,
+                        role: None,
+                    },
+                    bytes: Some(bytes),
+                });
+            }
+            for index in 0_u32..8 {
+                let start = XSTATE_OPMASK_OFFSET + (index as usize) * 8;
+                let bytes: Arc<[u8]> =
+                    if opmask_active && let Some(slice) = raw.get(start..start + 8) {
+                        Arc::from(slice)
+                    } else {
+                        Arc::from([0_u8; 8])
+                    };
+                registers.push(RegisterValue {
+                    register: RegisterDescriptor {
+                        id: RegisterId::new(132 + index),
+                        name: Arc::from(format!("k{index}")),
+                        bits: 64,
+                        role: None,
+                    },
+                    bytes: Some(bytes),
+                });
+            }
+        }
     }
 
     RegisterSnapshot {
@@ -688,5 +891,82 @@ fn register_snapshot(
         context,
         target,
         registers: registers.into(),
+    }
+}
+
+#[cfg(test)]
+mod xstate_tests {
+    use super::*;
+    use crate::{Architecture, ByteOrder, PointerWidth, TargetDescription, ThreadId};
+
+    fn dummy_target() -> TargetDescription {
+        TargetDescription {
+            architecture: Architecture::X86_64,
+            pointer_width: PointerWidth::Bits64,
+            byte_order: ByteOrder::Little,
+        }
+    }
+
+    #[test]
+    fn xstate_snapshot_assembles_ymm_zmm_and_opmask_and_respects_xstate_bv() {
+        let mut raw = vec![0_u8; XSTATE_MAX_SIZE];
+        raw[FXSAVE_XMM_OFFSET..FXSAVE_XMM_OFFSET + 16].fill(0x11);
+        raw[XSTATE_YMM_HI128_OFFSET..XSTATE_YMM_HI128_OFFSET + 16].fill(0x22);
+        raw[XSTATE_ZMM_HI256_OFFSET..XSTATE_ZMM_HI256_OFFSET + 32].fill(0x33);
+        raw[XSTATE_HI16_ZMM_OFFSET..XSTATE_HI16_ZMM_OFFSET + 64].fill(0x44);
+        raw[XSTATE_OPMASK_OFFSET..XSTATE_OPMASK_OFFSET + 8].fill(0x55);
+
+        // Active YMM + ZMM_Hi256 + Hi16_ZMM + OPMASK.
+        let active_all = 0x03 | XFEATURE_MASK_YMM | XFEATURE_MASK_AVX512;
+        raw[XSTATE_BV_OFFSET..XSTATE_BV_OFFSET + 8].copy_from_slice(&active_all.to_le_bytes());
+
+        let fp = FloatingRegisters::from_xstate(&raw).expect("valid xstate");
+        let snap = register_snapshot(
+            1,
+            ExecutionContext::Thread(ThreadId::new(1)),
+            dummy_target(),
+            None,
+            Some(&fp),
+            None,
+        );
+        let find = |name: &str| {
+            snap.registers
+                .iter()
+                .find(|r| r.register.name.as_ref() == name)
+                .and_then(|r| r.bytes.as_deref())
+                .expect("register present")
+        };
+
+        let mut wide_256 = [0x11_u8; 32];
+        wide_256[16..].fill(0x22);
+        assert_eq!(find("ymm0"), &wide_256);
+
+        let mut wide_512 = [0x11_u8; 64];
+        wide_512[16..32].fill(0x22);
+        wide_512[32..].fill(0x33);
+        assert_eq!(find("zmm0"), &wide_512);
+        assert_eq!(find("zmm16"), &[0x44_u8; 64]);
+        assert_eq!(find("k0"), &[0x55_u8; 8]);
+
+        // Clearing XFEATURE_MASK_YMM in xstate_bv zeroes the upper 128 bits of ymm0.
+        raw[XSTATE_BV_OFFSET..XSTATE_BV_OFFSET + 8].copy_from_slice(&0x03_u64.to_le_bytes());
+        let fp_init = FloatingRegisters::from_xstate(&raw).expect("valid xstate");
+        let snap_init = register_snapshot(
+            2,
+            ExecutionContext::Thread(ThreadId::new(1)),
+            dummy_target(),
+            None,
+            Some(&fp_init),
+            None,
+        );
+        let ymm0_init = snap_init
+            .registers
+            .iter()
+            .find(|r| r.register.name.as_ref() == "ymm0")
+            .and_then(|r| r.bytes.as_deref())
+            .expect("ymm0 present");
+        let mut expected_init = [0_u8; 32];
+        expected_init[..16].fill(0x11);
+        assert_eq!(ymm0_init, &expected_init);
     }
 }

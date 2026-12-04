@@ -923,6 +923,18 @@ pub async fn expanded(
         if let Some(presentation) = presentation
             && presentation.shape != PresentedShape::Raw
         {
+            if presentation.shape == PresentedShape::Value
+                && matches!(presentation.summary.as_ref(), "{…}" | "[…]")
+                && let Some(inner) = &presentation.presented
+                && let Some(inner_type) = &inner.type_info
+            {
+                work.push(Work::State(
+                    Box::new((inner_type.clone(), inner.state.clone())),
+                    depth,
+                ));
+                continue;
+            }
+
             let (
                 shape @ (PresentedShape::Sequence | PresentedShape::Map),
                 ValueChildren::Available(reference),

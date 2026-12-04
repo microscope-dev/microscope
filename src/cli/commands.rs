@@ -980,16 +980,26 @@ impl Cli {
 
     async fn address(&self, symbol: &str) -> Result<String> {
         let renderer = self.renderers.stdout;
-        let address = match self.debugger().runtime_address(symbol).await {
-            Ok(address) => address.to_string(),
+        let (address, pie_note) = match self.debugger().runtime_address(symbol).await {
+            Ok(address) => (address.to_string(), false),
             Err(microscope::Error::NotRunning) => {
                 let image = self.debugger().module_image();
-                microscope::static_symbol_address(&image, symbol)?.to_string()
+                let addr = microscope::static_symbol_address(&image, symbol)?.to_string();
+                let is_pie = image.address_range().start.get() == 0;
+                (addr, is_pie)
             }
             Err(error) => return Err(error.into()),
         };
+        let suffix = if pie_note {
+            format!(
+                " {}",
+                renderer.paint(Role::Muted, "(unrelocated PIE offset; rebases on run)")
+            )
+        } else {
+            String::new()
+        };
         Ok(format!(
-            "{}: {}",
+            "{}: {}{suffix}",
             renderer.paint(Role::Name, symbol),
             renderer.paint(Role::Metadata, address)
         ))

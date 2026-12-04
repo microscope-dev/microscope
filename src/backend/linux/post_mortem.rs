@@ -219,9 +219,11 @@ impl InspectionOps for CoreTarget {
     }
 
     fn floating_registers(&self, pid: Pid) -> Result<FloatingRegisters> {
-        self.thread(pid)?
-            .fxsave
+        let thread = self.thread(pid)?;
+        thread
+            .xstate
             .clone()
+            .or_else(|| thread.fxsave.as_deref().map(FloatingRegisters::from_fxsave))
             .ok_or_else(|| backend_error(LinuxError::CoreFloatingRegistersUnsaved(pid.as_raw())))
     }
 
