@@ -223,6 +223,9 @@ docs-dev: docs-deps
 web HOST="0.0.0.0": web-deps wasm
     cd web && ./node_modules/.bin/vite --host "$1"
 
+web-preview HOST="0.0.0.0": web-build
+    cd web && ./node_modules/.bin/vite preview --host "$1" --outDir ../build/web
+
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 
 [doc("Enrolls an agent with the key services' `just up` seeds and runs it, with its state under target/.")]
@@ -240,6 +243,22 @@ agent-dev SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/microscope-
         launcher=("$2")
     fi
     exec "${launcher[@]}" ./target/debug/microscope agent run --config /dev/null
+
+[doc("Builds and runs the dev-enrolled agent in release mode.")]
+[script]
+agent-dev-release SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/microscope-bpf":
+    cargo build --quiet --release --bin microscope
+    export MICROSCOPE_ENROLL="${1%%://*}://{{dev_enroll_key}}@${1#*://}"
+    export MICROSCOPE_STATE_DIR="$PWD/target/agent-dev" MICROSCOPE_CLOUD_METADATA=false
+    export MICROSCOPE_DEBUG_ALLOW="${MICROSCOPE_DEBUG_ALLOW:-true}"
+    export MICROSCOPE_RECORD_PROCESS="${MICROSCOPE_RECORD_PROCESS:-microscope-services}"
+    export MICROSCOPE_RECORD_SERVICE="${MICROSCOPE_RECORD_SERVICE:-microscope-services}"
+    export MICROSCOPE_RECORD_PROJECT="${MICROSCOPE_RECORD_PROJECT:-services}"
+    launcher=()
+    if [[ -x "$2" ]]; then
+        launcher=("$2")
+    fi
+    exec "${launcher[@]}" ./target/release/microscope agent run --config /dev/null
 
 [doc("Builds the capture engine the web UI runs in a Worker, into web/generated.")]
 [script]

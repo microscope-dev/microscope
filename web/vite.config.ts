@@ -1,6 +1,11 @@
+import { createReadStream, statSync } from "node:fs";
+import path from "node:path";
+import { pipeline } from "node:stream";
+import { createGzip } from "node:zlib";
+
 import solid from "@solidjs/vite-plugin";
 import { playwright } from "@vitest/browser-playwright";
-import type { ProxyOptions } from "vite";
+import type { Plugin, ProxyOptions } from "vite";
 import { defineConfig } from "vitest/config";
 
 import { fromServices, toServices } from "./dev-cookies.ts";
@@ -27,8 +32,91 @@ const devCookie: NonNullable<ProxyOptions["configure"]> = (proxy) => {
   });
 };
 
+const apiProxy: Record<string, ProxyOptions> = {
+  // ws: remote debug sessions relay through an /api socket.
+  "/api": { target: services, changeOrigin: true, ws: true, configure: devCookie },
+  "/buildid": { target: services, changeOrigin: true, configure: devCookie },
+};
+
+const MIME_BY_EXT: Record<string, string> = {
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".txt": "text/plain; charset=utf-8",
+  ".wasm": "application/wasm",
+};
+
+/** Adds immutable caching for hashed assets and gzip compression to static files in `vite preview`. */
+function previewTransport(): Plugin {
+  let outDir = path.resolve(import.meta.dirname, "../build/web");
+  return {
+    name: "microscope-preview-transport",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url ?? "/";
+        const urlPath = rawUrl.split("?")[0] ?? "/";
+        if (urlPath.startsWith("/api/") || urlPath.startsWith("/buildid/")) {
+          next();
+          return;
+        }
+        if (urlPath.startsWith("/assets/")) {
+          res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+        }
+        const accept = req.headers["accept-encoding"];
+        if (req.method !== "GET" || typeof accept !== "string" || !accept.includes("gzip")) {
+          next();
+          return;
+        }
+        const rel = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/u, "");
+        let filePath = path.resolve(outDir, rel);
+        if (!filePath.startsWith(`${outDir}${path.sep}`)) {
+          next();
+          return;
+        }
+        let isFile = false;
+        try {
+          isFile = statSync(filePath).isFile();
+        } catch {
+          isFile = false;
+        }
+        if (!isFile && !path.extname(rel)) {
+          filePath = path.join(outDir, "index.html");
+          try {
+            isFile = statSync(filePath).isFile();
+          } catch {
+            isFile = false;
+          }
+        }
+        if (!isFile) {
+          next();
+          return;
+        }
+        const mime = MIME_BY_EXT[path.extname(filePath).toLowerCase()];
+        if (!mime) {
+          next();
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mime);
+        res.setHeader("Content-Encoding", "gzip");
+        res.setHeader("Vary", "Accept-Encoding");
+        pipeline(createReadStream(filePath), createGzip(), res, () => {
+          // Client disconnect or stream error closes response cleanly.
+        });
+      });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [solid()],
+  plugins: [solid(), previewTransport()],
 
   // Assets load from /assets/ on every /app route, and fragment links stay on the page.
   base: "/",
@@ -45,11 +133,15 @@ export default defineConfig({
     strictPort: true,
 
     allowedHosts: true,
-    proxy: {
-      // ws: remote debug sessions relay through an /api socket.
-      "/api": { target: services, changeOrigin: true, ws: true, configure: devCookie },
-      "/buildid": { target: services, changeOrigin: true, configure: devCookie },
-    },
+    proxy: apiProxy,
+  },
+  preview: {
+    host: "127.0.0.1",
+    port: 3000,
+    strictPort: true,
+
+    allowedHosts: true,
+    proxy: apiProxy,
   },
   test: {
     provide: { proptestCases: process.env.PROPTEST_CASES ?? "" },
