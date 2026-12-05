@@ -11,3 +11,56 @@ extend rust chess::Board {
         origin = "bottom-left"
     }
 }
+
+view rust chess::Square {
+    check self.0 < 64
+    let file = 'a' + self.0 % 8
+    let rank = self.0 / 8 + 1
+    show match self.0 % 8 {
+        0 => empty("a{rank}")
+        1 => empty("b{rank}")
+        2 => empty("c{rank}")
+        3 => empty("d{rank}")
+        4 => empty("e{rank}")
+        5 => empty("f{rank}")
+        6 => empty("g{rank}")
+        7 => empty("h{rank}")
+    }
+    field file = file
+    format file as char
+    field rank = rank
+}
+
+view rust chess::Move {
+    summary "{from} -> {to}"
+}
+
+view rust chess::Piece {
+    summary "{color} {kind}"
+}
+
+view rust chess::CastlingRights {
+    check self.0 <= 0b1111
+    show match self.0 {
+        0b0000 => empty("-")
+        0b0001 => empty("K")
+        0b0010 => empty("Q")
+        0b0011 => empty("KQ")
+        0b0100 => empty("k")
+        0b0101 => empty("Kk")
+        0b0110 => empty("Qk")
+        0b0111 => empty("KQk")
+        0b1000 => empty("q")
+        0b1001 => empty("Kq")
+        0b1010 => empty("Qq")
+        0b1011 => empty("KQq")
+        0b1100 => empty("kq")
+        0b1101 => empty("Kkq")
+        0b1110 => empty("Qkq")
+        0b1111 => empty("KQkq")
+    }
+    field white_kingside = (self.0 & 0b0001) != 0
+    field white_queenside = (self.0 & 0b0010) != 0
+    field black_kingside = (self.0 & 0b0100) != 0
+    field black_queenside = (self.0 & 0b1000) != 0
+}

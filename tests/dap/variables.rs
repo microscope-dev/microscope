@@ -1048,3 +1048,109 @@ fn launch_view_files_present_values_and_report_their_errors() {
 
     dap.finish();
 }
+
+#[test]
+fn chess_views_format_moves_squares_pieces_and_castling_and_still_draw_board() {
+    let mut dap = Dap::start("chess views");
+    let path = source("rust/chess/main.rs");
+    let started = dap.launch(
+        Profile::VsCode,
+        &fixture("chess"),
+        json!({}),
+        &Configuration {
+            sources: vec![(path.clone(), vec![line_of(&path, "println!")])],
+            ..Configuration::default()
+        },
+    );
+
+    // Hit 1: e2e4
+    let stop = dap.stopped(started.mark);
+    let frame = frames(&mut dap, stop.thread)[0].clone();
+    let scopes_map = scopes(&mut dap, &frame);
+    let locals = variables(&mut dap, &scopes_map["Locals"]["variablesReference"]);
+
+    let mv = named(&locals, "mv");
+    assert_eq!(mv["value"], "e2 -> e4");
+    let mv_children = variables(&mut dap, &mv["variablesReference"]);
+    let from = named(&mv_children, "from");
+    let to = named(&mv_children, "to");
+    assert_eq!(from["value"], "e2");
+    assert_eq!(to["value"], "e4");
+    let from_children = variables(&mut dap, &from["variablesReference"]);
+    assert_eq!(named(&from_children, "file")["value"], "'e'");
+    assert_eq!(named(&from_children, "rank")["value"], "2");
+
+    let board = named(&locals, "board");
+    let board_children = variables(&mut dap, &board["variablesReference"]);
+    assert_eq!(named(&board_children, "en_passant")["value"], "Some(e3)");
+    let castling = named(&board_children, "castling");
+    assert_eq!(castling["value"], "KQkq");
+    let castling_children = variables(&mut dap, &castling["variablesReference"]);
+    assert_eq!(named(&castling_children, "white_kingside")["value"], "true");
+    assert_eq!(
+        named(&castling_children, "black_queenside")["value"],
+        "true"
+    );
+
+    let mailbox = variables(
+        &mut dap,
+        &named(&board_children, "mailbox")["variablesReference"],
+    );
+    assert_eq!(named(&mailbox, "[0]")["value"], "Some(White Rook)");
+
+    let drawn = dap.request(
+        "microscope/draw",
+        json!({"frameId": frame["id"], "expression": "board", "renderer": "chess-board"}),
+    );
+    let squares = drawn["inputs"]
+        .as_array()
+        .expect("inputs")
+        .iter()
+        .find(|input| input["name"] == "squares")
+        .expect("squares input")["value"]["items"]
+        .as_array()
+        .expect("64 squares");
+    assert_eq!(squares.len(), 64);
+    assert_eq!(squares[0]["variant"], "Some");
+    assert_eq!(
+        squares[0]["value"]["members"],
+        json!([
+            ["color", {"name": "White", "t": "enum", "value": {"i": 0, "t": "int"}}],
+            ["kind", {"name": "Rook", "t": "enum", "value": {"i": 3, "t": "int"}}],
+        ])
+    );
+
+    // Continue to hit 7: b5c6 (captures Black Knight)
+    let mut stop = stop;
+    for _ in 0..6 {
+        let mark = dap.mark();
+        dap.request("continue", json!({"threadId": stop.thread}));
+        stop = dap.stopped(mark);
+    }
+    let frame = frames(&mut dap, stop.thread)[0].clone();
+    let scopes_map = scopes(&mut dap, &frame);
+    let locals = variables(&mut dap, &scopes_map["Locals"]["variablesReference"]);
+    assert_eq!(named(&locals, "mv")["value"], "b5 -> c6");
+    assert_eq!(named(&locals, "captured")["value"], "Some(Black Knight)");
+
+    // Continue to hit 9: e1g1 (White castles, losing KQ rights)
+    for _ in 0..2 {
+        let mark = dap.mark();
+        dap.request("continue", json!({"threadId": stop.thread}));
+        stop = dap.stopped(mark);
+    }
+    let frame = frames(&mut dap, stop.thread)[0].clone();
+    let scopes_map = scopes(&mut dap, &frame);
+    let locals = variables(&mut dap, &scopes_map["Locals"]["variablesReference"]);
+    let board_children = variables(&mut dap, &named(&locals, "board")["variablesReference"]);
+    let castling = named(&board_children, "castling");
+    assert_eq!(castling["value"], "kq");
+    let castling_children = variables(&mut dap, &castling["variablesReference"]);
+    assert_eq!(
+        named(&castling_children, "white_kingside")["value"],
+        "false"
+    );
+    assert_eq!(named(&castling_children, "black_kingside")["value"], "true");
+
+    dap.finish();
+}
