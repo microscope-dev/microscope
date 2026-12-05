@@ -79,6 +79,10 @@ fn sampled_syscalls_works_without_bpf_or_stopping() {
         stdout.contains("clock_nanosleep") || stdout.contains("nanosleep"),
         "expected sampled nanosleep syscall in report:\n{stdout}"
     );
+    assert!(
+        !stdout.contains("in_child"),
+        "pre-exec launcher child must not be sampled:\n{stdout}"
+    );
 }
 
 #[test]
@@ -273,6 +277,15 @@ fn frame_pointers_off_falls_back_to_deep_copy_and_hints_when_exhausted() {
     );
 }
 
+struct KillOnDrop(std::process::Child);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
     let musl_fp = fixture("profile-stacks-musl");
@@ -298,13 +311,17 @@ fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
             "without keeping the frame-pointer chain",
         ),
     ] {
-        let mut child = Command::new(binary)
-            .arg("200000000")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("spawn target for attach");
-        let pid = child.id().to_string();
+        // Run with a huge iteration count so the target stays alive until we kill it
+        // even when heavy CPU load delays `microscope record -p` startup.
+        let child = KillOnDrop(
+            Command::new(binary)
+                .arg("1000000000000")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn target for attach"),
+        );
+        let pid = child.0.id().to_string();
         let out = dir.path().join(format!("{tag}.usprof"));
 
         let record = Command::new(microscope_bin())
@@ -324,8 +341,7 @@ fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
             .output()
             .expect("run microscope record -p");
 
-        let _ = child.kill();
-        let _ = child.wait();
+        drop(child);
 
         assert!(
             record.status.success(),

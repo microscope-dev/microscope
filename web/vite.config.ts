@@ -53,6 +53,8 @@ export default defineConfig({
   },
   test: {
     provide: { proptestCases: process.env.PROPTEST_CASES ?? "" },
+    // `just web-props` multiplies fast-check runs by ~100x; scale the per-test budget to match.
+    testTimeout: Number(process.env.PROPTEST_CASES) > 0 ? 30_000 : 5_000,
     expect: { poll: { interval: 2 } },
     projects: [
       {

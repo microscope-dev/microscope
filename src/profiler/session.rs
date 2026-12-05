@@ -140,7 +140,12 @@ pub fn record_watched(
         }
 
         thin = thinned(walker.as_mut(), events, &options);
-        syscalls = SyscallTrace::beside(Traced::Held(pid), &options, stack_bytes, watched)?;
+        // `--syscalls sampled` reads `/proc/<pid>/task/<tid>/syscall` live without a pre-exec
+        // hook; starting it while the child is still held in `in_child` would sample and unwind
+        // `microscope` itself before `execve`. Start it right after `executed.recv()` instead.
+        if options.syscalls.engine != SyscallEngine::Proc {
+            syscalls = SyscallTrace::beside(Traced::Held(pid), &options, stack_bytes, watched)?;
+        }
 
         Ok(())
     });
@@ -172,9 +177,20 @@ pub fn record_watched(
         stack_copy,
     );
 
+    let mut proc_syscalls_err = None;
     events.read_while(|| {
         let Ok(()) = gate.open() else { return };
         let started: Vec<u32> = executed.recv().is_ok().then_some(pid).into_iter().collect();
+        if options.syscalls.engine == SyscallEngine::Proc && !started.is_empty() {
+            match SyscallTrace::beside(Traced::Running(pid), options, stack_bytes, watched) {
+                Ok(started_trace) => syscalls = started_trace,
+                Err(error) => {
+                    proc_syscalls_err = Some(error);
+                    killer.kill();
+                    return;
+                }
+            }
+        }
         drive(
             &mut processor,
             &events,
@@ -198,6 +214,9 @@ pub fn record_watched(
         .join()
         .unwrap_or_else(|_| Err(std::io::Error::other("the program's waiter panicked")))
         .map_err(RecordError::Start)?;
+    if let Some(error) = proc_syscalls_err {
+        return Err(RecordError::Syscalls(error));
+    }
     record!("record: the program ended: {status}");
     processor.exited(Pid::new(pid));
     let (pmu_cycles, pmu_instructions) = pmu.read();

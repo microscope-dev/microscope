@@ -30,18 +30,33 @@ describe("flamegraph data", () => {
           selfSum += data.self[frame] ?? 0;
           const parent = data.parent[frame] ?? -1;
           if (frame === 0) {
-            expect(parent).toBe(-1);
+            if (parent !== -1) {
+              expect(parent).toBe(-1);
+            }
             continue;
           }
           // Preorder: a parent always comes first.
-          expect(parent).toBeLessThan(frame);
-          expect(data.depth[frame]).toBe((data.depth[parent] ?? 0) + 1);
+          if (!(parent < frame)) {
+            expect(parent).toBeLessThan(frame);
+          }
+          const expectedDepth = (data.depth[parent] ?? 0) + 1;
+          if (data.depth[frame] !== expectedDepth) {
+            expect(data.depth[frame]).toBe(expectedDepth);
+          }
           const start = data.start[frame] ?? 0;
           const end = start + (data.total[frame] ?? 0);
-          expect(start).toBeGreaterThanOrEqual(data.start[parent] ?? 0);
-          expect(end).toBeLessThanOrEqual((data.start[parent] ?? 0) + (data.total[parent] ?? 0));
+          const parentStart = data.start[parent] ?? 0;
+          const parentEnd = parentStart + (data.total[parent] ?? 0);
+          if (!(start >= parentStart)) {
+            expect(start).toBeGreaterThanOrEqual(parentStart);
+          }
+          if (!(end <= parentEnd)) {
+            expect(end).toBeLessThanOrEqual(parentEnd);
+          }
         }
-        expect(selfSum).toBe(all);
+        if (selfSum !== all) {
+          expect(selfSum).toBe(all);
+        }
         // Each frame's total is its self plus its children's totals.
         const childSum = new Float64Array(data.count);
         for (let frame = 1; frame < data.count; frame += 1) {
@@ -49,16 +64,25 @@ describe("flamegraph data", () => {
           childSum[parent] = (childSum[parent] ?? 0) + (data.total[frame] ?? 0);
         }
         for (let frame = 0; frame < data.count; frame += 1) {
-          expect((data.self[frame] ?? 0) + (childSum[frame] ?? 0)).toBe(data.total[frame]);
+          const sum = (data.self[frame] ?? 0) + (childSum[frame] ?? 0);
+          if (sum !== data.total[frame]) {
+            expect(sum).toBe(data.total[frame]);
+          }
         }
         // Levels list every frame once, sorted by start.
-        expect(data.levels.reduce((sum, level) => sum + level.length, 0)).toBe(data.count);
+        let levelTotal = 0;
         for (const level of data.levels) {
+          levelTotal += level.length;
           for (let at = 1; at < level.length; at += 1) {
-            expect(data.start[level[at] ?? 0]).toBeGreaterThanOrEqual(
-              data.start[level[at - 1] ?? 0] ?? 0,
-            );
+            const cur = data.start[level[at] ?? 0] ?? 0;
+            const prev = data.start[level[at - 1] ?? 0] ?? 0;
+            if (!(cur >= prev)) {
+              expect(cur).toBeGreaterThanOrEqual(prev);
+            }
           }
+        }
+        if (levelTotal !== data.count) {
+          expect(levelTotal).toBe(data.count);
         }
       }),
     );
