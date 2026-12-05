@@ -7,6 +7,8 @@ import styles from "./FilterChip.module.css";
 export interface FilterChipProps {
   name: string;
   value: string;
+  /** Hide the `name=` prefix visually when a surrounding group label already names the facet. */
+  hideName?: boolean;
   /** Turns the chip into a toggle, with aria-pressed showing whether it applies. */
   active?: boolean;
   onToggle?: () => void;
@@ -24,8 +26,10 @@ export function FilterChip(props: FilterChipProps) {
         aria-pressed={props.onToggle ? aria(props.active !== false) : undefined}
         onClick={() => props.onToggle?.()}
       >
-        <span class={styles.name}>{props.name}</span>
-        <span class={styles.eq}>=</span>
+        <Show when={!props.hideName}>
+          <span class={styles.name}>{props.name}</span>
+          <span class={styles.eq}>=</span>
+        </Show>
         <span class={styles.value}>{props.value}</span>
       </button>
       <Show when={props.onRemove}>

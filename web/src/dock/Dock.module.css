@@ -162,12 +162,13 @@
   flex: 1 0 auto;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 var(--space-3);
+  padding: 0 var(--space-2);
   border: 0;
   border-top: 2px solid transparent;
   background: transparent;
   color: var(--ink-muted);
   font: inherit;
+  font-size: var(--font-small);
   white-space: nowrap;
   cursor: pointer;
 }

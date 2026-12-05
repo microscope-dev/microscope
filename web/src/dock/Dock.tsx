@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, flush, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, flush, For, Show, untrack } from "solid-js";
 
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
@@ -134,7 +134,7 @@ export function createDock<C>(options: DockOptions<C>) {
   const fallback = presets[0]?.layout ?? null;
   const store = options.store;
   const [layout, setLayout] = createSignal<Layout>(
-    store ? store.read() : (load(registry.key, known) ?? fallback),
+    store ? untrack(() => store.read()) : (load(registry.key, known) ?? fallback),
   );
   // The pane the person last used; phones show it, and tablets show it on the left.
   const [focus, setFocus] = createSignal<PaneId | null>(null);

@@ -44,9 +44,8 @@ export function useOwner(orgs: () => readonly Org[] | null): {
   const [waiting, setWaiting] = createSignal<number | null>(last === 0 ? null : last);
 
   createEffect(
-    () => [orgs(), query().owner] as const,
-    ([list, now]) => {
-      const want = waiting();
+    () => [orgs(), query().owner, waiting()] as const,
+    ([list, now, want]) => {
       if (want === null || list === null) {
         return;
       }

@@ -244,7 +244,12 @@ function Fleet() {
             <Show
               when={factor() === "phone"}
               fallback={
-                <div class={styles.table}>
+                <div
+                  class={styles.table}
+                  style={{
+                    "--table-height": `${Math.min(520, Math.max(120, found().machines.length * 36 + 88))}px`,
+                  }}
+                >
                   <Table
                     label="Machines"
                     rows={found().machines}
@@ -356,6 +361,7 @@ function Filters(props: {
             <FilterChip
               name="capability"
               value={CAPABILITY_LABEL[capability]}
+              hideName
               active={props.capability === capability}
               onToggle={() => props.onCapability(props.capability === capability ? "" : capability)}
             />

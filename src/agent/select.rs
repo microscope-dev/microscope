@@ -80,6 +80,7 @@ pub struct SelectionRule {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessMetadata {
     pub pid: u32,
+    pub ppid: Option<u32>,
     pub comm: String,
     pub exe_path: Option<String>,
     pub exe_name: Option<String>,
@@ -159,9 +160,20 @@ pub fn default_runtime_dirs() -> Vec<PathBuf> {
     ]
 }
 
+const PROC_CACHE_TTL_SCANS: u64 = 30;
+
+struct CachedProcess {
+    starttime: u64,
+    comm: String,
+    scanned_at: u64,
+    meta: ProcessMetadata,
+}
+
 #[derive(Default)]
 pub struct BuildIdCache {
     entries: BTreeMap<(u64, u64), Option<String>>,
+    procs: BTreeMap<u32, CachedProcess>,
+    scan_gen: u64,
 }
 
 impl BuildIdCache {
@@ -189,17 +201,24 @@ fn read_elf_build_id(path: &Path) -> Option<String> {
 
 #[must_use]
 pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    if pattern.is_ascii() && text.is_ascii() {
+        return glob_matches_slice(pattern.as_bytes(), text.as_bytes(), b'?', b'*');
+    }
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
+    glob_matches_slice(&p, &t, '?', '*')
+}
+
+fn glob_matches_slice<T: Copy + PartialEq>(p: &[T], t: &[T], single: T, star: T) -> bool {
     let (mut pi, mut ti) = (0_usize, 0_usize);
     let mut star_pattern: Option<usize> = None;
     let mut star_text = 0_usize;
 
     while let Some(&tc) = t.get(ti) {
-        if p.get(pi).is_some_and(|&pc| pc == '?' || pc == tc) {
+        if p.get(pi).is_some_and(|&pc| pc == single || pc == tc) {
             pi += 1;
             ti += 1;
-        } else if p.get(pi) == Some(&'*') {
+        } else if p.get(pi) == Some(&star) {
             star_pattern = Some(pi);
             pi += 1;
             star_text = ti;
@@ -211,7 +230,7 @@ pub fn glob_matches(pattern: &str, text: &str) -> bool {
             return false;
         }
     }
-    while p.get(pi) == Some(&'*') {
+    while p.get(pi) == Some(&star) {
         pi += 1;
     }
     pi == p.len()
@@ -377,23 +396,98 @@ pub fn scan_selected_processes(
         .collect();
     pids.sort_unstable();
 
+    build_ids.scan_gen = build_ids.scan_gen.wrapping_add(1);
+    let scan_gen = build_ids.scan_gen;
+    let live_pids: BTreeSet<u32> = pids.iter().copied().collect();
+    build_ids.procs.retain(|pid, _| live_pids.contains(pid));
+
     let mut container_cache: BTreeMap<String, ContainerMeta> = BTreeMap::new();
     let mut result = ScanResult::default();
+    let mut selected_by_pid: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut unmatched: Vec<ProcessMetadata> = Vec::new();
+    let mut parents: BTreeMap<u32, u32> = BTreeMap::new();
     for pid in pids {
-        let Some(meta) = read_process_metadata(root, pid, options, &mut container_cache) else {
+        let Some(meta) = read_process_metadata(
+            root,
+            pid,
+            options,
+            &mut container_cache,
+            build_ids,
+            scan_gen,
+        ) else {
             continue;
         };
-        match classify_selection(meta, local_rules, remote_rules, allow_remote_rules) {
+        if let Some(parent_pid) = meta.ppid {
+            parents.insert(pid, parent_pid);
+        }
+        match classify_selection(meta.clone(), local_rules, remote_rules, allow_remote_rules) {
             SelectionDecision::Selected(mut chosen) => {
                 let exe_link = root.path(&format!("/proc/{pid}/exe"));
                 chosen.meta.build_id = build_ids.get_or_read(&exe_link);
+                selected_by_pid.insert(pid, result.selected.len());
                 result.selected.push(*chosen);
             }
             SelectionDecision::Excluded => {
                 result.excluded_pids.insert(pid);
             }
-            SelectionDecision::Unmatched => {}
+            SelectionDecision::Unmatched => {
+                unmatched.push(meta);
+            }
         }
+    }
+
+    // Multi-process daemons (e.g. Postgres workers) often overwrite argv/environ via
+    // setproctitle after fork, hiding MICROSCOPE_* env vars on children. Inherit selection
+    // from a selected ancestor that runs the same executable.
+    for mut meta in unmatched {
+        let Some(exe_path) = meta.exe_path.as_deref() else {
+            continue;
+        };
+        let mut cursor = meta.ppid;
+        let mut ancestor: Option<usize> = None;
+        for _ in 0..8 {
+            let Some(parent) = cursor else {
+                break;
+            };
+            if parent == 0 || parent == meta.pid {
+                break;
+            }
+            if result.excluded_pids.contains(&parent) {
+                break;
+            }
+            if let Some(&idx) = selected_by_pid.get(&parent) {
+                if result
+                    .selected
+                    .get(idx)
+                    .is_some_and(|sel| sel.meta.exe_path.as_deref() == Some(exe_path))
+                {
+                    ancestor = Some(idx);
+                }
+                break;
+            }
+            cursor = parents.get(&parent).copied();
+        }
+        let Some(parent_sel) = ancestor.and_then(|idx| result.selected.get(idx)) else {
+            continue;
+        };
+        let pid = meta.pid;
+        let program = meta.program_name().to_owned();
+        if program.is_empty() {
+            continue;
+        }
+        let exe_link = root.path(&format!("/proc/{pid}/exe"));
+        meta.build_id = build_ids.get_or_read(&exe_link);
+        let inherited = SelectedProcess {
+            pid,
+            program,
+            project: parent_sel.project.clone(),
+            service: parent_sel.service.clone(),
+            service_explicit: parent_sel.service_explicit,
+            matched_by: parent_sel.matched_by.clone(),
+            meta,
+        };
+        selected_by_pid.insert(pid, result.selected.len());
+        result.selected.push(inherited);
     }
     result
 }
@@ -414,15 +508,32 @@ fn read_process_metadata(
     pid: u32,
     options: &ScanOptions,
     container_cache: &mut BTreeMap<String, ContainerMeta>,
+    cache: &mut BuildIdCache,
+    scan_gen: u64,
 ) -> Option<ProcessMetadata> {
     let pdir = root.path(&format!("/proc/{pid}"));
-    let comm = fs::read_to_string(pdir.join("comm"))
-        .ok()?
-        .trim()
-        .to_owned();
-    if comm.is_empty() {
-        return None;
-    }
+    let stat_info = read_stat_file(&pdir.join("stat"));
+
+    let (comm, parent_pid, starttime) = if let Some((comm, parent_pid, starttime)) = stat_info {
+        if let Some(st) = starttime
+            && let Some(entry) = cache.procs.get(&pid)
+            && entry.starttime == st
+            && entry.comm == comm
+            && scan_gen.wrapping_sub(entry.scanned_at) < PROC_CACHE_TTL_SCANS
+        {
+            return Some(entry.meta.clone());
+        }
+        (comm, parent_pid, starttime)
+    } else {
+        let comm = fs::read_to_string(pdir.join("comm"))
+            .ok()?
+            .trim()
+            .to_owned();
+        if comm.is_empty() {
+            return None;
+        }
+        (comm, None, None)
+    };
 
     let exe_link = pdir.join("exe");
     let (exe_path, exe_name) = fs::read_link(&exe_link).map_or((None, None), |target| {
@@ -460,9 +571,10 @@ fn read_process_metadata(
         }
     }
 
-    Some(ProcessMetadata {
+    let meta = ProcessMetadata {
         pid,
-        comm,
+        ppid: parent_pid,
+        comm: comm.clone(),
         exe_path,
         exe_name,
         build_id,
@@ -478,7 +590,19 @@ fn read_process_metadata(
         env_record,
         env_project,
         env_service,
-    })
+    };
+    if let Some(st) = starttime {
+        cache.procs.insert(
+            pid,
+            CachedProcess {
+                starttime: st,
+                comm,
+                scanned_at: scan_gen,
+                meta: meta.clone(),
+            },
+        );
+    }
+    Some(meta)
 }
 
 fn downward_annotation_paths(root: &Root, pid: u32, extra_dir: Option<&Path>) -> Vec<PathBuf> {
@@ -489,6 +613,38 @@ fn downward_annotation_paths(root: &Root, pid: u32, extra_dir: Option<&Path>) ->
     }
     paths.push(root.path(&format!("/proc/{pid}/root/etc/podinfo/annotations")));
     paths
+}
+
+fn read_stat_file(path: &Path) -> Option<(String, Option<u32>, Option<u64>)> {
+    let mut file = File::open(path).ok()?;
+    let mut buf = [0_u8; 1024];
+    let n = file.read(&mut buf).ok()?;
+    let slice = buf.get(..n)?;
+    if slice.is_empty() {
+        return None;
+    }
+    if n < buf.len() {
+        return std::str::from_utf8(slice).ok().and_then(parse_stat);
+    }
+    let mut rest = Vec::from(slice);
+    file.read_to_end(&mut rest).ok()?;
+    std::str::from_utf8(&rest).ok().and_then(parse_stat)
+}
+
+fn parse_stat(stat: &str) -> Option<(String, Option<u32>, Option<u64>)> {
+    let open = stat.find('(')?;
+    let close = stat.rfind(')')?;
+    let comm = stat.get(open + 1..close)?.trim().to_owned();
+    if comm.is_empty() {
+        return None;
+    }
+    let after_comm = stat.get(close + 1..)?;
+    let mut fields = after_comm.split_whitespace();
+    // fields[0] = state (field 3), fields[1] = ppid (field 4), ..., fields[19] = starttime (field 22)
+    let _state = fields.next()?;
+    let ppid = fields.next()?.parse::<u32>().ok().filter(|&p| p > 0);
+    let starttime = fields.nth(17).and_then(|s| s.parse::<u64>().ok());
+    Some((comm, ppid, starttime))
 }
 
 fn read_allowed_env(path: &Path) -> (Option<bool>, Option<String>, Option<String>) {

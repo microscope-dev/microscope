@@ -317,7 +317,17 @@ impl Builder<'_, '_> {
                 let parent = if let Some((_, parent)) = entries.get(&index) {
                     *parent
                 } else {
-                    value_at(runs, table.inlined_call(function, index)?.parent_pc)
+                    let call = table.inlined_call(function, index)?;
+                    let resolved = value_at(runs, call.parent_pc);
+                    // Go places an inlined call's marker at PC offset 0 when the function
+                    // begins directly with the inlined body (e.g. otel/semconv init); offset 0
+                    // already maps to `index`, so its caller is the physical function.
+                    let at_entry = call.parent_pc == function.entry;
+                    if resolved == index && at_entry {
+                        -1
+                    } else {
+                        resolved
+                    }
                 };
 
                 if parent == index {

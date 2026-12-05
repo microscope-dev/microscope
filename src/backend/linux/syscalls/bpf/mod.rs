@@ -283,12 +283,14 @@ fn run_with(
     };
     let mut traced: BTreeSet<u32> = live.keys().map(|pid| pid.get()).collect();
     traced.extend(targeted);
+    let mapping_pids: BTreeSet<Pid> = live.keys().copied().collect();
     let initial_lost = loaded.lost();
     let mut reader = Reader {
         sink,
         follow: options.follow,
         live,
         traced,
+        mapping_pids,
         first,
         end: None,
         entries: BTreeMap::new(),
@@ -297,6 +299,7 @@ fn run_with(
         layouts: None,
         v8_layouts: None,
         laid_out: BTreeSet::new(),
+        checked_layout: BTreeSet::new(),
         mappings,
         batch: Vec::new(),
         perf: Vec::new(),
@@ -449,6 +452,7 @@ struct Reader<'a> {
 
     live: BTreeMap<Pid, Option<OwnedFd>>,
     traced: BTreeSet<u32>,
+    mapping_pids: BTreeSet<Pid>,
     first: Pid,
     end: Option<ProcessEnd>,
 
@@ -461,6 +465,7 @@ struct Reader<'a> {
     layouts: Option<PythonLayouts>,
     v8_layouts: Option<V8Layouts>,
     laid_out: BTreeSet<Pid>,
+    checked_layout: BTreeSet<Pid>,
 
     mappings: Vec<perf::Events>,
     batch: Vec<Record>,
@@ -566,6 +571,7 @@ impl Reader<'_> {
             self.release(Until::Waiting);
             for pid in gone {
                 self.live.remove(&pid);
+                self.forget_process(pid);
             }
 
             if self.live.is_empty() {
@@ -712,6 +718,37 @@ impl Reader<'_> {
         self.batch = batch;
     }
 
+    fn propagate_mapping_forks(&mut self) {
+        if !self.follow {
+            return;
+        }
+        let mut forks = Vec::new();
+        let mut offset = 0;
+        while let Some(Ok((record, length))) = self.perf.get(offset..).and_then(perf::decode::next)
+        {
+            if let perf::decode::Record::Fork { pid, ppid, .. } = record
+                && pid != ppid
+            {
+                forks.push((ppid, pid));
+            }
+            offset += length;
+        }
+        if forks.is_empty() {
+            return;
+        }
+        loop {
+            let mut added = false;
+            for &(ppid, pid) in &forks {
+                if self.mapping_pids.contains(&ppid) && self.mapping_pids.insert(pid) {
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+    }
+
     fn map(&mut self) {
         let Some(stacks) = self.stacks.clone() else {
             return;
@@ -732,14 +769,25 @@ impl Reader<'_> {
             self.untrusted = untrusted;
         }
 
+        self.propagate_mapping_forks();
+
         let mut records = Vec::new();
         let mut offset = 0;
         while let Some(Ok((record, length))) = self.perf.get(offset..).and_then(perf::decode::next)
         {
             let changes = match record {
-                perf::decode::Record::Mmap(mmap) => mmap.executable,
-                perf::decode::Record::Comm { exec, .. } => exec,
-                perf::decode::Record::Fork { pid, ppid, .. } => pid != ppid,
+                perf::decode::Record::Mmap(mmap) => {
+                    mmap.executable && self.mapping_pids.contains(&mmap.pid)
+                }
+                perf::decode::Record::Comm { pid, exec, .. } => {
+                    exec && self.mapping_pids.contains(&pid)
+                }
+                perf::decode::Record::Fork { pid, ppid, .. } => {
+                    pid != ppid && self.follow && self.mapping_pids.contains(&ppid)
+                }
+                perf::decode::Record::Exit { pid, tid, .. } => {
+                    pid.get() == tid.get() && self.mapping_pids.contains(&pid)
+                }
                 _ => false,
             };
             if changes {
@@ -748,18 +796,23 @@ impl Reader<'_> {
             offset += length;
         }
 
-        records.sort_unstable();
-        if !records.is_empty() {
-            self.release(Until::None);
+        if records.is_empty() {
+            return;
         }
+
+        records.sort_unstable();
+        self.release(Until::None);
         let mut stacks = stacks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut fresh = Vec::new();
+        let mut mapped = Vec::new();
+        let mut exited = Vec::new();
         for (_, offset) in records {
             match self.perf.get(offset..).and_then(perf::decode::next) {
                 Some(Ok((perf::decode::Record::Mmap(mmap), _))) if mmap.executable => {
                     stacks.mapped(&mmap);
+                    mapped.push(mmap.pid);
                 }
 
                 Some(Ok((
@@ -775,14 +828,30 @@ impl Reader<'_> {
                     stacks.forked(ppid, pid);
                     fresh.push(pid);
                 }
+                Some(Ok((perf::decode::Record::Exit { pid, tid, .. }, _)))
+                    if pid.get() == tid.get() =>
+                {
+                    stacks.forget(pid);
+                    exited.push(pid);
+                }
                 _ => {}
             }
         }
 
         drop(stacks);
+        for process in mapped {
+            self.checked_layout.remove(&process);
+        }
         for process in fresh {
             self.forget_layout(process);
             self.laid_out.remove(&process);
+            self.checked_layout.remove(&process);
+        }
+        for process in exited {
+            self.mapping_pids.remove(&process);
+            self.forget_layout(process);
+            self.laid_out.remove(&process);
+            self.checked_layout.remove(&process);
         }
     }
 
@@ -795,7 +864,7 @@ impl Reader<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for process in stacks.processes() {
-            if self.laid_out.contains(&process) {
+            if self.laid_out.contains(&process) || self.checked_layout.contains(&process) {
                 continue;
             }
 
@@ -816,6 +885,7 @@ impl Reader<'_> {
                         .map_err(|error| error.to_string())
                 })
             } else {
+                self.checked_layout.insert(process);
                 continue;
             };
 
@@ -828,6 +898,19 @@ impl Reader<'_> {
         }
 
         drop(stacks);
+    }
+
+    fn forget_process(&mut self, process: Pid) {
+        self.mapping_pids.remove(&process);
+        self.forget_layout(process);
+        self.laid_out.remove(&process);
+        self.checked_layout.remove(&process);
+        if let Some(stacks) = &self.stacks {
+            stacks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .forget(process);
+        }
     }
 
     fn forget_layout(&mut self, process: Pid) {
@@ -1039,6 +1122,8 @@ impl Reader<'_> {
                     TraceEvent::Spawn { child, thread, .. } if !*thread && self.follow => {
                         let process = Pid::led_by(*child);
                         self.traced.insert(process.get());
+                        self.mapping_pids.insert(process);
+                        self.checked_layout.remove(&process);
                         self.live.insert(process, exits(process.get()));
                     }
 
@@ -1048,7 +1133,7 @@ impl Reader<'_> {
                         }
 
                         self.live.remove(process);
-                        self.forget_layout(*process);
+                        self.forget_process(*process);
                     }
                     _ => {}
                 }

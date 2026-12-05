@@ -3,7 +3,7 @@ import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
 
 import { errorMessage } from "../auth/errors";
 import { FormError, formValues, useAction } from "../auth/forms";
-import { fetchProjects } from "../orgs/api";
+import { fetchOrgs, fetchProjects } from "../orgs/api";
 import { createLoad, shown } from "../profiler/async";
 import { Button } from "../ui/Button";
 import { type ReadyMachine, startRemote } from "./remote";
@@ -21,11 +21,17 @@ export function RemoteStartForm(props: { machines: readonly ReadyMachine[] }) {
     props.machines.find((each) => each.id === picked()) ?? props.machines[0] ?? null;
   const projects = createLoad(
     () => machine()?.org_id ?? null,
-    async (org) =>
-      (await fetchProjects()).filter(
+    async (org) => {
+      const [allProjects, orgs] = await Promise.all([fetchProjects(), fetchOrgs()]);
+      // Personal projects carry org: null, while a machine in the personal org carries its org_id,
+      // which is absent from /api/orgs.
+      const isNamedOrg = orgs.some((each) => each.id === org);
+      return allProjects.filter(
         (each) =>
-          each.org?.id === org && (each.permission === "write" || each.permission === "admin"),
-      ),
+          (isNamedOrg ? each.org?.id === org : each.org === null) &&
+          (each.permission === "write" || each.permission === "admin"),
+      );
+    },
   );
   const writable = createMemo(() => shown(projects()) ?? []);
   const action = useAction(async (on: number, project: number, pid: number) => {

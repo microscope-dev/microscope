@@ -67,6 +67,9 @@ export function OverTimePane(props: { ws: Workspace }) {
       return { id, label, xs, ys, kind: "step" as const, color };
     };
     const top = peak();
+    if (answer.machines.length === 1 && top) {
+      return [line("peak", top.hostname, top.values, 1)];
+    }
     return [
       line("mean", "fleet mean", fleetMean(answer), 1),
       ...(top ? [line("peak", `peak: ${top.hostname}`, top.values, 3)] : []),
@@ -104,22 +107,35 @@ export function OverTimePane(props: { ws: Workspace }) {
       {(answer) => (
         <>
           <p class={styles.legend}>
-            <span class={styles.key} data-color="1">
-              fleet mean
-            </span>
-            <Show when={peak()}>
-              {(top) => (
-                <span class={styles.key} data-color="3">
-                  peak host ({top().hostname})
-                </span>
-              )}
+            <Show
+              when={answer().machines.length > 1}
+              fallback={
+                <Show when={peak()}>
+                  {(top) => (
+                    <span class={styles.key} data-color="1">
+                      {top().hostname}
+                    </span>
+                  )}
+                </Show>
+              }
+            >
+              <span class={styles.key} data-color="1">
+                fleet mean
+              </span>
+              <Show when={peak()}>
+                {(top) => (
+                  <span class={styles.key} data-color="3">
+                    peak host ({top().hostname})
+                  </span>
+                )}
+              </Show>
             </Show>
             <Show when={gaps().length > 0}>
               <span class={styles.gapKey}>
                 {gaps().length === 1 ? "1 gap" : `${gaps().length} gaps`} in the data
               </span>
             </Show>
-            <span class={styles.hint}>Drag to zoom</span>
+            <span class={styles.hint}>UTC · Drag to zoom</span>
           </p>
           <div class={styles.chart}>
             <TimeSeries
@@ -144,7 +160,7 @@ export function OverTimePane(props: { ws: Workspace }) {
 const MOST_COLUMNS = 4096;
 
 /** One machine's buckets as a row of colored cells, on the fleet's shared scale. */
-function Strip(props: { values: ArrayLike<number>; max: number }) {
+function Strip(props: { values: ArrayLike<number>; max: number; scaleLabel: string }) {
   let canvas: HTMLCanvasElement | undefined;
   createEffect(
     () => [props.values, props.max, themeVersion()] as const,
@@ -170,6 +186,7 @@ function Strip(props: { values: ArrayLike<number>; max: number }) {
     <canvas
       class={styles.strip}
       aria-hidden="true"
+      title={`Activity over time (peak ${props.scaleLabel})`}
       ref={(element) => {
         canvas = element;
       }}
@@ -196,23 +213,27 @@ export function MachinesPane(props: { ws: Workspace }) {
               , median {formatValue(answer().median, unit())}. Pick one to filter to it.
             </p>
             <ul class={styles.rows} aria-label="Machines, furthest from the median first">
-              <For each={answer().machines.slice(0, MOST_MACHINES)}>
+              <For each={answer().machines.slice(0, MOST_MACHINES)} keyed={(m) => m.machineId}>
                 {(machine) => (
                   <li>
                     <button
                       type="button"
                       class={styles.row}
-                      aria-pressed={aria(picked(machine.hostname))}
-                      onClick={() => toggleFilter(ws, HOST, machine.hostname)}
+                      aria-pressed={aria(picked(machine().hostname))}
+                      onClick={() => toggleFilter(ws, HOST, machine().hostname)}
                     >
                       <span class={styles.name}>
-                        {machine.hostname}
-                        <Show when={machine.environment}>
-                          <span class={styles.tag}>{machine.environment}</span>
+                        {machine().hostname}
+                        <Show when={machine().environment}>
+                          <span class={styles.tag}>{machine().environment}</span>
                         </Show>
                       </span>
-                      <span class={styles.value}>{formatValue(machine.overall, unit())}</span>
-                      <Strip values={machine.values} max={max()} />
+                      <span class={styles.value}>{formatValue(machine().overall, unit())}</span>
+                      <Strip
+                        values={machine().values}
+                        max={max()}
+                        scaleLabel={formatValue(max(), unit())}
+                      />
                     </button>
                   </li>
                 )}
@@ -233,7 +254,7 @@ export function BreakdownPane(props: { ws: Workspace }) {
   const choices = createMemo(() => {
     const seen = ws.dimensions();
     const known = [...Object.keys(seen?.indexed ?? {}), ...Object.keys(seen?.adhoc ?? {})];
-    const first = [DEFAULT_BREAKDOWN, "service.name", HOST, "deployment.environment"];
+    const first = [DEFAULT_BREAKDOWN, "service.version", HOST, "deployment.environment"];
     return [...new Set([...first, dimension(), ...known.toSorted()])];
   });
   const answer = () => {
@@ -271,26 +292,26 @@ export function BreakdownPane(props: { ws: Workspace }) {
       >
         {(now) => (
           <ul class={styles.rows} aria-label={`Time by ${dimension()}`}>
-            <For each={now().rows}>
+            <For each={now().rows} keyed={(row) => row.value}>
               {(row) => (
                 <li>
                   <button
                     type="button"
                     class={styles.row}
-                    aria-pressed={aria(picked(row.value))}
-                    onClick={() => toggleFilter(ws, dimension(), row.value)}
+                    aria-pressed={aria(picked(row().value))}
+                    onClick={() => toggleFilter(ws, dimension(), row().value)}
                   >
-                    <span class={styles.name}>{label(row.value)}</span>
+                    <span class={styles.name}>{label(row().value)}</span>
                     <span class={styles.value}>
-                      {formatWeight(row.total, now().unit)} · {percent(row.total, now().total)}
-                      <Show when={row.baseTotal !== undefined && now().baseTotal !== null}>
+                      {formatWeight(row().total, now().unit)} · {percent(row().total, now().total)}
+                      <Show when={row().baseTotal !== undefined && now().baseTotal !== null}>
                         {" "}
                         <span class={styles.change}>
                           {formatChange(
                             shareChange(
-                              row.total,
+                              row().total,
                               now().total,
-                              row.baseTotal ?? 0,
+                              row().baseTotal ?? 0,
                               now().baseTotal ?? 0,
                             ),
                           )}
@@ -298,7 +319,7 @@ export function BreakdownPane(props: { ws: Workspace }) {
                       </Show>
                     </span>
                     <span class={styles.share} aria-hidden="true">
-                      <span style={{ width: `${Math.min(100, row.share * 100)}%` }} />
+                      <span style={{ width: `${Math.min(100, row().share * 100)}%` }} />
                     </span>
                   </button>
                 </li>

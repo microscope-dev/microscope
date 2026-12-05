@@ -1,4 +1,4 @@
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { errorMessage } from "../auth/errors";
@@ -146,7 +146,9 @@ function RuleEditor(props: { owner: Owner; data: Privacy; onMade: () => Promise<
   const [name, setName] = createSignal("");
   const [pattern, setPattern] = createSignal("");
   const [action, setAction] = createSignal<Action>("redact");
-  const [field, setField] = createSignal(props.data.fieldClasses[0] ?? "process.args");
+  const [field, setField] = createSignal(
+    untrack(() => props.data.fieldClasses[0] ?? "process.args"),
+  );
   const [sample, setSample] = createSignal("");
   const [preview, setPreview] = createSignal<Preview | null>(null);
   const [previewError, setPreviewError] = createSignal<string | null>(null);

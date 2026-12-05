@@ -29,19 +29,42 @@ const STATUS_LABEL: Record<string, string> = {
   symbolized_on_host: "Symbolized on the host",
 };
 
+function shareLabel(percent: number): string {
+  if (percent > 0 && percent < 0.5) {
+    return "<1%";
+  }
+  return `${Math.round(percent)}%`;
+}
+
+function copyCommand(command: string) {
+  Promise.resolve()
+    .then(() => navigator.clipboard.writeText(command))
+    .then(
+      () => toast({ message: "Copied upload command.", tone: "ok" }),
+      () => toast({ message: "Could not copy command.", tone: "err" }),
+    );
+}
+
 function Inventory(props: { data: Symbols }) {
+  const sortedBuilds = () =>
+    [...props.data.builds].toSorted(
+      (a, b) =>
+        b.sharePercent - a.sharePercent ||
+        Number(b.status === "missing") - Number(a.status === "missing") ||
+        a.serviceName.localeCompare(b.serviceName),
+    );
   return (
     <Section title="Symbols">
       <p class={styles.muted}>
         Builds seen in the last day. {props.data.missingSummary.missingBuildCount} without symbols
-        account for {Math.round(props.data.missingSummary.missingTimePercent)}% of recorded time.
+        account for {shareLabel(props.data.missingSummary.missingTimePercent)} of recorded time.
       </p>
       <Show
         when={props.data.builds.length > 0}
         fallback={<EmptyState title="No builds seen yet" />}
       >
         <ul class={styles.list} aria-label="Builds">
-          <For each={props.data.builds}>
+          <For each={sortedBuilds()}>
             {(build) => (
               <li class={styles.row}>
                 <span class={styles.grow}>
@@ -50,10 +73,13 @@ function Inventory(props: { data: Symbols }) {
                   </span>
                   <span class={styles.muted}>
                     {build.projectName}, {STATUS_LABEL[build.status] ?? build.status},{" "}
-                    {Math.round(build.sharePercent)}% of time
+                    {shareLabel(build.sharePercent)} of time
                   </span>
                   <Show when={build.status === "missing"}>
-                    <code class={styles.code}>{build.uploadCommand}</code>
+                    <div class={styles.actions}>
+                      <code class={styles.code}>{build.uploadCommand}</code>
+                      <Button onClick={() => copyCommand(build.uploadCommand)}>Copy</Button>
+                    </div>
                   </Show>
                 </span>
               </li>

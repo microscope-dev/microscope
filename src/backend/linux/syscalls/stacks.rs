@@ -109,6 +109,7 @@ pub struct Frame {
 }
 
 type Names = (Option<(Arc<str>, u64)>, Option<(String, u64)>);
+type ProcessInterpreter = Option<(Arc<dyn RuntimeModel>, LoadedModule)>;
 
 pub struct Stacks {
     search: DebugFileSearch,
@@ -125,6 +126,8 @@ pub struct Stacks {
     vdso: Vdso,
 
     runtimes: HashMap<(Pid, ModuleId), Option<Arc<dyn RuntimeModel>>>,
+
+    process_interpreters: HashMap<Pid, ProcessInterpreter>,
 
     uncovered: HashMap<Pid, std::collections::BTreeSet<u64>>,
 
@@ -224,6 +227,7 @@ impl Stacks {
             next_image: 0,
             vdso: Vdso::Unread,
             runtimes: HashMap::default(),
+            process_interpreters: HashMap::default(),
             uncovered: HashMap::default(),
             anonymous: std::collections::BTreeSet::new(),
         }
@@ -232,6 +236,7 @@ impl Stacks {
     pub fn mapped(&mut self, mmap: &decode::Mmap<'_>) {
         let end = mmap.start.saturating_add(mmap.length);
         self.uncovered.remove(&mmap.pid);
+        self.process_interpreters.remove(&mmap.pid);
         if perf::jit::is_anonymous_code(mmap) {
             self.anonymous.insert(mmap.pid);
         }
@@ -331,6 +336,7 @@ impl Stacks {
         self.uncovered.remove(&process);
         self.anonymous.remove(&process);
         self.runtimes.retain(|&(of, _), _| of != process);
+        self.process_interpreters.remove(&process);
     }
 
     pub fn unwind_live(
@@ -397,6 +403,10 @@ impl Stacks {
     }
 
     fn interpreter(&mut self, process: Pid) -> Option<(Arc<dyn RuntimeModel>, LoadedModule)> {
+        if let Some(cached) = self.process_interpreters.get(&process) {
+            return cached.clone();
+        }
+        let mut found = None;
         for mapped in self.processes.get(&process)?.iter() {
             if mapped.loaded.window.is_some() {
                 continue;
@@ -419,11 +429,12 @@ impl Stacks {
                         })
                 });
             if let Some(model) = model {
-                return Some((Arc::clone(model), mapped.loaded));
+                found = Some((Arc::clone(model), mapped.loaded));
+                break;
             }
         }
-
-        None
+        self.process_interpreters.insert(process, found.clone());
+        found
     }
 
     fn code_frames(
@@ -931,6 +942,7 @@ impl Stacks {
     }
 
     pub fn forked(&mut self, parent: Pid, child: Pid) {
+        self.process_interpreters.remove(&child);
         if let Some(mapped) = self.processes.get(&parent).cloned() {
             self.processes.insert(child, mapped);
         }
@@ -996,6 +1008,7 @@ impl Stacks {
                     .all(|mapping| mapping.end <= mapped.start || mapping.start >= mapped.end)
         }));
         self.runtimes.retain(|&(of, _), _| of != process);
+        self.process_interpreters.remove(&process);
         self.processes.insert(process, Arc::new(modules));
     }
 

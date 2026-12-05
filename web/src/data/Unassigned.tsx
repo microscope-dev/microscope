@@ -58,7 +58,8 @@ export function UnassignedInbox(props: {
                   <span class={styles.grow}>
                     <code>{program.program}</code>
                     <span class={styles.muted}>
-                      {program.processesNow} processes on {program.machines} machines
+                      {program.processesNow} {program.processesNow === 1 ? "process" : "processes"}{" "}
+                      on {program.machines} {program.machines === 1 ? "machine" : "machines"}
                     </span>
                   </span>
                   <Show

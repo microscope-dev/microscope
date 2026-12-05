@@ -178,6 +178,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
 
     let router = Router::new()
         .route("/api/local", get(local))
+        .route("/api/features", get(local_features))
         .route("/api/ws", get(socket))
         .route("/api/captures/{index}", get(capture))
         .route("/api/captures/{index}/upload", post(upload))
@@ -298,6 +299,13 @@ fn json_response(status: StatusCode, body: &Value) -> Response {
 }
 
 const UNKNOWN_HOST: &str = "this server does not answer that host name";
+
+async fn local_features(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !app.known_host(&headers) {
+        return plain(StatusCode::MISDIRECTED_REQUEST, UNKNOWN_HOST);
+    }
+    json_response(StatusCode::OK, &json!({ "mode": "local" }))
+}
 
 async fn local(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     if !app.known_host(&headers) {

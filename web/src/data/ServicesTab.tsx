@@ -168,8 +168,9 @@ export function ServicesTab(props: { owner: Owner }) {
                       <span class={styles.grow}>
                         <span>{each.name}</span>
                         <span class={styles.muted}>
-                          {each.projectName}, {each.processesNow} processes on {each.machines}{" "}
-                          machines
+                          {each.projectName}, {each.processesNow}{" "}
+                          {each.processesNow === 1 ? "process" : "processes"} on {each.machines}{" "}
+                          {each.machines === 1 ? "machine" : "machines"}
                         </span>
                       </span>
                     </li>

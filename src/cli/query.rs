@@ -49,7 +49,7 @@ pub enum QueryCommand {
         scope: QueryScopeArgs,
 
         /// Dimension to group series by.
-        #[arg(long, default_value = "service.version")]
+        #[arg(long, alias = "by", default_value = "service.name")]
         group_by: String,
     },
 
@@ -69,7 +69,7 @@ pub enum QueryCommand {
         scope: QueryScopeArgs,
 
         /// Dimension to break down by (e.g. service.name, process.name).
-        #[arg(long, default_value = "service.name")]
+        #[arg(long, aliases = ["by", "group-by"], default_value = "service.name")]
         dimension: String,
 
         /// Maximum rows to print in human output.
@@ -637,7 +637,81 @@ pub fn parse_timestamp_ns(raw: &str) -> Result<i64> {
             n
         });
     }
-    bail!("invalid timestamp {raw:?}; pass unix seconds or unix nanoseconds")
+    if let Some(ns) = parse_rfc3339_ns(trimmed) {
+        return Ok(ns);
+    }
+    bail!(
+        "invalid timestamp {raw:?}; pass unix seconds, unix nanoseconds, or RFC3339 (e.g. 2026-12-05T17:00:00Z)"
+    )
+}
+
+fn parse_rfc3339_ns(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b.get(4) != Some(&b'-')
+        || b.get(7) != Some(&b'-')
+        || !matches!(b.get(10), Some(b'T' | b't' | b' '))
+        || b.get(13) != Some(&b':')
+        || b.get(16) != Some(&b':')
+    {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 59 {
+        return None;
+    }
+    let mut rest = s.get(19..)?;
+    let mut nanos: i64 = 0;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let take = digits.min(9);
+        let mut val: i64 = after_dot.get(..take)?.parse().ok()?;
+        for _ in take..9 {
+            val *= 10;
+        }
+        nanos = val;
+        rest = after_dot.get(digits..)?;
+    }
+    let offset_secs: i64 = if matches!(rest, "Z" | "z") {
+        0
+    } else if rest.len() == 6
+        && matches!(rest.as_bytes().first(), Some(b'+' | b'-'))
+        && rest.as_bytes().get(3) == Some(&b':')
+    {
+        let sign = if rest.as_bytes().first() == Some(&b'-') {
+            -1
+        } else {
+            1
+        };
+        let offset_h: i64 = rest.get(1..3)?.parse().ok()?;
+        let offset_m: i64 = rest.get(4..6)?.parse().ok()?;
+        if offset_h > 23 || offset_m > 59 {
+            return None;
+        }
+        sign * (offset_h * 3600 + offset_m * 60)
+    } else {
+        return None;
+    };
+    // Howard Hinnant's days-from-civil algorithm (UTC epoch 1970-01-01).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(hour * 3600 + min * 60 + sec)?
+        .checked_sub(offset_secs)?;
+    secs.checked_mul(1_000_000_000)?.checked_add(nanos)
 }
 
 pub fn parse_filter(raw: &str) -> Result<Value> {
@@ -1197,6 +1271,16 @@ mod tests {
             parse_syscall_selection("futex").unwrap(),
             json!({ "kind": "syscall", "abi": null, "number": null, "name": "futex" })
         );
+        assert_eq!(parse_timestamp_ns("1970-01-01T00:00:00Z").unwrap(), 0);
+        assert_eq!(
+            parse_timestamp_ns("2026-12-05T17:00:00Z").unwrap(),
+            1_796_490_000_000_000_000
+        );
+        assert_eq!(
+            parse_timestamp_ns("2026-12-05T12:00:00.25-05:00").unwrap(),
+            1_796_490_000_250_000_000
+        );
+        assert!(parse_timestamp_ns("not-a-timestamp").is_err());
     }
 
     #[test]

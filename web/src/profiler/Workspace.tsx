@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 
 import { createDock, definePanes, DockView, type Preset } from "../dock/Dock";
 import { group, split } from "../dock/layout";
@@ -439,7 +439,7 @@ export function CaptureWorkspace(props: { title: string; origin: Origin }) {
 
 /** The captures shown and every filter on them; each filter is one click to remove. */
 function ScopeBar(props: { session: Session; remote: string | null }) {
-  const session = props.session;
+  const session = untrack(() => props.session);
   const query = session.query;
   const summary = () => session.shown().capture.summary;
   return (

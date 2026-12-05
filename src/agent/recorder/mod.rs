@@ -434,20 +434,84 @@ fn sleep_interruptible(stop: &AtomicBool, total: Duration) {
     }
 }
 
-type PlanSignature = Vec<(u32, Option<String>, u8, u8)>;
+#[derive(Clone, PartialEq, Eq)]
+struct TargetKey {
+    project: Option<String>,
+    service: String,
+    preset: u8,
+    time_unit: u8,
+}
 
-fn plan_signature(targets: &[PlannedTarget]) -> PlanSignature {
-    targets
-        .iter()
-        .map(|t| {
-            (
+#[derive(Clone)]
+struct SessionSnapshot {
+    by_pid: BTreeMap<u32, TargetKey>,
+    services: BTreeSet<(Option<String>, String)>,
+}
+
+impl SessionSnapshot {
+    fn from_targets(targets: &[PlannedTarget]) -> Self {
+        let mut by_pid = BTreeMap::new();
+        let mut services = BTreeSet::new();
+        for t in targets {
+            services.insert((t.selected.project.clone(), t.selected.service.clone()));
+            by_pid.insert(
                 t.selected.pid,
-                t.selected.project.clone(),
-                preset_code(t.preset),
-                time_unit_rank(t.time_unit),
-            )
-        })
-        .collect()
+                TargetKey {
+                    project: t.selected.project.clone(),
+                    service: t.selected.service.clone(),
+                    preset: preset_code(t.preset),
+                    time_unit: time_unit_rank(t.time_unit),
+                },
+            );
+        }
+        Self { by_pid, services }
+    }
+
+    /// Distinguishes urgent control/service changes (immediate restart) from routine
+    /// same-service PID churn (debounced to avoid thrashing on short-lived forks such as
+    /// PostgreSQL connections).
+    fn should_restart(
+        &self,
+        next: &[PlannedTarget],
+        excluded_pids: &BTreeSet<u32>,
+        pending_new_pids: &mut BTreeSet<u32>,
+        elapsed: Duration,
+        churn_cooldown: Duration,
+    ) -> bool {
+        if self.by_pid.keys().any(|pid| excluded_pids.contains(pid)) {
+            return true;
+        }
+        let mut surviving_attached = 0_usize;
+        let mut new_pids = BTreeSet::new();
+        for t in next {
+            let key = TargetKey {
+                project: t.selected.project.clone(),
+                service: t.selected.service.clone(),
+                preset: preset_code(t.preset),
+                time_unit: time_unit_rank(t.time_unit),
+            };
+            if let Some(existing) = self.by_pid.get(&t.selected.pid) {
+                surviving_attached += 1;
+                if existing != &key {
+                    return true;
+                }
+            } else {
+                if !self
+                    .services
+                    .contains(&(t.selected.project.clone(), t.selected.service.clone()))
+                {
+                    return true;
+                }
+                new_pids.insert(t.selected.pid);
+            }
+        }
+        if !self.by_pid.is_empty() && surviving_attached == 0 {
+            return true;
+        }
+        let has_stable_new = new_pids.iter().any(|pid| pending_new_pids.contains(pid));
+        *pending_new_pids = new_pids;
+        has_stable_new && elapsed >= churn_cooldown
+    }
 }
 
 #[expect(
@@ -618,7 +682,7 @@ fn recorder_loop(
             continue;
         }
 
-        let current_sig = plan_signature(&planned);
+        let current_snapshot = SessionSnapshot::from_targets(&planned);
         let mut by_preset: BTreeMap<u8, (Preset, Vec<PlannedTarget>)> = BTreeMap::new();
         for t in planned {
             by_preset
@@ -685,10 +749,14 @@ fn recorder_loop(
             let watch_limits = limits.clone();
             let watch_base_preset = record.preset;
             let watch_base_unit = record.time_unit;
-            let watch_sig = current_sig.clone();
+            let watch_snapshot = current_snapshot.clone();
+            let churn_cooldown =
+                Duration::from_millis(record.chunk_ms.saturating_mul(3).max(15_000));
 
             let build_ids_ref = &build_ids;
             scope.spawn(move || {
+                let session_started = std::time::Instant::now();
+                let mut pending_new_pids = BTreeSet::new();
                 while !stop.load(Ordering::Relaxed)
                     && !watcher_done.load(Ordering::Relaxed)
                     && !sess_stop_watch.load(Ordering::Relaxed)
@@ -713,6 +781,7 @@ fn recorder_loop(
                         )
                     };
                     let now_check = unix_now_ns();
+                    let excluded = rescanned.excluded_pids;
                     let next_plan: Vec<PlannedTarget> = rescanned
                         .selected
                         .into_iter()
@@ -733,7 +802,13 @@ fn recorder_loop(
                             }
                         })
                         .collect();
-                    if plan_signature(&next_plan) != watch_sig {
+                    if watch_snapshot.should_restart(
+                        &next_plan,
+                        &excluded,
+                        &mut pending_new_pids,
+                        session_started.elapsed(),
+                        churn_cooldown,
+                    ) {
                         sess_stop_watch.store(true, Ordering::SeqCst);
                         break;
                     }

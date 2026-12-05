@@ -27,7 +27,7 @@ test("brushing Over Time zooms in, and picking a machine filters to it", async (
   const fleet = await recordingFleet(page, auth);
   try {
     await openFleet(page, auth.origin, fleet.org, fleet.hostname);
-    await expect(page.getByText(`peak host (${fleet.hostname})`)).toBeVisible();
+    await expect(page.getByText(fleet.hostname).first()).toBeVisible();
 
     const chart = page.getByRole("application", { name: "Fleet over time" });
     const box = await chart.boundingBox();
@@ -112,7 +112,7 @@ test("Compare shows the change against the baseline", async ({ page, auth }) => 
       /\+[1-9][\d.]* pts$/u,
     );
     await page.getByRole("tab", { name: "Breakdown" }).click();
-    await expect(page.getByRole("list", { name: "Time by service.version" })).toContainText("pts");
+    await expect(page.getByRole("list", { name: "Time by service.name" })).toContainText("pts");
   } finally {
     await fleet.stop();
   }

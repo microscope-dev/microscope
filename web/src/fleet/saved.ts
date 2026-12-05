@@ -62,6 +62,7 @@ const session = record({
   id: num,
   orgId: num,
   projectId: nullable(num),
+  captureId: optional(nullable(num)),
   ownerUsername: str,
   isOwner: bool,
   name: nullable(str),

@@ -117,7 +117,10 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
             ? `Revoked ${ago(props.detail.revoked_at, Date.now())}`
             : `Last seen ${ago(props.detail.last_seen_at, Date.now())}`}
         </span>
-        <a class={styles.tab} href={profilesHref(props.detail.org_id, props.detail.hostname)}>
+        <a
+          class={styles.actionLink}
+          href={profilesHref(props.detail.org_id, props.detail.hostname)}
+        >
           View profiles
         </a>
         <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>

@@ -55,7 +55,7 @@ export const PRESETS: readonly [Preset, ...Preset[]] = [
 ];
 
 /** The breakdown's dimension until someone picks another. */
-export const DEFAULT_BREAKDOWN = "service.version";
+export const DEFAULT_BREAKDOWN = "service.name";
 
 export const VIEW = {
   layout: layoutParam(CODES, PRESETS[0].layout),

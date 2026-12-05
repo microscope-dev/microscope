@@ -158,12 +158,30 @@
 
 .table {
   display: flex;
-  height: min(60vh, 520px);
-  min-height: 200px;
+  height: var(--table-height, min(60vh, 520px));
+  min-height: 112px;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--bg-surface);
   overflow: hidden;
+}
+
+.actionLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-h);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.actionLink:hover {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .state {

@@ -31,10 +31,10 @@ export function useLeaveWhenSignedIn(next: () => string): () => Promise<void> {
   const session = useSession();
   const navigate = useNavigate();
   createEffect(
-    () => session.account(),
-    (account) => {
+    () => [session.account(), next()] as const,
+    ([account, target]) => {
       if (account) {
-        navigate(next(), { replace: true });
+        navigate(target, { replace: true });
       }
     },
   );

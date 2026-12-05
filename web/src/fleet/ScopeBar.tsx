@@ -84,6 +84,20 @@ export function describeScope(scope: Scope): string {
   return `${describeRange(scope.range)}${where.length > 0 ? ` where ${where.join(" and ")}` : ""}${compared}`;
 }
 
+const PRIORITY_DIMENSIONS = [
+  "service.name",
+  "microscope.project",
+  "host.name",
+  "deployment.environment",
+  "service.version",
+  "process.name",
+];
+
+function dimensionRank(key: string): number {
+  const idx = PRIORITY_DIMENSIONS.indexOf(key);
+  return idx === -1 ? PRIORITY_DIMENSIONS.length : idx;
+}
+
 /** Every dimension services has seen in the window, with its values. */
 function choicesOf(dimensions: FleetDimensions | null): [string, string[]][] {
   const merged = new Map<string, Set<string>>();
@@ -98,7 +112,7 @@ function choicesOf(dimensions: FleetDimensions | null): [string, string[]][] {
   }
   return [...merged.entries()]
     .map(([key, values]): [string, string[]] => [key, [...values].toSorted()])
-    .toSorted(([a], [b]) => a.localeCompare(b));
+    .toSorted(([a], [b]) => dimensionRank(a) - dimensionRank(b) || a.localeCompare(b));
 }
 
 /** Closes the popover a control sits in and gives focus back to its button. */
@@ -129,15 +143,31 @@ function AddFilter(props: {
   const label = (key: string, each: string) =>
     key === "service.version" ? (props.dimensions?.versions[each] ?? each) : each;
 
-  const submit = (event: SubmitEvent) => {
-    event.preventDefault();
+  const filteredValues = () => {
+    const q = value().trim().toLowerCase();
+    const all = values();
+    const matched =
+      q === ""
+        ? all
+        : all.filter(
+            (each) =>
+              each.toLowerCase().includes(q) || label(dimension(), each).toLowerCase().includes(q),
+          );
+    return matched.slice(0, 12);
+  };
+
+  const applyValue = (chosen: string, inside: Element) => {
     const key = dimension().trim();
-    const chosen = value().trim();
     if (key !== "" && chosen !== "") {
       props.onAdd(key, chosen);
       setValue("");
-      closePopover(event.currentTarget as HTMLFormElement);
+      closePopover(inside);
     }
+  };
+
+  const submit = (event: SubmitEvent) => {
+    event.preventDefault();
+    applyValue(value().trim(), event.currentTarget as HTMLFormElement);
   };
 
   return (
@@ -170,6 +200,7 @@ function AddFilter(props: {
           type="text"
           list={listId}
           value={value()}
+          placeholder={dimension() === FN ? "e.g. malloc" : "Pick or type a value"}
           autocomplete="off"
           onInput={(event) => setValue(event.currentTarget.value)}
         />
@@ -178,6 +209,21 @@ function AddFilter(props: {
             {(each) => <option value={each}>{label(dimension(), each)}</option>}
           </For>
         </datalist>
+        <Show when={dimension() !== FN && filteredValues().length > 0}>
+          <div class={styles.suggestions} role="group" aria-label="Suggested values">
+            <For each={filteredValues()}>
+              {(each) => (
+                <button
+                  type="button"
+                  class={styles.suggestion}
+                  onClick={(event) => applyValue(each, event.currentTarget)}
+                >
+                  {label(dimension(), each)}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <Button type="submit" variant="primary">
           Add
         </Button>

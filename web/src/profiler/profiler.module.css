@@ -155,6 +155,12 @@
   white-space: nowrap;
 }
 
+.treeMod {
+  margin-left: var(--space-2);
+  color: var(--ink-muted);
+  font-size: 0.9em;
+}
+
 .treeNum {
   flex: none;
   min-width: 7ch;

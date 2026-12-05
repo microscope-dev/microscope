@@ -100,7 +100,7 @@ export function TopBar(props: TopBarProps) {
 
       <a href="/app" class={styles.brand}>
         <span class={styles.mark} aria-hidden="true">
-          μ
+          µ
         </span>
         <span class={styles.wideText}>Microscope</span>
       </a>

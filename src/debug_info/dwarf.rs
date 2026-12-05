@@ -1227,13 +1227,30 @@ fn load_debug_info_kind(
     drop((separate, supplementary, rejected));
     let tables = read.seal()?;
     let phase = crate::span!("cache.write");
-    let unkept = cache
-        .put(key, &tables)
-        .err()
-        .map(|error| crate::cache::unwritten(path, &error));
-
+    let (image, unkept) = cache_and_map(cache, key, path, tables);
     drop(phase);
-    Ok((built(tables, unkept)?, outcome))
+    Ok((
+        bind(&binding, image, unkept).map_err(DwarfError::Binding)?,
+        outcome,
+    ))
+}
+
+fn cache_and_map(
+    cache: &crate::cache::ImageCache,
+    key: crate::cache::Key,
+    path: &Path,
+    tables: crate::image::Image,
+) -> (Arc<crate::image::Image>, Option<crate::cache::Unkept>) {
+    match cache.put(key, &tables) {
+        Ok(()) => match cache.get(key) {
+            crate::cache::Lookup::Hit { image, .. } => (image, None),
+            _ => (Arc::new(tables), None),
+        },
+        Err(error) => (
+            Arc::new(tables),
+            Some(crate::cache::unwritten(path, &error)),
+        ),
+    }
 }
 
 fn read_debug_info(

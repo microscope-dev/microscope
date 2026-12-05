@@ -205,7 +205,9 @@ export function Table<Row>(props: TableProps<Row>) {
   return (
     <div class={styles.wrap}>
       <div class={styles.toolbar}>
-        <span class={styles.count}>{`${count().toLocaleString()} rows`}</span>
+        <span class={styles.count}>
+          {count() === 1 ? "1 row" : `${count().toLocaleString()} rows`}
+        </span>
         <Button variant="ghost" onClick={() => copy(true)}>
           Copy CSV
         </Button>

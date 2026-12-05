@@ -299,6 +299,7 @@ function Debugger(props: DebuggerProps) {
     copy(link, "View-only link copied").catch(() => {});
   };
 
+  const detach = untrack(() => props.detach);
   const menus: WorkspaceMenu[] = [
     {
       label: "File",
@@ -337,7 +338,7 @@ function Debugger(props: DebuggerProps) {
         ),
         control("restart", "Restart", "Ctrl+Shift+F5", session.can.restart, session.run.restart),
         control("stop", "Stop", "Shift+F5", session.can.stop, session.run.stop),
-        ...(props.detach
+        ...(detach
           ? [
               {
                 kind: "item" as const,
@@ -347,7 +348,7 @@ function Debugger(props: DebuggerProps) {
                 get disabled() {
                   return connection.state().kind === "closed";
                 },
-                run: props.detach,
+                run: detach,
               },
             ]
           : []),

@@ -1,4 +1,4 @@
-import { createEffect, createSignal, flush } from "solid-js";
+import { createEffect, createSignal, flush, untrack } from "solid-js";
 
 import { isRecord } from "../api";
 import { toast } from "../ui/Toast";
@@ -344,7 +344,7 @@ export function createDebugSession(connection: Connection) {
   };
 
   const request = (command: string, args?: unknown, options?: RequestOptions): Promise<Reply> => {
-    const transport = connection.transport();
+    const transport = untrack(connection.transport);
     if (!transport) {
       return Promise.reject(new DebuggerError("closed", "not connected to the debug session"));
     }

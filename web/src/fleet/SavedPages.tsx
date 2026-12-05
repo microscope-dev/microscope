@@ -4,6 +4,7 @@ import { createSignal, onSettled, Show } from "solid-js";
 
 import { ApiError } from "../api";
 import { isStatus } from "../auth/errors";
+import { profilerCapture } from "../links";
 import { fetchOrgs, type Org } from "../orgs/api";
 import { SignedIn } from "../orgs/Frame";
 import { AppPage } from "../pages/Placeholder";
@@ -146,6 +147,14 @@ const canUnpin = (session: Session, orgs: readonly Org[]) =>
   orgs.some((each) => each.id === session.orgId && each.role === "owner") ||
   urlOrg(orgs, session.orgId) === 0;
 
+function CaptureRedirect(props: { id: number }) {
+  const navigate = useNavigate();
+  onSettled(() => {
+    navigate(profilerCapture(props.id), { replace: true });
+  });
+  return <LoadingState label="Opening capture…" />;
+}
+
 function SessionView(props: { id: number }) {
   const state = createLoad(
     () => props.id,
@@ -158,16 +167,23 @@ function SessionView(props: { id: number }) {
     <Show when={ready(state())} fallback={<Refused what="session" state={state()} />}>
       {(found) => (
         <Show when={!found().session.locked} fallback={<Locked what="session" />}>
-          <Opened
-            scope={found().session.scope}
-            layout={found().session.layout}
-            org={urlOrg(found().orgs, found().session.orgId)}
-            saved={{
-              kind: "session",
-              session: found().session,
-              canUnpin: canUnpin(found().session, found().orgs),
-            }}
-          />
+          <Show
+            when={found().session.captureId ?? null}
+            fallback={
+              <Opened
+                scope={found().session.scope}
+                layout={found().session.layout}
+                org={urlOrg(found().orgs, found().session.orgId)}
+                saved={{
+                  kind: "session",
+                  session: found().session,
+                  canUnpin: canUnpin(found().session, found().orgs),
+                }}
+              />
+            }
+          >
+            {(captureId) => <CaptureRedirect id={captureId()} />}
+          </Show>
         </Show>
       )}
     </Show>

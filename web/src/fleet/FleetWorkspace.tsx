@@ -1,4 +1,4 @@
-import { createMemo } from "solid-js";
+import { createMemo, untrack } from "solid-js";
 
 import { createDock, definePanes, DockView } from "../dock/Dock";
 import { activate, open } from "../dock/layout";
@@ -41,7 +41,7 @@ const copyLink = () => {
  * dashboard or session opens the same workspace with its own name and controls.
  */
 export function FleetWorkspace(props: { saved?: Saved }) {
-  const saved = props.saved ?? { kind: "live" };
+  const saved: Saved = untrack(() => props.saved ?? { kind: "live" });
   const [query, setQuery] = useQuery(SCOPE);
   const [view, setView] = useQuery(VIEW);
   const live = createLive(

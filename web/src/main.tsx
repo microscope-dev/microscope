@@ -1,7 +1,7 @@
-import "@fontsource/ibm-plex-sans/400.css";
-import "@fontsource/ibm-plex-sans/600.css";
-import "@fontsource/ibm-plex-sans/700.css";
-import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/ibm-plex-sans/latin-400.css";
+import "@fontsource/ibm-plex-sans/latin-600.css";
+import "@fontsource/ibm-plex-sans/latin-700.css";
+import "@fontsource/jetbrains-mono/latin-400.css";
 import "./styles/palette.css";
 import "./styles/semantic.css";
 import "./styles/density.css";
