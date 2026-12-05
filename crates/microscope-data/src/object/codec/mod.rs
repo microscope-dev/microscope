@@ -180,13 +180,12 @@ fn decompress_cow_budgeted<'a>(
     stored: &'a [u8],
     expected_len: usize,
     budget: &DecodeBudget,
-) -> Result<Cow<'a, [u8]>, ObjectError> {
+) -> Result<(Cow<'a, [u8]>, usize), ObjectError> {
     if expected_len > MAX_PAGE_RAW_BYTES {
         return Err(ObjectError::Limit(
             "decompressed frame exceeds maximum size",
         ));
     }
-    budget.take(expected_len)?;
 
     match codec {
         Codec::Raw => {
@@ -195,16 +194,24 @@ fn decompress_cow_budgeted<'a>(
                     "raw frame length disagrees with uncompressed_len".into(),
                 ));
             }
-            Ok(Cow::Borrowed(stored))
+            Ok((Cow::Borrowed(stored), 0))
         }
         Codec::Zstd => {
-            let out = zstd::decompress(stored, expected_len)?;
+            budget.take(expected_len)?;
+            let out = match zstd::decompress(stored, expected_len) {
+                Ok(v) => v,
+                Err(e) => {
+                    budget.release(expected_len);
+                    return Err(e);
+                }
+            };
             if out.len() != expected_len {
+                budget.release(expected_len);
                 return Err(ObjectError::Layout(
                     "zstd frame length disagrees with uncompressed_len".into(),
                 ));
             }
-            Ok(Cow::Owned(out))
+            Ok((Cow::Owned(out), expected_len))
         }
     }
 }
@@ -215,7 +222,11 @@ pub fn decompress_exact_budgeted(
     expected_len: usize,
     budget: &DecodeBudget,
 ) -> Result<Vec<u8>, ObjectError> {
-    decompress_cow_budgeted(codec, stored, expected_len, budget).map(Cow::into_owned)
+    let (cow, charged) = decompress_cow_budgeted(codec, stored, expected_len, budget)?;
+    if charged == 0 {
+        budget.take(expected_len)?;
+    }
+    Ok(cow.into_owned())
 }
 
 struct PendingColumn {
@@ -609,6 +620,10 @@ impl SectionWriter {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "assembles frame descriptors and optionally compresses page payloads in one pass"
+)]
 fn encode_page_frames(
     frames: &[PendingFrame],
     zstd_level: i32,
@@ -630,14 +645,28 @@ fn encode_page_frames(
     let mut total_uncompressed = 0_usize;
 
     for frame in non_empty {
-        let mut raw_buf = Vec::new();
+        let payloads_len: usize = frame
+            .columns
+            .iter()
+            .filter(|c| c.coding != Coding::Constant)
+            .map(|c| c.payload.len())
+            .sum();
+        let bypass_len_est: usize = frame
+            .columns
+            .iter()
+            .filter(|c| c.coding == Coding::Binned2b)
+            .map(|c| c.bypass.len())
+            .sum();
+        let mut raw_buf = Vec::with_capacity(
+            16 + frame.groups.len() * GROUP_ENTRY_LEN + frame.columns.len() * 16 + payloads_len,
+        );
         write_varint(frame.groups.len() as u64, &mut raw_buf);
         raw_buf.extend_from_slice(frame.groups.as_bytes());
         write_varint(frame.columns.len() as u64, &mut raw_buf);
 
         // `bypass_buf` holds high-entropy `Binned2b` mantissa bits verbatim
         // outside zstd, avoiding wasted compression work on incompressible bits.
-        let mut bypass_buf = Vec::new();
+        let mut bypass_buf = Vec::with_capacity(bypass_len_est);
         for col in &frame.columns {
             let enc_group = if col.group == WHOLE_SECTION_GROUP {
                 0_u64
@@ -671,18 +700,39 @@ fn encode_page_frames(
                 "encoded frame exceeds maximum page size",
             ));
         }
-        let (codec, stored) = compress_stream(&raw_buf, zstd_level)?;
         total_uncompressed = total_uncompressed
             .checked_add(raw_buf.len())
             .and_then(|n| n.checked_add(bypass_buf.len()))
             .ok_or(ObjectError::Limit("page uncompressed size overflow"))?;
 
-        out.push(codec as u8);
-        write_varint(stored.len() as u64, &mut out);
-        write_varint(raw_buf.len() as u64, &mut out);
-        write_varint(bypass_buf.len() as u64, &mut out);
-        out.extend_from_slice(&stored);
-        out.extend_from_slice(&bypass_buf);
+        if zstd_level == 0 || raw_buf.len() < 32 {
+            out.reserve(32 + raw_buf.len() + bypass_buf.len());
+            out.push(Codec::Raw as u8);
+            write_varint(raw_buf.len() as u64, &mut out);
+            write_varint(raw_buf.len() as u64, &mut out);
+            write_varint(bypass_buf.len() as u64, &mut out);
+            out.extend_from_slice(&raw_buf);
+            out.extend_from_slice(&bypass_buf);
+        } else {
+            zstd::with_compressed(&raw_buf, zstd_level, |compressed| {
+                if compressed.len() < raw_buf.len() {
+                    out.reserve(32 + compressed.len() + bypass_buf.len());
+                    out.push(Codec::Zstd as u8);
+                    write_varint(compressed.len() as u64, &mut out);
+                    write_varint(raw_buf.len() as u64, &mut out);
+                    write_varint(bypass_buf.len() as u64, &mut out);
+                    out.extend_from_slice(compressed);
+                } else {
+                    out.reserve(32 + raw_buf.len() + bypass_buf.len());
+                    out.push(Codec::Raw as u8);
+                    write_varint(raw_buf.len() as u64, &mut out);
+                    write_varint(raw_buf.len() as u64, &mut out);
+                    write_varint(bypass_buf.len() as u64, &mut out);
+                    out.extend_from_slice(&raw_buf);
+                }
+                out.extend_from_slice(&bypass_buf);
+            })?;
+        }
     }
 
     let total_uncompressed_u32 = u32::try_from(total_uncompressed)
@@ -699,7 +749,7 @@ pub struct DecodedColumn<'a> {
     pub bypass: &'a [u8],
 }
 
-impl DecodedColumn<'_> {
+impl<'a> DecodedColumn<'a> {
     pub fn decode_u64(
         &self,
         count: usize,
@@ -819,7 +869,7 @@ impl DecodedColumn<'_> {
                 Ok(out)
             }
             _ => {
-                let vals = self.decode_u64(count, budget)?;
+                let vals = self.decode_u64(count, None)?;
                 vals.into_iter()
                     .map(|v| {
                         u32::try_from(v)
@@ -891,13 +941,654 @@ impl DecodedColumn<'_> {
                 Ok(out)
             }
             _ => {
-                let vals = self.decode_u64(count, budget)?;
+                let vals = self.decode_u64(count, None)?;
                 vals.into_iter()
                     .map(|v| {
                         u8::try_from(v)
                             .map_err(|_| ObjectError::Layout("column value exceeds u8".into()))
                     })
                     .collect()
+            }
+        }
+    }
+
+    /// Creates a zero-allocation streaming cursor over this column's `u64` values.
+    ///
+    /// When `apply_delta` is true, `Coding::VarintDelta` is delta-decoded on the fly;
+    /// when false, raw encoded integers are yielded (used for time columns whose delta
+    /// anchor is `SectionReader::base_time`).
+    #[expect(
+        clippy::too_many_lines,
+        reason = "initializes streaming column cursor for every supported Coding variant"
+    )]
+    pub fn cursor(self, count: usize, apply_delta: bool) -> Result<ColumnCursor<'a>, ObjectError> {
+        if count > MAX_TOTAL_ROWS {
+            return Err(ObjectError::Limit("row count exceeds limit"));
+        }
+        match self.coding {
+            Coding::Constant => Ok(ColumnCursor::Constant {
+                value: self.constant_val,
+                remaining: count,
+            }),
+            Coding::VarintPlain | Coding::VarintDeltaByKey | Coding::VarintRelative => {
+                if count > self.data.len() {
+                    return Err(ObjectError::Truncated);
+                }
+                Ok(ColumnCursor::VarintPlain {
+                    data: self.data,
+                    at: 0,
+                    remaining: count,
+                })
+            }
+            Coding::VarintDelta => {
+                if count > self.data.len() {
+                    return Err(ObjectError::Truncated);
+                }
+                if apply_delta {
+                    Ok(ColumnCursor::VarintDelta {
+                        data: self.data,
+                        at: 0,
+                        prev: 0,
+                        remaining: count,
+                    })
+                } else {
+                    Ok(ColumnCursor::VarintPlain {
+                        data: self.data,
+                        at: 0,
+                        remaining: count,
+                    })
+                }
+            }
+            Coding::DictVarint => {
+                let mut at = 0_usize;
+                let dict_len = usize::try_from(read_varint(self.data, &mut at)?)
+                    .map_err(|_| ObjectError::Limit("dictionary size overflow"))?;
+                if dict_len > MAX_TOTAL_ROWS {
+                    return Err(ObjectError::Limit("dictionary exceeds limit"));
+                }
+                if dict_len > self.data.len().saturating_sub(at) {
+                    return Err(ObjectError::Truncated);
+                }
+                let mut dict = Vec::with_capacity(dict_len);
+                for _ in 0..dict_len {
+                    dict.push(read_varint(self.data, &mut at)?);
+                }
+                if count > self.data.len().saturating_sub(at) {
+                    return Err(ObjectError::Truncated);
+                }
+                Ok(ColumnCursor::DictVarint {
+                    dict,
+                    data: self.data,
+                    at,
+                    remaining: count,
+                })
+            }
+            Coding::Binned2b => {
+                if self.data.len() != count {
+                    return Err(ObjectError::Layout(
+                        "binned-2b class stream length disagrees with row count".into(),
+                    ));
+                }
+                Ok(ColumnCursor::Binned2b {
+                    classes: self.data,
+                    mantissa: self.bypass,
+                    idx: 0,
+                    at: 0,
+                    acc: 0,
+                    bits: 0,
+                })
+            }
+            Coding::NonZeroBitmap => {
+                let bitmap_len = count.div_ceil(8);
+                if self.data.len() < bitmap_len {
+                    return Err(ObjectError::Truncated);
+                }
+                let bitmap = &self.data[..bitmap_len];
+                let rem = count & 7;
+                if rem != 0
+                    && let Some(&last) = bitmap.last()
+                    && (last >> rem) != 0
+                {
+                    return Err(ObjectError::Layout(
+                        "non-zero padding bits in nonzero bitmap".into(),
+                    ));
+                }
+                let set_bits: usize = bitmap.iter().map(|b| b.count_ones() as usize).sum();
+                if set_bits > self.data.len().saturating_sub(bitmap_len) {
+                    return Err(ObjectError::Truncated);
+                }
+                Ok(ColumnCursor::NonZeroBitmap {
+                    bitmap,
+                    data: self.data,
+                    at: bitmap_len,
+                    idx: 0,
+                    count,
+                })
+            }
+            _ => Err(ObjectError::Layout(format!(
+                "unexpected coding {:?} for streaming u64 column",
+                self.coding
+            ))),
+        }
+    }
+}
+
+pub enum ColumnCursor<'a> {
+    Constant {
+        value: u64,
+        remaining: usize,
+    },
+    VarintPlain {
+        data: &'a [u8],
+        at: usize,
+        remaining: usize,
+    },
+    VarintDelta {
+        data: &'a [u8],
+        at: usize,
+        prev: u64,
+        remaining: usize,
+    },
+    DictVarint {
+        dict: Vec<u64>,
+        data: &'a [u8],
+        at: usize,
+        remaining: usize,
+    },
+    Binned2b {
+        classes: &'a [u8],
+        mantissa: &'a [u8],
+        idx: usize,
+        at: usize,
+        acc: u128,
+        bits: u32,
+    },
+    NonZeroBitmap {
+        bitmap: &'a [u8],
+        data: &'a [u8],
+        at: usize,
+        idx: usize,
+        count: usize,
+    },
+}
+
+impl ColumnCursor<'_> {
+    #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::too_many_lines,
+        reason = "binned-2b masked low bits fit in u64 and inline dispatch avoids per-element virtual calls"
+    )]
+    pub fn next_u64(&mut self) -> Result<u64, ObjectError> {
+        match self {
+            Self::Constant { value, remaining } => {
+                *remaining = remaining.saturating_sub(1);
+                Ok(*value)
+            }
+            Self::VarintPlain {
+                data,
+                at,
+                remaining,
+            } => {
+                *remaining = remaining.saturating_sub(1);
+                read_varint(data, at)
+            }
+            Self::VarintDelta {
+                data,
+                at,
+                prev,
+                remaining,
+            } => {
+                *remaining = remaining.saturating_sub(1);
+                let raw = read_varint(data, at)?;
+                let value = (*prev).wrapping_add(zigzag_decode(raw).cast_unsigned());
+                *prev = value;
+                Ok(value)
+            }
+            Self::DictVarint {
+                dict,
+                data,
+                at,
+                remaining,
+            } => {
+                *remaining = remaining.saturating_sub(1);
+                let idx = usize::try_from(read_varint(data, at)?)
+                    .map_err(|_| ObjectError::Layout("dictionary index overflow".into()))?;
+                dict.get(idx)
+                    .copied()
+                    .ok_or_else(|| ObjectError::Layout("dictionary index out of bounds".into()))
+            }
+            Self::Binned2b {
+                classes,
+                mantissa,
+                idx,
+                at,
+                acc,
+                bits,
+            } => {
+                let cls = *classes.get(*idx).ok_or(ObjectError::Truncated)?;
+                *idx += 1;
+                if cls < 4 {
+                    return Ok(u64::from(cls));
+                }
+                let width = u32::from(cls >> 2) + 2;
+                if !(3..=64).contains(&width) {
+                    return Err(ObjectError::Layout(format!(
+                        "invalid binned-2b bit width {width}"
+                    )));
+                }
+                let top2 = u64::from(cls & 0x3);
+                let rem = width - 3;
+                let low = if rem == 0 {
+                    0_u64
+                } else {
+                    if *bits < rem {
+                        if let Some(chunk) = mantissa.get(*at..*at + 8)
+                            && *bits <= 64
+                        {
+                            let word = u64::from_le_bytes([
+                                chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5],
+                                chunk[6], chunk[7],
+                            ]);
+                            *acc |= u128::from(word) << *bits;
+                            *bits += 64;
+                            *at += 8;
+                        } else {
+                            while *bits < rem {
+                                let byte = *mantissa.get(*at).ok_or(ObjectError::Truncated)?;
+                                *at += 1;
+                                *acc |= u128::from(byte) << *bits;
+                                *bits += 8;
+                            }
+                        }
+                    }
+                    let mask = (1_u64 << rem) - 1;
+                    let val = (*acc as u64) & mask;
+                    *acc >>= rem;
+                    *bits -= rem;
+                    val
+                };
+                Ok(((4_u64 | top2) << rem) | low)
+            }
+            Self::NonZeroBitmap {
+                bitmap,
+                data,
+                at,
+                idx,
+                count,
+            } => {
+                let i = *idx;
+                if i >= *count {
+                    return Err(ObjectError::Truncated);
+                }
+                *idx = i + 1;
+                let byte = bitmap.get(i >> 3).copied().unwrap_or(0);
+                if (byte >> (i & 7)) & 1 != 0 {
+                    read_varint(data, at)
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn next_u32(&mut self) -> Result<u32, ObjectError> {
+        let v = self.next_u64()?;
+        u32::try_from(v).map_err(|_| ObjectError::Layout("column value exceeds u32".into()))
+    }
+
+    #[inline]
+    pub fn next_u8(&mut self) -> Result<u8, ObjectError> {
+        let v = self.next_u64()?;
+        u8::try_from(v).map_err(|_| ObjectError::Layout("column value exceeds u8".into()))
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::too_many_lines,
+        reason = "binned-2b masked low bits fit in u64 and batched dispatch hoists codec matching out of row loops"
+    )]
+    pub fn fill_u64(&mut self, out: &mut [u64]) -> Result<(), ObjectError> {
+        let n = out.len();
+        if n == 0 {
+            return Ok(());
+        }
+        match self {
+            Self::Constant { value, remaining } => {
+                if n > *remaining {
+                    return Err(ObjectError::Truncated);
+                }
+                out.fill(*value);
+                *remaining -= n;
+                Ok(())
+            }
+            Self::VarintPlain {
+                data,
+                at,
+                remaining,
+            } => {
+                if n > *remaining {
+                    return Err(ObjectError::Truncated);
+                }
+                let mut pos = *at;
+                for slot in out.iter_mut() {
+                    *slot = read_varint(data, &mut pos)?;
+                }
+                *at = pos;
+                *remaining -= n;
+                Ok(())
+            }
+            Self::VarintDelta {
+                data,
+                at,
+                prev,
+                remaining,
+            } => {
+                if n > *remaining {
+                    return Err(ObjectError::Truncated);
+                }
+                let mut pos = *at;
+                let mut p = *prev;
+                for slot in out.iter_mut() {
+                    let raw = read_varint(data, &mut pos)?;
+                    p = p.wrapping_add(zigzag_decode(raw).cast_unsigned());
+                    *slot = p;
+                }
+                *at = pos;
+                *prev = p;
+                *remaining -= n;
+                Ok(())
+            }
+            Self::DictVarint {
+                dict,
+                data,
+                at,
+                remaining,
+            } => {
+                if n > *remaining {
+                    return Err(ObjectError::Truncated);
+                }
+                let mut pos = *at;
+                let table = dict.as_slice();
+                for slot in out.iter_mut() {
+                    let idx = usize::try_from(read_varint(data, &mut pos)?)
+                        .map_err(|_| ObjectError::Layout("dictionary index overflow".into()))?;
+                    *slot = *table.get(idx).ok_or_else(|| {
+                        ObjectError::Layout("dictionary index out of bounds".into())
+                    })?;
+                }
+                *at = pos;
+                *remaining -= n;
+                Ok(())
+            }
+            Self::Binned2b {
+                classes,
+                mantissa,
+                idx,
+                at,
+                acc,
+                bits,
+            } => {
+                let Some(cls_slice) = classes.get(*idx..*idx + n) else {
+                    return Err(ObjectError::Truncated);
+                };
+                let mut pos = *at;
+                let mut a = *acc;
+                let mut b = *bits;
+                for (slot, &cls) in out.iter_mut().zip(cls_slice) {
+                    if cls < 4 {
+                        *slot = u64::from(cls);
+                        continue;
+                    }
+                    let width = u32::from(cls >> 2) + 2;
+                    if !(3..=64).contains(&width) {
+                        return Err(ObjectError::Layout(format!(
+                            "invalid binned-2b bit width {width}"
+                        )));
+                    }
+                    let top2 = u64::from(cls & 0x3);
+                    let rem = width - 3;
+                    let low = if rem == 0 {
+                        0_u64
+                    } else {
+                        if b < rem {
+                            if let Some(chunk) = mantissa.get(pos..pos + 8)
+                                && b <= 64
+                            {
+                                let word = u64::from_le_bytes([
+                                    chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5],
+                                    chunk[6], chunk[7],
+                                ]);
+                                a |= u128::from(word) << b;
+                                b += 64;
+                                pos += 8;
+                            } else {
+                                while b < rem {
+                                    let byte = *mantissa.get(pos).ok_or(ObjectError::Truncated)?;
+                                    pos += 1;
+                                    a |= u128::from(byte) << b;
+                                    b += 8;
+                                }
+                            }
+                        }
+                        let mask = (1_u64 << rem) - 1;
+                        let val = (a as u64) & mask;
+                        a >>= rem;
+                        b -= rem;
+                        val
+                    };
+                    *slot = ((4_u64 | top2) << rem) | low;
+                }
+                *idx += n;
+                *at = pos;
+                *acc = a;
+                *bits = b;
+                Ok(())
+            }
+            Self::NonZeroBitmap {
+                bitmap,
+                data,
+                at,
+                idx,
+                count,
+            } => {
+                if *idx + n > *count {
+                    return Err(ObjectError::Truncated);
+                }
+                let mut pos = *at;
+                let base = *idx;
+                for (j, slot) in out.iter_mut().enumerate() {
+                    let i = base + j;
+                    let byte = bitmap.get(i >> 3).copied().unwrap_or(0);
+                    *slot = if (byte >> (i & 7)) & 1 != 0 {
+                        read_varint(data, &mut pos)?
+                    } else {
+                        0
+                    };
+                }
+                *idx = base + n;
+                *at = pos;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn fill_u32(&mut self, out: &mut [u32]) -> Result<(), ObjectError> {
+        let n = out.len();
+        if n == 0 {
+            return Ok(());
+        }
+        match self {
+            Self::Constant { value, remaining } => {
+                if n > *remaining {
+                    return Err(ObjectError::Truncated);
+                }
+                let v = u32::try_from(*value)
+                    .map_err(|_| ObjectError::Layout("column value exceeds u32".into()))?;
+                out.fill(v);
+                *remaining -= n;
+                Ok(())
+            }
+            Self::VarintPlain {
+                data,
+                at,
+                remaining,
+            } => {
+                if n > *remaining {
+                    return Err(ObjectError::Truncated);
+                }
+                let mut pos = *at;
+                for slot in out.iter_mut() {
+                    let v = read_varint(data, &mut pos)?;
+                    *slot = u32::try_from(v)
+                        .map_err(|_| ObjectError::Layout("column value exceeds u32".into()))?;
+                }
+                *at = pos;
+                *remaining -= n;
+                Ok(())
+            }
+            Self::VarintDelta {
+                data,
+                at,
+                prev,
+                remaining,
+            } => {
+                if n > *remaining {
+                    return Err(ObjectError::Truncated);
+                }
+                let mut pos = *at;
+                let mut p = *prev;
+                for slot in out.iter_mut() {
+                    let raw = read_varint(data, &mut pos)?;
+                    p = p.wrapping_add(zigzag_decode(raw).cast_unsigned());
+                    *slot = u32::try_from(p)
+                        .map_err(|_| ObjectError::Layout("column value exceeds u32".into()))?;
+                }
+                *at = pos;
+                *prev = p;
+                *remaining -= n;
+                Ok(())
+            }
+            _ => {
+                for slot in out.iter_mut() {
+                    *slot = self.next_u32()?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub fn fill_u8(&mut self, out: &mut [u8]) -> Result<(), ObjectError> {
+        let n = out.len();
+        if n == 0 {
+            return Ok(());
+        }
+        if let Self::Constant { value, remaining } = self {
+            if n > *remaining {
+                return Err(ObjectError::Truncated);
+            }
+            let v = u8::try_from(*value)
+                .map_err(|_| ObjectError::Layout("column value exceeds u8".into()))?;
+            out.fill(v);
+            *remaining -= n;
+            return Ok(());
+        }
+        for slot in out.iter_mut() {
+            *slot = self.next_u8()?;
+        }
+        Ok(())
+    }
+
+    pub fn finish(self) -> Result<(), ObjectError> {
+        match self {
+            Self::Constant { remaining, .. } => {
+                if remaining != 0 {
+                    return Err(ObjectError::Layout("unconsumed constant column".into()));
+                }
+                Ok(())
+            }
+            Self::VarintPlain {
+                data,
+                at,
+                remaining,
+            }
+            | Self::VarintDelta {
+                data,
+                at,
+                remaining,
+                ..
+            } => {
+                if remaining != 0 || at != data.len() {
+                    return Err(ObjectError::Layout(
+                        "trailing bytes in varint column".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::DictVarint {
+                data,
+                at,
+                remaining,
+                ..
+            } => {
+                if remaining != 0 || at != data.len() {
+                    return Err(ObjectError::Layout(
+                        "trailing bytes in dictionary column".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::Binned2b {
+                classes,
+                mantissa,
+                idx,
+                mut at,
+                mut acc,
+                mut bits,
+            } => {
+                if idx != classes.len() {
+                    return Err(ObjectError::Layout(
+                        "unconsumed binned-2b class entries".into(),
+                    ));
+                }
+                let extra_bytes = (bits / 8) as usize;
+                if extra_bytes > 0 {
+                    let kept_bits = bits - (bits / 8) * 8;
+                    if (acc >> kept_bits) != 0 {
+                        return Err(ObjectError::Layout(
+                            "trailing bytes or non-zero padding in binned-2b mantissa".into(),
+                        ));
+                    }
+                    let rem_mask = if kept_bits == 0 {
+                        0
+                    } else {
+                        (1_u128 << kept_bits) - 1
+                    };
+                    acc &= rem_mask;
+                    bits = kept_bits;
+                    at = at.saturating_sub(extra_bytes);
+                }
+                if at != mantissa.len() || (bits > 0 && acc != 0) {
+                    return Err(ObjectError::Layout(
+                        "trailing bytes or non-zero padding in binned-2b mantissa".into(),
+                    ));
+                }
+                Ok(())
+            }
+            Self::NonZeroBitmap {
+                data,
+                at,
+                idx,
+                count,
+                ..
+            } => {
+                if idx != count || at != data.len() {
+                    return Err(ObjectError::Layout(
+                        "trailing bytes in nonzero bitmap column".into(),
+                    ));
+                }
+                Ok(())
             }
         }
     }
@@ -998,6 +1689,17 @@ pub struct PageReader<'a> {
     bypass_frames: Vec<&'a [u8]>,
     columns: ColumnMap,
     budget: Option<&'a DecodeBudget>,
+    charged_bytes: usize,
+}
+
+impl Drop for PageReader<'_> {
+    fn drop(&mut self) {
+        if self.charged_bytes > 0
+            && let Some(budget) = self.budget
+        {
+            budget.release(self.charged_bytes);
+        }
+    }
 }
 
 impl<'a> PageReader<'a> {
@@ -1041,6 +1743,35 @@ impl<'a> PageReader<'a> {
 }
 
 #[derive(Debug)]
+enum SectionPages<'a> {
+    Single([PageEntry; 1], &'a [u8]),
+    Many(Vec<PageEntry>, Vec<&'a [u8]>),
+}
+
+impl<'a> SectionPages<'a> {
+    const fn len(&self) -> usize {
+        match self {
+            Self::Single(_, _) => 1,
+            Self::Many(entries, _) => entries.len(),
+        }
+    }
+
+    fn entries(&self) -> &[PageEntry] {
+        match self {
+            Self::Single(entry, _) => entry,
+            Self::Many(entries, _) => entries,
+        }
+    }
+
+    fn get_slice(&self, index: usize) -> Option<&'a [u8]> {
+        match self {
+            Self::Single(_, slice) => (index == 0).then_some(*slice),
+            Self::Many(_, slices) => slices.get(index).copied(),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct SectionReader<'a, 'b> {
     pub kind: SectionKind,
     pub version: u8,
@@ -1048,8 +1779,7 @@ pub struct SectionReader<'a, 'b> {
     pub rows: u32,
     pub uncompressed_len: u32,
     pub base_time: i64,
-    pages: Vec<PageEntry>,
-    page_slices: Vec<&'a [u8]>,
+    pages: SectionPages<'a>,
     budget: Option<&'b DecodeBudget>,
 }
 
@@ -1146,8 +1876,7 @@ impl<'a, 'b> SectionReader<'a, 'b> {
                 rows,
                 uncompressed_len: header.uncompressed_len.get(),
                 base_time: header.base_time.get(),
-                pages: vec![entry],
-                page_slices: vec![payload],
+                pages: SectionPages::Single([entry], payload),
                 budget,
             });
         }
@@ -1207,15 +1936,14 @@ impl<'a, 'b> SectionReader<'a, 'b> {
             rows,
             uncompressed_len: header.uncompressed_len.get(),
             base_time: header.base_time.get(),
-            pages: entries.to_vec(),
-            page_slices,
+            pages: SectionPages::Many(entries.to_vec(), page_slices),
             budget,
         })
     }
 
     #[must_use]
     pub fn page_entry(&self, index: usize) -> Option<&PageEntry> {
-        self.pages.get(index)
+        self.pages.entries().get(index)
     }
 
     #[must_use]
@@ -1225,12 +1953,13 @@ impl<'a, 'b> SectionReader<'a, 'b> {
 
     #[must_use]
     pub fn pages(&self) -> &[PageEntry] {
-        &self.pages
+        self.pages.entries()
     }
 
     #[must_use]
     pub fn pages_overlapping(&self, query_min: i64, query_max: i64) -> Vec<usize> {
         self.pages
+            .entries()
             .iter()
             .enumerate()
             .filter_map(|(idx, p)| {
@@ -1261,6 +1990,10 @@ impl<'a, 'b> SectionReader<'a, 'b> {
         Ok(page)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "validates page frame headers, enforces decode budget, and decompresses requested frames"
+    )]
     pub fn read_page_frames(
         &self,
         page_index: usize,
@@ -1268,11 +2001,12 @@ impl<'a, 'b> SectionReader<'a, 'b> {
     ) -> Result<PageReader<'_>, ObjectError> {
         let entry = self
             .pages
+            .entries()
             .get(page_index)
             .ok_or_else(|| ObjectError::Layout(format!("page {page_index} out of bounds")))?;
-        let slice = *self
-            .page_slices
-            .get(page_index)
+        let slice = self
+            .pages
+            .get_slice(page_index)
             .ok_or_else(|| ObjectError::Layout(format!("page {page_index} out of bounds")))?;
 
         let local_budget = DecodeBudget::new(MAX_PAGE_RAW_BYTES);
@@ -1291,6 +2025,7 @@ impl<'a, 'b> SectionReader<'a, 'b> {
         let mut bypass_frames: Vec<&[u8]> = Vec::with_capacity(frames_to_decode);
         let mut columns = ColumnMap::new();
         let mut total_uncomp = 0_usize;
+        let mut charged_bytes = 0_usize;
 
         for frame_idx in 0..frame_count {
             let codec_raw = *slice.get(at).ok_or(ObjectError::Truncated)?;
@@ -1327,21 +2062,46 @@ impl<'a, 'b> SectionReader<'a, 'b> {
             }
 
             if bypass_len > MAX_PAGE_RAW_BYTES {
+                if charged_bytes > 0 {
+                    budget.release(charged_bytes);
+                }
                 return Err(ObjectError::Limit("bypass stream exceeds maximum size"));
             }
-            budget.take(bypass_len)?;
-            let raw = decompress_cow_budgeted(codec, stored_bytes, uncomp_len, budget)?;
-            decode_frame_into(frame_idx, &raw, bypass_bytes, &mut groups, &mut columns)?;
+            let (raw, frame_charged) =
+                match decompress_cow_budgeted(codec, stored_bytes, uncomp_len, budget) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if charged_bytes > 0 {
+                            budget.release(charged_bytes);
+                        }
+                        return Err(e);
+                    }
+                };
+            charged_bytes = charged_bytes.saturating_add(frame_charged);
+            if let Err(e) =
+                decode_frame_into(frame_idx, &raw, bypass_bytes, &mut groups, &mut columns)
+            {
+                if charged_bytes > 0 {
+                    budget.release(charged_bytes);
+                }
+                return Err(e);
+            }
             raw_frames.push(raw);
             bypass_frames.push(bypass_bytes);
         }
 
         if at != slice.len() {
+            if charged_bytes > 0 {
+                budget.release(charged_bytes);
+            }
             return Err(ObjectError::Layout(
                 "trailing bytes after page frames".into(),
             ));
         }
         if total_uncomp != entry.uncompressed_len.get() as usize {
+            if charged_bytes > 0 {
+                budget.release(charged_bytes);
+            }
             return Err(ObjectError::Layout(
                 "page uncompressed_len disagrees with frame headers".into(),
             ));
@@ -1354,6 +2114,11 @@ impl<'a, 'b> SectionReader<'a, 'b> {
             bypass_frames,
             columns,
             budget: self.budget,
+            charged_bytes: if self.budget.is_some() {
+                charged_bytes
+            } else {
+                0
+            },
         })
     }
 

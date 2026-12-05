@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use foldhash::HashMap;
 use serde_json::Value;
 
 use crate::analysis::{
     ChosenZones, DiffCost, Granularity, KeyKind, Keys, Lanes, Look, Query, Side, Source, Transform,
-    ZoneBlock, ZoneScope, density_lanes, diff_costs, diff_trees, kernel_active_threads,
-    kernel_lanes, off_cpu, off_cpu_lanes, plot_series, sites_named, zone_blocks,
-    zone_stats as analyze_zone_stats,
+    ZoneScope, density_lanes, diff_costs, diff_trees, kernel_active_threads, kernel_lanes, off_cpu,
+    off_cpu_lanes, plot_series, sites_named, zone_blocks, zone_stats as analyze_zone_stats,
 };
 use crate::capture::Capture;
 use crate::capture::records::{AccountKind, FrameKind, GapReason, MarkerKind, NONE, Truncation};
@@ -204,11 +204,25 @@ fn zone_scope(
     })
 }
 
-fn resolve_base_view(
-    view: &CaptureView,
+enum BaseTarget<'a> {
+    Same(&'a CaptureView),
+    Other(Arc<CaptureView>),
+}
+
+impl BaseTarget<'_> {
+    fn as_view(&self) -> &CaptureView {
+        match self {
+            Self::Same(view) => view,
+            Self::Other(arc) => arc,
+        }
+    }
+}
+
+fn resolve_base_view<'a>(
+    view: &'a CaptureView,
     query: &ProfileQuery,
     base_lookup: Option<BaseLookup<'_>>,
-) -> Result<Option<(Arc<CaptureView>, ProfileQuery)>, ViewError> {
+) -> Result<Option<(BaseTarget<'a>, ProfileQuery)>, ViewError> {
     let Some(base) = &query.base else {
         return Ok(None);
     };
@@ -236,19 +250,45 @@ fn resolve_base_view(
     }
 
     let target = if same_profile {
-        Arc::new(CaptureView::new(
-            Arc::clone(&view.capture),
-            view.id.clone(),
-            view.name.clone(),
-            view.file.clone(),
-        ))
+        BaseTarget::Same(view)
     } else {
-        base_lookup
-            .and_then(|lookup| lookup(&base.profile))
-            .ok_or_else(|| ViewError::Invalid(format!("no profile {}", base.profile)))?
+        BaseTarget::Other(
+            base_lookup
+                .and_then(|lookup| lookup(&base.profile))
+                .ok_or_else(|| ViewError::Invalid(format!("no profile {}", base.profile)))?,
+        )
     };
 
     Ok(Some((target, of_base)))
+}
+
+fn summary_label_keys(capture: &Capture) -> Vec<String> {
+    let mut keys: BTreeSet<&str> = BTreeSet::new();
+    let has_label_sites = capture
+        .sites
+        .iter()
+        .any(|s| s.kind == microscope_probes::abi::SITE_LABEL);
+    if has_label_sites {
+        for range in &capture.zone_ranges {
+            for zone in capture.range_zones(range) {
+                let site = capture.site(zone.site.get());
+                if site.kind == microscope_probes::abi::SITE_LABEL {
+                    keys.insert(capture.string(site.name.get()));
+                }
+            }
+        }
+    }
+    for task in &capture.tasks {
+        if task.labels.get() == NONE {
+            continue;
+        }
+        for line in capture.string(task.labels.get()).lines() {
+            if let Some((key, _)) = line.split_once('=') {
+                keys.insert(key);
+            }
+        }
+    }
+    keys.into_iter().map(str::to_owned).collect()
 }
 
 pub(super) fn summary(view: &CaptureView) -> ProfileSummary {
@@ -266,14 +306,7 @@ pub(super) fn summary(view: &CaptureView) -> ProfileSummary {
         .map(|wait| wait.weight.get())
         .sum();
 
-    let keys = Keys::new(capture, Granularity::Function);
-    let mut label_keys: Vec<String> = keys
-        .labels()
-        .iter()
-        .filter(|(_, value)| value.is_none())
-        .map(|(key, _)| (*key).to_owned())
-        .collect();
-    label_keys.sort();
+    let label_keys = summary_label_keys(capture);
 
     ProfileSummary {
         id: view.id.clone(),
@@ -297,7 +330,7 @@ pub(super) fn summary(view: &CaptureView) -> ProfileSummary {
         recorder_loading: capture.account(AccountKind::RecorderLoading as u32),
         behind: paused(capture, GapReason::Behind, start),
         budget_changes: markers(capture, MarkerKind::Budget, start),
-        tasks: tasks(capture, &keys),
+        tasks: tasks(capture),
         interpreted: capture
             .frames
             .iter()
@@ -409,7 +442,26 @@ fn markers(capture: &Capture, kind: MarkerKind, start: i64) -> Vec<ProfileMarker
         .collect()
 }
 
-fn tasks(capture: &Capture, keys: &Keys<'_>) -> Vec<ProfileTask> {
+fn task_display_name(capture: &Capture, row: u32) -> String {
+    let task = capture.task(row);
+    let name = format!(
+        "{} {}",
+        capture.string(task.runtime.get()),
+        task.number.get()
+    );
+    match task.labels.get() {
+        NONE => name,
+        labels => {
+            let labels: Vec<&str> = capture.string(labels).lines().collect();
+            format!("{name} {{{}}}", labels.join(", "))
+        }
+    }
+}
+
+fn tasks(capture: &Capture) -> Vec<ProfileTask> {
+    if capture.tasks.is_empty() {
+        return Vec::new();
+    }
     let mut weights = vec![(0_u64, 0_u64); capture.tasks.len()];
     for sample in &capture.samples {
         if let Some(weight) = weights.get_mut(sample.task.get() as usize) {
@@ -429,45 +481,67 @@ fn tasks(capture: &Capture, keys: &Keys<'_>) -> Vec<ProfileTask> {
             let row = u32::try_from(row).unwrap_or(u32::MAX);
             ProfileTask {
                 row,
-                name: keys.name(keys.group(row)),
+                name: task_display_name(capture, row),
                 weight,
                 waited,
             }
         })
         .collect();
-    out.sort_by(|a, b| (b.weight, b.waited, a.row).cmp(&(a.weight, a.waited, b.row)));
+    out.sort_unstable_by(|a, b| (b.weight, b.waited, a.row).cmp(&(a.weight, a.waited, b.row)));
     out
 }
 
-fn zone_sites(capture: &Capture) -> Vec<ProfileZoneSite> {
-    let mut sites: Vec<ProfileZoneSite> = Vec::new();
-    for zone in &capture.zones {
-        let site = capture.site(zone.site.get());
-        let name = capture.string(site.name.get());
-        let label = site.kind == microscope_probes::abi::SITE_LABEL;
-        let position = sites
-            .iter()
-            .position(|known| known.name == name && known.label == label)
-            .unwrap_or_else(|| {
-                sites.push(ProfileZoneSite {
-                    name: name.to_owned(),
-                    label,
-                    count: 0,
-                    total: 0,
-                    longest: 0,
-                    flagged: 0,
-                });
-                sites.len() - 1
-            });
+#[derive(Clone, Copy, Default)]
+struct SiteAcc {
+    count: u64,
+    total: u64,
+    longest: u64,
+    flagged: u64,
+}
 
-        let length = u64::try_from(zone.end.get() - zone.start.get()).unwrap_or(0);
-        let Some(entry) = sites.get_mut(position) else {
+fn zone_sites(capture: &Capture) -> Vec<ProfileZoneSite> {
+    if capture.zones.is_empty() {
+        return Vec::new();
+    }
+    let mut per_site = vec![SiteAcc::default(); capture.sites.len()];
+    for zone in &capture.zones {
+        let Some(entry) = per_site.get_mut(zone.site.get() as usize) else {
             continue;
         };
+        let length = u64::try_from(zone.end.get() - zone.start.get()).unwrap_or(0);
         entry.count += 1;
         entry.total += length;
         entry.longest = entry.longest.max(length);
         entry.flagged += u64::from(zone.flags.get() != 0);
+    }
+
+    let mut by_key: HashMap<(&str, bool), usize> = HashMap::default();
+    let mut sites: Vec<ProfileZoneSite> = Vec::new();
+    for (site_idx, acc) in per_site.into_iter().enumerate() {
+        if acc.count == 0 {
+            continue;
+        }
+        let site = &capture.sites[site_idx];
+        let name = capture.string(site.name.get());
+        let label = site.kind == microscope_probes::abi::SITE_LABEL;
+        if let Some(&pos) = by_key.get(&(name, label)) {
+            let entry = &mut sites[pos];
+            entry.count += acc.count;
+            entry.total += acc.total;
+            entry.longest = entry.longest.max(acc.longest);
+            entry.flagged += acc.flagged;
+        } else {
+            let pos = sites.len();
+            by_key.insert((name, label), pos);
+            sites.push(ProfileZoneSite {
+                name: name.to_owned(),
+                label,
+                count: acc.count,
+                total: acc.total,
+                longest: acc.longest,
+                flagged: acc.flagged,
+            });
+        }
     }
 
     sites.sort_by(|a, b| (b.total, &a.name).cmp(&(a.total, &b.name)));
@@ -484,59 +558,61 @@ pub(super) fn tree(
     base_lookup: Option<BaseLookup<'_>>,
 ) -> Result<(Value, Vec<u8>), ViewError> {
     let gran = granularity(query.granularity);
-    let keys = Keys::new(&view.capture, gran);
+    let keys = view.keys(gran);
     let tree = keys.aggregate(&resolve_view(view, &keys, query)?);
     let base = resolve_base_view(view, query, base_lookup)?;
-    let base_keys = base
-        .as_ref()
-        .map(|(base, _)| Keys::new(&base.capture, gran));
-    let mut bytes = Vec::new();
-    let (nodes, base_weight, keys) =
-        if let (Some((base, of_base)), Some(base_keys)) = (&base, &base_keys) {
-            let base_tree = base_keys.aggregate(&resolve_base(&base.capture, base_keys, of_base)?);
-            let diff = {
-                let _span = crate::span!("web diff tree");
-                diff_trees((&keys, &tree), (base_keys, &base_tree))
-            };
-            let mut named = Named::with_base(&keys, base_keys);
-            let columns = [&diff.own, &diff.total, &diff.base_own, &diff.base_total];
-
-            for weights in &columns[..2] {
-                put_weights(&mut bytes, weights);
-            }
-
-            for (key, side) in diff.key.iter().zip(&diff.side) {
-                bytes.extend_from_slice(&named.index_on(*side, *key).to_le_bytes());
-            }
-
-            for depth in &diff.depth {
-                bytes.extend_from_slice(&depth.to_le_bytes());
-            }
-
-            for weights in &columns[2..] {
-                put_weights(&mut bytes, weights);
-            }
-
-            let weight = ProfileBaseWeight {
-                weight: base_tree.weight,
-                samples: base_tree.samples,
-            };
-
-            (diff.len(), Some(weight), named.keys)
-        } else {
-            let mut named = Named::new(&keys);
-            put_weights(&mut bytes, &tree.own);
-            put_weights(&mut bytes, &tree.total);
-            for key in &tree.key {
-                bytes.extend_from_slice(&named.index(*key).to_le_bytes());
-            }
-
-            for depth in &tree.depth {
-                bytes.extend_from_slice(&depth.to_le_bytes());
-            }
-
-            (tree.len(), None, named.keys)
+    let base_keys = base.as_ref().map(|(base, _)| base.as_view().keys(gran));
+    let mut bytes;
+    let (nodes, base_weight, keys) = if let (Some((base, of_base)), Some(base_keys)) =
+        (&base, &base_keys)
+    {
+        let base_view = base.as_view();
+        let base_tree = base_keys.aggregate(&resolve_base(&base_view.capture, base_keys, of_base)?);
+        let diff = {
+            let _span = crate::span!("web diff tree");
+            diff_trees((&keys, &tree), (base_keys, &base_tree))
         };
+        bytes = Vec::with_capacity(diff.len().saturating_mul(40));
+        let mut named = Named::with_base(&keys, base_keys);
+        let columns = [&diff.own, &diff.total, &diff.base_own, &diff.base_total];
+
+        for weights in &columns[..2] {
+            put_weights(&mut bytes, weights);
+        }
+
+        for (key, side) in diff.key.iter().zip(&diff.side) {
+            bytes.extend_from_slice(&named.index_on(*side, *key).to_le_bytes());
+        }
+
+        for depth in &diff.depth {
+            bytes.extend_from_slice(&depth.to_le_bytes());
+        }
+
+        for weights in &columns[2..] {
+            put_weights(&mut bytes, weights);
+        }
+
+        let weight = ProfileBaseWeight {
+            weight: base_tree.weight,
+            samples: base_tree.samples,
+        };
+
+        (diff.len(), Some(weight), named.keys)
+    } else {
+        bytes = Vec::with_capacity(tree.len().saturating_mul(24));
+        let mut named = Named::new(&keys);
+        put_weights(&mut bytes, &tree.own);
+        put_weights(&mut bytes, &tree.total);
+        for key in &tree.key {
+            bytes.extend_from_slice(&named.index(*key).to_le_bytes());
+        }
+
+        for depth in &tree.depth {
+            bytes.extend_from_slice(&depth.to_le_bytes());
+        }
+
+        (tree.len(), None, named.keys)
+    };
 
     let answer = ProfileTree {
         nodes: u32::try_from(nodes).unwrap_or(u32::MAX),
@@ -555,7 +631,7 @@ pub(super) fn functions(
     base_lookup: Option<BaseLookup<'_>>,
 ) -> Result<ProfileFunctions, ViewError> {
     let gran = granularity(query.granularity);
-    let keys = Keys::new(&view.capture, gran);
+    let keys = view.keys(gran);
     let costs = keys.functions(&resolve_view(view, &keys, query)?);
     let Some((base, of_base)) = resolve_base_view(view, query, base_lookup)? else {
         let mut named = Named::new(&keys);
@@ -578,8 +654,9 @@ pub(super) fn functions(
         });
     };
 
-    let base_keys = Keys::new(&base.capture, gran);
-    let base_costs = base_keys.functions(&resolve_base(&base.capture, &base_keys, &of_base)?);
+    let base_view = base.as_view();
+    let base_keys = base_view.keys(gran);
+    let base_costs = base_keys.functions(&resolve_base(&base_view.capture, &base_keys, &of_base)?);
     let diff_span = crate::span!("web diff functions");
     let mut diff = diff_costs((&keys, &costs), (&base_keys, &base_costs));
 
@@ -644,7 +721,7 @@ pub(super) fn timeline(
     opts: AnswerOptions<'_>,
 ) -> Result<ProfileTimeline, ViewError> {
     let capture = &view.capture;
-    let keys = Keys::new(capture, granularity(timeline.query.granularity));
+    let keys = view.keys(granularity(timeline.query.granularity));
     let mut resolved = resolve_view(view, &keys, &timeline.query)?;
     let (start, end) = capture.span();
     let range = resolved
@@ -659,7 +736,18 @@ pub(super) fn timeline(
         Lanes::Threads
     };
 
-    if opts.max_timeline_lanes.is_some() || opts.max_timeline_cells.is_some() {
+    let max_possible_lanes = if by_task {
+        capture.tasks.len().saturating_add(1)
+    } else {
+        capture.threads.len()
+    };
+    let exceeds_lane_cap = opts
+        .max_timeline_lanes
+        .is_some_and(|max_lanes| max_possible_lanes > max_lanes);
+    let exceeds_cell_cap = opts
+        .max_timeline_cells
+        .is_some_and(|max_cells| max_possible_lanes.saturating_mul(buckets) > max_cells);
+    if exceeds_lane_cap || exceeds_cell_cap {
         let active_lanes =
             count_active_timeline_lanes(capture, &keys, &resolved, buckets, by_task, of);
         if let Some(max_lanes) = opts.max_timeline_lanes
@@ -735,11 +823,9 @@ pub(super) fn lines(
     plain.transforms.clear();
     plain.base = None;
     plain.syscall_leaves = false;
-    let keys = Keys::new(&view.capture, granularity(plain.granularity));
-    let selected = resolve_view(view, &keys, &plain)?;
-
+    let line_keys = view.keys(Granularity::Line);
+    let selected = resolve_view(view, &line_keys, &plain)?;
     let capture = &view.capture;
-    let line_keys = Keys::new(capture, Granularity::Line);
     let costs = line_keys.functions(&Query {
         transforms: Vec::new(),
         ..selected
@@ -887,7 +973,7 @@ pub(super) fn zones(
         chosen,
     );
     let mut names: Vec<String> = Vec::new();
-    let mut indices: BTreeMap<(u32, u32), u32> = BTreeMap::new();
+    let mut indices: HashMap<(u32, u32), u32> = HashMap::default();
     let mut name = |site: u32, value: u32| {
         *indices.entry((site, value)).or_insert_with(|| {
             names.push(zone_name(capture, site, value));
@@ -896,38 +982,38 @@ pub(super) fn zones(
     };
 
     let mut bytes = Vec::with_capacity(blocks.len() * 64);
-    let times: [&dyn Fn(&ZoneBlock) -> i64; 5] = [
-        &|block| block.start - start,
-        &|block| block.end - start,
-        &|block| block.covered,
-        &|block| block.blocked,
-        &|block| block.preempted,
-    ];
-    for column in times {
-        for block in &blocks {
-            bytes.extend_from_slice(&exact_time(column(block)).to_le_bytes());
-        }
+    for block in &blocks {
+        bytes.extend_from_slice(&exact_time(block.start - start).to_le_bytes());
     }
-
-    let columns: [&dyn Fn(&ZoneBlock) -> u32; 2] = [&|block| block.thread, &|block| block.depth];
-    for column in columns {
-        for block in &blocks {
-            bytes.extend_from_slice(&column(block).to_le_bytes());
-        }
+    for block in &blocks {
+        bytes.extend_from_slice(&exact_time(block.end - start).to_le_bytes());
     }
-
+    for block in &blocks {
+        bytes.extend_from_slice(&exact_time(block.covered).to_le_bytes());
+    }
+    for block in &blocks {
+        bytes.extend_from_slice(&exact_time(block.blocked).to_le_bytes());
+    }
+    for block in &blocks {
+        bytes.extend_from_slice(&exact_time(block.preempted).to_le_bytes());
+    }
+    for block in &blocks {
+        bytes.extend_from_slice(&block.thread.to_le_bytes());
+    }
+    for block in &blocks {
+        bytes.extend_from_slice(&block.depth.to_le_bytes());
+    }
     for block in &blocks {
         bytes.extend_from_slice(&name(block.site, block.value).to_le_bytes());
     }
-
-    let columns: [&dyn Fn(&ZoneBlock) -> u32; 3] =
-        [&|block| block.count, &|block| block.flags, &|block| {
-            u32::from(block.chosen)
-        }];
-    for column in columns {
-        for block in &blocks {
-            bytes.extend_from_slice(&column(block).to_le_bytes());
-        }
+    for block in &blocks {
+        bytes.extend_from_slice(&block.count.to_le_bytes());
+    }
+    for block in &blocks {
+        bytes.extend_from_slice(&block.flags.to_le_bytes());
+    }
+    for block in &blocks {
+        bytes.extend_from_slice(&u32::from(block.chosen).to_le_bytes());
     }
 
     let marks = capture
@@ -1050,37 +1136,48 @@ pub(super) fn zone_stats(capture: &Capture, query: &ProfileZoneStatsQuery) -> Pr
 struct Named<'a, 'k> {
     keys_of: &'a Keys<'k>,
     base_of: Option<&'a Keys<'k>>,
-    indices: BTreeMap<(bool, u32), u32>,
+    cur_indices: Vec<u32>,
+    base_indices: Vec<u32>,
     keys: Vec<ProfileKey>,
 }
 
 impl<'a, 'k> Named<'a, 'k> {
-    const fn new(keys_of: &'a Keys<'k>) -> Self {
+    fn new(keys_of: &'a Keys<'k>) -> Self {
         Self {
             keys_of,
             base_of: None,
-            indices: BTreeMap::new(),
+            cur_indices: vec![NONE; keys_of.count()],
+            base_indices: Vec::new(),
             keys: Vec::new(),
         }
     }
 
-    const fn with_base(keys_of: &'a Keys<'k>, base_of: &'a Keys<'k>) -> Self {
+    fn with_base(keys_of: &'a Keys<'k>, base_of: &'a Keys<'k>) -> Self {
         Self {
             keys_of,
             base_of: Some(base_of),
-            indices: BTreeMap::new(),
+            cur_indices: vec![NONE; keys_of.count()],
+            base_indices: vec![NONE; base_of.count()],
             keys: Vec::new(),
         }
     }
 
+    #[inline]
     fn index(&mut self, key: u32) -> u32 {
         self.index_on(Side::Current, key)
     }
 
     fn index_on(&mut self, side: Side, key: u32) -> u32 {
-        let from_base = side == Side::Base;
-        if let Some(index) = self.indices.get(&(from_base, key)) {
-            return *index;
+        let from_base = side == Side::Base && self.base_of.is_some();
+        let table = if from_base {
+            &mut self.base_indices
+        } else {
+            &mut self.cur_indices
+        };
+        if let Some(&existing) = table.get(key as usize)
+            && existing != NONE
+        {
+            return existing;
         }
 
         let keys = match (side, self.base_of) {
@@ -1106,7 +1203,9 @@ impl<'a, 'k> Named<'a, 'k> {
             file: location.map(|(file, _)| file.to_owned()),
             line: location.map(|(_, line)| line),
         });
-        self.indices.insert((from_base, key), index);
+        if let Some(slot) = table.get_mut(key as usize) {
+            *slot = index;
+        }
         index
     }
 }

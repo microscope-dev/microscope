@@ -748,6 +748,7 @@ fn paged_off_cpu_and_syscalls_round_trip_beyond_single_page() {
     let core_only = sys_reader.read_page_frames(0, 1).expect("read core frame");
     assert!(core_only.column(0, 0).is_ok());
     assert!(core_only.column(1, 0).is_err());
+    drop(core_only);
 
     let mut writer = ObjectWriter::new(ObjectKind::Capture, ObjectLevel::None, 1, 1);
     writer

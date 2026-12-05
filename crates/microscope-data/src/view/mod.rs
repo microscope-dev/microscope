@@ -63,6 +63,7 @@ pub struct CaptureView {
     pub(crate) name: String,
     pub(crate) capture: Arc<Capture>,
     pub(crate) file: Option<protocol::ProfileFile>,
+    keys: [OnceLock<crate::analysis::keys::KeysIndex>; 4],
     syscalls: OnceLock<Arc<syscalls::Trace>>,
     inspection: OnceLock<Value>,
 }
@@ -80,9 +81,22 @@ impl CaptureView {
             name,
             capture,
             file,
+            keys: [const { OnceLock::new() }; 4],
             syscalls: OnceLock::new(),
             inspection: OnceLock::new(),
         }
+    }
+
+    pub(crate) fn keys(&self, gran: crate::analysis::Granularity) -> crate::analysis::Keys<'_> {
+        let slot = match gran {
+            crate::analysis::Granularity::Function => 0,
+            crate::analysis::Granularity::PhysicalFunction => 1,
+            crate::analysis::Granularity::Line => 2,
+            crate::analysis::Granularity::Address => 3,
+        };
+        let index = self.keys[slot]
+            .get_or_init(|| crate::analysis::keys::KeysIndex::new(&self.capture, gran));
+        crate::analysis::Keys::from_index(&self.capture, index)
     }
 
     #[must_use]
@@ -94,8 +108,7 @@ impl CaptureView {
         &self,
         query: &protocol::ProfileQuery,
     ) -> Result<crate::analysis::Query, ViewError> {
-        let keys =
-            crate::analysis::Keys::new(&self.capture, profile::granularity(query.granularity));
+        let keys = self.keys(profile::granularity(query.granularity));
         profile::resolve_view(self, &keys, query)
     }
 

@@ -1,6 +1,8 @@
+use std::borrow::Cow;
+
 use super::super::codec::{
     Coding, DecodeBudget, WHOLE_SECTION_GROUP, decode_sparse_histograms, decode_words,
-    delta_by_key_decode_u64, delta_decode_i64, zigzag_decode,
+    delta_by_key_decode_u64_in_place, delta_decode_i64, zigzag_decode,
 };
 use super::super::{MAX_TOTAL_ROWS, ObjectError, SectionKind};
 use super::decode::{charge_rows, open_table_section};
@@ -40,6 +42,7 @@ pub(super) fn decode_syscalls(
     let total = reader.rows as usize;
     charge_rows::<Syscall>(&reader, total)?;
     let mut syscalls = Vec::with_capacity(total);
+    let mut delta_scratch: Vec<u64> = Vec::new();
 
     for page_idx in 0..reader.page_count() {
         let page = reader.read_page(page_idx)?;
@@ -58,7 +61,7 @@ pub(super) fn decode_syscalls(
             ));
         }
 
-        let order = read_u64_col(&page, WHOLE_SECTION_GROUP, 0, row_count)?;
+        let order = read_u32_col(&page, WHOLE_SECTION_GROUP, 0, row_count)?;
         let exit_deltas = read_u64_col(&page, WHOLE_SECTION_GROUP, 1, row_count)?;
         let exit_units = delta_decode_i64(&exit_deltas, reader.base_time);
 
@@ -72,18 +75,14 @@ pub(super) fn decode_syscalls(
             }
 
             let dur_raw = read_u64_col(&page, group_id, 0, group_rows)?;
-            charge_rows::<i64>(&reader, group_rows)?;
             let durations: Vec<i64> = dur_raw.into_iter().map(zigzag_decode).collect();
             let threads = read_u32_col(&page, group_id, 1, group_rows)?;
-            let rets_raw = read_u64_col(&page, group_id, 2, group_rows)?;
-            charge_rows::<i64>(&reader, group_rows)?;
-            let rets: Vec<i64> = delta_by_key_decode_u64(&rets_raw, &threads)?
-                .into_iter()
-                .map(u64::cast_signed)
-                .collect();
-            let stacks_raw = read_u64_col(&page, group_id, 3, group_rows)?;
-            charge_rows::<u32>(&reader, group_rows)?;
-            let stacks: Vec<u32> = delta_by_key_decode_u64(&stacks_raw, &threads)?
+            let mut rets_u64 = read_u64_col(&page, group_id, 2, group_rows)?;
+            delta_by_key_decode_u64_in_place(&mut rets_u64, &threads, &mut delta_scratch)?;
+            let rets: Vec<i64> = rets_u64.into_iter().map(u64::cast_signed).collect();
+            let mut stacks_u64 = read_u64_col(&page, group_id, 3, group_rows)?;
+            delta_by_key_decode_u64_in_place(&mut stacks_u64, &threads, &mut delta_scratch)?;
+            let stacks: Vec<u32> = stacks_u64
                 .into_iter()
                 .map(|v| u32_from_u64(v, "syscall stack"))
                 .collect::<Result<Vec<_>, _>>()?;
@@ -99,9 +98,9 @@ pub(super) fn decode_syscalls(
             let mut args: [Option<Vec<u64>>; 6] = [None, None, None, None, None, None];
             for (slot, arg_idx) in args.iter_mut().zip(0_u8..6) {
                 if page.optional_column(group_id, 10 + arg_idx).is_some() {
-                    let raw = read_u64_col(&page, group_id, 10 + arg_idx, group_rows)?;
-                    charge_rows::<u64>(&reader, group_rows)?;
-                    *slot = Some(delta_by_key_decode_u64(&raw, &threads)?);
+                    let mut raw = read_u64_col(&page, group_id, 10 + arg_idx, group_rows)?;
+                    delta_by_key_decode_u64_in_place(&mut raw, &threads, &mut delta_scratch)?;
+                    *slot = Some(raw);
                 }
             }
 
@@ -121,9 +120,8 @@ pub(super) fn decode_syscalls(
             });
         }
 
-        for (row_idx, &gi_u64) in order.iter().enumerate() {
-            let gi = usize::try_from(gi_u64)
-                .map_err(|_| ObjectError::Layout("syscall order group overflow".into()))?;
+        for (row_idx, &gi_u32) in order.iter().enumerate() {
+            let gi = gi_u32 as usize;
             let group = groups.get_mut(gi).ok_or_else(|| {
                 ObjectError::Layout("syscall order refers to missing group".into())
             })?;
@@ -200,14 +198,14 @@ pub(super) fn decode_syscall_blobs(
     capture: &mut Capture,
     budget: &DecodeBudget,
 ) -> Result<(), ObjectError> {
-    struct DecodedBlobGroup {
+    struct DecodedBlobGroup<'a> {
         abi: u8,
         number: u16,
         argument: u8,
-        headers: Vec<u64>,
+        headers: Vec<u32>,
         wanted: Vec<u32>,
         lengths: Vec<u32>,
-        data: Vec<u8>,
+        data: Cow<'a, [u8]>,
         data_offset: usize,
         cursor: usize,
     }
@@ -257,10 +255,11 @@ pub(super) fn decode_syscall_blobs(
         }
 
         let call_counts = read_u32_col(&p, WHOLE_SECTION_GROUP, 0, expected_calls)?;
-        let order = read_u64_col(&p, WHOLE_SECTION_GROUP, 1, page_captures)?;
+        let order = read_u32_col(&p, WHOLE_SECTION_GROUP, 1, page_captures)?;
 
-        let mut groups: Vec<Option<DecodedBlobGroup>> = Vec::with_capacity(p.groups.len());
-        let mut note_blobs: Option<(Vec<u32>, Vec<u8>)> = None;
+        let mut groups: Vec<Option<DecodedBlobGroup<'_>>> = Vec::with_capacity(p.groups.len());
+        let mut note_blobs: Option<(Vec<u32>, &[u8])> = None;
+        let mut page_payload_bytes = page_captures.saturating_mul(12);
 
         for (gi, entry) in p.groups.iter().enumerate() {
             let g = u16::try_from(gi).map_err(|_| ObjectError::Limit("group index overflow"))?;
@@ -282,17 +281,17 @@ pub(super) fn decode_syscall_blobs(
                         "note blob data column must use Bytes coding".into(),
                     ));
                 }
-                let data = data_col.data.to_vec();
-                note_blobs = Some((lengths, data));
+                page_payload_bytes = page_payload_bytes.saturating_add(data_col.data.len());
+                note_blobs = Some((lengths, data_col.data));
                 groups.push(None);
                 continue;
             }
 
-            let headers = read_u64_col(&p, g, 0, m)?;
+            let headers = read_u32_col(&p, g, 0, m)?;
             let wanted = read_u32_col(&p, g, 1, m)?;
             let lengths = read_u32_col(&p, g, 2, m)?;
             let data_col = p.column(g, 3)?;
-            let data = match data_col.coding {
+            let data: Cow<'_, [u8]> = match data_col.coding {
                 Coding::Words => {
                     if m == 0 {
                         if !data_col.data.is_empty() {
@@ -300,7 +299,7 @@ pub(super) fn decode_syscall_blobs(
                                 "empty word-coded blob group has non-empty data".into(),
                             ));
                         }
-                        Vec::new()
+                        Cow::Borrowed(&[])
                     } else {
                         let stride = lengths.first().copied().unwrap_or(0) as usize;
                         if lengths.iter().any(|&l| l as usize != stride) {
@@ -309,16 +308,17 @@ pub(super) fn decode_syscall_blobs(
                             ));
                         }
                         r.charge(m.saturating_mul(stride))?;
-                        decode_words(data_col.data, m, stride)?
+                        Cow::Owned(decode_words(data_col.data, m, stride)?)
                     }
                 }
-                Coding::Bytes => data_col.data.to_vec(),
+                Coding::Bytes => Cow::Borrowed(data_col.data),
                 _ => {
                     return Err(ObjectError::Layout(
                         "unexpected coding for syscall blob bytes".into(),
                     ));
                 }
             };
+            page_payload_bytes = page_payload_bytes.saturating_add(data.len());
 
             groups.push(Some(DecodedBlobGroup {
                 abi: entry.abi,
@@ -333,6 +333,7 @@ pub(super) fn decode_syscall_blobs(
             }));
         }
 
+        blobs.reserve(page_payload_bytes);
         let mut order_pos = 0_usize;
         let mut retained_bytes = 0_usize;
         let call_slice = capture
@@ -351,12 +352,11 @@ pub(super) fn decode_syscall_blobs(
             let start = u32::try_from(blobs.len())
                 .map_err(|_| ObjectError::Limit("syscall_blobs exceeds u32"))?;
             for _ in 0..cap_count {
-                let &gi_u64 = order
+                let &gi_u32 = order
                     .get(order_pos)
                     .ok_or_else(|| ObjectError::Layout("blob order too short".into()))?;
                 order_pos += 1;
-                let gi = usize::try_from(gi_u64)
-                    .map_err(|_| ObjectError::Layout("blob group index overflow".into()))?;
+                let gi = gi_u32 as usize;
                 let group = groups.get_mut(gi).and_then(Option::as_mut).ok_or_else(|| {
                     ObjectError::Layout("blob order refers to missing group".into())
                 })?;

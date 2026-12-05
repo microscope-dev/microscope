@@ -9,13 +9,14 @@ mod encode_syscalls;
 
 pub use decode::{
     CheckedSymbols, FlameBundle, SharedSymbols, decode_event_bundle, decode_event_bundle_budgeted,
-    decode_event_bundle_lent, decode_flame_bundle, decode_flame_tables,
-    decode_flame_tables_budgeted, decode_tables, decode_tables_budgeted,
+    decode_event_bundle_lent, decode_event_bundle_lent_with_str_map, decode_flame_bundle,
+    decode_flame_tables, decode_flame_tables_budgeted, decode_tables, decode_tables_budgeted,
 };
 pub use encode_core::{
     SharedStringIndex, encode_event_bundle, encode_event_bundle_with_index, encode_tables,
 };
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use foldhash::HashMap;
@@ -25,9 +26,7 @@ use crate::capture::{Capture, CaptureBuilder};
 use crate::syscalls::specs;
 use crate::syscalls::{Abi, SyscallId};
 
-use super::codec::{
-    Coding, PageReader, SectionWriter, delta_decode_i64, encode_varints, relative_decode_i64,
-};
+use super::codec::{Coding, PageReader, SectionWriter, encode_varints};
 use super::{MAX_TOTAL_ROWS, ObjectError, TimeUnit};
 
 pub const TABLE_VERSION: u8 = 2;
@@ -271,6 +270,7 @@ impl StringEncodeMap {
     }
 }
 
+#[derive(Debug)]
 pub struct StringDecodeMap {
     offsets: Vec<u32>,
 }
@@ -614,7 +614,7 @@ fn add_u64_col(
         return writer.add_constant(group, col, first);
     }
     let encoded = encode_varints(values);
-    writer.add_column(group, col, coding, key, &encoded)
+    writer.add_column_owned(group, col, coding, key, encoded)
 }
 
 fn add_delta_u64_col(
@@ -679,8 +679,11 @@ fn read_string_col(
     count: usize,
     strings: &StringDecodeMap,
 ) -> Result<Vec<u32>, ObjectError> {
-    let codes = page.column(group, col)?.decode_u32(count, page.budget())?;
-    strings.decode_refs_u32(&codes)
+    let mut codes = page.column(group, col)?.decode_u32(count, page.budget())?;
+    for slot in &mut codes {
+        *slot = strings.decode_ref(u64::from(*slot))?;
+    }
+    Ok(codes)
 }
 
 fn read_time_col(
@@ -691,11 +694,40 @@ fn read_time_col(
     col: u8,
     count: usize,
 ) -> Result<Vec<i64>, ObjectError> {
-    let raw = page
-        .column(group, col)?
-        .decode_raw_u64(count, page.budget())?;
-    let units = delta_decode_i64(&raw, base_time);
-    Ok(units.into_iter().map(|u| time_unit.to_nanos(u)).collect())
+    if let Some(budget) = page.budget() {
+        budget.take(count.saturating_mul(size_of::<i64>()))?;
+    }
+    let mut cursor = page.column(group, col)?.cursor(count, false)?;
+    let mut out = Vec::with_capacity(count);
+    let mut prev = base_time;
+    match time_unit {
+        TimeUnit::Ns => {
+            for _ in 0..count {
+                let raw = cursor.next_u64()?;
+                let value = prev.wrapping_add(super::codec::zigzag_decode(raw));
+                out.push(value);
+                prev = value;
+            }
+        }
+        TimeUnit::Us => {
+            for _ in 0..count {
+                let raw = cursor.next_u64()?;
+                let value = prev.wrapping_add(super::codec::zigzag_decode(raw));
+                out.push(value.saturating_mul(1_000));
+                prev = value;
+            }
+        }
+        TimeUnit::Ms => {
+            for _ in 0..count {
+                let raw = cursor.next_u64()?;
+                let value = prev.wrapping_add(super::codec::zigzag_decode(raw));
+                out.push(value.saturating_mul(1_000_000));
+                prev = value;
+            }
+        }
+    }
+    cursor.finish()?;
+    Ok(out)
 }
 
 fn read_time_units_col(
@@ -705,10 +737,20 @@ fn read_time_units_col(
     col: u8,
     count: usize,
 ) -> Result<Vec<i64>, ObjectError> {
-    let raw = page
-        .column(group, col)?
-        .decode_raw_u64(count, page.budget())?;
-    Ok(delta_decode_i64(&raw, base_time))
+    if let Some(budget) = page.budget() {
+        budget.take(count.saturating_mul(size_of::<i64>()))?;
+    }
+    let mut cursor = page.column(group, col)?.cursor(count, false)?;
+    let mut out = Vec::with_capacity(count);
+    let mut prev = base_time;
+    for _ in 0..count {
+        let raw = cursor.next_u64()?;
+        let value = prev.wrapping_add(super::codec::zigzag_decode(raw));
+        out.push(value);
+        prev = value;
+    }
+    cursor.finish()?;
+    Ok(out)
 }
 
 fn read_relative_time_col(
@@ -718,17 +760,52 @@ fn read_relative_time_col(
     col: u8,
     anchors_units: &[i64],
 ) -> Result<Vec<i64>, ObjectError> {
-    let raw = page
-        .column(group, col)?
-        .decode_raw_u64(anchors_units.len(), page.budget())?;
-    let units = relative_decode_i64(&raw, anchors_units)?;
-    Ok(units.into_iter().map(|u| time_unit.to_nanos(u)).collect())
+    let count = anchors_units.len();
+    if let Some(budget) = page.budget() {
+        budget.take(count.saturating_mul(size_of::<i64>()))?;
+    }
+    let mut cursor = page.column(group, col)?.cursor(count, false)?;
+    let mut out = Vec::with_capacity(count);
+    match time_unit {
+        TimeUnit::Ns => {
+            for &anchor in anchors_units {
+                let raw = cursor.next_u64()?;
+                out.push(anchor.wrapping_add(super::codec::zigzag_decode(raw)));
+            }
+        }
+        TimeUnit::Us => {
+            for &anchor in anchors_units {
+                let raw = cursor.next_u64()?;
+                out.push(
+                    anchor
+                        .wrapping_add(super::codec::zigzag_decode(raw))
+                        .saturating_mul(1_000),
+                );
+            }
+        }
+        TimeUnit::Ms => {
+            for &anchor in anchors_units {
+                let raw = cursor.next_u64()?;
+                out.push(
+                    anchor
+                        .wrapping_add(super::codec::zigzag_decode(raw))
+                        .saturating_mul(1_000_000),
+                );
+            }
+        }
+    }
+    cursor.finish()?;
+    Ok(out)
 }
 
-type InternedStrings = (Vec<u8>, Vec<u32>, Vec<(u32, u32)>, Vec<u32>);
+type InternedStrings<'a> = (Cow<'a, [u8]>, Vec<u32>, Vec<(u32, u32)>, Vec<u32>);
 
-fn intern_extra_strings(data: &ChunkData) -> InternedStrings {
+fn intern_extra_strings(data: &ChunkData) -> InternedStrings<'_> {
     let base_pool = &data.capture.strings;
+    if data.chunks.is_empty() && data.dimensions.is_empty() && data.sanitizer_counts.is_empty() {
+        return (Cow::Borrowed(base_pool), Vec::new(), Vec::new(), Vec::new());
+    }
+
     let mut existing_index: HashMap<&str, u32> = HashMap::default();
     let mut at = 0_usize;
     while at < base_pool.len() {
@@ -785,13 +862,15 @@ fn intern_extra_strings(data: &ChunkData) -> InternedStrings {
         .map(|s| push(&s.rule))
         .collect();
 
-    (pool, chunk_rules, dim_strings, count_rules)
+    (Cow::Owned(pool), chunk_rules, dim_strings, count_rules)
 }
 
-pub(super) fn remap_stack(old_id: u32, old_to_dfs: &[u32]) -> u32 {
+pub(super) fn remap_stack(old_id: u32, old_to_dfs: Option<&[u32]>) -> u32 {
     if old_id == NONE {
         NONE
+    } else if let Some(map) = old_to_dfs {
+        map.get(old_id as usize).copied().unwrap_or(NONE)
     } else {
-        old_to_dfs.get(old_id as usize).copied().unwrap_or(NONE)
+        old_id
     }
 }

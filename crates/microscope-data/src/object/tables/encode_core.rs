@@ -100,10 +100,6 @@ pub fn encode_event_bundle_with_index(
         Ok(u64::from(id) + 1)
     };
 
-    let identity_stacks: Vec<u32> = (0..data.capture.stacks.len())
-        .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
-        .collect();
-
     let capture = &data.capture;
     let mut sections = Vec::new();
 
@@ -254,13 +250,7 @@ pub fn encode_event_bundle_with_index(
     }
 
     if !capture.samples.is_empty() {
-        sections.push(encode_samples(
-            capture,
-            &identity_stacks,
-            time_unit,
-            zstd_level,
-            key,
-        )?);
+        sections.push(encode_samples(capture, None, time_unit, zstd_level, key)?);
     }
     if !capture.sample_ranges.is_empty() {
         sections.push(encode_thread_ranges(
@@ -304,7 +294,7 @@ pub fn encode_event_bundle_with_index(
     encode_event_tables(
         capture,
         &str_map,
-        &identity_stacks,
+        None,
         time_unit,
         zstd_level,
         key,
@@ -733,7 +723,7 @@ pub fn encode_tables(
     if !capture.samples.is_empty() {
         sections.push(encode_samples(
             capture,
-            &old_to_dfs,
+            Some(&old_to_dfs),
             time_unit,
             zstd_level,
             key,
@@ -883,7 +873,7 @@ pub fn encode_tables(
     encode_event_tables(
         capture,
         &str_map,
-        &old_to_dfs,
+        Some(&old_to_dfs),
         time_unit,
         zstd_level,
         key,
@@ -1008,31 +998,63 @@ fn encode_thread_ranges(
     w.finish(key)
 }
 
-fn build_reset_bitmap(ranges: &[ThreadRange], total_rows: usize) -> Option<Vec<bool>> {
-    if ranges.is_empty() {
-        return None;
-    }
-    let mut resets = vec![false; total_rows];
-    let mut running = 0_usize;
-    for r in ranges {
-        let start = r.start.get() as usize;
-        let count = r.count.get() as usize;
-        if start != running || start.saturating_add(count) > total_rows {
+struct EncodeResetCursor<'a> {
+    ranges: &'a [ThreadRange],
+    idx: usize,
+    next_reset: usize,
+}
+
+impl<'a> EncodeResetCursor<'a> {
+    fn new(ranges: &'a [ThreadRange], total_rows: usize) -> Option<Self> {
+        if ranges.is_empty() {
             return None;
         }
-        if count > 0
-            && let Some(slot) = resets.get_mut(start)
-        {
-            *slot = true;
+        let mut running = 0_usize;
+        for r in ranges {
+            let start = r.start.get() as usize;
+            let count = r.count.get() as usize;
+            if start != running || start.saturating_add(count) > total_rows {
+                return None;
+            }
+            running += count;
         }
-        running += count;
+        if running != total_rows {
+            return None;
+        }
+        let mut cursor = Self {
+            ranges,
+            idx: 0,
+            next_reset: usize::MAX,
+        };
+        cursor.advance_next();
+        Some(cursor)
     }
-    (running == total_rows).then_some(resets)
+
+    fn advance_next(&mut self) {
+        while let Some(r) = self.ranges.get(self.idx) {
+            self.idx += 1;
+            if r.count.get() > 0 {
+                self.next_reset = r.start.get() as usize;
+                return;
+            }
+        }
+        self.next_reset = usize::MAX;
+    }
+
+    #[inline]
+    fn is_reset(&mut self, row: usize) -> bool {
+        if row == self.next_reset {
+            self.advance_next();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 fn encode_samples(
     capture: &Capture,
-    old_to_dfs: &[u32],
+    old_to_dfs: Option<&[u32]>,
     time_unit: TimeUnit,
     zstd_level: i32,
     key: u64,
@@ -1042,7 +1064,7 @@ fn encode_samples(
         .samples
         .first()
         .map_or(0, |s| time_unit.to_units(s.time.get()));
-    let resets = build_reset_bitmap(&capture.sample_ranges, total);
+    let mut resets = EncodeResetCursor::new(&capture.sample_ranges, total);
     let use_thread_reset = resets.is_some();
 
     let mut w = SectionWriter::new(
@@ -1072,11 +1094,10 @@ fn encode_samples(
             let decoded_t = time_unit.to_nanos(t);
             min_t = min_t.min(decoded_t);
             max_t = max_t.max(decoded_t);
-            let is_reset = local_idx == 0
-                || resets
-                    .as_ref()
-                    .and_then(|bm| bm.get(global_idx).copied())
-                    .unwrap_or(false);
+            let range_reset = resets
+                .as_mut()
+                .is_some_and(|cursor| cursor.is_reset(global_idx));
+            let is_reset = local_idx == 0 || range_reset;
             let anchor = if is_reset { base } else { prev };
             time_deltas.push(zigzag_encode(t.wrapping_sub(anchor)));
             prev = t;
@@ -1124,7 +1145,7 @@ fn encode_off_cpu(
         .off_cpu
         .first()
         .map_or(0, |row| time_unit.to_units(row.time.get()));
-    let resets = build_reset_bitmap(&capture.off_cpu_ranges, total);
+    let mut resets = EncodeResetCursor::new(&capture.off_cpu_ranges, total);
     let use_thread_reset = resets.is_some();
 
     let mut w = SectionWriter::new(
@@ -1156,11 +1177,10 @@ fn encode_off_cpu(
             min_t = min_t.min(time_unit.to_nanos(s));
             max_t = max_t.max(time_unit.to_nanos(e));
             let dur = e.abs_diff(s);
-            let is_reset = local_idx == 0
-                || resets
-                    .as_ref()
-                    .and_then(|bm| bm.get(global_idx).copied())
-                    .unwrap_or(false);
+            let range_reset = resets
+                .as_mut()
+                .is_some_and(|cursor| cursor.is_reset(global_idx));
+            let is_reset = local_idx == 0 || range_reset;
             let anchor = if is_reset { base } else { prev_end };
             gaps.push(zigzag_encode(s.wrapping_sub(anchor)));
             durations.push(dur);

@@ -474,6 +474,7 @@ fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(
     }
 }
 
+#[must_use]
 pub fn syscalls(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Vec<bool> {
     let _span = crate::span!("analysis syscalls");
     let mut kept = vec![false; capture.syscalls.len()];
@@ -520,6 +521,8 @@ fn kept_calls(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl 
         }
     }
 
+    let no_transforms = query.transforms.is_empty();
+    let mut kept_cache: HashMap<(u32, u32), bool> = HashMap::default();
     for (thread, mut calls) in threads {
         calls.sort_unstable();
         let mut open = OpenLabels::new(keys.spans(thread));
@@ -546,9 +549,17 @@ fn kept_calls(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl 
             let Some(call) = capture.syscalls.get(row) else {
                 continue;
             };
-            let leaf = keys.syscall(call.abi, call.number.get());
-            if paths.of(call.stack.get(), NONE, NONE, leaf).is_some() {
+            if no_transforms {
                 take(row, label);
+            } else {
+                let stack = call.stack.get();
+                let leaf = keys.syscall(call.abi, call.number.get());
+                let keep = *kept_cache
+                    .entry((stack, leaf))
+                    .or_insert_with(|| paths.of(stack, NONE, NONE, leaf).is_some());
+                if keep {
+                    take(row, label);
+                }
             }
         }
     }
@@ -732,12 +743,12 @@ fn erase_cycles(path: &mut Vec<u32>, on_path: &mut Vec<u32>, keys: usize) {
 }
 
 impl<'a> Paths<'a> {
-    const fn new(capture: &'a Capture, keys: &'a Keys<'a>, query: &'a Query) -> Self {
+    fn new(capture: &'a Capture, keys: &'a Keys<'a>, query: &'a Query) -> Self {
         Self {
             capture,
             keys,
             query,
-            path: Vec::new(),
+            path: Vec::with_capacity(64),
             on_path: Vec::new(),
         }
     }
@@ -751,20 +762,35 @@ impl<'a> Paths<'a> {
         }
 
         match self.query.look {
-            Look::Native => path.retain(|key| !self.keys.interpreted(*key)),
-            Look::Tasks => tasks(self.keys, path),
+            Look::Native => {
+                if self.keys.has_interpreted() {
+                    path.retain(|key| !self.keys.interpreted(*key));
+                }
+            }
+            Look::Tasks => {
+                if self.keys.has_dispatch() || self.keys.has_wrapper() {
+                    tasks(self.keys, path);
+                }
+            }
             Look::Code => {
-                tasks(self.keys, path);
-                code(self.keys, path);
+                if self.keys.has_dispatch() || self.keys.has_wrapper() {
+                    tasks(self.keys, path);
+                }
+                if self.keys.has_interpreted() {
+                    code(self.keys, path);
+                }
             }
         }
 
-        if leaf != NONE {
-            path.insert(0, leaf);
-        }
-
-        if !self.query.invert {
+        if self.query.invert {
+            if leaf != NONE {
+                path.insert(0, leaf);
+            }
+        } else {
             path.reverse();
+            if leaf != NONE {
+                path.push(leaf);
+            }
         }
 
         for transform in &self.query.transforms {
@@ -859,75 +885,210 @@ fn code(keys: &Keys<'_>, path: &mut Vec<u32>) {
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "nodes index the columns built beside them, and a node's parent precedes it"
+    clippy::too_many_lines,
+    reason = "nodes index the columns built beside them, and fast-path prefix memoization keeps hot loops inline"
 )]
+#[must_use]
 pub fn aggregate(capture: &Capture, keys: &Keys<'_>, query: &Query) -> CallTree {
+    const UNRESOLVED: u32 = u32::MAX - 1;
     let _span = crate::span!("analysis aggregate");
     let selected = select(capture, keys, query);
-    let mut paths = Paths::new(capture, keys, query);
 
-    let mut key = Vec::new();
-    let mut parent = Vec::new();
-    let mut own = Vec::new();
-    let mut children: HashMap<(u32, u32), u32> = HashMap::default();
+    let est_nodes = selected
+        .len()
+        .saturating_mul(2)
+        .min(capture.stacks.len().saturating_mul(2).max(64));
+    let mut key = Vec::with_capacity(est_nodes);
+    let mut parent = Vec::with_capacity(est_nodes);
+    let mut own = Vec::with_capacity(est_nodes);
+    let mut children: HashMap<(u32, u32), u32> =
+        HashMap::with_capacity_and_hasher(est_nodes, foldhash::fast::RandomState::default());
     let mut tree = CallTree::default();
 
-    for group in &selected {
-        let Some(path) = paths.of(group.stack, group.task, group.label, group.leaf) else {
-            continue;
+    let simple_query = query.transforms.is_empty()
+        && !query.invert
+        && !query.by_task
+        && query.by_label.is_none()
+        && !query.calls
+        && capture.stacks.len() < UNRESOLVED as usize;
+    let no_task_rewrites = !keys.has_dispatch() && !keys.has_wrapper();
+    let prefix_mode = if simple_query {
+        match query.look {
+            Look::Native => 1,
+            Look::Tasks if no_task_rewrites => 2,
+            Look::Code if no_task_rewrites => 3,
+            _ => 0,
+        }
+    } else {
+        0_u8
+    };
+
+    if prefix_mode != 0 {
+        let mut stack_to_node = vec![UNRESOLVED; capture.stacks.len()];
+        let mut stack_has_interp = if prefix_mode == 3 && keys.has_interpreted() {
+            vec![0_u8; capture.stacks.len()]
+        } else {
+            Vec::new()
         };
-
-        let (weight, count) = (group.weight, group.count);
-        tree.weight += weight;
-        tree.samples += u64::from(count);
-        let mut node = NONE;
-        for &step in path {
-            node = *children.entry((node, step)).or_insert_with(|| {
-                key.push(step);
-                parent.push(node);
-                own.push(0);
-                index(key.len() - 1)
-            });
+        let has_vm_role = keys.has_interpreter();
+        let has_script_frames = keys.has_interpreted();
+        let mut chain: Vec<u32> = Vec::with_capacity(64);
+        for group in &selected {
+            tree.weight += group.weight;
+            tree.samples += u64::from(group.count);
+            let mut s = group.stack;
+            chain.clear();
+            while s != NONE && stack_to_node[s as usize] == UNRESOLVED {
+                chain.push(s);
+                s = capture.stacks[s as usize].parent.get();
+            }
+            let mut node = if s == NONE {
+                NONE
+            } else {
+                stack_to_node[s as usize]
+            };
+            let mut seen_interp = if !stack_has_interp.is_empty() && s != NONE {
+                stack_has_interp[s as usize] != 0
+            } else {
+                false
+            };
+            for &st in chain.iter().rev() {
+                let frame = capture.stacks[st as usize].frame.get();
+                for &step in keys.frame(frame).iter().rev() {
+                    match prefix_mode {
+                        1 => {
+                            if has_script_frames && keys.interpreted(step) {
+                                continue;
+                            }
+                        }
+                        2 => {}
+                        _ => {
+                            if has_script_frames {
+                                if !seen_interp && keys.interpreted(step) {
+                                    seen_interp = true;
+                                    node = NONE;
+                                }
+                                if seen_interp
+                                    && has_vm_role
+                                    && keys.role(step) == CodeRole::Interpreter
+                                {
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    node = *children.entry((node, step)).or_insert_with(|| {
+                        key.push(step);
+                        parent.push(node);
+                        own.push(0);
+                        index(key.len() - 1)
+                    });
+                }
+                stack_to_node[st as usize] = node;
+                if !stack_has_interp.is_empty() {
+                    stack_has_interp[st as usize] = u8::from(seen_interp);
+                }
+            }
+            if node != NONE {
+                own[node as usize] += group.weight;
+            }
         }
+    } else {
+        let mut paths = Paths::new(capture, keys, query);
+        for group in &selected {
+            let Some(path) = paths.of(group.stack, group.task, group.label, group.leaf) else {
+                continue;
+            };
 
-        if node != NONE {
-            own[node as usize] += weight;
+            let (weight, count) = (group.weight, group.count);
+            tree.weight += weight;
+            tree.samples += u64::from(count);
+            let mut node = NONE;
+            for &step in path {
+                node = *children.entry((node, step)).or_insert_with(|| {
+                    key.push(step);
+                    parent.push(node);
+                    own.push(0);
+                    index(key.len() - 1)
+                });
+            }
+
+            if node != NONE {
+                own[node as usize] += weight;
+            }
         }
+    }
+
+    let n = key.len();
+    if n == 0 {
+        return tree;
     }
 
     let mut total = own.clone();
+    let mut child_count = vec![0_u32; n];
+    let mut root_count = 0_usize;
 
-    for node in (0..key.len()).rev() {
-        if parent[node] != NONE {
-            total[parent[node] as usize] += total[node];
+    for node in (0..n).rev() {
+        let caller = parent[node];
+        if caller == NONE {
+            root_count += 1;
+        } else {
+            total[caller as usize] += total[node];
+            child_count[caller as usize] += 1;
         }
     }
 
-    let mut kids: Vec<Vec<u32>> = vec![Vec::new(); key.len()];
-    let mut roots = Vec::new();
+    // Flat CSR adjacency table avoids allocating a separate `Vec<u32>` per trie node.
+    let mut child_off = Vec::with_capacity(n + 1);
+    let mut acc = 0_u32;
+    for &c in &child_count {
+        child_off.push(acc);
+        acc += c;
+    }
+    child_off.push(acc);
+    let mut child_cursor = child_off[..n].to_vec();
+    let mut child_list = vec![0_u32; acc as usize];
+    let mut roots = Vec::with_capacity(root_count);
 
-    for (node, caller) in parent.iter().enumerate() {
-        match *caller {
-            NONE => roots.push(index(node)),
-            caller => kids[caller as usize].push(index(node)),
+    for (node, &caller) in parent.iter().enumerate() {
+        if caller == NONE {
+            roots.push(index(node));
+        } else {
+            let slot = &mut child_cursor[caller as usize];
+            child_list[*slot as usize] = index(node);
+            *slot += 1;
         }
     }
 
-    let largest_first = |nodes: &mut Vec<u32>| {
-        nodes.sort_by(|a, b| {
-            total[*b as usize]
-                .cmp(&total[*a as usize])
-                .then(key[*a as usize].cmp(&key[*b as usize]))
-        });
+    let largest_first = |nodes: &mut [u32]| {
+        if nodes.len() > 1 {
+            nodes.sort_unstable_by(|a, b| {
+                total[*b as usize]
+                    .cmp(&total[*a as usize])
+                    .then(key[*a as usize].cmp(&key[*b as usize]))
+            });
+        }
     };
 
     largest_first(&mut roots);
-    for list in &mut kids {
-        largest_first(list);
+    for node in 0..n {
+        let start = child_off[node] as usize;
+        let end = child_off[node + 1] as usize;
+        if end - start > 1 {
+            largest_first(&mut child_list[start..end]);
+        }
     }
 
-    let mut placed = vec![NONE; key.len()];
-    let mut pending: Vec<(u32, u32)> = roots.iter().rev().map(|root| (*root, 0)).collect();
+    tree.key.reserve_exact(n);
+    tree.parent.reserve_exact(n);
+    tree.depth.reserve_exact(n);
+    tree.own.reserve_exact(n);
+    tree.total.reserve_exact(n);
+    tree.end.reserve_exact(n);
+
+    let mut placed = vec![NONE; n];
+    let mut pending: Vec<(u32, u32)> = Vec::with_capacity(roots.len().max(64));
+    pending.extend(roots.iter().rev().map(|&root| (root, 0)));
 
     while let Some((node, depth)) = pending.pop() {
         let position = index(tree.key.len());
@@ -941,11 +1102,13 @@ pub fn aggregate(capture: &Capture, keys: &Keys<'_>, query: &Query) -> CallTree 
         tree.own.push(own[node as usize]);
         tree.total.push(total[node as usize]);
         tree.end.push(position + 1);
+        let start = child_off[node as usize] as usize;
+        let end = child_off[node as usize + 1] as usize;
         pending.extend(
-            kids[node as usize]
+            child_list[start..end]
                 .iter()
                 .rev()
-                .map(|kid| (*kid, depth + 1)),
+                .map(|&kid| (kid, depth + 1)),
         );
     }
 
@@ -974,38 +1137,123 @@ pub struct Costs {
 
 #[expect(
     clippy::indexing_slicing,
-    reason = "a path holds only keys of `keys`, which the columns have an entry for each of"
+    clippy::too_many_lines,
+    reason = "a path holds only keys of `keys`, which the columns have an entry for each of, and direct Look fast paths avoid path materialization"
 )]
+#[must_use]
 pub fn functions(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Costs {
     let _span = crate::span!("analysis functions");
     let selected = select(capture, keys, query);
-    let mut paths = Paths::new(capture, keys, query);
     let mut own = vec![0_u64; keys.count()];
     let mut total = vec![0_u64; keys.count()];
 
     let mut counted = vec![u32::MAX; keys.count()];
     let mut kept = 0;
-    for (entry, group) in selected.iter().enumerate() {
-        let Some(path) = paths.of(group.stack, group.task, group.label, group.leaf) else {
-            continue;
-        };
 
-        let weight = group.weight;
-        kept += weight;
-        let innermost = if query.invert {
-            path.first()
-        } else {
-            path.last()
-        };
-
-        if let Some(&innermost) = innermost {
-            own[innermost as usize] += weight;
+    let no_task_rewrites = !keys.has_dispatch() && !keys.has_wrapper();
+    let simple_fn =
+        query.transforms.is_empty() && !query.by_task && query.by_label.is_none() && !query.calls;
+    let direct_mode = if simple_fn {
+        match query.look {
+            Look::Native => 1,
+            Look::Tasks if no_task_rewrites => 2,
+            Look::Code if no_task_rewrites && !keys.has_interpreted() => 2,
+            Look::Code if no_task_rewrites => 3,
+            _ => 0,
         }
+    } else {
+        0_u8
+    };
 
-        for &key in path {
-            if counted[key as usize] != index(entry) {
-                counted[key as usize] = index(entry);
-                total[key as usize] += weight;
+    if direct_mode == 1 || direct_mode == 2 {
+        let skip_interpreted = direct_mode == 1 && keys.has_interpreted();
+        for (entry, group) in selected.iter().enumerate() {
+            let tag = index(entry);
+            let weight = group.weight;
+            kept += weight;
+            let mut innermost = NONE;
+            for frame in capture.stack_frames(group.stack) {
+                for &k in keys.frame(frame) {
+                    if skip_interpreted && keys.interpreted(k) {
+                        continue;
+                    }
+                    if innermost == NONE {
+                        innermost = k;
+                    }
+                    if counted[k as usize] != tag {
+                        counted[k as usize] = tag;
+                        total[k as usize] += weight;
+                    }
+                }
+            }
+            if innermost != NONE {
+                own[innermost as usize] += weight;
+            }
+        }
+    } else if direct_mode == 3 {
+        let has_interpreter = keys.has_interpreter();
+        let mut scratch: Vec<u32> = Vec::with_capacity(64);
+        for (entry, group) in selected.iter().enumerate() {
+            let tag = index(entry);
+            let weight = group.weight;
+            kept += weight;
+            scratch.clear();
+            let mut outermost_interp = None;
+            for frame in capture.stack_frames(group.stack) {
+                for &k in keys.frame(frame) {
+                    if keys.interpreted(k) {
+                        outermost_interp = Some(scratch.len());
+                    }
+                    scratch.push(k);
+                }
+            }
+            let slice =
+                outermost_interp.map_or(&scratch[..], |last_interp| &scratch[..=last_interp]);
+            let mut innermost = NONE;
+            for &k in slice {
+                if outermost_interp.is_some()
+                    && has_interpreter
+                    && keys.role(k) == CodeRole::Interpreter
+                {
+                    continue;
+                }
+                if innermost == NONE {
+                    innermost = k;
+                }
+                if counted[k as usize] != tag {
+                    counted[k as usize] = tag;
+                    total[k as usize] += weight;
+                }
+            }
+            if innermost != NONE {
+                own[innermost as usize] += weight;
+            }
+        }
+    } else {
+        let mut paths = Paths::new(capture, keys, query);
+        for (entry, group) in selected.iter().enumerate() {
+            let Some(path) = paths.of(group.stack, group.task, group.label, group.leaf) else {
+                continue;
+            };
+
+            let weight = group.weight;
+            kept += weight;
+            let innermost = if query.invert {
+                path.first()
+            } else {
+                path.last()
+            };
+
+            if let Some(&innermost) = innermost {
+                own[innermost as usize] += weight;
+            }
+
+            let tag = index(entry);
+            for &key in path {
+                if counted[key as usize] != tag {
+                    counted[key as usize] = tag;
+                    total[key as usize] += weight;
+                }
             }
         }
     }
@@ -1026,11 +1274,27 @@ pub fn functions(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Costs {
         );
     }
 
-    costs.sort_by(|a, b| (b.own, b.total, a.key).cmp(&(a.own, a.total, b.key)));
+    costs.sort_unstable_by(|a, b| (b.own, b.total, a.key).cmp(&(a.own, a.total, b.key)));
     Costs {
         rows: costs,
         weight: kept,
     }
+}
+
+#[inline]
+pub(super) fn bucket_index(time: i64, start: i64, span: u128, buckets: usize) -> usize {
+    let offset = u128::try_from(i128::from(time) - i128::from(start)).unwrap_or(0);
+    let count = buckets as u64;
+    if let (Ok(off64), Ok(span64)) = (u64::try_from(offset), u64::try_from(span))
+        && let Some(prod) = off64.checked_mul(count)
+    {
+        return usize::try_from(prod / span64)
+            .unwrap_or(buckets - 1)
+            .min(buckets - 1);
+    }
+    usize::try_from(offset * buckets as u128 / span)
+        .unwrap_or(0)
+        .min(buckets - 1)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1052,10 +1316,12 @@ pub fn off_cpu(capture: &Capture, query: &Query, buckets: usize) -> Vec<OffCpuLa
     let span = u128::try_from(i128::from(end) - i128::from(start)).unwrap_or(1);
     let count = buckets as u128;
 
-    let edge = |slice: usize| {
-        let delta = i128::try_from(slice as u128 * span / count).unwrap_or(i128::MAX);
-        i64::try_from(i128::from(start).saturating_add(delta)).unwrap_or(i64::MAX)
-    };
+    let edges: Vec<i64> = (0..=buckets)
+        .map(|slice| {
+            let delta = i128::try_from(slice as u128 * span / count).unwrap_or(i128::MAX);
+            i64::try_from(i128::from(start).saturating_add(delta)).unwrap_or(i64::MAX)
+        })
+        .collect();
 
     let mut lanes: std::collections::BTreeMap<u32, OffCpuLane> = std::collections::BTreeMap::new();
     for range in &capture.off_cpu_ranges {
@@ -1068,7 +1334,16 @@ pub fn off_cpu(capture: &Capture, query: &Query, buckets: usize) -> Vec<OffCpuLa
             continue;
         }
 
-        for interval in capture.thread_off_cpu(range) {
+        let intervals = capture.thread_off_cpu(range);
+        let first_iv = intervals.partition_point(|iv| {
+            iv.time.get().saturating_add_unsigned(iv.duration.get()) <= start
+        });
+        let last_iv = intervals.partition_point(|iv| iv.time.get() < end);
+        let Some(window) = intervals.get(first_iv..last_iv.max(first_iv)) else {
+            continue;
+        };
+
+        for interval in window {
             let left = interval.time.get();
             let back = left.saturating_add_unsigned(interval.duration.get());
             let (from, to) = (left.max(start), back.min(end));
@@ -1087,16 +1362,14 @@ pub fn off_cpu(capture: &Capture, query: &Query, buckets: usize) -> Vec<OffCpuLa
                 &mut lane.preempted
             };
 
-            let offset = u128::try_from(i128::from(from) - i128::from(start)).unwrap_or(0);
-            let first = usize::try_from(offset * count / span)
-                .unwrap_or(0)
-                .min(buckets - 1);
+            let first = bucket_index(from, start, span, buckets);
             for (slice, total) in totals.iter_mut().enumerate().skip(first) {
-                if edge(slice) >= to {
+                let edge_lo = edges[slice];
+                if edge_lo >= to {
                     break;
                 }
-
-                let overlap = to.min(edge(slice + 1)) - from.max(edge(slice));
+                let edge_hi = edges[slice + 1];
+                let overlap = to.min(edge_hi) - from.max(edge_lo);
                 *total += u64::try_from(overlap).unwrap_or(0);
             }
         }
@@ -1147,6 +1420,7 @@ pub fn density_lanes(capture: &Capture, keys: &Keys<'_>, query: &Query, lanes: L
     };
     let _ = (start, end);
     let by_task = lanes == Lanes::Tasks || query.source == Source::Waits;
+    let no_transforms = query.transforms.is_empty();
     let mut paths = Paths::new(capture, keys, query);
     let mut kept: HashMap<(u32, u32, u32), bool> = HashMap::default();
     let count = if by_task {
@@ -1156,16 +1430,18 @@ pub fn density_lanes(capture: &Capture, keys: &Keys<'_>, query: &Query, lanes: L
     };
     let mut seen = vec![false; count];
     each(capture, keys, query, |selected| {
-        let task = if query.by_task { selected.task } else { NONE };
-        let keep = *kept
-            .entry((selected.stack, task, selected.label))
-            .or_insert_with(|| {
-                paths
-                    .of(selected.stack, task, selected.label, NONE)
-                    .is_some()
-            });
-        if !keep {
-            return;
+        if !no_transforms {
+            let task = if query.by_task { selected.task } else { NONE };
+            let keep = *kept
+                .entry((selected.stack, task, selected.label))
+                .or_insert_with(|| {
+                    paths
+                        .of(selected.stack, task, selected.label, NONE)
+                        .is_some()
+                });
+            if !keep {
+                return;
+            }
         }
         let lane = match (by_task, selected.task) {
             (true, NONE) => capture.tasks.len(),
@@ -1190,6 +1466,7 @@ pub fn density_lanes(capture: &Capture, keys: &Keys<'_>, query: &Query, lanes: L
         .collect()
 }
 
+#[must_use]
 pub fn density(
     capture: &Capture,
     keys: &Keys<'_>,
@@ -1206,7 +1483,8 @@ pub fn density(
     };
 
     let by_task = lanes == Lanes::Tasks || query.source == Source::Waits;
-    let span = u128::try_from(end - start).unwrap_or(1);
+    let span = u128::try_from(i128::from(end) - i128::from(start)).unwrap_or(1);
+    let no_transforms = query.transforms.is_empty();
     let mut paths = Paths::new(capture, keys, query);
 
     let mut kept: HashMap<(u32, u32, u32), bool> = HashMap::default();
@@ -1224,16 +1502,18 @@ pub fn density(
                   which `validate` checks too, and a bucket is capped below `buckets`"
     )]
     let tally = |selected: Selected| {
-        let task = if query.by_task { selected.task } else { NONE };
-        let keep = *kept
-            .entry((selected.stack, task, selected.label))
-            .or_insert_with(|| {
-                paths
-                    .of(selected.stack, task, selected.label, NONE)
-                    .is_some()
-            });
-        if !keep {
-            return;
+        if !no_transforms {
+            let task = if query.by_task { selected.task } else { NONE };
+            let keep = *kept
+                .entry((selected.stack, task, selected.label))
+                .or_insert_with(|| {
+                    paths
+                        .of(selected.stack, task, selected.label, NONE)
+                        .is_some()
+                });
+            if !keep {
+                return;
+            }
         }
 
         let lane = match (by_task, selected.task) {
@@ -1242,10 +1522,8 @@ pub fn density(
             (false, _) => selected.thread as usize,
         };
 
-        let offset = u128::try_from(selected.time - start).unwrap_or(0);
-        let bucket = usize::try_from(offset * buckets as u128 / span).unwrap_or(0);
-        slices[lane].get_or_insert_with(|| vec![0; buckets])[bucket.min(buckets - 1)] +=
-            selected.weight;
+        let bucket = bucket_index(selected.time, start, span, buckets);
+        slices[lane].get_or_insert_with(|| vec![0; buckets])[bucket] += selected.weight;
     };
     each(capture, keys, query, tally);
 

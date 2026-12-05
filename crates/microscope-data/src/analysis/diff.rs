@@ -4,7 +4,9 @@
 //! formatted name rather than raw key ID, and each output row records which
 //! `Side` owns its `key`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
+
+use foldhash::HashMap;
 
 use super::{CallTree, Costs, Keys, index};
 use crate::capture::records::NONE;
@@ -75,8 +77,18 @@ struct Pair {
     reason = "a pair's nodes are of the trees `pairs` read, and a merged node's parent precedes it"
 )]
 pub fn diff_trees(current: (&Keys<'_>, &CallTree), base: (&Keys<'_>, &CallTree)) -> DiffTree {
-    let mut names = Names::default();
+    let mut names = Names::new(current.0.count(), base.0.count());
     let mut out = DiffTree::default();
+    let est = current.1.len().max(base.1.len());
+    out.key.reserve(est);
+    out.side.reserve(est);
+    out.parent.reserve(est);
+    out.depth.reserve(est);
+    out.end.reserve(est);
+    out.own.reserve(est);
+    out.total.reserve(est);
+    out.base_own.reserve(est);
+    out.base_total.reserve(est);
     let mut pending = pairs(&mut names, current, base, (Some(NONE), Some(NONE)), NONE, 0);
     pending.reverse();
 
@@ -143,16 +155,48 @@ fn pairs(
         .map(|node| children(base.1, node))
         .unwrap_or_default();
 
-    let shown = |names: &mut Names, side, keys, nodes: &[u32]| -> Vec<(String, String)> {
-        nodes
-            .iter()
-            .map(|&node| names.of(side, keys, node))
-            .collect()
-    };
-    let (matched, taken) = pair(
-        &shown(names, Side::Current, current, &ours),
-        &shown(names, Side::Base, base, &theirs),
-    );
+    if theirs.is_empty() {
+        return ours
+            .into_iter()
+            .map(|node| Pair {
+                key: current.1.key[node as usize],
+                side: Side::Current,
+                current: Some(node),
+                base: None,
+                parent,
+                depth,
+            })
+            .collect();
+    }
+    if ours.is_empty() {
+        return theirs
+            .into_iter()
+            .map(|node| Pair {
+                key: base.1.key[node as usize],
+                side: Side::Base,
+                current: None,
+                base: Some(node),
+                parent,
+                depth,
+            })
+            .collect();
+    }
+
+    for &node in &ours {
+        names.ensure(Side::Current, current, node);
+    }
+    for &node in &theirs {
+        names.ensure(Side::Base, base, node);
+    }
+    let our_refs: Vec<(&str, &str)> = ours
+        .iter()
+        .map(|&node| names.get(Side::Current, current.1.key[node as usize]))
+        .collect();
+    let their_refs: Vec<(&str, &str)> = theirs
+        .iter()
+        .map(|&node| names.get(Side::Base, base.1.key[node as usize]))
+        .collect();
+    let (matched, taken) = pair_refs(&our_refs, &their_refs);
 
     let mut paired = Vec::with_capacity(ours.len() + theirs.len());
     for (&node, matched) in ours.iter().zip(matched) {
@@ -183,40 +227,62 @@ fn pairs(
     paired
 }
 
-#[derive(Default)]
 struct Names {
-    known: BTreeMap<(bool, u32), (String, String)>,
+    current: Vec<Option<(String, String)>>,
+    base: Vec<Option<(String, String)>>,
 }
 
 impl Names {
+    fn new(current_keys: usize, base_keys: usize) -> Self {
+        Self {
+            current: vec![None; current_keys],
+            base: vec![None; base_keys],
+        }
+    }
+
     #[expect(
         clippy::indexing_slicing,
-        reason = "`children` gives nodes of the tree"
+        reason = "`children` gives nodes of the tree whose keys are below `keys.count()`"
     )]
-    fn of(
-        &mut self,
-        side: Side,
-        (keys, tree): (&Keys<'_>, &CallTree),
-        node: u32,
-    ) -> (String, String) {
-        let key = tree.key[node as usize];
-        self.known
-            .entry((side == Side::Base, key))
-            .or_insert_with(|| (keys.name(key), keys.qualified(key)))
-            .clone()
+    fn ensure(&mut self, side: Side, (keys, tree): (&Keys<'_>, &CallTree), node: u32) {
+        let key = tree.key[node as usize] as usize;
+        let slot = match side {
+            Side::Current => &mut self.current[key],
+            Side::Base => &mut self.base[key],
+        };
+        if slot.is_none() {
+            let k = tree.key[node as usize];
+            *slot = Some((keys.name(k), keys.qualified(k)));
+        }
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`ensure` populated this key slot before `get`"
+    )]
+    fn get(&self, side: Side, key: u32) -> (&str, &str) {
+        let entry = match side {
+            Side::Current => self.current[key as usize].as_ref(),
+            Side::Base => self.base[key as usize].as_ref(),
+        };
+        entry.map_or(("", ""), |(n, q)| (n.as_str(), q.as_str()))
     }
 }
 
 /// Matches in two passes so module/file-qualified collisions stay accurate while
 /// still pairing functions whose source path shifted between captures.
-fn pair(ours: &[(String, String)], theirs: &[(String, String)]) -> (Vec<Option<usize>>, Vec<bool>) {
+fn pair_refs<'a>(
+    ours: &[(&'a str, &'a str)],
+    theirs: &[(&'a str, &'a str)],
+) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut taken = vec![false; theirs.len()];
     #[expect(
         clippy::indexing_slicing,
         reason = "`left` holds positions within `theirs`, which `taken` has an entry for each of"
     )]
-    let mut by = |matched: &mut [Option<usize>], name: fn(&(String, String)) -> &str| {
-        let mut left: BTreeMap<&str, VecDeque<usize>> = BTreeMap::new();
+    let mut by = |matched: &mut [Option<usize>], name: fn(&(&'a str, &'a str)) -> &'a str| {
+        let mut left: HashMap<&str, VecDeque<usize>> =
+            HashMap::with_capacity_and_hasher(theirs.len(), foldhash::fast::RandomState::default());
         for (at, (theirs, _)) in
             (theirs.iter().zip(&taken).enumerate()).filter(|(_, (_, taken))| !**taken)
         {
@@ -239,6 +305,15 @@ fn pair(ours: &[(String, String)], theirs: &[(String, String)]) -> (Vec<Option<u
     by(&mut matched, |(_, qualified)| qualified);
     by(&mut matched, |(name, _)| name);
     (matched, taken)
+}
+
+fn pair(ours: &[(String, String)], theirs: &[(String, String)]) -> (Vec<Option<usize>>, Vec<bool>) {
+    let our_refs: Vec<(&str, &str)> = ours.iter().map(|(n, q)| (n.as_str(), q.as_str())).collect();
+    let their_refs: Vec<(&str, &str)> = theirs
+        .iter()
+        .map(|(n, q)| (n.as_str(), q.as_str()))
+        .collect();
+    pair_refs(&our_refs, &their_refs)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

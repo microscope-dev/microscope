@@ -28,9 +28,7 @@ pub fn filter_key_frame_addr(build_id: &str, address: u64) -> u64 {
 
 #[must_use]
 pub fn filter_key_function_name(name: &str) -> u64 {
-    let mut hasher = XxHash3_64::with_seed(DOMAIN_FUNCTION_NAME);
-    hasher.write(name.as_bytes());
-    hasher.finish()
+    XxHash3_64::oneshot_with_seed(DOMAIN_FUNCTION_NAME, name.as_bytes())
 }
 
 #[must_use]
@@ -44,9 +42,7 @@ pub fn filter_key_dimension(name: &str, value: &str) -> u64 {
 
 #[must_use]
 pub fn filter_key_process_name(name: &str) -> u64 {
-    let mut hasher = XxHash3_64::with_seed(DOMAIN_PROCESS_NAME);
-    hasher.write(name.as_bytes());
-    hasher.finish()
+    XxHash3_64::oneshot_with_seed(DOMAIN_PROCESS_NAME, name.as_bytes())
 }
 
 #[inline]
@@ -167,6 +163,11 @@ impl BinaryFuse8 {
         let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
 
         let mut attempts_at_size = 0_u32;
+        let mut t2count: Vec<u8> = Vec::new();
+        let mut t2hash: Vec<u64> = Vec::new();
+        let mut alone: Vec<u32> = Vec::new();
+        let mut reverse_order: Vec<(u64, u32)> = Vec::with_capacity(n);
+
         loop {
             let Some(seg_count_len) = seg_count
                 .checked_sub(2)
@@ -181,81 +182,76 @@ impl BinaryFuse8 {
                 return Self::empty();
             }
 
-            let mut t2count = vec![0_u32; array_len];
-            let mut t2hash = vec![0_u64; array_len];
+            t2count.clear();
+            t2count.resize(array_len, 0);
+            t2hash.clear();
+            t2hash.resize(array_len, 0);
+            alone.clear();
+            reverse_order.clear();
 
+            let mut overflowed = false;
             for &key in &unique {
                 let h = mix64(key.wrapping_add(seed));
                 let (h0, h1, h2) = hashes_from_mix(h, seg_len, seg_mask, seg_count_len);
-                if let Some(c) = t2count.get_mut(h0) {
-                    *c += 1;
+                let c0 = t2count[h0].wrapping_add(1);
+                let c1 = t2count[h1].wrapping_add(1);
+                let c2 = t2count[h2].wrapping_add(1);
+                if c0 == 0 || c1 == 0 || c2 == 0 {
+                    overflowed = true;
+                    break;
                 }
-                if let Some(v) = t2hash.get_mut(h0) {
-                    *v ^= h;
-                }
-                if let Some(c) = t2count.get_mut(h1) {
-                    *c += 1;
-                }
-                if let Some(v) = t2hash.get_mut(h1) {
-                    *v ^= h;
-                }
-                if let Some(c) = t2count.get_mut(h2) {
-                    *c += 1;
-                }
-                if let Some(v) = t2hash.get_mut(h2) {
-                    *v ^= h;
-                }
+                t2count[h0] = c0;
+                t2hash[h0] ^= h;
+                t2count[h1] = c1;
+                t2hash[h1] ^= h;
+                t2count[h2] = c2;
+                t2hash[h2] ^= h;
             }
 
-            let mut alone = Vec::with_capacity(array_len / 2);
-            for (idx, &count) in t2count.iter().enumerate() {
-                if count == 1 {
-                    alone.push(idx);
+            if !overflowed {
+                for (idx, &count) in t2count.iter().enumerate() {
+                    if count == 1 {
+                        alone.push(u32::try_from(idx).unwrap_or(u32::MAX));
+                    }
                 }
-            }
 
-            let mut reverse_order: Vec<(u64, usize)> = Vec::with_capacity(n);
-            while let Some(index) = alone.pop() {
-                if t2count.get(index).copied().unwrap_or(0) != 1 {
-                    continue;
-                }
-                let h = t2hash.get(index).copied().unwrap_or(0);
-                reverse_order.push((h, index));
-                let slots =
-                    <[usize; 3]>::from(hashes_from_mix(h, seg_len, seg_mask, seg_count_len));
-                for slot in slots {
-                    if let Some(c) = t2count.get_mut(slot) {
-                        *c = c.saturating_sub(1);
-                        if *c == 1 {
-                            alone.push(slot);
+                while let Some(index_u32) = alone.pop() {
+                    let index = index_u32 as usize;
+                    if t2count[index] != 1 {
+                        continue;
+                    }
+                    let h = t2hash[index];
+                    reverse_order.push((h, index_u32));
+                    let slots = hashes_from_mix(h, seg_len, seg_mask, seg_count_len);
+                    for slot in <[usize; 3]>::from(slots) {
+                        let next = t2count[slot].saturating_sub(1);
+                        t2count[slot] = next;
+                        if next == 1 {
+                            alone.push(u32::try_from(slot).unwrap_or(u32::MAX));
                         }
-                    }
-                    if let Some(v) = t2hash.get_mut(slot) {
-                        *v ^= h;
+                        t2hash[slot] ^= h;
                     }
                 }
-            }
 
-            if reverse_order.len() == n {
-                let mut fingerprints = vec![0_u8; array_len];
-                for &(h, found) in reverse_order.iter().rev() {
-                    let (h0, h1, h2) = hashes_from_mix(h, seg_len, seg_mask, seg_count_len);
-                    let f0 = fingerprints.get(h0).copied().unwrap_or(0);
-                    let f1 = fingerprints.get(h1).copied().unwrap_or(0);
-                    let f2 = fingerprints.get(h2).copied().unwrap_or(0);
-                    if let Some(slot) = fingerprints.get_mut(found) {
-                        *slot = fingerprint(h) ^ f0 ^ f1 ^ f2;
+                if reverse_order.len() == n {
+                    let mut fingerprints = vec![0_u8; array_len];
+                    for &(h, found) in reverse_order.iter().rev() {
+                        let (h0, h1, h2) = hashes_from_mix(h, seg_len, seg_mask, seg_count_len);
+                        let f0 = fingerprints[h0];
+                        let f1 = fingerprints[h1];
+                        let f2 = fingerprints[h2];
+                        fingerprints[found as usize] = fingerprint(h) ^ f0 ^ f1 ^ f2;
                     }
+                    return Self {
+                        seed,
+                        segment_length_log2: seg_log2,
+                        segment_length: seg_len,
+                        segment_length_mask: seg_mask,
+                        segment_count: seg_count,
+                        segment_count_length: seg_count_len,
+                        fingerprints,
+                    };
                 }
-                return Self {
-                    seed,
-                    segment_length_log2: seg_log2,
-                    segment_length: seg_len,
-                    segment_length_mask: seg_mask,
-                    segment_count: seg_count,
-                    segment_count_length: seg_count_len,
-                    fingerprints,
-                };
             }
 
             seed = seed.wrapping_add(0x517c_c1b7_2722_0a95);
@@ -307,6 +303,61 @@ impl BinaryFuse8 {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ObjectError> {
+        let view = BinaryFuse8Ref::from_bytes(bytes)?;
+        Ok(view.to_owned())
+    }
+}
+
+/// Zero-copy view over a serialized [`BinaryFuse8`] payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinaryFuse8Ref<'a> {
+    seed: u64,
+    segment_length_log2: u8,
+    segment_length: u32,
+    segment_length_mask: u32,
+    segment_count: u32,
+    segment_count_length: u32,
+    fingerprints: &'a [u8],
+}
+
+impl<'a> BinaryFuse8Ref<'a> {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.fingerprints.is_empty()
+    }
+
+    #[must_use]
+    pub fn contains(&self, key: u64) -> bool {
+        if self.fingerprints.is_empty() {
+            return false;
+        }
+        let h = mix64(key.wrapping_add(self.seed));
+        let (h0, h1, h2) = hashes_from_mix(
+            h,
+            self.segment_length,
+            self.segment_length_mask,
+            self.segment_count_length,
+        );
+        let f0 = self.fingerprints.get(h0).copied().unwrap_or(0);
+        let f1 = self.fingerprints.get(h1).copied().unwrap_or(0);
+        let f2 = self.fingerprints.get(h2).copied().unwrap_or(0);
+        (f0 ^ f1 ^ f2) == fingerprint(h)
+    }
+
+    #[must_use]
+    pub fn to_owned(&self) -> BinaryFuse8 {
+        BinaryFuse8 {
+            seed: self.seed,
+            segment_length_log2: self.segment_length_log2,
+            segment_length: self.segment_length,
+            segment_length_mask: self.segment_length_mask,
+            segment_count: self.segment_count,
+            segment_count_length: self.segment_count_length,
+            fingerprints: self.fingerprints.to_vec(),
+        }
+    }
+
+    pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, ObjectError> {
         if bytes.len() < FILTER_HEADER_LEN {
             return Err(ObjectError::Truncated);
         }
@@ -338,7 +389,15 @@ impl BinaryFuse8 {
                     "empty filter must have zero seed, geometry, and payload".into(),
                 ));
             }
-            return Ok(Self::empty());
+            return Ok(Self {
+                seed: 0,
+                segment_length_log2: 0,
+                segment_length: 0,
+                segment_length_mask: 0,
+                segment_count: 0,
+                segment_count_length: 0,
+                fingerprints: &[],
+            });
         }
 
         if seg_log2 == 0 || seg_log2 > MAX_SEGMENT_LENGTH_LOG2 || seg_count < 3 {
@@ -369,7 +428,7 @@ impl BinaryFuse8 {
             segment_length_mask: seg_len - 1,
             segment_count: seg_count,
             segment_count_length: (seg_count - 2) * seg_len,
-            fingerprints: payload.to_vec(),
+            fingerprints: payload,
         })
     }
 }

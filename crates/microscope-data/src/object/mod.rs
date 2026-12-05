@@ -17,16 +17,17 @@ pub use codec::{
     SectionWriter,
 };
 pub use filter::{
-    BinaryFuse8, filter_key_dimension, filter_key_frame_addr, filter_key_function_name,
-    filter_key_process_name,
+    BinaryFuse8, BinaryFuse8Ref, filter_key_dimension, filter_key_frame_addr,
+    filter_key_function_name, filter_key_process_name,
 };
 pub use tables::{
     CheckedSymbols, ChunkData, ChunkMerger, ChunkRow, DimensionRow, FlameBundle, SanitizerCountRow,
     SharedStringIndex, SharedSymbols, StringDecodeMap, StringEncodeMap, TABLE_VERSION,
     decode_event_bundle, decode_event_bundle_budgeted, decode_event_bundle_lent,
-    decode_flame_bundle, decode_flame_tables, decode_flame_tables_budgeted, decode_tables,
-    decode_tables_budgeted, encode_event_bundle, encode_event_bundle_with_index, encode_tables,
-    merge_chunks, round_capture_times, shift_capture_times, verify_chunk_decode_budget,
+    decode_event_bundle_lent_with_str_map, decode_flame_bundle, decode_flame_tables,
+    decode_flame_tables_budgeted, decode_tables, decode_tables_budgeted, encode_event_bundle,
+    encode_event_bundle_with_index, encode_tables, merge_chunks, round_capture_times,
+    shift_capture_times, verify_chunk_decode_budget,
 };
 
 pub const OBJECT_MAGIC: [u8; 8] = *b"USCOPEOB";
@@ -557,6 +558,17 @@ pub struct PartSpec {
     pub sections: Vec<EncodedSection>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PartSpecRef<'a> {
+    pub org_id: u64,
+    pub project_id: u64,
+    pub starts_at: i64,
+    pub ends_at: i64,
+    pub signal: Signal,
+    pub part: PartKind,
+    pub sections: &'a [EncodedSection],
+}
+
 #[must_use]
 pub fn encode_section_index(part_index: u32, sections: &[SectionMeta]) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + sections.len() * 24);
@@ -720,16 +732,12 @@ impl ObjectWriter {
 
     pub fn write_checkpoint(&mut self) -> Result<(), ObjectError> {
         let list_off = self.current_offset()?;
-        let footer = self.build_footer_with_magic(list_off, CHECKPOINT_MAGIC)?;
-        self.bytes.extend_from_slice(&footer);
-        Ok(())
+        self.append_footer_with_magic(list_off, CHECKPOINT_MAGIC)
     }
 
     pub fn write_final_footer(&mut self) -> Result<(), ObjectError> {
         let list_off = self.current_offset()?;
-        let footer = self.build_footer_with_magic(list_off, TRAILER_MAGIC)?;
-        self.bytes.extend_from_slice(&footer);
-        Ok(())
+        self.append_footer_with_magic(list_off, TRAILER_MAGIC)
     }
 
     pub fn take_bytes(&mut self) -> Result<Vec<u8>, ObjectError> {
@@ -739,6 +747,18 @@ impl ObjectWriter {
     }
 
     pub fn add_part(&mut self, spec: &PartSpec) -> Result<(), ObjectError> {
+        self.add_part_ref(&PartSpecRef {
+            org_id: spec.org_id,
+            project_id: spec.project_id,
+            starts_at: spec.starts_at,
+            ends_at: spec.ends_at,
+            signal: spec.signal,
+            part: spec.part,
+            sections: &spec.sections,
+        })
+    }
+
+    pub fn add_part_ref(&mut self, spec: &PartSpecRef<'_>) -> Result<(), ObjectError> {
         if self.parts.len() >= MAX_PARTS {
             return Err(ObjectError::Limit("too many parts"));
         }
@@ -760,8 +780,15 @@ impl ObjectWriter {
             .map_err(|_| ObjectError::Limit("too many sections"))?;
         let byte_start = self.current_offset()?;
         let mut section_metas = Vec::with_capacity(spec.sections.len());
+        let part_payload_bytes: usize = spec
+            .sections
+            .iter()
+            .map(|s| s.bytes.len().saturating_add(SECTION_CHECKSUM_LEN))
+            .sum();
+        self.bytes.reserve(part_payload_bytes);
+        self.sections.reserve(spec.sections.len());
 
-        for section in &spec.sections {
+        for section in spec.sections {
             let offset = self.current_offset()?;
             let checksum = section_checksum(
                 self.key_seed,
@@ -834,14 +861,28 @@ impl ObjectWriter {
     }
 
     pub fn build_footer(&self, list_off: u64) -> Result<Vec<u8>, ObjectError> {
-        self.build_footer_with_magic(list_off, TRAILER_MAGIC)
+        let mut out = Vec::new();
+        self.write_footer_into(&mut out, list_off, TRAILER_MAGIC)?;
+        Ok(out)
     }
 
-    fn build_footer_with_magic(
-        &self,
+    fn append_footer_with_magic(
+        &mut self,
         list_off: u64,
         magic: [u8; 8],
-    ) -> Result<Vec<u8>, ObjectError> {
+    ) -> Result<(), ObjectError> {
+        let mut buf = std::mem::take(&mut self.bytes);
+        let res = self.write_footer_into(&mut buf, list_off, magic);
+        self.bytes = buf;
+        res
+    }
+
+    fn write_footer_into(
+        &self,
+        out: &mut Vec<u8>,
+        list_off: u64,
+        magic: [u8; 8],
+    ) -> Result<(), ObjectError> {
         let list_header = PartListHeader {
             magic: PART_LIST_MAGIC,
             parts: u32::try_from(self.parts.len())
@@ -877,24 +918,24 @@ impl ObjectWriter {
             magic,
         };
 
-        let mut footer = Vec::with_capacity(stored_list.len() + TRAILER_LEN);
-        footer.extend_from_slice(&stored_list);
-        footer.extend_from_slice(trailer.as_bytes());
+        let footer_len = stored_list.len() + TRAILER_LEN;
         let final_len = list_off
             .checked_add(
-                u64::try_from(footer.len()).map_err(|_| ObjectError::Limit("footer overflow"))?,
+                u64::try_from(footer_len).map_err(|_| ObjectError::Limit("footer overflow"))?,
             )
             .ok_or(ObjectError::Limit("object exceeds maximum size"))?;
         if final_len > MAX_OBJECT_BYTES as u64 {
             return Err(ObjectError::Limit("object exceeds maximum size"));
         }
-        Ok(footer)
+        out.reserve(footer_len);
+        out.extend_from_slice(&stored_list);
+        out.extend_from_slice(trailer.as_bytes());
+        Ok(())
     }
 
     pub fn finish(mut self) -> Result<(Vec<u8>, Vec<PartMeta>), ObjectError> {
         let list_off = self.current_offset()?;
-        let footer = self.build_footer(list_off)?;
-        self.bytes.extend_from_slice(&footer);
+        self.append_footer_with_magic(list_off, TRAILER_MAGIC)?;
 
         if self.flushed_len == 0 {
             debug_assert_eq!(self.bytes.get(..8), Some(OBJECT_MAGIC.as_slice()));
@@ -1034,6 +1075,18 @@ impl<'a> ObjectReader<'a> {
         expected_org: Option<u64>,
         expected_project: Option<u64>,
     ) -> Result<Vec<RawSection<'a>>, ObjectError> {
+        self.part_sections_where(part_index, expected_org, expected_project, |_, _| true)
+    }
+
+    /// Returns verified sections for `part_index` matching `include`, skipping checksum work
+    /// for unneeded sections.
+    pub fn part_sections_where(
+        &self,
+        part_index: usize,
+        expected_org: Option<u64>,
+        expected_project: Option<u64>,
+        include: impl Fn(SectionKind, u64) -> bool,
+    ) -> Result<Vec<RawSection<'a>>, ObjectError> {
         let part = self
             .parts
             .get(part_index)
@@ -1057,6 +1110,14 @@ impl<'a> ObjectReader<'a> {
 
         let mut out = Vec::with_capacity(part.sections.len());
         for entry in &part.sections {
+            let kind =
+                SectionKind::from_number(entry.kind).ok_or_else(|| ObjectError::UnknownValue {
+                    what: "section kind",
+                    value: u64::from(entry.kind),
+                })?;
+            if !include(kind, entry.key) {
+                continue;
+            }
             out.push(verify_section_slice(
                 self.bytes,
                 0,
@@ -1101,6 +1162,95 @@ impl<'a> ObjectReader<'a> {
             part.project_id,
             part.part_index,
         )
+    }
+}
+
+/// Metadata parsed from an object's 48-byte header and 40-byte EOF trailer.
+///
+/// Allows callers to fetch only the compressed `PartList` byte range from
+/// object storage instead of downloading the entire object.
+#[derive(Debug, Clone, Copy)]
+pub struct ObjectFooterMeta {
+    pub key_seed: u64,
+    pub kind: ObjectKind,
+    pub level: ObjectLevel,
+    pub list_off: u64,
+    pub list_len: u64,
+    list_uncompressed_len: u64,
+    list_checksum: u64,
+    header: ObjectHeader,
+}
+
+impl ObjectFooterMeta {
+    pub fn parse(
+        header_bytes: &[u8],
+        trailer_bytes: &[u8],
+        object_size: u64,
+    ) -> Result<Self, ObjectError> {
+        if object_size > MAX_OBJECT_BYTES as u64 {
+            return Err(ObjectError::Limit("object exceeds maximum size"));
+        }
+        if object_size < (OBJECT_HEADER_LEN + PART_LIST_HEADER_LEN + TRAILER_LEN) as u64 {
+            return Err(ObjectError::Truncated);
+        }
+        let header = parse_object_header(header_bytes)?;
+        let kind =
+            ObjectKind::from_number(header.kind).ok_or_else(|| ObjectError::UnknownValue {
+                what: "object kind",
+                value: u64::from(header.kind),
+            })?;
+        let level =
+            ObjectLevel::from_number(header.level).ok_or_else(|| ObjectError::UnknownValue {
+                what: "object level",
+                value: u64::from(header.level),
+            })?;
+        let trailer =
+            ObjectTrailer::read_from_bytes(trailer_bytes).map_err(|_| ObjectError::Truncated)?;
+        if trailer.magic != TRAILER_MAGIC {
+            return Err(ObjectError::BadMagic);
+        }
+        let list_off = trailer.list_off.get();
+        let list_len = trailer.list_len.get();
+        let trailer_start = object_size - TRAILER_LEN as u64;
+        let list_end = list_off
+            .checked_add(list_len)
+            .ok_or(ObjectError::Limit("part list end overflow"))?;
+        if list_off < OBJECT_HEADER_LEN as u64 || list_end != trailer_start {
+            return Err(ObjectError::Truncated);
+        }
+        Ok(Self {
+            key_seed: header.key_seed.get(),
+            kind,
+            level,
+            list_off,
+            list_len,
+            list_uncompressed_len: trailer.list_uncompressed_len.get(),
+            list_checksum: trailer.list_checksum.get(),
+            header,
+        })
+    }
+
+    pub fn decode_part_list(&self, stored_list: &[u8]) -> Result<Vec<PartMeta>, ObjectError> {
+        if stored_list.len() as u64 != self.list_len {
+            return Err(ObjectError::Truncated);
+        }
+        let budget = DecodeBudget::new(MAX_PART_LIST_RAW_BYTES);
+        let parts = parse_stored_part_list_inner(
+            stored_list,
+            self.list_uncompressed_len,
+            self.list_checksum,
+            &self.header,
+            self.list_off,
+            MAX_PARTS,
+            true,
+            &budget,
+        )?;
+        if self.kind == ObjectKind::Post && parts.is_empty() {
+            return Err(ObjectError::Layout(
+                "post object must have at least 1 part".into(),
+            ));
+        }
+        Ok(parts)
     }
 }
 
@@ -1162,6 +1312,7 @@ fn recover_last_checkpoint(
             break;
         };
         attempts += 1;
+        let before = budget.remaining();
         if let Some(trailer_start) = pos.checked_sub(TRAILER_LEN - TRAILER_MAGIC.len())
             && trailer_start >= OBJECT_HEADER_LEN
             && let Some(trailer_slice) = bytes.get(trailer_start..trailer_start + TRAILER_LEN)
@@ -1206,6 +1357,7 @@ fn recover_last_checkpoint(
                 return Ok(parts);
             }
         }
+        budget.release(before.saturating_sub(budget.remaining()));
         search_end = pos;
     }
 

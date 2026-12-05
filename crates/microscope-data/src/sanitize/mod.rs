@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 
 pub use builtin::Builtin;
 pub use chunk::{
-    EncodedPost, SanitizedCapture, SanitizedChunk, decode_post_metadata, encode_post,
-    re_sanitize_sections_verbatim, sanitize_capture, sanitize_chunk,
+    EncodedPost, SanitizedCapture, SanitizedChunk, capture_is_clean_for_sanitizer,
+    decode_post_metadata, encode_post, re_sanitize_sections_verbatim, sanitize_capture,
+    sanitize_chunk,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -249,7 +250,7 @@ pub struct Rule {
 
 #[derive(Debug, Clone)]
 enum Matcher {
-    Pattern(Regex),
+    Pattern { regex: Regex, has_value_group: bool },
     Builtin(Builtin),
 }
 
@@ -268,7 +269,7 @@ impl Rule {
             return Err(RuleError::NoFields(name.to_owned()));
         }
 
-        let pattern = RegexBuilder::new(&spec.pattern)
+        let regex = RegexBuilder::new(&spec.pattern)
             .size_limit(MOST_PATTERN_BYTES)
             .dfa_size_limit(MOST_PATTERN_BYTES)
             .build()
@@ -276,11 +277,15 @@ impl Rule {
                 name: name.to_owned(),
                 why: error.to_string(),
             })?;
+        let has_value_group = regex.capture_names().any(|n| n == Some("value"));
 
         Ok(Self {
             name: name.to_owned(),
             fields,
-            matcher: Matcher::Pattern(pattern),
+            matcher: Matcher::Pattern {
+                regex,
+                has_value_group,
+            },
             action: spec.action,
         })
     }
@@ -302,9 +307,18 @@ impl Rule {
 
     fn found(&self, value: &[u8], each: &mut impl FnMut(std::ops::Range<usize>)) {
         match &self.matcher {
-            Matcher::Pattern(pattern) => {
-                for captures in pattern.captures_iter(value) {
-                    each(span(&captures));
+            Matcher::Pattern {
+                regex,
+                has_value_group,
+            } => {
+                if *has_value_group {
+                    for captures in regex.captures_iter(value) {
+                        each(span(&captures));
+                    }
+                } else {
+                    for m in regex.find_iter(value) {
+                        each(m.range());
+                    }
                 }
             }
             Matcher::Builtin(builtin) => builtin.found(value, each),
@@ -328,14 +342,16 @@ impl HashKey {
     }
 
     fn token(&self, value: &[u8]) -> Vec<u8> {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
         let tag = ring::hmac::sign(&self.0, value);
-        let mut token = b"[hash:".to_vec();
-        for byte in tag.as_ref().iter().take(8) {
-            token.extend_from_slice(format!("{byte:02x}").as_bytes());
+        let mut buf = [0_u8; HASH_TOKEN_LEN];
+        buf[..6].copy_from_slice(HASH_TOKEN_PREFIX);
+        for (i, &byte) in tag.as_ref().iter().take(8).enumerate() {
+            buf[6 + i * 2] = HEX[usize::from(byte >> 4)];
+            buf[6 + i * 2 + 1] = HEX[usize::from(byte & 0x0f)];
         }
-
-        token.push(b']');
-        token
+        buf[22] = b']';
+        buf.to_vec()
     }
 }
 
@@ -390,6 +406,7 @@ impl Tally {
 #[derive(Debug)]
 pub struct Sanitizer {
     rules: Vec<Rule>,
+    active_fields: Fields,
     key: HashKey,
 }
 
@@ -403,7 +420,15 @@ impl Sanitizer {
             .map(|&builtin| Rule::builtin(builtin))
             .collect();
         rules.extend(custom);
-        Self { rules, key }
+        let mut active_mask = 0_u16;
+        for rule in &rules {
+            active_mask |= rule.fields.0;
+        }
+        Self {
+            rules,
+            active_fields: Fields(active_mask),
+            key,
+        }
     }
 
     pub fn from_policy(
@@ -449,7 +474,20 @@ impl Sanitizer {
     }
 
     pub fn bytes(&self, class: FieldClass, value: &[u8], tally: &mut Tally) -> Outcome<Vec<u8>> {
-        self.bytes_inner(class, value, tally, false)
+        self.bytes_inner(class, value, tally, false, None)
+    }
+
+    pub(crate) fn bytes_active(
+        &self,
+        class: FieldClass,
+        value: &[u8],
+        tally: &mut Tally,
+        active_rules: &[usize],
+    ) -> Outcome<Vec<u8>> {
+        if active_rules.is_empty() {
+            return Outcome::Kept;
+        }
+        self.bytes_inner(class, value, tally, false, Some(active_rules))
     }
 
     #[must_use]
@@ -498,11 +536,43 @@ impl Sanitizer {
 
     #[must_use]
     pub fn active_rules_for_pool(&self, pool: &[u8]) -> Vec<usize> {
+        self.active_rules_for_pool_fields(pool, Fields::ALL)
+    }
+
+    #[must_use]
+    pub(crate) fn active_rules_for_pool_fields(&self, pool: &[u8], fields: Fields) -> Vec<usize> {
+        if !self.active_fields.intersects(fields) {
+            return Vec::new();
+        }
         let mut active = Vec::new();
         for (idx, rule) in self.rules.iter().enumerate() {
+            if !rule.fields.intersects(fields) {
+                continue;
+            }
             let may_match = match &rule.matcher {
                 Matcher::Builtin(builtin) => builtin.pool_may_match(pool),
-                Matcher::Pattern(_) => true,
+                Matcher::Pattern { .. } => true,
+            };
+            if may_match {
+                active.push(idx);
+            }
+        }
+        active
+    }
+
+    #[must_use]
+    pub(crate) fn active_rules_for_concat_blobs(&self, data: &[u8], fields: Fields) -> Vec<usize> {
+        if !self.active_fields.intersects(fields) {
+            return Vec::new();
+        }
+        let mut active = Vec::new();
+        for (idx, rule) in self.rules.iter().enumerate() {
+            if !rule.fields.intersects(fields) {
+                continue;
+            }
+            let may_match = match &rule.matcher {
+                Matcher::Builtin(builtin) => builtin.concat_blobs_may_match(data),
+                Matcher::Pattern { .. } => true,
             };
             if may_match {
                 active.push(idx);
@@ -565,10 +635,19 @@ impl Sanitizer {
         value: &[u8],
         tally: &mut Tally,
         skip_secret_flags: bool,
+        active_rules: Option<&[usize]>,
     ) -> Outcome<Vec<u8>> {
+        if !self.active_fields.contains(class) {
+            return Outcome::Kept;
+        }
         let mut current: Cow<'_, [u8]> = Cow::Borrowed(value);
 
-        for (index, rule) in self.rules.iter().enumerate() {
+        let n_rules = active_rules.map_or(self.rules.len(), <[usize]>::len);
+        for pos in 0..n_rules {
+            let index = active_rules.map_or(pos, |list| list[pos]);
+            let Some(rule) = self.rules.get(index) else {
+                continue;
+            };
             if !rule.fields.contains(class) {
                 continue;
             }
@@ -640,7 +719,7 @@ impl Sanitizer {
         tally: &mut Tally,
         skip_secret_flags: bool,
     ) -> Outcome<String> {
-        match self.bytes_inner(class, value.as_bytes(), tally, skip_secret_flags) {
+        match self.bytes_inner(class, value.as_bytes(), tally, skip_secret_flags, None) {
             Outcome::Kept => Outcome::Kept,
             Outcome::Replaced(changed) => Outcome::Replaced(
                 String::from_utf8(changed)
@@ -982,18 +1061,17 @@ fn is_sanitized_token(bytes: &[u8]) -> bool {
 fn sanitized_token_ranges(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
     let mut out = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes.get(i) == Some(&b'[') {
-            if bytes.get(i..i + REDACTED.len()) == Some(REDACTED) {
-                out.push(i..i + REDACTED.len());
-                i += REDACTED.len();
-                continue;
-            }
-            if is_hash_token_at(bytes, i) {
-                out.push(i..i + HASH_TOKEN_LEN);
-                i += HASH_TOKEN_LEN;
-                continue;
-            }
+    while let Some(rel) = memchr::memchr(b'[', &bytes[i..]) {
+        i += rel;
+        if bytes.get(i..i + REDACTED.len()) == Some(REDACTED) {
+            out.push(i..i + REDACTED.len());
+            i += REDACTED.len();
+            continue;
+        }
+        if is_hash_token_at(bytes, i) {
+            out.push(i..i + HASH_TOKEN_LEN);
+            i += HASH_TOKEN_LEN;
+            continue;
         }
         i += 1;
     }
@@ -1045,11 +1123,8 @@ fn masked_token_ranges(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
     let min_stars = MASK_SHOWS_FROM - MASK_SHOWS;
     let mut out = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes.get(i) != Some(&b'*') {
-            i += 1;
-            continue;
-        }
+    while let Some(rel) = memchr::memchr(b'*', &bytes[i..]) {
+        i += rel;
         let star_start = i;
         while bytes.get(i) == Some(&b'*') {
             i += 1;

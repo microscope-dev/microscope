@@ -67,6 +67,7 @@ pub fn kernel_active_threads(
     active.into_iter().collect()
 }
 
+#[must_use]
 pub fn kernel_lanes(
     capture: &Capture,
     keys: &Keys<'_>,
@@ -90,11 +91,8 @@ pub fn kernel_lanes(
         },
     );
 
-    let span = u128::try_from(end - start).unwrap_or(1);
-    let slice_of = |time: i64| {
-        let offset = u128::try_from(time - start).unwrap_or(0);
-        usize::try_from(offset * buckets as u128 / span).unwrap_or(buckets - 1)
-    };
+    let span = u128::try_from(i128::from(end) - i128::from(start)).unwrap_or(1);
+    let slice_of = |time: i64| super::query::bucket_index(time, start, span, buckets);
     let width = (end - start) / i64::try_from(buckets).unwrap_or(i64::MAX);
 
     let mut lanes: std::collections::BTreeMap<u32, KernelLane> = std::collections::BTreeMap::new();

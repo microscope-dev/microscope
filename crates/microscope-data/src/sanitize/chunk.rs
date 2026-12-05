@@ -1,7 +1,10 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use foldhash::HashMap;
+
 use crate::capture::Capture;
-use crate::capture::records::{FrameKind, NONE, captures as parse_captures};
+use crate::capture::records::{FrameKind, NONE, captures_iter};
 use crate::image::{StrId, Strings, StringsBuilder};
 use crate::object::{
     ChunkData, DEFAULT_ZSTD_LEVEL, DecodeBudget, DimensionRow, EncodedSection,
@@ -118,14 +121,15 @@ pub fn encode_post(
         return Err(ObjectError::Layout("cannot encode an empty post".into()));
     }
 
-    let raw_chunks: Vec<ChunkData> = chunks.iter().map(|c| c.data.clone()).collect();
-    let merged = if raw_chunks.len() == 1 {
-        raw_chunks
-            .into_iter()
-            .next()
-            .ok_or_else(|| ObjectError::Layout("missing chunk".into()))?
+    let merged_owned: Option<ChunkData>;
+    let merged: &ChunkData = if chunks.len() == 1 {
+        &chunks[0].data
     } else {
-        merge_chunks(&raw_chunks)?
+        let raw_chunks: Vec<ChunkData> = chunks.iter().map(|c| c.data.clone()).collect();
+        merged_owned = Some(merge_chunks(&raw_chunks)?);
+        merged_owned
+            .as_ref()
+            .ok_or_else(|| ObjectError::Layout("missing chunk".into()))?
     };
 
     let time_unit = chunks
@@ -137,8 +141,8 @@ pub fn encode_post(
     let first_chunk = merged.chunks.iter().map(|c| c.number).min().unwrap_or(0);
     let last_chunk = merged.chunks.iter().map(|c| c.number).max().unwrap_or(0);
 
-    let sections = encode_tables(&merged, time_unit, zstd_level, 0)?;
-    crate::object::verify_chunk_decode_budget(&merged, &sections, MAX_DECOMPRESSED_OBJECT_BYTES)?;
+    let sections = encode_tables(merged, time_unit, zstd_level, 0)?;
+    crate::object::verify_chunk_decode_budget(merged, &sections, MAX_DECOMPRESSED_OBJECT_BYTES)?;
     let mut object = ObjectWriter::new(ObjectKind::Post, ObjectLevel::None, created_at, writer);
     object.add_part(&PartSpec {
         org_id: 0,
@@ -226,6 +230,103 @@ fn dimension_field_class(name: &str) -> Option<FieldClass> {
     }
 }
 
+struct CachedString {
+    new_id: u32,
+    drop_record: bool,
+    fired: Option<Vec<(usize, u64)>>,
+}
+
+struct StringSanitizeCache {
+    entries: HashMap<(u32, u8), CachedString>,
+}
+
+impl StringSanitizeCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::default(),
+        }
+    }
+
+    fn copy(&mut self, old: &Capture, strings: &mut StringsBuilder, id: u32) -> u32 {
+        if id == NONE {
+            return NONE;
+        }
+        let key = (id, u8::MAX);
+        if let Some(hit) = self.entries.get(&key) {
+            return hit.new_id;
+        }
+        let new_id = strings.push(old.string(id)).map_or(NONE, |StrId(i)| i);
+        self.entries.insert(
+            key,
+            CachedString {
+                new_id,
+                drop_record: false,
+                fired: None,
+            },
+        );
+        new_id
+    }
+
+    fn sanitize(
+        &mut self,
+        old: &Capture,
+        strings: &mut StringsBuilder,
+        id: u32,
+        class: Option<FieldClass>,
+        sanitizer: &Sanitizer,
+        tally: &mut Tally,
+    ) -> (u32, bool) {
+        if id == NONE {
+            return (NONE, false);
+        }
+        let Some(class) = class else {
+            return (self.copy(old, strings, id), false);
+        };
+        let key = (id, class as u8);
+        if let Some(hit) = self.entries.get(&key) {
+            if let Some(fired) = &hit.fired {
+                for &(rule_idx, times) in fired {
+                    tally.fired(rule_idx, class, times);
+                }
+            }
+            return (hit.new_id, hit.drop_record);
+        }
+
+        let text = old.string(id);
+        let mut local_tally = Tally::default();
+        let (new_id, drop_record) = match sanitizer.text(class, text, &mut local_tally) {
+            Outcome::Kept => (strings.push(text).map_or(NONE, |StrId(i)| i), false),
+            Outcome::Replaced(changed) => (
+                strings
+                    .push(changed.split('\0').next().unwrap_or_default())
+                    .map_or(NONE, |StrId(i)| i),
+                false,
+            ),
+            Outcome::DropField => (NONE, false),
+            Outcome::DropRecord => (NONE, true),
+        };
+        let fired = if local_tally.by_field.is_empty() {
+            None
+        } else {
+            let mut list = Vec::with_capacity(local_tally.by_field.len());
+            for (&(rule_idx, c), &times) in &local_tally.by_field {
+                tally.fired(rule_idx, c, times);
+                list.push((rule_idx, times));
+            }
+            Some(list)
+        };
+        self.entries.insert(
+            key,
+            CachedString {
+                new_id,
+                drop_record,
+                fired,
+            },
+        );
+        (new_id, drop_record)
+    }
+}
+
 fn sanitize_string_id(
     old: &Capture,
     strings: &mut StringsBuilder,
@@ -233,28 +334,9 @@ fn sanitize_string_id(
     class: Option<FieldClass>,
     sanitizer: &Sanitizer,
     tally: &mut Tally,
+    cache: &mut StringSanitizeCache,
 ) -> (u32, bool) {
-    if id == NONE {
-        return (NONE, false);
-    }
-
-    let text = old.string(id);
-    let Some(class) = class else {
-        let new_id = strings.push(text).map_or(NONE, |StrId(i)| i);
-        return (new_id, false);
-    };
-
-    match sanitizer.text(class, text, tally) {
-        Outcome::Kept => (strings.push(text).map_or(NONE, |StrId(i)| i), false),
-        Outcome::Replaced(changed) => (
-            strings
-                .push(changed.split('\0').next().unwrap_or_default())
-                .map_or(NONE, |StrId(i)| i),
-            false,
-        ),
-        Outcome::DropField => (NONE, false),
-        Outcome::DropRecord => (NONE, true),
-    }
+    cache.sanitize(old, strings, id, class, sanitizer, tally)
 }
 
 fn arg_setting_suffix(key: &str, prefix: &str) -> Option<String> {
@@ -324,14 +406,7 @@ pub fn sanitize_chunk(
     let old = raw.capture;
     let mut strings = StringsBuilder::default();
     let mut tally = Tally::default();
-
-    let copy = |strings: &mut StringsBuilder, id: u32| -> u32 {
-        if id == NONE {
-            NONE
-        } else {
-            strings.push(old.string(id)).map_or(NONE, |StrId(i)| i)
-        }
-    };
+    let mut str_cache = StringSanitizeCache::new();
 
     let mut sanitized_args_by_scope: BTreeMap<String, (u32, Vec<String>)> = BTreeMap::new();
     for s in &old.settings {
@@ -406,6 +481,7 @@ pub fn sanitize_chunk(
                             class,
                             sanitizer,
                             &mut tally,
+                            &mut str_cache,
                         );
                         if drop_record {
                             return None;
@@ -432,9 +508,10 @@ pub fn sanitize_chunk(
                 Some(FieldClass::ModulePath),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
-            let build_id = copy(&mut strings, m.build_id.get());
+            let build_id = str_cache.copy(&old, &mut strings, m.build_id.get());
             crate::capture::records::Module {
                 path: path.into(),
                 build_id: build_id.into(),
@@ -454,6 +531,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::ProcessName),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
             crate::capture::records::Process {
@@ -474,6 +552,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::ThreadName),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
             crate::capture::records::Thread {
@@ -490,7 +569,7 @@ pub fn sanitize_chunk(
             let address = match FrameKind::from_number(f.kind) {
                 Some(kind) if kind.named() => {
                     let old_id = u32::try_from(f.address.get()).unwrap_or(NONE);
-                    u64::from(copy(&mut strings, old_id))
+                    u64::from(str_cache.copy(&old, &mut strings, old_id))
                 }
                 _ => f.address.get(),
             };
@@ -512,6 +591,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::SourcePath),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
             crate::capture::records::Line {
@@ -525,7 +605,7 @@ pub fn sanitize_chunk(
         .functions
         .iter()
         .map(|f| {
-            let name = copy(&mut strings, f.name.get());
+            let name = str_cache.copy(&old, &mut strings, f.name.get());
             let file = sanitize_string_id(
                 &old,
                 &mut strings,
@@ -533,6 +613,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::SourcePath),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
             crate::capture::records::Function {
@@ -554,6 +635,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::ZoneText),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
             let file = sanitize_string_id(
@@ -563,6 +645,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::SourcePath),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
             crate::capture::records::Site {
@@ -585,6 +668,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::ZoneText),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             );
             if !drop_record {
                 zones.push(crate::capture::records::Zone {
@@ -617,6 +701,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::MarkerText),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             );
             (!drop_record).then_some(crate::capture::records::Marker {
                 text: text.into(),
@@ -629,7 +714,7 @@ pub fn sanitize_chunk(
         .tasks
         .iter()
         .map(|t| {
-            let runtime = copy(&mut strings, t.runtime.get());
+            let runtime = str_cache.copy(&old, &mut strings, t.runtime.get());
             let labels = sanitize_string_id(
                 &old,
                 &mut strings,
@@ -637,6 +722,7 @@ pub fn sanitize_chunk(
                 Some(FieldClass::ZoneText),
                 sanitizer,
                 &mut tally,
+                &mut str_cache,
             )
             .0;
             crate::capture::records::Task {
@@ -651,13 +737,24 @@ pub fn sanitize_chunk(
         .task_waits
         .iter()
         .map(|w| {
-            let state = copy(&mut strings, w.state.get());
+            let state = str_cache.copy(&old, &mut strings, w.state.get());
             crate::capture::records::TaskWait {
                 state: state.into(),
                 ..*w
             }
         })
         .collect();
+
+    let blob_fields = super::Fields::of(&[
+        FieldClass::SyscallPayload,
+        FieldClass::SyscallPath,
+        FieldClass::SyscallString,
+    ]);
+    let active_blob_rules = if old.syscall_blobs.is_empty() {
+        Vec::new()
+    } else {
+        sanitizer.active_rules_for_concat_blobs(&old.syscall_blobs, blob_fields)
+    };
 
     let mut syscalls = Vec::with_capacity(old.syscalls.len());
     let mut syscall_blobs = Vec::with_capacity(old.syscall_blobs.len());
@@ -676,7 +773,65 @@ pub fn sanitize_chunk(
             continue;
         }
 
-        let Some(parsed) = parse_captures(bytes) else {
+        let mut malformed = false;
+        let mut drop_call = false;
+        let mut any_changed = false;
+        let mut rebuilt: Vec<u8> = Vec::new();
+        let mut seen_bytes = 0_usize;
+
+        for item in captures_iter(bytes) {
+            let Some(cap) = item else {
+                malformed = true;
+                break;
+            };
+            let cap_wire_len = 12 + cap.bytes.len();
+            let sanitized_bytes: Cow<'_, [u8]> =
+                if cap.bytes.is_empty() || active_blob_rules.is_empty() {
+                    Cow::Borrowed(cap.bytes)
+                } else {
+                    let class = capture_field_class(call.abi, call.number.get(), cap.arg);
+                    match sanitizer.bytes_active(class, cap.bytes, &mut tally, &active_blob_rules) {
+                        Outcome::Kept => Cow::Borrowed(cap.bytes),
+                        Outcome::Replaced(changed) => {
+                            any_changed = true;
+                            Cow::Owned(changed)
+                        }
+                        Outcome::DropField => {
+                            any_changed = true;
+                            Cow::Borrowed(&[])
+                        }
+                        Outcome::DropRecord => {
+                            drop_call = true;
+                            break;
+                        }
+                    }
+                };
+
+            if any_changed {
+                if rebuilt.is_empty() && seen_bytes > 0 {
+                    rebuilt.reserve(bytes.len());
+                    rebuilt.extend_from_slice(&bytes[..seen_bytes]);
+                }
+                let when = match cap.when {
+                    ReadAt::Entry => 0_u8,
+                    ReadAt::Exit => 1_u8,
+                };
+                let (state, wanted) = match cap.state {
+                    CaptureState::Complete => (0_u8, 0_u32),
+                    CaptureState::Truncated { wanted } => (1_u8, wanted),
+                    CaptureState::Unreadable => (2_u8, 0_u32),
+                    CaptureState::NotRequested => (3_u8, 0_u32),
+                };
+                let len = u32::try_from(sanitized_bytes.len()).unwrap_or(u32::MAX);
+                rebuilt.extend_from_slice(&[cap.arg, when, state, 0]);
+                rebuilt.extend_from_slice(&wanted.to_le_bytes());
+                rebuilt.extend_from_slice(&len.to_le_bytes());
+                rebuilt.extend_from_slice(&sanitized_bytes);
+            }
+            seen_bytes += cap_wire_len;
+        }
+
+        if malformed {
             syscalls.push(crate::capture::records::Syscall {
                 captures: NONE.into(),
                 captures_len: 0.into(),
@@ -684,50 +839,20 @@ pub fn sanitize_chunk(
             });
             kept_before.push(u32::try_from(syscalls.len()).unwrap_or(u32::MAX));
             continue;
-        };
-
-        let mut drop_call = false;
-        let mut rebuilt = Vec::with_capacity(bytes.len());
-        for cap in parsed {
-            let class = capture_field_class(call.abi, call.number.get(), cap.arg);
-            let sanitized_bytes = if cap.bytes.is_empty() {
-                Vec::new()
-            } else {
-                match sanitizer.bytes(class, &cap.bytes, &mut tally) {
-                    Outcome::Kept => cap.bytes.to_vec(),
-                    Outcome::Replaced(changed) => changed,
-                    Outcome::DropField => Vec::new(),
-                    Outcome::DropRecord => {
-                        drop_call = true;
-                        break;
-                    }
-                }
-            };
-
-            let when = match cap.when {
-                ReadAt::Entry => 0_u8,
-                ReadAt::Exit => 1_u8,
-            };
-            let (state, wanted) = match cap.state {
-                CaptureState::Complete => (0_u8, 0_u32),
-                CaptureState::Truncated { wanted } => (1_u8, wanted),
-                CaptureState::Unreadable => (2_u8, 0_u32),
-                CaptureState::NotRequested => (3_u8, 0_u32),
-            };
-            let len = u32::try_from(sanitized_bytes.len()).unwrap_or(u32::MAX);
-            rebuilt.extend_from_slice(&[cap.arg, when, state, 0]);
-            rebuilt.extend_from_slice(&wanted.to_le_bytes());
-            rebuilt.extend_from_slice(&len.to_le_bytes());
-            rebuilt.extend_from_slice(&sanitized_bytes);
         }
 
         if !drop_call {
-            let (captures, captures_len) = if rebuilt.is_empty() {
+            let final_bytes = if any_changed {
+                rebuilt.as_slice()
+            } else {
+                bytes
+            };
+            let (captures, captures_len) = if final_bytes.is_empty() {
                 (NONE, 0)
             } else {
                 let start = u32::try_from(syscall_blobs.len()).unwrap_or(u32::MAX);
-                let len = u32::try_from(rebuilt.len()).unwrap_or(u32::MAX);
-                syscall_blobs.extend_from_slice(&rebuilt);
+                let len = u32::try_from(final_bytes.len()).unwrap_or(u32::MAX);
+                syscall_blobs.extend_from_slice(final_bytes);
                 (start, len)
             };
             syscalls.push(crate::capture::records::Syscall {
@@ -748,6 +873,7 @@ pub fn sanitize_chunk(
             Some(FieldClass::SyscallPath),
             sanitizer,
             &mut tally,
+            &mut str_cache,
         );
         if drop_text {
             continue;
@@ -912,7 +1038,49 @@ pub fn re_sanitize_sections_verbatim(
             )));
         }
     }
+    let mut general_field_classes: Vec<FieldClass> = Vec::with_capacity(8);
+    if seen_kinds.contains(&SectionKind::Settings) || seen_kinds.contains(&SectionKind::Dimensions)
+    {
+        general_field_classes.push(FieldClass::ProcessArgs);
+    }
+    if seen_kinds.contains(&SectionKind::Modules)
+        || seen_kinds.contains(&SectionKind::Settings)
+        || seen_kinds.contains(&SectionKind::Dimensions)
+    {
+        general_field_classes.push(FieldClass::ModulePath);
+    }
+    if seen_kinds.contains(&SectionKind::Processes) || seen_kinds.contains(&SectionKind::Dimensions)
+    {
+        general_field_classes.push(FieldClass::ProcessName);
+    }
+    if seen_kinds.contains(&SectionKind::Threads) {
+        general_field_classes.push(FieldClass::ThreadName);
+    }
+    if seen_kinds.contains(&SectionKind::Lines)
+        || seen_kinds.contains(&SectionKind::Functions)
+        || seen_kinds.contains(&SectionKind::Sites)
+    {
+        general_field_classes.push(FieldClass::SourcePath);
+    }
+    if seen_kinds.contains(&SectionKind::SyscallNotes) {
+        general_field_classes.push(FieldClass::SyscallPath);
+    }
+    if seen_kinds.contains(&SectionKind::Dimensions) {
+        general_field_classes.push(FieldClass::SyscallString);
+    }
+    let general_string_fields = super::Fields::of(&general_field_classes);
+    let zone_fields = super::Fields::of(&[FieldClass::ZoneText]);
+    let marker_fields = super::Fields::of(&[FieldClass::MarkerText]);
+    let has_settings = seen_kinds.contains(&SectionKind::Settings);
+    let has_zone_sections = seen_kinds.contains(&SectionKind::Zones)
+        || seen_kinds.contains(&SectionKind::Sites)
+        || seen_kinds.contains(&SectionKind::Tasks);
+    let has_marker_sections = seen_kinds.contains(&SectionKind::Markers);
     let mut needs_rewrite = false;
+
+    let mut strings_pool_buf: Option<Vec<u8>> = None;
+    let mut zone_active_rules: Vec<usize> = Vec::new();
+    let mut marker_active_rules: Vec<usize> = Vec::new();
 
     for sec in raw_sections {
         if sec.kind == SectionKind::Strings {
@@ -940,35 +1108,58 @@ pub fn re_sanitize_sections_verbatim(
                     "string pool is not NUL-terminated UTF-8".into(),
                 ));
             }
-            let active_rules = sanitizer.active_rules_for_pool(pool);
-            let has_bracket = memchr::memchr(b'[', pool).is_some();
-            if !active_rules.is_empty() || has_bracket {
+            let active_rules = sanitizer.active_rules_for_pool_fields(pool, general_string_fields);
+            if has_zone_sections {
+                zone_active_rules = sanitizer.active_rules_for_pool_fields(pool, zone_fields);
+            }
+            if has_marker_sections {
+                marker_active_rules = sanitizer.active_rules_for_pool_fields(pool, marker_fields);
+            }
+            if !zone_active_rules.is_empty() || !marker_active_rules.is_empty() {
+                strings_pool_buf = Some(pool.to_vec());
+            }
+            let has_json_array = has_settings && memchr::memchr(b'[', pool).is_some();
+            if !active_rules.is_empty() || has_json_array {
                 let mut probe = Tally::default();
-                for raw_str in pool.split(|&b| b == 0) {
+                let mut off = 0_usize;
+                while off < pool.len() {
+                    let end = memchr::memchr(0, &pool[off..]).map_or(pool.len(), |r| off + r);
+                    let raw_str = &pool[off..end];
+                    off = end + 1;
                     if raw_str.is_empty() {
                         continue;
                     }
-                    if has_bracket
-                        && raw_str.iter().find(|&&b| !b.is_ascii_whitespace()) == Some(&b'[')
-                        && let Ok(text) = std::str::from_utf8(raw_str)
-                        && let Ok(args) = serde_json::from_str::<Vec<String>>(text)
-                    {
-                        let changed = match sanitizer.args(&args, &mut probe) {
-                            Outcome::Kept => false,
-                            Outcome::Replaced(out) => out != args,
-                            Outcome::DropField | Outcome::DropRecord => true,
-                        };
-                        if changed {
-                            needs_rewrite = true;
-                            break;
+                    if has_json_array {
+                        let trimmed = raw_str
+                            .iter()
+                            .position(|&b| !b.is_ascii_whitespace())
+                            .map_or(&[][..], |idx| &raw_str[idx..]);
+                        if trimmed.starts_with(b"[")
+                            && (trimmed.starts_with(b"[\"")
+                                || trimmed.get(1..).is_some_and(|t| {
+                                    t.iter().find(|&&b| !b.is_ascii_whitespace()) == Some(&b'"')
+                                }))
+                            && let Ok(text) = std::str::from_utf8(raw_str)
+                            && let Ok(args) = serde_json::from_str::<Vec<String>>(text)
+                        {
+                            let changed = match sanitizer.args(&args, &mut probe) {
+                                Outcome::Kept => false,
+                                Outcome::Replaced(out) => out != args,
+                                Outcome::DropField | Outcome::DropRecord => true,
+                            };
+                            if changed {
+                                needs_rewrite = true;
+                                break;
+                            }
                         }
                     }
                     if active_rules.is_empty() {
                         continue;
                     }
-                    if let Some(path) = raw_str
-                        .strip_prefix(b"debug information ")
-                        .or_else(|| raw_str.strip_prefix(b"image cache "))
+                    if has_settings
+                        && let Some(path) = raw_str
+                            .strip_prefix(b"debug information ")
+                            .or_else(|| raw_str.strip_prefix(b"image cache "))
                         && sanitizer.would_change_bytes_active(
                             super::Fields::of(&[FieldClass::ModulePath]),
                             path,
@@ -979,7 +1170,7 @@ pub fn re_sanitize_sections_verbatim(
                         break;
                     }
                     if sanitizer.would_change_bytes_active(
-                        super::Fields::ALL,
+                        general_string_fields,
                         raw_str,
                         &active_rules,
                     ) {
@@ -1031,31 +1222,27 @@ pub fn re_sanitize_sections_verbatim(
                     let g =
                         u16::try_from(gi).map_err(|_| ObjectError::Limit("blob group overflow"))?;
                     let m = entry.rows.get() as usize;
-                    let (lengths_col_id, data_col_id, classes): (u8, u8, &[FieldClass]) =
+                    let (lengths_col_id, data_col_id, blob_fields) =
                         if entry.argument == NOTE_BLOBS_ARGUMENT {
-                            (0, 1, &[FieldClass::SyscallPayload])
+                            (0, 1, super::Fields::of(&[FieldClass::SyscallPayload]))
                         } else {
-                            (
-                                2,
-                                3,
-                                &[
-                                    FieldClass::SyscallPayload,
-                                    FieldClass::SyscallPath,
-                                    FieldClass::SyscallString,
-                                ],
-                            )
+                            let class = capture_field_class(
+                                entry.abi,
+                                u32::from(entry.number.get()),
+                                entry.argument,
+                            );
+                            (2, 3, super::Fields::of(&[class]))
                         };
                     let lengths = page
                         .column(g, lengths_col_id)?
-                        .decode_u64(m, Some(&budget))?;
+                        .decode_u32(m, Some(&budget))?;
                     let data_col = page.column(g, data_col_id)?;
                     let decoded_words;
                     let data: &[u8] = match data_col.coding {
                         crate::object::Coding::Bytes => data_col.data,
                         crate::object::Coding::Words if entry.argument != NOTE_BLOBS_ARGUMENT => {
-                            let stride = usize::try_from(lengths.first().copied().unwrap_or(0))
-                                .map_err(|_| ObjectError::Limit("blob length overflow"))?;
-                            if lengths.iter().any(|&l| l != stride as u64) {
+                            let stride = lengths.first().copied().unwrap_or(0) as usize;
+                            if lengths.iter().any(|&l| l as usize != stride) {
                                 return Err(ObjectError::Layout(
                                     "word-coded blob group has varying lengths".into(),
                                 ));
@@ -1071,10 +1258,27 @@ pub fn re_sanitize_sections_verbatim(
                             ));
                         }
                     };
+                    let active_blob_rules =
+                        sanitizer.active_rules_for_concat_blobs(data, blob_fields);
+                    if active_blob_rules.is_empty() {
+                        let mut total = 0_usize;
+                        for len_u32 in lengths {
+                            total = total
+                                .checked_add(len_u32 as usize)
+                                .ok_or(ObjectError::Limit("blob data offset overflow"))?;
+                        }
+                        if total != data.len() {
+                            return Err(if total > data.len() {
+                                ObjectError::Truncated
+                            } else {
+                                ObjectError::Layout("unconsumed syscall blob data".into())
+                            });
+                        }
+                        continue;
+                    }
                     let mut off = 0_usize;
-                    for len_u64 in lengths {
-                        let len = usize::try_from(len_u64)
-                            .map_err(|_| ObjectError::Limit("blob length overflow"))?;
+                    for len_u32 in lengths {
+                        let len = len_u32 as usize;
                         let end = off
                             .checked_add(len)
                             .ok_or(ObjectError::Limit("blob data offset overflow"))?;
@@ -1083,8 +1287,11 @@ pub fn re_sanitize_sections_verbatim(
                         if slice.is_empty() {
                             continue;
                         }
-                        let blob_fields = super::Fields::of(classes);
-                        if sanitizer.would_change_bytes(blob_fields, slice) {
+                        if sanitizer.would_change_bytes_active(
+                            blob_fields,
+                            slice,
+                            &active_blob_rules,
+                        ) {
                             needs_rewrite = true;
                             break 'blob_pages;
                         }
@@ -1098,6 +1305,84 @@ pub fn re_sanitize_sections_verbatim(
         }
         if needs_rewrite {
             break;
+        }
+    }
+
+    if !needs_rewrite && let Some(pool) = strings_pool_buf.as_deref() {
+        let mut string_ranges: Vec<(usize, usize)> = Vec::new();
+        let mut off = 0_usize;
+        while off < pool.len() {
+            let end = memchr::memchr(0, &pool[off..]).map_or(pool.len(), |r| off + r);
+            string_ranges.push((off, end));
+            off = end + 1;
+        }
+        let mut checked_zone = vec![false; string_ranges.len()];
+        let mut checked_marker = vec![false; string_ranges.len()];
+
+        'zm: for sec in raw_sections {
+            let (col_id, fields, active, checked) = match sec.kind {
+                SectionKind::Sites if !zone_active_rules.is_empty() => {
+                    (0_u8, zone_fields, &zone_active_rules, &mut checked_zone)
+                }
+                SectionKind::Zones if !zone_active_rules.is_empty() => {
+                    (4_u8, zone_fields, &zone_active_rules, &mut checked_zone)
+                }
+                SectionKind::Tasks if !zone_active_rules.is_empty() => {
+                    (3_u8, zone_fields, &zone_active_rules, &mut checked_zone)
+                }
+                SectionKind::Markers if !marker_active_rules.is_empty() => (
+                    3_u8,
+                    marker_fields,
+                    &marker_active_rules,
+                    &mut checked_marker,
+                ),
+                _ => continue,
+            };
+            let reader = SectionReader::open_budgeted(sec.bytes, sec.kind, &budget)?;
+            if reader.version != crate::object::TABLE_VERSION {
+                return Err(ObjectError::UnknownValue {
+                    what: "table section version",
+                    value: u64::from(reader.version),
+                });
+            }
+            for page_idx in 0..reader.page_count() {
+                let page = reader.read_page(page_idx)?;
+                let n = page.rows as usize;
+                let mut cur = page
+                    .column(crate::object::codec::WHOLE_SECTION_GROUP, col_id)?
+                    .cursor(n, true)?;
+                let mut buf = [0_u64; 512];
+                let mut done = 0_usize;
+                while done < n {
+                    let step = (n - done).min(buf.len());
+                    cur.fill_u64(&mut buf[..step])?;
+                    for &code in &buf[..step] {
+                        if code == 0 {
+                            continue;
+                        }
+                        let idx = usize::try_from(code - 1)
+                            .map_err(|_| ObjectError::Capture("dense string id overflow".into()))?;
+                        let Some(&(s, e)) = string_ranges.get(idx) else {
+                            return Err(ObjectError::Capture(
+                                "dense string id out of bounds".into(),
+                            ));
+                        };
+                        if checked[idx] {
+                            continue;
+                        }
+                        checked[idx] = true;
+                        let raw_str = &pool[s..e];
+                        if !raw_str.is_empty()
+                            && sanitizer.would_change_bytes_active(fields, raw_str, active)
+                        {
+                            needs_rewrite = true;
+                            break 'zm;
+                        }
+                    }
+                    done += step;
+                }
+                cur.finish()?;
+            }
         }
     }
 
@@ -1122,6 +1407,222 @@ pub fn re_sanitize_sections_verbatim(
     let scrubbed = sanitize_chunk(decoded, time_unit, sanitizer);
     let sections = encode_tables(scrubbed.data(), time_unit, zstd_level, 0)?;
     Ok((sections, false))
+}
+
+/// Checks whether `sanitizer` would leave an already-decoded [`Capture`] completely
+/// unchanged, avoiding redundant zstd decompression when callers already decoded the
+/// capture for routing or validation.
+#[expect(
+    clippy::too_many_lines,
+    reason = "checks every sanitized field class on an in-memory Capture with pool prefiltering"
+)]
+#[must_use]
+pub fn capture_is_clean_for_sanitizer(capture: &Capture, sanitizer: &Sanitizer) -> bool {
+    if sanitizer.rules.is_empty() {
+        return true;
+    }
+
+    let mut probe = Tally::default();
+    let check_text = |class: FieldClass, text: &str, probe: &mut Tally| -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        match sanitizer.text(class, text, probe) {
+            Outcome::Kept => true,
+            Outcome::Replaced(out) => out == text,
+            Outcome::DropField | Outcome::DropRecord => false,
+        }
+    };
+
+    // 1. Settings (usually <20 rows; may carry JSON argv arrays or path-prefixed keys).
+    for s in &capture.settings {
+        let key_str = if s.key.get() == NONE {
+            ""
+        } else {
+            capture.string(s.key.get())
+        };
+        if let Some(path) = key_str
+            .strip_prefix("debug information ")
+            .or_else(|| key_str.strip_prefix("image cache "))
+            && !check_text(FieldClass::ModulePath, path, &mut probe)
+        {
+            return false;
+        }
+        let val_id = s.value.get();
+        if val_id == NONE {
+            continue;
+        }
+        let val_str = capture.string(val_id);
+        if val_str.is_empty() {
+            continue;
+        }
+        let is_args_key = arg_setting_suffix(key_str, "arguments").is_some()
+            || arg_setting_suffix(key_str, "argv").is_some()
+            || setting_field_class(key_str) == Some(FieldClass::ProcessArgs);
+        if is_args_key {
+            if let Ok(args) = serde_json::from_str::<Vec<String>>(val_str) {
+                let changed = match sanitizer.args(&args, &mut probe) {
+                    Outcome::Kept => false,
+                    Outcome::Replaced(out) => out != args,
+                    Outcome::DropField | Outcome::DropRecord => true,
+                };
+                if changed {
+                    return false;
+                }
+            } else if !check_text(FieldClass::ProcessArgs, val_str, &mut probe) {
+                return false;
+            }
+        } else if let Some(class) = setting_field_class(key_str)
+            && !check_text(class, val_str, &mut probe)
+        {
+            return false;
+        }
+    }
+
+    // 2. String-pool-backed tables: prefilter each active field group against `capture.strings`
+    // once; skip the entire table walk when no rule can match any byte in the pool.
+    let pool = &capture.strings;
+    let check_ids = |class: FieldClass,
+                     ids: &mut dyn Iterator<Item = u32>,
+                     seen: &mut foldhash::HashSet<u32>|
+     -> bool {
+        let fields = super::Fields::of(&[class]);
+        let active = sanitizer.active_rules_for_pool_fields(pool, fields);
+        if active.is_empty() {
+            return true;
+        }
+        seen.clear();
+        for id in ids {
+            if id == NONE || !seen.insert(id) {
+                continue;
+            }
+            let text = capture.string(id);
+            if !text.is_empty()
+                && sanitizer.would_change_bytes_active(fields, text.as_bytes(), &active)
+            {
+                return false;
+            }
+        }
+        true
+    };
+
+    let mut seen_ids: foldhash::HashSet<u32> = foldhash::HashSet::default();
+    if !capture.modules.is_empty()
+        && !check_ids(
+            FieldClass::ModulePath,
+            &mut capture.modules.iter().map(|m| m.path.get()),
+            &mut seen_ids,
+        )
+    {
+        return false;
+    }
+    if !capture.processes.is_empty()
+        && !check_ids(
+            FieldClass::ProcessName,
+            &mut capture.processes.iter().map(|p| p.name.get()),
+            &mut seen_ids,
+        )
+    {
+        return false;
+    }
+    if !capture.threads.is_empty()
+        && !check_ids(
+            FieldClass::ThreadName,
+            &mut capture.threads.iter().map(|t| t.name.get()),
+            &mut seen_ids,
+        )
+    {
+        return false;
+    }
+    if (!capture.lines.is_empty() || !capture.functions.is_empty() || !capture.sites.is_empty())
+        && !check_ids(
+            FieldClass::SourcePath,
+            &mut capture
+                .lines
+                .iter()
+                .map(|l| l.file.get())
+                .chain(capture.functions.iter().map(|f| f.file.get()))
+                .chain(capture.sites.iter().map(|s| s.file.get())),
+            &mut seen_ids,
+        )
+    {
+        return false;
+    }
+    if (!capture.sites.is_empty() || !capture.zones.is_empty() || !capture.tasks.is_empty())
+        && !check_ids(
+            FieldClass::ZoneText,
+            &mut capture
+                .sites
+                .iter()
+                .map(|s| s.name.get())
+                .chain(capture.zones.iter().map(|z| z.value.get()))
+                .chain(capture.tasks.iter().map(|t| t.labels.get())),
+            &mut seen_ids,
+        )
+    {
+        return false;
+    }
+    if !capture.markers.is_empty()
+        && !check_ids(
+            FieldClass::MarkerText,
+            &mut capture.markers.iter().map(|m| m.text.get()),
+            &mut seen_ids,
+        )
+    {
+        return false;
+    }
+    if !capture.syscall_notes.is_empty()
+        && !check_ids(
+            FieldClass::SyscallPath,
+            &mut capture.syscall_notes.iter().map(|n| n.text.get()),
+            &mut seen_ids,
+        )
+    {
+        return false;
+    }
+
+    // 3. Syscall capture blobs and note blobs: prefilter the whole `syscall_blobs` buffer once.
+    if !capture.syscall_blobs.is_empty() {
+        let all_blob_fields = super::Fields::of(&[
+            FieldClass::SyscallPath,
+            FieldClass::SyscallString,
+            FieldClass::SyscallPayload,
+        ]);
+        let any_blob_rules =
+            sanitizer.active_rules_for_concat_blobs(&capture.syscall_blobs, all_blob_fields);
+        if !any_blob_rules.is_empty() {
+            for call in &capture.syscalls {
+                let raw = capture.blob(call.captures.get(), call.captures_len.get());
+                if raw.is_empty() {
+                    continue;
+                }
+                for item in captures_iter(raw) {
+                    let Some(cap) = item else {
+                        return false;
+                    };
+                    if cap.bytes.is_empty() {
+                        continue;
+                    }
+                    let class = capture_field_class(call.abi, call.number.get(), cap.arg);
+                    let fields = super::Fields::of(&[class]);
+                    if sanitizer.would_change_bytes_active(fields, cap.bytes, &any_blob_rules) {
+                        return false;
+                    }
+                }
+            }
+            let payload_fields = super::Fields::of(&[FieldClass::SyscallPayload]);
+            for note in &capture.syscall_notes {
+                let raw = capture.blob(note.blob.get(), note.blob_len.get());
+                if !raw.is_empty()
+                    && sanitizer.would_change_bytes_active(payload_fields, raw, &any_blob_rules)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+
+    true
 }
 
 pub fn decode_post_metadata(

@@ -20,7 +20,7 @@ use crate::capture::Capture;
 pub(super) fn encode_event_tables(
     capture: &Capture,
     str_map: &StringEncodeMap,
-    old_to_dfs: &[u32],
+    old_to_dfs: Option<&[u32]>,
     time_unit: TimeUnit,
     zstd_level: i32,
     key: u64,
@@ -107,12 +107,12 @@ pub(super) fn encode_event_tables(
             0,
             &relative_encode_i64(&ends, &starts),
         )?;
-        w.add_column(
+        w.add_column_owned(
             WHOLE_SECTION_GROUP,
             2,
             Coding::DictVarint,
             NO_KEY_COLUMN,
-            &encode_dict_u64(&sites),
+            encode_dict_u64(&sites),
         )?;
         add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 3, &flags)?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 4, &vals)?;
@@ -187,12 +187,12 @@ pub(super) fn encode_event_tables(
             &delta_encode_i64(&times, base),
         )?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 1, &vals)?;
-        w.add_column(
+        w.add_column_owned(
             WHOLE_SECTION_GROUP,
             2,
             Coding::DictVarint,
             NO_KEY_COLUMN,
-            &encode_dict_u64(&sites),
+            encode_dict_u64(&sites),
         )?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 3, &threads)?;
         sections.push(w.finish(key)?);
@@ -237,12 +237,12 @@ pub(super) fn encode_event_tables(
             &delta_encode_i64(&times, base),
         )?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 1, &threads)?;
-        w.add_column(
+        w.add_column_owned(
             WHOLE_SECTION_GROUP,
             2,
             Coding::DictVarint,
             NO_KEY_COLUMN,
-            &encode_dict_u64(&sites),
+            encode_dict_u64(&sites),
         )?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 3, &texts)?;
         add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 4, &kinds)?;

@@ -48,36 +48,91 @@ pub enum KeyKind {
 
 pub type Label<'a> = (&'a str, Option<&'a str>);
 
-pub struct Keys<'a> {
-    capture: &'a Capture,
+/// Byte-slice coordinates `(key_start, key_end, val_start, val_end)` into `Capture::strings`.
+/// `val_start == u32::MAX` encodes `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LabelSpan {
+    key_start: u32,
+    key_end: u32,
+    val_start: u32,
+    val_end: u32,
+}
+
+impl LabelSpan {
+    #[inline]
+    fn resolve(self, strings: &[u8]) -> Label<'_> {
+        let key = std::str::from_utf8(
+            strings
+                .get(self.key_start as usize..self.key_end as usize)
+                .unwrap_or_default(),
+        )
+        .unwrap_or_default();
+        let val = (self.val_start != NONE).then(|| {
+            std::str::from_utf8(
+                strings
+                    .get(self.val_start as usize..self.val_end as usize)
+                    .unwrap_or_default(),
+            )
+            .unwrap_or_default()
+        });
+        (key, val)
+    }
+}
+
+/// Owned, `'static` key tables cached on `CaptureView` across RPCs for a given `Granularity`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "compact feature flags avoid scanning all frames during query fast-path dispatch"
+)]
+pub(crate) struct KeysIndex {
     granularity: Granularity,
     starts: Vec<u32>,
     flat: Vec<u32>,
     kinds: Vec<KeyKind>,
     roles: Vec<CodeRole>,
-
     interpreted: Vec<bool>,
-
+    has_dispatch: bool,
+    has_wrapper: bool,
+    has_interpreter: bool,
+    has_interpreted: bool,
     tasks: Vec<u32>,
-
     groups: Vec<u32>,
-    labels: Vec<Label<'a>>,
-    label_rows: HashMap<Label<'a>, u32>,
-
+    label_spans: Vec<LabelSpan>,
+    label_rows: HashMap<(String, Option<String>), u32>,
     label_roots: Vec<u32>,
-
     syscalls: HashMap<KeyKind, u32>,
-
     spans: Vec<Vec<(i64, i64, u32)>>,
-
     task_labels: Vec<Vec<u32>>,
+    shared_mask: std::sync::OnceLock<Vec<bool>>,
+}
 
-    shared: std::sync::OnceLock<std::collections::HashSet<String>>,
+enum KeysBacking<'a> {
+    Owned(Box<KeysIndex>),
+    Borrowed(&'a KeysIndex),
+}
+
+impl KeysBacking<'_> {
+    #[inline]
+    const fn get(&self) -> &KeysIndex {
+        match self {
+            Self::Owned(idx) => idx,
+            Self::Borrowed(idx) => idx,
+        }
+    }
+}
+
+pub struct Keys<'a> {
+    capture: &'a Capture,
+    backing: KeysBacking<'a>,
+    labels: Vec<Label<'a>>,
 }
 
 /// Maps duplicate function records (e.g. from reloaded modules) to a single canonical row.
 fn canonical_functions(capture: &Capture) -> Vec<u32> {
-    let mut first = HashMap::default();
+    let mut first = HashMap::with_capacity_and_hasher(
+        capture.functions.len(),
+        foldhash::fast::RandomState::default(),
+    );
     (0..)
         .zip(&capture.functions)
         .map(|(function, record)| {
@@ -190,12 +245,17 @@ fn code_role(capture: &Capture, kind: KeyKind) -> CodeRole {
     role_of(number).unwrap_or_default()
 }
 
-impl<'a> Keys<'a> {
-    #[must_use]
-    pub fn new(capture: &'a Capture, granularity: Granularity) -> Self {
+impl KeysIndex {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "builds all key tables, role flags, tasks, and label spans in one pass"
+    )]
+    pub(crate) fn new(capture: &Capture, granularity: Granularity) -> Self {
         let _span = crate::span!("analysis keys");
-        let mut kinds = Vec::new();
-        let mut known: HashMap<KeyKind, u32> = HashMap::default();
+        let est_keys = capture.functions.len().max(capture.frames.len() / 2);
+        let mut kinds = Vec::with_capacity(est_keys);
+        let mut known: HashMap<KeyKind, u32> =
+            HashMap::with_capacity_and_hasher(est_keys, foldhash::fast::RandomState::default());
         let mut key = |kind: KeyKind| {
             *known.entry(kind).or_insert_with(|| {
                 kinds.push(kind);
@@ -213,11 +273,27 @@ impl<'a> Keys<'a> {
 
         starts.push(index(flat.len()));
 
-        let interpreted = interpreted(capture, &starts, &flat, kinds.len());
-        let mut roles: Vec<CodeRole> = kinds.iter().map(|kind| code_role(capture, *kind)).collect();
+        let base_len = kinds.len();
+        let interpreted = interpreted(capture, &starts, &flat, base_len);
+        let has_script_frames = interpreted.iter().any(|&v| v);
+        let mut has_dispatch = false;
+        let mut has_wrapper = false;
+        let mut has_vm_role = false;
+        let mut roles: Vec<CodeRole> = Vec::with_capacity(base_len);
+        for &kind in &kinds {
+            let role = code_role(capture, kind);
+            match role {
+                CodeRole::Dispatch => has_dispatch = true,
+                CodeRole::Wrapper => has_wrapper = true,
+                CodeRole::Interpreter => has_vm_role = true,
+                _ => {}
+            }
+            roles.push(role);
+        }
 
-        let mut tasks = vec![NONE; kinds.len()];
-        for (slot, kind) in tasks.iter_mut().zip(kinds.clone()) {
+        let mut tasks = vec![NONE; base_len];
+        for i in 0..base_len {
+            let kind = kinds[i];
             let task = match kind {
                 KeyKind::Function { function } | KeyKind::Line { function, .. } => KeyKind::Task {
                     function,
@@ -236,7 +312,7 @@ impl<'a> Keys<'a> {
                 }
             };
 
-            *slot = *known.entry(task).or_insert_with(|| {
+            tasks[i] = *known.entry(task).or_insert_with(|| {
                 kinds.push(task);
                 roles.push(CodeRole::Ordinary);
                 index(kinds.len() - 1)
@@ -255,7 +331,7 @@ impl<'a> Keys<'a> {
             .collect();
 
         let found = labels(capture);
-        let label_roots = (0..index(found.labels.len()))
+        let label_roots = (0..index(found.spans_meta.len()))
             .chain([NONE])
             .map(|label| add(KeyKind::Label { label }))
             .collect();
@@ -271,23 +347,70 @@ impl<'a> Keys<'a> {
 
         tasks.resize(kinds.len(), NONE);
         Self {
-            capture,
             granularity,
             starts,
             flat,
             kinds,
             roles,
             interpreted,
+            has_dispatch,
+            has_wrapper,
+            has_interpreter: has_vm_role,
+            has_interpreted: has_script_frames,
             tasks,
             groups,
-            labels: found.labels,
+            label_spans: found.spans_meta,
             label_rows: found.rows,
             label_roots,
             syscalls,
             spans: found.spans,
             task_labels: found.tasks,
-            shared: std::sync::OnceLock::new(),
+            shared_mask: std::sync::OnceLock::new(),
         }
+    }
+}
+
+impl<'a> Keys<'a> {
+    #[must_use]
+    pub fn new(capture: &'a Capture, granularity: Granularity) -> Self {
+        let index = KeysIndex::new(capture, granularity);
+        let labels = if index.label_spans.is_empty() {
+            Vec::new()
+        } else {
+            index
+                .label_spans
+                .iter()
+                .map(|span| span.resolve(&capture.strings))
+                .collect()
+        };
+        Self {
+            capture,
+            backing: KeysBacking::Owned(Box::new(index)),
+            labels,
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn from_index(capture: &'a Capture, index: &'a KeysIndex) -> Self {
+        let labels = if index.label_spans.is_empty() {
+            Vec::new()
+        } else {
+            index
+                .label_spans
+                .iter()
+                .map(|span| span.resolve(&capture.strings))
+                .collect()
+        };
+        Self {
+            capture,
+            backing: KeysBacking::Borrowed(index),
+            labels,
+        }
+    }
+
+    #[inline]
+    const fn idx(&self) -> &KeysIndex {
+        self.backing.get()
     }
 
     #[must_use]
@@ -296,49 +419,63 @@ impl<'a> Keys<'a> {
     }
 
     #[expect(clippy::indexing_slicing, reason = "label rows are rows of `labels`")]
+    #[must_use]
     pub fn label_of(&self, label: u32) -> Label<'a> {
         self.labels[label as usize]
     }
 
     #[must_use]
     pub fn label(&self, key: &str, value: Option<&str>) -> Option<u32> {
-        self.label_rows.get(&(key, value)).copied()
+        let idx = self.idx();
+        if idx.label_rows.is_empty() {
+            return None;
+        }
+        idx.label_rows
+            .get(&(key.to_owned(), value.map(str::to_owned)))
+            .copied()
     }
 
     #[must_use]
     pub fn label_key(&self, label: u32) -> u32 {
-        self.label_roots
+        let roots = &self.idx().label_roots;
+        roots
             .get(label as usize)
             .copied()
-            .or_else(|| self.label_roots.last().copied())
+            .or_else(|| roots.last().copied())
             .unwrap_or(NONE)
     }
 
+    #[must_use]
     pub fn syscall(&self, abi: u8, number: u32) -> u32 {
-        self.syscalls
+        self.idx()
+            .syscalls
             .get(&KeyKind::Syscall { abi, number })
             .copied()
             .unwrap_or(NONE)
     }
 
     pub fn spans(&self, thread: u32) -> &[(i64, i64, u32)] {
-        self.spans.get(thread as usize).map_or(&[], Vec::as_slice)
+        self.idx()
+            .spans
+            .get(thread as usize)
+            .map_or(&[], Vec::as_slice)
     }
 
     pub fn task_labels(&self, task: u32) -> &[u32] {
-        self.task_labels
+        self.idx()
+            .task_labels
             .get(task as usize)
             .map_or(&[], Vec::as_slice)
     }
 
     #[must_use]
     pub const fn granularity(&self) -> Granularity {
-        self.granularity
+        self.idx().granularity
     }
 
     #[must_use]
     pub const fn count(&self) -> usize {
-        self.kinds.len()
+        self.idx().kinds.len()
     }
 
     #[must_use]
@@ -347,44 +484,71 @@ impl<'a> Keys<'a> {
         reason = "`starts` has an entry per frame of the capture and one past, each within `flat`"
     )]
     pub fn frame(&self, frame: u32) -> &[u32] {
+        let idx = self.idx();
         let frame = frame as usize;
-        &self.flat[self.starts[frame] as usize..self.starts[frame + 1] as usize]
+        &idx.flat[idx.starts[frame] as usize..idx.starts[frame + 1] as usize]
     }
 
     #[must_use]
     #[expect(clippy::indexing_slicing, reason = "keys are rows of `kinds`")]
     pub fn kind(&self, key: u32) -> KeyKind {
-        self.kinds[key as usize]
+        self.idx().kinds[key as usize]
     }
 
     #[must_use]
     #[expect(clippy::indexing_slicing, reason = "`roles` has an entry per key")]
     pub fn role(&self, key: u32) -> CodeRole {
-        self.roles[key as usize]
+        self.idx().roles[key as usize]
     }
 
     #[must_use]
     pub fn interpreted(&self, key: u32) -> bool {
-        self.interpreted.get(key as usize).copied().unwrap_or(false)
+        self.idx()
+            .interpreted
+            .get(key as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    #[inline]
+    pub(crate) const fn has_dispatch(&self) -> bool {
+        self.idx().has_dispatch
+    }
+
+    #[inline]
+    pub(crate) const fn has_wrapper(&self) -> bool {
+        self.idx().has_wrapper
+    }
+
+    #[inline]
+    pub(crate) const fn has_interpreter(&self) -> bool {
+        self.idx().has_interpreter
+    }
+
+    #[inline]
+    pub(crate) const fn has_interpreted(&self) -> bool {
+        self.idx().has_interpreted
     }
 
     #[must_use]
     #[expect(clippy::indexing_slicing, reason = "`tasks` has an entry per key")]
     pub fn task(&self, key: u32) -> Option<u32> {
-        Some(self.tasks[key as usize]).filter(|task| *task != NONE)
+        Some(self.idx().tasks[key as usize]).filter(|task| *task != NONE)
     }
 
     #[must_use]
     pub fn group(&self, task: u32) -> u32 {
-        self.groups
+        let groups = &self.idx().groups;
+        groups
             .get(task as usize)
             .copied()
-            .or_else(|| self.groups.last().copied())
+            .or_else(|| groups.last().copied())
             .unwrap_or(NONE)
     }
 
     pub fn find(&self, kind: KeyKind) -> Option<u32> {
-        self.kinds
+        self.idx()
+            .kinds
             .iter()
             .position(|known| *known == kind)
             .map(index)
@@ -410,7 +574,7 @@ impl<'a> Keys<'a> {
         if !exact.is_empty() {
             return exact;
         }
-        if self.granularity == Granularity::Line {
+        if self.granularity() == Granularity::Line {
             let lines: Vec<u32> = (0..index(self.count()))
                 .filter(|&key| match self.kind(key) {
                     KeyKind::Line { function, .. } => self.function_name(function) == name,
@@ -510,18 +674,41 @@ impl<'a> Keys<'a> {
 
     #[must_use]
     pub fn exact_name(&self, key: u32) -> String {
-        let shared = self.shared.get_or_init(|| {
-            let mut seen = std::collections::HashSet::new();
-            (0..index(self.count()))
-                .map(|key| self.name(key))
-                .filter(|name| !seen.insert(name.clone()))
-                .collect()
+        let mask = self.idx().shared_mask.get_or_init(|| {
+            let n = self.count();
+            let mut is_shared = vec![false; n];
+            let mut seen: HashMap<Cow<'_, str>, usize> =
+                HashMap::with_capacity_and_hasher(n, foldhash::fast::RandomState::default());
+            for k in 0..n {
+                let name = self.name_cow(index(k));
+                if let Some(&first) = seen.get(name.as_ref()) {
+                    is_shared[first] = true;
+                    is_shared[k] = true;
+                } else {
+                    seen.insert(name, k);
+                }
+            }
+            is_shared
         });
-        let name = self.name(key);
-        if shared.contains(&name) {
+        if mask.get(key as usize).copied().unwrap_or(false) {
             self.qualified(key)
         } else {
-            name
+            self.name(key)
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn name_cow(&self, key: u32) -> Cow<'a, str> {
+        match self.kind(key) {
+            KeyKind::Function { function }
+            | KeyKind::Line {
+                function,
+                file: NONE,
+                line: 0,
+            } => self.function_name(function),
+            KeyKind::Group { task: NONE } => Cow::Borrowed("[no task known]"),
+            KeyKind::Label { label: NONE } => Cow::Borrowed("[no such label]"),
+            _ => Cow::Owned(self.name(key)),
         }
     }
 
@@ -700,72 +887,126 @@ impl<'a> Keys<'a> {
     }
 }
 
-struct Found<'a> {
-    labels: Vec<Label<'a>>,
-    rows: HashMap<Label<'a>, u32>,
+struct Found {
+    spans_meta: Vec<LabelSpan>,
+    rows: HashMap<(String, Option<String>), u32>,
     spans: Vec<Vec<(i64, i64, u32)>>,
     tasks: Vec<Vec<u32>>,
 }
 
-fn row<'a>(found: &mut Found<'a>, key: &'a str, value: &'a str) -> u32 {
-    let mut row = |label| {
-        *found.rows.entry(label).or_insert_with(|| {
-            found.labels.push(label);
-            index(found.labels.len() - 1)
+fn row(found: &mut Found, key: &str, key_off: u32, value: &str, val_off: u32) -> u32 {
+    let ks = key_off;
+    let ke = key_off.saturating_add(index(key.len()));
+    let vs = val_off;
+    let ve = val_off.saturating_add(index(value.len()));
+    let mut intern = |k: &str, v: Option<&str>, span: LabelSpan| {
+        let lookup = (k.to_owned(), v.map(str::to_owned));
+        *found.rows.entry(lookup).or_insert_with(|| {
+            found.spans_meta.push(span);
+            index(found.spans_meta.len() - 1)
         })
     };
 
-    row((key, None));
-    row((key, Some(value)))
+    intern(
+        key,
+        None,
+        LabelSpan {
+            key_start: ks,
+            key_end: ke,
+            val_start: NONE,
+            val_end: 0,
+        },
+    );
+    intern(
+        key,
+        Some(value),
+        LabelSpan {
+            key_start: ks,
+            key_end: ke,
+            val_start: vs,
+            val_end: ve,
+        },
+    )
 }
 
-fn labels(capture: &Capture) -> Found<'_> {
+fn labels(capture: &Capture) -> Found {
+    let has_label_sites = capture
+        .sites
+        .iter()
+        .any(|s| s.kind == microscope_probes::abi::SITE_LABEL);
+    let has_task_labels = capture.tasks.iter().any(|t| t.labels.get() != NONE);
+    if !has_label_sites && !has_task_labels {
+        return Found {
+            spans_meta: Vec::new(),
+            rows: HashMap::default(),
+            spans: Vec::new(),
+            tasks: Vec::new(),
+        };
+    }
+
     let mut found = Found {
-        labels: Vec::new(),
+        spans_meta: Vec::new(),
         rows: HashMap::default(),
-        spans: vec![Vec::new(); capture.threads.len()],
-        tasks: vec![Vec::new(); capture.tasks.len()],
+        spans: if has_label_sites {
+            vec![Vec::new(); capture.threads.len()]
+        } else {
+            Vec::new()
+        },
+        tasks: if has_task_labels {
+            vec![Vec::new(); capture.tasks.len()]
+        } else {
+            Vec::new()
+        },
     };
 
-    for range in &capture.zone_ranges {
-        for zone in capture.range_zones(range) {
-            let site = capture.site(zone.site.get());
-            if site.kind != microscope_probes::abi::SITE_LABEL {
+    if has_label_sites {
+        for range in &capture.zone_ranges {
+            for zone in capture.range_zones(range) {
+                let site = capture.site(zone.site.get());
+                if site.kind != microscope_probes::abi::SITE_LABEL {
+                    continue;
+                }
+
+                let key_off = site.name.get();
+                let val_off = zone.value.get();
+                let (key, value) = (capture.string(key_off), capture.string(val_off));
+                let label = row(&mut found, key, key_off, value, val_off);
+
+                if let Some(spans) = found.spans.get_mut(range.thread.get() as usize) {
+                    spans.push((zone.start.get(), zone.end.get(), label));
+                }
+            }
+        }
+
+        for spans in &mut found.spans {
+            // Place outer spans before inner spans at the same start time so `rfind`
+            // in `LabelQuery::judge` picks the innermost active label.
+            spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+        }
+    }
+
+    if has_task_labels {
+        let mut tasks = std::mem::take(&mut found.tasks);
+        for (labels, record) in tasks.iter_mut().zip(&capture.tasks) {
+            let base_off = record.labels.get();
+            if base_off == NONE {
                 continue;
             }
 
-            let (key, value) = (
-                capture.string(site.name.get()),
-                capture.string(zone.value.get()),
-            );
-            let label = row(&mut found, key, value);
-
-            if let Some(spans) = found.spans.get_mut(range.thread.get() as usize) {
-                spans.push((zone.start.get(), zone.end.get(), label));
+            let raw = capture.string(base_off);
+            let mut offset = 0_usize;
+            for raw_line in raw.split('\n') {
+                let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+                if let Some((key, value)) = line.split_once('=') {
+                    let key_off = base_off.saturating_add(index(offset));
+                    let val_off = key_off.saturating_add(index(key.len() + 1));
+                    labels.push(row(&mut found, key, key_off, value, val_off));
+                }
+                offset += raw_line.len() + 1;
             }
         }
+        found.tasks = tasks;
     }
-
-    for spans in &mut found.spans {
-        // Place outer spans before inner spans at the same start time so `rfind`
-        // in `LabelQuery::judge` picks the innermost active label.
-        spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
-    }
-
-    let mut tasks = std::mem::take(&mut found.tasks);
-    for (labels, record) in tasks.iter_mut().zip(&capture.tasks) {
-        if record.labels.get() == NONE {
-            continue;
-        }
-
-        for line in capture.string(record.labels.get()).lines() {
-            if let Some((key, value)) = line.split_once('=') {
-                labels.push(row(&mut found, key, value));
-            }
-        }
-    }
-
-    found.tasks = tasks;
 
     found
 }

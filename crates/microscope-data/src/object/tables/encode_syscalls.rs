@@ -1,8 +1,9 @@
-use std::collections::BTreeMap;
+use foldhash::HashMap;
 
 use super::super::codec::{
-    Coding, NO_KEY_COLUMN, SectionWriter, WHOLE_SECTION_GROUP, delta_by_key_encode_u64,
-    delta_encode_i64, encode_dict_u64, encode_sparse_histograms, encode_words, zigzag_encode,
+    Coding, NO_KEY_COLUMN, SectionWriter, WHOLE_SECTION_GROUP,
+    delta_by_key_encode_u64_with_scratch, delta_encode_i64, encode_dict_u64,
+    encode_sparse_histograms, encode_words, zigzag_encode,
 };
 use super::super::{DEFAULT_PAGE_ROWS, EncodedSection, ObjectError, SectionKind, TimeUnit};
 use super::{
@@ -10,8 +11,8 @@ use super::{
     count_u32, remap_stack,
 };
 use crate::capture::Capture;
-use crate::capture::records::{Syscall, UNSEEN, captures as parse_captures};
-use crate::syscalls::{Capture as ArgCapture, CaptureState, ReadAt};
+use crate::capture::records::{CaptureRef, Syscall, UNSEEN, captures_iter};
+use crate::syscalls::{CaptureState, ReadAt};
 
 /// Encodes syscalls grouped per page by `(abi, number)` for tighter per-syscall
 /// delta compression, preserving chronology in an `order` column.
@@ -24,7 +25,7 @@ use crate::syscalls::{Capture as ArgCapture, CaptureState, ReadAt};
 )]
 pub(super) fn encode_syscalls(
     capture: &Capture,
-    old_to_dfs: &[u32],
+    old_to_dfs: Option<&[u32]>,
     time_unit: TimeUnit,
     zstd_level: i32,
     key: u64,
@@ -54,13 +55,16 @@ pub(super) fn encode_syscalls(
         zstd_level,
     );
 
+    let mut delta_scratch: Vec<u64> = Vec::new();
     let mut page_start = 0_usize;
     while page_start < total {
         let page_end = (page_start + DEFAULT_PAGE_ROWS).min(total);
         let page_rows = &capture.syscalls[page_start..page_end];
 
-        let mut by_kind: BTreeMap<(u8, u16), Vec<&Syscall>> = BTreeMap::new();
-        let mut keys_per_row = Vec::with_capacity(page_rows.len());
+        let mut kind_to_slot: HashMap<(u8, u16), usize> = HashMap::default();
+        let mut group_keys: Vec<(u8, u16)> = Vec::new();
+        let mut group_rows: Vec<Vec<&Syscall>> = Vec::new();
+        let mut row_slots = Vec::with_capacity(page_rows.len());
         let mut min_t = i64::MAX;
         let mut max_t = i64::MIN;
         let mut exit_times = Vec::with_capacity(page_rows.len());
@@ -70,15 +74,23 @@ pub(super) fn encode_syscalls(
             let nr = u16::try_from(call.number.get())
                 .map_err(|_| ObjectError::Layout("syscall number exceeds u16".into()))?;
             let gk = (call.abi, nr);
-            keys_per_row.push(gk);
-            by_kind.entry(gk).or_default().push(call);
+            let slot = *kind_to_slot.entry(gk).or_insert_with(|| {
+                let s = group_keys.len();
+                group_keys.push(gk);
+                group_rows.push(Vec::new());
+                s
+            });
+            row_slots.push(slot);
+            group_rows[slot].push(call);
 
             // Substitute `entered` (or `prev_exit`) when `exited == UNSEEN` so delta
             // coding stays near zero; a 2-bit `unseen` mask column restores `UNSEEN`.
-            let raw_t = if call.exited.get() != UNSEEN {
-                Some(call.exited.get())
-            } else if call.entered.get() != UNSEEN {
-                Some(call.entered.get())
+            let exited_raw = call.exited.get();
+            let entered_raw = call.entered.get();
+            let raw_t = if exited_raw != UNSEEN {
+                Some(exited_raw)
+            } else if entered_raw != UNSEEN {
+                Some(entered_raw)
             } else {
                 None
             };
@@ -89,8 +101,8 @@ pub(super) fn encode_syscalls(
                 max_t = max_t.max(decoded_t);
                 u
             });
-            if call.entered.get() != UNSEEN {
-                let decoded_entered = time_unit.to_nanos(time_unit.to_units(call.entered.get()));
+            if entered_raw != UNSEEN {
+                let decoded_entered = time_unit.to_nanos(time_unit.to_units(entered_raw));
                 min_t = min_t.min(decoded_entered);
                 max_t = max_t.max(decoded_entered);
             }
@@ -102,15 +114,14 @@ pub(super) fn encode_syscalls(
             max_t = 0;
         }
 
-        let group_index: BTreeMap<(u8, u16), u64> = by_kind
-            .keys()
-            .enumerate()
-            .map(|(idx, &gk)| (gk, idx as u64))
-            .collect();
-        let order: Vec<u64> = keys_per_row
-            .iter()
-            .map(|gk| group_index.get(gk).copied().unwrap_or(0))
-            .collect();
+        // Deterministic sorted group order by `(abi, nr)`.
+        let mut sorted_slots: Vec<usize> = (0..group_keys.len()).collect();
+        sorted_slots.sort_unstable_by_key(|&s| group_keys[s]);
+        let mut slot_to_group = vec![0_u64; group_keys.len()];
+        for (gi, &slot) in sorted_slots.iter().enumerate() {
+            slot_to_group[slot] = gi as u64;
+        }
+        let order: Vec<u64> = row_slots.iter().map(|&s| slot_to_group[s]).collect();
 
         add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 0, &order)?;
         let exit_deltas = delta_encode_i64(&exit_times, first_time);
@@ -128,43 +139,49 @@ pub(super) fn encode_syscalls(
         }
 
         let mut pending_args: Vec<(u16, Vec<u32>, Vec<Vec<u64>>)> =
-            Vec::with_capacity(by_kind.len());
+            Vec::with_capacity(sorted_slots.len());
 
-        for ((abi, nr), rows) in by_kind {
+        for slot in sorted_slots {
+            let (abi, nr) = group_keys[slot];
+            let rows = std::mem::take(&mut group_rows[slot]);
             let g = w.add_group(abi, u8::MAX, nr, count_u32(rows.len())?)?;
-            let arg_count = rows
-                .iter()
-                .filter_map(|call| {
-                    call.args
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .find(|(_, v)| v.get() != 0)
-                        .map(|(idx, _)| idx + 1)
-                })
-                .max()
-                .unwrap_or(0);
-
-            let mut durations = Vec::with_capacity(rows.len());
-            let mut threads_u32 = Vec::with_capacity(rows.len());
-            let mut threads = Vec::with_capacity(rows.len());
-            let mut rets = Vec::with_capacity(rows.len());
-            let mut stacks = Vec::with_capacity(rows.len());
-            let mut cap_lens = Vec::with_capacity(rows.len());
-            let mut outcomes = Vec::with_capacity(rows.len());
-            let mut flags = Vec::with_capacity(rows.len());
-            let mut unseen = Vec::with_capacity(rows.len());
-            let mut any_unseen = false;
-            let mut args: Vec<Vec<u64>> = (0..arg_count)
-                .map(|_| Vec::with_capacity(rows.len()))
-                .collect();
-
+            let mut arg_count = 0_usize;
             for call in &rows {
+                for idx in (arg_count..6).rev() {
+                    if call.args[idx].get() != 0 {
+                        arg_count = idx + 1;
+                        break;
+                    }
+                }
+                if arg_count == 6 {
+                    break;
+                }
+            }
+
+            let n = rows.len();
+            let mut durations = Vec::with_capacity(n);
+            let mut threads_u32 = Vec::with_capacity(n);
+            let mut threads = Vec::with_capacity(n);
+            let mut rets = Vec::with_capacity(n);
+            let mut stacks = Vec::with_capacity(n);
+            let mut cap_lens = Vec::with_capacity(n);
+            let mut outcomes = Vec::with_capacity(n);
+            let mut flags = Vec::with_capacity(n);
+            let mut unseen: Vec<u64> = Vec::new();
+            let mut any_unseen = false;
+            let mut args: Vec<Vec<u64>> = (0..arg_count).map(|_| Vec::with_capacity(n)).collect();
+
+            for (row_i, call) in rows.iter().enumerate() {
                 let entered = call.entered.get();
                 let exited = call.exited.get();
                 let mask = u8::from(entered == UNSEEN) | (u8::from(exited == UNSEEN) << 1);
-                any_unseen |= mask != 0;
-                unseen.push(u64::from(mask));
+                if mask != 0 {
+                    if !any_unseen {
+                        any_unseen = true;
+                        unseen.resize(n, 0);
+                    }
+                    unseen[row_i] = u64::from(mask);
+                }
                 let dur = if mask == 0 {
                     time_unit
                         .to_units(exited)
@@ -182,9 +199,7 @@ pub(super) fn encode_syscalls(
                 outcomes.push(u64::from(call.outcome));
                 flags.push(u64::from(call.flags));
                 for (i, col) in args.iter_mut().enumerate() {
-                    if let Some(arg) = call.args.get(i) {
-                        col.push(arg.get());
-                    }
+                    col.push(call.args[i].get());
                 }
             }
 
@@ -194,22 +209,12 @@ pub(super) fn encode_syscalls(
                 add_plain_u64_col(&mut w, g, 0, &durations)?;
             }
             add_plain_u64_col(&mut w, g, 1, &threads)?;
-            add_u64_col(
-                &mut w,
-                g,
-                2,
-                Coding::VarintDeltaByKey,
-                1,
-                &delta_by_key_encode_u64(&rets, &threads_u32),
-            )?;
-            add_u64_col(
-                &mut w,
-                g,
-                3,
-                Coding::VarintDeltaByKey,
-                1,
-                &delta_by_key_encode_u64(&stacks, &threads_u32),
-            )?;
+            let rets_enc =
+                delta_by_key_encode_u64_with_scratch(&rets, &threads_u32, &mut delta_scratch);
+            add_u64_col(&mut w, g, 2, Coding::VarintDeltaByKey, 1, &rets_enc)?;
+            let stacks_enc =
+                delta_by_key_encode_u64_with_scratch(&stacks, &threads_u32, &mut delta_scratch);
+            add_u64_col(&mut w, g, 3, Coding::VarintDeltaByKey, 1, &stacks_enc)?;
             add_plain_u64_col(&mut w, g, 4, &cap_lens)?;
             add_plain_u64_col(&mut w, g, 5, &outcomes)?;
             add_plain_u64_col(&mut w, g, 6, &flags)?;
@@ -229,14 +234,9 @@ pub(super) fn encode_syscalls(
         for (g, threads_u32, args) in pending_args {
             for (i, col) in args.iter().enumerate() {
                 let col_id = u8::try_from(10 + i).unwrap_or(15);
-                add_u64_col(
-                    &mut w,
-                    g,
-                    col_id,
-                    Coding::VarintDeltaByKey,
-                    1,
-                    &delta_by_key_encode_u64(col, &threads_u32),
-                )?;
+                let col_enc =
+                    delta_by_key_encode_u64_with_scratch(col, &threads_u32, &mut delta_scratch);
+                add_u64_col(&mut w, g, col_id, Coding::VarintDeltaByKey, 1, &col_enc)?;
             }
         }
 
@@ -249,34 +249,43 @@ pub(super) fn encode_syscalls(
 
 const SYSCALL_BLOBS_PAGE_BYTES: usize = 16 * 1024 * 1024;
 
-fn flush_syscall_blob_page(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "flushes one accumulated page of zero-copy syscall blob captures"
+)]
+fn flush_syscall_blob_page<'a>(
     w: &mut SectionWriter,
     call_start: usize,
     call_end: usize,
     call_counts: &mut Vec<u64>,
-    call_arg_order: &mut Vec<(u8, u16, u8)>,
-    by_arg: &mut BTreeMap<(u8, u16, u8), Vec<ArgCapture>>,
-    page_notes: &mut Vec<&[u8]>,
+    call_arg_slots: &mut Vec<usize>,
+    group_keys: &mut Vec<(u8, u16, u8)>,
+    group_caps: &mut Vec<Vec<CaptureRef<'a>>>,
+    slot_map: &mut HashMap<(u8, u16, u8), usize>,
+    page_notes: &mut Vec<&'a [u8]>,
 ) -> Result<(), ObjectError> {
-    let group_index: BTreeMap<(u8, u16, u8), u64> = by_arg
-        .keys()
-        .enumerate()
-        .map(|(idx, &gk)| (gk, idx as u64))
-        .collect();
-    let order: Vec<u64> = call_arg_order
-        .iter()
-        .map(|gk| group_index.get(gk).copied().unwrap_or(0))
-        .collect();
-    let page_captures = call_arg_order.len();
+    let mut sorted_slots: Vec<usize> = (0..group_keys.len()).collect();
+    sorted_slots.sort_unstable_by_key(|&s| group_keys[s]);
+    let mut slot_to_group = vec![0_u64; group_keys.len()];
+    for (gi, &slot) in sorted_slots.iter().enumerate() {
+        slot_to_group[slot] = gi as u64;
+    }
+    let order: Vec<u64> = call_arg_slots.iter().map(|&s| slot_to_group[s]).collect();
+    let page_captures = call_arg_slots.len();
 
     add_plain_u64_col(w, WHOLE_SECTION_GROUP, 0, call_counts)?;
     add_plain_u64_col(w, WHOLE_SECTION_GROUP, 1, &order)?;
 
-    for ((abi, nr, arg), caps) in by_arg.iter() {
-        let g = w.add_group(*abi, *arg, *nr, count_u32(caps.len())?)?;
+    for slot in sorted_slots {
+        let (abi, nr, arg) = group_keys[slot];
+        let caps = &group_caps[slot];
+        let g = w.add_group(abi, arg, nr, count_u32(caps.len())?)?;
         let mut headers = Vec::with_capacity(caps.len());
         let mut wanted = Vec::with_capacity(caps.len());
         let mut lengths = Vec::with_capacity(caps.len());
+        let mut total_bytes = 0_usize;
+        let first_len = caps.first().map_or(0, |c| c.bytes.len());
+        let mut all_same_len = first_len > 0 && first_len.is_multiple_of(8);
 
         for cap in caps {
             let when = match cap.when {
@@ -289,35 +298,36 @@ fn flush_syscall_blob_page(
                 CaptureState::Unreadable => (2_u64, 0_u64),
                 CaptureState::NotRequested => (3_u64, 0_u64),
             };
+            let blen = cap.bytes.len();
+            if blen != first_len {
+                all_same_len = false;
+            }
+            total_bytes += blen;
             headers.push(u64::from(cap.arg) | (when << 8) | (state << 16));
             wanted.push(want);
-            lengths.push(cap.bytes.len() as u64);
+            lengths.push(blen as u64);
         }
 
-        w.add_column(
+        w.add_column_owned(
             g,
             0,
             Coding::DictVarint,
             NO_KEY_COLUMN,
-            &encode_dict_u64(&headers),
+            encode_dict_u64(&headers),
         )?;
         add_plain_u64_col(w, g, 1, &wanted)?;
         add_plain_u64_col(w, g, 2, &lengths)?;
 
-        let first_len = caps.first().map_or(0, |c| c.bytes.len());
-        let fixed_words = first_len > 0
-            && first_len.is_multiple_of(8)
-            && caps.iter().all(|c| c.bytes.len() == first_len);
-        if fixed_words {
-            let refs: Vec<&[u8]> = caps.iter().map(|c| c.bytes.as_ref()).collect();
+        if all_same_len {
+            let refs: Vec<&[u8]> = caps.iter().map(|c| c.bytes).collect();
             let transposed = encode_words(&refs, first_len);
-            w.add_column(g, 3, Coding::Words, NO_KEY_COLUMN, &transposed)?;
+            w.add_column_owned(g, 3, Coding::Words, NO_KEY_COLUMN, transposed)?;
         } else {
-            let mut joined = Vec::with_capacity(caps.iter().map(|c| c.bytes.len()).sum());
+            let mut joined = Vec::with_capacity(total_bytes);
             for cap in caps {
-                joined.extend_from_slice(&cap.bytes);
+                joined.extend_from_slice(cap.bytes);
             }
-            w.add_column(g, 3, Coding::Bytes, NO_KEY_COLUMN, &joined)?;
+            w.add_column_owned(g, 3, Coding::Bytes, NO_KEY_COLUMN, joined)?;
         }
     }
 
@@ -329,7 +339,7 @@ fn flush_syscall_blob_page(
             joined.extend_from_slice(blob);
         }
         add_plain_u64_col(w, g, 0, &lengths)?;
-        w.add_column(g, 1, Coding::Bytes, NO_KEY_COLUMN, &joined)?;
+        w.add_column_owned(g, 1, Coding::Bytes, NO_KEY_COLUMN, joined)?;
     }
 
     let min_k = i64::try_from(call_start)
@@ -339,8 +349,10 @@ fn flush_syscall_blob_page(
     w.finish_page(min_k, max_k, count_u32(page_captures)?)?;
 
     call_counts.clear();
-    call_arg_order.clear();
-    by_arg.clear();
+    call_arg_slots.clear();
+    group_keys.clear();
+    group_caps.clear();
+    slot_map.clear();
     page_notes.clear();
     Ok(())
 }
@@ -348,6 +360,9 @@ fn flush_syscall_blob_page(
 /// Encodes per-argument capture blobs alongside `SyscallNote` blobs,
 /// multiplexing note blobs into the same section under `NOTE_BLOBS_ARGUMENT`
 /// (`u8::MAX`).
+///
+/// Streams zero-copy `CaptureRef` slices directly from `capture.syscall_blobs`
+/// page-by-page without allocating per-capture `Arc<[u8]>` buffers.
 #[expect(
     clippy::too_many_lines,
     reason = "encodes paged grouped syscall capture blobs and note blobs"
@@ -357,55 +372,45 @@ pub(super) fn encode_syscall_blobs(
     zstd_level: i32,
     key: u64,
 ) -> Result<EncodedSection, ObjectError> {
-    let mut parsed_calls: Vec<(u8, u16, Vec<ArgCapture>, usize)> =
-        Vec::with_capacity(capture.syscalls.len());
-    let mut total_captures = 0_usize;
-
-    for call in &capture.syscalls {
-        let bytes = capture.blob(call.captures.get(), call.captures_len.get());
-        if bytes.is_empty() {
-            parsed_calls.push((call.abi, 0, Vec::new(), 10));
-            continue;
-        }
-        let parsed = parse_captures(bytes)
-            .ok_or_else(|| ObjectError::Capture("malformed syscall capture bytes".into()))?;
-        let nr = u16::try_from(call.number.get())
-            .map_err(|_| ObjectError::Layout("syscall number exceeds u16".into()))?;
-        let est_bytes: usize = parsed
-            .iter()
-            .map(|cap| cap.bytes.len().saturating_add(48))
-            .sum::<usize>()
-            .saturating_add(16);
-        total_captures = total_captures.saturating_add(parsed.len());
-        parsed_calls.push((call.abi, nr, parsed, est_bytes));
-    }
-
-    let mut note_blobs: Vec<&[u8]> = Vec::new();
-    for note in &capture.syscall_notes {
-        let bytes = capture.blob(note.blob.get(), note.blob_len.get());
-        if !bytes.is_empty() {
-            note_blobs.push(bytes);
-        }
-    }
-
     let mut w = SectionWriter::new(
         SectionKind::SyscallBlobs,
         TABLE_VERSION,
         TimeUnit::Ns,
-        count_u32(total_captures)?,
+        0,
         0,
         zstd_level,
     );
 
-    let mut call_counts = Vec::new();
-    let mut call_arg_order = Vec::new();
-    let mut by_arg: BTreeMap<(u8, u16, u8), Vec<ArgCapture>> = BTreeMap::new();
+    let mut call_counts = Vec::with_capacity(capture.syscalls.len().min(DEFAULT_PAGE_ROWS));
+    let mut call_arg_slots = Vec::new();
+    let mut group_keys: Vec<(u8, u16, u8)> = Vec::new();
+    let mut group_caps: Vec<Vec<CaptureRef<'_>>> = Vec::new();
+    let mut slot_map: HashMap<(u8, u16, u8), usize> = HashMap::default();
     let mut page_notes: Vec<&[u8]> = Vec::new();
     let mut page_bytes = 0_usize;
     let mut page_call_start = 0_usize;
     let mut emitted_any = false;
+    let mut call_buf: Vec<CaptureRef<'_>> = Vec::with_capacity(8);
 
-    for (call_idx, (abi, nr, parsed, est_bytes)) in parsed_calls.into_iter().enumerate() {
+    for (call_idx, call) in capture.syscalls.iter().enumerate() {
+        let bytes = capture.blob(call.captures.get(), call.captures_len.get());
+        call_buf.clear();
+        let (abi, nr, est_bytes) = if bytes.is_empty() {
+            (call.abi, 0_u16, 10_usize)
+        } else {
+            let nr = u16::try_from(call.number.get())
+                .map_err(|_| ObjectError::Layout("syscall number exceeds u16".into()))?;
+            let mut est = 16_usize;
+            for item in captures_iter(bytes) {
+                let cap = item.ok_or_else(|| {
+                    ObjectError::Capture("malformed syscall capture bytes".into())
+                })?;
+                est = est.saturating_add(cap.bytes.len().saturating_add(48));
+                call_buf.push(cap);
+            }
+            (call.abi, nr, est)
+        };
+
         if !call_counts.is_empty()
             && (page_bytes.saturating_add(est_bytes) > SYSCALL_BLOBS_PAGE_BYTES
                 || call_counts.len() >= DEFAULT_PAGE_ROWS)
@@ -415,25 +420,37 @@ pub(super) fn encode_syscall_blobs(
                 page_call_start,
                 call_idx,
                 &mut call_counts,
-                &mut call_arg_order,
-                &mut by_arg,
+                &mut call_arg_slots,
+                &mut group_keys,
+                &mut group_caps,
+                &mut slot_map,
                 &mut page_notes,
             )?;
             page_call_start = call_idx;
             page_bytes = 0;
             emitted_any = true;
         }
-        call_counts.push(parsed.len() as u64);
-        for cap in parsed {
+        call_counts.push(call_buf.len() as u64);
+        for &cap in &call_buf {
             let gk = (abi, nr, cap.arg);
-            call_arg_order.push(gk);
-            by_arg.entry(gk).or_default().push(cap);
+            let slot = *slot_map.entry(gk).or_insert_with(|| {
+                let s = group_keys.len();
+                group_keys.push(gk);
+                group_caps.push(Vec::new());
+                s
+            });
+            call_arg_slots.push(slot);
+            group_caps[slot].push(cap);
         }
         page_bytes = page_bytes.saturating_add(est_bytes);
     }
 
     let total_calls = capture.syscalls.len();
-    for blob in note_blobs {
+    for note in &capture.syscall_notes {
+        let blob = capture.blob(note.blob.get(), note.blob_len.get());
+        if blob.is_empty() {
+            continue;
+        }
         let est_bytes = blob.len().saturating_add(16);
         if (!call_counts.is_empty() || !page_notes.is_empty())
             && page_bytes.saturating_add(est_bytes) > SYSCALL_BLOBS_PAGE_BYTES
@@ -443,8 +460,10 @@ pub(super) fn encode_syscall_blobs(
                 page_call_start,
                 total_calls,
                 &mut call_counts,
-                &mut call_arg_order,
-                &mut by_arg,
+                &mut call_arg_slots,
+                &mut group_keys,
+                &mut group_caps,
+                &mut slot_map,
                 &mut page_notes,
             )?;
             page_call_start = total_calls;
@@ -461,8 +480,10 @@ pub(super) fn encode_syscall_blobs(
             page_call_start,
             total_calls,
             &mut call_counts,
-            &mut call_arg_order,
-            &mut by_arg,
+            &mut call_arg_slots,
+            &mut group_keys,
+            &mut group_caps,
+            &mut slot_map,
             &mut page_notes,
         )?;
     }
@@ -532,70 +553,61 @@ pub(super) fn encode_syscall_stats_and_errnos(
             hists.push(h);
         }
 
-        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 0, &calls)?;
-        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 1, &errors)?;
-        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 2, &timed)?;
-        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 3, &total_ns)?;
-        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 4, &min_ns)?;
-        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 5, &max_ns)?;
-        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 6, &bytes)?;
+        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 0, &calls)?;
+        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 1, &errors)?;
+        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 2, &timed)?;
+        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 3, &total_ns)?;
+        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 4, &min_ns)?;
+        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 5, &max_ns)?;
+        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 6, &bytes)?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 7, &procs)?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 8, &threads)?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 9, &nums)?;
         add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 10, &ecounts)?;
-        add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 11, &abis)?;
-        w.add_column(
+        add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 11, &abis)?;
+        w.add_column_owned(
             WHOLE_SECTION_GROUP,
             12,
             Coding::SparseHistogram40,
             NO_KEY_COLUMN,
-            &encode_sparse_histograms(&hists),
+            encode_sparse_histograms(&hists),
         )?;
 
-        let stats_sec = w.finish(key)?;
+        let mut reordered_errnos = Vec::new();
+        for &idx in &order {
+            let r = &capture.syscall_stats[idx];
+            let start = r.errnos.get() as usize;
+            let count = r.errno_count.get() as usize;
+            if let Some(slice) = capture.syscall_errnos.get(start..start + count) {
+                reordered_errnos.extend_from_slice(slice);
+            }
+        }
 
-        let errnos_sec = if capture.syscall_errnos.is_empty() {
+        let errnos_section = if reordered_errnos.is_empty() {
             None
         } else {
-            let mut reordered_counts = Vec::with_capacity(capture.syscall_errnos.len());
-            let mut reordered_errnos = Vec::with_capacity(capture.syscall_errnos.len());
-            for &idx in &order {
-                let r = &capture.syscall_stats[idx];
-                let start = r.errnos.get() as usize;
-                let count = r.errno_count.get() as usize;
-                if let Some(slice) = capture
-                    .syscall_errnos
-                    .get(start..start.saturating_add(count))
-                {
-                    for e in slice {
-                        reordered_counts.push(e.count.get());
-                        reordered_errnos.push(u64::from(e.errno.get()));
-                    }
-                }
-            }
-            if reordered_counts.is_empty() {
-                for e in &capture.syscall_errnos {
-                    reordered_counts.push(e.count.get());
-                    reordered_errnos.push(u64::from(e.errno.get()));
-                }
-            }
             let mut ew = SectionWriter::new(
                 SectionKind::SyscallErrnos,
                 TABLE_VERSION,
                 TimeUnit::Ns,
-                count_u32(reordered_counts.len())?,
+                count_u32(reordered_errnos.len())?,
                 0,
                 zstd_level,
             );
-            add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 0, &reordered_counts)?;
-            add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 1, &reordered_errnos)?;
+            let counts: Vec<u64> = reordered_errnos.iter().map(|r| r.count.get()).collect();
+            let errnos: Vec<u64> = reordered_errnos
+                .iter()
+                .map(|r| u64::from(r.errno.get()))
+                .collect();
+            add_delta_u64_col(&mut ew, WHOLE_SECTION_GROUP, 0, &counts)?;
+            add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 1, &errnos)?;
             Some(ew.finish(key)?)
         };
 
-        return Ok((Some(stats_sec), errnos_sec));
+        return Ok((Some(w.finish(key)?), errnos_section));
     };
 
-    let errnos_sec = if capture.syscall_errnos.is_empty() {
+    let errnos_section = if capture.syscall_errnos.is_empty() {
         None
     } else {
         let mut ew = SectionWriter::new(
@@ -616,10 +628,10 @@ pub(super) fn encode_syscall_stats_and_errnos(
             .iter()
             .map(|r| u64::from(r.errno.get()))
             .collect();
-        add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 0, &counts)?;
+        add_delta_u64_col(&mut ew, WHOLE_SECTION_GROUP, 0, &counts)?;
         add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 1, &errnos)?;
         Some(ew.finish(key)?)
     };
 
-    Ok((stats_section, errnos_sec))
+    Ok((stats_section, errnos_section))
 }

@@ -15,15 +15,32 @@ pub const fn zigzag_decode(value: u64) -> i64 {
 }
 
 #[inline]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "intentionally extracts low 7-bit chunks for LEB128 varint encoding"
+)]
 pub fn write_varint(mut value: u64, out: &mut Vec<u8>) {
+    if value < 0x80 {
+        out.push(value as u8);
+        return;
+    }
+    if value < 0x4000 {
+        out.extend_from_slice(&[(value as u8) | 0x80, (value >> 7) as u8]);
+        return;
+    }
+    let mut buf = [0_u8; 10];
+    let mut len = 0_usize;
     loop {
         let byte = (value & 0x7f) as u8;
         value >>= 7;
         if value == 0 {
-            out.push(byte);
+            buf[len] = byte;
+            len += 1;
+            out.extend_from_slice(&buf[..len]);
             return;
         }
-        out.push(byte | 0x80);
+        buf[len] = byte | 0x80;
+        len += 1;
     }
 }
 
@@ -52,6 +69,51 @@ fn read_varint_slow(bytes: &[u8], at: &mut usize) -> Result<u64, ObjectError> {
 #[inline]
 pub fn read_varint(bytes: &[u8], at: &mut usize) -> Result<u64, ObjectError> {
     let pos = *at;
+    if let Some(chunk) = bytes.get(pos..pos + 10) {
+        let b0 = chunk[0];
+        if b0 < 0x80 {
+            *at = pos + 1;
+            return Ok(u64::from(b0));
+        }
+        let b1 = chunk[1];
+        let v1 = u64::from(b0 & 0x7f) | (u64::from(b1 & 0x7f) << 7);
+        if b1 < 0x80 {
+            *at = pos + 2;
+            return Ok(v1);
+        }
+        let b2 = chunk[2];
+        let v2 = v1 | (u64::from(b2 & 0x7f) << 14);
+        if b2 < 0x80 {
+            *at = pos + 3;
+            return Ok(v2);
+        }
+        let b3 = chunk[3];
+        let v3 = v2 | (u64::from(b3 & 0x7f) << 21);
+        if b3 < 0x80 {
+            *at = pos + 4;
+            return Ok(v3);
+        }
+        let b4 = chunk[4];
+        let v4 = v3 | (u64::from(b4 & 0x7f) << 28);
+        if b4 < 0x80 {
+            *at = pos + 5;
+            return Ok(v4);
+        }
+        let mut val = v4;
+        let mut shift = 35_u32;
+        for (i, &byte) in chunk[5..10].iter().enumerate() {
+            if shift == 63 && byte > 1 {
+                return Err(ObjectError::Layout("varint overflow".into()));
+            }
+            val |= u64::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                *at = pos + 6 + i;
+                return Ok(val);
+            }
+            shift += 7;
+        }
+        return Err(ObjectError::Layout("varint exceeds 10 bytes".into()));
+    }
     let Some(&b0) = bytes.get(pos) else {
         return Err(ObjectError::Truncated);
     };
@@ -71,8 +133,14 @@ pub fn read_varint(bytes: &[u8], at: &mut usize) -> Result<u64, ObjectError> {
 
 #[must_use]
 pub fn encode_varints(values: &[u64]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(values.len().saturating_add(values.len() >> 2));
-    for &value in values {
+    encode_varints_iter(values.iter().copied())
+}
+
+#[must_use]
+pub fn encode_varints_iter(values: impl ExactSizeIterator<Item = u64>) -> Vec<u8> {
+    let n = values.len();
+    let mut out = Vec::with_capacity(n.saturating_add(n >> 2));
+    for value in values {
         write_varint(value, &mut out);
     }
     out
@@ -80,10 +148,32 @@ pub fn encode_varints(values: &[u64]) -> Vec<u8> {
 
 #[must_use]
 pub fn encode_varints_delta(values: &[u64]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(values.len().saturating_add(values.len() >> 2));
+    encode_varints_delta_iter(values.iter().copied())
+}
+
+#[must_use]
+pub fn encode_varints_delta_iter(values: impl ExactSizeIterator<Item = u64>) -> Vec<u8> {
+    let n = values.len();
+    let mut out = Vec::with_capacity(n.saturating_add(n >> 2));
     let mut prev = 0_u64;
-    for &value in values {
+    for value in values {
         let delta = value.wrapping_sub(prev).cast_signed();
+        write_varint(zigzag_encode(delta), &mut out);
+        prev = value;
+    }
+    out
+}
+
+#[must_use]
+pub fn encode_varints_delta_i64_iter(
+    values: impl ExactSizeIterator<Item = i64>,
+    base: i64,
+) -> Vec<u8> {
+    let n = values.len();
+    let mut out = Vec::with_capacity(n.saturating_add(n >> 2));
+    let mut prev = base;
+    for value in values {
+        let delta = value.wrapping_sub(prev);
         write_varint(zigzag_encode(delta), &mut out);
         prev = value;
     }
@@ -170,62 +260,85 @@ pub fn delta_decode_i64(encoded: &[u64], base: i64) -> Vec<i64> {
 
 #[must_use]
 pub fn delta_by_key_encode_u64(values: &[u64], keys: &[u32]) -> Vec<u64> {
+    let mut scratch = Vec::new();
+    delta_by_key_encode_u64_with_scratch(values, keys, &mut scratch)
+}
+
+#[must_use]
+pub fn delta_by_key_encode_u64_with_scratch(
+    values: &[u64],
+    keys: &[u32],
+    scratch: &mut Vec<u64>,
+) -> Vec<u64> {
     debug_assert_eq!(values.len(), keys.len());
     let max_key = keys.iter().copied().max().unwrap_or(0) as usize;
     let mut out = Vec::with_capacity(values.len());
     if max_key < DENSE_KEY_LIMIT && max_key <= values.len().saturating_mul(4) {
-        let mut last = vec![0_u64; max_key + 1];
+        let needed = max_key + 1;
+        scratch.clear();
+        scratch.resize(needed, 0_u64);
+        let last = &mut scratch[..needed];
         for (&value, &key) in values.iter().zip(keys) {
-            let idx = key as usize;
-            let prev = last.get(idx).copied().unwrap_or(0);
-            let delta = value.wrapping_sub(prev).cast_signed();
+            let slot = &mut last[key as usize];
+            let delta = value.wrapping_sub(*slot).cast_signed();
             out.push(zigzag_encode(delta));
-            if let Some(slot) = last.get_mut(idx) {
-                *slot = value;
-            }
+            *slot = value;
         }
     } else {
         let mut last: HashMap<u32, u64> = HashMap::default();
         for (&value, &key) in values.iter().zip(keys) {
-            let prev = last.get(&key).copied().unwrap_or(0);
-            let delta = value.wrapping_sub(prev).cast_signed();
+            let slot = last.entry(key).or_insert(0);
+            let delta = value.wrapping_sub(*slot).cast_signed();
             out.push(zigzag_encode(delta));
-            last.insert(key, value);
+            *slot = value;
         }
     }
     out
 }
 
 pub fn delta_by_key_decode_u64(encoded: &[u64], keys: &[u32]) -> Result<Vec<u64>, ObjectError> {
-    if encoded.len() != keys.len() {
+    let mut out = encoded.to_vec();
+    let mut scratch = Vec::new();
+    delta_by_key_decode_u64_in_place(&mut out, keys, &mut scratch)?;
+    Ok(out)
+}
+
+pub fn delta_by_key_decode_u64_in_place(
+    values: &mut [u64],
+    keys: &[u32],
+    scratch: &mut Vec<u64>,
+) -> Result<(), ObjectError> {
+    if values.len() != keys.len() {
         return Err(ObjectError::Layout(
             "delta-by-key column length disagrees with key column".into(),
         ));
     }
+    if values.is_empty() {
+        return Ok(());
+    }
 
     let max_key = keys.iter().copied().max().unwrap_or(0) as usize;
-    let mut out = Vec::with_capacity(encoded.len());
-    if max_key < DENSE_KEY_LIMIT && max_key <= encoded.len().saturating_mul(4) {
-        let mut last = vec![0_u64; max_key + 1];
-        for (&raw, &key) in encoded.iter().zip(keys) {
-            let idx = key as usize;
-            let prev = last.get(idx).copied().unwrap_or(0);
-            let value = prev.wrapping_add(zigzag_decode(raw).cast_unsigned());
-            out.push(value);
-            if let Some(slot) = last.get_mut(idx) {
-                *slot = value;
-            }
+    if max_key < DENSE_KEY_LIMIT && max_key <= values.len().saturating_mul(4) {
+        let needed = max_key + 1;
+        scratch.clear();
+        scratch.resize(needed, 0_u64);
+        let last = &mut scratch[..needed];
+        for (slot, &key) in values.iter_mut().zip(keys) {
+            let prev = &mut last[key as usize];
+            let value = (*prev).wrapping_add(zigzag_decode(*slot).cast_unsigned());
+            *slot = value;
+            *prev = value;
         }
     } else {
         let mut last: HashMap<u32, u64> = HashMap::default();
-        for (&raw, &key) in encoded.iter().zip(keys) {
-            let prev = last.get(&key).copied().unwrap_or(0);
-            let value = prev.wrapping_add(zigzag_decode(raw).cast_unsigned());
-            out.push(value);
-            last.insert(key, value);
+        for (slot, &key) in values.iter_mut().zip(keys) {
+            let prev = last.entry(key).or_insert(0);
+            let value = (*prev).wrapping_add(zigzag_decode(*slot).cast_unsigned());
+            *slot = value;
+            *prev = value;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 #[must_use]
@@ -283,18 +396,15 @@ pub fn encode_dict_u64(values: &[u64]) -> Vec<u8> {
     let mut indices = Vec::with_capacity(values.len());
 
     for &value in values {
-        let index = if let Some(&idx) = lookup.get(&value) {
-            idx
-        } else {
+        let index = *lookup.entry(value).or_insert_with(|| {
             let idx = dict.len() as u64;
             dict.push(value);
-            lookup.insert(value, idx);
             idx
-        };
+        });
         indices.push(index);
     }
 
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(8 + dict.len() * 3 + indices.len());
     write_varint(dict.len() as u64, &mut out);
     for &entry in &dict {
         write_varint(entry, &mut out);
@@ -327,26 +437,59 @@ pub fn decode_dict_u64_budgeted(
     if dict_len > bytes.len().saturating_sub(at) {
         return Err(ObjectError::Truncated);
     }
+    let dict_bytes = dict_len.saturating_mul(size_of::<u64>());
     if let Some(budget) = budget {
-        budget.take(dict_len.saturating_mul(size_of::<u64>()))?;
+        budget.take(dict_bytes)?;
     }
 
     let mut dict = Vec::with_capacity(dict_len);
     for _ in 0..dict_len {
-        dict.push(read_varint(bytes, &mut at)?);
+        let v = match read_varint(bytes, &mut at) {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(budget) = budget {
+                    budget.release(dict_bytes);
+                }
+                return Err(e);
+            }
+        };
+        dict.push(v);
     }
 
     if count > bytes.len().saturating_sub(at) {
+        if let Some(budget) = budget {
+            budget.release(dict_bytes);
+        }
         return Err(ObjectError::Truncated);
     }
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        let idx = usize::try_from(read_varint(bytes, &mut at)?)
-            .map_err(|_| ObjectError::Layout("dictionary index overflow".into()))?;
-        let &value = dict
-            .get(idx)
-            .ok_or_else(|| ObjectError::Layout("dictionary index out of bounds".into()))?;
+        let raw_idx = match read_varint(bytes, &mut at) {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(budget) = budget {
+                    budget.release(dict_bytes);
+                }
+                return Err(e);
+            }
+        };
+        let Ok(idx) = usize::try_from(raw_idx) else {
+            if let Some(budget) = budget {
+                budget.release(dict_bytes);
+            }
+            return Err(ObjectError::Layout("dictionary index overflow".into()));
+        };
+        let Some(&value) = dict.get(idx) else {
+            if let Some(budget) = budget {
+                budget.release(dict_bytes);
+            }
+            return Err(ObjectError::Layout("dictionary index out of bounds".into()));
+        };
         out.push(value);
+    }
+    drop(dict);
+    if let Some(budget) = budget {
+        budget.release(dict_bytes);
     }
 
     if at != bytes.len() {
@@ -515,22 +658,20 @@ pub fn forest_to_dfs(parents: &[u32]) -> (Vec<u32>, Vec<u32>, Vec<usize>) {
         }
     }
 
-    let mut visited = vec![false; n];
     let mut dfs_parents = Vec::with_capacity(n);
     let mut old_to_dfs = vec![NONE; n];
     let mut dfs_to_old = Vec::with_capacity(n);
     let mut stack: Vec<(usize, u32)> = Vec::new();
 
     let mut visit_root = |start: usize| {
-        if visited.get(start).copied().unwrap_or(true) {
+        if old_to_dfs.get(start).copied().unwrap_or(0) != NONE {
             return;
         }
         stack.push((start, NONE));
         while let Some((old, new_parent)) = stack.pop() {
-            if visited[old] {
+            if old_to_dfs[old] != NONE {
                 continue;
             }
-            visited[old] = true;
             let new_id = u32::try_from(dfs_parents.len()).unwrap_or(NONE);
             old_to_dfs[old] = new_id;
             dfs_parents.push(new_parent);
@@ -538,7 +679,7 @@ pub fn forest_to_dfs(parents: &[u32]) -> (Vec<u32>, Vec<u32>, Vec<usize>) {
             let mut child = first_child[old];
             while child != NONE {
                 let c_idx = child as usize;
-                if !visited[c_idx] {
+                if old_to_dfs[c_idx] == NONE {
                     stack.push((c_idx, new_id));
                 }
                 child = next_sibling[c_idx];
@@ -711,11 +852,25 @@ pub fn decode_nonzero_u64(bytes: &[u8], count: usize) -> Result<Vec<u64>, Object
         return Err(ObjectError::Truncated);
     }
     let mut out = vec![0_u64; count];
-    for (idx, slot) in out.iter_mut().enumerate() {
-        let byte = bitmap.get(idx >> 3).copied().unwrap_or(0);
-        if (byte >> (idx & 7)) & 1 != 0 {
-            *slot = read_varint(bytes, &mut at)?;
+    let (chunks, rem_bytes) = bitmap.as_chunks::<8>();
+    let mut base_idx = 0_usize;
+    for chunk in chunks {
+        let mut word = u64::from_le_bytes(*chunk);
+        while word != 0 {
+            let bit = word.trailing_zeros() as usize;
+            out[base_idx + bit] = read_varint(bytes, &mut at)?;
+            word &= word - 1;
         }
+        base_idx += 64;
+    }
+    for &byte in rem_bytes {
+        let mut b = byte;
+        while b != 0 {
+            let bit = b.trailing_zeros() as usize;
+            out[base_idx + bit] = read_varint(bytes, &mut at)?;
+            b &= b - 1;
+        }
+        base_idx += 8;
     }
     if at != bytes.len() {
         return Err(ObjectError::Layout(
@@ -844,18 +999,13 @@ pub fn decode_words(bytes: &[u8], count: usize, record_len: usize) -> Result<Vec
 
     let words_per = record_len / 8;
     let mut out = vec![0_u8; expected];
+    let col_stride = count * 8;
     for word in 0..words_per {
-        let col_offset = word * count * 8;
-        for row in 0..count {
-            let src_start = col_offset + row * 8;
-            let dst_start = row * record_len + word * 8;
-            let src = bytes
-                .get(src_start..src_start + 8)
-                .ok_or(ObjectError::Truncated)?;
-            let dst = out
-                .get_mut(dst_start..dst_start + 8)
-                .ok_or(ObjectError::Truncated)?;
-            dst.copy_from_slice(src);
+        let col = &bytes[word * col_stride..(word + 1) * col_stride];
+        let (col_chunks, _) = col.as_chunks::<8>();
+        let word_off = word * 8;
+        for (row_bytes, src) in out.chunks_exact_mut(record_len).zip(col_chunks) {
+            row_bytes[word_off..word_off + 8].copy_from_slice(src);
         }
     }
 
@@ -874,7 +1024,7 @@ pub fn pick_best_u64_coding(values: &[u64]) -> (Coding, Vec<u8>) {
     let sample_len = values.len().min(2048);
     let sample = &values[..sample_len];
     let s_plain = encode_varints(sample);
-    let s_delta = encode_varints(&delta_encode_u64(sample));
+    let s_delta = encode_varints_delta(sample);
     let s_dict = encode_dict_u64(sample);
 
     let score = |raw: &[u8]| -> usize {
@@ -888,10 +1038,7 @@ pub fn pick_best_u64_coding(values: &[u64]) -> (Coding, Vec<u8>) {
         if sample_len == values.len() {
             (Coding::VarintDelta, s_delta)
         } else {
-            (
-                Coding::VarintDelta,
-                encode_varints(&delta_encode_u64(values)),
-            )
+            (Coding::VarintDelta, encode_varints_delta(values))
         }
     } else if k_sz < p_sz {
         if sample_len == values.len() {

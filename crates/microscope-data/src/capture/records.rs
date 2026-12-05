@@ -771,19 +771,48 @@ pub struct SyscallNote {
     pub reserved: [u8; 10],
 }
 
-#[must_use]
-pub fn captures(mut bytes: &[u8]) -> Option<Vec<crate::syscalls::Capture>> {
-    use crate::syscalls::{Capture, CaptureState, ReadAt};
-    let mut captures = Vec::new();
+/// Zero-copy view of one recorded syscall argument capture inside `Capture::syscall_blobs`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CaptureRef<'a> {
+    pub arg: u8,
+    pub when: crate::syscalls::ReadAt,
+    pub state: crate::syscalls::CaptureState,
+    pub bytes: &'a [u8],
+}
 
-    while !bytes.is_empty() {
-        let (fields, rest) = bytes.split_first_chunk::<4>()?;
-        let (wanted, rest) = rest.split_first_chunk::<4>()?;
-        let (len, rest) = rest.split_first_chunk::<4>()?;
+/// Streaming zero-copy iterator over serialized syscall argument captures.
+#[derive(Debug, Clone)]
+pub struct CaptureIter<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Iterator for CaptureIter<'a> {
+    type Item = Option<CaptureRef<'a>>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        use crate::syscalls::{CaptureState, ReadAt};
+        if self.bytes.is_empty() {
+            return None;
+        }
+        let Some((fields, rest)) = self.bytes.split_first_chunk::<4>() else {
+            self.bytes = &[];
+            return Some(None);
+        };
+        let Some((wanted, rest)) = rest.split_first_chunk::<4>() else {
+            self.bytes = &[];
+            return Some(None);
+        };
+        let Some((len, rest)) = rest.split_first_chunk::<4>() else {
+            self.bytes = &[];
+            return Some(None);
+        };
         let [arg, when, state, _] = *fields;
         let len = u32::from_le_bytes(*len) as usize;
-        let (held, rest) = rest.split_at_checked(len)?;
-
+        let Some((held, rest)) = rest.split_at_checked(len) else {
+            self.bytes = &[];
+            return Some(None);
+        };
         let state = match state {
             0 => CaptureState::Complete,
             1 => CaptureState::Truncated {
@@ -791,24 +820,46 @@ pub fn captures(mut bytes: &[u8]) -> Option<Vec<crate::syscalls::Capture>> {
             },
             2 => CaptureState::Unreadable,
             3 => CaptureState::NotRequested,
-            _ => return None,
+            _ => {
+                self.bytes = &[];
+                return Some(None);
+            }
         };
-
         let when = match when {
             0 => ReadAt::Entry,
             1 => ReadAt::Exit,
-            _ => return None,
+            _ => {
+                self.bytes = &[];
+                return Some(None);
+            }
         };
-
-        captures.push(Capture {
+        self.bytes = rest;
+        Some(Some(CaptureRef {
             arg,
             when,
             state,
-            bytes: held.into(),
-        });
-        bytes = rest;
+            bytes: held,
+        }))
     }
+}
 
+#[must_use]
+pub const fn captures_iter(bytes: &[u8]) -> CaptureIter<'_> {
+    CaptureIter { bytes }
+}
+
+#[must_use]
+pub fn captures(bytes: &[u8]) -> Option<Vec<crate::syscalls::Capture>> {
+    let mut captures = Vec::new();
+    for item in captures_iter(bytes) {
+        let cap = item?;
+        captures.push(crate::syscalls::Capture {
+            arg: cap.arg,
+            when: cap.when,
+            state: cap.state,
+            bytes: cap.bytes.into(),
+        });
+    }
     Some(captures)
 }
 

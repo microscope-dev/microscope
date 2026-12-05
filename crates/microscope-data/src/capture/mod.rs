@@ -521,7 +521,7 @@ impl Capture {
                     .syscall_blobs
                     .get(start..start + call.captures_len.get() as usize)
                     .ok_or("a call's bytes are out of bounds")?;
-                if records::captures(bytes).is_none() {
+                if records::captures_iter(bytes).any(|item| item.is_none()) {
                     return Err("a call's captured bytes are malformed".into());
                 }
             }

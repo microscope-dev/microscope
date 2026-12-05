@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 pub use extract::strip_to_debug_elf;
 pub use index::{
-    INDEX_MAGIC, INDEX_VERSION, LineSpan, ResolvedFrame, SymbolFunction, SymbolIndex, SymbolSpan,
+    INDEX_MAGIC, INDEX_VERSION, LineSpan, ResolvedFrame, ResolvedFrameRef, SymbolFunction,
+    SymbolIndex, SymbolSpan,
 };
 pub use parse::parse_elf;
 
@@ -474,9 +475,14 @@ const fn align_up_note(value: usize, align: usize) -> Option<usize> {
 }
 
 #[must_use]
-pub fn demangle_symbol(raw: &str) -> String {
-    if let Ok(demangled) = rustc_demangle::try_demangle(raw) {
-        return format!("{demangled:#}");
+pub fn demangle_symbol_cow(raw: &str) -> std::borrow::Cow<'_, str> {
+    if (raw.starts_with("_ZN")
+        || raw.starts_with("_R")
+        || raw.starts_with("ZN")
+        || raw.starts_with("__ZN"))
+        && let Ok(demangled) = rustc_demangle::try_demangle(raw)
+    {
+        return std::borrow::Cow::Owned(format!("{demangled:#}"));
     }
     if raw.starts_with("_Z")
         && let Ok(sym) = cpp_demangle::Symbol::new_with_options(
@@ -487,9 +493,14 @@ pub fn demangle_symbol(raw: &str) -> String {
             &cpp_demangle::DemangleOptions::new().recursion_limit(CPP_RECURSION_LIMIT),
         )
     {
-        return demangled;
+        return std::borrow::Cow::Owned(demangled);
     }
-    raw.to_owned()
+    std::borrow::Cow::Borrowed(raw)
+}
+
+#[must_use]
+pub fn demangle_symbol(raw: &str) -> String {
+    demangle_symbol_cow(raw).into_owned()
 }
 
 pub fn zstd_compress(bytes: &[u8], level: i32) -> Result<Vec<u8>, SymbolError> {

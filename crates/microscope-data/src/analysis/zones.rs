@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use foldhash::HashMap;
+
 use crate::capture::Capture;
 use crate::capture::records::{NONE, OffCpu};
 
@@ -36,15 +38,20 @@ pub struct ChosenZones<'a> {
     pub band: Option<(u64, u64)>,
 }
 
-fn off_cpu_within(spans: &[OffCpu], (start, end): (i64, i64)) -> (i64, i64) {
+fn off_cpu_within_cursor(
+    spans: &[OffCpu],
+    cursor: &mut usize,
+    (start, end): (i64, i64),
+) -> (i64, i64) {
     let ends = |span: &OffCpu| span.time.get().saturating_add_unsigned(span.duration.get());
-    let first = spans.partition_point(|span| ends(span) <= start);
+    while *cursor < spans.len() && ends(&spans[*cursor]) <= start {
+        *cursor += 1;
+    }
     let (mut blocked, mut preempted) = (0, 0);
-    for span in spans
-        .iter()
-        .skip(first)
-        .take_while(|span| span.time.get() < end)
-    {
+    for span in &spans[*cursor..] {
+        if span.time.get() >= end {
+            break;
+        }
         let overlap = ends(span).min(end) - span.time.get().max(start);
         debug_assert!(overlap >= 0, "an off-CPU span outside the zone");
         if span.preempted == 0 {
@@ -70,7 +77,7 @@ pub fn zone_blocks(
     chosen: Option<ChosenZones<'_>>,
 ) -> Vec<ZoneBlock> {
     let mut blocks = Vec::new();
-    let off_cpu: BTreeMap<u32, &[OffCpu]> = capture
+    let off_cpu: HashMap<u32, &[OffCpu]> = capture
         .off_cpu_ranges
         .iter()
         .map(|range| (range.thread.get(), capture.thread_off_cpu(range)))
@@ -99,9 +106,19 @@ pub fn zone_blocks(
             reason = "`partition_point` returns at most the length"
         )]
         let row = &row[first..last.max(first)];
+        let mut span_cursor = row.first().map_or(0, |first_zone| {
+            let s = first_zone.start.get();
+            spans.partition_point(|span| {
+                span.time.get().saturating_add_unsigned(span.duration.get()) <= s
+            })
+        });
         let mut run: Option<ZoneBlock> = None;
         for zone in row {
-            let (blocked, preempted) = off_cpu_within(spans, (zone.start.get(), zone.end.get()));
+            let (blocked, preempted) = if spans.is_empty() {
+                (0, 0)
+            } else {
+                off_cpu_within_cursor(spans, &mut span_cursor, (zone.start.get(), zone.end.get()))
+            };
             let length = zone.end.get() - zone.start.get();
             let picked = chosen.is_some_and(|chosen| {
                 chosen.sites.contains(&zone.site.get())
@@ -205,7 +222,14 @@ pub fn zone_stats(
             continue;
         }
 
-        for zone in capture.range_zones(zones) {
+        let row = capture.range_zones(zones);
+        let first = row.partition_point(|zone| zone.end.get() < range.0);
+        let last = row.partition_point(|zone| zone.start.get() < range.1);
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`partition_point` returns at most the length"
+        )]
+        for zone in &row[first..last.max(first)] {
             let end = zone.end.get();
             if sites.contains(&zone.site.get()) && range.0 <= end && zone.start.get() < range.1 {
                 flagged += u64::from(zone.flags.get() != 0);
@@ -241,18 +265,18 @@ pub fn zone_stats(
         lengths[rank - 1]
     };
 
-    let mut values: Vec<(u32, u64, u64)> = Vec::new();
+    let mut value_map: HashMap<u32, (u64, u64)> = HashMap::default();
     for zone in found.iter().filter(|zone| zone.value != NONE) {
-        match values.iter_mut().find(|(value, _, _)| *value == zone.value) {
-            Some(entry) => {
-                entry.1 += length(zone);
-                entry.2 += 1;
-            }
-            None => values.push((zone.value, length(zone), 1)),
-        }
+        let entry = value_map.entry(zone.value).or_insert((0, 0));
+        entry.0 += length(zone);
+        entry.1 += 1;
     }
+    let mut values: Vec<(u32, u64, u64)> = value_map
+        .into_iter()
+        .map(|(v, (tot, cnt))| (v, tot, cnt))
+        .collect();
 
-    values.sort_by(|a, b| (b.1, a.0).cmp(&(a.1, b.0)));
+    values.sort_unstable_by(|a, b| (b.1, a.0).cmp(&(a.1, b.0)));
     let in_band =
         |zone: &&ZoneAt| band.is_none_or(|(low, high)| (low..=high).contains(&length(zone)));
     let banded = found
@@ -356,13 +380,6 @@ pub fn plot_series(
     threads: Option<&[u32]>,
     bins: usize,
 ) -> Vec<PlotSeries> {
-    let chosen = || {
-        capture
-            .plots
-            .iter()
-            .filter(|plot| threads.is_none_or(|threads| threads.contains(&plot.thread.get())))
-    };
-
     let name_of = |site: u32| {
         if site == NONE {
             NONE
@@ -372,91 +389,84 @@ pub fn plot_series(
     };
 
     let mut edges: BTreeMap<u32, (Option<(i64, f64)>, bool)> = BTreeMap::new();
+    let mut by_name: BTreeMap<u32, Vec<(i64, f64)>> = BTreeMap::new();
 
-    for plot in chosen() {
+    for plot in capture
+        .plots
+        .iter()
+        .filter(|plot| threads.is_none_or(|threads| threads.contains(&plot.thread.get())))
+    {
         let (time, value) = (plot.time.get(), f64::from_bits(plot.value.get()));
-        if time < range.0 && value.is_finite() {
-            let held = &mut edges.entry(name_of(plot.site.get())).or_default().0;
-            if held.is_none_or(|(at, _)| at <= time) {
-                *held = Some((time, value));
+        let name = name_of(plot.site.get());
+        if time < range.0 {
+            if value.is_finite() {
+                let held = &mut edges.entry(name).or_default().0;
+                if held.is_none_or(|(at, _)| at <= time) {
+                    *held = Some((time, value));
+                }
             }
         } else if time >= range.1 {
-            edges.entry(name_of(plot.site.get())).or_default().1 = true;
+            edges.entry(name).or_default().1 = true;
+        } else {
+            by_name.entry(name).or_default().push((time, value));
         }
     }
 
-    let mut values: Vec<(&str, u32, i64, f64)> = chosen()
-        .filter(|plot| (range.0..range.1).contains(&plot.time.get()))
-        .map(|plot| {
-            let name = name_of(plot.site.get());
-            let value = f64::from_bits(plot.value.get());
-            (capture.string(name), name, plot.time.get(), value)
-        })
-        .collect();
-    values.sort_by(|a, b| (a.0, a.2).cmp(&(b.0, b.2)));
+    let width = u128::try_from((i128::from(range.1) - i128::from(range.0)).max(1)).unwrap_or(1);
+    let n_bins = bins.max(1);
+    let mut series: Vec<PlotSeries> = Vec::with_capacity(by_name.len().max(edges.len()));
 
-    let width = (i128::from(range.1) - i128::from(range.0)).max(1);
-    let bin_of = |time: i64| (i128::from(time) - i128::from(range.0)) * bins.max(1) as i128 / width;
-    let mut series: Vec<PlotSeries> = Vec::new();
-    let mut last_bin = 0;
-    for (_, name, time, value) in values {
-        if series.last().is_none_or(|series| series.name != name) {
-            series.push(PlotSeries {
-                name,
-                values: 0,
-                unshown: 0,
-                bins: Vec::new(),
-                held: None,
-                continues: false,
-            });
-        }
-
-        let Some(series) = series.last_mut() else {
-            continue;
+    for (name, mut pts) in by_name {
+        pts.sort_by_key(|&(time, _)| time);
+        let mut s = PlotSeries {
+            name,
+            values: 0,
+            unshown: 0,
+            bins: Vec::new(),
+            held: None,
+            continues: false,
         };
-
-        if !value.is_finite() {
-            series.unshown += 1;
-            continue;
-        }
-
-        series.values += 1;
-        let bin = bin_of(time);
-        match series.bins.last_mut() {
-            Some(open) if bin == last_bin => {
-                open.last = value;
-                open.low = open.low.min(value);
-                open.high = open.high.max(value);
+        let mut last_bin = usize::MAX;
+        for (time, value) in pts {
+            if !value.is_finite() {
+                s.unshown += 1;
+                continue;
             }
-            _ => series.bins.push(PlotBin {
-                time,
-                first: value,
-                last: value,
-                low: value,
-                high: value,
-            }),
+            s.values += 1;
+            let bin = super::query::bucket_index(time, range.0, width, n_bins);
+            match s.bins.last_mut() {
+                Some(open) if bin == last_bin => {
+                    open.last = value;
+                    open.low = open.low.min(value);
+                    open.high = open.high.max(value);
+                }
+                _ => s.bins.push(PlotBin {
+                    time,
+                    first: value,
+                    last: value,
+                    low: value,
+                    high: value,
+                }),
+            }
+            last_bin = bin;
         }
-
-        last_bin = bin;
+        if let Some(&(held, continues)) = edges.get(&name) {
+            s.held = held.map(|(_, value)| value);
+            s.continues = continues;
+        }
+        series.push(s);
     }
 
-    for (&name, &(held, _)) in &edges {
+    for (&name, &(held, continues)) in &edges {
         if held.is_some() && series.iter().all(|series| series.name != name) {
             series.push(PlotSeries {
                 name,
                 values: 0,
                 unshown: 0,
                 bins: Vec::new(),
-                held: None,
-                continues: false,
+                held: held.map(|(_, value)| value),
+                continues,
             });
-        }
-    }
-
-    for series in &mut series {
-        if let Some(&(held, continues)) = edges.get(&series.name) {
-            series.held = held.map(|(_, value)| value);
-            series.continues = continues;
         }
     }
 

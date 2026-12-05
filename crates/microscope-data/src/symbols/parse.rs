@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io::Read as _;
 use std::time::Instant;
 
@@ -11,9 +11,10 @@ use object::{
     Architecture, CompressedData, CompressionFormat, Object as _, ObjectSection as _,
     ObjectSymbol as _, RelocationFlags, SectionFlags, SectionKind, SymbolKind, SymbolSection, elf,
 };
+use rayon::prelude::*;
 
 use super::index::{IndexBuilder, InlineFrame, LineSpan, NO_INDEX, SymbolSpan, SymtabSpan};
-use super::{BuildId, ParseBudget, SymbolError, SymbolIndex, SymbolMetadata, demangle_symbol};
+use super::{BuildId, ParseBudget, SymbolError, SymbolIndex, SymbolMetadata, demangle_symbol_cow};
 
 const SMALL_DECOMPRESS_CLAIM: u64 = 1024 * 1024;
 const GO120_MAGIC: u32 = 0xffff_fff1;
@@ -240,21 +241,23 @@ fn collect_elf_symbols(
             had_static = true;
         }
         let size = sym.size();
-        let mut demangled = demangle_symbol(name);
-        if demangled.len() > 65_536 {
+        let demangled = demangle_symbol_cow(name);
+        let name_str: &str = if demangled.len() > 65_536 {
             let mut end = 65_536;
             while !demangled.is_char_boundary(end) {
                 end -= 1;
             }
-            demangled.truncate(end);
-        }
+            &demangled[..end]
+        } else {
+            &demangled
+        };
         raw_name_bytes = raw_name_bytes
-            .saturating_add(demangled.len())
+            .saturating_add(name_str.len())
             .saturating_add(size_of::<String>());
         if raw_name_bytes > budget.max_string_bytes.saturating_mul(2) {
             break;
         }
-        raw_entries.push((addr, size, priority, demangled));
+        raw_entries.push((addr, size, priority, name_str.to_owned()));
         if raw_entries.len() >= budget.max_spans {
             break;
         }
@@ -330,15 +333,19 @@ fn decompress_section<'data>(
     }
     let size = usize::try_from(claimed)
         .map_err(|_| SymbolError::BudgetExceeded(format!("{name} size overflow")))?;
+    if data.format == CompressionFormat::Zstandard {
+        let out = zstd::bulk::decompress(data.data, size)
+            .map_err(|e| SymbolError::Decompress(format!("{name} zstd: {e}")))?;
+        if out.len() != size {
+            return Err(SymbolError::Decompress(format!(
+                "{name} zstd stream length mismatch"
+            )));
+        }
+        *used = next_used;
+        return Ok(Cow::Owned(out));
+    }
     let (codec, decoder): (&str, Box<dyn std::io::Read + '_>) = match data.format {
         CompressionFormat::Zlib => ("zlib", Box::new(flate2::read::ZlibDecoder::new(data.data))),
-        CompressionFormat::Zstandard => (
-            "zstd",
-            Box::new(
-                zstd::stream::read::Decoder::new(data.data)
-                    .map_err(|e| SymbolError::Decompress(format!("{name} zstd: {e}")))?,
-            ),
-        ),
         _ => {
             return Err(SymbolError::Decompress(format!(
                 "{name} unsupported compression format"
@@ -363,6 +370,16 @@ fn decompress_section<'data>(
     Ok(Cow::Owned(out))
 }
 
+struct UnitParsed {
+    builder: IndexBuilder,
+    lines: Vec<LineSpan>,
+    ranges: DwarfRanges,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "loads DWARF sections, fans out multi-CU parsing across rayon, and merges deterministically"
+)]
 fn collect_dwarf(
     file: &object::File<'_>,
     builder: &mut IndexBuilder,
@@ -419,33 +436,115 @@ fn collect_dwarf(
     })?;
 
     let mut units = dwarf.units();
-    let mut unit_count = 0_usize;
-    let mut order = 0_u32;
-
+    let mut headers = Vec::new();
     while let Ok(Some(header)) = units.next() {
-        unit_count += 1;
-        if unit_count > budget.max_units {
+        if headers.len() >= budget.max_units {
             break;
         }
-        if started.elapsed() > budget.max_parse_time {
-            return Err(SymbolError::BudgetExceeded(
-                "symbol parse exceeded its time budget".to_owned(),
-            ));
+        headers.push(header);
+    }
+
+    if headers.len() < 4 {
+        let mut order = 0_u32;
+        for header in headers {
+            if started.elapsed() > budget.max_parse_time {
+                return Err(SymbolError::BudgetExceeded(
+                    "symbol parse exceeded its time budget".to_owned(),
+                ));
+            }
+            let Ok(unit) = dwarf.unit(header) else {
+                continue;
+            };
+            let unit_files = parse_unit_lines(&dwarf, &unit, builder, out_lines, budget)?;
+            parse_unit_functions(
+                &dwarf,
+                &unit,
+                &unit_files,
+                builder,
+                out_ranges,
+                &mut order,
+                budget,
+            )?;
         }
-        let Ok(unit) = dwarf.unit(header) else {
+        return Ok(true);
+    }
+
+    let parsed: Vec<Result<Option<UnitParsed>, SymbolError>> = headers
+        .into_par_iter()
+        .map(|header| {
+            if started.elapsed() > budget.max_parse_time {
+                return Err(SymbolError::BudgetExceeded(
+                    "symbol parse exceeded its time budget".to_owned(),
+                ));
+            }
+            let Ok(unit) = dwarf.unit(header) else {
+                return Ok(None);
+            };
+            let mut local_builder = IndexBuilder::new(*budget);
+            let mut local_lines = Vec::new();
+            let mut local_ranges = DwarfRanges::default();
+            let mut local_order = 0_u32;
+            let unit_files =
+                parse_unit_lines(&dwarf, &unit, &mut local_builder, &mut local_lines, budget)?;
+            parse_unit_functions(
+                &dwarf,
+                &unit,
+                &unit_files,
+                &mut local_builder,
+                &mut local_ranges,
+                &mut local_order,
+                budget,
+            )?;
+            Ok(Some(UnitParsed {
+                builder: local_builder,
+                lines: local_lines,
+                ranges: local_ranges,
+            }))
+        })
+        .collect();
+
+    let mut order = 0_u32;
+    for item in parsed {
+        let Some(unit_out) = item? else {
             continue;
         };
-
-        let unit_files = parse_unit_lines(&dwarf, &unit, builder, out_lines, budget)?;
-        parse_unit_functions(
-            &dwarf,
-            &unit,
-            &unit_files,
-            builder,
-            out_ranges,
-            &mut order,
-            budget,
-        )?;
+        if unit_out.lines.is_empty() && unit_out.ranges.ranges.is_empty() {
+            continue;
+        }
+        let (file_remap, func_remap) = builder.merge_tables(&unit_out.builder)?;
+        for mut ls in unit_out.lines {
+            if out_lines.len() >= budget.max_line_spans {
+                break;
+            }
+            if ls.file != NO_INDEX {
+                ls.file = file_remap[ls.file as usize];
+            }
+            out_lines.push(ls);
+        }
+        let mut chain_remap: Vec<ChainId> = Vec::with_capacity(unit_out.ranges.chains.nodes.len());
+        for node in &unit_out.ranges.chains.nodes {
+            let parent = node.parent.map(|p| chain_remap[p.0 as usize]);
+            let frame = InlineFrame {
+                function: func_remap[node.frame.function as usize],
+                call_file: if node.frame.call_file == NO_INDEX {
+                    NO_INDEX
+                } else {
+                    file_remap[node.frame.call_file as usize]
+                },
+                call_line: node.frame.call_line,
+            };
+            let global_id = out_ranges.chains.intern(frame, parent)?;
+            chain_remap.push(global_id);
+        }
+        for mut r in unit_out.ranges.ranges {
+            if out_ranges.ranges.len() >= budget.max_spans {
+                break;
+            }
+            order = order.saturating_add(1);
+            r.order = order;
+            r.chain = chain_remap[r.chain.0 as usize];
+            out_ranges.ranges.push(r);
+        }
     }
 
     Ok(true)
@@ -566,9 +665,9 @@ fn resolve_line_file_path(
     }
 }
 
-#[derive(Clone)]
-struct ResolvedDieName {
-    name: String,
+#[derive(Clone, Copy)]
+struct ResolvedDieRef {
+    name_id: u32,
     decl_file: u32,
     decl_line: u32,
 }
@@ -582,7 +681,7 @@ fn parse_unit_functions(
     order: &mut u32,
     budget: &ParseBudget,
 ) -> Result<(), SymbolError> {
-    let mut name_cache: BTreeMap<usize, ResolvedDieName> = BTreeMap::new();
+    let mut name_cache: foldhash::HashMap<usize, ResolvedDieRef> = foldhash::HashMap::default();
     let mut entries = unit.entries();
     let mut stack: Vec<(isize, ChainId)> = Vec::new();
     let mut die_count = 0_usize;
@@ -605,13 +704,17 @@ fn parse_unit_functions(
             continue;
         }
 
-        let resolved = resolve_die_info(dwarf, unit, entry, unit_files, &mut name_cache, 0);
-        if resolved.name.is_empty() {
+        let resolved =
+            resolve_die_info(dwarf, unit, entry, unit_files, builder, &mut name_cache, 0)?;
+        if resolved.name_id == NO_INDEX {
             continue;
         }
 
-        let func_id =
-            builder.intern_function(&resolved.name, resolved.decl_file, resolved.decl_line)?;
+        let func_id = builder.intern_function_by_name_id(
+            resolved.name_id,
+            resolved.decl_file,
+            resolved.decl_line,
+        )?;
         let (call_file, call_line) = if tag == gimli::DW_TAG_inlined_subroutine {
             let cf = entry
                 .attr_value(gimli::DW_AT_call_file)
@@ -659,31 +762,45 @@ fn parse_unit_functions(
     Ok(())
 }
 
-fn resolve_die_info(
-    dwarf: &Dwarf<DwarfReader<'_>>,
-    unit: &Unit<DwarfReader<'_>>,
-    entry: &DebuggingInformationEntry<DwarfReader<'_>>,
+fn resolve_die_info<'a>(
+    dwarf: &Dwarf<DwarfReader<'a>>,
+    unit: &Unit<DwarfReader<'a>>,
+    entry: &DebuggingInformationEntry<DwarfReader<'a>>,
     unit_files: &[u32],
-    cache: &mut BTreeMap<usize, ResolvedDieName>,
+    builder: &mut IndexBuilder,
+    cache: &mut foldhash::HashMap<usize, ResolvedDieRef>,
     recursion: u8,
-) -> ResolvedDieName {
+) -> Result<ResolvedDieRef, SymbolError> {
     let offset = entry.offset().0;
-    if let Some(cached) = cache.get(&offset) {
-        return cached.clone();
+    if let Some(&cached) = cache.get(&offset) {
+        return Ok(cached);
     }
     if recursion >= 8 {
-        return ResolvedDieName {
-            name: String::new(),
+        return Ok(ResolvedDieRef {
+            name_id: NO_INDEX,
             decl_file: NO_INDEX,
             decl_line: 0,
-        };
+        });
     }
 
-    let mut name = attr_string_value(dwarf, unit, entry, gimli::DW_AT_linkage_name)
-        .or_else(|| attr_string_value(dwarf, unit, entry, gimli::DW_AT_MIPS_linkage_name))
-        .map(|s| demangle_symbol(&s))
-        .or_else(|| attr_string_value(dwarf, unit, entry, gimli::DW_AT_name))
-        .unwrap_or_default();
+    let mut name_id = if let Some(raw) = attr_str_cow(dwarf, unit, entry, gimli::DW_AT_linkage_name)
+        .or_else(|| attr_str_cow(dwarf, unit, entry, gimli::DW_AT_MIPS_linkage_name))
+    {
+        if raw.is_empty() {
+            NO_INDEX
+        } else {
+            let demangled = demangle_symbol_cow(&raw);
+            builder.intern_string(&demangled)?
+        }
+    } else if let Some(raw) = attr_str_cow(dwarf, unit, entry, gimli::DW_AT_name) {
+        if raw.is_empty() {
+            NO_INDEX
+        } else {
+            builder.intern_string(&raw)?
+        }
+    } else {
+        NO_INDEX
+    };
 
     let mut decl_file = entry
         .attr_value(gimli::DW_AT_decl_file)
@@ -695,16 +812,23 @@ fn resolve_die_info(
         .and_then(|v| v.udata_value())
         .map_or(0, |v| u32::try_from(v).unwrap_or(u32::MAX));
 
-    if name.is_empty() || decl_file == NO_INDEX {
+    if name_id == NO_INDEX || decl_file == NO_INDEX {
         for ref_attr in [gimli::DW_AT_abstract_origin, gimli::DW_AT_specification] {
             if let Some(AttributeValue::UnitRef(UnitOffset(target))) = entry.attr_value(ref_attr)
                 && target != offset
                 && let Ok(target_entry) = unit.entry(UnitOffset(target))
             {
-                let parent =
-                    resolve_die_info(dwarf, unit, &target_entry, unit_files, cache, recursion + 1);
-                if name.is_empty() {
-                    name = parent.name;
+                let parent = resolve_die_info(
+                    dwarf,
+                    unit,
+                    &target_entry,
+                    unit_files,
+                    builder,
+                    cache,
+                    recursion + 1,
+                )?;
+                if name_id == NO_INDEX {
+                    name_id = parent.name_id;
                 }
                 if decl_file == NO_INDEX {
                     decl_file = parent.decl_file;
@@ -716,24 +840,24 @@ fn resolve_die_info(
         }
     }
 
-    let resolved = ResolvedDieName {
-        name,
+    let resolved = ResolvedDieRef {
+        name_id,
         decl_file,
         decl_line,
     };
-    cache.insert(offset, resolved.clone());
-    resolved
+    cache.insert(offset, resolved);
+    Ok(resolved)
 }
 
-fn attr_string_value(
-    dwarf: &Dwarf<DwarfReader<'_>>,
-    unit: &Unit<DwarfReader<'_>>,
-    entry: &DebuggingInformationEntry<DwarfReader<'_>>,
+fn attr_str_cow<'a>(
+    dwarf: &Dwarf<DwarfReader<'a>>,
+    unit: &Unit<DwarfReader<'a>>,
+    entry: &DebuggingInformationEntry<DwarfReader<'a>>,
     attr: gimli::DwAt,
-) -> Option<String> {
+) -> Option<Cow<'a, str>> {
     let val = entry.attr_value(attr)?;
     let s = dwarf.attr_string(unit, val).ok()?;
-    Some(s.to_string_lossy().into_owned())
+    Some(String::from_utf8_lossy(s.slice()))
 }
 
 fn attr_file_index(val: AttributeValue<DwarfReader<'_>>) -> Option<usize> {
@@ -907,32 +1031,36 @@ pub fn resolve_gopclntab_text_start(file: &object::File<'_>) -> Option<u64> {
         .and_then(|s| s.data().ok())
         .filter(|d| d.len() == 8)
         .and_then(|d| d.try_into().ok().map(u64::from_le_bytes));
-    let runtime_text = file
-        .symbols()
-        .find(|sym| sym.name_bytes().ok() == Some(b"runtime.text"))
-        .map(|sym| sym.address());
-    let moduledata_text = find_go_moduledata_text(
-        file,
-        table_addr,
-        nfunc_u64,
-        funcname_off_u64,
-        pcln_off_u64,
-        first_entry,
-        ptr_size,
-    );
-    let text_section_addr = file
-        .section_by_name(".text")
-        .filter(is_executable_section)
-        .map(|s| s.address());
 
     embedded_text
         .filter(|&b| fits_exec(b))
-        .or_else(|| moduledata_text.filter(|&b| fits_exec(b)))
-        .or_else(|| runtime_text.filter(|&b| fits_exec(b)))
+        .or_else(|| {
+            find_go_moduledata_text(
+                file,
+                table_addr,
+                nfunc_u64,
+                funcname_off_u64,
+                pcln_off_u64,
+                first_entry,
+                ptr_size,
+            )
+            .filter(|&b| fits_exec(b))
+        })
+        .or_else(|| {
+            file.symbols()
+                .find(|sym| sym.name_bytes().ok() == Some(b"runtime.text"))
+                .map(|sym| sym.address())
+                .filter(|&b| fits_exec(b))
+        })
         .or_else(|| {
             (header_text_start != 0 && fits_exec(header_text_start)).then_some(header_text_start)
         })
-        .or_else(|| text_section_addr.filter(|&b| fits_exec(b)))
+        .or_else(|| {
+            file.section_by_name(".text")
+                .filter(is_executable_section)
+                .map(|s| s.address())
+                .filter(|&b| fits_exec(b))
+        })
 }
 
 #[expect(
@@ -1022,32 +1150,36 @@ fn collect_gopclntab(
         .and_then(|sec| sec.data().ok())
         .filter(|d| d.len() == 8)
         .and_then(|d| d.try_into().ok().map(u64::from_le_bytes));
-    let runtime_text = file
-        .symbols()
-        .find(|sym| sym.name_bytes().ok() == Some(b"runtime.text"))
-        .map(|sym| sym.address());
-    let moduledata_text = find_go_moduledata_text(
-        file,
-        table_addr,
-        nfunc_u64,
-        funcname_off_u64,
-        pcln_off_u64,
-        first_entry,
-        ptr_size,
-    );
-    let text_section_addr = file
-        .section_by_name(".text")
-        .filter(is_executable_section)
-        .map(|sec| sec.address());
 
     let Some(text_start) = embedded_text
         .filter(|&b| fits_exec(b))
-        .or_else(|| moduledata_text.filter(|&b| fits_exec(b)))
-        .or_else(|| runtime_text.filter(|&b| fits_exec(b)))
+        .or_else(|| {
+            find_go_moduledata_text(
+                file,
+                table_addr,
+                nfunc_u64,
+                funcname_off_u64,
+                pcln_off_u64,
+                first_entry,
+                ptr_size,
+            )
+            .filter(|&b| fits_exec(b))
+        })
+        .or_else(|| {
+            file.symbols()
+                .find(|sym| sym.name_bytes().ok() == Some(b"runtime.text"))
+                .map(|sym| sym.address())
+                .filter(|&b| fits_exec(b))
+        })
         .or_else(|| {
             (header_text_start != 0 && fits_exec(header_text_start)).then_some(header_text_start)
         })
-        .or_else(|| text_section_addr.filter(|&b| fits_exec(b)))
+        .or_else(|| {
+            file.section_by_name(".text")
+                .filter(is_executable_section)
+                .map(|sec| sec.address())
+                .filter(|&b| fits_exec(b))
+        })
     else {
         return Ok(false);
     };
@@ -1122,21 +1254,26 @@ fn flatten_dwarf_spans(
         return Ok((Vec::new(), Vec::new()));
     }
 
-    let mut events: Vec<(u64, bool, usize)> = Vec::with_capacity(ranges.len() * 2);
+    // Pack `(is_start, idx)` into one `u64` (end=0 < start=1) so events stay 16 bytes
+    // and sort cleanly by `(addr, is_start, idx)`.
+    let mut events: Vec<(u64, u64)> = Vec::with_capacity(ranges.len() * 2);
     for (idx, r) in ranges.iter().enumerate() {
         if r.end > r.start {
-            events.push((r.start, true, idx));
-            events.push((r.end, false, idx));
+            let idx_u64 = idx as u64;
+            events.push((r.start, (1_u64 << 63) | idx_u64));
+            events.push((r.end, idx_u64));
         }
     }
-    events.sort_unstable_by_key(|&(addr, is_start, idx)| (addr, is_start, idx));
+    events.sort_unstable();
 
-    let mut active: BTreeSet<(u32, u32, usize)> = BTreeSet::new();
+    // Active nesting depth is tiny (typically 1..10 inline frames), so a sorted Vec
+    // stays entirely in L1 cache and beats a BTreeSet by avoiding pointer chasing.
+    let mut active: Vec<(u32, u32, usize)> = Vec::with_capacity(16);
     let mut inlines: Vec<InlineFrame> = Vec::new();
     let mut materialized: foldhash::HashMap<ChainId, (u32, u32)> = foldhash::HashMap::default();
-    let mut spans: Vec<SymbolSpan> = Vec::new();
+    let mut spans: Vec<SymbolSpan> = Vec::with_capacity(ranges.len());
 
-    let Some(&(mut prev_addr, _, _)) = events.first() else {
+    let Some(&(mut prev_addr, _)) = events.first() else {
         return Ok((Vec::new(), Vec::new()));
     };
     let mut i = 0_usize;
@@ -1180,12 +1317,16 @@ fn flatten_dwarf_spans(
         }
 
         while i < events.len() && events[i].0 == addr {
-            let (_, is_start, idx) = events[i];
+            let packed = events[i].1;
+            let is_start = (packed >> 63) != 0;
+            let idx = (packed & ((1_u64 << 63) - 1)) as usize;
             let entry = (ranges[idx].depth, ranges[idx].order, idx);
             if is_start {
-                active.insert(entry);
-            } else {
-                active.remove(&entry);
+                if let Err(pos) = active.binary_search(&entry) {
+                    active.insert(pos, entry);
+                }
+            } else if let Ok(pos) = active.binary_search(&entry) {
+                active.remove(pos);
             }
             i += 1;
         }

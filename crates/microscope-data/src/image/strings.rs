@@ -35,6 +35,10 @@ impl Pooled {
         self.collided.iter().copied().find(|row| same(*row))
     }
 
+    pub fn reserve(&mut self, additional: usize) {
+        self.first.reserve(additional);
+    }
+
     pub fn insert(&mut self, hash: u64, row: u32) {
         match self.first.entry(hash) {
             std::collections::hash_map::Entry::Occupied(_) => self.collided.push(row),
@@ -51,30 +55,53 @@ pub fn hash(text: &str) -> u64 {
 }
 
 impl StringsBuilder {
+    pub fn reserve(&mut self, bytes: usize, strings: usize) {
+        self.bytes.reserve(bytes);
+        self.pooled.reserve(strings);
+    }
+
     pub fn push(&mut self, text: &str) -> Option<StrId> {
         self.push_hashed(text, hash(text))
     }
 
     pub fn push_hashed(&mut self, text: &str, hash: u64) -> Option<StrId> {
         let text = text.as_bytes();
-        if text.contains(&0) {
+        if memchr::memchr(0, text).is_some() {
             return None;
         }
 
-        if let Some(id) = self.pooled.find(hash, |id| {
-            let start = id as usize;
-            self.bytes.get(start..start + text.len()) == Some(text)
-                && self.bytes.get(start + text.len()) == Some(&0)
-        }) {
-            return Some(StrId(id));
+        match self.pooled.first.entry(hash) {
+            std::collections::hash_map::Entry::Occupied(occ) => {
+                let first = *occ.get();
+                let start = first as usize;
+                if self.bytes.get(start..start + text.len()) == Some(text)
+                    && self.bytes.get(start + text.len()) == Some(&0)
+                {
+                    return Some(StrId(first));
+                }
+                if let Some(id) = self.pooled.collided.iter().copied().find(|&id| {
+                    let s = id as usize;
+                    self.bytes.get(s..s + text.len()) == Some(text)
+                        && self.bytes.get(s + text.len()) == Some(&0)
+                }) {
+                    return Some(StrId(id));
+                }
+                let id = StrId(u32::try_from(self.bytes.len()).ok()?);
+                self.bytes.extend_from_slice(text);
+                self.bytes.push(0);
+                u32::try_from(self.bytes.len()).ok()?;
+                self.pooled.collided.push(id.0);
+                Some(id)
+            }
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                let id = StrId(u32::try_from(self.bytes.len()).ok()?);
+                self.bytes.extend_from_slice(text);
+                self.bytes.push(0);
+                u32::try_from(self.bytes.len()).ok()?;
+                vacant.insert(id.0);
+                Some(id)
+            }
         }
-
-        let id = StrId(u32::try_from(self.bytes.len()).ok()?);
-        self.bytes.extend_from_slice(text);
-        self.bytes.push(0);
-        u32::try_from(self.bytes.len()).ok()?;
-        self.pooled.insert(hash, id.0);
-        Some(id)
     }
 
     #[must_use]

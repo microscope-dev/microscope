@@ -88,7 +88,9 @@ fn grouped<T: Timed>(by_thread: Vec<Vec<T>>) -> (Vec<T>, Vec<ThreadRange>) {
             continue;
         }
 
-        samples.sort_by_key(T::time);
+        if !samples.is_sorted_by_key(T::time) {
+            samples.sort_by_key(T::time);
+        }
         ranges.push(ThreadRange {
             thread: index(thread).into(),
             start: index(rows.len()).into(),
@@ -961,7 +963,24 @@ impl CaptureBuilder {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "remaps frames, symbols, stacks, sites, and tasks with per-capture memoization"
+    )]
     fn absorb_code(&mut self, capture: &Capture, map: &mut Remap) {
+        if self.frames.is_empty() && !capture.frames.is_empty() {
+            self.strings.reserve(
+                capture.strings.len(),
+                capture.frames.len() + capture.functions.len(),
+            );
+        }
+        map.frames.reserve(capture.frames.len());
+        if self.frames.len() < capture.frames.len() {
+            let need = capture.frames.len() - self.frames.len();
+            self.frames.reserve(need);
+            self.frame_index.reserve(need);
+        }
+
         for frame in &capture.frames {
             let kind = FrameKind::from_number(frame.kind).unwrap_or(FrameKind::Native);
             let module = map.module(frame.module.get());
@@ -975,36 +994,97 @@ impl CaptureBuilder {
                 .push(self.frame(kind, module, address, frame.role));
         }
 
-        for ((frame, &new), record) in map.frames.iter().enumerate().zip(&capture.frames) {
-            let symbolized = capture
-                .frame_symbols
-                .get(frame)
-                .is_some_and(|range| range.count.get() > 0);
-            if !symbolized || self.symbolized(new) {
-                continue;
+        if !capture.frame_symbols.is_empty() {
+            if self.functions.len() < capture.functions.len() {
+                let need = capture.functions.len() - self.functions.len();
+                self.functions.reserve(need);
+                self.function_index.reserve(need);
+            }
+            if self.lines.len() < capture.lines.len() {
+                self.lines.reserve(capture.lines.len() - self.lines.len());
+            }
+            if self.symbols.len() < capture.frame_symbols.len() {
+                self.symbols
+                    .reserve(capture.frame_symbols.len() - self.symbols.len());
             }
 
-            let module = map.module(record.module.get());
-            let start = index(self.lines.len());
-            let lines = capture.frame_lines(index(frame));
+            // Memoize function and file string remapping within a single capture so shared
+            // functions and source file paths do not re-hash on every frame line.
+            let mut func_cache: Vec<(u32, u32)> = vec![(NONE, NONE); capture.functions.len()];
+            let mut last_file: (u32, u32) = (NONE, NONE);
 
-            for line in lines {
-                let function = capture.function(line.function.get());
-                let name = self.copy_string(capture, function.name.get());
-                let declared = self.copy_string(capture, function.file.get());
-                let function =
-                    self.function(name, module, (declared, function.line.get()), function.role);
-                let file = self.copy_string(capture, line.file.get());
-                self.lines.push(Line {
-                    function: function.into(),
-                    file: file.into(),
-                    ..*line
-                });
+            for ((frame, &new), record) in map.frames.iter().enumerate().zip(&capture.frames) {
+                let symbolized = capture
+                    .frame_symbols
+                    .get(frame)
+                    .is_some_and(|range| range.count.get() > 0);
+                if !symbolized || self.symbolized(new) {
+                    continue;
+                }
+
+                let module = map.module(record.module.get());
+                let start = index(self.lines.len());
+                let lines = capture.frame_lines(index(frame));
+
+                for line in lines {
+                    let old_fn = line.function.get();
+                    let new_fn = if let Some(&(cached_mod, cached_fn)) =
+                        func_cache.get(old_fn as usize)
+                        && cached_fn != NONE
+                        && cached_mod == module
+                    {
+                        cached_fn
+                    } else {
+                        let function = capture.function(old_fn);
+                        let name = self.copy_string(capture, function.name.get());
+                        let decl_old = function.file.get();
+                        let declared = if decl_old == NONE {
+                            NONE
+                        } else if decl_old == last_file.0 {
+                            last_file.1
+                        } else {
+                            let id = self.copy_string(capture, decl_old);
+                            last_file = (decl_old, id);
+                            id
+                        };
+                        let id = self.function(
+                            name,
+                            module,
+                            (declared, function.line.get()),
+                            function.role,
+                        );
+                        if let Some(slot) = func_cache.get_mut(old_fn as usize) {
+                            *slot = (module, id);
+                        }
+                        id
+                    };
+                    let file_old = line.file.get();
+                    let file = if file_old == NONE {
+                        NONE
+                    } else if file_old == last_file.0 {
+                        last_file.1
+                    } else {
+                        let id = self.copy_string(capture, file_old);
+                        last_file = (file_old, id);
+                        id
+                    };
+                    self.lines.push(Line {
+                        function: new_fn.into(),
+                        file: file.into(),
+                        ..*line
+                    });
+                }
+
+                self.symbols.insert(new, range(start, lines.len()));
             }
-
-            self.symbols.insert(new, range(start, lines.len()));
         }
 
+        map.stacks.reserve(capture.stacks.len());
+        if self.stacks.len() < capture.stacks.len() {
+            let need = capture.stacks.len() - self.stacks.len();
+            self.stacks.reserve(need);
+            self.stack_index.reserve(need);
+        }
         for stack in &capture.stacks {
             let parent = Remap::get(&map.stacks, stack.parent.get());
             let frame = Remap::get(&map.frames, stack.frame.get());
@@ -1162,6 +1242,10 @@ impl CaptureBuilder {
         Ok(capture)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "assembles and validates/sorts all capture tables in one place"
+    )]
     fn assemble(self) -> Capture {
         let _span = crate::span!("capture build");
         let (samples, sample_ranges) = grouped(self.samples);
@@ -1195,11 +1279,17 @@ impl CaptureBuilder {
         }
 
         let mut plots = self.plots;
-        plots.sort_by_key(|plot| (plot.site.get(), plot.time.get()));
+        if !plots.is_sorted_by_key(|plot| (plot.site.get(), plot.time.get())) {
+            plots.sort_by_key(|plot| (plot.site.get(), plot.time.get()));
+        }
         let mut markers = self.markers;
-        markers.sort_by_key(|marker| (marker.time.get(), marker.thread.get()));
+        if !markers.is_sorted_by_key(|marker| (marker.time.get(), marker.thread.get())) {
+            markers.sort_by_key(|marker| (marker.time.get(), marker.thread.get()));
+        }
         let mut gaps = self.gaps;
-        gaps.sort_by_key(|gap| gap.start.get());
+        if !gaps.is_sorted_by_key(|gap| gap.start.get()) {
+            gaps.sort_by_key(|gap| gap.start.get());
+        }
 
         let mut covered = i64::MIN;
         gaps.retain_mut(|gap| {
@@ -1208,7 +1298,9 @@ impl CaptureBuilder {
             gap.start.get() <= gap.end.get()
         });
         let mut task_waits = self.task_waits;
-        task_waits.sort_by_key(|wait| (wait.time.get(), wait.task.get()));
+        if !task_waits.is_sorted_by_key(|wait| (wait.time.get(), wait.task.get())) {
+            task_waits.sort_by_key(|wait| (wait.time.get(), wait.task.get()));
+        }
         let mut strings = self.strings;
         let settings = self
             .settings
@@ -1269,7 +1361,7 @@ impl CaptureBuilder {
 /// outer zones first.
 fn depths(zones: Vec<Zone>) -> Vec<Vec<Zone>> {
     let mut zones: Vec<(usize, Zone)> = zones.into_iter().enumerate().collect();
-    zones.sort_by_key(|(order, zone)| {
+    zones.sort_unstable_by_key(|(order, zone)| {
         (
             zone.start.get(),
             std::cmp::Reverse(zone.end.get()),
