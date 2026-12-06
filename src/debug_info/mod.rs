@@ -24,6 +24,12 @@ mod dispatch;
 mod dwarf;
 #[cfg(target_os = "linux")]
 mod elf;
+#[cfg(target_os = "linux")]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "shared with profiler recording, symbolication, and disassembly"
+)]
+pub(crate) mod elf_file;
 pub mod gdb_jit;
 #[cfg(target_os = "linux")]
 pub mod gopclntab;
@@ -600,6 +606,19 @@ pub(crate) fn symbolize_module_bytes(
     dwarf::symbolize_bytes(path, data, addresses, existing, search)
 }
 
+#[expect(clippy::redundant_pub_crate, reason = "shared with the profiler")]
+pub(crate) fn symbolize_module_file(
+    path: &Path,
+    file: &std::fs::File,
+    len: u64,
+    digest: [u8; 16],
+    addresses: &[crate::ImageAddress],
+    existing: Option<&crate::ModuleImage>,
+    search: &DebugFileSearch,
+) -> Result<SymbolizedModule> {
+    dwarf::symbolize_file(path, file, len, digest, addresses, existing, search)
+}
+
 #[expect(clippy::redundant_pub_crate, reason = "shared with the recorder")]
 pub(crate) fn load_profile_module_bytes(
     path: &Path,
@@ -608,6 +627,18 @@ pub(crate) fn load_profile_module_bytes(
     search: &DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
     dwarf::load_profile_bytes(path, data, id, search)
+}
+
+#[expect(clippy::redundant_pub_crate, reason = "shared with the recorder")]
+pub(crate) fn load_profile_module_file(
+    path: &Path,
+    file: &std::fs::File,
+    len: u64,
+    digest: [u8; 16],
+    id: crate::ModuleImageId,
+    search: &DebugFileSearch,
+) -> Result<(DebugInfo, bool)> {
+    dwarf::load_profile_file(path, file, len, digest, id, search)
 }
 
 pub fn python_runtime(path: &Path) -> Option<crate::image::python::PythonRuntime> {

@@ -50,8 +50,38 @@ struct RawSymbol {
     versions: Vec<(Box<[u8]>, bool)>,
 }
 
+/// Fast SIMD pre-check across `.strtab` and `.dynstr` so `ReadCache`-backed
+/// ELF objects avoid hundreds of thousands of per-symbol `read_bytes_at_until`
+/// lookups when probing for a single runtime marker symbol.
+pub fn strtab_might_contain<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    needle: &[u8],
+) -> bool {
+    let mut saw_table = false;
+    for name in [".strtab", ".dynstr"] {
+        let Some(section) = object.section_by_name(name) else {
+            continue;
+        };
+        saw_table = true;
+        if let Ok(bytes) = section.data()
+            && memchr::memmem::find(bytes, needle).is_some()
+        {
+            return true;
+        }
+    }
+    !saw_table
+}
+
 pub fn load_symbols(
     object: &object::File<'_>,
+    debug_object: Option<&object::File<'_>>,
+    unwind_functions: &[AddressRange<ImageAddress>],
+) -> SymbolTable {
+    load_symbols_ref(object, debug_object, unwind_functions)
+}
+
+fn load_symbols_ref<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     debug_object: Option<&object::File<'_>>,
     unwind_functions: &[AddressRange<ImageAddress>],
 ) -> SymbolTable {
@@ -97,6 +127,534 @@ pub fn load_symbols(
             runtime_function_table: EmbeddedSymbolTable::Absent,
         },
     }
+}
+
+#[inline]
+fn any_pc_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
+    if start >= end {
+        return false;
+    }
+    let idx = pcs.partition_point(|pc| pc.get() < start);
+    pcs.get(idx).is_some_and(|pc| pc.get() < end)
+}
+
+fn scan_function_starts<'d, R2: object::ReadRef<'d>>(
+    source: &object::File<'d, R2>,
+    symbols: object::SymbolIterator<'d, '_, R2>,
+    code_sections: &[ImageSection<'_>],
+    min_addr: u64,
+    max_addr: u64,
+    out: &mut Vec<ImageAddress>,
+) {
+    for symbol in symbols {
+        let SymbolFlags::Elf { st_info, .. } = symbol.flags() else {
+            continue;
+        };
+        if st_info & 0xf != elf::STT_FUNC {
+            continue;
+        }
+        if !matches!(
+            st_info >> 4,
+            elf::STB_GLOBAL | elf::STB_GNU_UNIQUE | elf::STB_WEAK | elf::STB_LOCAL
+        ) {
+            continue;
+        }
+        let addr = symbol.address();
+        if addr < min_addr || addr >= max_addr {
+            continue;
+        }
+        let SymbolSection::Section(index) = symbol.section() else {
+            continue;
+        };
+        let valid_extent = source
+            .section_by_index(index)
+            .ok()
+            .and_then(|section| image_section(&section, is_code))
+            .filter(|section| code_sections.contains(section))
+            .is_some_and(|section| {
+                addr >= section.start
+                    && addr < section.end
+                    && (symbol.size() == 0
+                        || addr
+                            .checked_add(symbol.size())
+                            .is_some_and(|end| end <= section.end))
+            });
+        if !valid_extent {
+            continue;
+        }
+        let Ok(name) = symbol.name_bytes() else {
+            continue;
+        };
+        if !name.is_empty() {
+            out.push(ImageAddress::new(addr));
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "generic helper shared across object and separate debug_object symbol tables"
+)]
+fn scan_sized_and_zero_addrs<'d, R2: object::ReadRef<'d>>(
+    source: &object::File<'d, R2>,
+    symbols: object::SymbolIterator<'d, '_, R2>,
+    sections: &ImageSections<'_>,
+    pcs: &[ImageAddress],
+    max_pc: ImageAddress,
+    exported: bool,
+    raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+    best_zero_addr: &mut [Option<u64>],
+    all_zero_addrs: &mut BTreeSet<u64>,
+) {
+    for symbol in symbols {
+        let SymbolFlags::Elf { st_info, .. } = symbol.flags() else {
+            continue;
+        };
+        let kind = match st_info & 0xf {
+            elf::STT_FUNC => SymbolKind::Function,
+            elf::STT_GNU_IFUNC => SymbolKind::IndirectFunction,
+            elf::STT_NOTYPE => SymbolKind::Unknown,
+            _ => continue,
+        };
+        let binding = match st_info >> 4 {
+            elf::STB_GLOBAL | elf::STB_GNU_UNIQUE => SymbolBinding::Global,
+            elf::STB_WEAK => SymbolBinding::Weak,
+            elf::STB_LOCAL => SymbolBinding::Local,
+            _ => continue,
+        };
+        let addr = symbol.address();
+        let size = symbol.size();
+        if size > 0 {
+            let Some(end) = addr.checked_add(size) else {
+                continue;
+            };
+            if !any_pc_in_range(pcs, addr, end) {
+                continue;
+            }
+        } else if addr > max_pc.get() {
+            continue;
+        }
+
+        let SymbolSection::Section(index) = symbol.section() else {
+            continue;
+        };
+        let Some(code_section) = source
+            .section_by_index(index)
+            .ok()
+            .and_then(|section| image_section(&section, is_code))
+            .filter(|section| sections.code.contains(section))
+            .map(|section| (section.start, section.end))
+        else {
+            continue;
+        };
+        if addr < code_section.0 || addr >= code_section.1 {
+            continue;
+        }
+        if size == 0 {
+            let lo = pcs.partition_point(|pc| pc.get() < addr);
+            let hi = pcs.partition_point(|pc| pc.get() < code_section.1);
+            if lo >= hi {
+                continue;
+            }
+            let could_improve = best_zero_addr
+                .get(lo..hi)
+                .into_iter()
+                .flatten()
+                .any(|slot| slot.is_none_or(|prev| addr >= prev));
+            if !could_improve {
+                continue;
+            }
+            if kind == SymbolKind::Unknown {
+                let Ok(name) = symbol.name_bytes() else {
+                    continue;
+                };
+                if name.is_empty() || !entry_label(name) {
+                    continue;
+                }
+            }
+            let mut improved = false;
+            for slot in best_zero_addr.get_mut(lo..hi).into_iter().flatten() {
+                if slot.is_none_or(|prev| addr >= prev) {
+                    *slot = Some(addr);
+                    improved = true;
+                }
+            }
+            if improved {
+                all_zero_addrs.insert(addr);
+            }
+            continue;
+        }
+
+        let Ok(name) = symbol.name_bytes() else {
+            continue;
+        };
+        if name.is_empty() || (kind == SymbolKind::Unknown && !entry_label(name)) {
+            continue;
+        }
+        let entry = raw
+            .entry((Box::from(name), addr))
+            .or_insert_with(|| RawSymbol {
+                kind,
+                binding,
+                exported,
+                size,
+                code_section: Some(code_section),
+                storage_section: None,
+                unversioned: false,
+                versions: Vec::new(),
+            });
+        entry.exported |= exported;
+        entry.unversioned |= !exported;
+    }
+}
+
+/// Returns sorted, deduplicated ELF function start addresses within
+/// `[min_addr, max_addr)` without allocating strings or sorting the full `.symtab`.
+pub fn function_starts_in_range<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    debug_object: Option<&object::File<'_>>,
+    min_addr: u64,
+    max_addr: u64,
+) -> Vec<ImageAddress> {
+    if min_addr >= max_addr {
+        return Vec::new();
+    }
+    if object.section_by_name(".gnu_debugdata").is_some() {
+        let table = load_symbols_ref(object, debug_object, &[]);
+        let mut starts: Vec<ImageAddress> = table
+            .symbols
+            .into_iter()
+            .filter(|sym| {
+                sym.kind == SymbolKind::Function
+                    && sym.extent.is_some()
+                    && sym.address.get() >= min_addr
+                    && sym.address.get() < max_addr
+            })
+            .map(|sym| sym.address)
+            .collect();
+        starts.sort_unstable();
+        starts.dedup();
+        return starts;
+    }
+
+    let code_sections = image_sections(object, is_code);
+    let overlaps_code = code_sections
+        .iter()
+        .any(|section| section.start < max_addr && min_addr < section.end);
+    if !overlaps_code {
+        return Vec::new();
+    }
+
+    let mut starts = Vec::new();
+    scan_function_starts(
+        object,
+        object.symbols(),
+        &code_sections,
+        min_addr,
+        max_addr,
+        &mut starts,
+    );
+    if let Some(debug_object) = debug_object {
+        scan_function_starts(
+            debug_object,
+            debug_object.symbols(),
+            &code_sections,
+            min_addr,
+            max_addr,
+            &mut starts,
+        );
+    }
+    scan_function_starts(
+        object,
+        object.dynamic_symbols(),
+        &code_sections,
+        min_addr,
+        max_addr,
+        &mut starts,
+    );
+
+    let overlaps_plt = code_sections.iter().any(|section| {
+        matches!(section.name, b".plt" | b".plt.sec" | b".plt.got")
+            && section.start < max_addr
+            && min_addr < section.end
+    });
+    if overlaps_plt {
+        let mut plt_raw = BTreeMap::new();
+        let slots = got_slots(object);
+        collect_plt(object, &slots, &mut plt_raw);
+        for ((_, addr), sym) in plt_raw {
+            if addr >= min_addr && addr < max_addr && sym.code_section.is_some() {
+                starts.push(ImageAddress::new(addr));
+            }
+        }
+    }
+
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+}
+
+/// Loads only the ELF code symbols capable of covering `pcs` (sorted, deduplicated),
+/// invoking `load_unwind` lazily only if a zero-size code symbol survives.
+#[expect(
+    clippy::too_many_lines,
+    reason = "targeted zero-allocation ELF symbol filter preserving full load_symbols tie-breaking and versioning"
+)]
+pub fn load_symbols_for_pcs<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    debug_object: Option<&object::File<'_>>,
+    pcs: &[ImageAddress],
+    load_unwind: impl FnOnce() -> Vec<AddressRange<ImageAddress>>,
+) -> Vec<SymbolInfo> {
+    let Some(&max_pc) = pcs.last() else {
+        return Vec::new();
+    };
+    if object.section_by_name(".gnu_debugdata").is_some() {
+        let unwind_ranges = load_unwind();
+        return load_symbols_ref(object, debug_object, &unwind_ranges).symbols;
+    }
+
+    let sections = ImageSections {
+        code: image_sections(object, is_code),
+        storage: Vec::new(),
+    };
+    let overlaps_code = sections
+        .code
+        .iter()
+        .any(|section| any_pc_in_range(pcs, section.start, section.end));
+    if !overlaps_code {
+        return Vec::new();
+    }
+
+    let mut raw: BTreeMap<(Box<[u8]>, u64), RawSymbol> = BTreeMap::new();
+    // Track closest preceding zero-size code symbol address per PC index.
+    let mut best_zero_addr: Vec<Option<u64>> = vec![None; pcs.len()];
+    let mut all_zero_addrs: BTreeSet<u64> = BTreeSet::new();
+
+    scan_sized_and_zero_addrs(
+        object,
+        object.symbols(),
+        &sections,
+        pcs,
+        max_pc,
+        false,
+        &mut raw,
+        &mut best_zero_addr,
+        &mut all_zero_addrs,
+    );
+    if let Some(debug_object) = debug_object {
+        scan_sized_and_zero_addrs(
+            debug_object,
+            debug_object.symbols(),
+            &sections,
+            pcs,
+            max_pc,
+            false,
+            &mut raw,
+            &mut best_zero_addr,
+            &mut all_zero_addrs,
+        );
+    }
+    scan_sized_and_zero_addrs(
+        object,
+        object.dynamic_symbols(),
+        &sections,
+        pcs,
+        max_pc,
+        true,
+        &mut raw,
+        &mut best_zero_addr,
+        &mut all_zero_addrs,
+    );
+
+    let mut has_declared = vec![false; pcs.len()];
+    for ((_, addr), sym) in &raw {
+        if sym.size > 0
+            && let Some((sec_start, sec_end)) = sym.code_section
+            && *addr >= sec_start
+            && let Some(end) = addr.checked_add(sym.size)
+            && end <= sec_end
+        {
+            let lo = pcs.partition_point(|pc| pc.get() < *addr);
+            let hi = pcs.partition_point(|pc| pc.get() < end);
+            for slot in has_declared.get_mut(lo..hi).into_iter().flatten() {
+                *slot = true;
+            }
+        }
+    }
+
+    // Only consider zero-size symbols for PCs lacking a sized (Declared) ELF symbol,
+    // since Declared always outranks Inferred in symbol resolution.
+    let surviving_zero_addrs: BTreeSet<u64> = best_zero_addr
+        .into_iter()
+        .zip(&has_declared)
+        .filter_map(|(addr, &declared)| (!declared).then_some(addr).flatten())
+        .collect();
+    let mut code_starts: BTreeSet<u64> = BTreeSet::new();
+    let mut unwind_ranges = Vec::new();
+    if !surviving_zero_addrs.is_empty() {
+        // Collect every code symbol start to bound zero-size extents accurately,
+        // and materialize only the surviving zero-size symbols themselves.
+        fn collect_zero_and_starts<'d, R2: object::ReadRef<'d>>(
+            source: &object::File<'d, R2>,
+            symbols: object::SymbolIterator<'d, '_, R2>,
+            sections: &ImageSections<'_>,
+            surviving_zero_addrs: &BTreeSet<u64>,
+            exported: bool,
+            code_starts: &mut BTreeSet<u64>,
+            raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+        ) {
+            for symbol in symbols {
+                let SymbolFlags::Elf { st_info, .. } = symbol.flags() else {
+                    continue;
+                };
+                let kind = match st_info & 0xf {
+                    elf::STT_FUNC => SymbolKind::Function,
+                    elf::STT_GNU_IFUNC => SymbolKind::IndirectFunction,
+                    elf::STT_NOTYPE => SymbolKind::Unknown,
+                    _ => continue,
+                };
+                let binding = match st_info >> 4 {
+                    elf::STB_GLOBAL | elf::STB_GNU_UNIQUE => SymbolBinding::Global,
+                    elf::STB_WEAK => SymbolBinding::Weak,
+                    elf::STB_LOCAL => SymbolBinding::Local,
+                    _ => continue,
+                };
+                let SymbolSection::Section(index) = symbol.section() else {
+                    continue;
+                };
+                let Some(code_section) = source
+                    .section_by_index(index)
+                    .ok()
+                    .and_then(|section| image_section(&section, is_code))
+                    .filter(|section| sections.code.contains(section))
+                    .map(|section| (section.start, section.end))
+                else {
+                    continue;
+                };
+                let addr = symbol.address();
+                if kind == SymbolKind::Unknown {
+                    let Ok(name) = symbol.name_bytes() else {
+                        continue;
+                    };
+                    if name.is_empty() || !entry_label(name) {
+                        continue;
+                    }
+                }
+                code_starts.insert(addr);
+                if symbol.size() == 0 && surviving_zero_addrs.contains(&addr) {
+                    let Ok(name) = symbol.name_bytes() else {
+                        continue;
+                    };
+                    if name.is_empty() {
+                        continue;
+                    }
+                    let entry = raw
+                        .entry((Box::from(name), addr))
+                        .or_insert_with(|| RawSymbol {
+                            kind,
+                            binding,
+                            exported,
+                            size: 0,
+                            code_section: Some(code_section),
+                            storage_section: None,
+                            unversioned: false,
+                            versions: Vec::new(),
+                        });
+                    entry.exported |= exported;
+                    entry.unversioned |= !exported;
+                }
+            }
+        }
+        collect_zero_and_starts(
+            object,
+            object.symbols(),
+            &sections,
+            &surviving_zero_addrs,
+            false,
+            &mut code_starts,
+            &mut raw,
+        );
+        if let Some(debug_object) = debug_object {
+            collect_zero_and_starts(
+                debug_object,
+                debug_object.symbols(),
+                &sections,
+                &surviving_zero_addrs,
+                false,
+                &mut code_starts,
+                &mut raw,
+            );
+        }
+        collect_zero_and_starts(
+            object,
+            object.dynamic_symbols(),
+            &sections,
+            &surviving_zero_addrs,
+            true,
+            &mut code_starts,
+            &mut raw,
+        );
+
+        // Only invoke `load_unwind` if at least one surviving zero-size symbol
+        // has no intervening code symbol start before a target PC.
+        let needs_unwind = surviving_zero_addrs.iter().any(|&z_addr| {
+            let next_start = code_starts
+                .range(z_addr.saturating_add(1)..)
+                .next()
+                .copied()
+                .unwrap_or(u64::MAX);
+            any_pc_in_range(pcs, z_addr, next_start)
+        });
+        if needs_unwind {
+            unwind_ranges = load_unwind();
+        }
+    }
+
+    let hits_plt = sections.code.iter().any(|section| {
+        matches!(section.name, b".plt" | b".plt.sec" | b".plt.got")
+            && any_pc_in_range(pcs, section.start, section.end)
+    });
+    if hits_plt {
+        let slots = got_slots(object);
+        collect_plt(object, &slots, &mut raw);
+    }
+
+    if raw.values().any(|sym| sym.exported) {
+        // Pull in any dynamic symbols sharing a name with a matched exported
+        // symbol so GNU symbol versioning disambiguates identically to `load_symbols`.
+        let matched_names: BTreeSet<Box<[u8]>> = raw
+            .iter()
+            .filter(|(_, sym)| sym.exported)
+            .map(|((name, _), _)| name.clone())
+            .collect();
+        for symbol in object.dynamic_symbols() {
+            let Ok(name) = symbol.name_bytes() else {
+                continue;
+            };
+            if matched_names.contains(name) {
+                let addr = symbol.address();
+                raw.entry((Box::from(name), addr))
+                    .or_insert_with(|| RawSymbol {
+                        kind: SymbolKind::Function,
+                        binding: SymbolBinding::Global,
+                        exported: true,
+                        size: symbol.size(),
+                        code_section: None,
+                        storage_section: None,
+                        unversioned: false,
+                        versions: Vec::new(),
+                    });
+            }
+        }
+        collect_versions(object, &mut raw);
+        raw = distinguish_versions(raw);
+    }
+
+    // Ensure `normalize` uses the complete `code_starts` set when inferring zero-size extents.
+    let mut symbols = normalize_with_code_starts(raw, &code_starts, &unwind_ranges);
+    symbols.retain(|sym| sym.extent.is_some());
+    symbols
 }
 
 /// Maps `STT_TLS` symbol names to their x86-64 thread-local storage location.
@@ -406,9 +964,9 @@ fn is_executable(elf: &object::read::elf::ElfFile64<'_>) -> bool {
         })
 }
 
-fn collect_embedded(
-    object: &object::File<'_>,
-    section: &object::Section<'_, '_>,
+fn collect_embedded<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    section: &object::Section<'data, '_, R>,
     sections: &ImageSections<'_>,
     raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
 ) -> EmbeddedSymbolTable {
@@ -503,7 +1061,9 @@ struct ImageSections<'data> {
     storage: Vec<ImageSection<'data>>,
 }
 
-pub(super) fn executable_ranges(object: &object::File<'_>) -> Vec<AddressRange<ImageAddress>> {
+pub(super) fn executable_ranges<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> Vec<AddressRange<ImageAddress>> {
     let range = |start: u64, size: u64| {
         Some(AddressRange {
             start: ImageAddress::new(start),
@@ -537,8 +1097,8 @@ const fn holds_storage(flags: u64) -> bool {
     flags & elf::SHF_ALLOC as u64 != 0 && flags & elf::SHF_TLS as u64 == 0
 }
 
-fn image_sections<'data>(
-    object: &object::File<'data>,
+fn image_sections<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     accept: fn(u64) -> bool,
 ) -> Vec<ImageSection<'data>> {
     object
@@ -601,8 +1161,8 @@ fn decompress(compressed: &[u8], limit: usize) -> Result<Vec<u8>, Arc<str>> {
     Ok(output.data)
 }
 
-fn collect<'data, S>(
-    source: &object::File<'data>,
+fn collect<'data, R: object::ReadRef<'data>, S>(
+    source: &object::File<'data, R>,
     symbols: impl Iterator<Item = S>,
     image_sections: &ImageSections<'_>,
     exported: bool,
@@ -676,7 +1236,10 @@ fn collect<'data, S>(
     }
 }
 
-fn collect_versions(object: &object::File<'_>, raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>) {
+fn collect_versions<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+) {
     let versions = match object {
         object::File::Elf64(elf) => elf
             .elf_section_table()
@@ -783,7 +1346,7 @@ fn distinguish_versions(
         .collect()
 }
 
-fn got_slots(object: &object::File<'_>) -> Vec<GotSlot> {
+fn got_slots<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) -> Vec<GotSlot> {
     if object.architecture() != object::Architecture::X86_64 {
         return Vec::new();
     }
@@ -822,8 +1385,8 @@ fn got_slots(object: &object::File<'_>) -> Vec<GotSlot> {
     slots
 }
 
-fn collect_plt(
-    object: &object::File<'_>,
+fn collect_plt<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     slots: &[GotSlot],
     raw: &mut BTreeMap<(Box<[u8]>, u64), RawSymbol>,
 ) {
@@ -1067,6 +1630,14 @@ fn normalize(
         .filter(|(_, symbol)| symbol.code_section.is_some())
         .map(|((_, address), _)| *address)
         .collect::<BTreeSet<_>>();
+    normalize_with_code_starts(raw, &code_starts, unwind_functions)
+}
+
+fn normalize_with_code_starts(
+    raw: BTreeMap<(Box<[u8]>, u64), RawSymbol>,
+    code_starts: &BTreeSet<u64>,
+    unwind_functions: &[AddressRange<ImageAddress>],
+) -> Vec<SymbolInfo> {
     let mut unwind_ends = BTreeMap::<u64, u64>::new();
     for range in unwind_functions {
         let end = unwind_ends
@@ -1105,7 +1676,7 @@ fn normalize(
             role: super::roles::symbol_role(&name),
             name,
             extent: symbol.code_section.and_then(|section| {
-                extent(address, symbol.size, section, &code_starts, &unwind_ends)
+                extent(address, symbol.size, section, code_starts, &unwind_ends)
             }),
             storage: symbol
                 .storage_section

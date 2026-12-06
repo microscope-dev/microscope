@@ -193,29 +193,29 @@ impl LazyProved {
     }
 }
 
-/// Proves the single function containing `address` directly from an in-memory
-/// parsed ELF object without disassembling the whole `.text` section.
-pub(super) fn prove_function_start_in_object(
-    object: &object::File<'_>,
+/// Proves the single function containing `address` directly from a parsed ELF
+/// object (in-memory or `pread`-backed) without reading the whole `.text` section.
+pub(super) fn prove_function_start_in_object<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     eh_frame: FdeLookup<'_>,
     debug_frame: FdeLookup<'_>,
     address: ImageAddress,
 ) -> Option<u64> {
     let addr = address.get();
-    let (sec_vaddr, sec_data) = object
+    let (section, sec_vaddr, sec_size) = object
         .sections()
         .filter(|section| section.kind() == object::SectionKind::Text)
         .find_map(|section| {
             let start = section.address();
-            let data = section.data().ok()?;
-            (addr >= start && addr - start < data.len() as u64).then_some((start, data))
+            let size = section.size();
+            (addr >= start && addr - start < size).then_some((section, start, size))
         })?;
-    let sec_end = sec_vaddr.saturating_add(sec_data.len() as u64);
+    let sec_end = sec_vaddr.saturating_add(sec_size);
     let win_start = addr.saturating_sub(WINDOW_BACK).max(sec_vaddr);
     let win_end = addr.saturating_add(WINDOW_FWD).min(sec_end);
-    let lo = usize::try_from(win_start.checked_sub(sec_vaddr)?).ok()?;
-    let hi = usize::try_from(win_end.checked_sub(sec_vaddr)?).ok()?;
-    let window = sec_data.get(lo..hi)?;
+    let window = section
+        .data_range(win_start, win_end.checked_sub(win_start)?)
+        .ok()??;
 
     let (func_start, _, proved_frames) =
         prove_window(window, win_start, addr, &[], eh_frame, debug_frame)?;

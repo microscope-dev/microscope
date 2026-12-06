@@ -42,7 +42,9 @@ const MOST_NAME: u32 = abi::MOST_SITE_TEXT;
 
 pub const MOST_EVENT_RECORDS: u64 = 1 + abi::MOST_TEXT.div_ceil(15) as u64;
 
-pub fn table(file: &object::File<'_>) -> Result<Option<Table>, String> {
+pub fn table<'data, R: object::ReadRef<'data>>(
+    file: &object::File<'data, R>,
+) -> Result<Option<Table>, String> {
     let Some(control) = file.section_by_name("microscope_probe_control") else {
         return Ok(None);
     };

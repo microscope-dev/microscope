@@ -62,7 +62,12 @@ pub fn is_v8(image: &crate::ModuleImage) -> bool {
     image.symbol_named(FRAME_FUNCTION_OFFSET).is_ok() || image.symbol_named(EMBEDDED_BLOB).is_ok()
 }
 
-pub(super) fn carries_runtime(object: &object::File<'_>) -> bool {
+pub(super) fn carries_runtime<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> bool {
+    if !super::elf::strtab_might_contain(object, FRAME_FUNCTION_OFFSET.as_bytes()) {
+        return false;
+    }
     object
         .symbols()
         .chain(object.dynamic_symbols())

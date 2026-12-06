@@ -297,19 +297,24 @@ impl Profile {
             ));
         }
 
-        let bytes =
-            std::fs::read(&path).map_err(|error| format!("{path} cannot be read: {error}"))?;
-        if twox_hash::XxHash3_128::oneshot(&bytes).to_le_bytes() != record.digest {
+        let (opened, len) = crate::debug_info::elf_file::open_checked(Path::new(&path))
+            .map_err(|error| format!("{path} cannot be read: {error}"))?;
+        let digest = crate::debug_info::elf_file::streaming_digest(&opened, len)
+            .map_err(|error| format!("{path} cannot be read: {error}"))?;
+        if digest != record.digest {
             return Err(format!("{path} has changed since it was recorded"));
         }
 
-        let file = object::File::parse(bytes.as_slice())
-            .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
-        let mut code = decode(&file, path.clone(), addresses, syntax)?;
+        let mut code = {
+            let cache = crate::debug_info::elf_file::read_cache(&opened, len);
+            let file = object::File::parse(&cache)
+                .map_err(|error| format!("{path} cannot be parsed: {error}"))?;
+            decode(&file, &opened, path.clone(), addresses, syntax)?
+        };
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
         code.stall_weighted = stall_weighted;
-        code.unlined = place_lines(&path, &bytes, &mut code).err();
+        code.unlined = place_lines_file(&path, &opened, len, digest, &mut code).err();
         Ok(code)
     }
 
@@ -419,7 +424,32 @@ fn apply_stall_weights(
     true
 }
 
-fn target_for_object(file: &object::File<'_>) -> TargetDescription {
+fn read_symbol_code<'data, R: object::ReadRef<'data>>(
+    file: &object::File<'data, R>,
+    raw_file: &std::fs::File,
+    symbol: &object::Symbol<'data, '_, R>,
+    start: u64,
+) -> Option<Vec<u8>> {
+    use std::os::unix::fs::FileExt as _;
+
+    let section = file.section_by_index(symbol.section_index()?).ok()?;
+    let (file_offset, file_size) = section.file_range()?;
+    let rel = start.checked_sub(section.address())?;
+    let size = symbol.size();
+    if rel.checked_add(size)? > file_size {
+        return None;
+    }
+    let len = usize::try_from(size).ok()?;
+    let mut buf = vec![0u8; len];
+    raw_file
+        .read_exact_at(&mut buf, file_offset.checked_add(rel)?)
+        .ok()?;
+    Some(buf)
+}
+
+fn target_for_object<'data, R: object::ReadRef<'data>>(
+    file: &object::File<'data, R>,
+) -> TargetDescription {
     match file.architecture() {
         object::Architecture::Aarch64 => TargetDescription {
             architecture: crate::Architecture::Aarch64,
@@ -434,53 +464,52 @@ fn target_for_object(file: &object::File<'_>) -> TargetDescription {
     }
 }
 
-fn decode(
-    file: &object::File<'_>,
+#[expect(
+    clippy::too_many_lines,
+    reason = "performs targeted symbol matching, instruction decoding, weight aggregation, and branch-target symbol resolution"
+)]
+fn decode<'data, R: object::ReadRef<'data>>(
+    file: &object::File<'data, R>,
+    raw_file: &std::fs::File,
     module: String,
     mut addresses: BTreeMap<u64, (u64, u64)>,
     syntax: AssemblySyntax,
 ) -> Result<Disassembly, String> {
-    let mut symbols: Vec<object::Symbol<'_, '_>> = file
+    // Only collect symbols overlapping `addresses` rather than sorting the full `.symtab`.
+    let mut matched_symbols: Vec<object::Symbol<'data, '_, R>> = file
         .symbols()
         .chain(file.dynamic_symbols())
-        .filter(|symbol| symbol.kind() == SymbolKind::Text && symbol.size() > 0)
-        .collect();
-    symbols.sort_by_key(|symbol| (symbol.address(), std::cmp::Reverse(symbol.size())));
-    symbols.dedup_by_key(|symbol| symbol.address());
-    let named = |address: u64| {
-        let index = symbols.partition_point(|symbol| symbol.address() <= address);
-        let symbol = symbols.get(..index)?.last()?;
-        let offset = address - symbol.address();
-        (offset < symbol.size()).then_some(())?;
-        let name = symbol.name().ok()?;
-        let name = crate::demangle::qualified_name(name).unwrap_or_else(|| name.to_owned());
-        Some(if offset == 0 {
-            name
-        } else {
-            format!("{name}+{offset:#x}")
+        .filter(|symbol| {
+            symbol.kind() == SymbolKind::Text
+                && symbol.size() > 0
+                && symbol
+                    .address()
+                    .checked_add(symbol.size())
+                    .is_some_and(|end| addresses.range(symbol.address()..end).next().is_some())
         })
-    };
+        .collect();
+    matched_symbols.sort_by_key(|symbol| (symbol.address(), std::cmp::Reverse(symbol.size())));
+    matched_symbols.dedup_by_key(|symbol| symbol.address());
 
     let mut decoder =
         decoder_for(target_for_object(file), syntax).map_err(|error| error.to_string())?;
     let mut blocks = Vec::new();
+    let mut pending_targets: Vec<(usize, usize, u64)> = Vec::new();
 
-    for symbol in &symbols {
+    for symbol in &matched_symbols {
         let (start, end) = (symbol.address(), symbol.address() + symbol.size());
         if addresses.range(start..end).next().is_none() {
             continue;
         }
 
-        let code = symbol
-            .section_index()
-            .and_then(|index| file.section_by_index(index).ok())
-            .and_then(|section| section.data_range(start, symbol.size()).ok().flatten())
+        let code = read_symbol_code(file, raw_file, symbol, start)
             .ok_or_else(|| format!("{module} has no code for {}", symbol.name().unwrap_or("?")))?;
         let name = symbol.name().unwrap_or("?");
+        let block_idx = blocks.len();
         let mut block = CodeBlock {
             symbol: crate::demangle::qualified_name(name).unwrap_or_else(|| name.to_owned()),
             start_address: start,
-            code_hash: twox_hash::XxHash3_128::oneshot(code).to_le_bytes(),
+            code_hash: twox_hash::XxHash3_128::oneshot(&code).to_le_bytes(),
             instructions: Vec::new(),
             stopped: None,
         };
@@ -517,14 +546,18 @@ fn decode(
                 (own + more_own, total + more_total)
             });
 
+            if let Some(&(_, target)) = references
+                .iter()
+                .find(|(kind, _)| *kind == InstructionReferenceKind::BranchTarget)
+            {
+                pending_targets.push((block_idx, block.instructions.len(), target));
+            }
+
             block.instructions.push(InstructionCost {
                 lines: Vec::new(),
                 address,
                 tokens,
-                target: references
-                    .iter()
-                    .find(|(kind, _)| *kind == InstructionReferenceKind::BranchTarget)
-                    .and_then(|&(_, target)| named(target)),
+                target: None,
                 own,
                 total,
             });
@@ -532,6 +565,64 @@ fn decode(
         }
 
         blocks.push(block);
+    }
+
+    if !pending_targets.is_empty() {
+        let mut target_addrs: Vec<u64> = pending_targets.iter().map(|&(_, _, addr)| addr).collect();
+        target_addrs.sort_unstable();
+        target_addrs.dedup();
+        // Best covering symbol per target address: highest start, largest size.
+        let mut best: Vec<Option<(u64, u64, String)>> = vec![None; target_addrs.len()];
+        for symbol in file.symbols().chain(file.dynamic_symbols()) {
+            if symbol.kind() != SymbolKind::Text || symbol.size() == 0 {
+                continue;
+            }
+            let start = symbol.address();
+            let Some(end) = start.checked_add(symbol.size()) else {
+                continue;
+            };
+            let lo = target_addrs.partition_point(|&addr| addr < start);
+            let hi = target_addrs.partition_point(|&addr| addr < end);
+            if lo >= hi {
+                continue;
+            }
+            let Ok(raw_name) = symbol.name() else {
+                continue;
+            };
+            for slot in best.get_mut(lo..hi).into_iter().flatten() {
+                let replace = match slot {
+                    None => true,
+                    Some((prev_start, prev_size, _)) => {
+                        start > *prev_start || (start == *prev_start && symbol.size() > *prev_size)
+                    }
+                };
+                if replace {
+                    *slot = Some((start, symbol.size(), raw_name.to_owned()));
+                }
+            }
+        }
+        let resolved: Vec<Option<String>> = target_addrs
+            .iter()
+            .zip(best)
+            .map(|(&addr, found)| {
+                let (sym_start, _, raw_name) = found?;
+                let offset = addr - sym_start;
+                let name = crate::demangle::qualified_name(&raw_name).unwrap_or(raw_name);
+                Some(if offset == 0 {
+                    name
+                } else {
+                    format!("{name}+{offset:#x}")
+                })
+            })
+            .collect();
+        for (block_idx, instr_idx, target_addr) in pending_targets {
+            if let Ok(pos) = target_addrs.binary_search(&target_addr)
+                && let Some(block) = blocks.get_mut(block_idx)
+                && let Some(instr) = block.instructions.get_mut(instr_idx)
+            {
+                instr.target = resolved.get(pos).cloned().flatten();
+            }
+        }
     }
 
     Ok(Disassembly {
@@ -548,16 +639,24 @@ fn decode(
     })
 }
 
-fn place_lines(path: &str, bytes: &[u8], code: &mut Disassembly) -> Result<(), String> {
+fn place_lines_file(
+    path: &str,
+    file: &std::fs::File,
+    len: u64,
+    digest: [u8; 16],
+    code: &mut Disassembly,
+) -> Result<(), String> {
     let pcs: Vec<ImageAddress> = code
         .blocks
         .iter()
         .flat_map(|block| &block.instructions)
         .map(|instruction| ImageAddress::new(instruction.address))
         .collect();
-    let symbolized = crate::debug_info::symbolize_module_bytes(
+    let symbolized = crate::debug_info::symbolize_module_file(
         Path::new(path),
-        bytes,
+        file,
+        len,
+        digest,
         &pcs,
         None,
         &DebugFileSearch::default(),

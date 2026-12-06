@@ -1,10 +1,11 @@
-//! Compact on-disk cache mapping sampled PCs to symbolized [`OwnedLine`] lists.
+//! Compact on-disk cache mapping non-overlapping address intervals `[start, end)`
+//! to symbolized [`OwnedLine`] lists.
 //!
 //! Used by demand-driven DWARF symbolication so repeated `record` and
-//! `report --disassemble` runs against an unchanged binary avoid re-inflating
-//! compressed DWARF sections.
+//! `report --disassemble` runs against an unchanged binary hit the cache even
+//! when samples land on different instructions within previously symbolized
+//! functions.
 
-use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::PathBuf;
@@ -20,21 +21,45 @@ use crate::profiler::OwnedLine;
 
 pub(super) const SYMBOLS_SUFFIX: &str = ".symbols";
 
-const MAGIC: &[u8; 8] = b"MSYM\0\0\0\x01";
+const MAGIC: &[u8; 8] = b"MSYM\0\0\0\x02";
 const HEADER_LEN: usize = 8 + 16;
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_STRINGS: usize = 512 * 1024;
-pub const MAX_CACHED_PCS: usize = 65_536;
+pub const MAX_CACHED_INTERVALS: usize = 65_536;
 const NO_STRING: u32 = u32::MAX;
+
+/// Half-open symbolized address interval `[start, end)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedInterval {
+    pub start: u64,
+    pub end: u64,
+    pub lines: Vec<OwnedLine>,
+}
+
+/// Sorted, non-overlapping table of symbolized address intervals for one module.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SymbolCacheData {
+    pub intervals: Vec<CachedInterval>,
+}
+
+impl SymbolCacheData {
+    #[must_use]
+    pub fn get(&self, pc: ImageAddress) -> Option<&[OwnedLine]> {
+        let addr = pc.get();
+        let idx = self.intervals.partition_point(|iv| iv.start <= addr);
+        let iv = self.intervals.get(idx.checked_sub(1)?)?;
+        (addr < iv.end).then_some(iv.lines.as_slice())
+    }
+}
 
 impl ImageCache {
     fn symbols_path(&self, key: Key) -> PathBuf {
         self.directory.join(format!("{key}{SYMBOLS_SUFFIX}"))
     }
 
-    /// Reads cached per-PC symbol lines for `key`, discarding corrupt files.
+    /// Reads cached symbolized address intervals for `key`, discarding corrupt files.
     #[must_use]
-    pub(crate) fn get_symbols(&self, key: Key) -> Option<BTreeMap<ImageAddress, Vec<OwnedLine>>> {
+    pub(crate) fn get_symbols(&self, key: Key) -> Option<SymbolCacheData> {
         let path = self.symbols_path(key);
         let file = match std::fs::File::open(&path) {
             Ok(file) => file,
@@ -93,20 +118,16 @@ impl ImageCache {
         })
     }
 
-    /// Atomically writes cached per-PC symbol lines for `key`, evicting older
+    /// Atomically writes cached symbolized intervals for `key`, evicting older
     /// cache entries as needed to stay within cache capacity.
-    pub(crate) fn put_symbols(
-        &self,
-        key: Key,
-        lines: &BTreeMap<ImageAddress, Vec<OwnedLine>>,
-    ) -> Result<(), WriteError> {
+    pub(crate) fn put_symbols(&self, key: Key, data: &SymbolCacheData) -> Result<(), WriteError> {
         let failed = |error| WriteError {
             key,
             directory: self.directory.clone(),
             error,
         };
 
-        let encoded = encode_symbols(lines);
+        let encoded = encode_symbols(data);
         let length = encoded.len() as u64;
         if length > MAX_FILE_BYTES {
             return Ok(());
@@ -136,41 +157,119 @@ impl ImageCache {
     }
 }
 
-/// Merges `fresh` into `existing` while capping the total entry count to
-/// [`MAX_CACHED_PCS`], always retaining every newly symbolized PC in `fresh`.
-pub fn merge_capped(
-    mut existing: BTreeMap<ImageAddress, Vec<OwnedLine>>,
-    fresh: &BTreeMap<ImageAddress, Vec<OwnedLine>>,
-) -> BTreeMap<ImageAddress, Vec<OwnedLine>> {
-    if fresh.len() >= MAX_CACHED_PCS {
-        return fresh
-            .iter()
-            .take(MAX_CACHED_PCS)
-            .map(|(&pc, lines)| (pc, lines.clone()))
-            .collect();
+/// Normalizes a raw list of intervals into sorted, non-overlapping, coalesced intervals
+/// (later entries win on overlap when sorted by start, keeping longer/more specific clean).
+#[expect(
+    clippy::suspicious_operation_groupings,
+    reason = "adjacent half-open intervals coalesce when last.end == next.start"
+)]
+fn normalize_fresh(mut fresh: Vec<CachedInterval>) -> Vec<CachedInterval> {
+    fresh.retain(|iv| iv.start < iv.end);
+    fresh.sort_by_key(|iv| (iv.start, std::cmp::Reverse(iv.end)));
+    let mut out: Vec<CachedInterval> = Vec::with_capacity(fresh.len());
+    for iv in fresh {
+        if let Some(last) = out.last_mut() {
+            if iv.start < last.end {
+                if iv.end <= last.end {
+                    continue;
+                }
+                let trimmed = CachedInterval {
+                    start: last.end,
+                    end: iv.end,
+                    lines: iv.lines,
+                };
+                if trimmed.start < trimmed.end {
+                    if last.end == trimmed.start && last.lines == trimmed.lines {
+                        last.end = trimmed.end;
+                    } else {
+                        out.push(trimmed);
+                    }
+                }
+                continue;
+            }
+            if last.end == iv.start && last.lines == iv.lines {
+                last.end = iv.end;
+                continue;
+            }
+        }
+        out.push(iv);
+    }
+    out
+}
+
+/// Merges `fresh` into `existing` (fresh takes precedence on overlap), coalesces
+/// adjacent intervals with identical lines, and caps the result to
+/// [`MAX_CACHED_INTERVALS`], retaining fresh intervals first.
+#[must_use]
+pub fn merge_capped(existing: SymbolCacheData, fresh: Vec<CachedInterval>) -> SymbolCacheData {
+    let fresh = normalize_fresh(fresh);
+    if fresh.is_empty() {
+        return existing;
+    }
+    if fresh.len() >= MAX_CACHED_INTERVALS {
+        return SymbolCacheData {
+            intervals: fresh.into_iter().take(MAX_CACHED_INTERVALS).collect(),
+        };
     }
 
-    for (&pc, lines) in fresh {
-        existing.insert(pc, lines.clone());
-    }
-
-    if existing.len() > MAX_CACHED_PCS {
-        let excess = existing.len() - MAX_CACHED_PCS;
-        let to_drop: Vec<ImageAddress> = existing
-            .keys()
-            .copied()
-            .filter(|pc| !fresh.contains_key(pc))
-            .take(excess)
-            .collect();
-        for pc in to_drop {
-            existing.remove(&pc);
+    // Subtract fresh intervals from existing intervals so combined pieces never overlap.
+    let mut kept_existing: Vec<CachedInterval> = Vec::with_capacity(existing.intervals.len());
+    let mut fi = 0usize;
+    for mut old in existing.intervals {
+        while fi < fresh.len() && fresh.get(fi).is_some_and(|f| f.end <= old.start) {
+            fi += 1;
+        }
+        let mut scan = fi;
+        while old.start < old.end {
+            let Some(f) = fresh.get(scan) else {
+                kept_existing.push(old);
+                break;
+            };
+            if f.start >= old.end {
+                kept_existing.push(old);
+                break;
+            }
+            if f.start > old.start {
+                kept_existing.push(CachedInterval {
+                    start: old.start,
+                    end: f.start,
+                    lines: old.lines.clone(),
+                });
+            }
+            old.start = f.end;
+            scan += 1;
         }
     }
 
-    existing
+    let room = MAX_CACHED_INTERVALS.saturating_sub(fresh.len());
+    if kept_existing.len() > room {
+        let drop_count = kept_existing.len() - room;
+        kept_existing.drain(..drop_count);
+    }
+
+    let mut combined = Vec::with_capacity(kept_existing.len() + fresh.len());
+    combined.extend(kept_existing);
+    combined.extend(fresh);
+    combined.sort_by_key(|iv| iv.start);
+
+    let mut coalesced: Vec<CachedInterval> = Vec::with_capacity(combined.len());
+    for iv in combined {
+        if let Some(last) = coalesced.last_mut()
+            && last.end == iv.start
+            && last.lines == iv.lines
+        {
+            last.end = iv.end;
+            continue;
+        }
+        coalesced.push(iv);
+    }
+
+    SymbolCacheData {
+        intervals: coalesced,
+    }
 }
 
-fn encode_symbols<'a>(lines: &'a BTreeMap<ImageAddress, Vec<OwnedLine>>) -> Vec<u8> {
+fn encode_symbols<'a>(data: &'a SymbolCacheData) -> Vec<u8> {
     let mut strings: Vec<&'a str> = Vec::new();
     let mut intern: HashMap<&'a str, u32> = HashMap::default();
     let mut intern_str = |s: &'a str| -> u32 {
@@ -183,10 +282,10 @@ fn encode_symbols<'a>(lines: &'a BTreeMap<ImageAddress, Vec<OwnedLine>>) -> Vec<
         idx
     };
 
-    let mut entries = Vec::with_capacity(lines.len().min(MAX_CACHED_PCS));
-    for (&pc, pc_lines) in lines.iter().take(MAX_CACHED_PCS) {
-        let mut encoded_lines = Vec::with_capacity(pc_lines.len());
-        for line in pc_lines {
+    let mut entries = Vec::with_capacity(data.intervals.len().min(MAX_CACHED_INTERVALS));
+    for iv in data.intervals.iter().take(MAX_CACHED_INTERVALS) {
+        let mut encoded_lines = Vec::with_capacity(iv.lines.len());
+        for line in &iv.lines {
             let input = line.input();
             let func_idx = intern_str(input.function);
             let file_idx = input.file.map_or(NO_STRING, &mut intern_str);
@@ -203,7 +302,7 @@ fn encode_symbols<'a>(lines: &'a BTreeMap<ImageAddress, Vec<OwnedLine>>) -> Vec<
                 decl_line,
             ));
         }
-        entries.push((pc.get(), encoded_lines));
+        entries.push((iv.start, iv.end, encoded_lines));
     }
 
     let mut payload = Vec::new();
@@ -221,8 +320,9 @@ fn encode_symbols<'a>(lines: &'a BTreeMap<ImageAddress, Vec<OwnedLine>>) -> Vec<
             .unwrap_or(u32::MAX)
             .to_le_bytes(),
     );
-    for (pc, pc_lines) in entries {
-        payload.extend_from_slice(&pc.to_le_bytes());
+    for (start, end, pc_lines) in entries {
+        payload.extend_from_slice(&start.to_le_bytes());
+        payload.extend_from_slice(&end.to_le_bytes());
         payload.extend_from_slice(
             &u32::try_from(pc_lines.len())
                 .unwrap_or(u32::MAX)
@@ -273,7 +373,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn decode_symbols(bytes: &[u8]) -> Option<BTreeMap<ImageAddress, Vec<OwnedLine>>> {
+fn decode_symbols(bytes: &[u8]) -> Option<SymbolCacheData> {
     if bytes.len() < HEADER_LEN {
         return None;
     }
@@ -301,17 +401,23 @@ fn decode_symbols(bytes: &[u8]) -> Option<BTreeMap<ImageAddress, Vec<OwnedLine>>
     }
 
     let entry_count = usize::try_from(cur.u32()?).ok()?;
-    if entry_count > MAX_CACHED_PCS {
+    if entry_count > MAX_CACHED_INTERVALS {
         return None;
     }
-    let mut map = BTreeMap::new();
-    for _ in 0..entry_count {
-        let pc = ImageAddress::new(cur.u64()?);
+    let mut intervals = Vec::with_capacity(entry_count);
+    let mut prev_end = 0u64;
+    for idx in 0..entry_count {
+        let start = cur.u64()?;
+        let end = cur.u64()?;
+        if start >= end || (idx > 0 && start < prev_end) {
+            return None;
+        }
+        prev_end = end;
         let line_count = usize::try_from(cur.u32()?).ok()?;
         if line_count > 1024 {
             return None;
         }
-        let mut pc_lines = Vec::with_capacity(line_count);
+        let mut lines = Vec::with_capacity(line_count);
         for _ in 0..line_count {
             let func_idx = usize::try_from(cur.u32()?).ok()?;
             let function = Arc::clone(strings.get(func_idx)?);
@@ -337,13 +443,13 @@ fn decode_symbols(bytes: &[u8]) -> Option<BTreeMap<ImageAddress, Vec<OwnedLine>>
                     decl_line,
                 ))
             };
-            pc_lines.push(OwnedLine::new(function, role, file, line, column, declared));
+            lines.push(OwnedLine::new(function, role, file, line, column, declared));
         }
-        map.insert(pc, pc_lines);
+        intervals.push(CachedInterval { start, end, lines });
     }
 
     if !cur.bytes.is_empty() {
         return None;
     }
-    Some(map)
+    Some(SymbolCacheData { intervals })
 }

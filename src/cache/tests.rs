@@ -330,44 +330,70 @@ fn the_first_source_that_names_a_cache_wins() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "covers interval lookup, coalescing, overlap resolution, corruption, permissions, and cap"
+)]
 fn symbol_cache_round_trips_discards_corrupt_and_respects_permissions_and_cap() {
-    use std::collections::BTreeMap;
-
     use crate::profiler::OwnedLine;
     use crate::{CodeRole, ImageAddress};
 
     let dir = ScratchDir::new("cache-symbols");
     let cache = ImageCache::open(&dir.join("images"), DEFAULT_CAPACITY).unwrap();
-    let key = Key::of(&[b"lazy-symbols-v1", b"program"]);
+    let key = Key::of(&[b"lazy-symbols-v2", b"program"]);
 
     assert!(cache.get_symbols(key).is_none());
 
-    let mut map = BTreeMap::new();
-    map.insert(
-        ImageAddress::new(0x1000),
-        vec![
-            OwnedLine::new(
-                Arc::from("inlined_fn"),
-                CodeRole::Wrapper,
-                Some("src/a.rs".to_owned()),
-                42,
-                7,
-                Some(("src/a.rs".to_owned(), 40)),
-            ),
-            OwnedLine::new(Arc::from("outer_fn"), CodeRole::Ordinary, None, 0, 0, None),
+    let lines_a = vec![
+        OwnedLine::new(
+            Arc::from("inlined_fn"),
+            CodeRole::Wrapper,
+            Some("src/a.rs".to_owned()),
+            42,
+            7,
+            Some(("src/a.rs".to_owned(), 40)),
+        ),
+        OwnedLine::new(Arc::from("outer_fn"), CodeRole::Ordinary, None, 0, 0, None),
+    ];
+    let data = symbols::SymbolCacheData {
+        intervals: vec![
+            symbols::CachedInterval {
+                start: 0x1000,
+                end: 0x1040,
+                lines: lines_a.clone(),
+            },
+            symbols::CachedInterval {
+                start: 0x2000,
+                end: 0x2001,
+                lines: Vec::new(),
+            },
         ],
-    );
-    map.insert(ImageAddress::new(0x2000), Vec::new());
+    };
 
-    cache.put_symbols(key, &map).unwrap();
-    assert_eq!(cache.get_symbols(key), Some(map.clone()));
+    cache.put_symbols(key, &data).unwrap();
+    let loaded = cache.get_symbols(key).expect("round-trip hit");
+    assert_eq!(loaded, data);
+    assert_eq!(
+        loaded.get(ImageAddress::new(0x1000)),
+        Some(lines_a.as_slice())
+    );
+    assert_eq!(
+        loaded.get(ImageAddress::new(0x1024)),
+        Some(lines_a.as_slice())
+    );
+    assert_eq!(
+        loaded.get(ImageAddress::new(0x103f)),
+        Some(lines_a.as_slice())
+    );
+    assert_eq!(loaded.get(ImageAddress::new(0x1040)), None);
+    assert_eq!(loaded.get(ImageAddress::new(0x2000)), Some(&[][..]));
 
     // World/group-writable entries are ignored until rewritten with 0o600.
     let path = cache.directory().join(format!("{key}.symbols"));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o620)).unwrap();
     assert!(cache.get_symbols(key).is_none());
-    cache.put_symbols(key, &map).unwrap();
-    assert_eq!(cache.get_symbols(key), Some(map));
+    cache.put_symbols(key, &data).unwrap();
+    assert_eq!(cache.get_symbols(key), Some(data));
 
     // Bit-flip corruption is detected, discarded, and returns None.
     let mut raw = std::fs::read(&path).unwrap();
@@ -380,15 +406,45 @@ fn symbol_cache_round_trips_discards_corrupt_and_respects_permissions_and_cap() 
         "corrupt symbol cache file should be removed"
     );
 
-    // merge_capped always retains fresh PCs and enforces MAX_CACHED_PCS.
-    let mut existing = BTreeMap::new();
-    for i in 0..symbols::MAX_CACHED_PCS as u64 {
-        existing.insert(ImageAddress::new(i), Vec::new());
-    }
-    let mut fresh = BTreeMap::new();
-    let hot = ImageAddress::new(u64::MAX - 1);
-    fresh.insert(hot, Vec::new());
-    let merged = symbols::merge_capped(existing, &fresh);
-    assert_eq!(merged.len(), symbols::MAX_CACHED_PCS);
-    assert!(merged.contains_key(&hot));
+    // merge_capped coalesces adjacent identical intervals and enforces MAX_CACHED_INTERVALS.
+    let merged_adj = symbols::merge_capped(
+        symbols::SymbolCacheData {
+            intervals: vec![symbols::CachedInterval {
+                start: 0x100,
+                end: 0x110,
+                lines: lines_a.clone(),
+            }],
+        },
+        vec![symbols::CachedInterval {
+            start: 0x110,
+            end: 0x120,
+            lines: lines_a.clone(),
+        }],
+    );
+    assert_eq!(merged_adj.intervals.len(), 1);
+    assert_eq!(
+        (merged_adj.intervals[0].start, merged_adj.intervals[0].end),
+        (0x100, 0x120)
+    );
+
+    let existing = symbols::SymbolCacheData {
+        intervals: (0..symbols::MAX_CACHED_INTERVALS as u64)
+            .map(|i| symbols::CachedInterval {
+                start: i * 4,
+                end: i * 4 + 2,
+                lines: Vec::new(),
+            })
+            .collect(),
+    };
+    let hot = symbols::CachedInterval {
+        start: 0xffff_0000,
+        end: 0xffff_0040,
+        lines: lines_a,
+    };
+    let merged = symbols::merge_capped(existing, vec![hot.clone()]);
+    assert_eq!(merged.intervals.len(), symbols::MAX_CACHED_INTERVALS);
+    assert_eq!(
+        merged.get(ImageAddress::new(0xffff_0010)),
+        Some(hot.lines.as_slice())
+    );
 }

@@ -156,6 +156,12 @@ fn record_at(records: &[RecordAt], index: usize) -> RecordAt {
     records[index]
 }
 
+struct DeferredImage {
+    digest: [u8; 16],
+    build_id: Option<String>,
+    file: Option<(std::fs::File, u64)>,
+}
+
 struct Image {
     info: Option<DebugInfo>,
     id: ModuleImageId,
@@ -166,7 +172,7 @@ struct Image {
 
     anonymous: bool,
 
-    deferred: Option<([u8; 16], Option<String>)>,
+    deferred: Option<DeferredImage>,
 
     generated: bool,
 
@@ -179,9 +185,14 @@ struct Image {
     pending: Option<Pending>,
 }
 
+enum PendingSource {
+    Bytes(Vec<u8>),
+    File(std::fs::File, u64),
+}
+
 struct Pending {
     path: PathBuf,
-    data: Option<Vec<u8>>,
+    source: Option<PendingSource>,
     digest: [u8; 16],
     build_id: Option<String>,
 }
@@ -1752,10 +1763,10 @@ impl Processor {
             image
         } else {
             let _span = crate::span!("record image", "{}", file.display());
-            let data = crate::image::backing::read_input(file)
+            let source = crate::debug_info::elf_file::open_checked(file)
                 .ok()
-                .map(|(data, _)| data);
-            let image = self.register_image(&key.0, data);
+                .map(|(opened, len)| PendingSource::File(opened, len));
+            let image = self.register_image(&key.0, source);
             self.image_index.insert(key, image);
             image
         };
@@ -1767,7 +1778,7 @@ impl Processor {
     }
 
     fn add_image(&mut self, path: &std::path::Path, data: Option<Vec<u8>>) -> usize {
-        let image = self.register_image(path, data);
+        let image = self.register_image(path, data.map(PendingSource::Bytes));
         self.complete_image(image);
         image
     }
@@ -1823,21 +1834,42 @@ impl Processor {
         }
     }
 
-    fn register_image(&mut self, path: &std::path::Path, data: Option<Vec<u8>>) -> usize {
+    fn register_image(
+        &mut self,
+        path: &std::path::Path,
+        mut source: Option<PendingSource>,
+    ) -> usize {
         let began = self.own_cpu();
         let id = ModuleImageId::new(u32::try_from(self.images.len()).unwrap_or(u32::MAX));
-        let parsed = data
-            .as_ref()
-            .and_then(|data| object::File::parse(data.as_slice()).ok());
-        let build_id = parsed
-            .as_ref()
-            .and_then(|file| object::Object::build_id(file).ok().flatten().map(hex));
-        let probes = parsed.as_ref().map(probes::table);
-        drop(parsed);
-        let digest = data.as_deref().map_or([0; 16], |data| {
-            twox_hash::XxHash3_128::oneshot(data).to_le_bytes()
-        });
-        let size = data.as_ref().map_or(0, |data| data.len() as u64);
+        let (build_id, probes, digest, size, failed) = match &source {
+            Some(PendingSource::Bytes(data)) => {
+                let parsed = object::File::parse(data.as_slice()).ok();
+                let build_id = parsed
+                    .as_ref()
+                    .and_then(|file| object::Object::build_id(file).ok().flatten().map(hex));
+                let probes = parsed.as_ref().map(probes::table);
+                let digest = twox_hash::XxHash3_128::oneshot(data).to_le_bytes();
+                (build_id, probes, digest, data.len() as u64, false)
+            }
+            Some(PendingSource::File(opened, len)) => {
+                crate::debug_info::elf_file::streaming_digest(opened, *len).map_or(
+                    (None, None, [0; 16], 0, true),
+                    |digest| {
+                        let cache = crate::debug_info::elf_file::read_cache(opened, *len);
+                        let parsed = object::File::parse(&cache).ok();
+                        let build_id = parsed.as_ref().and_then(|file| {
+                            object::Object::build_id(file).ok().flatten().map(hex)
+                        });
+                        let probes = parsed.as_ref().map(probes::table);
+                        (build_id, probes, digest, *len, false)
+                    },
+                )
+            }
+            None => (None, None, [0; 16], 0, false),
+        };
+        if failed {
+            source = None;
+        }
         let module =
             self.builder
                 .module(&path.to_string_lossy(), build_id.as_deref(), digest, size);
@@ -1870,7 +1902,7 @@ impl Processor {
             copied: None,
             pending: Some(Pending {
                 path: path.to_owned(),
-                data,
+                source,
                 digest,
                 build_id,
             }),
@@ -1882,7 +1914,7 @@ impl Processor {
     fn complete_image(&mut self, image: usize) {
         let Some(Pending {
             path,
-            data,
+            source,
             digest,
             build_id,
         }) = image_of_mut(&mut self.images, image).pending.take()
@@ -1894,13 +1926,39 @@ impl Processor {
         let id = image_of(&self.images, image).id;
         #[cfg(debug_assertions)]
         hold_load(&path);
-        let loaded = data.and_then(|data| {
-            if self.debug_loading == DebugLoading::AfterCollection && path.is_absolute() {
-                crate::debug_info::load_profile_module_bytes(&path, &data, id, &self.search).ok()
-            } else {
-                crate::debug_info::load_module_bytes(&path, &data, id, &self.search)
-                    .ok()
-                    .map(|info| (info, false))
+        let mut pinned_file: Option<(std::fs::File, u64)> = None;
+        let loaded = source.and_then(|source| match source {
+            PendingSource::Bytes(data) => {
+                if self.debug_loading == DebugLoading::AfterCollection && path.is_absolute() {
+                    crate::debug_info::load_profile_module_bytes(&path, &data, id, &self.search)
+                        .ok()
+                } else {
+                    crate::debug_info::load_module_bytes(&path, &data, id, &self.search)
+                        .ok()
+                        .map(|info| (info, false))
+                }
+            }
+            PendingSource::File(opened, len) => {
+                if self.debug_loading == DebugLoading::AfterCollection && path.is_absolute() {
+                    let res = crate::debug_info::load_profile_module_file(
+                        &path,
+                        &opened,
+                        len,
+                        digest,
+                        id,
+                        &self.search,
+                    )
+                    .ok();
+                    if res.as_ref().is_some_and(|(_, deferred)| *deferred) {
+                        pinned_file = Some((opened, len));
+                    }
+                    res
+                } else {
+                    let data = crate::debug_info::elf_file::read_all(&opened, len).ok()?;
+                    crate::debug_info::load_module_bytes(&path, &data, id, &self.search)
+                        .ok()
+                        .map(|info| (info, false))
+                }
             }
         });
         let deferred = loaded.as_ref().is_some_and(|(_, deferred)| *deferred);
@@ -1929,7 +1987,11 @@ impl Processor {
             .as_ref()
             .is_some_and(|info| crate::debug_info::v8::is_v8(&info.image));
         entry.info = info;
-        entry.deferred = deferred.then_some((digest, build_id));
+        entry.deferred = deferred.then_some(DeferredImage {
+            digest,
+            build_id,
+            file: pinned_file,
+        });
         let spent = self.own_cpu().saturating_sub(began);
         self.loading += spent;
         record!(
@@ -3511,10 +3573,15 @@ impl Processor {
         }
 
         for image in &mut self.images {
-            let Some(frames) = module_frames.get(&image.module) else {
+            let Some(DeferredImage {
+                digest,
+                build_id,
+                file,
+            }) = image.deferred.take()
+            else {
                 continue;
             };
-            let Some((digest, build_id)) = image.deferred.take() else {
+            let Some(frames) = module_frames.get(&image.module) else {
                 continue;
             };
             let Some(info) = &image.info else { continue };
@@ -3523,15 +3590,33 @@ impl Processor {
                 .iter()
                 .map(|&(_, addr)| ImageAddress::new(addr))
                 .collect();
-            match super::symbols::symbolize_located(
-                &path,
-                build_id.as_deref(),
-                digest,
-                &pcs,
-                Some(&info.image),
-                &self.search,
-            ) {
-                Ok((_, symbolized)) => {
+            let result = file.map_or_else(
+                || {
+                    super::symbols::symbolize_located(
+                        &path,
+                        build_id.as_deref(),
+                        digest,
+                        &pcs,
+                        Some(&info.image),
+                        &self.search,
+                    )
+                    .map(|(_, symbolized)| symbolized)
+                },
+                |(opened, len)| {
+                    crate::debug_info::symbolize_module_file(
+                        info.image.path(),
+                        &opened,
+                        len,
+                        digest,
+                        &pcs,
+                        Some(&info.image),
+                        &self.search,
+                    )
+                    .map_err(|error| error.to_string())
+                },
+            );
+            match result {
+                Ok(symbolized) => {
                     if let Some(reason) = symbolized.incomplete {
                         self.builder.setting(
                             &format!("debug information {path}"),

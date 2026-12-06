@@ -160,7 +160,9 @@ const REQUIRED: [Field; 34] = [
     Field::UnicodeCompactSize,
 ];
 
-pub(super) fn carries_runtime(object: &object::File<'_>) -> bool {
+pub(super) fn carries_runtime<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> bool {
     runtime_section(object).is_some()
 }
 
@@ -588,7 +590,12 @@ fn py_version<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>)
     Some(u32::from_le_bytes(bytes.try_into().ok()?))
 }
 
-pub(super) fn is_asyncio(object: &object::File<'_>) -> bool {
+pub(super) fn is_asyncio<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> bool {
+    if !super::elf::strtab_might_contain(object, b"PyInit__asyncio") {
+        return false;
+    }
     object
         .symbols()
         .chain(object.dynamic_symbols())

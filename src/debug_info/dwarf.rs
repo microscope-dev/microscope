@@ -173,16 +173,24 @@ fn describe_unit_offset(header: &gimli::UnitHeader<Reader<'_>>) -> String {
 }
 
 fn parse_object(data: &[u8]) -> std::result::Result<object::File<'_>, DwarfError> {
-    if !data.starts_with(&object::elf::ELFMAG) {
+    parse_object_ref(data, data.len() as u64)
+}
+
+fn parse_object_ref<'data, R: object::ReadRef<'data>>(
+    data: R,
+    length: u64,
+) -> std::result::Result<object::File<'data, R>, DwarfError> {
+    let head_len = length.min(64);
+    let head = data
+        .read_bytes_at(0, head_len)
+        .map_err(|()| DwarfError::NotElf)?;
+    if !head.starts_with(&object::elf::ELFMAG) {
         return Err(DwarfError::NotElf);
     }
 
-    object::File::parse(data).map_err(|error| {
-        let length = data.len() as u64;
-        match elf_headers_end(data) {
-            Some(described) if described > length => DwarfError::Truncated { described, length },
-            _ => DwarfError::Object(error),
-        }
+    object::File::parse(data).map_err(|error| match elf_headers_end(head) {
+        Some(described) if described > length => DwarfError::Truncated { described, length },
+        _ => DwarfError::Object(error),
     })
 }
 
@@ -227,7 +235,9 @@ fn elf_headers_end(data: &[u8]) -> Option<u64> {
     Some((header as u64).max(program_headers).max(section_headers))
 }
 
-fn check_object(object: &object::File<'_>) -> std::result::Result<(), DwarfError> {
+fn check_object<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> std::result::Result<(), DwarfError> {
     match object.kind() {
         object::ObjectKind::Relocatable if has_debug_relocations(object) => {
             return Err(DwarfError::Relocatable);
@@ -239,7 +249,9 @@ fn check_object(object: &object::File<'_>) -> std::result::Result<(), DwarfError
     target_description(object).map(drop)
 }
 
-fn has_debug_relocations(object: &object::File<'_>) -> bool {
+fn has_debug_relocations<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> bool {
     object.sections().any(|section| {
         section.name().is_ok_and(|name| name.starts_with(".debug_"))
             && section.relocations().next().is_some()
@@ -948,8 +960,10 @@ mod lazy_unwind;
 mod split;
 pub(in crate::debug_info) use split::DwarfSet;
 mod symbolize;
-pub use symbolize::{SymbolizedModule, symbolize_bytes};
+pub use symbolize::{SymbolizedModule, symbolize_bytes, symbolize_file};
 mod symbolize_bfs;
+mod symbolize_index;
+mod symbolize_intervals;
 mod variables;
 
 pub(in crate::debug_info) use variables::{PathStep, array_byte_offset};
@@ -1007,11 +1021,13 @@ pub fn load_bytes(
     load_bytes_on_pool(path, data, image_id, search, crate::cache::current(), false)
 }
 
-pub(super) fn is_runtime_binary(object: &object::File<'_>) -> bool {
+pub(super) fn is_runtime_binary<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> bool {
     super::cpython::carries_runtime(object)
         || super::cpython::is_asyncio(object)
         || super::v8::carries_runtime(object)
-        || !matches!(super::gopclntab::load(object), Ok(None))
+        || super::gopclntab::may_have_table(object)
 }
 
 pub fn load_profile_bytes(
@@ -1026,7 +1042,7 @@ pub fn load_profile_bytes(
         return load_bytes(path, data, image_id, search).map(|info| (info, false));
     }
     let cache = crate::cache::current();
-    alone(path, data, LoadKind::Profile, cache, || {
+    alone(path, data.len() as u64, LoadKind::Profile, cache, || {
         crate::pool::install(|| {
             load_debug_info_kind(
                 path,
@@ -1042,6 +1058,92 @@ pub fn load_profile_bytes(
     .map_err(Error::debug_info)?
     .map(|(info, _)| (info, true))
     .map_err(Error::debug_info)
+}
+
+/// Loads a recording-time profile image directly from an open file via `pread`.
+///
+/// On a warm `.image` cache hit, returns the cached mmap'd image without ever
+/// reading the full ELF into heap memory. Only reads the full file on a cache
+/// miss or for runtime binaries (Python, V8, Go).
+pub fn load_profile_file(
+    path: &Path,
+    file: &std::fs::File,
+    len: u64,
+    digest: [u8; 16],
+    image_id: crate::ModuleImageId,
+    search: &super::DebugFileSearch,
+) -> Result<(DebugInfo, bool)> {
+    let _load = crate::span!("load", "{}", path.display());
+    let (runtime, separate, rejected) = {
+        let header_cache = super::elf_file::read_cache(file, len);
+        let object = parse_object_ref(&header_cache, len).map_err(Error::debug_info)?;
+        check_object(&object).map_err(Error::debug_info)?;
+        let runtime = is_runtime_binary(&object);
+        let super::separate::Search {
+            found: separate,
+            rejected,
+        } = if runtime {
+            super::separate::Search {
+                found: None,
+                rejected: None,
+            }
+        } else {
+            search.find(path, &object)
+        };
+        (runtime, separate, rejected)
+    };
+
+    if runtime {
+        let data = super::elf_file::read_all(file, len).map_err(Error::debug_info)?;
+        return load_bytes(path, &data, image_id, search).map(|info| (info, false));
+    }
+
+    let cache = crate::cache::current();
+    alone(path, len, LoadKind::Profile, cache, || {
+        if let Some(cache) = cache {
+            let binding = Binding {
+                path: Arc::new(path.to_owned()),
+                debug_path: separate
+                    .as_ref()
+                    .or_else(|| rejected.as_ref().map(|(f, _)| f))
+                    .map(|f| Arc::new(f.path.clone())),
+                id: image_id,
+            };
+            let key = profile_cache_key(&digest, separate.as_ref(), rejected.as_ref());
+            match cache.get(key) {
+                crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
+                    Ok(info) => {
+                        crate::count!("cache_hits", 1);
+                        return Ok((info, true));
+                    }
+                    Err(error) => {
+                        crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
+                        cache.discard(key, &stamp);
+                    }
+                },
+                crate::cache::Lookup::Corrupt(error) => {
+                    crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
+                }
+                crate::cache::Lookup::Miss => {}
+            }
+        }
+        drop((separate, rejected));
+        let data = super::elf_file::read_all(file, len).map_err(Error::debug_info)?;
+        crate::pool::install(|| {
+            load_debug_info_kind(
+                path,
+                &data,
+                image_id,
+                search,
+                LoadLimits::default(),
+                cache,
+                LoadKind::Profile,
+            )
+        })
+        .map_err(Error::debug_info)?
+        .map(|(info, _)| (info, true))
+        .map_err(Error::debug_info)
+    })
 }
 
 pub fn load_transient_bytes(
@@ -1066,7 +1168,7 @@ fn load_bytes_on_pool(
     if transient {
         crate::pool::install_small(load)
     } else {
-        alone(path, data, LoadKind::Full, cache, || {
+        alone(path, data.len() as u64, LoadKind::Full, cache, || {
             crate::pool::install(load)
         })
     }
@@ -1087,14 +1189,14 @@ fn load_bytes_on_pool(
 
 fn alone<T>(
     path: &Path,
-    data: &[u8],
+    len: u64,
     kind: LoadKind,
     cache: Option<&crate::cache::ImageCache>,
     load: impl FnOnce() -> T,
 ) -> T {
     match cache {
         Some(cache) if rayon::current_thread_index().is_none() => {
-            cache.load_alone(path, data.len() as u64, kind == LoadKind::Full, load)
+            cache.load_alone(path, len, kind == LoadKind::Full, load)
         }
         _ => load(),
     }
@@ -1233,6 +1335,17 @@ fn load_debug_info_kind(
     ))
 }
 
+fn profile_cache_key(
+    digest: &[u8; 16],
+    separate: Option<&super::separate::DebugFile>,
+    rejected: Option<&(super::separate::DebugFile, String)>,
+) -> crate::cache::Key {
+    let mut inputs: Vec<&[u8]> = vec![b"native-recording-without-unit-dwarf-v2", digest.as_slice()];
+    inputs.extend(separate.map(|file| file.data.as_slice()));
+    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
+    crate::cache::Key::of(&inputs)
+}
+
 fn cache_key_for(
     path: &Path,
     data: &[u8],
@@ -1241,10 +1354,12 @@ fn cache_key_for(
     supplementary: &Supplementary,
     kind: LoadKind,
 ) -> crate::cache::Key {
-    let mut inputs = vec![data];
     if kind == LoadKind::Profile {
-        inputs.push(b"native-recording-without-unit-dwarf-v1");
+        let digest = twox_hash::XxHash3_128::oneshot(data).to_le_bytes();
+        return profile_cache_key(&digest, separate, rejected);
     }
+
+    let mut inputs = vec![data];
     inputs.extend(separate.map(|file| file.data.as_slice()));
     inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
     if let Supplementary::Found(file) = supplementary {
@@ -1252,13 +1367,9 @@ fn cache_key_for(
     }
 
     let dwarf_data = separate.map_or(data, |file| file.data.as_slice());
-    let split = (kind == LoadKind::Full)
-        .then(|| {
-            object::File::parse(dwarf_data)
-                .ok()
-                .and_then(|object| split::fingerprint(&object, path))
-        })
-        .flatten();
+    let split = object::File::parse(dwarf_data)
+        .ok()
+        .and_then(|object| split::fingerprint(&object, path));
     inputs.extend(split.as_deref());
 
     crate::cache::Key::of(&inputs)
@@ -3632,19 +3743,28 @@ fn load_function_metadata<'data>(
     reason = "each definition is an index into `raw`, from `definition_of`, and each table \
               indexed by one is `raw.len()` long"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "coordinates DIE collection, abstract-origin resolution, Go merging, and role classification"
+)]
 fn load_function_metadata_with_mode<'data>(
     dwarf: &DwarfSet<'data>,
     catalog: &UnitCatalog<'data>,
     go_table: Option<&super::gopclntab::GoTable>,
     files: &mut Files,
     allow_missing_refs: bool,
-    pc_filter: Option<(&[ImageAddress], &std::collections::BTreeSet<usize>)>,
+    pc_filter: Option<(&[ImageAddress], &std::collections::BTreeSet<usize>, bool)>,
 ) -> std::result::Result<FunctionMetadata, DwarfError> {
     let phase = crate::span!("functions.collect");
     let (raw, futures) = match pc_filter {
-        Some((pcs, primary_units)) => {
-            collect_function_dies_for_pcs(dwarf, catalog, files, pcs, primary_units)?
-        }
+        Some((pcs, primary_units, keep_matched_inlines)) => collect_function_dies_for_pcs(
+            dwarf,
+            catalog,
+            files,
+            pcs,
+            primary_units,
+            keep_matched_inlines,
+        )?,
         None => collect_function_dies(dwarf, catalog, files, allow_missing_refs)?,
     };
     crate::count!("function_dies", raw.len());
@@ -4328,6 +4448,7 @@ fn collect_function_dies_for_pcs<'data>(
     files: &mut Files,
     pcs: &[ImageAddress],
     primary_units: &std::collections::BTreeSet<usize>,
+    keep_matched_inlines: bool,
 ) -> std::result::Result<(RawFunctions, Futures), DwarfError> {
     let mut batches: Vec<UnitFunctions> = first_error(
         (0..catalog.units.len())
@@ -4337,8 +4458,14 @@ fn collect_function_dies_for_pcs<'data>(
                     return Ok(UnitFunctions::default());
                 }
                 let unit = catalog.units.unit(unit_index)?;
-                collect_unit_functions_for_pcs(dwarf, catalog, unit_index, pcs)
-                    .map_err(|error| error.within(|| describe_unit(unit)))
+                collect_unit_functions_for_pcs(
+                    dwarf,
+                    catalog,
+                    unit_index,
+                    pcs,
+                    keep_matched_inlines,
+                )
+                .map_err(|error| error.within(|| describe_unit(unit)))
             })
             .collect(),
     )?;
@@ -4486,11 +4613,89 @@ fn collect_function_dies_for_pcs<'data>(
     ))
 }
 
+const fn sibling_skippable_tag(tag: gimli::DwTag) -> bool {
+    matches!(
+        tag,
+        gimli::DW_TAG_enumeration_type
+            | gimli::DW_TAG_subroutine_type
+            | gimli::DW_TAG_array_type
+            | gimli::DW_TAG_formal_parameter
+            | gimli::DW_TAG_variable
+            | gimli::DW_TAG_member
+            | gimli::DW_TAG_typedef
+            | gimli::DW_TAG_const_type
+            | gimli::DW_TAG_pointer_type
+            | gimli::DW_TAG_reference_type
+            | gimli::DW_TAG_rvalue_reference_type
+            | gimli::DW_TAG_call_site
+            | gimli::DW_TAG_GNU_call_site
+            | gimli::DW_TAG_template_type_parameter
+            | gimli::DW_TAG_template_value_parameter
+            | gimli::DW_TAG_GNU_template_parameter_pack
+            | gimli::DW_TAG_imported_declaration
+            | gimli::DW_TAG_imported_module
+    )
+}
+
+fn read_sibling_attr(
+    raw: &mut gimli::EntriesRaw<'_, Reader<'_>>,
+    specs: &[gimli::AttributeSpecification],
+) -> gimli::Result<Option<gimli::UnitOffset>> {
+    for spec in specs {
+        let attr = raw.read_attribute(*spec)?;
+        if attr.name() == gimli::DW_AT_sibling {
+            return Ok(match attr.value() {
+                gimli::AttributeValue::UnitRef(offset) => Some(offset),
+                _ => None,
+            });
+        }
+    }
+    Ok(None)
+}
+
+/// Zero-allocation check for whether a DIE's concrete address range intersects `pcs`.
+fn die_matches_pcs<'data>(
+    dwarf: &DwarfSet<'data>,
+    unit: &gimli::Unit<Reader<'data>>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    pcs: &[ImageAddress],
+) -> std::result::Result<bool, DwarfError> {
+    if entry.attr_value(gimli::DW_AT_ranges).is_some() {
+        let mut list = unit_dwarf(dwarf, unit).die_ranges(unit, entry)?;
+        while let Some(range) = list.next()? {
+            if any_pc_in_range_slice(pcs, range.begin, range.end) {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+
+    if let (Some(low), Some(high)) = (
+        entry.attr_value(gimli::DW_AT_low_pc),
+        entry.attr_value(gimli::DW_AT_high_pc),
+    ) && let Some(begin) = unit_dwarf(dwarf, unit).attr_address(unit, low)?
+    {
+        let end = unit_dwarf(dwarf, unit)
+            .attr_address(unit, high)?
+            .or_else(|| high.udata_value().and_then(|size| begin.checked_add(size)));
+        if let Some(end) = end {
+            return Ok(any_pc_in_range_slice(pcs, begin, end));
+        }
+    }
+
+    Ok(false)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "performs tag-first, DW_AT_sibling-accelerated DIE scan with Rust namespace tracking"
+)]
 fn collect_unit_functions_for_pcs<'data>(
     dwarf: &DwarfSet<'data>,
     catalog: &UnitCatalog<'data>,
     unit_index: usize,
     pcs: &[ImageAddress],
+    keep_matched_inlines: bool,
 ) -> std::result::Result<UnitFunctions, DwarfError> {
     let units = &catalog.units;
     let unit = units.unit(unit_index)?;
@@ -4500,33 +4705,78 @@ fn collect_unit_functions_for_pcs<'data>(
     }
 
     let language = unit_language(dwarf, units, unit_index)?;
+    let track_namespaces = language == SourceLanguage::Rust;
     let wanted = |tag| {
         matches!(
             tag,
-            gimli::DW_TAG_subprogram | gimli::DW_TAG_inlined_subroutine | gimli::DW_TAG_namespace
-        )
+            gimli::DW_TAG_subprogram | gimli::DW_TAG_inlined_subroutine
+        ) || (track_namespaces && tag == gimli::DW_TAG_namespace)
     };
 
     let mut entries = unit.entries_raw(None)?;
+    let mut base_depth: isize = 0;
     let mut entry = gimli::DebuggingInformationEntry::null();
     let mut levels = Vec::<(Option<DieKey>, Option<usize>)>::new();
     let mut paths = Vec::<Arc<str>>::new();
+    let mut matched_subprogram_depth: Option<usize> = None;
 
     while !entries.is_empty() {
-        let depth = entries.next_depth();
+        let abs_depth = base_depth + entries.next_depth();
+        let die_offset = entries.next_offset();
         let mut next = entries.clone();
         let Some(abbreviation) = next.read_abbreviation()? else {
             entries = next;
             continue;
         };
 
-        let depth = usize::try_from(depth).map_err(|_| DwarfError::InvalidEntryDepth)?;
+        let depth = usize::try_from(abs_depth).map_err(|_| DwarfError::InvalidEntryDepth)?;
         levels.truncate(depth);
+        if matched_subprogram_depth.is_some_and(|d| depth <= d) {
+            matched_subprogram_depth = None;
+        }
         let (parent, namespace) = levels.last().copied().unwrap_or_default();
-        if !wanted(abbreviation.tag()) {
+        let tag = abbreviation.tag();
+
+        if !wanted(tag) {
+            if abbreviation.has_children()
+                && sibling_skippable_tag(tag)
+                && abbreviation
+                    .attributes()
+                    .iter()
+                    .any(|attr| attr.name() == gimli::DW_AT_sibling)
+                && let Some(sibling) = read_sibling_attr(&mut next, abbreviation.attributes())?
+                && sibling.0 > die_offset.0
+                && let Ok(jumped) = unit.entries_raw(Some(sibling))
+            {
+                entries = jumped;
+                base_depth = abs_depth;
+                continue;
+            }
             next.skip_attributes(abbreviation.attributes())?;
             entries = next;
             levels.push((parent, namespace));
+            continue;
+        }
+
+        // Skip declaration / abstract-origin subprograms and inlines without
+        // decoding their attributes when the abbreviation carries no range attrs.
+        if matches!(
+            tag,
+            gimli::DW_TAG_subprogram | gimli::DW_TAG_inlined_subroutine
+        ) && !abbreviation
+            .attributes()
+            .iter()
+            .any(|attr| matches!(attr.name(), gimli::DW_AT_low_pc | gimli::DW_AT_ranges))
+        {
+            next.skip_attributes(abbreviation.attributes())?;
+            entries = next;
+            levels.push((
+                Some(DieKey {
+                    unit: unit_index,
+                    offset: die_offset.0,
+                }),
+                namespace,
+            ));
             continue;
         }
 
@@ -4558,17 +4808,46 @@ fn collect_unit_functions_for_pcs<'data>(
             namespace
         };
 
-        levels.push((if kind.is_some() { Some(key) } else { parent }, inner));
         let Some(kind) = kind else {
+            levels.push((parent, inner));
             continue;
         };
 
-        let ranges = die_code_ranges(dwarf, unit, entry, &catalog.code)?;
-        if !ranges
-            .iter()
-            .any(|range| any_pc_in_range_slice(pcs, range.start.get(), range.end.get()))
-        {
+        let inside_matched_subprogram = keep_matched_inlines
+            && matched_subprogram_depth.is_some()
+            && kind == RawFunctionKind::Inline;
+
+        if !inside_matched_subprogram && !die_matches_pcs(dwarf, unit, entry, pcs)? {
+            // Cold `DW_TAG_inlined_subroutine` subtrees cannot contain a
+            // matching inline chain; jump straight to `DW_AT_sibling` if present.
+            // Never skip cold `DW_TAG_subprogram` children (nested C++ lambdas
+            // and closures can have disjoint PC ranges).
+            if kind == RawFunctionKind::Inline
+                && entry.has_children()
+                && let Some(gimli::AttributeValue::UnitRef(sibling)) =
+                    entry.attr_value(gimli::DW_AT_sibling)
+                && sibling.0 > entry.offset().0
+                && let Ok(jumped) = unit.entries_raw(Some(sibling))
+            {
+                entries = jumped;
+                base_depth = abs_depth;
+                continue;
+            }
+            levels.push((Some(key), inner));
             continue;
+        }
+
+        levels.push((Some(key), inner));
+
+        let ranges = die_code_ranges(dwarf, unit, entry, &catalog.code)?;
+        let hits_pc = ranges
+            .iter()
+            .any(|range| any_pc_in_range_slice(pcs, range.start.get(), range.end.get()));
+        if ranges.is_empty() || (!hits_pc && !inside_matched_subprogram) {
+            continue;
+        }
+        if hits_pc && kind == RawFunctionKind::Subprogram && keep_matched_inlines {
+            matched_subprogram_depth = Some(depth);
         }
 
         #[expect(
@@ -5536,8 +5815,8 @@ pub(super) fn code_bytes<'data>(
         .get(offset..offset.checked_add(length)?)
 }
 
-fn target_description(
-    object: &object::File<'_>,
+fn target_description<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
 ) -> std::result::Result<TargetDescription, DwarfError> {
     let architecture = match object.architecture() {
         object::Architecture::X86_64 => Architecture::X86_64,
@@ -7279,5 +7558,163 @@ mod tests {
             .map(|function| function.coroutine.map(crate::TypeId::get))
             .collect::<Vec<_>>();
         assert_eq!(linked, [Some(0), Some(1), Some(2), None, None, Some(0)]);
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "constructs synthetic DWARF tree exercising DW_AT_sibling, nested lambdas, declarations, and cold inlines"
+    )]
+    fn sibling_skip_preserves_nested_lambdas_and_skips_cold_subtrees() {
+        let encoding = Encoding {
+            format: Format::Dwarf32,
+            version: 4,
+            address_size: 8,
+        };
+        let mut dwarf = WriteDwarf::new();
+        let unit_id = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
+        let unit = dwarf.units.get_mut(unit_id);
+        let root = unit.root();
+        unit.get_mut(root).set(
+            gimli::DW_AT_language,
+            gimli::write::AttributeValue::Language(gimli::DW_LANG_C_plus_plus),
+        );
+
+        // 1. Cold enumeration with children and DW_AT_sibling.
+        let enum_id = unit.add(root, gimli::DW_TAG_enumeration_type);
+        let enumerator = unit.add(enum_id, gimli::DW_TAG_enumerator);
+        unit.get_mut(enumerator).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"E0".to_vec()),
+        );
+
+        // 2. Cold outer subprogram with DW_AT_sibling AND a hot nested lambda child
+        //    at a disjoint address range (must NOT be skipped!).
+        let cold_fn = unit.add(root, gimli::DW_TAG_subprogram);
+        unit.get_mut(cold_fn).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"cold_fn".to_vec()),
+        );
+        unit.get_mut(cold_fn).set(
+            gimli::DW_AT_low_pc,
+            gimli::write::AttributeValue::Address(Address::Constant(0x1000)),
+        );
+        unit.get_mut(cold_fn).set(
+            gimli::DW_AT_high_pc,
+            gimli::write::AttributeValue::Udata(0x20),
+        );
+        let nested_lambda = unit.add(cold_fn, gimli::DW_TAG_subprogram);
+        unit.get_mut(nested_lambda).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"nested_lambda".to_vec()),
+        );
+        unit.get_mut(nested_lambda).set(
+            gimli::DW_AT_low_pc,
+            gimli::write::AttributeValue::Address(Address::Constant(0x2000)),
+        );
+        unit.get_mut(nested_lambda).set(
+            gimli::DW_AT_high_pc,
+            gimli::write::AttributeValue::Udata(0x20),
+        );
+
+        // 3. Declaration-only subprogram (no low_pc/ranges) to exercise pre-decode skip.
+        let decl_fn = unit.add(root, gimli::DW_TAG_subprogram);
+        unit.get_mut(decl_fn).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"decl_only".to_vec()),
+        );
+
+        // 4. Hot subprogram containing a cold inlined_subroutine (with DW_AT_sibling)
+        //    followed by a hot inlined_subroutine.
+        let hot_fn = unit.add(root, gimli::DW_TAG_subprogram);
+        unit.get_mut(hot_fn).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"hot_fn".to_vec()),
+        );
+        unit.get_mut(hot_fn).set(
+            gimli::DW_AT_low_pc,
+            gimli::write::AttributeValue::Address(Address::Constant(0x3000)),
+        );
+        unit.get_mut(hot_fn).set(
+            gimli::DW_AT_high_pc,
+            gimli::write::AttributeValue::Udata(0x40),
+        );
+
+        let cold_inline = unit.add(hot_fn, gimli::DW_TAG_inlined_subroutine);
+        unit.get_mut(cold_inline).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"cold_inline".to_vec()),
+        );
+        unit.get_mut(cold_inline).set(
+            gimli::DW_AT_low_pc,
+            gimli::write::AttributeValue::Address(Address::Constant(0x3000)),
+        );
+        unit.get_mut(cold_inline).set(
+            gimli::DW_AT_high_pc,
+            gimli::write::AttributeValue::Udata(0x10),
+        );
+        let param = unit.add(cold_inline, gimli::DW_TAG_formal_parameter);
+        unit.get_mut(param).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"x".to_vec()),
+        );
+
+        let hot_inline = unit.add(hot_fn, gimli::DW_TAG_inlined_subroutine);
+        unit.get_mut(hot_inline).set(
+            gimli::DW_AT_name,
+            gimli::write::AttributeValue::String(b"hot_inline".to_vec()),
+        );
+        unit.get_mut(hot_inline).set(
+            gimli::DW_AT_low_pc,
+            gimli::write::AttributeValue::Address(Address::Constant(0x3020)),
+        );
+        unit.get_mut(hot_inline).set(
+            gimli::DW_AT_high_pc,
+            gimli::write::AttributeValue::Udata(0x10),
+        );
+
+        // Wire DW_AT_sibling links.
+        unit.get_mut(enum_id).set_sibling(true);
+        unit.get_mut(cold_fn).set_sibling(true);
+        unit.get_mut(cold_inline).set_sibling(true);
+
+        let mut sections = Sections::new(EndianVec::new(LittleEndian));
+        dwarf.write(&mut sections).expect("write dwarf");
+
+        let read_sections = gimli::DwarfSections::load(|id| {
+            Ok::<_, DwarfError>(
+                sections
+                    .get(id)
+                    .map_or(Cow::Borrowed(&[][..]), |s| Cow::Borrowed(s.slice())),
+            )
+        })
+        .expect("load sections");
+        let read_dwarf = read_sections.borrow(|s| EndianSlice::new(s, RunTimeEndian::Little));
+        let mut headers = read_dwarf.units();
+        let header = headers.next().expect("next").expect("header");
+        let parsed_unit = read_dwarf.unit(header).expect("unit");
+
+        let dwarf_set = DwarfSet::from(read_dwarf);
+        let catalog = UnitCatalog {
+            units: Units::new(vec![parsed_unit]),
+            type_signatures: HashMap::default(),
+            code: CodeRanges(vec![AddressRange {
+                start: ImageAddress::new(0x1000),
+                end: ImageAddress::new(0x4000),
+            }]),
+        };
+
+        let pcs = [ImageAddress::new(0x2008), ImageAddress::new(0x3024)];
+        let found =
+            collect_unit_functions_for_pcs(&dwarf_set, &catalog, 0, &pcs, false).expect("collect");
+        let names: Vec<&str> = found
+            .functions
+            .iter()
+            .filter_map(|f| f.name.as_deref())
+            .collect();
+        assert_eq!(names, vec!["nested_lambda", "hot_fn", "hot_inline"]);
+        // Verify hot_inline's parent is hot_fn (depth tracking stayed exact across DW_AT_sibling jumps).
+        let hot_fn_key = found.functions[1].key;
+        assert_eq!(found.functions[2].parent, Some(hot_fn_key));
     }
 }

@@ -139,10 +139,13 @@ pub fn symbolize_located(
     search: &DebugFileSearch,
 ) -> Result<(PathBuf, SymbolizedModule), String> {
     let path = PathBuf::from(path);
-    let mut why = match crate::image::backing::read_input(&path) {
-        Ok((data, _)) if twox_hash::XxHash3_128::oneshot(&data).to_le_bytes() == digest => {
-            return crate::debug_info::symbolize_module_bytes(
-                &path, &data, addresses, existing, search,
+    let mut why = match crate::debug_info::elf_file::open_checked(&path).and_then(|(file, len)| {
+        let actual = crate::debug_info::elf_file::streaming_digest(&file, len)?;
+        Ok((file, len, actual))
+    }) {
+        Ok((file, len, actual)) if actual == digest => {
+            return crate::debug_info::symbolize_module_file(
+                &path, &file, len, digest, addresses, existing, search,
             )
             .map(|symbolized| (path, symbolized))
             .map_err(|error| error.to_string());

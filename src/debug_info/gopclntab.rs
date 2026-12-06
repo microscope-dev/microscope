@@ -961,6 +961,16 @@ struct FoundTable<'data> {
     section_end: Option<u64>,
 }
 
+/// Header-only check for whether an ELF object may contain a Go `.gopclntab`
+/// (either named directly or recoverable via `.go.buildinfo`).
+pub fn may_have_table<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) -> bool {
+    use object::Object as _;
+
+    object.section_by_name(".gopclntab").is_some()
+        || object.section_by_name(".data.rel.ro.gopclntab").is_some()
+        || object.section_by_name(".go.buildinfo").is_some()
+}
+
 pub fn load(object: &object::File<'_>) -> Result<Option<GoTable>> {
     let Some(found) = find_table(object)? else {
         return Ok(None);

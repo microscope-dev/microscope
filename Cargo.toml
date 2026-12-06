@@ -141,7 +141,6 @@ nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "po
 object = { version = "0.39", default-features = false, features = ["read", "std"] }
 
 
-ruzstd = "0.9.1"
 perf-event = "0.4"
 
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }

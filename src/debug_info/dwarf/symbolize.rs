@@ -16,15 +16,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use gimli::{DwarfSections, EndianSlice, RunTimeEndian, SectionId};
+use gimli::{DwarfSections, EndianSlice, RunTimeEndian};
 use object::Object as _;
 use rayon::prelude::*;
 
+use super::symbolize_bfs::plan_matched_units;
+use super::symbolize_index::{
+    ElfSource, HeaderProbe, cu_header_matches_pcs, load_symbolize_sections,
+    parse_gdb_index_matches, scan_aranges,
+};
 use super::{
     CodeRanges, DwarfError, Files, FunctionMetadata, LineTables, LoadLimits, Reader, Sections,
-    UnitCatalog, Units, check_object, describe_unit, first_error, is_runtime_binary,
-    load_function_metadata_with_mode, load_lines_filtered, load_unwind_info, parse_object, split,
-    symbolize_bfs::select_matched_units, target_description, unit_end,
+    UnitCatalog, Units, describe_unit, first_error, load_function_metadata_with_mode,
+    load_lines_filtered, load_unwind_info, parse_object, parse_object_ref, split,
+    target_description, unit_end, unit_failure,
 };
 use crate::profiler::OwnedLine;
 use crate::{
@@ -32,263 +37,24 @@ use crate::{
     ModuleImageId, SourceLocation, SymbolInfo, SymbolKind,
 };
 
+#[cfg(test)]
+thread_local! {
+    static TEST_LAZY_UNWIND_LOADS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub struct SymbolizedModule {
     pub lines: BTreeMap<ImageAddress, Vec<OwnedLine>>,
     pub incomplete: Option<Arc<str>>,
 }
 
-/// Minimal sections needed to enumerate CU headers and filter address ranges.
-const FILTER_SECTIONS: &[SectionId] = &[
-    SectionId::DebugInfo,
-    SectionId::DebugAbbrev,
-    SectionId::DebugAddr,
-    SectionId::DebugRanges,
-    SectionId::DebugRngLists,
-];
-
-/// String and line-table sections needed only once at least one CU matches `pcs`.
-const DETAIL_SECTIONS: &[SectionId] = &[
-    SectionId::DebugStr,
-    SectionId::DebugStrOffsets,
-    SectionId::DebugLine,
-    SectionId::DebugLineStr,
-];
-
-const SYMBOLIZE_SECTIONS: &[SectionId] = &[
-    SectionId::DebugInfo,
-    SectionId::DebugAbbrev,
-    SectionId::DebugAddr,
-    SectionId::DebugRanges,
-    SectionId::DebugRngLists,
-    SectionId::DebugStr,
-    SectionId::DebugStrOffsets,
-    SectionId::DebugLine,
-    SectionId::DebugLineStr,
-];
-
-type SectionMap<'data> = std::collections::HashMap<SectionId, Cow<'data, [u8]>>;
-
-fn load_section_subset<'data>(
-    object: &object::File<'data>,
-    ids: &[SectionId],
-    limits: LoadLimits,
-) -> std::result::Result<SectionMap<'data>, DwarfError> {
-    let found: Vec<_> = ids
-        .iter()
-        .map(|id| object.section_by_name(id.name()))
-        .collect();
-    let data = super::super::compressed::read(found, limits.most_decompressed)?;
-    Ok(ids.iter().copied().zip(data).collect())
-}
-
-fn load_symbolize_sections<'data>(
-    object: &object::File<'data>,
-    limits: LoadLimits,
-) -> std::result::Result<Sections<'data>, DwarfError> {
-    let mut loaded = load_section_subset(object, SYMBOLIZE_SECTIONS, limits)?;
-    DwarfSections::load(|id| Ok::<_, DwarfError>(loaded.remove(&id).unwrap_or(Cow::Borrowed(&[]))))
-}
-
-fn load_filter_sections<'data>(
-    object: &object::File<'data>,
-    limits: LoadLimits,
-) -> std::result::Result<(SectionMap<'data>, Cow<'data, [u8]>), DwarfError> {
-    let mut found = Vec::with_capacity(FILTER_SECTIONS.len() + 1);
-    for id in FILTER_SECTIONS {
-        found.push(object.section_by_name(id.name()));
-    }
-    found.push(object.section_by_name(".debug_aranges"));
-
-    let mut data = super::super::compressed::read(found, limits.most_decompressed)?;
-    let aranges = data.pop().unwrap_or(Cow::Borrowed(&[]));
-    let loaded = FILTER_SECTIONS.iter().copied().zip(data).collect();
-    Ok((loaded, aranges))
-}
-
 #[inline]
-fn any_pc_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
-    if start >= end {
-        return false;
-    }
-    let idx = pcs.partition_point(|pc| pc.get() < start);
-    pcs.get(idx).is_some_and(|pc| pc.get() < end)
-}
-
-#[inline]
-fn pcs_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> std::ops::Range<usize> {
+pub(super) fn pcs_in_range(pcs: &[ImageAddress], start: u64, end: u64) -> std::ops::Range<usize> {
     if start >= end {
         return 0..0;
     }
     let lo = pcs.partition_point(|pc| pc.get() < start);
     let hi = pcs.partition_point(|pc| pc.get() < end);
     lo..hi
-}
-
-/// Scans `.debug_aranges` to find covered CUs and which ones intersect `pcs`.
-fn scan_aranges(
-    aranges: &[u8],
-    endian: RunTimeEndian,
-    pcs: &[ImageAddress],
-) -> (BTreeSet<usize>, BTreeSet<usize>) {
-    let mut covered = BTreeSet::new();
-    let mut hits = BTreeSet::new();
-    if aranges.is_empty() {
-        return (covered, hits);
-    }
-
-    let section = gimli::DebugAranges::new(aranges, endian);
-    let mut headers = section.headers();
-    while let Ok(Some(header)) = headers.next() {
-        let cu_offset = header.debug_info_offset().0;
-        let mut entries = header.entries();
-        let mut had_entry = false;
-        let mut complete = true;
-        loop {
-            match entries.next() {
-                Ok(Some(entry)) => {
-                    let start = entry.address();
-                    let len = entry.length();
-                    if len == 0 {
-                        continue;
-                    }
-                    had_entry = true;
-                    let end = start.saturating_add(len);
-                    if any_pc_in_range(pcs, start, end) {
-                        hits.insert(cu_offset);
-                    }
-                }
-                Ok(None) => break,
-                Err(_) => {
-                    complete = false;
-                    break;
-                }
-            }
-        }
-        if complete && had_entry {
-            covered.insert(cu_offset);
-        }
-    }
-    (covered, hits)
-}
-
-/// Checks whether a single CU's root DIE address ranges intersect `pcs`,
-/// without constructing `gimli::Unit` or parsing `DW_AT_stmt_list`.
-fn cu_header_matches_pcs<'data>(
-    dwarf: &gimli::Dwarf<Reader<'data>>,
-    header: &gimli::UnitHeader<Reader<'data>>,
-    pcs: &[ImageAddress],
-) -> std::result::Result<bool, DwarfError> {
-    if matches!(
-        header.type_(),
-        gimli::UnitType::Type { .. } | gimli::UnitType::SplitType { .. }
-    ) {
-        return Ok(false);
-    }
-    let abbrevs = dwarf.abbreviations(header)?;
-    let mut entries = header.entries(&abbrevs);
-    let Some(root) = entries.next_dfs()? else {
-        return Ok(false);
-    };
-    if root.tag() == gimli::DW_TAG_partial_unit {
-        return Ok(false);
-    }
-
-    let mut addr_base = gimli::DebugAddrBase(0usize);
-    let mut rnglists_base = gimli::DebugRngListsBase(0usize);
-    let mut low_pc_attr = None;
-    let mut high_pc_attr = None;
-    let mut ranges_attr = None;
-
-    for attr in root.attrs() {
-        match attr.name() {
-            gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base => match attr.value() {
-                gimli::AttributeValue::DebugAddrBase(base) => addr_base = base,
-                gimli::AttributeValue::SecOffset(off) => {
-                    addr_base = gimli::DebugAddrBase(off);
-                }
-                _ => {}
-            },
-            gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base => match attr.value() {
-                gimli::AttributeValue::DebugRngListsBase(base) => rnglists_base = base,
-                gimli::AttributeValue::SecOffset(off) => {
-                    rnglists_base = gimli::DebugRngListsBase(off);
-                }
-                _ => {}
-            },
-            gimli::DW_AT_low_pc => low_pc_attr = Some(attr.value()),
-            gimli::DW_AT_high_pc => high_pc_attr = Some(attr.value()),
-            gimli::DW_AT_ranges => ranges_attr = Some(attr.value()),
-            _ => {}
-        }
-    }
-
-    let encoding = header.encoding();
-    let resolve_addr = |val: gimli::AttributeValue<Reader<'data>>| -> std::result::Result<Option<u64>, gimli::Error> {
-        match val {
-            gimli::AttributeValue::Addr(addr) => Ok(Some(addr)),
-            gimli::AttributeValue::DebugAddrIndex(index) => dwarf
-                .debug_addr
-                .get_address(encoding.address_size, addr_base, index)
-                .map(Some),
-            _ => Ok(None),
-        }
-    };
-
-    let low_pc = match low_pc_attr {
-        Some(val) => resolve_addr(val)?,
-        None => None,
-    };
-
-    if let Some(val) = ranges_attr {
-        let offset = match val {
-            // Raw `root.attrs()` yields `SecOffset` for `DW_FORM_sec_offset`
-            // (and `RangeListsRef` if already normalized).
-            gimli::AttributeValue::RangeListsRef(off) => gimli::RangeListsOffset(off.0),
-            gimli::AttributeValue::SecOffset(off) => gimli::RangeListsOffset(off),
-            gimli::AttributeValue::DebugRngListsIndex(idx) => {
-                dwarf.ranges.get_offset(encoding, rnglists_base, idx)?
-            }
-            other => match other.udata_value() {
-                Some(off) => gimli::RangeListsOffset(usize::try_from(off).unwrap_or(usize::MAX)),
-                None => return Ok(true),
-            },
-        };
-        let mut iter = dwarf.ranges.ranges(
-            offset,
-            encoding,
-            low_pc.unwrap_or(0),
-            &dwarf.debug_addr,
-            addr_base,
-        )?;
-        while let Some(range) = iter.next()? {
-            if any_pc_in_range(pcs, range.begin, range.end) {
-                return Ok(true);
-            }
-        }
-        return Ok(false);
-    }
-
-    if let Some(low) = low_pc {
-        let high = match high_pc_attr {
-            Some(gimli::AttributeValue::Addr(addr)) => Some(addr),
-            Some(gimli::AttributeValue::DebugAddrIndex(idx)) => Some(
-                dwarf
-                    .debug_addr
-                    .get_address(encoding.address_size, addr_base, idx)?,
-            ),
-            Some(val) => val.udata_value().map(|offset| low.saturating_add(offset)),
-            None => None,
-        };
-        if let Some(high) = high {
-            return Ok(any_pc_in_range(pcs, low, high));
-        }
-    }
-
-    // A CU with neither `DW_AT_ranges` nor `DW_AT_low_pc`+`DW_AT_high_pc`
-    // contributes no concrete machine code (e.g. ThinLTO / dead-stripped CUs
-    // that retain only types or abstract origins; any needed abstract origins
-    // are pulled in on demand by cross-CU BFS).
-    Ok(false)
 }
 
 fn full_image_non_split_key(
@@ -308,12 +74,12 @@ fn full_image_non_split_key(
 
 fn symbol_cache_key(
     path: &Path,
-    data: &[u8],
+    digest: &[u8; 16],
     separate: Option<&super::super::separate::DebugFile>,
     rejected: Option<&(super::super::separate::DebugFile, String)>,
     supplementary: &super::Supplementary,
 ) -> crate::cache::Key {
-    let mut inputs: Vec<&[u8]> = vec![b"lazy-symbols-v1", data];
+    let mut inputs: Vec<&[u8]> = vec![b"lazy-symbols-v2", digest.as_slice()];
     if let Some(name) = path.file_name() {
         inputs.push(name.as_encoded_bytes());
     }
@@ -375,10 +141,10 @@ fn try_cached_symbolize(
     Some(SymbolizedModule { lines, incomplete })
 }
 
-struct LazyLine {
-    file: String,
-    line: u32,
-    column: u32,
+pub(super) struct LazyLine {
+    pub(super) file: String,
+    pub(super) line: u32,
+    pub(super) column: u32,
 }
 
 pub fn symbolize_bytes(
@@ -389,9 +155,10 @@ pub fn symbolize_bytes(
     search: &super::super::DebugFileSearch,
 ) -> crate::Result<SymbolizedModule> {
     crate::pool::install(|| {
-        symbolize_bytes_with_cache(
+        symbolize_source_with_cache(
             path,
-            data,
+            ElfSource::Bytes(data),
+            None,
             addresses,
             existing,
             search,
@@ -401,13 +168,62 @@ pub fn symbolize_bytes(
     .map_err(Error::debug_info)?
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "demand-driven symbolization coordinates cache lookup, section loading, CU filtering, metadata extraction, and PC lookup"
-)]
+/// Demand-driven symbolication directly from an open file via `pread`.
+///
+/// Avoids loading the full binary into heap memory: on a warm `.symbols` cache
+/// hit, reads only ELF headers; on a cache miss, reads and drops compressed
+/// DWARF sections in scoped stages.
+pub fn symbolize_file(
+    path: &Path,
+    file: &std::fs::File,
+    len: u64,
+    digest: [u8; 16],
+    addresses: &[ImageAddress],
+    existing: Option<&ModuleImage>,
+    search: &super::super::DebugFileSearch,
+) -> crate::Result<SymbolizedModule> {
+    crate::pool::install(|| {
+        symbolize_source_with_cache(
+            path,
+            ElfSource::File(file, len),
+            Some(digest),
+            addresses,
+            existing,
+            search,
+            crate::cache::current(),
+        )
+    })
+    .map_err(Error::debug_info)?
+}
+
+#[cfg(test)]
 fn symbolize_bytes_with_cache(
     path: &Path,
     data: &[u8],
+    addresses: &[ImageAddress],
+    existing: Option<&ModuleImage>,
+    search: &super::super::DebugFileSearch,
+    cache: Option<&crate::cache::ImageCache>,
+) -> crate::Result<SymbolizedModule> {
+    symbolize_source_with_cache(
+        path,
+        ElfSource::Bytes(data),
+        None,
+        addresses,
+        existing,
+        search,
+        cache,
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "demand-driven symbolization coordinates cache lookup, staged section loading, and PC resolution"
+)]
+fn symbolize_source_with_cache(
+    path: &Path,
+    source: ElfSource<'_>,
+    precomputed_digest: Option<[u8; 16]>,
     addresses: &[ImageAddress],
     existing: Option<&ModuleImage>,
     search: &super::super::DebugFileSearch,
@@ -424,13 +240,21 @@ fn symbolize_bytes_with_cache(
     }
 
     let limits = LoadLimits::default();
-    let object = parse_object(data).map_err(Error::debug_info)?;
-    check_object(&object).map_err(Error::debug_info)?;
+    let HeaderProbe {
+        is_runtime,
+        endian,
+        separate,
+        rejected,
+        supplementary,
+        exec_ranges,
+        has_debug_info,
+    } = source.probe(path, search).map_err(Error::debug_info)?;
 
     // Runtime binaries (CPython, asyncio, V8, Go) require full role assignment
     // and gopclntab completion; use the full loader so roles match identically.
-    if is_runtime_binary(&object) {
-        let info = super::load_bytes(path, data, ModuleImageId::new(0), search)?;
+    if is_runtime {
+        let data = source.read_all().map_err(Error::debug_info)?;
+        let info = super::load_bytes(path, &data, ModuleImageId::new(0), search)?;
         let incomplete = match info.image.debug_information() {
             crate::DebugInformation::Incomplete { reason }
                 if info.image.locals_left_out().as_deref() != Some(&*reason) =>
@@ -446,23 +270,16 @@ fn symbolize_bytes_with_cache(
         return Ok(SymbolizedModule { lines, incomplete });
     }
 
-    let super::super::separate::Search {
-        found: separate,
-        rejected,
-    } = search.find(path, &object);
-    let supplementary = separate.as_ref().map_or_else(
-        || search.supplementary(path, &object),
-        |file| {
-            object::File::parse(file.data.as_slice()).map_or(super::Supplementary::None, |debug| {
-                search.supplementary(&file.path, &debug)
-            })
-        },
-    );
-
     let sym_key = cache.map(|_| {
+        let digest = precomputed_digest.unwrap_or_else(|| match source {
+            ElfSource::Bytes(data) => twox_hash::XxHash3_128::oneshot(data).to_le_bytes(),
+            ElfSource::File(file, len) => {
+                super::super::elf_file::streaming_digest(file, len).unwrap_or([0; 16])
+            }
+        });
         symbol_cache_key(
             path,
-            data,
+            &digest,
             separate.as_ref(),
             rejected.as_ref(),
             &supplementary,
@@ -476,8 +293,8 @@ fn symbolize_bytes_with_cache(
     let mut miss_pcs = Vec::new();
     if let Some(ref cached) = cached_symbols {
         for &pc in &pcs {
-            if let Some(lines) = cached.get(&pc) {
-                cached_hits.insert(pc, lines.clone());
+            if let Some(lines) = cached.get(pc) {
+                cached_hits.insert(pc, lines.to_vec());
             } else {
                 miss_pcs.push(pc);
             }
@@ -492,7 +309,7 @@ fn symbolize_bytes_with_cache(
         miss_pcs = pcs;
     }
 
-    if let Some(cache) = cache
+    if let (Some(cache), ElfSource::Bytes(data)) = (cache, source)
         && let Some(mut hit) = try_cached_symbolize(
             cache,
             path,
@@ -508,82 +325,125 @@ fn symbolize_bytes_with_cache(
     }
 
     let pcs = miss_pcs;
-    let endian = if object.is_little_endian() {
-        RunTimeEndian::Little
-    } else {
-        RunTimeEndian::Big
-    };
-
-    let (
-        dwarf_object,
-        LoadedDwarf {
-            metadata: function_metadata,
-            line_tables,
-            files,
-            split_incomplete,
-            used_split_dwo,
-        },
-        fallback_note,
-    ) = load_dwarf_with_fallback(
+    let expand_for_cache = cache.is_some();
+    let (used_separate, loaded, fallback_note) = load_dwarf_with_fallback(
         path,
-        &object,
+        source,
+        has_debug_info,
+        &exec_ranges,
         separate.as_ref(),
         rejected.as_ref(),
         &supplementary,
         endian,
         limits,
         &pcs,
+        expand_for_cache,
     );
+    let dwarf_object = used_separate
+        .then(|| {
+            separate
+                .as_ref()
+                .and_then(|sep| parse_object(sep.data.as_slice()).ok())
+        })
+        .flatten();
+
+    match source {
+        ElfSource::Bytes(data) => {
+            let object = parse_object(data).map_err(Error::debug_info)?;
+            Ok(finish_symbolize(
+                path,
+                &object,
+                source,
+                dwarf_object.as_ref(),
+                loaded,
+                fallback_note,
+                existing,
+                limits,
+                &pcs,
+                cache,
+                sym_key,
+                cached_symbols,
+                cached_hits,
+            ))
+        }
+        ElfSource::File(file, len) => {
+            let elf_cache = super::super::elf_file::read_cache(file, len);
+            let object = parse_object_ref(&elf_cache, len).map_err(Error::debug_info)?;
+            Ok(finish_symbolize(
+                path,
+                &object,
+                source,
+                dwarf_object.as_ref(),
+                loaded,
+                fallback_note,
+                existing,
+                limits,
+                &pcs,
+                cache,
+                sym_key,
+                cached_symbols,
+                cached_hits,
+            ))
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "finishes ELF symbol fallback, inline chain assembly, and interval caching for any ReadRef"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves line rows, inline chains, lazy unwind fallback, and cache intervals"
+)]
+fn finish_symbolize<'data, R: object::ReadRef<'data>>(
+    path: &Path,
+    object: &object::File<'data, R>,
+    source: ElfSource<'_>,
+    dwarf_object: Option<&object::File<'_>>,
+    loaded: LoadedDwarf,
+    fallback_note: Option<Arc<str>>,
+    existing: Option<&ModuleImage>,
+    limits: LoadLimits,
+    pcs: &[ImageAddress],
+    cache: Option<&crate::cache::ImageCache>,
+    sym_key: Option<crate::cache::Key>,
+    cached_symbols: Option<crate::cache::symbols::SymbolCacheData>,
+    cached_hits: BTreeMap<ImageAddress, Vec<OwnedLine>>,
+) -> SymbolizedModule {
+    let LoadedDwarf {
+        metadata: function_metadata,
+        mut line_tables,
+        files,
+        split_incomplete,
+        used_split_dwo,
+    } = loaded;
     let incomplete = fallback_note.or(split_incomplete);
 
-    // When no collection-time `ModuleImage` is supplied, load unwind tables
-    // first so zero-size ELF symbols get identical extents and unnamed PCs use
-    // O(log N) FDE/proved lookup.
-    let owned_unwind = if existing.is_none() {
-        target_description(&object)
-            .and_then(|target| {
-                load_unwind_info(
-                    &object,
-                    dwarf_object.as_ref(),
-                    target,
-                    Vec::new(),
-                    None,
-                    limits.most_decompressed,
-                    true,
-                )
-            })
-            .ok()
-    } else {
-        None
-    };
-
-    let owned_symbols = if existing.is_none() {
-        let unwind_ranges = owned_unwind
-            .as_ref()
-            .map_or_else(Vec::new, crate::image::unwind::Unwind::function_ranges);
-        let mut syms =
-            super::super::elf::load_symbols(&object, dwarf_object.as_ref(), &unwind_ranges).symbols;
-        syms.sort_by_key(|symbol| {
-            symbol
-                .extent
-                .map_or(u64::MAX, |extent| extent.range.start.get())
-        });
-        Some(syms)
-    } else {
-        None
-    };
-
-    // Clip line ranges at ELF function starts (identical to model::seal).
-    let mut line_tables = line_tables;
+    // Clip line ranges at ELF function starts (identical to model::seal),
+    // scanning only the address span covered by matched line ranges when
+    // no collection-time `ModuleImage` was provided.
     if !line_tables.ranges.is_empty() {
         let mut starts = existing.map_or_else(
             || {
-                owned_symbols.as_ref().map_or_else(Vec::new, |syms| {
-                    syms.iter()
-                        .filter(|sym| sym.kind == SymbolKind::Function && sym.extent.is_some())
-                        .map(|sym| sym.address)
-                        .collect()
-                })
+                let min_addr = line_tables
+                    .ranges
+                    .iter()
+                    .map(|r| r.start.get())
+                    .min()
+                    .unwrap_or(0);
+                let max_addr = line_tables
+                    .ranges
+                    .iter()
+                    .map(|r| r.end.get())
+                    .max()
+                    .unwrap_or(0);
+                super::super::elf::function_starts_in_range(
+                    object,
+                    dwarf_object,
+                    min_addr,
+                    max_addr,
+                )
             },
             |image| {
                 image
@@ -605,7 +465,7 @@ fn symbolize_bytes_with_cache(
         let end = range.end.get();
         let row = range.row.get();
         for slot in best_line_row
-            .get_mut(pcs_in_range(&pcs, start, end))
+            .get_mut(pcs_in_range(pcs, start, end))
             .into_iter()
             .flatten()
         {
@@ -619,7 +479,7 @@ fn symbolize_bytes_with_cache(
     if let Some(meta) = &function_metadata {
         for ci in &meta.code_instances {
             for range in ci.ranges.iter() {
-                let slice = pcs_in_range(&pcs, range.start.get(), range.end.get());
+                let slice = pcs_in_range(pcs, range.start.get(), range.end.get());
                 if slice.is_empty() {
                     continue;
                 }
@@ -642,10 +502,88 @@ fn symbolize_bytes_with_cache(
         }
     }
 
+    // Lazily load unwind tables only if a zero-size ELF symbol or an unnamed
+    // PC actually requires unwind extents.
+    let owned_unwind_cell: std::cell::OnceCell<Option<crate::image::unwind::Unwind>> =
+        std::cell::OnceCell::new();
+    let get_owned_unwind = || -> Option<&crate::image::unwind::Unwind> {
+        owned_unwind_cell
+            .get_or_init(|| {
+                #[cfg(test)]
+                TEST_LAZY_UNWIND_LOADS.with(|c| c.set(c.get() + 1));
+                let full_bytes = source.read_all().ok()?;
+                let full_obj = parse_object(&full_bytes).ok()?;
+                target_description(&full_obj)
+                    .and_then(|target| {
+                        load_unwind_info(
+                            &full_obj,
+                            dwarf_object,
+                            target,
+                            Vec::new(),
+                            None,
+                            limits.most_decompressed,
+                            true,
+                        )
+                    })
+                    .ok()
+            })
+            .as_ref()
+    };
+
+    // Only scan ELF symbols for PCs that lack a DWARF physical function or
+    // whose DWARF function lacks a linkage name (needed for scope qualification).
+    let owned_symbols = if existing.is_none() {
+        let elf_need_pcs: Vec<ImageAddress> = pcs
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, &pc)| {
+                let needs = physical_ci
+                    .get(idx)
+                    .copied()
+                    .flatten()
+                    .and_then(|ci_id| {
+                        function_metadata
+                            .as_ref()?
+                            .code_instances
+                            .get(ci_id.index())
+                    })
+                    .and_then(|ci| {
+                        function_metadata
+                            .as_ref()?
+                            .functions
+                            .get(ci.function.index())
+                    })
+                    .is_none_or(|func| func.linkage_name.is_none());
+                needs.then_some(pc)
+            })
+            .collect();
+        if elf_need_pcs.is_empty() {
+            None
+        } else {
+            let mut syms = super::super::elf::load_symbols_for_pcs(
+                object,
+                dwarf_object,
+                &elf_need_pcs,
+                || {
+                    get_owned_unwind()
+                        .map_or_else(Vec::new, crate::image::unwind::Unwind::function_ranges)
+                },
+            );
+            syms.sort_by_key(|symbol| {
+                symbol
+                    .extent
+                    .map_or(u64::MAX, |extent| extent.range.start.get())
+            });
+            Some(syms)
+        }
+    } else {
+        None
+    };
+
     // Prepare ELF symbol lookup per PC when `existing` is None.
     let owned_sym_at: Vec<Option<&SymbolInfo>> = owned_symbols.as_ref().map_or_else(
         || vec![None; pcs.len()],
-        |syms| resolve_elf_symbols_for_pcs(syms, &pcs),
+        |syms| resolve_elf_symbols_for_pcs(syms, pcs),
     );
 
     let file_paths = files.paths();
@@ -808,12 +746,12 @@ fn symbolize_bytes_with_cache(
         } else {
             let unnamed_start = existing.map_or_else(
                 || {
-                    owned_unwind.as_ref().and_then(|unwind| {
+                    get_owned_unwind().and_then(|unwind| {
                         unwind_function_start(unwind, pc).or_else(|| {
                             #[cfg(target_arch = "x86_64")]
                             {
                                 super::lazy_unwind::prove_function_start_in_object(
-                                    &object,
+                                    object,
                                     unwind.eh_frame_index.lookup(),
                                     unwind.debug_frame_index.lookup(),
                                     pc,
@@ -836,7 +774,7 @@ fn symbolize_bytes_with_cache(
                             #[cfg(target_arch = "x86_64")]
                             {
                                 super::lazy_unwind::prove_function_start_in_object(
-                                    &object,
+                                    object,
                                     view.eh_frame_index(),
                                     view.debug_frame_index(),
                                     pc,
@@ -868,8 +806,18 @@ fn symbolize_bytes_with_cache(
         && !used_split_dwo
         && let (Some(cache), Some(key)) = (cache, sym_key)
     {
-        let merged =
-            crate::cache::symbols::merge_capped(cached_symbols.unwrap_or_default(), &lines_by_pc);
+        let fresh = super::symbolize_intervals::build_cache_intervals(
+            object,
+            dwarf_object,
+            existing,
+            function_metadata.as_ref(),
+            &line_tables,
+            &physical_ci,
+            &lines_by_pc,
+            &file_path,
+            &get_owned_unwind,
+        );
+        let merged = crate::cache::symbols::merge_capped(cached_symbols.unwrap_or_default(), fresh);
         if let Err(error) = cache.put_symbols(key, &merged) {
             crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
         }
@@ -877,10 +825,10 @@ fn symbolize_bytes_with_cache(
 
     lines_by_pc.extend(cached_hits);
 
-    Ok(SymbolizedModule {
+    SymbolizedModule {
         lines: lines_by_pc,
         incomplete,
-    })
+    }
 }
 
 fn unwind_function_start(unwind: &crate::image::unwind::Unwind, pc: ImageAddress) -> Option<u64> {
@@ -923,40 +871,56 @@ struct LoadedDwarf {
     clippy::too_many_arguments,
     reason = "mirrors read_debug_info separate/supplementary fallback rules for lazy symbolication"
 )]
-fn load_dwarf_with_fallback<'data>(
+fn load_dwarf_with_fallback(
     path: &Path,
-    object: &object::File<'data>,
-    separate: Option<&'data super::super::separate::DebugFile>,
+    source: ElfSource<'_>,
+    own_has_debug_info: bool,
+    exec_ranges: &[crate::AddressRange<ImageAddress>],
+    separate: Option<&super::super::separate::DebugFile>,
     rejected: Option<&(super::super::separate::DebugFile, String)>,
     supplementary: &super::Supplementary,
     endian: RunTimeEndian,
     limits: LoadLimits,
     pcs: &[ImageAddress],
-) -> (Option<object::File<'data>>, LoadedDwarf, Option<Arc<str>>) {
+    expand_for_cache: bool,
+) -> (bool, LoadedDwarf, Option<Arc<str>>) {
     let rejected_note = || {
         rejected
             .map(|(file, reason)| Arc::<str>::from(format!("{}: {reason}", file.path.display())))
     };
     let empty = LoadedDwarf::default;
 
-    let try_dwarf = |dwarf_elf: &object::File<'data>,
+    let try_dwarf = |dwarf_source: ElfSource<'_>,
+                     has_info: bool,
                      sup: &super::Supplementary|
      -> std::result::Result<LoadedDwarf, DwarfError> {
-        if dwarf_elf.section_by_name(".debug_info").is_none() {
+        if !has_info {
             return Ok(empty());
         }
-        load_matched_dwarf(path, object, dwarf_elf, sup, endian, limits, pcs)
+        load_matched_dwarf(
+            path,
+            dwarf_source,
+            exec_ranges,
+            sup,
+            endian,
+            limits,
+            pcs,
+            expand_for_cache,
+        )
     };
 
-    let try_own = |note: Option<Arc<str>>, sup: &super::Supplementary| match try_dwarf(object, sup)
-    {
-        Ok(loaded) => (None, loaded, note),
-        Err(error) => (None, empty(), Some(Arc::<str>::from(error.to_string()))),
+    let try_own = |note: Option<Arc<str>>, sup: &super::Supplementary| match try_dwarf(
+        source,
+        own_has_debug_info,
+        sup,
+    ) {
+        Ok(loaded) => (false, loaded, note),
+        Err(error) => (false, empty(), Some(Arc::<str>::from(error.to_string()))),
     };
 
     match (separate, supplementary) {
         (None, super::Supplementary::Missing(reason)) => {
-            (None, empty(), Some(Arc::<str>::from(reason.as_str())))
+            (false, empty(), Some(Arc::<str>::from(reason.as_str())))
         }
         (None, sup) => try_own(rejected_note(), sup),
         (Some(sep), super::Supplementary::Missing(reason)) => {
@@ -964,13 +928,17 @@ fn load_dwarf_with_fallback<'data>(
             try_own(Some(note), &super::Supplementary::None)
         }
         (Some(sep), sup) => match parse_object(sep.data.as_slice()) {
-            Ok(sep_obj) => match try_dwarf(&sep_obj, sup) {
-                Ok(loaded) => (Some(sep_obj), loaded, None),
-                Err(error) => {
-                    let note = Arc::<str>::from(format!("{}: {error}", sep.path.display()));
-                    try_own(Some(note), &super::Supplementary::None)
+            Ok(sep_obj) => {
+                let sep_has_info = sep_obj.section_by_name(".debug_info").is_some();
+                drop(sep_obj);
+                match try_dwarf(ElfSource::Bytes(sep.data.as_slice()), sep_has_info, sup) {
+                    Ok(loaded) => (true, loaded, None),
+                    Err(error) => {
+                        let note = Arc::<str>::from(format!("{}: {error}", sep.path.display()));
+                        try_own(Some(note), &super::Supplementary::None)
+                    }
                 }
-            },
+            }
             Err(error) => {
                 let note = Arc::<str>::from(format!("{}: {error}", sep.path.display()));
                 try_own(Some(note), &super::Supplementary::None)
@@ -980,79 +948,169 @@ fn load_dwarf_with_fallback<'data>(
 }
 
 #[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors load_dwarf_with_fallback inputs including cache expansion flag"
+)]
+#[expect(
     clippy::too_many_lines,
     reason = "staged section decompression, CU filtering, targeted cross-CU BFS, and per-CU loading"
 )]
-fn load_matched_dwarf<'data>(
+fn load_matched_dwarf(
     program: &Path,
-    object: &object::File<'data>,
-    dwarf_elf: &object::File<'data>,
+    dwarf_source: ElfSource<'_>,
+    exec_ranges: &[crate::AddressRange<ImageAddress>],
     supplementary: &super::Supplementary,
     endian: RunTimeEndian,
     limits: LoadLimits,
     pcs: &[ImageAddress],
+    expand_for_cache: bool,
 ) -> std::result::Result<LoadedDwarf, DwarfError> {
-    let (mut section_map, aranges) = load_filter_sections(dwarf_elf, limits)?;
-    let filter_sections = DwarfSections::load(|id| {
-        Ok::<_, DwarfError>(
-            section_map
-                .get(&id)
-                .map_or(Cow::Borrowed(&[][..]), |cow| Cow::Borrowed(cow.as_ref())),
-        )
-    })?;
-    let mut filter_dwarf = filter_sections.borrow(|section| EndianSlice::new(section, endian));
-    filter_dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
-
-    let mut all_headers = Vec::new();
-    let mut next = 0;
-    let mut unit_headers = filter_dwarf.units();
-    while let Some(header) = unit_headers.next().map_err(|error| {
-        DwarfError::from(error).within(|| format!("the unit header at .debug_info+{next:#x}"))
-    })? {
-        next = unit_end(&header);
-        all_headers.push(header);
-    }
-
-    if all_headers.is_empty() {
+    let gdb_index = dwarf_source
+        .load_gdb_index(limits)
+        .ok()
+        .flatten()
+        .and_then(|bytes| parse_gdb_index_matches(&bytes, pcs));
+    if let Some(ref matched) = gdb_index
+        && matched.matched_cu_offsets.is_empty()
+    {
         return Ok(LoadedDwarf::default());
     }
 
-    let (aranges_covered, aranges_hits) = scan_aranges(&aranges, endian, pcs);
+    let mut info_prefix = gdb_index.as_ref().map(|m| m.max_cu_end);
+    let mut gdb_matched = gdb_index.map(|m| m.matched_cu_offsets);
 
-    // Parallel root-DIE range scan for all CUs not covered by `.debug_aranges`.
-    // On a malformed CU header/range list, conservatively include the CU so
-    // valid CUs in the same module are never dropped.
-    let matched_flags: Vec<bool> = all_headers
-        .par_iter()
-        .map(|header| {
-            let offset = header.debug_info_offset().map_or(usize::MAX, |off| off.0);
-            if aranges_hits.contains(&offset) {
-                return true;
+    let (mut section_map, plan) = loop {
+        let (section_map, aranges) = match dwarf_source.load_filter_sections(info_prefix, limits) {
+            Ok(loaded) => loaded,
+            Err(_) if info_prefix.is_some() => {
+                info_prefix = None;
+                gdb_matched = None;
+                continue;
             }
-            if aranges_covered.contains(&offset) {
-                return false;
+            Err(error) => return Err(error),
+        };
+        let filter_sections = DwarfSections::load(|id| {
+            Ok::<_, DwarfError>(
+                section_map
+                    .get(&id)
+                    .map_or(Cow::Borrowed(&[][..]), |cow| Cow::Borrowed(cow.as_ref())),
+            )
+        })?;
+        let mut filter_dwarf = filter_sections.borrow(|section| EndianSlice::new(section, endian));
+        filter_dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
+
+        let mut all_headers = Vec::new();
+        let mut next = 0;
+        let mut unit_headers = filter_dwarf.units();
+        let mut header_err = None;
+        while match unit_headers.next() {
+            Ok(Some(header)) => {
+                next = unit_end(&header);
+                all_headers.push(header);
+                true
             }
-            cu_header_matches_pcs(&filter_dwarf, header, pcs).unwrap_or(true)
-        })
-        .collect();
+            Ok(None) => false,
+            Err(error) => {
+                header_err = Some(
+                    DwarfError::from(error)
+                        .within(|| format!("the unit header at .debug_info+{next:#x}")),
+                );
+                false
+            }
+        } {}
+        if let Some(error) = header_err {
+            if info_prefix.is_some() {
+                info_prefix = None;
+                gdb_matched = None;
+                continue;
+            }
+            return Err(error);
+        }
 
-    let wave0_indices: BTreeSet<usize> = matched_flags
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, hit)| hit.then_some(i))
-        .collect();
-    if wave0_indices.is_empty() {
-        return Ok(LoadedDwarf::default());
-    }
-    drop(filter_dwarf);
-    drop(filter_sections);
-    drop(aranges);
+        if all_headers.is_empty() {
+            if info_prefix.is_some() {
+                info_prefix = None;
+                gdb_matched = None;
+                continue;
+            }
+            return Ok(LoadedDwarf::default());
+        }
 
-    // Only decompress `.debug_str`, `.debug_str_offsets`, `.debug_line`, and
-    // `.debug_line_str` once at least one CU actually matches `pcs`.
-    let detail_map = load_section_subset(dwarf_elf, DETAIL_SECTIONS, limits)?;
+        let wave0_indices: BTreeSet<usize> = gdb_matched.as_ref().map_or_else(
+            || {
+                let (aranges_covered, aranges_hits) = scan_aranges(&aranges, endian, pcs);
+
+                // Parallel root-DIE range scan for all CUs not covered by `.debug_aranges`.
+                // On a malformed CU header/range list, conservatively include the CU so
+                // valid CUs in the same module are never dropped.
+                let matched_flags: Vec<bool> = all_headers
+                    .par_iter()
+                    .map(|header| {
+                        let offset = header.debug_info_offset().map_or(usize::MAX, |off| off.0);
+                        if aranges_hits.contains(&offset) {
+                            return true;
+                        }
+                        if aranges_covered.contains(&offset) {
+                            return false;
+                        }
+                        cu_header_matches_pcs(&filter_dwarf, header, pcs).unwrap_or(true)
+                    })
+                    .collect();
+
+                matched_flags
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, hit)| hit.then_some(i))
+                    .collect()
+            },
+            |offsets| {
+                all_headers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, header)| {
+                        let off = header.debug_info_offset()?.0;
+                        offsets.contains(&off).then_some(i)
+                    })
+                    .collect()
+            },
+        );
+
+        if wave0_indices.is_empty() {
+            if info_prefix.is_some() {
+                info_prefix = None;
+                gdb_matched = None;
+                continue;
+            }
+            return Ok(LoadedDwarf::default());
+        }
+
+        let plan = plan_matched_units(
+            &filter_dwarf,
+            &all_headers,
+            wave0_indices,
+            pcs,
+            info_prefix.is_some(),
+        )?;
+        drop(filter_dwarf);
+        drop(filter_sections);
+        drop(aranges);
+
+        if plan.needs_full_debug_info && info_prefix.is_some() {
+            info_prefix = None;
+            continue;
+        }
+        break (section_map, plan);
+    };
+
+    // Only decompress `.debug_str`, `.debug_str_offsets`, `.debug_line_str`,
+    // and the needed prefix of `.debug_line` once matched CUs are finalized.
+    let detail_map = dwarf_source.load_detail_sections(
+        plan.max_stmt_list,
+        endian == RunTimeEndian::Little,
+        limits,
+    )?;
     section_map.extend(detail_map);
-    let sections: Sections<'data> = DwarfSections::load(|id| {
+    let sections: Sections<'_> = DwarfSections::load(|id| {
         Ok::<_, DwarfError>(section_map.remove(&id).unwrap_or(Cow::Borrowed(&[])))
     })?;
 
@@ -1065,8 +1123,20 @@ fn load_matched_dwarf<'data>(
         all_headers.push(header);
     }
 
-    let (loaded_pairs, primary_units, needs_supplementary) =
-        select_matched_units(&raw_dwarf, &all_headers, wave0_indices, pcs)?;
+    let loaded_pairs: Vec<(usize, gimli::Unit<Reader<'_>>)> = first_error(
+        plan.selected_indices
+            .into_par_iter()
+            .filter_map(|idx| all_headers.get(idx).map(|&h| (idx, h)))
+            .map(|(idx, header)| {
+                let unit = raw_dwarf.unit(header).map_err(|error| {
+                    DwarfError::from(error).within(|| unit_failure(&raw_dwarf, &header))
+                })?;
+                Ok::<_, DwarfError>((idx, unit))
+            })
+            .collect(),
+    )?;
+    let primary_units = plan.primary_units;
+    let needs_supplementary = plan.needs_supplementary;
 
     let mut primary_positions = BTreeSet::new();
     let mut units: Vec<gimli::Unit<Reader<'_>>> = Vec::with_capacity(loaded_pairs.len());
@@ -1087,7 +1157,12 @@ fn load_matched_dwarf<'data>(
     let sup_sections = sup_object
         .as_ref()
         .map(|sup| {
-            if sup.is_little_endian() != object.is_little_endian() {
+            let sup_endian = if sup.is_little_endian() {
+                RunTimeEndian::Little
+            } else {
+                RunTimeEndian::Big
+            };
+            if sup_endian != endian {
                 return Err(DwarfError::Supplementary(
                     "its dwz supplementary file has another byte order".to_owned(),
                 ));
@@ -1123,7 +1198,7 @@ fn load_matched_dwarf<'data>(
     let catalog = UnitCatalog {
         type_signatures: std::collections::HashMap::default(),
         units,
-        code: CodeRanges(super::super::elf::executable_ranges(object)),
+        code: CodeRanges(exec_ranges.to_vec()),
     };
 
     let split_incomplete = super::split_units(&dwarf, &catalog)?;
@@ -1136,10 +1211,11 @@ fn load_matched_dwarf<'data>(
                 None,
                 &mut files,
                 true,
-                Some((pcs, &primary_positions)),
+                Some((pcs, &primary_positions, expand_for_cache)),
             )
         },
         || {
+            let line_pc_filter = (!expand_for_cache).then_some(pcs);
             catalog
                 .units
                 .par_iter()
@@ -1154,7 +1230,7 @@ fn load_matched_dwarf<'data>(
                         unit,
                         program,
                         &catalog.code,
-                        Some(pcs),
+                        line_pc_filter,
                         &mut unit_files,
                         &mut tables,
                     )
@@ -1192,7 +1268,7 @@ fn load_matched_dwarf<'data>(
     })
 }
 
-fn unique_inline_chain(
+pub(super) fn unique_inline_chain(
     meta: &FunctionMetadata,
     candidates: &[CodeInstanceId],
     address: ImageAddress,
@@ -1244,7 +1320,7 @@ fn unique_inline_chain(
         .map(|[only]| only)
 }
 
-fn resolve_elf_symbols_for_pcs<'a>(
+pub(super) fn resolve_elf_symbols_for_pcs<'a>(
     symbols: &'a [SymbolInfo],
     pcs: &[ImageAddress],
 ) -> Vec<Option<&'a SymbolInfo>> {
@@ -1285,7 +1361,7 @@ fn resolve_elf_symbols_for_pcs<'a>(
     best
 }
 
-fn resolve_physical_name(function: &FunctionInfo, elf_name: Option<&str>) -> Arc<str> {
+pub(super) fn resolve_physical_name(function: &FunctionInfo, elf_name: Option<&str>) -> Arc<str> {
     if function.linkage_name.is_none()
         && let Some(named) = elf_name.and_then(crate::demangle::qualified_name)
         && named
@@ -1297,7 +1373,7 @@ fn resolve_physical_name(function: &FunctionInfo, elf_name: Option<&str>) -> Arc
     resolve_qualified(function)
 }
 
-fn resolve_qualified(function: &FunctionInfo) -> Arc<str> {
+pub(super) fn resolve_qualified(function: &FunctionInfo) -> Arc<str> {
     function
         .linkage_name
         .as_deref()
@@ -1305,7 +1381,7 @@ fn resolve_qualified(function: &FunctionInfo) -> Arc<str> {
         .map_or_else(|| function.name.clone(), Arc::from)
 }
 
-fn make_owned_line(
+pub(super) fn make_owned_line(
     function: Arc<str>,
     role: CodeRole,
     declaration: Option<&SourceLocation>,
@@ -1576,18 +1652,143 @@ mod tests {
             .expect("expected all");
         assert_eq!(partial.lines, expected_all.lines);
 
+        let digest = twox_hash::XxHash3_128::oneshot(&bytes).to_le_bytes();
         let key = symbol_cache_key(
             &path,
-            &bytes,
+            &digest,
             None,
             None,
             &super::super::Supplementary::None,
         );
         let stored = cache.get_symbols(key).expect("updated cache");
-        for pc in all_four {
-            assert!(stored.contains_key(pc), "missing merged pc {pc:?}");
+        for &pc in all_four {
+            assert!(stored.get(pc).is_some(), "missing merged pc {pc:?}");
         }
 
+        // Interval caching: symbolizing just the first byte of `main` caches every
+        // subsequent instruction address in `main` with 100% parity to ModuleImage::locate.
+        let main_ext = full
+            .image
+            .symbols()
+            .find(|sym| sym.name() == "main")
+            .and_then(crate::image::symbols::Symbol::extent)
+            .expect("main extent");
+        assert!(main_ext.range.end.get() > main_ext.range.start.get() + 8);
+        let _ = symbolize_bytes_with_cache(
+            &path,
+            &bytes,
+            &[main_ext.range.start],
+            None,
+            &s,
+            Some(&cache),
+        )
+        .expect("populate main intervals");
+        let after_main = cache.get_symbols(key).expect("cache with main intervals");
+        for offset in 0..(main_ext.range.end.get() - main_ext.range.start.get()).min(64) {
+            let pc = ImageAddress::new(main_ext.range.start.get() + offset);
+            let cached = after_main
+                .get(pc)
+                .unwrap_or_else(|| panic!("expected interval hit at main+{offset:#x}"));
+            let expected = crate::profiler::symbolize_lines(&full.image, pc);
+            assert_eq!(
+                cached,
+                expected.as_slice(),
+                "interval cache mismatch at main+{offset:#x}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lazy_symbolize_skips_unwind_load_when_dwarf_covers_pcs() {
+        let path = fixture("profile-stacks-gcc-o0");
+        let bytes = std::fs::read(&path).expect("fixture");
+        let s = search(&[]);
+        let full =
+            super::super::load_bytes(&path, &bytes, ModuleImageId::new(0), &s).expect("full image");
+
+        // Pick PCs inside real DWARF-described functions (e.g. `main`).
+        let pcs: Vec<ImageAddress> = full
+            .image
+            .symbols()
+            .filter(|sym| sym.name() == "main")
+            .filter_map(|sym| sym.extent().map(|ext| ext.range.start))
+            .collect();
+        assert!(!pcs.is_empty(), "fixture should contain main");
+
+        let before = TEST_LAZY_UNWIND_LOADS.with(std::cell::Cell::get);
+        let symbolized =
+            symbolize_bytes_with_cache(&path, &bytes, &pcs, None, &s, None).expect("symbolize");
+        let after = TEST_LAZY_UNWIND_LOADS.with(std::cell::Cell::get);
+        assert_eq!(
+            after, before,
+            "DWARF-covered PCs must not trigger eager load_unwind_info"
+        );
+        assert!(
+            symbolized
+                .lines
+                .get(&pcs[0])
+                .is_some_and(|lines| lines.iter().any(|l| l.input().function == "main"))
+        );
+    }
+
+    #[test]
+    fn symbolize_file_matches_symbolize_bytes_and_shares_cache() {
+        let path = fixture("profile-stacks-gcc-o0");
+        let bytes = std::fs::read(&path).expect("fixture");
+        let (file, len) = super::super::super::elf_file::open_checked(&path).expect("open");
+        let digest = super::super::super::elf_file::streaming_digest(&file, len).expect("digest");
+        let s = search(&[]);
+        let full =
+            super::super::load_bytes(&path, &bytes, ModuleImageId::new(0), &s).expect("full image");
+
+        let pcs: Vec<ImageAddress> = full
+            .image
+            .symbols()
+            .filter_map(|sym| sym.extent().map(|ext| ext.range.start))
+            .take(8)
+            .collect();
+        assert!(!pcs.is_empty());
+
+        let from_bytes =
+            symbolize_bytes_with_cache(&path, &bytes, &pcs, None, &s, None).expect("bytes");
+        let from_file = symbolize_source_with_cache(
+            &path,
+            ElfSource::File(&file, len),
+            Some(digest),
+            &pcs,
+            None,
+            &s,
+            None,
+        )
+        .expect("file");
+        assert_eq!(from_file.lines, from_bytes.lines);
+        assert_eq!(from_file.incomplete, from_bytes.incomplete);
+
+        // Cache populated via `symbolize_file` hits cleanly via `symbolize_bytes` and vice versa.
+        let dir = std::env::temp_dir().join(format!(
+            "microscope-symfile-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let cache = crate::cache::ImageCache::open(&dir, 64 << 20).expect("open cache");
+        let warm_file = symbolize_source_with_cache(
+            &path,
+            ElfSource::File(&file, len),
+            Some(digest),
+            &pcs,
+            None,
+            &s,
+            Some(&cache),
+        )
+        .expect("populate via file");
+        let warm_bytes =
+            symbolize_bytes_with_cache(&path, &bytes, &pcs, None, &s, Some(&cache)).expect("hit");
+        assert_eq!(warm_file.lines, warm_bytes.lines);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -114,7 +114,11 @@ impl DebugFileSearch {
         }
     }
 
-    pub fn find(&self, path: &Path, object: &object::File<'_>) -> Search {
+    pub fn find<'data, R: object::ReadRef<'data>>(
+        &self,
+        path: &Path,
+        object: &object::File<'data, R>,
+    ) -> Search {
         if has_dwarf(object) {
             return Search::default();
         }
@@ -165,10 +169,10 @@ impl DebugFileSearch {
             .or_else(|| self.download(build_id, describes))
     }
 
-    fn find_named(
+    fn find_named<'data, R: object::ReadRef<'data>>(
         &self,
         path: &Path,
-        object: &object::File<'_>,
+        object: &object::File<'data, R>,
         build_id: Option<&[u8]>,
         consider: impl Fn(&Path, Option<u32>) -> Option<DebugFile>,
     ) -> Option<DebugFile> {
@@ -218,7 +222,11 @@ impl DebugFileSearch {
         None
     }
 
-    pub fn supplementary(&self, path: &Path, object: &object::File<'_>) -> Supplementary {
+    pub fn supplementary<'data, R: object::ReadRef<'data>>(
+        &self,
+        path: &Path,
+        object: &object::File<'data, R>,
+    ) -> Supplementary {
         let link = match supplementary_link(object) {
             Ok(Some(link)) => link,
             Ok(None) => return Supplementary::None,
@@ -496,8 +504,8 @@ fn read_if(path: &Path, describes: impl Fn(&[u8]) -> bool) -> Option<DebugFile> 
     })
 }
 
-fn mismatch(
-    object: &object::File<'_>,
+fn mismatch<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     data: &[u8],
     build_id: Option<&[u8]>,
     checksum: Option<u32>,
@@ -539,7 +547,9 @@ struct SupplementaryLink {
     standard: bool,
 }
 
-fn supplementary_link(object: &object::File<'_>) -> Result<Option<SupplementaryLink>, String> {
+fn supplementary_link<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> Result<Option<SupplementaryLink>, String> {
     if let Some((name, id)) = object
         .gnu_debugaltlink()
         .map_err(|error| error.to_string())?
@@ -568,7 +578,9 @@ struct DebugSup {
     checksum: Vec<u8>,
 }
 
-fn debug_sup(object: &object::File<'_>) -> Result<Option<DebugSup>, String> {
+fn debug_sup<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> Result<Option<DebugSup>, String> {
     use gimli::Reader as _;
 
     let Some(section) = object
@@ -618,7 +630,11 @@ fn debug_sup(object: &object::File<'_>) -> Result<Option<DebugSup>, String> {
     }))
 }
 
-fn supplementary_file_of(object: &object::File<'_>, data: &[u8], link: &SupplementaryLink) -> bool {
+fn supplementary_file_of<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    data: &[u8],
+    link: &SupplementaryLink,
+) -> bool {
     let Ok(candidate) = object::File::parse(data) else {
         return false;
     };
@@ -639,11 +655,12 @@ fn supplementary_file_of(object: &object::File<'_>, data: &[u8], link: &Suppleme
             .is_some_and(|sup| sup.supplementary && sup.checksum == link.id)
 }
 
-pub fn has_dwarf(object: &object::File<'_>) -> bool {
+pub fn has_dwarf<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) -> bool {
     object
         .section_by_name(".debug_info")
-        .and_then(|section| section.data().ok())
-        .is_some_and(|data| !data.is_empty())
+        .is_some_and(|section| {
+            section.kind() != object::SectionKind::UninitializedData && section.size() > 0
+        })
 }
 
 fn hex(bytes: &[u8]) -> String {
