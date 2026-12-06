@@ -23,7 +23,7 @@
         overlays = [ rust-overlay.overlays.default ];
       };
       jsPkgs = import nixpkgs-js { inherit system; };
-      rustWith = targets: pkgs.rust-bin.nightly."2026-07-11".default.override {
+      rustWith = targets: pkgs.rust-bin.nightly."2026-07-11".minimal.override {
         extensions = [ "clippy" "miri" "rust-src" "rustfmt" ];
         inherit targets;
       };
