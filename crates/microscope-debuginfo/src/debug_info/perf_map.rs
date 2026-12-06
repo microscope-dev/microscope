@@ -264,7 +264,11 @@ fn symbols(functions: &BTreeMap<u64, &Jitted>) -> Vec<SymbolInfo> {
                     provenance: SymbolExtentProvenance::Declared,
                 }),
                 storage: None,
-                role: CodeRole::Ordinary,
+                role: if function.entry.name.starts_with("JS:") {
+                    CodeRole::Interpreter
+                } else {
+                    CodeRole::Ordinary
+                },
             }
         })
         .collect()
