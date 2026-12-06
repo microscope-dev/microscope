@@ -8,7 +8,7 @@ We practice Kaizen in our development processes and are always on the lookout to
 
 Always work in the repository’s Nix development environment. Enter it with `./scripts/dev.sh` from the repo root. All tools are pinned via the nix flake.
 
-After any change to the dev shell, such as `flake.nix`, `flake.lock`, `bench/corpus/`, or the tokio fixture `Cargo.lock` files, run `scripts/cache-push.sh` with `CACHIX_AUTH_TOKEN` set. Amp orb setup fails until Cachix has the new shell.
+After any change to the dev shell, such as `flake.nix`, `flake.lock`, `bench/corpus/`, or the tokio fixture `Cargo.lock` files, run `scripts/cache-push.sh` with a Cachix write token in an exported `CACHIX_AUTH_TOKEN`. Amp orb setup fails until Cachix has the new shell.
 
 Use the `justfile` for project tasks. Run `just --list` to see available recipes.
 
