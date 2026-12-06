@@ -10,7 +10,9 @@ members = [
     "crates/microscope-engine",
     "crates/microscope-eval",
     "crates/microscope-runtimes",
+    "crates/microscope-sim",
     "crates/microscope-test-strategies",
+    "crates/microscope-tools",
     "crates/microscope-wasm",
 ]
 default-members = [
@@ -23,7 +25,9 @@ default-members = [
     "crates/microscope-engine",
     "crates/microscope-eval",
     "crates/microscope-runtimes",
+    "crates/microscope-sim",
     "crates/microscope-test-strategies",
+    "crates/microscope-tools",
     "crates/microscope-wasm",
 ]
 exclude = ["fuzz", "loom", "sdk", "target", "tests/fixtures"]
@@ -66,11 +70,11 @@ categories = ["command-line-utilities", "development-tools::debugging"]
 
 [features]
 fuzzing = ["microscope-engine/fuzzing", "microscope-agent/fuzzing", "microscope-data/fuzzing"]
-sim = ["microscope-engine/sim"]
+sim = ["dep:microscope-sim", "microscope-engine/sim"]
 system-alloc = ["microscope-engine/system-alloc"]
 bpf-walk-timing = ["microscope-engine/bpf-walk-timing"]
 self-probes = ["microscope-engine/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
-tools = ["microscope-engine/tools"]
+tools = ["dep:microscope-tools", "microscope-engine/tools"]
 bpf-faults = ["microscope-engine/bpf-faults"]
 ring-lease = ["microscope-engine/ring-lease"]
 
@@ -95,6 +99,8 @@ microscope-cli = { path = "crates/microscope-cli" }
 microscope-data = { path = "crates/microscope-data" }
 microscope-engine = { path = "crates/microscope-engine" }
 microscope-probes = { path = "sdk/rust-probes" }
+microscope-sim = { path = "crates/microscope-sim", optional = true }
+microscope-tools = { path = "crates/microscope-tools", optional = true }
 ring = "0.17"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
@@ -171,6 +177,14 @@ debug = 0
 opt-level = 1
 debug = 0
 codegen-units = 256
+
+[profile.test.package.microscope-sim]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-tools]
+opt-level = 0
+debug = 0
 
 [profile.test.package.microscope-data]
 opt-level = 1

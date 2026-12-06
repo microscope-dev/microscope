@@ -55,11 +55,11 @@ fn bounded(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes
 }
 
-pub(super) fn read_path(path: impl AsRef<std::path::Path>) -> std::io::Result<Vec<u8>> {
+pub fn read_path(path: impl AsRef<std::path::Path>) -> std::io::Result<Vec<u8>> {
     read(std::fs::File::open(path)?)
 }
 
-pub(super) fn effective_uids(process: &OwnedFd) -> std::io::Result<(u32, u32)> {
+pub fn effective_uids(process: &OwnedFd) -> std::io::Result<(u32, u32)> {
     let fd = openat(
         process,
         "status",
@@ -76,14 +76,14 @@ pub(super) fn effective_uids(process: &OwnedFd) -> std::io::Result<(u32, u32)> {
     })
 }
 
-pub(super) fn target_thread_id(process: u32, thread: u32) -> Option<TargetThreadId> {
+pub fn target_thread_id(process: u32, thread: u32) -> Option<TargetThreadId> {
     target_thread_ids(process, &[thread])
         .into_iter()
         .next()
         .map(|(_, target)| target)
 }
 
-pub(super) fn target_thread_ids(process: u32, threads: &[u32]) -> Vec<(u32, TargetThreadId)> {
+pub fn target_thread_ids(process: u32, threads: &[u32]) -> Vec<(u32, TargetThreadId)> {
     namespace().map_or_else(Vec::new, |root| {
         threads
             .iter()
@@ -163,15 +163,15 @@ fn decimal(bytes: &[u8]) -> Option<u64> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
-pub(super) fn stat_start_time(stat: &[u8]) -> Option<u64> {
+pub fn stat_start_time(stat: &[u8]) -> Option<u64> {
     decimal(stat_field(stat, 19)?)
 }
 
-pub(super) fn stat_state(stat: &[u8]) -> Option<u8> {
+pub fn stat_state(stat: &[u8]) -> Option<u8> {
     stat_field(stat, 0)?.first().copied()
 }
 
-pub(super) fn stat_exited(stat: &[u8]) -> bool {
+pub fn stat_exited(stat: &[u8]) -> bool {
     const EXITING: u64 = 0x4;
     matches!(stat_state(stat), Some(b'Z' | b'X'))
         || stat_field(stat, 6)
@@ -179,17 +179,14 @@ pub(super) fn stat_exited(stat: &[u8]) -> bool {
             .is_some_and(|flags| flags & EXITING != 0)
 }
 
-pub(super) fn process_start_time(process: i32) -> Option<u64> {
+pub fn process_start_time(process: i32) -> Option<u64> {
     if process <= 0 {
         return None;
     }
     stat_start_time(&read_path(format!("/proc/{process}/stat")).ok()?)
 }
 
-pub(super) fn thread_start_time(
-    process: crate::model::Pid,
-    thread: crate::model::Tid,
-) -> Option<u64> {
+pub fn thread_start_time(process: crate::model::Pid, thread: crate::model::Tid) -> Option<u64> {
     if !valid_pid(process.get()) || !valid_pid(thread.get()) {
         return None;
     }
@@ -203,14 +200,14 @@ pub(super) fn thread_start_time(
     )
 }
 
-pub(super) fn process_exited(process: crate::model::Pid) -> bool {
+pub fn process_exited(process: crate::model::Pid) -> bool {
     if !valid_pid(process.get()) {
         return true;
     }
     exited_record(read_path(format!("/proc/{}/stat", process.get())))
 }
 
-pub(super) fn gone(error: &std::io::Error) -> bool {
+pub fn gone(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(nix::libc::ESRCH)
 }
 
@@ -221,22 +218,22 @@ fn exited_record(record: std::io::Result<Vec<u8>>) -> bool {
     }
 }
 
-pub(super) fn tgid(status: &[u8]) -> Option<u32> {
+pub fn tgid(status: &[u8]) -> Option<u32> {
     let value = u32::try_from(decimal(field(status, b"Tgid:")?.trim_ascii())?).ok()?;
     valid_pid(value).then_some(value)
 }
 
-pub(super) fn parent_pid(status: &[u8]) -> Option<u32> {
+pub fn parent_pid(status: &[u8]) -> Option<u32> {
     let value = u32::try_from(decimal(field(status, b"PPid:")?.trim_ascii())?).ok()?;
     valid_pid(value).then_some(value)
 }
 
-pub(super) fn tracer_pid(status: &[u8]) -> Option<u32> {
+pub fn tracer_pid(status: &[u8]) -> Option<u32> {
     let value = u32::try_from(decimal(field(status, b"TracerPid:")?.trim_ascii())?).ok()?;
     (value == 0 || valid_pid(value)).then_some(value)
 }
 
-pub(super) fn hex_field(status: &[u8], key: &[u8]) -> Option<u64> {
+pub fn hex_field(status: &[u8], key: &[u8]) -> Option<u64> {
     let value = field(status, key)?.trim_ascii();
     if value.len() != 16 || !value.iter().all(u8::is_ascii_hexdigit) {
         return None;
@@ -260,7 +257,7 @@ impl Asleep {
     }
 }
 
-pub(super) fn asleep(record: &[u8]) -> Option<Asleep> {
+pub fn asleep(record: &[u8]) -> Option<Asleep> {
     let fields: Vec<&[u8]> = record.trim_ascii().split(|byte| *byte == b' ').collect();
     let [number, arguments @ .., stack_pointer, instruction] = fields.as_slice() else {
         return None;
@@ -288,7 +285,7 @@ pub(super) fn asleep(record: &[u8]) -> Option<Asleep> {
     })
 }
 
-pub(super) fn context_switches(status: &[u8]) -> Option<(u64, u64)> {
+pub fn context_switches(status: &[u8]) -> Option<(u64, u64)> {
     let count = |key: &[u8]| decimal(field(status, key)?.trim_ascii());
     Some((
         count(b"voluntary_ctxt_switches:")?,
@@ -373,7 +370,7 @@ fn valid_pid(value: u32) -> bool {
     value != 0 && i32::try_from(value).is_ok()
 }
 
-pub(super) fn field<'a>(status: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+pub fn field<'a>(status: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
     let mut values = status
         .split(|byte| *byte == b'\n')
         .filter_map(|line| line.strip_prefix(key));

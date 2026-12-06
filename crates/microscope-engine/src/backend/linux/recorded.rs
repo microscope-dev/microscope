@@ -23,7 +23,7 @@ use super::tls::TlsModule;
 use super::trap::Lift;
 use super::{BreakpointOwner, BreakpointSite, SignalMetadata, Waiter};
 
-pub(super) struct Recorded<P>(pub(super) P);
+pub struct Recorded<P>(pub P);
 
 fn issued<T: Debug + PartialEq, E: Debug>(
     call: Arguments<'_>,

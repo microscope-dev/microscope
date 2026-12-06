@@ -1645,14 +1645,12 @@ fn start_controller(
         event_capacity: swarm.event_capacity,
     });
 
-    let handle = DebuggerHandle {
-        launched: Arc::new(std::path::PathBuf::from(&*variant.path)),
-        program: channels.program,
-        core_dump: None,
-        source_paths: Arc::default(),
-        requests: channels.requests,
-        events: channels.events,
-    };
+    let handle = DebuggerHandle::for_sim(
+        Arc::new(std::path::PathBuf::from(&*variant.path)),
+        channels.program,
+        channels.requests,
+        channels.events,
+    );
 
     (controller, handle, channels.audit)
 }

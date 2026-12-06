@@ -11,7 +11,7 @@ pub const OP_EXIT: u8 = 2;
 
 pub const OP_SECCOMP: u8 = 3;
 
-pub(in crate::backend::linux) use crate::backend::linux::arch::AUDIT_ARCH_X86_64;
+pub use crate::backend::linux::arch::AUDIT_ARCH_X86_64;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SyscallInfo {

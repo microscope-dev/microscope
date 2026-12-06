@@ -22,27 +22,27 @@ use super::vdso::{VDSO_NAME, vdso_mapping};
 use super::{Controller, LinuxError, RuntimeModule, backend_error};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct ModuleMapping {
-    pub(super) path: PathBuf,
-    pub(super) inode: u64,
-    pub(super) start: u64,
-    pub(super) file_offset: u64,
+pub struct ModuleMapping {
+    pub path: PathBuf,
+    pub inode: u64,
+    pub start: u64,
+    pub file_offset: u64,
 
-    pub(super) deleted: bool,
-    pub(super) executable: bool,
+    pub deleted: bool,
+    pub executable: bool,
 }
 
 type NewModule = (PathBuf, LoadBias, crate::ModuleId, ModuleImageId);
 
 impl<P: InspectionOps> Controller<P> {
-    pub(super) fn loaded_module(&self) -> Result<LoadedModule> {
+    pub fn loaded_module(&self) -> Result<LoadedModule> {
         self.session
             .inferior()
             .map(|inferior| inferior.loaded_module)
             .ok_or(Error::NotRunning)
     }
 
-    pub(super) fn loaded_modules(&self) -> Result<LoadedModuleSnapshot> {
+    pub fn loaded_modules(&self) -> Result<LoadedModuleSnapshot> {
         self.session.inferior().ok_or(Error::NotRunning)?;
         Ok(LoadedModuleSnapshot {
             revision: self.revision,
@@ -59,7 +59,7 @@ impl<P: InspectionOps> Controller<P> {
         })
     }
 
-    pub(super) fn locate_tls_modules(&mut self, link_maps: &[(LoadBias, VirtualAddress)]) {
+    pub fn locate_tls_modules(&mut self, link_maps: &[(LoadBias, VirtualAddress)]) {
         let has_tls = self
             .modules
             .values()
@@ -84,7 +84,7 @@ impl<P: InspectionOps> Controller<P> {
         }
     }
 
-    pub(super) fn unregister_module(&mut self, id: crate::ModuleId) {
+    pub fn unregister_module(&mut self, id: crate::ModuleId) {
         let Some(module) = self.modules.remove(&id) else {
             return;
         };
@@ -99,7 +99,7 @@ impl<P: InspectionOps> Controller<P> {
         });
     }
 
-    pub(super) fn reset_runtime_modules(&mut self) {
+    pub fn reset_runtime_modules(&mut self) {
         let dynamic = self
             .modules
             .keys()
@@ -128,7 +128,7 @@ impl<P: InspectionOps> Controller<P> {
 }
 
 impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn refresh_modules(&mut self) -> Result<bool> {
+    pub fn refresh_modules(&mut self) -> Result<bool> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
 
         let pid = inferior.memory_thread();
@@ -326,7 +326,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .collect()
     }
 
-    pub(super) fn moved_code_now(&self, pid: Pid) -> Result<Vec<MovedCode>> {
+    pub fn moved_code_now(&self, pid: Pid) -> Result<Vec<MovedCode>> {
         let mappings = self.ptrace.module_mappings(pid)?;
         let files = mappings
             .files
@@ -450,7 +450,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 }
 
-pub(super) fn load_bias(
+pub fn load_bias(
     pid: Pid,
     executable: &Path,
     image_base: u64,
@@ -459,7 +459,7 @@ pub(super) fn load_bias(
     load_bias_in(&read_maps(pid)?, executable, image_base, identity)
 }
 
-pub(super) fn load_bias_in(
+pub fn load_bias_in(
     maps: &str,
     executable: &Path,
     image_base: u64,
@@ -475,7 +475,7 @@ pub(super) fn load_bias_in(
 
 /// Reads `/proc/<pid>/maps`, falling back to any thread's `task/*/maps` when the
 /// leader's maps file is empty (for instance, after the leader exited as a zombie).
-pub(super) fn read_maps(pid: Pid) -> std::io::Result<String> {
+pub fn read_maps(pid: Pid) -> std::io::Result<String> {
     let maps = fs::read_to_string(format!("/proc/{pid}/maps"))?;
     if !maps.is_empty() {
         return Ok(maps);
@@ -491,27 +491,27 @@ pub(super) fn read_maps(pid: Pid) -> std::io::Result<String> {
         .unwrap_or(maps))
 }
 
-pub(super) fn module_mappings(pid: Pid) -> Result<Vec<ModuleMapping>> {
+pub fn module_mappings(pid: Pid) -> Result<Vec<ModuleMapping>> {
     Ok(process_mappings_in(&read_maps(pid)?)?.files)
 }
 
 #[derive(Debug, Default)]
-pub(super) struct ProcessMappings {
-    pub(super) files: Vec<ModuleMapping>,
+pub struct ProcessMappings {
+    pub files: Vec<ModuleMapping>,
 
-    pub(super) headers: Vec<ModuleMapping>,
+    pub headers: Vec<ModuleMapping>,
 
-    pub(super) vdso: Option<Range<u64>>,
+    pub vdso: Option<Range<u64>>,
 
-    pub(super) anonymous_code: Vec<AnonymousCode>,
+    pub anonymous_code: Vec<AnonymousCode>,
 
     /// Every executable file-backed range. Most hold a module's own segments,
     /// but a runtime may map a file's code again elsewhere, as V8 does when it
     /// remaps its embedded builtins beside its code range.
-    pub(super) file_code: Vec<Range<u64>>,
+    pub file_code: Vec<Range<u64>>,
 }
 
-pub(super) fn process_mappings_in(maps: &str) -> Result<ProcessMappings> {
+pub fn process_mappings_in(maps: &str) -> Result<ProcessMappings> {
     let (files, headers) = parse_maps(maps)?
         .into_iter()
         .filter(|mapping| mapping.executable || mapping.file_offset == 0)
@@ -546,9 +546,9 @@ fn file_code(maps: &str) -> Vec<Range<u64>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct AnonymousCode {
-    pub(super) range: Range<u64>,
-    pub(super) writable: bool,
+pub struct AnonymousCode {
+    pub range: Range<u64>,
+    pub writable: bool,
 }
 
 fn anonymous_code(maps: &str) -> Vec<AnonymousCode> {
@@ -573,7 +573,7 @@ fn anonymous_code(maps: &str) -> Vec<AnonymousCode> {
         .collect()
 }
 
-pub(super) fn identify_mapped_module(mapping: &ModuleMapping) -> Option<(PathBuf, LoadBias)> {
+pub fn identify_mapped_module(mapping: &ModuleMapping) -> Option<(PathBuf, LoadBias)> {
     if mapping.deleted {
         return None;
     }
@@ -592,7 +592,7 @@ pub(super) fn identify_mapped_module(mapping: &ModuleMapping) -> Option<(PathBuf
     Some((path, bias))
 }
 
-pub(super) fn loader_link_maps(
+pub fn loader_link_maps(
     ptrace: &impl InspectionOps,
     pid: Pid,
     image: &crate::ModuleImage,
@@ -660,7 +660,7 @@ fn read_word_offset(ptrace: &impl InspectionOps, pid: Pid, base: u64, offset: u6
     ptrace.read_word(pid, base.checked_add(offset).ok_or(Error::AddressOverflow)?)
 }
 
-pub(super) fn parse_maps(maps: &str) -> Result<Vec<ModuleMapping>> {
+pub fn parse_maps(maps: &str) -> Result<Vec<ModuleMapping>> {
     let mut mappings = Vec::new();
 
     for line in maps.lines() {
@@ -706,7 +706,7 @@ pub(super) fn parse_maps(maps: &str) -> Result<Vec<ModuleMapping>> {
     Ok(mappings)
 }
 
-pub(super) fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
+pub fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
     let page_size = rustix::param::page_size() as u64;
     debug_assert!(page_size.is_power_of_two(), "a page is {page_size} bytes");
     let page_mask = !(page_size - 1);

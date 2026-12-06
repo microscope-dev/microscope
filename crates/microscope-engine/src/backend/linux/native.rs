@@ -41,13 +41,13 @@ use super::{
     WaiterThread, allocate_stop_id, backend_error,
 };
 
-pub(super) struct ProcessProgram {
-    pub(super) path: PathBuf,
-    pub(super) identity: FileIdentity,
-    pub(super) c_library: tls::CLibrary,
+pub struct ProcessProgram {
+    pub path: PathBuf,
+    pub identity: FileIdentity,
+    pub c_library: tls::CLibrary,
 }
 
-pub(super) fn process_program(pid: Pid) -> Result<ProcessProgram> {
+pub fn process_program(pid: Pid) -> Result<ProcessProgram> {
     use std::os::unix::ffi::OsStrExt as _;
 
     let link = PathBuf::from(format!("/proc/{pid}/exe"));
@@ -73,7 +73,7 @@ pub(super) fn process_program(pid: Pid) -> Result<ProcessProgram> {
     })
 }
 
-pub(super) trait InspectionOps {
+pub trait InspectionOps {
     fn target_thread_id(
         &self,
         _process: Pid,
@@ -136,7 +136,7 @@ pub(super) trait InspectionOps {
     }
 }
 
-pub(super) trait LinuxTraceOps: InspectionOps {
+pub trait LinuxTraceOps: InspectionOps {
     fn agent_files(
         &self,
         _pid: Pid,
@@ -359,7 +359,7 @@ pub(super) trait LinuxTraceOps: InspectionOps {
 
 /// Live `ptrace` handle pinned to the OS thread that created it (`!Send` plus runtime checks)
 /// because Linux rejects `ptrace` calls from any thread other than the tracee's tracer.
-pub(super) struct LinuxPtrace {
+pub struct LinuxPtrace {
     owner: ThreadId,
     not_send: PhantomData<Rc<()>>,
 
@@ -369,7 +369,7 @@ pub(super) struct LinuxPtrace {
 }
 
 impl LinuxPtrace {
-    pub(super) fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             owner: thread::current().id(),
             not_send: PhantomData,
@@ -378,14 +378,14 @@ impl LinuxPtrace {
         }
     }
 
-    pub(super) fn hosted(hub: super::tracer::HubMembership) -> Self {
+    pub fn hosted(hub: super::tracer::HubMembership) -> Self {
         Self {
             hub: Some(hub),
             ..Self::new()
         }
     }
 
-    pub(super) fn route_here(&self, process: Pid) {
+    pub fn route_here(&self, process: Pid) {
         self.assert_owner_thread();
         if let Some(hub) = &self.hub {
             hub.edge().start(process);
@@ -895,7 +895,7 @@ impl LinuxTraceOps for LinuxPtrace {
     }
 }
 
-pub(super) fn is_vanished_tracee(error: &Error) -> bool {
+pub fn is_vanished_tracee(error: &Error) -> bool {
     matches!(
         error,
         Error::Backend(error)
@@ -903,7 +903,7 @@ pub(super) fn is_vanished_tracee(error: &Error) -> bool {
     )
 }
 
-pub(super) fn maps_executable(maps: &str, address: VirtualAddress) -> bool {
+pub fn maps_executable(maps: &str, address: VirtualAddress) -> bool {
     maps.lines().any(|line| {
         let mut fields = line.split_whitespace();
         let (Some(range), Some(permissions)) = (fields.next(), fields.next()) else {
@@ -923,7 +923,7 @@ pub(super) fn maps_executable(maps: &str, address: VirtualAddress) -> bool {
     })
 }
 
-pub(super) fn queued_in_status(status: &[u8], signal: Signal) -> Option<bool> {
+pub fn queued_in_status(status: &[u8], signal: Signal) -> Option<bool> {
     let pending = super::proc_status::hex_field(status, b"SigPnd:")?;
     let blocked = super::proc_status::hex_field(status, b"SigBlk:")?;
     let bit = 1 << (signal.number() - 1);
@@ -997,7 +997,7 @@ fn trace_child(command: &mut ProcessCommand) {
     );
 }
 
-pub(super) fn disable_address_randomization() {
+pub fn disable_address_randomization() {
     if let Ok(persona) = personality::get() {
         let _ = personality::set(persona | Persona::ADDR_NO_RANDOMIZE);
     }
@@ -1008,12 +1008,12 @@ fn tgkill(process: Pid, thread: Pid, signal: Signal) -> Result<()> {
         .map_err(|error| backend_error(LinuxError::System(error)))
 }
 
-pub(super) fn pidfd_open(process: Pid) -> std::result::Result<std::os::fd::OwnedFd, Errno> {
+pub fn pidfd_open(process: Pid) -> std::result::Result<std::os::fd::OwnedFd, Errno> {
     let process = rustix::process::Pid::from_raw(process.as_raw()).ok_or(Errno::EINVAL)?;
     rustix::process::pidfd_open(process, rustix::process::PidfdFlags::empty()).map_err(errno)
 }
 
-pub(super) fn pidfd_send_signal(
+pub fn pidfd_send_signal(
     handle: &std::os::fd::OwnedFd,
     signal: Signal,
 ) -> std::result::Result<(), Errno> {
@@ -1021,11 +1021,11 @@ pub(super) fn pidfd_send_signal(
     rustix::process::pidfd_send_signal(handle, signal).map_err(errno)
 }
 
-pub(super) const fn errno(error: rustix::io::Errno) -> Errno {
+pub const fn errno(error: rustix::io::Errno) -> Errno {
     Errno::from_raw(error.raw_os_error())
 }
 
-pub(super) fn decode_siginfo(bytes: &[u8; 128]) -> (i32, SignalMetadata) {
+pub fn decode_siginfo(bytes: &[u8; 128]) -> (i32, SignalMetadata) {
     let [
         n0,
         n1,
@@ -1065,11 +1065,11 @@ pub(super) fn decode_siginfo(bytes: &[u8; 128]) -> (i32, SignalMetadata) {
     (number, metadata)
 }
 
-pub(super) const fn siginfo_names_sender(code: i32) -> bool {
+pub const fn siginfo_names_sender(code: i32) -> bool {
     code == libc::SI_USER || (code < 0 && code != libc::SI_TIMER && code != libc::SI_SIGIO)
 }
 
-pub(super) const fn siginfo_has_fault_address(number: i32, code: i32) -> bool {
+pub const fn siginfo_has_fault_address(number: i32, code: i32) -> bool {
     matches!(
         number,
         libc::SIGSEGV | libc::SIGBUS | libc::SIGILL | libc::SIGFPE | libc::SIGTRAP
@@ -1077,10 +1077,7 @@ pub(super) const fn siginfo_has_fault_address(number: i32, code: i32) -> bool {
         && code != libc::SI_KERNEL
 }
 
-pub(super) fn wait_for(
-    pid: Pid,
-    options: libc::c_int,
-) -> std::result::Result<Option<WaitEvent>, Errno> {
+pub fn wait_for(pid: Pid, options: libc::c_int) -> std::result::Result<Option<WaitEvent>, Errno> {
     let options = rustix::process::WaitOptions::from_bits_retain(options.cast_unsigned());
 
     let waited = match pid.as_raw() {
@@ -1113,7 +1110,7 @@ pub(super) fn wait_for(
     event.map(Some)
 }
 
-pub(super) fn ptrace_with_signal(
+pub fn ptrace_with_signal(
     request: ptrace::Request,
     pid: Pid,
     signal: Option<Signal>,
@@ -1121,7 +1118,7 @@ pub(super) fn ptrace_with_signal(
     super::sys::ptrace_with_signal(request, pid, signal.map(Signal::number))
 }
 
-pub(super) fn thread_group_id(pid: Pid) -> Result<Pid> {
+pub fn thread_group_id(pid: Pid) -> Result<Pid> {
     let path = format!("/proc/{pid}/status");
     let status = super::proc_status::read_path(&path)?;
     super::proc_status::tgid(&status)
@@ -1130,7 +1127,7 @@ pub(super) fn thread_group_id(pid: Pid) -> Result<Pid> {
         .ok_or_else(|| backend_error(LinuxError::ProcFile(path)))
 }
 
-pub(super) fn process_threads(process: Pid) -> Result<Vec<Pid>> {
+pub fn process_threads(process: Pid) -> Result<Vec<Pid>> {
     let mut threads = fs::read_dir(format!("/proc/{process}/task"))?
         .filter_map(|entry| {
             let entry = entry.ok()?;
@@ -1142,7 +1139,7 @@ pub(super) fn process_threads(process: Pid) -> Result<Vec<Pid>> {
     Ok(threads)
 }
 
-pub(super) fn interrupt_outcome(pid: Pid, result: nix::Result<()>) -> Result<bool> {
+pub fn interrupt_outcome(pid: Pid, result: nix::Result<()>) -> Result<bool> {
     match result {
         Ok(()) => Ok(true),
         Err(Errno::ESRCH) => Ok(false),
@@ -1166,7 +1163,7 @@ fn thread_has_exited(pid: Pid) -> bool {
     }
 }
 
-pub(super) fn trace_options(exit_kill: bool) -> Options {
+pub fn trace_options(exit_kill: bool) -> Options {
     let common = Options::PTRACE_O_TRACECLONE
         | Options::PTRACE_O_TRACEFORK
         | Options::PTRACE_O_TRACEVFORK

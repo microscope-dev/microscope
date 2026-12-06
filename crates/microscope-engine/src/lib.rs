@@ -56,23 +56,26 @@ pub mod agent_hooks {
         crate::backend::syscall_engines::bpf::SMALLEST_RING as usize;
 }
 use microscope_data::analysis;
-mod backend;
+#[doc(hidden)]
+#[allow(
+    private_interfaces,
+    clippy::len_without_is_empty,
+    clippy::must_use_candidate,
+    clippy::new_without_default,
+    clippy::result_unit_err,
+    clippy::return_self_not_must_use,
+    clippy::should_implement_trait,
+    clippy::too_long_first_doc_paragraph
+)]
+pub mod backend;
 pub(crate) use microscope_data::capture;
 
 mod group;
 
 pub mod profiler;
-mod protocol;
-
-#[cfg(any(test, feature = "sim"))]
 #[doc(hidden)]
-#[allow(
-    clippy::expect_used,
-    clippy::panic,
-    clippy::unreachable,
-    clippy::unwrap_used
-)]
-pub mod sim;
+pub mod protocol;
+
 pub use microscope_data::{object, sanitize, symbols, syscalls, view as capture_view};
 
 pub use backend::syscall_engines;
@@ -91,10 +94,6 @@ pub mod python_agent {
         python_agent_script as script,
     };
 }
-
-#[cfg(feature = "tools")]
-#[doc(hidden)]
-pub mod tools;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -373,7 +372,8 @@ pub struct DebuggerHandle {
     launched: Arc<PathBuf>,
     core_dump: Option<Arc<CoreDumpInfo>>,
     source_paths: Arc<SourcePathMap>,
-    requests: mpsc::Sender<ControllerMessage>,
+    #[doc(hidden)]
+    pub requests: mpsc::Sender<ControllerMessage>,
     events: broadcast::Sender<DebuggerEvent>,
 }
 
@@ -648,6 +648,25 @@ impl Drop for Debugger {
 }
 
 impl DebuggerHandle {
+    #[cfg(feature = "sim")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn for_sim(
+        launched: Arc<PathBuf>,
+        program: watch::Receiver<Arc<ModuleImage>>,
+        requests: mpsc::Sender<ControllerMessage>,
+        events: broadcast::Sender<DebuggerEvent>,
+    ) -> Self {
+        Self {
+            program,
+            launched,
+            core_dump: None,
+            source_paths: Arc::default(),
+            requests,
+            events,
+        }
+    }
+
     #[must_use]
     pub fn with_source_paths(mut self, source_paths: SourcePathMap) -> Self {
         self.source_paths = Arc::new(source_paths);
@@ -1795,7 +1814,9 @@ impl DebuggerHandle {
     }
 
     #[cfg(any(test, feature = "sim"))]
-    pub(crate) fn has_ended(&self) -> bool {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
         self.requests.is_closed()
     }
 
@@ -2159,7 +2180,8 @@ impl StopView<'_> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct StoppedSelection {
+#[doc(hidden)]
+pub struct StoppedSelection {
     pub(crate) process: ProcessId,
     pub(crate) stop: StopId,
     pub(crate) execution: ExecutionContext,

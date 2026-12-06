@@ -1,7 +1,8 @@
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("microscope currently supports only Linux x86-64");
 
-mod linux;
+#[doc(hidden)]
+pub mod linux;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,14 +18,10 @@ pub use linux::ControllerJoin;
 pub use linux::PostMortemSession;
 pub use linux::RunningTls;
 pub use linux::bpf;
-#[cfg(test)]
-pub use linux::native_tracee;
 pub use linux::perf;
 pub use linux::program_runtime;
 pub use linux::reaped;
 pub use linux::resume_address;
-#[cfg(any(test, feature = "sim"))]
-pub use linux::sim_edge;
 pub use linux::syscalls as syscall_engines;
 #[cfg(feature = "tools")]
 pub use linux::trace_on_exec;

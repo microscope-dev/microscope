@@ -22,7 +22,7 @@ use super::{
 };
 
 impl<P: InspectionOps> Controller<P> {
-    pub(super) fn read_memory(
+    pub fn read_memory(
         &self,
         requested_process: ProcessId,
         stop_id: StopId,
@@ -60,17 +60,17 @@ impl<P: InspectionOps> Controller<P> {
     }
 }
 
-pub(super) struct PtraceMemory<'a> {
-    pub(super) ptrace: &'a dyn InspectionOps,
-    pub(super) pid: Pid,
+pub struct PtraceMemory<'a> {
+    pub ptrace: &'a dyn InspectionOps,
+    pub pid: Pid,
 }
 
-pub(super) struct LogicalMemoryRead {
-    pub(super) bytes: Vec<u8>,
-    pub(super) completion: MemoryReadCompletion,
+pub struct LogicalMemoryRead {
+    pub bytes: Vec<u8>,
+    pub completion: MemoryReadCompletion,
 }
 
-pub(super) enum MemoryAccessError {
+pub enum MemoryAccessError {
     Inaccessible,
 
     /// A word-aligned read hit a boundary (such as a core dump's file-backed end) where only
@@ -82,7 +82,7 @@ pub(super) enum MemoryAccessError {
     Fatal(Error),
 }
 
-pub(super) fn read_logical_memory(
+pub fn read_logical_memory(
     ptrace: &impl InspectionOps,
     pid: Pid,
     breakpoints: &BTreeMap<VirtualAddress, BreakpointSite>,
@@ -94,7 +94,7 @@ pub(super) fn read_logical_memory(
     })
 }
 
-pub(super) fn read_logical_block(
+pub fn read_logical_block(
     ptrace: &impl InspectionOps,
     pid: Pid,
     breakpoints: &BTreeMap<VirtualAddress, BreakpointSite>,
@@ -153,7 +153,7 @@ fn offset_within(offset: u64) -> Result<usize> {
     usize::try_from(offset).map_err(|_| Error::internal("a byte offset within a read fits usize"))
 }
 
-pub(super) fn read_logical_memory_with(
+pub fn read_logical_memory_with(
     address: VirtualAddress,
     size: usize,
     breakpoints: &BTreeMap<VirtualAddress, BreakpointSite>,
@@ -270,7 +270,7 @@ fn check_traps_hidden(
 
 /// For any byte covered by an installed trap, the new value is recorded in `original_byte`
 /// only after `write_word` succeeds, so a failed write never desyncs breakpoint state.
-pub(super) fn write_logical_memory_with(
+pub fn write_logical_memory_with(
     sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,
     bytes: &[u8],
@@ -344,7 +344,7 @@ pub(super) fn write_logical_memory_with(
     Ok(written)
 }
 
-pub(super) fn install_site(
+pub fn install_site(
     sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,
     owner: BreakpointOwner,
@@ -369,7 +369,7 @@ pub(super) fn install_site(
     Ok(())
 }
 
-pub(super) fn lift_site(
+pub fn lift_site(
     sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,
     lift: Lift,
@@ -388,7 +388,7 @@ pub(super) fn lift_site(
     Ok(())
 }
 
-pub(super) fn reinstall_site(
+pub fn reinstall_site(
     sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,
     read_word: impl FnOnce(u64) -> Result<u64>,
@@ -406,7 +406,7 @@ pub(super) fn reinstall_site(
     Ok(())
 }
 
-pub(super) fn remove_site(
+pub fn remove_site(
     sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,
     read_word: impl FnOnce(u64) -> Result<u64>,
@@ -424,7 +424,7 @@ pub(super) fn remove_site(
         .ok_or_else(|| Error::internal("a breakpoint site is known"))
 }
 
-pub(super) fn remove_site_owner(
+pub fn remove_site_owner(
     sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,
     owner: BreakpointOwner,
@@ -449,15 +449,15 @@ pub(super) fn remove_site_owner(
     remove(sites).map(Some)
 }
 
-pub(super) const fn holding_word(address: u64) -> (u64, WordByte) {
+pub const fn holding_word(address: u64) -> (u64, WordByte) {
     (address & !7, WordByte((address & 7) as usize))
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct WordByte(usize);
+pub struct WordByte(usize);
 
 impl WordByte {
-    pub(super) const fn get(self) -> usize {
+    pub const fn get(self) -> usize {
         self.0
     }
 
@@ -465,13 +465,13 @@ impl WordByte {
         clippy::indexing_slicing,
         reason = "holding_word masks offsets below eight"
     )]
-    pub(super) fn of(self, bytes: &mut [u8; 8]) -> &mut u8 {
+    pub fn of(self, bytes: &mut [u8; 8]) -> &mut u8 {
         debug_assert!(self.0 < 8, "byte {} of a word", self.0);
         &mut bytes[self.0]
     }
 }
 
-pub(super) fn patch_byte(
+pub fn patch_byte(
     address: VirtualAddress,
     byte: u8,
     read_word: impl FnOnce(u64) -> Result<u64>,

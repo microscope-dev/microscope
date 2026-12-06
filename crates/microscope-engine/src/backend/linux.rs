@@ -39,7 +39,7 @@ use crate::{
 
 use super::{ControllerChannels, ControllerMessage, EventSender, Executable, FileIdentity};
 use activation::{Activation, StackPosition};
-use arch::{BREAKPOINT_OPCODE, FloatingRegisters, Registers};
+pub use arch::{BREAKPOINT_OPCODE, FloatingRegisters, Registers};
 use classify::{is_stopping_signal, is_superseded};
 use debug_registers::DebugRegisterPlan;
 use memory::MemoryAccessError;
@@ -60,9 +60,9 @@ mod async_frames;
 pub use async_frames::resume_address;
 mod awaits;
 pub mod bpf;
-mod breakpoints;
+pub mod breakpoints;
 mod callers;
-mod catchpoints;
+pub mod catchpoints;
 #[allow(dead_code, reason = "until the Node controller drives the inspector")]
 mod cdp;
 mod classify;
@@ -91,46 +91,42 @@ mod libraries;
 mod lifecycle;
 mod loops;
 mod managed;
-mod memory;
-mod modules;
-mod native;
-#[cfg(test)]
-pub mod native_tracee;
+pub mod memory;
+pub mod modules;
+pub mod native;
 mod new_task;
 mod node_launch;
 mod panic_release;
 pub mod perf;
 mod post_mortem;
 mod presentation;
-mod proc_status;
+pub mod proc_status;
 mod process_names;
 mod python_launch;
 pub mod reaped;
 #[cfg(debug_assertions)]
-mod recorded;
+pub mod recorded;
 mod returns;
 mod run_control;
-mod run_phase;
+pub mod run_phase;
 mod runtime_agents;
 mod runtime_steps;
 mod runtimes;
-mod session;
-mod signals;
-#[cfg(any(test, feature = "sim"))]
-pub mod sim_edge;
+pub mod session;
+pub mod signals;
 mod stack_start;
 mod stack_watches;
 mod step_targets;
 mod stepping;
-mod sys;
+pub mod sys;
 pub mod syscalls;
-mod tls;
+pub mod tls;
 mod tracer;
-mod trap;
+pub mod trap;
 mod vdso;
 mod visualizers;
 mod wait_hub;
-mod watchpoints;
+pub mod watchpoints;
 mod writes;
 
 pub use follow::{Capacity, GroupNotice, Joined, Started, program_runtime};
@@ -221,7 +217,7 @@ const MAX_VALUE_CHILD_PAGE_LIMIT: u32 = 256;
 
 static LINUX_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-fn backend_error(error: LinuxError) -> Error {
+pub fn backend_error(error: LinuxError) -> Error {
     Error::backend(error)
 }
 
@@ -260,7 +256,7 @@ fn pending_exception_info(pending: PendingSignal) -> ExceptionInfo {
 
 /// Process-wide lease ensuring only one tracer thread runs `waitpid(-1)` at a time,
 /// since concurrent `waitpid(-1)` loops would steal wait events from each other.
-struct SessionLease {
+pub struct SessionLease {
     owns_global_lease: bool,
 }
 
@@ -274,7 +270,7 @@ impl SessionLease {
         })
     }
 
-    const fn detached() -> Self {
+    pub const fn detached() -> Self {
         Self {
             owns_global_lease: false,
         }
@@ -294,14 +290,14 @@ impl Drop for SessionLease {
     }
 }
 
-struct BreakpointSite {
-    original_byte: u8,
-    trap: Trap,
-    owners: BTreeSet<BreakpointOwner>,
+pub struct BreakpointSite {
+    pub original_byte: u8,
+    pub trap: Trap,
+    pub owners: BTreeSet<BreakpointOwner>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BreakpointOwner {
+pub enum BreakpointOwner {
     User(BreakpointId),
     Plan(ExecutionId),
 
@@ -319,7 +315,7 @@ enum BreakpointOwner {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NativeThreadState {
+pub enum NativeThreadState {
     Starting,
     Running,
     StopRequested,
@@ -340,13 +336,13 @@ enum ExpectedStop {
     },
 }
 
-struct TraceThread {
-    state: NativeThreadState,
+pub struct TraceThread {
+    pub state: NativeThreadState,
     expected: ExpectedStop,
     pending_signal: Option<PendingSignal>,
 
     held_signal: Option<PendingSignal>,
-    reason: Option<StopReason>,
+    pub reason: Option<StopReason>,
     trap: AtTrap,
 
     retrap: Option<VirtualAddress>,
@@ -356,7 +352,7 @@ struct TraceThread {
 
     watch_hits: BTreeMap<WatchpointId, u64>,
 
-    call: catchpoints::CallPosition,
+    pub call: catchpoints::CallPosition,
 
     stepping_call: bool,
 
@@ -391,14 +387,14 @@ impl TraceThread {
 }
 
 #[derive(Default)]
-struct WatchState {
+pub struct WatchState {
     plan: DebugRegisterPlan,
     generation: u64,
-    watchpoints: BTreeMap<WatchpointId, WatchRecord>,
+    pub watchpoints: BTreeMap<WatchpointId, WatchRecord>,
 }
 
-struct WatchRecord {
-    watchpoint: Watchpoint,
+pub struct WatchRecord {
+    pub watchpoint: Watchpoint,
     frame: Option<FrameScopeEvidence>,
 
     observed: Option<Arc<[u8]>>,
@@ -418,11 +414,11 @@ struct PendingSignal {
 }
 
 #[derive(Clone, Copy)]
-struct SignalMetadata {
-    code: i32,
-    sender: Option<i32>,
+pub struct SignalMetadata {
+    pub code: i32,
+    pub sender: Option<i32>,
 
-    fault_address: Option<u64>,
+    pub fault_address: Option<u64>,
 }
 
 impl fmt::Debug for PendingSignal {
@@ -636,8 +632,8 @@ enum ActiveKind {
     },
 }
 
-struct ActiveExecution {
-    id: ExecutionId,
+pub struct ActiveExecution {
+    pub id: ExecutionId,
     kind: ActiveKind,
     scope: ResumeScope,
     resume_threads: BTreeSet<Pid>,
@@ -717,8 +713,8 @@ enum Edit {
     },
 }
 
-struct PublicStop {
-    id: StopId,
+pub struct PublicStop {
+    pub id: StopId,
     triggering_thread: Pid,
     reason: StopReason,
     presentations: BTreeMap<Pid, FramePresentation>,
@@ -806,14 +802,14 @@ enum Tracked {
     HandedOver,
 }
 
-struct Inferior {
+pub struct Inferior {
     origin: InferiorOrigin,
-    tgid: Pid,
+    pub tgid: Pid,
     loaded_module: LoadedModule,
-    breakpoints: BTreeMap<VirtualAddress, BreakpointSite>,
+    pub breakpoints: BTreeMap<VirtualAddress, BreakpointSite>,
 
-    plan_sites: BTreeMap<ExecutionId, BTreeSet<VirtualAddress>>,
-    threads: BTreeMap<Pid, TraceThread>,
+    pub plan_sites: BTreeMap<ExecutionId, BTreeSet<VirtualAddress>>,
+    pub threads: BTreeMap<Pid, TraceThread>,
 
     tracked: BTreeMap<Pid, Tracked>,
 
@@ -823,7 +819,7 @@ struct Inferior {
 
     vfork_windows: BTreeMap<Pid, VforkWindow>,
     waiter: Option<Waiter>,
-    run: RunPhase,
+    pub run: RunPhase,
     next_execution: u64,
 
     unfollowed_exec: Option<String>,
@@ -850,7 +846,7 @@ struct Inferior {
     assignment: Option<assignments::PendingAssignment>,
     indirect: indirect::IndirectFunctions,
     inspectors: inspector::Inspectors,
-    watch: WatchState,
+    pub watch: WatchState,
 
     terminating: Option<Terminating>,
 
@@ -1044,7 +1040,7 @@ impl Inferior {
     }
 }
 
-struct Waiter {
+pub struct Waiter {
     thread: Option<WaiterThread>,
 
     hub: Option<wait_hub::HubEdge>,
@@ -1057,7 +1053,7 @@ struct WaiterThread {
 
 impl Waiter {
     #[cfg(any(test, feature = "sim"))]
-    const fn external() -> Self {
+    pub const fn external() -> Self {
         Self {
             thread: None,
             hub: None,
@@ -1144,7 +1140,7 @@ struct RuntimeModule {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum LinuxError {
+pub enum LinuxError {
     #[error("system tracing operation failed: {0}")]
     System(#[from] nix::Error),
 
@@ -1250,7 +1246,7 @@ enum LinuxError {
     ProgramUnreadable { path: PathBuf, reason: String },
 }
 
-struct Controller<P: InspectionOps> {
+pub struct Controller<P: InspectionOps> {
     _lease: SessionLease,
 
     main: MainProgram,
@@ -1272,9 +1268,9 @@ struct Controller<P: InspectionOps> {
 
     code_copies: std::collections::BTreeMap<(u64, u64), code_copies::Copy>,
     next_image_id: u32,
-    messages: RefCell<mpsc::Receiver<ControllerMessage>>,
+    pub messages: RefCell<mpsc::Receiver<ControllerMessage>>,
 
-    pending: RefCell<VecDeque<ControllerMessage>>,
+    pub pending: RefCell<VecDeque<ControllerMessage>>,
 
     alarm: RefCell<Option<alarm::AlarmThread>>,
 
@@ -1282,10 +1278,10 @@ struct Controller<P: InspectionOps> {
     message_sender: mpsc::Sender<ControllerMessage>,
     events: EventSender,
     ptrace: P,
-    session: Session,
+    pub session: Session,
 
-    shutdown: Option<Shutdown>,
-    breakpoints: breakpoints::UserBreakpoints,
+    pub shutdown: Option<Shutdown>,
+    pub breakpoints: breakpoints::UserBreakpoints,
     next_breakpoint_id: u64,
     next_watchpoint_id: u64,
 
@@ -1513,7 +1509,7 @@ impl<P: LinuxTraceOps> tracer::Hosted for Controller<P> {
 }
 
 impl<P: InspectionOps> Controller<P> {
-    fn new(
+    pub fn new(
         lease: SessionLease,
         executable: Executable,
         debug_info: DebugInfo,
@@ -1604,7 +1600,7 @@ impl<P: InspectionOps> Controller<P> {
         }
     }
 
-    fn next_message(&self, block: bool) -> Option<ControllerMessage> {
+    pub fn next_message(&self, block: bool) -> Option<ControllerMessage> {
         self.drain_messages();
         let deadline = self.agent_deadline();
         if deadline.is_some_and(|deadline| deadline <= std::time::Instant::now()) {
@@ -1730,7 +1726,7 @@ impl<P: InspectionOps> Controller<P> {
 }
 
 impl<P: LinuxTraceOps> Controller<P> {
-    fn handle_message(&mut self, message: ControllerMessage) -> bool {
+    pub fn handle_message(&mut self, message: ControllerMessage) -> bool {
         self.take_group_settings();
         let keeps_running = match message {
             ControllerMessage::Request(request) => {

@@ -13,7 +13,7 @@ use super::arch::{FLOATING_REGISTERS_SIZE, FloatingRegisters, XSTATE_MAX_SIZE};
 const PTRACE_GET_SYSCALL_INFO: u16 = 0x420e;
 
 #[derive(Default)]
-pub(super) struct BeforeExec {
+pub struct BeforeExec {
     pub dies_with_parent: bool,
 
     pub fixed_addresses: bool,
@@ -26,7 +26,7 @@ pub(super) struct BeforeExec {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Gate {
+pub struct Gate {
     pub pid: RawFd,
     pub go_read: RawFd,
     pub go_write: RawFd,
@@ -36,7 +36,7 @@ pub(super) struct Gate {
     unsafe_code,
     reason = "pre_exec is the only way to act in the child between fork and exec"
 )]
-pub(super) fn before_exec(command: &mut Command, plan: BeforeExec) {
+pub fn before_exec(command: &mut Command, plan: BeforeExec) {
     let parent = i32::try_from(std::process::id()).unwrap_or(i32::MAX);
     let pause = gate_pause();
 
@@ -164,7 +164,7 @@ fn install_filter(filter: &[libc::sock_filter]) -> io::Result<()> {
 }
 
 #[allow(unsafe_code, reason = "a raw ptrace request")]
-pub(super) fn ptrace_with_signal(
+pub fn ptrace_with_signal(
     request: ptrace::Request,
     pid: Pid,
     signal: Option<i32>,
@@ -189,7 +189,7 @@ pub(super) fn ptrace_with_signal(
 }
 
 #[allow(unsafe_code, reason = "a raw ptrace request")]
-pub(super) fn siginfo(pid: Pid) -> Result<[u8; 128], Errno> {
+pub fn siginfo(pid: Pid) -> Result<[u8; 128], Errno> {
     let mut buffer = [0_u8; 128];
 
     // SAFETY: PTRACE_GETSIGINFO writes one siginfo_t, 128 bytes on every
@@ -207,7 +207,7 @@ pub(super) fn siginfo(pid: Pid) -> Result<[u8; 128], Errno> {
 }
 
 #[allow(unsafe_code, reason = "a raw ptrace request")]
-pub(super) fn syscall_info(pid: Pid) -> Result<[u8; 88], Errno> {
+pub fn syscall_info(pid: Pid) -> Result<[u8; 88], Errno> {
     let mut buffer = [0_u8; 88];
 
     // SAFETY: the kernel writes at most `buffer.len()` bytes, the size the
@@ -225,7 +225,7 @@ pub(super) fn syscall_info(pid: Pid) -> Result<[u8; 88], Errno> {
 }
 
 #[allow(unsafe_code, reason = "a raw ptrace request")]
-pub(super) fn floating_registers(pid: Pid) -> Result<FloatingRegisters, Errno> {
+pub fn floating_registers(pid: Pid) -> Result<FloatingRegisters, Errno> {
     const NT_X86_XSTATE: usize = 0x202;
     let mut xstate = [0_u8; XSTATE_MAX_SIZE];
     let mut iov = libc::iovec {
@@ -273,7 +273,7 @@ pub(super) fn floating_registers(pid: Pid) -> Result<FloatingRegisters, Errno> {
 }
 
 #[allow(unsafe_code, reason = "neither nix nor rustix wraps tgkill")]
-pub(super) fn tgkill(process: Pid, thread: Pid, signal: i32) -> Result<(), Errno> {
+pub fn tgkill(process: Pid, thread: Pid, signal: i32) -> Result<(), Errno> {
     // SAFETY: tgkill takes three integers, passed as the `long`s the
     // variadic call reads, and reads no memory.
     let result = unsafe {

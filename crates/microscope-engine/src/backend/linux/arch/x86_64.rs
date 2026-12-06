@@ -10,38 +10,38 @@ use crate::{
     RegisterValue, UnsupportedVariableFeature, VariableUnavailableReason, VirtualAddress,
 };
 
-pub(in crate::backend::linux) const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+pub const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
 
-pub(in crate::backend::linux) const NATIVE_AUDIT_ARCH: u32 = AUDIT_ARCH_X86_64;
+pub const NATIVE_AUDIT_ARCH: u32 = AUDIT_ARCH_X86_64;
 
 const AUDIT_ARCH_I386: u32 = 0x4000_0003;
 
-pub(in crate::backend::linux) const ELF_MACHINE: u16 = object::elf::EM_X86_64;
+pub const ELF_MACHINE: u16 = object::elf::EM_X86_64;
 
-pub(in crate::backend::linux) const PRSTATUS_SIZE: usize = 336;
+pub const PRSTATUS_SIZE: usize = 336;
 
-pub(in crate::backend::linux) const GENERAL_REGISTER_COUNT: usize = 27;
+pub const GENERAL_REGISTER_COUNT: usize = 27;
 
-pub(in crate::backend::linux) const BREAKPOINT_OPCODE: u8 = 0xcc;
+pub const BREAKPOINT_OPCODE: u8 = 0xcc;
 
 const BREAKPOINT_LENGTH: u64 = 1;
 
-pub(in crate::backend::linux) const SYSCALL_INSTRUCTION: [u8; 2] = [0x0f, 0x05];
+pub const SYSCALL_INSTRUCTION: [u8; 2] = [0x0f, 0x05];
 
 const RETURN_ADDRESS_BYTES: u64 = 8;
 
-pub(in crate::backend::linux) const fn stack_after_return(entry_stack: u64) -> u64 {
+pub const fn stack_after_return(entry_stack: u64) -> u64 {
     entry_stack.wrapping_add(RETURN_ADDRESS_BYTES)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::backend::linux) struct PendingReturn {
+pub struct PendingReturn {
     pub returns_to: VirtualAddress,
     pub stack: u64,
 }
 
 #[derive(Clone, Copy)]
-pub(in crate::backend::linux) struct Registers(libc::user_regs_struct);
+pub struct Registers(libc::user_regs_struct);
 
 impl std::fmt::Debug for Registers {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,13 +54,11 @@ impl std::fmt::Debug for Registers {
 }
 
 impl Registers {
-    pub(in crate::backend::linux) const fn from_native(native: libc::user_regs_struct) -> Self {
+    pub const fn from_native(native: libc::user_regs_struct) -> Self {
         Self(native)
     }
 
-    pub(in crate::backend::linux) const fn from_general_registers(
-        values: [u64; GENERAL_REGISTER_COUNT],
-    ) -> Self {
+    pub const fn from_general_registers(values: [u64; GENERAL_REGISTER_COUNT]) -> Self {
         let [
             r15,
             r14,
@@ -122,9 +120,7 @@ impl Registers {
     }
 
     #[cfg(test)]
-    pub(in crate::backend::linux) const fn general_registers(
-        &self,
-    ) -> [u64; GENERAL_REGISTER_COUNT] {
+    pub const fn general_registers(&self) -> [u64; GENERAL_REGISTER_COUNT] {
         let r = &self.0;
         [
             r.r15, r.r14, r.r13, r.r12, r.rbp, r.rbx, r.r11, r.r10, r.r9, r.r8, r.rax, r.rcx,
@@ -133,55 +129,55 @@ impl Registers {
         ]
     }
 
-    pub(in crate::backend::linux) const fn native(&self) -> &libc::user_regs_struct {
+    pub const fn native(&self) -> &libc::user_regs_struct {
         &self.0
     }
 
-    pub(in crate::backend::linux) const fn program_counter(&self) -> VirtualAddress {
+    pub const fn program_counter(&self) -> VirtualAddress {
         VirtualAddress::new(self.0.rip)
     }
 
-    pub(in crate::backend::linux) const fn set_program_counter(&mut self, address: VirtualAddress) {
+    pub const fn set_program_counter(&mut self, address: VirtualAddress) {
         self.0.rip = address.get();
     }
 
-    pub(in crate::backend::linux) const fn stack_pointer(&self) -> u64 {
+    pub const fn stack_pointer(&self) -> u64 {
         self.0.rsp
     }
 
     #[cfg(test)]
-    pub(in crate::backend::linux) const fn set_stack_pointer(&mut self, value: u64) {
+    pub const fn set_stack_pointer(&mut self, value: u64) {
         self.0.rsp = value;
     }
 
-    pub(in crate::backend::linux) const fn frame_pointer(&self) -> u64 {
+    pub const fn frame_pointer(&self) -> u64 {
         self.0.rbp
     }
 
-    pub(in crate::backend::linux) const fn thread_pointer(&self) -> u64 {
+    pub const fn thread_pointer(&self) -> u64 {
         self.0.fs_base
     }
 
-    pub(in crate::backend::linux) const fn set_thread_pointer(&mut self, value: u64) {
+    pub const fn set_thread_pointer(&mut self, value: u64) {
         self.0.fs_base = value;
     }
 
-    pub(in crate::backend::linux) const fn arguments(&self) -> [u64; 6] {
+    pub const fn arguments(&self) -> [u64; 6] {
         let r = &self.0;
         [r.rdi, r.rsi, r.rdx, r.rcx, r.r8, r.r9]
     }
 
-    pub(in crate::backend::linux) const fn set_first_argument(&mut self, value: u64) {
+    pub const fn set_first_argument(&mut self, value: u64) {
         self.0.rdi = value;
     }
 
-    pub(in crate::backend::linux) const fn return_value(&self) -> u64 {
+    pub const fn return_value(&self) -> u64 {
         self.0.rax
     }
 
     /// Returns the full signed 32-bit `exit_group`/`exit` argument when it
     /// differs from the 8-bit `wait4` status (`raw & 0xff`).
-    pub(in crate::backend::linux) const fn exit_syscall_code(&self) -> Option<i32> {
+    pub const fn exit_syscall_code(&self) -> Option<i32> {
         let nr = self.0.orig_rax.cast_signed();
         if nr == libc::SYS_exit_group || nr == libc::SYS_exit {
             let bytes = self.0.rdi.to_le_bytes();
@@ -193,14 +189,14 @@ impl Registers {
         None
     }
 
-    pub(in crate::backend::linux) fn breakpoint_address(&self) -> Option<VirtualAddress> {
+    pub fn breakpoint_address(&self) -> Option<VirtualAddress> {
         self.0
             .rip
             .checked_sub(BREAKPOINT_LENGTH)
             .map(VirtualAddress::new)
     }
 
-    pub(in crate::backend::linux) fn pending_return(
+    pub fn pending_return(
         &self,
         read_word: impl FnOnce(u64) -> crate::Result<u64>,
     ) -> crate::Result<PendingReturn> {
@@ -210,22 +206,18 @@ impl Registers {
         })
     }
 
-    pub(in crate::backend::linux) const fn return_now(
-        &mut self,
-        pending: PendingReturn,
-        value: u64,
-    ) {
+    pub const fn return_now(&mut self, pending: PendingReturn, value: u64) {
         self.0.rax = value;
         self.0.rip = pending.returns_to.get();
         self.0.rsp = pending.stack;
     }
 
-    pub(in crate::backend::linux) const fn syscall_number(&self) -> u64 {
+    pub const fn syscall_number(&self) -> u64 {
         self.0.orig_rax
     }
 
     /// Identifies 32-bit compat syscalls (`AUDIT_ARCH_I386`) from the `__USER32_CS` segment (`0x23`).
-    pub(in crate::backend::linux) const fn syscall_audit_arch(&self) -> u32 {
+    pub const fn syscall_audit_arch(&self) -> u32 {
         const COMPAT_CODE_SEGMENT: u64 = 0x23;
         if self.0.cs == COMPAT_CODE_SEGMENT {
             AUDIT_ARCH_I386
@@ -234,7 +226,7 @@ impl Registers {
         }
     }
 
-    pub(in crate::backend::linux) const fn syscall_arguments(&self, audit_arch: u32) -> [u64; 6] {
+    pub const fn syscall_arguments(&self, audit_arch: u32) -> [u64; 6] {
         let r = &self.0;
         if audit_arch == AUDIT_ARCH_X86_64 {
             [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9]
@@ -251,21 +243,17 @@ impl Registers {
         }
     }
 
-    pub(in crate::backend::linux) const fn syscall_result(&self) -> u64 {
+    pub const fn syscall_result(&self) -> u64 {
         self.0.rax
     }
 
     /// Clears `orig_rax` to `-1` so the kernel will not auto-restart an interrupted syscall on resume.
-    pub(in crate::backend::linux) const fn cancel_syscall_restart(&mut self) {
+    pub const fn cancel_syscall_restart(&mut self) {
         self.0.orig_rax = u64::MAX;
     }
 
     /// `orig_rax` is set to `-1` so a signal arriving before entry cannot trigger syscall restart.
-    pub(in crate::backend::linux) const fn prepare_syscall(
-        &mut self,
-        number: libc::c_long,
-        arguments: [u64; 6],
-    ) {
+    pub const fn prepare_syscall(&mut self, number: libc::c_long, arguments: [u64; 6]) {
         self.0.rax = number.cast_unsigned();
         self.0.orig_rax = u64::MAX;
         [
@@ -273,15 +261,12 @@ impl Registers {
         ] = arguments;
     }
 
-    pub(in crate::backend::linux) const fn after_syscall_instruction(
-        &self,
-        at: VirtualAddress,
-    ) -> bool {
+    pub const fn after_syscall_instruction(&self, at: VirtualAddress) -> bool {
         self.0.rip == at.get().wrapping_add(SYSCALL_INSTRUCTION.len() as u64)
     }
 
     /// Returns true if the kernel stopped inside a syscall that will rewind `rip` and restart on resume.
-    pub(in crate::backend::linux) const fn restarts_call(&self) -> bool {
+    pub const fn restarts_call(&self) -> bool {
         const ERESTARTSYS: i64 = 512;
         const ERESTARTNOINTR: i64 = 513;
         const ERESTARTNOHAND: i64 = 514;
@@ -293,7 +278,7 @@ impl Registers {
             )
     }
 
-    pub(in crate::backend::linux) fn register_file(&self) -> RegisterFile {
+    pub fn register_file(&self) -> RegisterFile {
         RegisterFile::new(
             GENERAL_REGISTERS
                 .iter()
@@ -302,7 +287,7 @@ impl Registers {
         )
     }
 
-    pub(in crate::backend::linux) fn next_instruction_file(&self) -> RegisterFile {
+    pub fn next_instruction_file(&self) -> RegisterFile {
         let mut registers = self.register_file();
         registers.set(FS_BASE, self.0.fs_base);
         registers.set(GS_BASE, self.0.gs_base);
@@ -314,10 +299,7 @@ impl Registers {
         registers
     }
 
-    pub(in crate::backend::linux) fn variable_register(
-        &self,
-        dwarf: DwarfRegister,
-    ) -> Option<VariableRegister> {
+    pub fn variable_register(&self, dwarf: DwarfRegister) -> Option<VariableRegister> {
         let (index, (register, value)) = GENERAL_REGISTERS
             .iter()
             .zip(general_values(&self.0))
@@ -329,10 +311,7 @@ impl Registers {
         })
     }
 
-    pub(in crate::backend::linux) const fn slot(
-        &mut self,
-        register: RegisterId,
-    ) -> Option<&mut u64> {
+    pub const fn slot(&mut self, register: RegisterId) -> Option<&mut u64> {
         let registers = &mut self.0;
         Some(match register.get() {
             0 => &mut registers.rax,
@@ -366,7 +345,7 @@ impl Registers {
         })
     }
 
-    pub(in crate::backend::linux) fn snapshot(
+    pub fn snapshot(
         registers: Option<&Self>,
         floating: Option<&FloatingRegisters>,
         revision: u64,
@@ -494,7 +473,7 @@ const fn general_values(registers: &libc::user_regs_struct) -> [u64; 18] {
     ]
 }
 
-pub(in crate::backend::linux) fn caller_variable_register(
+pub fn caller_variable_register(
     registers: &RegisterFile,
     dwarf: DwarfRegister,
 ) -> Result<VariableRegister, VariableRuntimeError> {
@@ -519,29 +498,29 @@ pub(in crate::backend::linux) fn caller_variable_register(
     Err(VariableUnavailableReason::Unsupported(UnsupportedVariableFeature::RegisterClass).into())
 }
 
-pub(in crate::backend::linux) const PROGRAM_COUNTER: u32 = 16;
+pub const PROGRAM_COUNTER: u32 = 16;
 
-pub(in crate::backend::linux) const fn is_program_counter(register: RegisterId) -> bool {
+pub const fn is_program_counter(register: RegisterId) -> bool {
     register.get() == PROGRAM_COUNTER
 }
 
-pub(in crate::backend::linux) const FLOATING_REGISTERS_SIZE: usize = 512;
-pub(in crate::backend::linux) const XSTATE_MAX_SIZE: usize = 2688;
+pub const FLOATING_REGISTERS_SIZE: usize = 512;
+pub const XSTATE_MAX_SIZE: usize = 2688;
 
 /// Raw `FXSAVE` (`512` bytes) or `XSAVE` (`NT_X86_XSTATE`, up to `2688` bytes) register image.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(in crate::backend::linux) struct FloatingRegisters(Arc<[u8]>);
+pub struct FloatingRegisters(Arc<[u8]>);
 
 impl FloatingRegisters {
-    pub(in crate::backend::linux) fn from_fxsave(bytes: &[u8; FLOATING_REGISTERS_SIZE]) -> Self {
+    pub fn from_fxsave(bytes: &[u8; FLOATING_REGISTERS_SIZE]) -> Self {
         Self(Arc::from(bytes.as_slice()))
     }
 
-    pub(in crate::backend::linux) fn from_xstate(bytes: &[u8]) -> Option<Self> {
+    pub fn from_xstate(bytes: &[u8]) -> Option<Self> {
         (bytes.len() >= FLOATING_REGISTERS_SIZE).then(|| Self(Arc::from(bytes)))
     }
 
-    pub(in crate::backend::linux) fn as_bytes(&self) -> &[u8] {
+    pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 }
@@ -568,11 +547,11 @@ const XFEATURE_MASK_HI16_ZMM: u64 = 1 << 7;
 const XFEATURE_MASK_AVX512: u64 =
     XFEATURE_MASK_OPMASK | XFEATURE_MASK_ZMM_HI256 | XFEATURE_MASK_HI16_ZMM;
 
-pub(in crate::backend::linux) const fn is_floating_register(dwarf: DwarfRegister) -> bool {
+pub const fn is_floating_register(dwarf: DwarfRegister) -> bool {
     matches!(dwarf.number(), 17..=40)
 }
 
-pub(in crate::backend::linux) fn floating_variable_register(
+pub fn floating_variable_register(
     registers: &FloatingRegisters,
     dwarf: DwarfRegister,
 ) -> VariableRegister {

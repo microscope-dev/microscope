@@ -1621,7 +1621,8 @@ pub enum Request {
 
 impl Request {
     #[expect(clippy::too_many_lines, reason = "one arm per request")]
-    pub(crate) fn describe(&self) -> String {
+    #[must_use]
+    pub fn describe(&self) -> String {
         match self {
             Self::Launch { options, .. } => format!("launch {:?}", options.arguments),
             Self::Attach { process_id, .. } => format!("attach {process_id}"),

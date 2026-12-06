@@ -16,7 +16,7 @@ use crate::{ImageAddress, LoadBias, VirtualAddress};
 mod glibc;
 mod musl;
 
-pub(super) fn target_thread_id(
+pub fn target_thread_id(
     services: &dyn ProcessServices,
     thread: Pid,
     descriptor: u64,
@@ -72,7 +72,7 @@ impl CLibrary {
         }
     }
 
-    pub(super) fn tls_modules(
+    pub fn tls_modules(
         self,
         link_maps: &[(LoadBias, VirtualAddress)],
         main_load_bias: LoadBias,
@@ -124,7 +124,7 @@ impl CLibrary {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TlsModule {
+pub enum TlsModule {
     Glibc { link_map: VirtualAddress },
 
     StaticGlibc,
@@ -132,7 +132,7 @@ pub(super) enum TlsModule {
     Musl { id: NonZeroU64 },
 }
 
-pub(super) fn tls_address(
+pub fn tls_address(
     services: &dyn ProcessServices,
     thread: Pid,
     module: TlsModule,
@@ -304,7 +304,7 @@ impl ProcessServices for RunningThread<'_> {
     }
 }
 
-pub(super) const DESCRIPTOR_SIZE: usize = 12;
+pub const DESCRIPTOR_SIZE: usize = 12;
 
 fn thread_pointer(services: &dyn ProcessServices, thread: Pid) -> Result<u64, TlsError> {
     let thread_pointer = services
@@ -341,7 +341,7 @@ fn read_word(services: &dyn ProcessServices, address: Option<u64>) -> Result<u64
     }
 }
 
-pub(super) trait ProcessServices {
+pub trait ProcessServices {
     fn read(&self, address: u64, output: &mut [u8]) -> bool;
 
     fn read_descriptor(&self, address: u64, output: &mut [u8; DESCRIPTOR_SIZE]) -> bool {
@@ -353,8 +353,8 @@ pub(super) trait ProcessServices {
     fn lookup_symbol(&self, object: Option<&str>, symbol: &str) -> Option<u64>;
 }
 
-pub(super) struct LiveProcess {
-    pub(super) pid: Pid,
+pub struct LiveProcess {
+    pub pid: Pid,
 }
 
 impl ProcessServices for LiveProcess {
@@ -433,7 +433,7 @@ fn lookup_symbol(pid: Pid, requested_object: Option<&str>, requested_symbol: &st
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum TlsError {
+pub enum TlsError {
     Deferred,
 
     NoTls,

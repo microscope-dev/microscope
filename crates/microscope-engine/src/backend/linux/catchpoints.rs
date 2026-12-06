@@ -18,7 +18,7 @@ use crate::syscalls::{Capture, CaptureState, Outcome, ReadAt, SyscallId};
 use crate::{CatchPhase, Catchpoint, CatchpointId, Condition, Error, Result, VirtualAddress};
 
 impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn add_catchpoint(
+    pub fn add_catchpoint(
         &mut self,
         id: Option<CatchpointId>,
         calls: Arc<[SyscallId]>,
@@ -44,7 +44,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         catchpoint
     }
 
-    pub(super) fn remove_catchpoint(&mut self, id: CatchpointId) -> Result<Catchpoint> {
+    pub fn remove_catchpoint(&mut self, id: CatchpointId) -> Result<Catchpoint> {
         let removed = self
             .catchpoints
             .remove(&id)
@@ -61,7 +61,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         });
     }
 
-    pub(super) fn steps_into_call(&self, pid: Pid) -> Result<bool> {
+    pub fn steps_into_call(&self, pid: Pid) -> Result<bool> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         let thread = inferior.thread(pid)?;
         if !matches!(thread.call, CallPosition::Outside) {
@@ -85,7 +85,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(read.bytes == SYSCALL_INSTRUCTION)
     }
 
-    pub(super) fn handle_syscall_stop(&mut self, pid: Pid) -> Result<()> {
+    pub fn handle_syscall_stop(&mut self, pid: Pid) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let thread = inferior.thread_mut(pid)?;
         thread.state = NativeThreadState::Stopped;
@@ -277,7 +277,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Entered {
+pub struct Entered {
     call: SyscallId,
     args: [u64; 6],
     captured: Vec<Capture>,
@@ -286,7 +286,7 @@ pub(super) struct Entered {
 /// Per-thread syscall phase so exit stops reuse arguments captured at entry
 /// and `PTRACE_EVENT_*` stops inside a syscall don't confuse entry/exit pairing.
 #[derive(Debug, Clone, Default)]
-pub(super) enum CallPosition {
+pub enum CallPosition {
     #[default]
     Outside,
 
@@ -296,13 +296,13 @@ pub(super) enum CallPosition {
 }
 
 impl CallPosition {
-    pub(super) fn at_event(&mut self) {
+    pub fn at_event(&mut self) {
         if matches!(self, Self::Outside) {
             *self = Self::AtEvent;
         }
     }
 
-    pub(super) fn resume(&mut self, to_call: bool) {
+    pub fn resume(&mut self, to_call: bool) {
         if !to_call || matches!(self, Self::AtEvent) {
             *self = Self::Outside;
         }

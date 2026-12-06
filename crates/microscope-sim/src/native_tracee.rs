@@ -4,37 +4,37 @@ use nix::errno::Errno;
 use nix::libc;
 use nix::unistd::Pid;
 
-use super::LinuxError;
-use super::native::{InspectionOps as _, LinuxTraceOps as _};
-use super::signals::{Signal, WaitEvent};
-use super::sim_edge::{SETTABLE_FLAGS, apply_user_registers, user_registers};
 use crate::Error;
+use crate::backend::linux::LinuxError;
+use crate::backend::linux::native::{InspectionOps as _, LinuxTraceOps as _};
+use crate::backend::linux::signals::{Signal, WaitEvent};
 use crate::protocol::LaunchOptions;
 use crate::sim::cpu::Registers;
 use crate::sim::kernel::ptrace::CallInfo;
 use crate::sim::kernel::{Tid, WaitStatus};
+use crate::sim_edge::{SETTABLE_FLAGS, apply_user_registers, user_registers};
 
 pub struct NativeTracee {
-    ptrace: super::native::LinuxPtrace,
+    ptrace: crate::backend::linux::native::LinuxPtrace,
     pid: Pid,
 
     held: Vec<std::os::fd::OwnedFd>,
 
-    sampling: Option<super::perf::Events>,
+    sampling: Option<crate::backend::linux::perf::Events>,
 
     forked: Vec<Pid>,
 
     abandoned: bool,
 }
 
-#[expect(
+#[allow(
     clippy::unused_self,
     reason = "requests about a thread go through the tracee it belongs to"
 )]
 impl NativeTracee {
     #[must_use]
     pub fn spawn(executable: &Path, arguments: &[String]) -> (Self, WaitStatus) {
-        let ptrace = super::native::LinuxPtrace::new();
+        let ptrace = crate::backend::linux::native::LinuxPtrace::new();
         let options = LaunchOptions {
             arguments: arguments.iter().map(Into::into).collect(),
             environment: std::env::vars_os().map(|(name, _)| (name, None)).collect(),
@@ -66,9 +66,9 @@ impl NativeTracee {
             .env_clear()
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null());
-        super::sys::before_exec(
+        crate::backend::linux::sys::before_exec(
             &mut command,
-            super::sys::BeforeExec {
+            crate::backend::linux::sys::BeforeExec {
                 fixed_addresses: true,
                 traced: true,
                 ..Default::default()
@@ -81,7 +81,7 @@ impl NativeTracee {
         )]
         let child = command.spawn().expect("spawn a traced program");
         let tracee = Self {
-            ptrace: super::native::LinuxPtrace::new(),
+            ptrace: crate::backend::linux::native::LinuxPtrace::new(),
             pid: Pid::from_raw(i32::try_from(child.id()).expect("a process id fits i32")),
             held: Vec::new(),
             sampling: None,
@@ -102,7 +102,10 @@ impl NativeTracee {
     pub fn wait(&self, thread: Tid) -> WaitStatus {
         let started = std::time::Instant::now();
         let event = loop {
-            match super::native::wait_for(Pid::from_raw(thread), libc::__WALL | libc::WNOHANG) {
+            match crate::backend::linux::native::wait_for(
+                Pid::from_raw(thread),
+                libc::__WALL | libc::WNOHANG,
+            ) {
                 Ok(Some(event)) => break event,
                 Ok(None) | Err(Errno::EINTR) => {
                     let waited = started.elapsed();
@@ -192,7 +195,10 @@ impl NativeTracee {
         user.eflags = (flags & !SETTABLE_FLAGS) | (registers.rflags & SETTABLE_FLAGS);
 
         self.ptrace
-            .set_registers(Pid::from_raw(thread), super::Registers::from_native(user))
+            .set_registers(
+                Pid::from_raw(thread),
+                crate::backend::linux::Registers::from_native(user),
+            )
             .map_err(errno_of)
     }
 
@@ -200,8 +206,8 @@ impl NativeTracee {
         &self,
         thread: Tid,
     ) -> std::result::Result<(i32, i32, Option<i32>, Option<u64>), Errno> {
-        let bytes = super::sys::siginfo(Pid::from_raw(thread))?;
-        let (number, metadata) = super::native::decode_siginfo(&bytes);
+        let bytes = crate::backend::linux::sys::siginfo(Pid::from_raw(thread))?;
+        let (number, metadata) = crate::backend::linux::native::decode_siginfo(&bytes);
 
         Ok((
             number,
@@ -229,7 +235,10 @@ impl NativeTracee {
     }
 
     pub fn seize(&self, thread: Tid) -> std::result::Result<(), Errno> {
-        nix::sys::ptrace::seize(Pid::from_raw(thread), super::native::trace_options(false))
+        nix::sys::ptrace::seize(
+            Pid::from_raw(thread),
+            crate::backend::linux::native::trace_options(false),
+        )
     }
 
     pub fn as_another_tracer(
@@ -244,7 +253,10 @@ impl NativeTracee {
             scope
                 .spawn(|| {
                     let read = nix::sys::ptrace::getregs(pid).map(drop);
-                    let seize = nix::sys::ptrace::seize(pid, super::native::trace_options(false));
+                    let seize = nix::sys::ptrace::seize(
+                        pid,
+                        crate::backend::linux::native::trace_options(false),
+                    );
                     (read, seize)
                 })
                 .join()
@@ -290,13 +302,13 @@ impl NativeTracee {
 
     pub fn call_info(&self, thread: Tid) -> std::result::Result<CallInfo, Errno> {
         let info = self.ptrace.syscall_info(Pid::from_raw(thread))?;
-        let entry = info.op == super::syscalls::info::OP_ENTRY;
+        let entry = info.op == crate::backend::linux::syscalls::info::OP_ENTRY;
 
         Ok(CallInfo {
             op: info.op,
             number: if entry { info.number } else { 0 },
             args: if entry { info.args } else { [0; 6] },
-            value: if info.op == super::syscalls::info::OP_EXIT {
+            value: if info.op == crate::backend::linux::syscalls::info::OP_EXIT {
                 info.value
             } else {
                 0
@@ -344,8 +356,8 @@ impl NativeTracee {
 
     #[must_use]
     pub fn job_stopped(&self, thread: Tid) -> bool {
-        super::proc_status::read_path(format!("/proc/{thread}/stat"))
-            .is_ok_and(|stat| super::proc_status::stat_state(&stat) == Some(b'T'))
+        crate::backend::linux::proc_status::read_path(format!("/proc/{thread}/stat"))
+            .is_ok_and(|stat| crate::backend::linux::proc_status::stat_state(&stat) == Some(b'T'))
     }
 
     pub fn peek(&self, thread: Tid, address: u64) -> std::result::Result<u64, Errno> {
@@ -382,8 +394,8 @@ impl NativeTracee {
     }
 
     pub fn sample_at(&mut self, address: u64, stack_bytes: u32) {
-        let options = super::perf::EventOptions {
-            source: super::perf::Source::Breakpoint { address, period: 1 },
+        let options = crate::backend::linux::perf::EventOptions {
+            source: crate::backend::linux::perf::Source::Breakpoint { address, period: 1 },
             extra_sources: Vec::new(),
             stack_bytes,
             kernel: false,
@@ -401,8 +413,8 @@ impl NativeTracee {
 
         let pid = self.pid.as_raw().cast_unsigned();
         let cpus = [u32::try_from(cpu).expect("a CPU number fits u32")];
-        let events =
-            super::perf::Events::attach_on(pid, &options, 4096, &cpus).expect("open perf events");
+        let events = crate::backend::linux::perf::Events::attach_on(pid, &options, 4096, &cpus)
+            .expect("open perf events");
         self.sampling = Some(events);
     }
 
@@ -417,7 +429,7 @@ impl NativeTracee {
     }
 
     pub fn hold_debug_slots(&mut self, thread: Tid, count: usize, address: u64) {
-        use super::perf::sys;
+        use crate::backend::linux::perf::sys;
         let attributes = sys::Attr {
             kind: sys::TYPE_BREAKPOINT,
             size: u32::try_from(std::mem::size_of::<sys::Attr>()).expect("small"),
@@ -437,7 +449,7 @@ impl NativeTracee {
 
     #[must_use]
     pub fn thread_group(&self, thread: Tid) -> Option<Tid> {
-        match super::native::thread_group_id(Pid::from_raw(thread)) {
+        match crate::backend::linux::native::thread_group_id(Pid::from_raw(thread)) {
             Ok(group) => Some(group.as_raw()),
             Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => panic!("reading {thread}'s thread group failed: {error}"),
@@ -446,7 +458,7 @@ impl NativeTracee {
 
     #[must_use]
     pub fn threads(&self) -> Vec<Tid> {
-        super::native::process_threads(self.pid)
+        crate::backend::linux::native::process_threads(self.pid)
             .map(|threads| threads.into_iter().map(Pid::as_raw).collect())
             .unwrap_or_default()
     }
@@ -479,7 +491,7 @@ impl Drop for NativeTracee {
             let started = std::time::Instant::now();
 
             while !matches!(
-                super::native::wait_for(child, libc::__WALL | libc::WNOHANG),
+                crate::backend::linux::native::wait_for(child, libc::__WALL | libc::WNOHANG),
                 Ok(Some(WaitEvent::Exited(..) | WaitEvent::Signaled(..))) | Err(_)
             ) {
                 let _ = self.ptrace.continue_execution(child, None);
@@ -504,7 +516,8 @@ impl Drop for NativeTracee {
             for thread in threads {
                 let thread = Pid::from_raw(thread);
                 let _ = self.ptrace.continue_execution(thread, None);
-                match super::native::wait_for(thread, libc::__WALL | libc::WNOHANG) {
+                match crate::backend::linux::native::wait_for(thread, libc::__WALL | libc::WNOHANG)
+                {
                     Ok(Some(WaitEvent::Exited(..) | WaitEvent::Signaled(..)))
                         if thread == self.pid =>
                     {

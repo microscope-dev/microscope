@@ -780,6 +780,7 @@ dependencies = [
  "microscope-data",
  "microscope-engine",
  "microscope-probes",
+ "microscope-tools",
  "ring",
  "serde",
  "serde_json",
@@ -1007,6 +1008,24 @@ dependencies = [
  "tokio",
  "twox-hash",
  "zerocopy",
+]
+
+[[package]]
+name = "microscope-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "iced-x86",
+ "microscope-core",
+ "microscope-data",
+ "microscope-debuginfo",
+ "microscope-engine",
+ "nix",
+ "object",
+ "rayon",
+ "serde",
+ "zstd",
 ]
 
 [[package]]

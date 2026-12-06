@@ -84,7 +84,6 @@ pub const COUNT_SW_DUMMY: u64 = 9;
 
 pub const COUNT_SW_BPF_OUTPUT: u64 = 10;
 
-#[cfg(test)]
 pub const BREAKPOINT_WRITE: u32 = 2;
 
 pub const BREAKPOINT_EXECUTE: u32 = 4;

@@ -12,7 +12,7 @@ use super::{Inferior, Start, Waiter};
     clippy::large_enum_variant,
     reason = "a controller holds one session in place; boxing the inferior adds a pointer chase to every access"
 )]
-pub(super) enum Session {
+pub enum Session {
     Idle {
         ended: Option<Ended>,
         cleanup_error: Option<Arc<str>>,
@@ -33,14 +33,14 @@ pub(super) enum Session {
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum Ended {
+pub enum Ended {
     Exited(ProcessId, ExitStatus),
 
     Detached(ProcessId),
 }
 
 impl Ended {
-    pub(super) fn state(&self) -> InferiorState {
+    pub fn state(&self) -> InferiorState {
         match self {
             Self::Exited(process_id, status) => InferiorState::Exited {
                 process_id: *process_id,
@@ -53,15 +53,15 @@ impl Ended {
     }
 }
 
-pub(super) struct Traced {
-    pub(super) inferior: Inferior,
+pub struct Traced {
+    pub inferior: Inferior,
 
-    pub(super) startup: Option<Startup>,
+    pub startup: Option<Startup>,
 
-    pub(super) kill: Option<Reply<()>>,
+    pub kill: Option<Reply<()>>,
 }
 
-pub(super) enum Startup {
+pub enum Startup {
     Launch(Reply<ExecutionId>),
     Attach {
         reply: Reply<StopId>,
@@ -72,28 +72,28 @@ pub(super) enum Startup {
 }
 
 #[derive(Default)]
-pub(super) struct Shutdown {
-    pub(super) reply: Option<Reply<()>>,
+pub struct Shutdown {
+    pub reply: Option<Reply<()>>,
 }
 
-pub(super) struct Orphans {
-    pub(super) parent: Pid,
+pub struct Orphans {
+    pub parent: Pid,
 
-    pub(super) children: BTreeMap<Pid, Vec<(VirtualAddress, u8)>>,
+    pub children: BTreeMap<Pid, Vec<(VirtualAddress, u8)>>,
 
-    pub(super) killed: BTreeSet<Pid>,
-    pub(super) waiter: Option<Waiter>,
+    pub killed: BTreeSet<Pid>,
+    pub waiter: Option<Waiter>,
 }
 
 impl Session {
-    pub(super) const fn idle() -> Self {
+    pub const fn idle() -> Self {
         Self::Idle {
             ended: None,
             cleanup_error: None,
         }
     }
 
-    pub(super) const fn ended(&self) -> Option<&Ended> {
+    pub const fn ended(&self) -> Option<&Ended> {
         match self {
             Self::Idle { ended, .. } => ended.as_ref(),
             Self::Draining { ended, .. } => Some(ended),
@@ -101,7 +101,7 @@ impl Session {
         }
     }
 
-    pub(super) const fn live(inferior: Inferior) -> Self {
+    pub const fn live(inferior: Inferior) -> Self {
         Self::Traced(Traced {
             inferior,
             startup: None,
@@ -109,46 +109,46 @@ impl Session {
         })
     }
 
-    pub(super) const fn is_idle(&self) -> bool {
+    pub const fn is_idle(&self) -> bool {
         matches!(self, Self::Idle { .. })
     }
 
-    pub(super) const fn traced(&self) -> Option<&Traced> {
+    pub const fn traced(&self) -> Option<&Traced> {
         match self {
             Self::Traced(traced) => Some(traced),
             Self::Idle { .. } | Self::Draining { .. } => None,
         }
     }
 
-    pub(super) const fn traced_mut(&mut self) -> Option<&mut Traced> {
+    pub const fn traced_mut(&mut self) -> Option<&mut Traced> {
         match self {
             Self::Traced(traced) => Some(traced),
             Self::Idle { .. } | Self::Draining { .. } => None,
         }
     }
 
-    pub(super) const fn inferior(&self) -> Option<&Inferior> {
+    pub const fn inferior(&self) -> Option<&Inferior> {
         match self.traced() {
             Some(traced) => Some(&traced.inferior),
             None => None,
         }
     }
 
-    pub(super) const fn inferior_mut(&mut self) -> Option<&mut Inferior> {
+    pub const fn inferior_mut(&mut self) -> Option<&mut Inferior> {
         match self.traced_mut() {
             Some(traced) => Some(&mut traced.inferior),
             None => None,
         }
     }
 
-    pub(super) const fn orphans_mut(&mut self) -> Option<&mut Orphans> {
+    pub const fn orphans_mut(&mut self) -> Option<&mut Orphans> {
         match self {
             Self::Draining { orphans, .. } => Some(orphans),
             Self::Idle { .. } | Self::Traced(_) => None,
         }
     }
 
-    pub(super) const fn starting(&self) -> bool {
+    pub const fn starting(&self) -> bool {
         matches!(
             self,
             Self::Traced(Traced {
@@ -158,7 +158,7 @@ impl Session {
         )
     }
 
-    pub(super) const fn attaching(&self) -> bool {
+    pub const fn attaching(&self) -> bool {
         matches!(
             self,
             Self::Traced(Traced {
@@ -168,7 +168,7 @@ impl Session {
         )
     }
 
-    pub(super) fn take_launch(&mut self) -> Option<Reply<ExecutionId>> {
+    pub fn take_launch(&mut self) -> Option<Reply<ExecutionId>> {
         let startup = &mut self.traced_mut()?.startup;
         match startup.take() {
             Some(Startup::Launch(reply)) => Some(reply),
@@ -179,7 +179,7 @@ impl Session {
         }
     }
 
-    pub(super) fn take_attach(&mut self) -> Option<Reply<StopId>> {
+    pub fn take_attach(&mut self) -> Option<Reply<StopId>> {
         let startup = &mut self.traced_mut()?.startup;
         match startup.take() {
             Some(Startup::Attach { reply, .. }) => Some(reply),
@@ -190,7 +190,7 @@ impl Session {
         }
     }
 
-    pub(super) fn take_traced(&mut self, ended: impl FnOnce(ProcessId) -> Ended) -> Option<Traced> {
+    pub fn take_traced(&mut self, ended: impl FnOnce(ProcessId) -> Ended) -> Option<Traced> {
         let tgid = self.inferior()?.tgid;
         let idle = Self::Idle {
             ended: Some(ended(super::process_id(tgid))),
@@ -204,7 +204,7 @@ impl Session {
 }
 
 impl Traced {
-    pub(super) const fn starting(inferior: Inferior, startup: Startup) -> Self {
+    pub const fn starting(inferior: Inferior, startup: Startup) -> Self {
         Self {
             inferior,
             startup: Some(startup),
@@ -214,7 +214,7 @@ impl Traced {
 }
 
 impl Startup {
-    pub(super) fn fail(self, error: Error) {
+    pub fn fail(self, error: Error) {
         match self {
             Self::Launch(reply) => {
                 let _ = reply.send(Err(error));

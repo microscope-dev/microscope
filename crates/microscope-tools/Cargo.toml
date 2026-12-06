@@ -1,0 +1,34 @@
+[package]
+name = "microscope-tools"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Developer benchmarking, measurement, and oracle tools for Microscope"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[features]
+bpf-faults = ["microscope-engine/bpf-faults"]
+ring-lease = ["microscope-engine/ring-lease"]
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0"
+clap = { version = "4.6", features = ["derive", "wrap_help"] }
+microscope-core = { path = "../microscope-core", features = ["tools"] }
+microscope-data = { path = "../microscope-data" }
+microscope-debuginfo = { path = "../microscope-debuginfo", features = ["tools"] }
+microscope-engine = { path = "../microscope-engine", features = ["tools"] }
+rayon = "1.11"
+serde = { version = "1.0", features = ["derive", "rc"] }
+zstd = "0.14"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
+nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
+object = { version = "0.39", default-features = false, features = ["read", "std"] }
+
+[dev-dependencies]
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

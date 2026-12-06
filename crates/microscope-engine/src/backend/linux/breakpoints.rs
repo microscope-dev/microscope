@@ -21,18 +21,18 @@ use super::trap::{Lift, Trap, TrapEvent};
 use super::{BREAKPOINT_OPCODE, BreakpointOwner, Controller, Inferior, LinuxError, backend_error};
 
 #[derive(Debug, Default)]
-pub(super) struct UserBreakpoints {
+pub struct UserBreakpoints {
     list: Vec<Breakpoint>,
     specs: HashMap<BreakpointSpec, usize>,
 }
 
 impl UserBreakpoints {
-    pub(super) fn push(&mut self, breakpoint: Breakpoint) {
+    pub fn push(&mut self, breakpoint: Breakpoint) {
         *self.specs.entry(breakpoint.spec.clone()).or_default() += 1;
         self.list.push(breakpoint);
     }
 
-    pub(super) fn remove(&mut self, index: usize) -> Breakpoint {
+    pub fn remove(&mut self, index: usize) -> Breakpoint {
         let breakpoint = self.list.remove(index);
         if let Some(count) = self.specs.get_mut(&breakpoint.spec) {
             *count -= 1;
@@ -44,7 +44,7 @@ impl UserBreakpoints {
         breakpoint
     }
 
-    pub(super) fn take(&mut self) -> Vec<Breakpoint> {
+    pub fn take(&mut self) -> Vec<Breakpoint> {
         self.specs.clear();
         std::mem::take(&mut self.list)
     }
@@ -53,7 +53,7 @@ impl UserBreakpoints {
         clippy::disallowed_methods,
         reason = "a sum does not depend on the order of its terms"
     )]
-    pub(super) fn check_invariants(&self) {
+    pub fn check_invariants(&self) {
         debug_assert_eq!(
             self.specs.values().sum::<usize>(),
             self.list.len(),
@@ -123,7 +123,7 @@ impl<'a> IntoIterator for &'a mut UserBreakpoints {
 }
 
 impl<P: InspectionOps> Controller<P> {
-    pub(super) fn describe_breakpoint(&self, breakpoint: &Breakpoint) -> Breakpoint {
+    pub fn describe_breakpoint(&self, breakpoint: &Breakpoint) -> Breakpoint {
         let mut shown = breakpoint.clone();
         let pending = self
             .session
@@ -182,7 +182,7 @@ impl<P: InspectionOps> Controller<P> {
         shown
     }
 
-    pub(super) fn breakpoint_snapshot(&self) -> Arc<[Breakpoint]> {
+    pub fn breakpoint_snapshot(&self) -> Arc<[Breakpoint]> {
         self.breakpoints
             .iter()
             .map(|breakpoint| self.describe_breakpoint(breakpoint))
@@ -191,7 +191,7 @@ impl<P: InspectionOps> Controller<P> {
 }
 
 impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn add_breakpoint(
+    pub fn add_breakpoint(
         &mut self,
         spec: BreakpointSpec,
         options: crate::BreakpointOptions,
@@ -272,7 +272,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         image.location_in_package(location, image.function_package(function.id)?)
     }
 
-    pub(super) fn resolve_breakpoint(
+    pub fn resolve_breakpoint(
         &self,
         id: BreakpointId,
         spec: BreakpointSpec,
@@ -326,7 +326,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
     }
 
-    pub(super) fn resolve_in_modules(
+    pub fn resolve_in_modules(
         &self,
         spec: &BreakpointSpec,
     ) -> Result<Arc<[ResolvedBreakpointLocation]>> {
@@ -454,7 +454,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn remove_breakpoint(&mut self, id: BreakpointId) -> Result<Breakpoint> {
+    pub fn remove_breakpoint(&mut self, id: BreakpointId) -> Result<Breakpoint> {
         let (index, breakpoint) = self
             .breakpoints
             .iter()
@@ -483,7 +483,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(breakpoint)
     }
 
-    pub(super) fn set_breakpoint_enabled(
+    pub fn set_breakpoint_enabled(
         &mut self,
         id: BreakpointId,
         enabled: bool,
@@ -537,7 +537,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(self.describe_breakpoint(&breakpoint))
     }
 
-    pub(super) fn remove_stopped_temporaries(&mut self) -> Result<bool> {
+    pub fn remove_stopped_temporaries(&mut self) -> Result<bool> {
         let Some(inferior) = self.session.inferior_mut() else {
             return Ok(false);
         };
@@ -576,7 +576,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(removed)
     }
 
-    pub(super) fn remove_all_breakpoints(&mut self) -> Result<Arc<[Breakpoint]>> {
+    pub fn remove_all_breakpoints(&mut self) -> Result<Arc<[Breakpoint]>> {
         if self.breakpoints.is_empty() {
             return Ok(Arc::from([]));
         }
@@ -643,7 +643,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(removed)
     }
 
-    pub(super) fn set_breakpoint_hit_condition(
+    pub fn set_breakpoint_hit_condition(
         &mut self,
         id: BreakpointId,
         hit_condition: Option<HitCondition>,
@@ -651,7 +651,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.edit_breakpoint(id, |breakpoint| breakpoint.hit_condition = hit_condition)
     }
 
-    pub(super) fn set_breakpoint_condition(
+    pub fn set_breakpoint_condition(
         &mut self,
         id: BreakpointId,
         condition: Option<crate::Condition>,
@@ -659,7 +659,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.edit_breakpoint(id, |breakpoint| breakpoint.condition = condition)
     }
 
-    pub(super) fn set_breakpoint_log_message(
+    pub fn set_breakpoint_log_message(
         &mut self,
         id: BreakpointId,
         log_message: Option<crate::LogMessage>,
@@ -683,7 +683,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(self.describe_breakpoint(&breakpoint))
     }
 
-    pub(super) fn record_breakpoint_hits(
+    pub fn record_breakpoint_hits(
         &mut self,
         pid: Pid,
         address: VirtualAddress,
@@ -713,7 +713,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.judge_hits(pid, &owners, Some(address))
     }
 
-    pub(super) fn judge_hits(
+    pub fn judge_hits(
         &mut self,
         pid: Pid,
         owners: &BTreeSet<BreakpointId>,
@@ -782,7 +782,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         stopping.into()
     }
 
-    pub(super) fn judge_condition(
+    pub fn judge_condition(
         &mut self,
         pid: Pid,
         condition: &crate::Condition,
@@ -890,20 +890,20 @@ impl<P: LinuxTraceOps> Controller<P> {
         ));
     }
 
-    pub(super) fn reset_breakpoint_hit_counts(&mut self) {
+    pub fn reset_breakpoint_hit_counts(&mut self) {
         for breakpoint in &mut self.breakpoints {
             breakpoint.hit_count = 0;
         }
     }
 
-    pub(super) fn publish_breakpoints_changed(&mut self) {
+    pub fn publish_breakpoints_changed(&mut self) {
         self.bump_revision();
         let _ = self.events.send(DebuggerEvent::BreakpointsChanged {
             revision: self.revision,
         });
     }
 
-    pub(super) fn remove_breakpoint_owner(
+    pub fn remove_breakpoint_owner(
         &mut self,
         address: VirtualAddress,
         owner: BreakpointOwner,
@@ -912,7 +912,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         remove_breakpoint_owner_from(&self.ptrace, inferior, address, owner)
     }
 
-    pub(super) fn cleanup_plan_breakpoints(&mut self, execution: ExecutionId) -> Result<()> {
+    pub fn cleanup_plan_breakpoints(&mut self, execution: ExecutionId) -> Result<()> {
         let owner = BreakpointOwner::Plan(execution);
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         let Some(recorded) = inferior.plan_sites.get(&execution) else {
@@ -942,7 +942,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn install_additional_plan_breakpoints(
+    pub fn install_additional_plan_breakpoints(
         &mut self,
         execution: ExecutionId,
         addresses: &BTreeSet<VirtualAddress>,
@@ -993,7 +993,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn restore_active_breakpoints(&mut self) -> Result<()> {
+    pub fn restore_active_breakpoints(&mut self) -> Result<()> {
         let Some(inferior) = self.session.inferior_mut() else {
             return Ok(());
         };
@@ -1016,7 +1016,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn reconcile_sites(&mut self, moved: &[MovedCode]) -> Result<bool> {
+    pub fn reconcile_sites(&mut self, moved: &[MovedCode]) -> Result<bool> {
         let Some(inferior) = self.session.inferior_mut() else {
             return Ok(false);
         };
@@ -1136,13 +1136,13 @@ impl<P: LinuxTraceOps> Controller<P> {
 }
 
 #[derive(Debug)]
-pub(super) struct MovedCode {
-    pub(super) from: std::ops::Range<VirtualAddress>,
-    pub(super) to: VirtualAddress,
+pub struct MovedCode {
+    pub from: std::ops::Range<VirtualAddress>,
+    pub to: VirtualAddress,
 }
 
 impl MovedCode {
-    pub(super) fn source(&self, address: VirtualAddress) -> Option<VirtualAddress> {
+    pub fn source(&self, address: VirtualAddress) -> Option<VirtualAddress> {
         let offset = address.get().checked_sub(self.to.get())?;
         let source = VirtualAddress::new(self.from.start.get().checked_add(offset)?);
         self.from.contains(&source).then_some(source)
@@ -1170,11 +1170,7 @@ fn site_span(sites: &[InstalledSite]) -> Option<(&[InstalledSite], u64, u64)> {
     Some((sites, first.get(), last.get() + 1))
 }
 
-pub(super) fn memory_byte(
-    ptrace: &impl LinuxTraceOps,
-    pid: Pid,
-    address: u64,
-) -> Result<Option<u8>> {
+pub fn memory_byte(ptrace: &impl LinuxTraceOps, pid: Pid, address: u64) -> Result<Option<u8>> {
     let (word, offset) = holding_word(address);
     match ptrace.read_memory_word(pid, word) {
         Ok(word) => Ok(Some(*offset.of(&mut word.to_ne_bytes()))),
@@ -1398,7 +1394,7 @@ fn function_locations<'a>(
         .collect())
 }
 
-pub(super) fn runtime_breakpoint_address(
+pub fn runtime_breakpoint_address(
     inferior: &Inferior,
     location: &BreakpointLocation,
 ) -> Result<Option<VirtualAddress>> {
@@ -1419,10 +1415,7 @@ fn traps_at(
     runtime_breakpoint_address(inferior, &location.location).is_ok_and(|trap| trap == Some(address))
 }
 
-pub(super) fn trap_addresses(
-    inferior: &Inferior,
-    breakpoint: &Breakpoint,
-) -> Result<Vec<VirtualAddress>> {
+pub fn trap_addresses(inferior: &Inferior, breakpoint: &Breakpoint) -> Result<Vec<VirtualAddress>> {
     breakpoint
         .locations
         .iter()
@@ -1430,7 +1423,7 @@ pub(super) fn trap_addresses(
         .collect()
 }
 
-pub(super) fn managed_locations(breakpoint: &Breakpoint) -> impl Iterator<Item = &ManagedLocation> {
+pub fn managed_locations(breakpoint: &Breakpoint) -> impl Iterator<Item = &ManagedLocation> {
     breakpoint
         .locations
         .iter()
@@ -1440,7 +1433,7 @@ pub(super) fn managed_locations(breakpoint: &Breakpoint) -> impl Iterator<Item =
         })
 }
 
-pub(super) fn install_plan_breakpoint(
+pub fn install_plan_breakpoint(
     ptrace: &dyn LinuxTraceOps,
     inferior: &mut Inferior,
     address: VirtualAddress,
@@ -1465,7 +1458,7 @@ pub(super) fn install_plan_breakpoint(
     )
 }
 
-pub(super) fn install_logical_breakpoint(
+pub fn install_logical_breakpoint(
     ptrace: &dyn LinuxTraceOps,
     inferior: &mut Inferior,
     breakpoint: &Breakpoint,
@@ -1541,7 +1534,7 @@ pub(super) fn install_logical_breakpoint(
     Ok(())
 }
 
-pub(super) fn remove_logical_breakpoint(
+pub fn remove_logical_breakpoint(
     ptrace: &dyn LinuxTraceOps,
     inferior: &mut Inferior,
     breakpoint: &Breakpoint,
@@ -1595,7 +1588,7 @@ pub(super) fn remove_logical_breakpoint(
     Ok(())
 }
 
-pub(super) fn lift_all_traps(ptrace: &dyn LinuxTraceOps, inferior: &mut Inferior) -> Result<()> {
+pub fn lift_all_traps(ptrace: &dyn LinuxTraceOps, inferior: &mut Inferior) -> Result<()> {
     let pid = inferior.memory_thread();
     let installed: Vec<_> = inferior
         .breakpoints
@@ -1616,10 +1609,7 @@ pub(super) fn lift_all_traps(ptrace: &dyn LinuxTraceOps, inferior: &mut Inferior
     Ok(())
 }
 
-pub(super) fn reinstall_all_traps(
-    ptrace: &dyn LinuxTraceOps,
-    inferior: &mut Inferior,
-) -> Result<()> {
+pub fn reinstall_all_traps(ptrace: &dyn LinuxTraceOps, inferior: &mut Inferior) -> Result<()> {
     let pid = inferior.memory_thread();
     let lifted: Vec<_> = inferior
         .breakpoints
@@ -1640,7 +1630,7 @@ pub(super) fn reinstall_all_traps(
     Ok(())
 }
 
-pub(super) fn forget_removed_site(
+pub fn forget_removed_site(
     inferior: &mut Inferior,
     address: VirtualAddress,
     original_byte: u8,
@@ -1657,7 +1647,7 @@ pub(super) fn forget_removed_site(
     Ok(())
 }
 
-pub(super) fn remove_breakpoint_owner_from(
+pub fn remove_breakpoint_owner_from(
     ptrace: &dyn LinuxTraceOps,
     inferior: &mut Inferior,
     address: VirtualAddress,

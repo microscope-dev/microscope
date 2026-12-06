@@ -4,13 +4,13 @@
 use crate::VirtualAddress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Trap {
+pub enum Trap {
     Installed,
     Lifted(Lift),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Lift {
+pub enum Lift {
     Repair,
 
     Vfork,
@@ -19,7 +19,7 @@ pub(super) enum Lift {
 /// `Reported` remembers that the thread stopped at `at` even after the site was removed,
 /// so re-adding a breakpoint at `at` before resuming transitions back to `MustStepOver`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum AtTrap {
+pub enum AtTrap {
     Clear,
 
     Reported { at: VirtualAddress },
@@ -30,7 +30,7 @@ pub(super) enum AtTrap {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum TrapEvent {
+pub enum TrapEvent {
     Hit(VirtualAddress),
 
     RepairStarted,
@@ -51,21 +51,21 @@ pub(super) enum TrapEvent {
 }
 
 impl AtTrap {
-    pub(super) const fn owed(self) -> Option<VirtualAddress> {
+    pub const fn owed(self) -> Option<VirtualAddress> {
         match self {
             Self::MustStepOver { at } | Self::Repairing { at } => Some(at),
             Self::Clear | Self::Reported { .. } => None,
         }
     }
 
-    pub(super) const fn repairing(self) -> Option<VirtualAddress> {
+    pub const fn repairing(self) -> Option<VirtualAddress> {
         match self {
             Self::Repairing { at } => Some(at),
             _ => None,
         }
     }
 
-    pub(super) fn on(self, event: TrapEvent) -> Result<Self, String> {
+    pub fn on(self, event: TrapEvent) -> Result<Self, String> {
         use AtTrap::{Clear, MustStepOver, Repairing, Reported};
         use TrapEvent::{
             Hit, Moved, RepairHeld, RepairInterrupted, RepairStarted, Resumed, SiteAdded,

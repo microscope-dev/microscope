@@ -10,7 +10,7 @@ use crate::{Error, ExitStatus};
 use super::classify::visible_stop_priority;
 use super::{ActiveExecution, Edit, PublicStop, Result, debug_thread_id};
 
-pub(super) struct RunPhase(Phase);
+pub struct RunPhase(Phase);
 
 enum Phase {
     Idle,
@@ -24,34 +24,31 @@ enum Phase {
 }
 
 impl RunPhase {
-    pub(super) const fn running(execution: ActiveExecution) -> Self {
+    pub const fn running(execution: ActiveExecution) -> Self {
         Self(Phase::Running(execution))
     }
 
-    pub(super) const fn gathering(
-        execution: Option<ActiveExecution>,
-        barrier: StopBarrier,
-    ) -> Self {
+    pub const fn gathering(execution: Option<ActiveExecution>, barrier: StopBarrier) -> Self {
         Self(Phase::Gathering { execution, barrier })
     }
 
-    pub(super) const fn stopped(stop: PublicStop) -> Self {
+    pub const fn stopped(stop: PublicStop) -> Self {
         Self(Phase::Stopped(stop))
     }
 
-    pub(super) const fn idle() -> Self {
+    pub const fn idle() -> Self {
         Self(Phase::Idle)
     }
 
-    pub(super) const fn is_idle(&self) -> bool {
+    pub const fn is_idle(&self) -> bool {
         matches!(self.0, Phase::Idle)
     }
 
-    pub(super) const fn is_running(&self) -> bool {
+    pub const fn is_running(&self) -> bool {
         matches!(self.0, Phase::Running(_))
     }
 
-    pub(super) const fn execution(&self) -> Option<&ActiveExecution> {
+    pub const fn execution(&self) -> Option<&ActiveExecution> {
         match &self.0 {
             Phase::Running(execution)
             | Phase::Gathering {
@@ -62,7 +59,7 @@ impl RunPhase {
         }
     }
 
-    pub(super) const fn execution_mut(&mut self) -> Option<&mut ActiveExecution> {
+    pub const fn execution_mut(&mut self) -> Option<&mut ActiveExecution> {
         match &mut self.0 {
             Phase::Running(execution)
             | Phase::Gathering {
@@ -73,35 +70,35 @@ impl RunPhase {
         }
     }
 
-    pub(super) const fn barrier(&self) -> Option<&StopBarrier> {
+    pub const fn barrier(&self) -> Option<&StopBarrier> {
         match &self.0 {
             Phase::Gathering { barrier, .. } => Some(barrier),
             _ => None,
         }
     }
 
-    pub(super) const fn barrier_mut(&mut self) -> Option<&mut StopBarrier> {
+    pub const fn barrier_mut(&mut self) -> Option<&mut StopBarrier> {
         match &mut self.0 {
             Phase::Gathering { barrier, .. } => Some(barrier),
             _ => None,
         }
     }
 
-    pub(super) const fn stop(&self) -> Option<&PublicStop> {
+    pub const fn stop(&self) -> Option<&PublicStop> {
         match &self.0 {
             Phase::Stopped(stop) => Some(stop),
             _ => None,
         }
     }
 
-    pub(super) const fn stop_mut(&mut self) -> Option<&mut PublicStop> {
+    pub const fn stop_mut(&mut self) -> Option<&mut PublicStop> {
         match &mut self.0 {
             Phase::Stopped(stop) => Some(stop),
             _ => None,
         }
     }
 
-    pub(super) fn begin(&mut self, execution: ActiveExecution) {
+    pub fn begin(&mut self, execution: ActiveExecution) {
         debug_assert!(
             self.barrier()
                 .is_none_or(|barrier| barrier.edits.is_empty()),
@@ -111,7 +108,7 @@ impl RunPhase {
         self.0 = Phase::Running(execution);
     }
 
-    pub(super) fn gather(&mut self, barrier: StopBarrier) -> Result<()> {
+    pub fn gather(&mut self, barrier: StopBarrier) -> Result<()> {
         self.0 = match std::mem::replace(&mut self.0, Phase::Idle) {
             Phase::Running(execution) => Phase::Gathering {
                 execution: Some(execution),
@@ -131,7 +128,7 @@ impl RunPhase {
         Ok(())
     }
 
-    pub(super) fn resume(&mut self) -> bool {
+    pub fn resume(&mut self) -> bool {
         self.0 = match std::mem::replace(&mut self.0, Phase::Idle) {
             Phase::Gathering {
                 execution: Some(execution),
@@ -154,7 +151,7 @@ impl RunPhase {
         self.execution().is_some()
     }
 
-    pub(super) fn publish(&mut self, stop: PublicStop) -> Result<Option<ExecutionId>> {
+    pub fn publish(&mut self, stop: PublicStop) -> Result<Option<ExecutionId>> {
         let execution = match std::mem::replace(&mut self.0, Phase::Idle) {
             Phase::Gathering { execution, barrier } => {
                 debug_assert!(
@@ -173,7 +170,7 @@ impl RunPhase {
         Ok(execution)
     }
 
-    pub(super) fn release(&mut self) -> bool {
+    pub fn release(&mut self) -> bool {
         if !matches!(self.0, Phase::Stopped(_)) {
             return false;
         }
@@ -185,7 +182,7 @@ impl RunPhase {
 /// Tracks `paused` and `ended` separately from `reason` so that if a deferred edit deletes
 /// or disables the breakpoint/watchpoint that triggered the barrier, `settle_dropped_hit`
 /// still falls back to a visible stop instead of silently turning the barrier internal.
-pub(super) struct StopBarrier {
+pub struct StopBarrier {
     triggering_thread: Pid,
 
     reason: Option<StopReason>,
@@ -198,7 +195,7 @@ pub(super) struct StopBarrier {
 }
 
 impl StopBarrier {
-    pub(super) fn visible(triggering_thread: Pid, reason: StopReason) -> Self {
+    pub fn visible(triggering_thread: Pid, reason: StopReason) -> Self {
         Self {
             triggering_thread,
             paused: reason == StopReason::Pause,
@@ -208,7 +205,7 @@ impl StopBarrier {
         }
     }
 
-    pub(super) const fn internal(triggering_thread: Pid) -> Self {
+    pub const fn internal(triggering_thread: Pid) -> Self {
         Self {
             triggering_thread,
             reason: None,
@@ -218,24 +215,24 @@ impl StopBarrier {
         }
     }
 
-    pub(super) const fn triggering_thread(&self) -> Pid {
+    pub const fn triggering_thread(&self) -> Pid {
         self.triggering_thread
     }
 
-    pub(super) const fn reason(&self) -> Option<&StopReason> {
+    pub const fn reason(&self) -> Option<&StopReason> {
         self.reason.as_ref()
     }
 
-    pub(super) fn publishable(&self) -> Option<(Pid, StopReason)> {
+    pub fn publishable(&self) -> Option<(Pid, StopReason)> {
         Some((self.triggering_thread, self.reason.clone()?))
     }
 
-    pub(super) fn pause(&mut self) {
+    pub fn pause(&mut self) {
         self.reason.get_or_insert(StopReason::Pause);
         self.paused = true;
     }
 
-    pub(super) fn offer(&mut self, thread: Option<Pid>, reason: StopReason) {
+    pub fn offer(&mut self, thread: Option<Pid>, reason: StopReason) {
         if self
             .reason
             .as_ref()
@@ -248,12 +245,12 @@ impl StopBarrier {
         }
     }
 
-    pub(super) fn end_execution(&mut self, reason: StopReason) {
+    pub fn end_execution(&mut self, reason: StopReason) {
         self.reason.get_or_insert_with(|| reason.clone());
         self.ended = Some(reason);
     }
 
-    pub(super) fn thread_exited(&mut self, pid: Pid, replacement: Pid, status: &ExitStatus) {
+    pub fn thread_exited(&mut self, pid: Pid, replacement: Pid, status: &ExitStatus) {
         if self.triggering_thread != pid {
             return;
         }
@@ -266,7 +263,7 @@ impl StopBarrier {
         }
     }
 
-    pub(super) fn restate_watchpoint(&mut self, pid: Pid, reason: &StopReason) {
+    pub fn restate_watchpoint(&mut self, pid: Pid, reason: &StopReason) {
         if self.triggering_thread == pid
             && matches!(self.reason, Some(StopReason::Watchpoint { .. }))
         {
@@ -274,11 +271,7 @@ impl StopBarrier {
         }
     }
 
-    pub(super) fn settle_dropped_hit(
-        &mut self,
-        own: Option<StopReason>,
-        best: Option<(Pid, StopReason)>,
-    ) {
+    pub fn settle_dropped_hit(&mut self, own: Option<StopReason>, best: Option<(Pid, StopReason)>) {
         if !matches!(
             self.reason,
             Some(StopReason::Breakpoint { .. } | StopReason::Watchpoint { .. })
@@ -301,17 +294,17 @@ impl StopBarrier {
         }
     }
 
-    pub(super) fn make_internal(&mut self) {
+    pub fn make_internal(&mut self) {
         self.reason = None;
         self.paused = false;
         self.ended = None;
     }
 
-    pub(super) fn queue(&mut self, edit: Edit) {
+    pub fn queue(&mut self, edit: Edit) {
         self.edits.push(edit);
     }
 
-    pub(super) fn queue_once(&mut self, edit: Edit) {
+    pub fn queue_once(&mut self, edit: Edit) {
         let kind = std::mem::discriminant(&edit);
         if !self
             .edits
@@ -322,7 +315,7 @@ impl StopBarrier {
         }
     }
 
-    pub(super) fn take_edits(&mut self) -> Vec<Edit> {
+    pub fn take_edits(&mut self) -> Vec<Edit> {
         std::mem::take(&mut self.edits)
     }
 }

@@ -37,7 +37,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         clippy::too_many_lines,
         reason = "one target resolved, planned, and recorded"
     )]
-    pub(super) fn add_watchpoint(
+    pub fn add_watchpoint(
         &mut self,
         spec: WatchpointSpec,
         access: WatchAccess,
@@ -162,7 +162,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(watchpoint)
     }
 
-    pub(super) fn set_watchpoint_hit_condition(
+    pub fn set_watchpoint_hit_condition(
         &mut self,
         id: WatchpointId,
         hit_condition: Option<HitCondition>,
@@ -170,7 +170,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.edit_watchpoint(id, |watchpoint| watchpoint.hit_condition = hit_condition)
     }
 
-    pub(super) fn set_watchpoint_condition(
+    pub fn set_watchpoint_condition(
         &mut self,
         id: WatchpointId,
         condition: Option<crate::Condition>,
@@ -195,7 +195,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(watchpoint)
     }
 
-    pub(super) fn stopping_watch_hits(
+    pub fn stopping_watch_hits(
         &mut self,
         pid: Pid,
         owners: BTreeSet<WatchpointId>,
@@ -275,7 +275,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn set_watchpoint_enabled(
+    pub fn set_watchpoint_enabled(
         &mut self,
         id: WatchpointId,
         enabled: bool,
@@ -351,7 +351,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(watchpoint)
     }
 
-    pub(super) fn remove_watchpoint(&mut self, id: WatchpointId) -> Result<Watchpoint> {
+    pub fn remove_watchpoint(&mut self, id: WatchpointId) -> Result<Watchpoint> {
         let inferior = self
             .session
             .inferior()
@@ -370,7 +370,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(record.watchpoint)
     }
 
-    pub(super) fn remove_all_watchpoints(&mut self) -> Result<Arc<[Watchpoint]>> {
+    pub fn remove_all_watchpoints(&mut self) -> Result<Arc<[Watchpoint]>> {
         if self
             .session
             .inferior()
@@ -399,14 +399,14 @@ impl<P: LinuxTraceOps> Controller<P> {
             .into())
     }
 
-    pub(super) fn publish_watchpoints_changed(&mut self) {
+    pub fn publish_watchpoints_changed(&mut self) {
         self.bump_revision();
         let _ = self.events.send(DebuggerEvent::WatchpointsChanged {
             revision: self.revision,
         });
     }
 
-    pub(super) fn arm_all_threads(&mut self, plan: DebugRegisterPlan) -> Result<()> {
+    pub fn arm_all_threads(&mut self, plan: DebugRegisterPlan) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let previous = inferior.watch.plan.clone();
         let generation = inferior.watch.generation;
@@ -457,7 +457,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn sync_debug_registers(&mut self) -> Result<()> {
+    pub fn sync_debug_registers(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let generation = inferior.watch.generation;
         let stale = inferior
@@ -483,7 +483,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn arm_new_thread(&mut self, pid: Pid) -> Option<Error> {
+    pub fn arm_new_thread(&mut self, pid: Pid) -> Option<Error> {
         let inferior = self.session.inferior_mut()?;
         let generation = inferior.watch.generation;
 
@@ -503,7 +503,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
     }
 
-    pub(super) fn clear_attached_debug_registers(&mut self) -> Result<()> {
+    pub fn clear_attached_debug_registers(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         debug_assert!(
             inferior.watch.plan.is_empty(),
@@ -525,7 +525,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn disarm_for_detach(&mut self) -> Result<()> {
+    pub fn disarm_for_detach(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let empty = DebugRegisterPlan::default();
         let mut first_error = None;
@@ -546,7 +546,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         first_error.map_or(Ok(()), Err)
     }
 
-    pub(super) fn refresh_watch_baselines(&mut self) -> Result<()> {
+    pub fn refresh_watch_baselines(&mut self) -> Result<()> {
         let Some(inferior) = self.session.inferior() else {
             return Ok(());
         };
@@ -572,7 +572,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Ok(())
     }
 
-    pub(super) fn evaluate_watchpoints(&mut self) -> Result<()> {
+    pub fn evaluate_watchpoints(&mut self) -> Result<()> {
         let Some(inferior) = self.session.inferior() else {
             return Ok(());
         };
@@ -680,7 +680,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.remove_invalidated_watchpoints(invalidated)
     }
 
-    pub(super) fn remove_invalidated_watchpoints(
+    pub fn remove_invalidated_watchpoints(
         &mut self,
         invalidated: Vec<InvalidatedWatchpoint>,
     ) -> Result<()> {
@@ -711,7 +711,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.sync_interpreted_movers()
     }
 
-    pub(super) fn discard_watchpoints(&mut self) {
+    pub fn discard_watchpoints(&mut self) {
         let Some(inferior) = self.session.inferior_mut() else {
             return;
         };
@@ -728,7 +728,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 }
 
 impl<P: InspectionOps> Controller<P> {
-    pub(super) fn observe_record(&self, record: &WatchRecord) -> Result<Observation> {
+    pub fn observe_record(&self, record: &WatchRecord) -> Result<Observation> {
         let watchpoint = &record.watchpoint;
         self.observe(&watchpoint.scope, watchpoint.address, watchpoint.byte_size)
     }
@@ -814,7 +814,7 @@ impl<P: InspectionOps> Controller<P> {
         Ok(None)
     }
 
-    pub(super) fn unchanged_watchpoints(
+    pub fn unchanged_watchpoints(
         &self,
         owners: impl IntoIterator<Item = WatchpointId>,
     ) -> Result<BTreeSet<WatchpointId>> {
@@ -843,7 +843,7 @@ impl<P: InspectionOps> Controller<P> {
         Ok(unchanged)
     }
 
-    pub(super) fn reportable_watch_hits(
+    pub fn reportable_watch_hits(
         &self,
         mut owners: BTreeSet<WatchpointId>,
     ) -> Result<BTreeSet<WatchpointId>> {
@@ -904,7 +904,7 @@ impl<P: InspectionOps> Controller<P> {
         not(debug_assertions),
         expect(unused_variables, reason = "only recorded")
     )]
-    pub(super) fn interpreted_watch_live(
+    pub fn interpreted_watch_live(
         &self,
         inferior: &Inferior,
         record: &WatchRecord,
@@ -1026,7 +1026,7 @@ impl<P: InspectionOps> Controller<P> {
         Ok(unproven)
     }
 
-    pub(super) fn root_watch_scope(
+    pub fn root_watch_scope(
         &self,
         inferior: &Inferior,
         pid: Pid,
@@ -1119,7 +1119,7 @@ impl<P: InspectionOps> Controller<P> {
     }
 }
 
-pub(super) fn watchable_storage(value: &InspectedValue) -> Result<(VirtualAddress, u64)> {
+pub fn watchable_storage(value: &InspectedValue) -> Result<(VirtualAddress, u64)> {
     let source = match &value.state {
         crate::VariableState::Available { source, .. }
         | crate::VariableState::Invalid { source, .. } => source,
@@ -1278,7 +1278,7 @@ fn program_debug_registers(
     Ok(())
 }
 
-pub(super) fn slot_access(access: WatchAccess) -> SlotAccess {
+pub fn slot_access(access: WatchAccess) -> SlotAccess {
     debug_assert_ne!(
         access,
         WatchAccess::Read,

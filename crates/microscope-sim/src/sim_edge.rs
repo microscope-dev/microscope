@@ -15,16 +15,20 @@ use nix::libc;
 use nix::unistd::Pid;
 use tokio::sync::{broadcast, mpsc};
 
-use super::memory::MemoryAccessError;
-use super::modules::{ModuleMapping, ProcessMappings, load_bias_in, process_mappings_in};
-use super::native::{
+use crate::backend::linux::memory::MemoryAccessError;
+use crate::backend::linux::modules::{
+    ModuleMapping, ProcessMappings, load_bias_in, process_mappings_in,
+};
+use crate::backend::linux::native::{
     InspectionOps, LinuxTraceOps, maps_executable, siginfo_has_fault_address, siginfo_names_sender,
 };
 
-use super::FloatingRegisters;
-use super::signals::{Signal, WaitEvent};
-use super::tls::TlsModule;
-use super::{Controller, LinuxError, SessionLease, SignalMetadata, Waiter, backend_error};
+use crate::backend::linux::FloatingRegisters;
+use crate::backend::linux::signals::{Signal, WaitEvent};
+use crate::backend::linux::tls::TlsModule;
+use crate::backend::linux::{
+    Controller, LinuxError, SessionLease, SignalMetadata, Waiter, backend_error,
+};
 use crate::backend::{
     ControllerChannels, ControllerMessage, EventSender, ExecutableSource, FileIdentity,
 };
@@ -36,7 +40,7 @@ use crate::sim::loader::Image;
 use crate::{Error, Result, VirtualAddress};
 
 #[cfg(debug_assertions)]
-type Edge = super::recorded::Recorded<SimTrace>;
+type Edge = crate::backend::linux::recorded::Recorded<SimTrace>;
 
 #[cfg(not(debug_assertions))]
 type Edge = SimTrace;
@@ -374,14 +378,14 @@ impl InspectionOps for SimTrace {
         }
     }
 
-    fn registers(&self, pid: Pid) -> Result<super::Registers> {
+    fn registers(&self, pid: Pid) -> Result<crate::backend::linux::Registers> {
         let (registers, orig_rax) = self
             .kernel()
             .get_registers_and_call(tid(pid))
             .map_err(|errno| failed_read("PTRACE_GETREGS", pid, errno))?;
-        Ok(super::Registers::from_native(user_registers(
-            &registers, orig_rax,
-        )))
+        Ok(crate::backend::linux::Registers::from_native(
+            user_registers(&registers, orig_rax),
+        ))
     }
 
     fn floating_registers(&self, _pid: Pid) -> Result<FloatingRegisters> {
@@ -619,18 +623,18 @@ impl LinuxTraceOps for SimTrace {
     fn syscall_info(
         &self,
         pid: Pid,
-    ) -> std::result::Result<super::syscalls::info::SyscallInfo, Errno> {
+    ) -> std::result::Result<crate::backend::linux::syscalls::info::SyscallInfo, Errno> {
         let info = self.kernel().call_info(tid(pid))?;
-        Ok(super::syscalls::info::SyscallInfo {
+        Ok(crate::backend::linux::syscalls::info::SyscallInfo {
             op: info.op,
-            arch: super::syscalls::info::AUDIT_ARCH_X86_64,
+            arch: crate::backend::linux::syscalls::info::AUDIT_ARCH_X86_64,
             number: info.number,
             args: info.args,
             value: info.value,
         })
     }
 
-    fn set_registers(&self, pid: Pid, registers: super::Registers) -> Result<()> {
+    fn set_registers(&self, pid: Pid, registers: crate::backend::linux::Registers) -> Result<()> {
         let registers = *registers.native();
         let mut kernel = self.kernel_mut();
         let (mut current, orig_rax) = kernel.get_registers_and_call(tid(pid)).map_err(system)?;
@@ -797,7 +801,7 @@ impl SimController {
         };
 
         #[cfg(debug_assertions)]
-        let trace = super::recorded::Recorded(trace);
+        let trace = crate::backend::linux::recorded::Recorded(trace);
         let executable = parts.executable;
         let program = tokio::sync::watch::Sender::new(Arc::clone(&parts.debug_info.image));
         let current = program.subscribe();
@@ -898,6 +902,7 @@ impl SimController {
     }
 
     #[must_use]
+    #[allow(clippy::too_many_lines)]
     pub fn truth(&self) -> Truth {
         let inferior = self.controller.session.inferior();
         let breakpoints = self
@@ -909,7 +914,7 @@ impl SimController {
                     .iter()
                     .flat_map(|inferior| {
                         breakpoint.locations.iter().filter_map(|resolved| {
-                            super::breakpoints::runtime_breakpoint_address(
+                            crate::backend::linux::breakpoints::runtime_breakpoint_address(
                                 inferior,
                                 &resolved.location,
                             )
@@ -944,17 +949,19 @@ impl SimController {
                     let mut users = BTreeSet::new();
                     for owner in &site.owners {
                         match owner {
-                            super::BreakpointOwner::Plan(execution) => plans.push(execution.get()),
-                            super::BreakpointOwner::User(id) => {
+                            crate::backend::linux::BreakpointOwner::Plan(execution) => {
+                                plans.push(execution.get());
+                            }
+                            crate::backend::linux::BreakpointOwner::User(id) => {
                                 users.insert(id.get());
                             }
 
-                            super::BreakpointOwner::Loader
-                            | super::BreakpointOwner::Runtime
-                            | super::BreakpointOwner::StackMove
-                            | super::BreakpointOwner::InterpretedMove
-                            | super::BreakpointOwner::Resolver
-                            | super::BreakpointOwner::InspectorHook => {}
+                            crate::backend::linux::BreakpointOwner::Loader
+                            | crate::backend::linux::BreakpointOwner::Runtime
+                            | crate::backend::linux::BreakpointOwner::StackMove
+                            | crate::backend::linux::BreakpointOwner::InterpretedMove
+                            | crate::backend::linux::BreakpointOwner::Resolver
+                            | crate::backend::linux::BreakpointOwner::InspectorHook => {}
                         }
                     }
 
@@ -962,7 +969,7 @@ impl SimController {
                         address.get(),
                         Site {
                             original_byte: site.original_byte,
-                            installed: site.trap == super::trap::Trap::Installed,
+                            installed: site.trap == crate::backend::linux::trap::Trap::Installed,
                             owners: site.owners.len(),
                             plans,
                             users,
@@ -985,8 +992,11 @@ impl SimController {
             inferior: Some(tgid(inferior.tgid)),
             established: !self.controller.session.starting(),
             threads: inferior.threads.keys().map(|pid| pid.as_raw()).collect(),
-            stopped: threads_in(inferior, super::NativeThreadState::Stopped),
-            stop_requested: threads_in(inferior, super::NativeThreadState::StopRequested),
+            stopped: threads_in(inferior, crate::backend::linux::NativeThreadState::Stopped),
+            stop_requested: threads_in(
+                inferior,
+                crate::backend::linux::NativeThreadState::StopRequested,
+            ),
             in_call: in_calls(inferior, self.controller.shutdown.is_some()),
             reasons: inferior
                 .threads
@@ -1004,9 +1014,15 @@ impl SimController {
     }
 }
 
-fn in_calls(inferior: &super::Inferior, shutting_down: bool) -> Option<BTreeSet<Tid>> {
-    let inside = |thread: &super::TraceThread| {
-        !matches!(thread.call, super::catchpoints::CallPosition::Outside)
+fn in_calls(
+    inferior: &crate::backend::linux::Inferior,
+    shutting_down: bool,
+) -> Option<BTreeSet<Tid>> {
+    let inside = |thread: &crate::backend::linux::TraceThread| {
+        !matches!(
+            thread.call,
+            crate::backend::linux::catchpoints::CallPosition::Outside
+        )
     };
     (!shutting_down).then(|| {
         inferior
@@ -1018,7 +1034,10 @@ fn in_calls(inferior: &super::Inferior, shutting_down: bool) -> Option<BTreeSet<
     })
 }
 
-fn threads_in(inferior: &super::Inferior, state: super::NativeThreadState) -> BTreeSet<Tid> {
+fn threads_in(
+    inferior: &crate::backend::linux::Inferior,
+    state: crate::backend::linux::NativeThreadState,
+) -> BTreeSet<Tid> {
     inferior
         .threads
         .iter()
