@@ -5,7 +5,7 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 
 
-    nixpkgs-js.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs-js.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
 
 
