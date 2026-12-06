@@ -659,7 +659,6 @@ fn loaded_program(ebpf: &mut Ebpf) -> Result<&mut PerfEvent, SamplerError> {
     Ok(program)
 }
 
-#[cfg(feature = "tools")]
 pub fn verified_instructions(kernel: bool) -> Result<u64, SamplerError> {
     let mut ebpf = object(kernel)?;
     let program = loaded_program(&mut ebpf)?;
@@ -668,7 +667,6 @@ pub fn verified_instructions(kernel: bool) -> Result<u64, SamplerError> {
         .ok_or_else(|| load_error("the kernel reports no verified_insns"))
 }
 
-#[cfg(feature = "tools")]
 pub fn verified_thin_instructions() -> Result<u64, SamplerError> {
     let mut ebpf = object(false)?;
     let program: &mut PerfEvent = ebpf

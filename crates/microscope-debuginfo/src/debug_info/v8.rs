@@ -232,7 +232,6 @@ const _: () = {
     }
 };
 
-#[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn generated_layout(major: u32, minor: u32) -> Option<V8Layout> {
     layouts::GENERATED

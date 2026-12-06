@@ -35,8 +35,10 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 # modules and swaps C zstd for a pure-Rust decoder. Native builds keep C zstd for speed.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 nix = { version = "0.31", features = ["fs", "mman", "resource", "time", "user"] }
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 rayon = "1.11"
 ring = "0.17"
+zerocopy = { version = "0.8", features = ["alloc", "derive", "simd"] }
 zstd = "0.14"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
@@ -44,7 +46,6 @@ ruzstd = "0.9.1"
 
 [dev-dependencies]
 microscope-test-strategies = { path = "../microscope-test-strategies" }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 
 [lints]

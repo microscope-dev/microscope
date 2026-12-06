@@ -1258,7 +1258,6 @@ impl<'a> TypeView<'a> {
         Some(TypeId::new(self.runtime_types.get(index)?.ty.get()))
     }
 
-    #[cfg(feature = "tools")]
     pub fn go_runtime_types(self) -> impl Iterator<Item = (u64, TypeId)> + 'a {
         self.runtime_types
             .iter()

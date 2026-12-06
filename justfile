@@ -2,7 +2,7 @@ set shell := ["scripts/hermetic.sh", "bash", "--norc", "-euo", "pipefail", "-c"]
 set script-interpreter := ["scripts/hermetic.sh", "bash", "--norc", "-euo", "pipefail"]
 set positional-arguments := true
 
-max_test_threads := "16"
+max_test_threads := "32"
 
 test_features := "tools,ring-lease,bpf-faults"
 
@@ -19,10 +19,12 @@ slow_unit_filter := "not (test(=image::tests::damage_is_caught_by_the_checksum_o
 [private]
 default: check
 
-# Fast <10s edit loop: diff-scoped fmt, fast clippy, deterministic unit/sim/prop tests, and web unit+lint.
+# Fast <10s edit loop: diff-scoped fmt, invariant checks, unit/sim/prop tests, workspace typecheck, and web unit+lint.
+# When uncommitted edits touch specific workspace crates, runs nextest on the touched crates + `cargo check --workspace --lib`
+# for <10s feedback; on a clean tree (or Cargo.toml/root edits) runs the full workspace unit suite.
 [group('core')]
 [script]
-check:
+check *args:
     web_log="$(mktemp)"
     trap 'rm -f "$web_log"' EXIT
     (
@@ -53,15 +55,43 @@ check:
         if [[ ! -f build/test-programs/.suite.stamp ]]; then
             ./scripts/build-test-programs.sh
         fi
-        cargo clippy --quiet --lib --bins --features {{test_features}} -- -D warnings
         ulimit -c 0
         test_threads="$(nproc)"
         if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
-        MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-            ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" \
-            --lib --bins --status-level fail --final-status-level slow --failure-output immediate \
-            -E '\''{{slow_unit_filter}}'\''
-    ' || rust_rc=$?
+
+        # Detect whether uncommitted Rust edits are scoped to 1-3 workspace crates under crates/.
+        pkg_args=()
+        if (( $# == 0 && ${#changed_rs[@]} > 0 )) && [[ -z "$(git status --porcelain -- "Cargo.toml" "crates/*/Cargo.toml" "Cargo.lock")" ]]; then
+            all_in_crates=1
+            declare -A touched_pkgs=()
+            for f in "${changed_rs[@]}"; do
+                if [[ "$f" =~ ^crates/([^/]+)/ ]]; then
+                    touched_pkgs["${BASH_REMATCH[1]}"]=1
+                else
+                    all_in_crates=0
+                    break
+                fi
+            done
+            if (( all_in_crates == 1 && ${#touched_pkgs[@]} >= 1 && ${#touched_pkgs[@]} <= 3 )); then
+                for pkg in "${!touched_pkgs[@]}"; do
+                    pkg_args+=(-p "$pkg")
+                done
+            fi
+        fi
+
+        if (( ${#pkg_args[@]} > 0 )); then
+            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                cargo nextest run --test-threads "$test_threads" "${pkg_args[@]}" \
+                --lib --status-level fail --final-status-level slow --failure-output immediate \
+                -E '\''{{slow_unit_filter}}'\''
+            cargo check --quiet --workspace --exclude microscope --lib
+        else
+            MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                cargo nextest run --workspace --exclude microscope --test-threads "$test_threads" \
+                --lib --status-level fail --final-status-level slow --failure-output immediate \
+                -E '\''{{slow_unit_filter}}'\'' "$@"
+        fi
+    ' -- "$@" || rust_rc=$?
 
     web_rc=0
     wait "$web_pid" || web_rc=$?

@@ -17,8 +17,8 @@ workspace = true
 [dependencies]
 microscope-core = { path = "../microscope-core" }
 microscope-data = { path = "../microscope-data" }
-microscope-debuginfo = { path = "../microscope-debuginfo", features = ["sim"] }
-microscope-engine = { path = "../microscope-engine", features = ["sim"] }
+microscope-debuginfo = { path = "../microscope-debuginfo" }
+microscope-engine = { path = "../microscope-engine" }
 microscope-eval = { path = "../microscope-eval" }
 microscope-runtimes = { path = "../microscope-runtimes" }
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -29,8 +29,5 @@ tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "ne
 [target.'cfg(target_os = "linux")'.dependencies]
 iced-x86 = { version = "1.21", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
-object = { version = "0.39", default-features = false, features = ["read", "std"] }
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
-
-[dev-dependencies]
-microscope-debuginfo = { path = "../microscope-debuginfo", features = ["sim", "testing"] }

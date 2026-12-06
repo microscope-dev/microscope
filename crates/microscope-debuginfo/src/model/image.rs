@@ -551,7 +551,6 @@ pub struct ModuleImage {
 }
 
 impl ModuleImage {
-    #[cfg(any(test, feature = "fuzzing", feature = "testing"))]
     #[allow(
         clippy::expect_used,
         reason = "tests and the fuzz harness build images by hand"
@@ -1248,7 +1247,6 @@ impl ModuleImage {
             .flat_map(CodeInstance::recommended_entries)
     }
 
-    #[cfg(feature = "tools")]
     pub fn line_entries(&self) -> impl Iterator<Item = LineEntry> + '_ {
         self.lines().line_entries()
     }
@@ -1710,19 +1708,16 @@ impl ModuleImage {
         self.source_files.get(id.index())
     }
 
-    #[cfg(feature = "tools")]
     pub fn constants_for_dump(&self) -> impl Iterator<Item = (&str, crate::IntegerValue)> {
         self.declarations().constants()
     }
 
-    #[cfg(feature = "tools")]
     pub fn thread_locals_for_dump(
         &self,
     ) -> impl Iterator<Item = (&str, std::result::Result<ThreadLocal, Arc<str>>)> {
         self.facts().thread_locals()
     }
 
-    #[cfg(feature = "tools")]
     pub fn vtables_for_dump(&self) -> impl Iterator<Item = (ImageAddress, TypeReference)> {
         let image = self.id;
         self.declarations()
@@ -1730,7 +1725,6 @@ impl ModuleImage {
             .map(move |(address, id)| (address, TypeReference { image, id }))
     }
 
-    #[cfg(feature = "tools")]
     pub fn go_runtime_type_offsets_for_dump(&self) -> Vec<u64> {
         self.types
             .view()

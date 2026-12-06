@@ -973,9 +973,9 @@ pub(super) fn fuzz_expression(data: &[u8]) {
     variables::fuzz_expression(data);
 }
 
-#[cfg(all(feature = "fuzzing", feature = "tools"))]
+#[cfg(feature = "fuzzing")]
 mod fuzz;
-#[cfg(all(feature = "fuzzing", feature = "tools"))]
+#[cfg(feature = "fuzzing")]
 pub(super) use fuzz::fuzz_load;
 
 struct DwarfUnwindInfo {
@@ -5839,7 +5839,7 @@ fn target_description<'data, R: object::ReadRef<'data>>(
     })
 }
 
-#[cfg(all(test, feature = "tools"))]
+#[cfg(test)]
 mod cache_tests;
 
 #[cfg(test)]

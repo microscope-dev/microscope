@@ -1076,7 +1076,6 @@ impl<'a> LineView<'a> {
         })
     }
 
-    #[cfg(feature = "tools")]
     pub fn line_entries(self) -> impl Iterator<Item = crate::model::LineEntry> + 'a {
         self.entries_in_order((0..self.ranges.len()).collect())
     }

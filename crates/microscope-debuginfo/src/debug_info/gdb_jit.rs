@@ -217,7 +217,6 @@ pub(super) fn allocated_range(
     Ok(held)
 }
 
-#[cfg(any(test, feature = "testing"))]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 #[must_use]
 pub fn test_image(address: u64, size: usize) -> Vec<u8> {

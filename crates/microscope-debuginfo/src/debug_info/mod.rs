@@ -13,7 +13,6 @@ pub mod coroutines;
 #[cfg(target_os = "linux")]
 mod cpython;
 
-#[cfg(any(test, feature = "testing"))]
 #[must_use]
 pub fn generated_python_layout(name: &str) -> Option<crate::image::python::PythonLayout> {
     cpython::generated(name)
@@ -54,7 +53,7 @@ mod jit_fuzz;
 #[cfg(all(feature = "fuzzing", target_arch = "x86_64"))]
 pub use jit_fuzz::fuzz as fuzz_jit_code;
 
-#[cfg(all(feature = "fuzzing", feature = "tools"))]
+#[cfg(feature = "fuzzing")]
 pub fn fuzz_dwarf_load(data: &[u8]) {
     dwarf::fuzz_load(data);
 }
@@ -486,7 +485,6 @@ pub trait UnwindInfo: Send + Sync {
 #[cfg(target_os = "linux")]
 pub use separate::DebugFileSearch;
 
-#[cfg(any(test, feature = "sim"))]
 pub fn load_bytes(path: &Path, data: &[u8]) -> Result<DebugInfo> {
     load_program(path, data, &DebugFileSearch::default())
 }

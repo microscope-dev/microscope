@@ -582,7 +582,7 @@ impl BaseTypes {
 }
 
 impl TypeIndex {
-    #[cfg(any(test, feature = "tools"))]
+    #[must_use]
     pub fn build<'a>(
         image: Option<ModuleImageId>,
         count: usize,

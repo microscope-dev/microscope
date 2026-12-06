@@ -142,7 +142,6 @@ impl<'a> DeclarationView<'a> {
         Some(value(self.constants.get(found)?))
     }
 
-    #[cfg(any(test, feature = "tools", feature = "fuzzing"))]
     #[must_use]
     pub fn constants(self) -> impl ExactSizeIterator<Item = (&'a str, IntegerValue)> + 'a {
         self.constants
@@ -159,7 +158,6 @@ impl<'a> DeclarationView<'a> {
         Some(TypeId::new(self.vtables.get(found)?.ty.get()))
     }
 
-    #[cfg(any(test, feature = "tools", feature = "fuzzing"))]
     #[must_use]
     pub fn vtables(self) -> impl ExactSizeIterator<Item = (ImageAddress, TypeId)> + 'a {
         self.vtables.iter().map(|record| {

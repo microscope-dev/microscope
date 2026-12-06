@@ -251,7 +251,7 @@ pub fn fuzz_debug_register_plan(data: &[u8]) {
     backend::fuzz_debug_register_plan(data);
 }
 
-#[cfg(all(feature = "fuzzing", feature = "tools"))]
+#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_dwarf_load(data: &[u8]) {
     debug_info::fuzz_dwarf_load(data);
@@ -648,7 +648,6 @@ impl Drop for Debugger {
 }
 
 impl DebuggerHandle {
-    #[cfg(feature = "sim")]
     #[doc(hidden)]
     #[must_use]
     pub fn for_sim(
@@ -1813,7 +1812,6 @@ impl DebuggerHandle {
         self.requests.closed().await;
     }
 
-    #[cfg(any(test, feature = "sim"))]
     #[doc(hidden)]
     #[must_use]
     pub fn has_ended(&self) -> bool {

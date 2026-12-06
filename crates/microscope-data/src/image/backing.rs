@@ -80,7 +80,6 @@ impl AlignedBytes {
         })
     }
 
-    #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn copy_of(bytes: &[u8]) -> Option<Self> {
         let mut aligned = Self::zeroed(bytes.len())?;

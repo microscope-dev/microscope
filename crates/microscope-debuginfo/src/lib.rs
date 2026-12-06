@@ -74,7 +74,6 @@ pub use microscope_eval::{ViewFileError, condition, eval, view, view_files};
 pub mod cache;
 pub mod debug_info;
 pub mod disassembly;
-#[cfg(feature = "tools")]
 #[doc(hidden)]
 pub mod dump;
 pub mod image;
@@ -95,7 +94,6 @@ pub(crate) mod profiler {
     };
 }
 
-#[cfg(feature = "tools")]
 #[allow(unused_imports)]
 pub(crate) mod tools {
     pub use crate::dump;

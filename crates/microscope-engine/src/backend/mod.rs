@@ -23,7 +23,6 @@ pub use linux::program_runtime;
 pub use linux::reaped;
 pub use linux::resume_address;
 pub use linux::syscalls as syscall_engines;
-#[cfg(feature = "tools")]
 pub use linux::trace_on_exec;
 pub use linux::{Asleep, ThreadFiles};
 pub use linux::{Capacity, GroupBackend, GroupNotice, Joined, Started, spawn_group};
@@ -348,7 +347,6 @@ pub struct ControllerChannels {
 pub struct EventSender {
     sender: broadcast::Sender<DebuggerEvent>,
 
-    #[cfg(any(test, feature = "sim"))]
     tap: Option<mpsc::UnboundedSender<DebuggerEvent>>,
 }
 
@@ -359,7 +357,6 @@ impl EventSender {
     ) -> std::result::Result<usize, broadcast::error::SendError<DebuggerEvent>> {
         record!("event {event:?}");
 
-        #[cfg(any(test, feature = "sim"))]
         if let Some(tap) = &self.tap {
             let _ = tap.send(event.clone());
         }
@@ -367,7 +364,6 @@ impl EventSender {
         self.sender.send(event)
     }
 
-    #[cfg(any(test, feature = "sim"))]
     pub const fn tapped(
         sender: broadcast::Sender<DebuggerEvent>,
         tap: mpsc::UnboundedSender<DebuggerEvent>,
@@ -381,11 +377,7 @@ impl EventSender {
 
 impl From<broadcast::Sender<DebuggerEvent>> for EventSender {
     fn from(sender: broadcast::Sender<DebuggerEvent>) -> Self {
-        Self {
-            sender,
-            #[cfg(any(test, feature = "sim"))]
-            tap: None,
-        }
+        Self { sender, tap: None }
     }
 }
 

@@ -115,7 +115,6 @@ impl Generated {
     }
 }
 
-#[cfg(any(test, feature = "testing"))]
 pub(super) fn generated(name: &str) -> Option<PythonLayout> {
     layouts::GENERATED
         .iter()

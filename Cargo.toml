@@ -116,7 +116,7 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 foldhash = "0.2"
 getrandom = "0.3"
 jsonschema = { version = "0.58", default-features = false }
-microscope-data = { path = "crates/microscope-data", features = ["testing"] }
+microscope-data = { path = "crates/microscope-data" }
 microscope-test-strategies = { path = "crates/microscope-test-strategies" }
 mimalloc = { version = "0.1", default-features = false }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

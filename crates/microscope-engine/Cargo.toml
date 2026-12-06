@@ -8,12 +8,12 @@ repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
 [features]
-fuzzing = ["object/write", "microscope-data/fuzzing", "microscope-eval/fuzzing", "microscope-debuginfo/fuzzing", "microscope-runtimes/fuzzing"]
-sim = ["microscope-debuginfo/sim"]
+fuzzing = ["microscope-data/fuzzing", "microscope-eval/fuzzing", "microscope-debuginfo/fuzzing", "microscope-runtimes/fuzzing"]
+sim = []
 system-alloc = ["microscope-core/system-alloc"]
 bpf-walk-timing = []
 self-probes = ["microscope-core/self-probes", "microscope-debuginfo/self-probes", "microscope-runtimes/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
-tools = ["microscope-core/tools", "microscope-debuginfo/tools"]
+tools = []
 bpf-faults = []
 ring-lease = []
 
@@ -61,7 +61,7 @@ gimli = "0.34"
 iced-x86 = { version = "1.21", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
 lzma-rs = "0.3"
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
-object = { version = "0.39", default-features = false, features = ["read", "std"] }
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 perf-event = "0.4"
 rustc-demangle = "0.1"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
@@ -69,11 +69,6 @@ tungstenite = { version = "0.29", default-features = false, features = ["handsha
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-microscope-data = { path = "../microscope-data", features = ["testing"] }
-microscope-debuginfo = { path = "../microscope-debuginfo", features = ["testing"] }
 microscope-test-strategies = { path = "../microscope-test-strategies" }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }

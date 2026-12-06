@@ -131,7 +131,6 @@ mod writes;
 
 pub use follow::{Capacity, GroupNotice, Joined, Started, program_runtime};
 
-#[cfg(feature = "tools")]
 pub fn trace_on_exec(command: &mut std::process::Command) {
     sys::before_exec(
         command,
@@ -1052,7 +1051,6 @@ struct WaiterThread {
 }
 
 impl Waiter {
-    #[cfg(any(test, feature = "sim"))]
     pub const fn external() -> Self {
         Self {
             thread: None,

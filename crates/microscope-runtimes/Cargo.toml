@@ -25,7 +25,6 @@ twox-hash = { version = "2.1", default-features = false, features = ["std", "xxh
 zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 
 [dev-dependencies]
-microscope-debuginfo = { path = "../microscope-debuginfo", features = ["testing"] }
 microscope-test-strategies = { path = "../microscope-test-strategies" }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 

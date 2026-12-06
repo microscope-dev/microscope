@@ -337,7 +337,6 @@ impl<'a, F: Format> Tables<'a, F> {
     }
 }
 
-#[cfg(any(test, feature = "fuzzing", feature = "testing"))]
 #[allow(clippy::indexing_slicing, reason = "callers pass a whole image")]
 pub fn reseal(bytes: &mut [u8]) {
     let end = bytes.len() - size_of::<Trailer>();

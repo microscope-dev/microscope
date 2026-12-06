@@ -18,7 +18,7 @@ getrandom = "0.3"
 microscope-data = { path = "../microscope-data" }
 microscope-engine = { path = "../microscope-engine" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
-object = { version = "0.39", default-features = false, features = ["read", "std"] }
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 ring = "0.17"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
