@@ -1129,6 +1129,35 @@
         packages = corePackages;
       });
 
+      # On-demand multi-compiler shell for DWARF / unwind conformance testing across
+      # GCC 13–16 and Clang 18, 20–22 without bloating `default` or `core`.
+      versionedCompiler = name: bin: pkgs.writeShellScriptBin name ''
+        unset NIX_CFLAGS_COMPILE NIX_LDFLAGS
+        exec ${bin} "$@"
+      '';
+      compilerMatrix = pkgs.mkShell (coreEnv // {
+        MICROSCOPE_COMPILER_MATRIX = "gcc-13,gcc-14,gcc-15,gcc-16,clang-18,clang-20,clang-21,clang-22";
+        packages = corePackages ++ [
+          pkgs.dwz
+          (versionedCompiler "gcc-13" "${pkgs.gcc13}/bin/gcc")
+          (versionedCompiler "g++-13" "${pkgs.gcc13}/bin/g++")
+          (versionedCompiler "gcc-14" "${pkgs.gcc14}/bin/gcc")
+          (versionedCompiler "g++-14" "${pkgs.gcc14}/bin/g++")
+          (versionedCompiler "gcc-15" "${pkgs.gcc15}/bin/gcc")
+          (versionedCompiler "g++-15" "${pkgs.gcc15}/bin/g++")
+          (versionedCompiler "gcc-16" "${pkgs.gcc16}/bin/gcc")
+          (versionedCompiler "g++-16" "${pkgs.gcc16}/bin/g++")
+          (versionedCompiler "clang-18" "${pkgs.llvmPackages_18.clang}/bin/clang")
+          (versionedCompiler "clang++-18" "${pkgs.llvmPackages_18.clang}/bin/clang++")
+          (versionedCompiler "clang-20" "${pkgs.llvmPackages_20.clang}/bin/clang")
+          (versionedCompiler "clang++-20" "${pkgs.llvmPackages_20.clang}/bin/clang++")
+          (versionedCompiler "clang-21" "${pkgs.llvmPackages_21.clang}/bin/clang")
+          (versionedCompiler "clang++-21" "${pkgs.llvmPackages_21.clang}/bin/clang++")
+          (versionedCompiler "clang-22" "${pkgs.llvmPackages_22.clang}/bin/clang")
+          (versionedCompiler "clang++-22" "${pkgs.llvmPackages_22.clang}/bin/clang++")
+        ];
+      });
+
       default = pkgs.mkShell {
         NIX_HARDENING_ENABLE = "";
         MICROSCOPE_BENCH_CORPUS = "${benchCorpus}";
@@ -1261,6 +1290,7 @@
       devShells.${system} = {
         inherit default core web;
         full = default;
+        "compiler-matrix" = compilerMatrix;
 
 
 

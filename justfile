@@ -240,18 +240,19 @@ fuzz *ARGS:
     if [[ " {{decoding_fuzz_targets}} " == *" $target "* ]]; then leaks=0; fi
     ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run "$target" -- -detect_leaks="$leaks" "$@"
 
-# Developer tools & benchmarks: `just tool <bench|bench-smoke|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
+# Developer tools & benchmarks: `just tool <bench|bench-smoke|compiler-matrix|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
 [group('focused')]
-[script]
+[script("bash", "-euo", "pipefail")]
 tool *ARGS:
     if (( $# == 0 )); then
-        echo "usage: just tool <bench|bench-smoke|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args...]" >&2
+        echo "usage: just tool <bench|bench-smoke|compiler-matrix|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args...]" >&2
         exit 2
     fi
     cmd="$1"; shift
     case "$cmd" in
         bench)                {{just_executable()}} bench "$@" ;;
         bench-smoke)          {{just_executable()}} bench-smoke "$@" ;;
+        compiler-matrix)      {{just_executable()}} compiler-matrix "$@" ;;
         overhead)             {{just_executable()}} profile-overhead "$@" ;;
         syscall-overhead)     {{just_executable()}} syscall-overhead "$@" ;;
         snapshot-pause)       {{just_executable()}} bench-snapshots "$@" ;;
@@ -659,6 +660,18 @@ timings *ARGS:
 unwind-oracle PROGRAM *ARGS:
     cargo build --quiet --release --features tools --bin microscope-tools
     ./target/release/microscope-tools unwind-oracle "$@"
+
+[private]
+[script("bash", "-euo", "pipefail")]
+compiler-matrix *ARGS:
+    if [[ -n "${MICROSCOPE_COMPILER_MATRIX:-}" ]]; then
+        exec ./scripts/compiler-matrix.sh "$@"
+    else
+        if ! command -v nix >/dev/null 2>&1; then
+            export PATH="$PATH:/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:${HOME}/.nix-profile/bin"
+        fi
+        MICROSCOPE_SHELL=compiler-matrix exec ./scripts/dev.sh --command ./scripts/compiler-matrix.sh "$@"
+    fi
 
 [private]
 dump PROGRAM *ARGS:

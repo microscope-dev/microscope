@@ -1,14 +1,49 @@
 {
   "version": 1,
   "jobs": {
-    "verify": {
-      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just verify test-bpf",
+    "build": {
+      "run": "NEXTEST_PROFILE=ci just lint web-test miri loom docs && ./scripts/hermetic.sh cargo nextest archive --features tools,ring-lease,bpf-faults --archive-file target/nextest-archive.tar.zst",
+      "on": ["push", "pull_request", "nightly"],
+      "kernel": "lts-6.12",
+      "timeout_minutes": 90,
+      "artifacts": ["target/nextest-archive.tar.zst"]
+    },
+    "verify-lts": {
+      "run": "NEXTEST_PROFILE=ci just cache-warm && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
       "on": ["push", "pull_request"],
-      "timeout_minutes": 120
+      "needs": ["build"],
+      "kernel": "lts-6.12",
+      "timeout_minutes": 60
+    },
+    "verify-latest": {
+      "run": "NEXTEST_PROFILE=ci just cache-warm && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
+      "on": ["push", "pull_request"],
+      "needs": ["build"],
+      "kernel": "latest",
+      "cmdline": "preempt=lazy",
+      "timeout_minutes": 60
+    },
+    "nightly-kernels": {
+      "run": "NEXTEST_PROFILE=ci just cache-warm && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
+      "on": ["nightly"],
+      "needs": ["build"],
+      "matrix": {
+        "kernel": ["lts-6.1", "lts-6.6", "lts-6.12", "lts-6.18", "latest", "zen"]
+      },
+      "kernel": "${{ matrix.kernel }}",
+      "timeout_minutes": 90
+    },
+    "compiler-matrix": {
+      "run": "just tool compiler-matrix --profile release",
+      "on": ["nightly"],
+      "kernel": "lts-6.12",
+      "timeout_minutes": 45
     },
     "stress": {
-      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just stress",
+      "run": "NEXTEST_PROFILE=ci just stress",
       "on": ["nightly"],
+      "kernel": "lts-6.12",
+      "exclusive": true,
       "timeout_minutes": 360
     }
   }
