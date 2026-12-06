@@ -2,21 +2,21 @@
   "version": 1,
   "jobs": {
     "build": {
-      "run": "NEXTEST_PROFILE=ci just lint web-test miri loom docs && ./scripts/hermetic.sh cargo nextest archive --features tools,ring-lease,bpf-faults --archive-file target/nextest-archive.tar.zst",
+      "run": "NEXTEST_PROFILE=ci just lint && NEXTEST_PROFILE=ci just web-test && NEXTEST_PROFILE=ci just miri && NEXTEST_PROFILE=ci just loom && NEXTEST_PROFILE=ci just docs && ./scripts/hermetic.sh cargo nextest archive --features tools,ring-lease,bpf-faults --archive-file target/nextest-archive.tar.zst",
       "on": ["push", "pull_request", "nightly"],
       "kernel": "lts-6.12",
       "timeout_minutes": 90,
       "artifacts": ["target/nextest-archive.tar.zst"]
     },
     "verify-lts": {
-      "run": "NEXTEST_PROFILE=ci just cache-warm && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
+      "run": "NEXTEST_PROFILE=ci just build-test-programs && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
       "on": ["push", "pull_request"],
       "needs": ["build"],
       "kernel": "lts-6.12",
       "timeout_minutes": 60
     },
     "verify-latest": {
-      "run": "NEXTEST_PROFILE=ci just cache-warm && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
+      "run": "NEXTEST_PROFILE=ci just build-test-programs && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
       "on": ["push", "pull_request"],
       "needs": ["build"],
       "kernel": "latest",
@@ -24,7 +24,7 @@
       "timeout_minutes": 60
     },
     "nightly-kernels": {
-      "run": "NEXTEST_PROFILE=ci just cache-warm && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
+      "run": "NEXTEST_PROFILE=ci just build-test-programs && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
       "on": ["nightly"],
       "needs": ["build"],
       "matrix": {
