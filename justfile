@@ -28,6 +28,12 @@ install-hooks:
 install-vscode-symlink:
     ln -s "$PWD/editors/vscode" ~/.vscode/extensions/microscope.microscope-0.1.0
 
+# Runs outside the hermetic shell, which would drop CACHIX_AUTH_TOKEN.
+[doc("Pushes the dev shell to Cachix. Run it after changing the dev shell.")]
+[script("bash", "-euo", "pipefail")]
+cache-push:
+    exec ./scripts/cache-push.sh
+
 build-test-programs: golden
     ./scripts/build-test-programs.sh
 
