@@ -1,12 +1,12 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
-#[path = "../../src/debug_info/dwarf/variables/in_order.rs"]
+#[path = "../../crates/microscope-engine/src/debug_info/dwarf/variables/in_order.rs"]
 mod in_order;
 
-#[path = "../../src/backend/linux/alarm.rs"]
+#[path = "../../crates/microscope-engine/src/backend/linux/alarm.rs"]
 mod alarm;
 
-#[path = "../../src/cache/one_at_a_time.rs"]
+#[path = "../../crates/microscope-engine/src/cache/one_at_a_time.rs"]
 mod one_at_a_time;
 
 mod mutex;

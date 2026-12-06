@@ -41,7 +41,7 @@ check:
 
     rust_rc=0
     bash --norc -euo pipefail -c '
-        mapfile -t changed_rs < <(git status --porcelain -- "*.rs" | awk "\$1 !~ /D/ { print \$NF }" | while read -r f; do [[ -f "$f" ]] && printf "%s\n" "$f"; done)
+        mapfile -t changed_rs < <(git status --porcelain -- "*.rs" | awk "\$1 !~ /D/ { print \$NF }" | while read -r f; do [[ -f "$f" && "$f" != *.gen.rs ]] && printf "%s\n" "$f"; done)
         if (( ${#changed_rs[@]} > 0 )); then
             rustfmt --edition 2024 --check "${changed_rs[@]}"
         fi
@@ -59,7 +59,7 @@ check:
         if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
         MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
             ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" \
-            --lib --bins --status-level fail --final-status-level slow \
+            --lib --bins --status-level fail --final-status-level slow --failure-output immediate \
             -E '\''{{slow_unit_filter}}'\''
     ' || rust_rc=$?
 

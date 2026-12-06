@@ -3,11 +3,11 @@
 use libfuzzer_sys::fuzz_target;
 
 #[allow(dead_code, reason = "the target exercises parsing only")]
-#[path = "../../src/dap/protocol.rs"]
+#[path = "../../crates/microscope-cli/src/dap/protocol.rs"]
 mod protocol;
 
 #[allow(dead_code, reason = "the target exercises the parser only")]
-#[path = "../../src/present/completing.rs"]
+#[path = "../../crates/microscope-cli/src/present/completing.rs"]
 mod complete;
 
 fuzz_target!(|data: &[u8]| {

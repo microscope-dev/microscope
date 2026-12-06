@@ -3,7 +3,7 @@
 use libfuzzer_sys::fuzz_target;
 
 #[allow(dead_code, reason = "the target exercises reading only")]
-#[path = "../../src/dap/transport.rs"]
+#[path = "../../crates/microscope-cli/src/dap/transport.rs"]
 mod transport;
 
 fuzz_target!(|data: &[u8]| {

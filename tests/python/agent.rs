@@ -16,7 +16,7 @@ impl Drop for Reaped {
     }
 }
 
-#[path = "../../src/runtime_model/python/hook.rs"]
+#[path = "../../crates/microscope-engine/src/runtime_model/python/hook.rs"]
 mod hook;
 
 const PEP_768: [&str; 2] = ["3.14", "3.15t"];

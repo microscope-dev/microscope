@@ -1,10 +1,23 @@
-
-
 cargo-features = ["profile-rustflags"]
 
 [workspace]
-members = ["crates/microscope-data", "crates/microscope-test-strategies", "crates/microscope-wasm"]
-default-members = [".", "crates/microscope-data", "crates/microscope-test-strategies", "crates/microscope-wasm"]
+members = [
+    "crates/microscope-agent",
+    "crates/microscope-cli",
+    "crates/microscope-data",
+    "crates/microscope-engine",
+    "crates/microscope-test-strategies",
+    "crates/microscope-wasm",
+]
+default-members = [
+    ".",
+    "crates/microscope-agent",
+    "crates/microscope-cli",
+    "crates/microscope-data",
+    "crates/microscope-engine",
+    "crates/microscope-test-strategies",
+    "crates/microscope-wasm",
+]
 exclude = ["fuzz", "loom", "sdk", "target", "tests/fixtures"]
 resolver = "3"
 
@@ -23,7 +36,6 @@ cargo = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 
-
 iter_over_hash_type = "deny"
 missing_errors_doc = "allow"
 missing_panics_doc = "allow"
@@ -31,7 +43,6 @@ missing_safety_doc = "deny"
 module_name_repetitions = "allow"
 multiple_crate_versions = "allow"
 undocumented_unsafe_blocks = "deny"
-
 
 [package]
 name = "microscope"
@@ -41,42 +52,19 @@ license = "MIT OR Apache-2.0"
 description = "A Linux x86-64 native debugger"
 repository = "https://github.com/microscope-dev/microscope"
 readme = "README.md"
-
-
-
 publish = false
 keywords = ["debugger", "dwarf", "linux", "ptrace"]
 categories = ["command-line-utilities", "development-tools::debugging"]
 
 [features]
-
-fuzzing = ["object/write", "microscope-data/fuzzing"]
-
-
-sim = []
-
-
-system-alloc = []
-
-
-
-bpf-walk-timing = []
-
-
-self-probes = ["microscope-probes/enabled", "microscope-data/self-probes"]
-
-
-tools = []
-
-
-
-
-
-bpf-faults = []
-
-
-
-ring-lease = []
+fuzzing = ["microscope-engine/fuzzing", "microscope-agent/fuzzing", "microscope-data/fuzzing"]
+sim = ["microscope-engine/sim"]
+system-alloc = ["microscope-engine/system-alloc"]
+bpf-walk-timing = ["microscope-engine/bpf-walk-timing"]
+self-probes = ["microscope-engine/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
+tools = ["microscope-engine/tools"]
+bpf-faults = ["microscope-engine/bpf-faults"]
+ring-lease = ["microscope-engine/ring-lease"]
 
 [[bin]]
 name = "microscope-tools"
@@ -93,80 +81,42 @@ workspace = true
 
 [dependencies]
 anyhow = "1.0"
-anstyle = "1.0"
-anstyle-query = "1.1"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
-memchr = "2.8"
-regex = "1.13"
-rustyline = "18.0"
-rustc_apfloat = "=0.2.3"
+microscope-agent = { path = "crates/microscope-agent" }
+microscope-cli = { path = "crates/microscope-cli" }
+microscope-data = { path = "crates/microscope-data" }
+microscope-engine = { path = "crates/microscope-engine" }
+microscope-probes = { path = "sdk/rust-probes" }
+ring = "0.17"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
-serde_path_to_error = "0.1"
-thiserror = "2.0"
-wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
-tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
-toml = "1.1"
-mimalloc = { version = "0.1", default-features = false }
-foldhash = "0.2"
-
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-
-
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
-rayon = "1.11"
 twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
 
-
-microscope-probes = { path = "sdk/rust-probes" }
-microscope-data = { path = "crates/microscope-data" }
-getrandom = "0.3"
-base64 = "0.22"
-ring = "0.17"
-zstd = "0.14"
-
-[target.'cfg(target_os = "linux")'.dependencies]
-aya = "0.14"
-aya-obj = "0.3"
-
-cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
-crc32fast = "1.5"
-gimli = "0.34"
-iced-x86 = { version = "1.21", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
-lzma-rs = "0.3"
-nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
-
-
-object = { version = "0.39", default-features = false, features = ["read", "std"] }
-
-
-perf-event = "0.4"
-
-rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
-
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
-rustc-demangle = "0.1"
-
 [dev-dependencies]
+anstyle = "1.0"
+anstyle-query = "1.1"
+base64 = "0.22"
+expectrl = "0.9"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+foldhash = "0.2"
+getrandom = "0.3"
+jsonschema = { version = "0.58", default-features = false }
 microscope-data = { path = "crates/microscope-data", features = ["testing"] }
 microscope-test-strategies = { path = "crates/microscope-test-strategies" }
-expectrl = "0.9"
-jsonschema = { version = "0.58", default-features = false }
-
-
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"
+regex = "1.13"
+rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
+tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1.1"
+tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+zstd = "0.14"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-
-
-
-
-
-
 
 [profile.test]
 opt-level = 1
@@ -178,6 +128,18 @@ opt-level = 2
 debug = 0
 
 [profile.test.package.microscope]
+opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-cli]
+opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-agent]
+opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-engine]
 opt-level = 1
 debug = 0
 codegen-units = 256
@@ -186,19 +148,12 @@ codegen-units = 256
 opt-level = 1
 debug = 0
 
-
-
-
-
-
 [profile.dev]
 rustflags = ["-C", "force-frame-pointers=yes"]
 
 [profile.release]
 overflow-checks = true
 rustflags = ["-C", "force-frame-pointers=yes"]
-
-
 
 # Fast browser capture engine build for dev/test loops; release/web-build uses [profile.wasm].
 [profile.wasm-dev]
@@ -219,8 +174,6 @@ panic = "abort"
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
-
-
 
 [profile.sim]
 inherits = "release"
