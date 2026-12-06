@@ -1791,28 +1791,35 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     let copied = profile
         .setting("stack bytes")
         .and_then(|bytes| bytes.parse::<u32>().ok());
-    if exhausted > 0
-        && let Some(copied) = copied
+    if let Some(copied) = copied
+        && let Some(hint) = stack_copy_hint(exhausted, copied)
     {
-        let ran_out = format!(
-            "{} ran out of copied stack ({copied} bytes)",
-            plural(exhausted, "stack")
-        );
-        if copied < MOST_STACK_COPY {
-            writeln!(
-                out,
-                "{ran_out}; record with --stack-bytes {} (or build with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to see their outermost frames.",
-                copied.saturating_mul(2).min(MOST_STACK_COPY)
-            )?;
-        } else {
-            writeln!(
-                out,
-                "{ran_out}, the most perf copies; build with frame pointers (e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to unwind deeper stacks."
-            )?;
-        }
+        writeln!(out, "{hint}")?;
     }
 
     Ok(())
+}
+
+/// What to do about stacks the copy cut short: copy more while perf allows it,
+/// otherwise only frame pointers reach deeper.
+fn stack_copy_hint(exhausted: u64, copied: u32) -> Option<String> {
+    if exhausted == 0 {
+        return None;
+    }
+    let ran_out = format!(
+        "{} ran out of copied stack ({copied} bytes)",
+        plural(exhausted, "stack")
+    );
+    Some(if copied < MOST_STACK_COPY {
+        format!(
+            "{ran_out}; record with --stack-bytes {} (or build with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to see their outermost frames.",
+            copied.saturating_mul(2).min(MOST_STACK_COPY)
+        )
+    } else {
+        format!(
+            "{ran_out}, the most perf copies; build with frame pointers (e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to unwind deeper stacks."
+        )
+    })
 }
 
 fn selected_threads(profile: &Profile, args: &ReportArgs, base: bool) -> Result<Option<Vec<u32>>> {
@@ -3388,5 +3395,41 @@ mod tests {
 
         assert!(super::positive_duration("0s").is_err());
         assert!(super::positive_duration("1ms").is_ok());
+    }
+
+    #[test]
+    fn exhausted_stack_copies_suggest_copying_more_until_perf_cannot() {
+        use microscope_engine::profiler::MOST_STACK_COPY;
+        let frame_pointers = "-C force-frame-pointers=yes / -fno-omit-frame-pointer";
+
+        assert_eq!(super::stack_copy_hint(0, 512), None);
+
+        let small = super::stack_copy_hint(1, 4096).unwrap();
+        assert!(
+            small.starts_with(
+                "1 stack ran out of copied stack (4096 bytes); record with --stack-bytes 8192 "
+            ),
+            "{small}"
+        );
+        assert!(small.contains(frame_pointers), "{small}");
+
+        let capped = super::stack_copy_hint(3, MOST_STACK_COPY - 1).unwrap();
+        assert!(
+            capped.contains(&format!("--stack-bytes {MOST_STACK_COPY} ")),
+            "{capped}"
+        );
+
+        let most = super::stack_copy_hint(2, MOST_STACK_COPY).unwrap();
+        assert!(
+            most.starts_with(&format!(
+                "2 stacks ran out of copied stack ({MOST_STACK_COPY} bytes), the most perf copies; "
+            )),
+            "{most}"
+        );
+        assert!(
+            !most.contains("--stack-bytes"),
+            "nothing larger to suggest: {most}"
+        );
+        assert!(most.contains(frame_pointers), "{most}");
     }
 }

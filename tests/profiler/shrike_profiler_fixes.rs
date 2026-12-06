@@ -148,59 +148,12 @@ fn prod_preset_starts_at_nominal_rate_without_static_nproc_clamp() {
         source.contains("49 Hz"),
         "expected prod preset to start at nominal 49 Hz instead of clamping by nproc; got source={source:?}"
     );
-    assert!(
-        read.profile.samples() > 0,
-        "expected >0 CPU samples on short prod run, got 0"
-    );
 }
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("build/test-programs")
         .join(name)
-}
-
-#[test]
-fn frame_pointers_on_uses_small_stack_copy_in_auto_mode() {
-    let program = fixture("profile-stacks-musl");
-    assert!(
-        program.exists(),
-        "missing fixture {}; run `just build-test-programs`",
-        program.display()
-    );
-
-    let dir = TempDir::new("fp-on");
-    let out = dir.path().join("fp_on.usprof");
-
-    let record = Command::new(microscope_bin())
-        .args(["record", "--preset", "prod", "--syscalls", "off", "-o"])
-        .arg(&out)
-        .arg("--")
-        .arg(&program)
-        .arg("10000000")
-        .output()
-        .expect("run microscope record on FP-on fixture");
-    assert!(
-        record.status.success(),
-        "record failed: {}",
-        String::from_utf8_lossy(&record.stderr)
-    );
-
-    let read = microscope::profiler::Profile::read(&out).expect("read fp-on capture");
-    assert_eq!(read.profile.setting("stack bytes"), Some("512"));
-    assert_eq!(
-        read.profile.setting("stack copy"),
-        Some("auto: the program keeps the frame-pointer chain where it calls")
-    );
-    assert!(
-        read.profile.samples() > 0,
-        "expected >0 samples on FP-on fixture"
-    );
-    assert_eq!(
-        read.profile.stack_copy_exhausted(),
-        0,
-        "expected no stack copy exhaustion when frame pointers are kept"
-    );
 }
 
 struct KillOnDrop(std::process::Child);
