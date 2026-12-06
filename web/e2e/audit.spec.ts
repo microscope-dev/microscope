@@ -254,22 +254,11 @@ async function settle(page: Page, entry: AuditPage) {
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
   }
   await page.waitForFunction(() => !document.querySelector("[aria-busy=true]"));
-  // A page can restyle once its last answer lands; check it after the DOM has gone quiet.
+  await page.waitForLoadState("networkidle");
   await page.evaluate(
     () =>
       new Promise<void>((done) => {
-        let timer = setTimeout(finish, 100);
-        const observer = new MutationObserver(() => {
-          clearTimeout(timer);
-          timer = setTimeout(finish, 100);
-        });
-        const deadline = setTimeout(finish, 3000);
-        function finish() {
-          observer.disconnect();
-          clearTimeout(deadline);
-          done();
-        }
-        observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+        requestAnimationFrame(() => requestAnimationFrame(() => done()));
       }),
   );
   await page.evaluate(() => document.fonts.ready);

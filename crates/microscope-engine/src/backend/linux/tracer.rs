@@ -97,13 +97,73 @@ impl Hosting {
     }
 }
 
+#[cfg(test)]
+use std::sync::{Condvar, Mutex};
+
+#[cfg(test)]
+struct IdleSignal {
+    parked: Mutex<bool>,
+    changed: Condvar,
+}
+
+#[cfg(test)]
+impl IdleSignal {
+    fn new() -> Self {
+        Self {
+            parked: Mutex::new(false),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn mark_parked(&self) {
+        let mut parked = self
+            .parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *parked = true;
+        self.changed.notify_all();
+    }
+
+    fn wait_until_parked(&self) {
+        let mut parked = self
+            .parked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while !*parked {
+            parked = self
+                .changed
+                .wait(parked)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+}
+
 impl Tracer {
     pub(super) fn start(group: Option<GroupSetup>) -> Result<(Self, JoinHandle<()>)> {
+        Self::start_inner(
+            group,
+            #[cfg(test)]
+            None,
+        )
+    }
+
+    fn start_inner(
+        group: Option<GroupSetup>,
+        #[cfg(test)] idle: Option<Arc<IdleSignal>>,
+    ) -> Result<(Self, JoinHandle<()>)> {
         let lease = SessionLease::acquire()?;
         let (commands, received) = std_mpsc::channel();
         let joined = thread::Builder::new()
             .name(super::CONTROLLER_THREAD_NAME.into())
-            .spawn(move || serve(&lease, &received, group))?;
+            .spawn(move || {
+                serve(
+                    &lease,
+                    &received,
+                    group,
+                    #[cfg(test)]
+                    idle.as_deref(),
+                );
+            })?;
 
         Ok((
             Self {
@@ -159,7 +219,12 @@ struct Member {
     ended: Option<oneshot::Sender<thread::Result<()>>>,
 }
 
-fn serve(_lease: &SessionLease, commands: &std_mpsc::Receiver<Command>, group: Option<GroupSetup>) {
+fn serve(
+    _lease: &SessionLease,
+    commands: &std_mpsc::Receiver<Command>,
+    group: Option<GroupSetup>,
+    #[cfg(test)] idle: Option<&IdleSignal>,
+) {
     let hub = match WaitHub::new() {
         Ok(hub) => hub,
         #[cfg_attr(
@@ -261,7 +326,13 @@ fn serve(_lease: &SessionLease, commands: &std_mpsc::Receiver<Command>, group: O
                 thread::park_timeout(deadline.saturating_duration_since(Instant::now()));
             }
             None if closed => thread::park_timeout(std::time::Duration::from_millis(50)),
-            None => thread::park(),
+            None => {
+                #[cfg(test)]
+                if let Some(signal) = idle {
+                    signal.mark_parked();
+                }
+                thread::park();
+            }
         }
     }
 
@@ -313,9 +384,13 @@ mod tests {
 
     #[test]
     fn an_idle_tracer_thread_ends_once_its_handle_is_dropped() {
-        for _ in 0..500 {
-            let (tracer, thread) = Tracer::start(None).expect("start a tracer thread");
-            thread::sleep(std::time::Duration::from_micros(200));
+        for iteration in 0..100 {
+            let idle = Arc::new(IdleSignal::new());
+            let (tracer, thread) =
+                Tracer::start_inner(None, Some(Arc::clone(&idle))).expect("start a tracer thread");
+            if iteration % 2 == 0 {
+                idle.wait_until_parked();
+            }
             drop(tracer);
             let (done, ended) = std_mpsc::channel();
             thread::spawn(move || {

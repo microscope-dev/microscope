@@ -647,21 +647,23 @@ fn excluded_other_project_and_unmatched_descendants_are_not_recorded_under_paren
     options.syscalls.level = SyscallLevel::Off;
     options.ring_pages = 16;
     let stop = Arc::new(AtomicBool::new(false));
-    let stop_timer = Arc::clone(&stop);
-    let stopper = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(250));
-        stop_timer.store(true, Ordering::SeqCst);
-    });
-    let mut publish = |_: Profile| {};
+    let started = std::time::Instant::now();
+    let mut published = 0usize;
+    let mut publish = |profile: Profile| {
+        published += 1;
+        if (published >= 2 && profile.samples() > 0) || started.elapsed() >= Duration::from_secs(5)
+        {
+            stop.store(true, Ordering::SeqCst);
+        }
+    };
     let mut watch = Watch {
-        every: Duration::MAX,
+        every: Duration::from_millis(50),
         publish: &mut publish,
         stop: &stop,
         save: None,
     };
     let attached = record_attached_many_exact(&[parent_pid], &options, &mut watch)
         .expect("record exact parent pid only");
-    let _ = stopper.join();
     drop(tree);
 
     let raw_cap = attached.profile.capture();

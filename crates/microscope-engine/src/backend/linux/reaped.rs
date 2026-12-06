@@ -4,10 +4,8 @@
 //! watched children so their exit status is handed back if the waiter thread reaps them
 //! first, and hold a child so its owner does not reap it while the debugger still needs it.
 
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-
-const LOOK_EVERY: Duration = Duration::from_millis(1);
 
 #[derive(Debug)]
 struct Watched {
@@ -16,10 +14,14 @@ struct Watched {
     status: Option<i32>,
 
     holds: u32,
+
+    #[cfg(test)]
+    waiters: u32,
 }
 
 pub struct Reaped {
     watched: Mutex<Vec<Watched>>,
+    changed: Condvar,
 }
 
 pub static REAPED: Reaped = Reaped::new();
@@ -32,14 +34,13 @@ pub struct Hold<'a> {
 
 impl Drop for Hold<'_> {
     fn drop(&mut self) {
-        if let Some(watched) = self
-            .reaped
-            .lock()
-            .iter_mut()
-            .find(|known| known.pid == self.pid)
-        {
-            debug_assert!(watched.holds > 0, "child {} was released unheld", self.pid);
-            watched.holds = watched.holds.saturating_sub(1);
+        let mut watched = self.reaped.lock();
+        if let Some(entry) = watched.iter_mut().find(|known| known.pid == self.pid) {
+            debug_assert!(entry.holds > 0, "child {} was released unheld", self.pid);
+            entry.holds = entry.holds.saturating_sub(1);
+            if entry.holds == 0 {
+                self.reaped.changed.notify_all();
+            }
         }
     }
 }
@@ -48,10 +49,11 @@ impl Reaped {
     pub const fn new() -> Self {
         Self {
             watched: Mutex::new(Vec::new()),
+            changed: Condvar::new(),
         }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Watched>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Watched>> {
         self.watched
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -67,6 +69,8 @@ impl Reaped {
             pid,
             status: None,
             holds: 0,
+            #[cfg(test)]
+            waiters: 0,
         });
     }
 
@@ -79,46 +83,81 @@ impl Reaped {
     }
 
     pub fn wait_unheld(&self, pid: u32) {
-        while self
-            .lock()
+        let mut watched = self.lock();
+        #[cfg(test)]
+        if let Some(entry) = watched.iter_mut().find(|known| known.pid == pid) {
+            entry.waiters += 1;
+            self.changed.notify_all();
+        }
+        while watched
             .iter()
             .any(|known| known.pid == pid && known.holds > 0)
         {
-            std::thread::sleep(LOOK_EVERY);
+            watched = self
+                .changed
+                .wait(watched)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        #[cfg(test)]
+        if let Some(entry) = watched.iter_mut().find(|known| known.pid == pid) {
+            entry.waiters = entry.waiters.saturating_sub(1);
         }
     }
 
     pub fn leave(&self, pid: u32, status: i32) {
-        if let Some(watched) = self.lock().iter_mut().find(|known| known.pid == pid) {
-            watched.status = Some(status);
+        let mut watched = self.lock();
+        if let Some(entry) = watched.iter_mut().find(|known| known.pid == pid) {
+            entry.status = Some(status);
+            self.changed.notify_all();
         }
     }
 
     pub fn forget(&self, pid: u32) {
         self.lock().retain(|known| known.pid != pid);
+        self.changed.notify_all();
     }
 
     pub fn take(&self, pid: u32, patience: Duration) -> Option<i32> {
         let deadline = Instant::now() + patience;
+        let mut watched = self.lock();
+        #[cfg(test)]
+        if let Some(entry) = watched.iter_mut().find(|known| known.pid == pid) {
+            entry.waiters += 1;
+            self.changed.notify_all();
+        }
 
         loop {
-            let late = Instant::now() >= deadline;
-            let mut watched = self.lock();
             let position = watched.iter().position(|known| known.pid == pid);
             let status = position
                 .and_then(|position| watched.get(position))
                 .and_then(|known| known.status);
-            if status.is_some() || late {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if status.is_some() || remaining.is_zero() {
                 if let Some(position) = position {
                     watched.swap_remove(position);
                 }
-
-                drop(watched);
                 return status;
             }
 
-            drop(watched);
-            std::thread::sleep(LOOK_EVERY);
+            let (guard, _) = self
+                .changed
+                .wait_timeout(watched, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            watched = guard;
+        }
+    }
+
+    #[cfg(test)]
+    fn wait_for_waiter(&self, pid: u32) {
+        let mut watched = self.lock();
+        while !watched
+            .iter()
+            .any(|known| known.pid == pid && known.waiters > 0)
+        {
+            watched = self
+                .changed
+                .wait(watched)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
     }
 }
@@ -137,7 +176,7 @@ mod tests {
 
         let left = std::thread::scope(|scope| {
             let owner = scope.spawn(|| reaped.take(7, Duration::from_secs(20)));
-            std::thread::sleep(Duration::from_millis(5));
+            reaped.wait_for_waiter(7);
             reaped.leave(7, 0x0100);
             owner.join().expect("the owner")
         });
@@ -165,9 +204,12 @@ mod tests {
                 reaped.wait_unheld(7);
                 Instant::now()
             });
-            std::thread::sleep(Duration::from_millis(5));
+            reaped.wait_for_waiter(7);
             drop(first);
-            std::thread::sleep(Duration::from_millis(5));
+            assert!(
+                !owner.is_finished(),
+                "the owner must stay blocked while the second hold is active"
+            );
             let last = Instant::now();
             drop(second);
             (owner.join().expect("the owner"), last)

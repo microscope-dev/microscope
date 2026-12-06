@@ -30,7 +30,7 @@ mod imp {
 mod imp {
     use std::fs::File;
     use std::path::Path;
-    use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+    use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
 
     use nix::fcntl::{FcntlArg, fcntl};
@@ -61,6 +61,11 @@ mod imp {
         taking: File,
 
         slots: Mutex<Vec<(File, bool)>>,
+        released: Condvar,
+        #[cfg(test)]
+        waiters: Mutex<usize>,
+        #[cfg(test)]
+        waiter_joined: Condvar,
     }
 
     pub fn take(bytes: usize, wanted: Wanted) -> Option<Lease> {
@@ -124,6 +129,11 @@ mod imp {
             let files = Files {
                 taking: File::create(directory.join("taking"))?,
                 slots: Mutex::new(slots),
+                released: Condvar::new(),
+                #[cfg(test)]
+                waiters: Mutex::new(0),
+                #[cfg(test)]
+                waiter_joined: Condvar::new(),
             };
 
             Ok(Self {
@@ -146,11 +156,41 @@ mod imp {
                         slots,
                     });
                 }
-                if wanted != Wanted::Wait || Instant::now() >= deadline {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if wanted != Wanted::Wait || remaining.is_zero() {
                     return None;
                 }
 
-                std::thread::sleep(RETRY);
+                #[cfg(test)]
+                {
+                    let mut waiters = self
+                        .files
+                        .waiters
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    *waiters += 1;
+                    self.files.waiter_joined.notify_all();
+                }
+
+                let slots = self
+                    .files
+                    .slots
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                let _ = self
+                    .files
+                    .released
+                    .wait_timeout(slots, RETRY.min(remaining));
+
+                #[cfg(test)]
+                {
+                    let mut waiters = self
+                        .files
+                        .waiters
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner);
+                    *waiters = waiters.saturating_sub(1);
+                }
             }
         }
 
@@ -188,6 +228,7 @@ mod imp {
                     &mut files.slots.lock().unwrap_or_else(PoisonError::into_inner),
                     &self.slots,
                 );
+                files.released.notify_all();
             }
         }
     }
@@ -285,14 +326,19 @@ mod imp {
                 "nothing was let go"
             );
 
-            let (taking, waiting) = std::sync::mpsc::channel();
             std::thread::scope(|scope| {
+                let files = Arc::clone(&pool.files);
                 scope.spawn(move || {
-                    waiting.recv().expect("the taker waits");
-                    std::thread::sleep(RETRY * 3);
+                    let mut waiters = files.waiters.lock().unwrap_or_else(PoisonError::into_inner);
+                    while *waiters == 0 {
+                        waiters = files
+                            .waiter_joined
+                            .wait(waiters)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    drop(waiters);
                     drop(held);
                 });
-                taking.send(()).expect("taking");
                 let taken = pool.take(100, Wanted::Wait, Duration::from_secs(60));
                 assert!(taken.is_some(), "the lease let go of is taken");
             });

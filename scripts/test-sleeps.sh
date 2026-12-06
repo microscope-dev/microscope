@@ -20,8 +20,8 @@ declare -A classes=()
 declare -A matched=()
 while read -r class file text; do
   [[ -n "$class" ]] || continue
-  if [[ ! "$class" =~ ^(poll|deadline|workload|parked|settle|race)$ ]]; then
-    echo "error: scripts/test-sleeps.sh lists $file under an unknown class: $class" >&2
+  if [[ ! "$class" =~ ^(poll|deadline|workload|parked|race)$ ]]; then
+    echo "error: scripts/test-sleeps.sh lists $file under an unknown or banned class: $class" >&2
     exit 1
   fi
   classes["$file"$'\t'"$text"]=$class
@@ -30,28 +30,19 @@ poll     editors/vscode/test/run.sh                   sleep 0.1
 deadline editors/vscode/test/uat.js                   const timer = setTimeout(
 deadline editors/vscode/test/uat.js                   const timer = setTimeout(
 deadline web/e2e/support.ts                           const timer = setTimeout(() => reject(new Error(`services never listened: ${log}`)), 10_000);
-settle   web/e2e/audit.spec.ts                        let timer = setTimeout(finish, 100);
-settle   web/e2e/audit.spec.ts                        timer = setTimeout(finish, 100);
-deadline web/e2e/audit.spec.ts                        const deadline = setTimeout(finish, 3000);
 deadline editors/vscode/test/uat.js                   timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT);
 poll     editors/vscode/test/uat.js                   const poll = () => (predicate() ? resolve() : setTimeout(poll, 20));
 workload sdk/rust-probes/src/probes/tests.rs          std::thread::sleep(std::time::Duration::from_millis(1200));
 poll     crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_millis(25));
-settle   crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_millis(250));
 workload crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_millis(200));
 workload crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_millis(400));
 workload crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_secs(22));
 poll     crates/microscope-engine/src/backend/linux/cdp.rs                     std::thread::sleep(Duration::from_millis(1));
-settle   crates/microscope-engine/src/backend/linux/perf/lease.rs              std::thread::sleep(RETRY * 3);
 poll     crates/microscope-engine/src/backend/linux/perf/mod.rs                std::thread::sleep(Duration::from_millis(1));
 workload crates/microscope-engine/src/backend/linux/perf/mod.rs                std::thread::sleep(Duration::from_millis(500));
-settle   crates/microscope-engine/src/backend/linux/reaped.rs                  std::thread::sleep(Duration::from_millis(5));
-settle   crates/microscope-engine/src/backend/linux/reaped.rs                  std::thread::sleep(Duration::from_millis(5));
-settle   crates/microscope-engine/src/backend/linux/reaped.rs                  std::thread::sleep(Duration::from_millis(5));
 deadline crates/microscope-engine/src/backend/linux/runtime_agents.rs          std::thread::sleep(Duration::from_secs(2));
 poll     crates/microscope-engine/src/backend/linux/signal_action.rs           std::thread::sleep(Duration::from_millis(1));
 poll     crates/microscope-engine/src/backend/linux/syscalls/launch.rs         std::thread::sleep(Duration::from_millis(5));
-settle   crates/microscope-engine/src/backend/linux/tracer.rs                  thread::sleep(std::time::Duration::from_micros(200));
 poll     crates/microscope-engine/src/profiler/collector.rs                    std::thread::sleep(std::time::Duration::from_millis(1));
 poll     crates/microscope-engine/src/profiler/session.rs                      std::thread::sleep(Duration::from_micros(100));
 workload crates/microscope-engine/src/profiler/session.rs                      std::thread::sleep(Duration::from_millis(30));
