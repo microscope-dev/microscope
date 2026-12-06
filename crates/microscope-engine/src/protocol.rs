@@ -6,20 +6,10 @@ use crate::model::numeric_id;
 
 use crate::{
     AddressDescription, Backtrace, BreakpointLocation, CodeInstanceId, DereferenceReference,
-    DereferencedValue, ExecutionContext, ExecutionLocation, GlobalVariablePage,
-    GlobalVariableReference, LineNumber, LoadedModule, LoadedModuleSnapshot, RegisterSnapshot,
-    Result, StackFrame, StackFrameId, ThreadId, ValueChildPage, ValueChildrenReference,
-    VariableSnapshot, VirtualAddress,
+    DereferencedValue, ExecutionContext, ExecutionLocation, GlobalVariablePage, LoadedModule,
+    LoadedModuleSnapshot, RegisterSnapshot, Result, StackFrame, StackFrameId, ThreadId,
+    ValueChildPage, ValueChildrenReference, VariableSnapshot, VirtualAddress,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VariableQuery {
-    All,
-
-    Name(String),
-
-    Global(GlobalVariableReference),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalVariableQuery {
@@ -119,7 +109,11 @@ pub struct ViewCheck {
     pub renderers: Arc<[Arc<Renderer>]>,
 }
 
-pub use microscope_core::{KernelSource, PresentedFrame, Renderer, StopId, WatchAccess};
+pub use microscope_core::{
+    BreakpointSpec, DebugFileOptions, ExceptionFilter, KernelSource, LanguageExceptionKind,
+    NumberKind, PresentedFrame, Renderer, StepKind, StopId, VariableQuery, WatchAccess,
+};
+pub use microscope_runtimes::ExceptionStops;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualizerInputs {
@@ -148,32 +142,6 @@ pub enum VisualizerValue {
 
 pub const MAX_DRAWING_BYTES: u64 = 64 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NumberKind {
-    I8,
-    U8,
-    I16,
-    U16,
-    I32,
-    U32,
-    I64,
-    U64,
-    F32,
-    F64,
-}
-
-impl NumberKind {
-    #[must_use]
-    pub const fn size(self) -> u64 {
-        match self {
-            Self::I8 | Self::U8 => 1,
-            Self::I16 | Self::U16 => 2,
-            Self::I32 | Self::U32 | Self::F32 => 4,
-            Self::I64 | Self::U64 | Self::F64 => 8,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Numbers {
     pub stop_id: StopId,
@@ -193,28 +161,6 @@ pub struct ViewExplanation {
     pub visualizers: Arc<[VisualizerBinding]>,
 
     pub presentation: Option<Arc<crate::Presentation>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum BreakpointSpec {
-    Function(String),
-
-    Source { path: PathBuf, line: LineNumber },
-
-    FileFunction { path: PathBuf, function: String },
-
-    Address(VirtualAddress),
-}
-
-impl fmt::Display for BreakpointSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Function(function) => f.write_str(function),
-            Self::Source { path, line } => write!(f, "{}:{line}", path.display()),
-            Self::FileFunction { path, function } => write!(f, "{}:{function}", path.display()),
-            Self::Address(address) => address.fmt(f),
-        }
-    }
 }
 
 numeric_id!(
@@ -790,17 +736,6 @@ pub enum StopScope {
     Process,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DebugFileOptions {
-    pub directories: Vec<PathBuf>,
-
-    pub debuginfod: bool,
-
-    pub debuginfod_urls: Option<Vec<String>>,
-
-    pub debuginfod_cache: Option<PathBuf>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreDumpOptions {
     pub core: PathBuf,
@@ -907,23 +842,6 @@ pub enum ResumeScope {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepKind {
-    Instruction,
-
-    OverInstruction,
-
-    IntoSource,
-
-    OverSource,
-
-    Out,
-
-    Advance,
-
-    IntoNewTask,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExceptionDisposition {
     Pass,
 
@@ -937,99 +855,6 @@ pub struct SignalPolicy {
     pub print: bool,
 
     pub pass: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ExceptionFilter {
-    pub id: &'static str,
-
-    pub language: &'static str,
-    pub kind: LanguageExceptionKind,
-
-    pub label: &'static str,
-
-    pub description: &'static str,
-
-    pub default: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct ExceptionStops {
-    stopping: u64,
-}
-
-const _: () = assert!(crate::runtime_model::EXCEPTION_FILTERS.len() <= 64);
-
-impl Default for ExceptionStops {
-    fn default() -> Self {
-        Self::filters()
-            .iter()
-            .enumerate()
-            .filter(|(_, filter)| filter.default)
-            .fold(Self::NONE, |stops, (index, _)| Self {
-                stopping: stops.stopping | Self::bit_at(index),
-            })
-    }
-}
-
-impl fmt::Debug for ExceptionStops {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_set()
-            .entries(
-                Self::filters()
-                    .iter()
-                    .filter(|filter| self.stops(filter.id))
-                    .map(|filter| filter.id),
-            )
-            .finish()
-    }
-}
-
-impl ExceptionStops {
-    pub const NONE: Self = Self { stopping: 0 };
-
-    #[must_use]
-    pub const fn filters() -> &'static [ExceptionFilter] {
-        &crate::runtime_model::EXCEPTION_FILTERS
-    }
-
-    fn bit(filter: &str) -> Option<u64> {
-        Self::filters()
-            .iter()
-            .position(|known| known.id == filter)
-            .map(Self::bit_at)
-    }
-
-    const fn bit_at(index: usize) -> u64 {
-        1 << index
-    }
-
-    #[must_use]
-    pub fn stops(self, filter: &str) -> bool {
-        Self::bit(filter).is_some_and(|bit| self.stopping & bit != 0)
-    }
-
-    #[must_use]
-    pub fn with(self, filter: &str, stops: bool) -> Option<Self> {
-        let bit = Self::bit(filter)?;
-        Some(Self {
-            stopping: if stops {
-                self.stopping | bit
-            } else {
-                self.stopping & !bit
-            },
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum LanguageExceptionKind {
-    Raised,
-
-    Unhandled,
-
-    Fatal,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

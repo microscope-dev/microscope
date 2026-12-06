@@ -1119,6 +1119,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "microscope-debuginfo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "crc32fast",
+ "flate2",
+ "foldhash 0.2.0",
+ "gimli",
+ "iced-x86",
+ "lzma-rs",
+ "memchr",
+ "microscope-core",
+ "microscope-data",
+ "microscope-eval",
+ "microscope-probes",
+ "microscope-test-strategies",
+ "mimalloc",
+ "nix 0.31.3",
+ "object",
+ "proptest",
+ "rayon",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "twox-hash",
+ "ureq",
+ "zerocopy",
+ "zstd",
+]
+
+[[package]]
 name = "microscope-engine"
 version = "0.1.0"
 dependencies = [
@@ -1140,8 +1175,10 @@ dependencies = [
  "memchr",
  "microscope-core",
  "microscope-data",
+ "microscope-debuginfo",
  "microscope-eval",
  "microscope-probes",
+ "microscope-runtimes",
  "microscope-test-strategies",
  "mimalloc",
  "nix 0.31.3",
@@ -1183,6 +1220,24 @@ dependencies = [
 [[package]]
 name = "microscope-probes"
 version = "0.1.0"
+
+[[package]]
+name = "microscope-runtimes"
+version = "0.1.0"
+dependencies = [
+ "microscope-core",
+ "microscope-debuginfo",
+ "microscope-eval",
+ "microscope-test-strategies",
+ "nix 0.31.3",
+ "object",
+ "proptest",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "twox-hash",
+ "zerocopy",
+]
 
 [[package]]
 name = "microscope-test-strategies"

@@ -16,7 +16,8 @@ use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, fstat};
 use nix::unistd::Pid;
 
-const SITECUSTOMIZE: &str = include_str!("../../runtime_model/python/launch.py");
+const SITECUSTOMIZE: &str =
+    include_str!("../../../../microscope-runtimes/src/runtime_model/python/launch.py");
 
 const WAKE: &str = "MICROSCOPE_PYTHON_WAKE";
 const ORIGINAL_PATH: &str = "MICROSCOPE_PYTHON_PATH";

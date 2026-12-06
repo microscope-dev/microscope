@@ -981,10 +981,7 @@ fn settings(
             if options.kernel_stacks { "on" } else { "off" }.into(),
         ),
         ("source", options.source.to_string()),
-        (
-            "recorder",
-            include_str!(concat!(env!("OUT_DIR"), "/sources_digest.txt")).to_owned(),
-        ),
+        ("recorder", microscope_debuginfo::SOURCES_DIGEST.to_owned()),
         ("weight", options.source.unit().to_owned()),
         ("stack bytes", stack_bytes.to_string()),
         ("stack copy", stack_copy),

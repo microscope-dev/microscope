@@ -85,9 +85,10 @@ pub use model::{
     ViewProblem, VirtualAddress, Visualizer, VisualizerReference,
 };
 pub use shared::{
-    CWord, ExpressionError, ExpressionErrorKind, KernelSource, MAX_WINDOW_AFTER, MAX_WINDOW_BEFORE,
-    PresentedFrame, Renderer, Span, StopId, WatchAccess, c_type_key, c_type_key_of_name,
-    interpreted_identity,
+    BreakpointSpec, CWord, DebugFileOptions, ExceptionFilter, ExpressionError, ExpressionErrorKind,
+    KernelSource, LanguageExceptionKind, MAX_WINDOW_AFTER, MAX_WINDOW_BEFORE, NumberKind,
+    PresentedFrame, Renderer, Span, StepKind, StopId, VariableQuery, WatchAccess, c_type_key,
+    c_type_key_of_name, interpreted_identity,
 };
 pub use source_map::SourcePathMap;
 pub use step_skip::StepSkips;

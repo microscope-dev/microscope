@@ -8,12 +8,12 @@ repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
 [features]
-fuzzing = ["object/write", "microscope-data/fuzzing", "microscope-eval/fuzzing"]
-sim = []
+fuzzing = ["object/write", "microscope-data/fuzzing", "microscope-eval/fuzzing", "microscope-debuginfo/fuzzing", "microscope-runtimes/fuzzing"]
+sim = ["microscope-debuginfo/sim"]
 system-alloc = ["microscope-core/system-alloc"]
 bpf-walk-timing = []
-self-probes = ["microscope-core/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
-tools = ["microscope-core/tools"]
+self-probes = ["microscope-core/self-probes", "microscope-debuginfo/self-probes", "microscope-runtimes/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
+tools = ["microscope-core/tools", "microscope-debuginfo/tools"]
 bpf-faults = []
 ring-lease = []
 
@@ -32,8 +32,10 @@ getrandom = "0.3"
 memchr = "2.8"
 microscope-core = { path = "../microscope-core" }
 microscope-data = { path = "../microscope-data" }
+microscope-debuginfo = { path = "../microscope-debuginfo" }
 microscope-eval = { path = "../microscope-eval" }
 microscope-probes = { path = "../../sdk/rust-probes" }
+microscope-runtimes = { path = "../microscope-runtimes" }
 mimalloc = { version = "0.1", default-features = false }
 rayon = "1.11"
 regex = "1.13"
@@ -68,6 +70,7 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 microscope-data = { path = "../microscope-data", features = ["testing"] }
+microscope-debuginfo = { path = "../microscope-debuginfo", features = ["testing"] }
 microscope-test-strategies = { path = "../microscope-test-strategies" }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"

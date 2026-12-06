@@ -6,61 +6,7 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
-    sources_digest(&manifest, &out);
     bpf_programs(&manifest, &out);
-}
-
-fn sources_digest(manifest: &Path, out: &Path) {
-    let mut files = Vec::new();
-    // Only inputs that affect cached image/debug-info serialization invalidate
-    // the image cache digest. Hashing unrelated modules (cli, eval, agent, sim,
-    // backend, profiler) previously forced a full rebuild and invalidated the
-    // 16 GiB image cache on every edit.
-    let roots = [
-        "../../Cargo.lock",
-        "src/cache.rs",
-        "src/cache",
-        "src/debug_info",
-        "src/demangle.rs",
-        "src/demangle",
-        "src/disassembly.rs",
-        "src/disassembly",
-        "src/image",
-        "src/runtime_model",
-        "src/source_map.rs",
-        "src/type_identity.rs",
-        "src/type_identity",
-        "src/unwind",
-    ];
-
-    for root in roots {
-        let path = manifest.join(root);
-        if !path.exists() {
-            continue;
-        }
-        println!("cargo::rerun-if-changed={root}");
-        if path.is_dir() {
-            collect(manifest, &path, &mut files);
-        } else {
-            files.push((root.to_owned(), path.to_string_lossy().into_owned()));
-        }
-    }
-
-    files.sort();
-
-    let mut digest = std::hash::DefaultHasher::new();
-    for (name, path) in files {
-        let contents = std::fs::read(&path).expect("read a source file");
-        digest.write(name.as_bytes());
-        digest.write_usize(contents.len());
-        digest.write(&contents);
-    }
-
-    let rendered = format!("{:016x}", digest.finish());
-    let dest = out.join("sources_digest.txt");
-    if std::fs::read_to_string(&dest).ok().as_deref() != Some(rendered.as_str()) {
-        std::fs::write(&dest, &rendered).expect("write sources digest");
-    }
 }
 
 fn bpf_programs(manifest: &Path, out: &Path) {
@@ -172,22 +118,4 @@ fn bpf_programs(manifest: &Path, out: &Path) {
     }
 
     std::fs::write(&stamp, inputs).expect("write the BPF stamp");
-}
-
-fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, String)>) {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect(root, &path, files);
-        } else if let Ok(relative) = path.strip_prefix(root) {
-            files.push((
-                relative.to_string_lossy().into_owned(),
-                path.to_string_lossy().into_owned(),
-            ));
-        }
-    }
 }

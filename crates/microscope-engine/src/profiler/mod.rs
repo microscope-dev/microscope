@@ -11,9 +11,7 @@ mod jit;
 pub mod ladder;
 mod probes;
 mod record;
-pub(crate) use record::{
-    OwnedLine, hex, is_anonymous_callable, qualify_anonymous_callable, symbolize as symbolize_lines,
-};
+pub(crate) use record::{OwnedLine, hex, symbolize as symbolize_lines};
 pub(crate) use symbols::locate;
 
 mod inspect;

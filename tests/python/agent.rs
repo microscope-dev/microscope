@@ -16,7 +16,7 @@ impl Drop for Reaped {
     }
 }
 
-#[path = "../../crates/microscope-engine/src/runtime_model/python/hook.rs"]
+#[path = "../../crates/microscope-runtimes/src/runtime_model/python/hook.rs"]
 mod hook;
 
 const PEP_768: [&str; 2] = ["3.14", "3.15t"];
@@ -189,8 +189,8 @@ fn monitoring_callbacks_survive_reconfiguration_and_code_reuse() {
     let scratch = ScratchDir::new("python-agent-races");
     let library = scratch.path().join("hook.so");
     std::fs::write(&library, hook::library()).expect("write control companion");
-    let source =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime_model/python/agent.py");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/microscope-runtimes/src/runtime_model/python/agent.py");
     let fixtures = [
         ("agent_races.py", &["capture", "disable"][..]),
         ("agent_control.py", &["chain", "batch"][..]),
@@ -456,8 +456,8 @@ async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(inter
     let scratch = ScratchDir::new("python-agent-safety-native");
     let library = scratch.path().join("hook.so");
     std::fs::write(&library, hook::library()).expect("write companion");
-    let source =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/runtime_model/python/agent.py");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/microscope-runtimes/src/runtime_model/python/agent.py");
     {
         for (mode, description) in [
             ("reentry", "monitoring coverage is unconfirmed"),

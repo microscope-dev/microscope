@@ -29,13 +29,14 @@ pub use microscope_core::{
     count, credentials, demangle, error, inspection, pool, record, rust_names, source_map, span,
     step_skip, suggest, sync, timings, type_identity,
 };
+pub use microscope_debuginfo::{
+    CodeInstance, Function, Symbol, cache, debug_info, disassembly, image, model, unwind,
+};
 pub use microscope_eval::{
     ReplayedRun, built_in_views, condition, eval, is_built_in_view, replay_kernel_runs, view,
     view_files,
 };
-
-#[cfg(test)]
-extern crate self as microscope;
+pub use microscope_runtimes::runtime_model;
 
 #[doc(hidden)]
 pub mod agent_hooks {
@@ -58,25 +59,10 @@ use microscope_data::analysis;
 mod backend;
 pub(crate) use microscope_data::capture;
 
-mod debug_info;
-mod disassembly;
 mod group;
-pub(crate) mod image;
-pub use image::functions::{CodeInstance, Function};
-pub use image::symbols::Symbol;
-pub mod cache;
-pub(crate) mod model {
-    pub use microscope_core::model::*;
-    mod image;
-    pub use image::free;
-    pub use image::{
-        Binding, ModuleImage, ModuleMetadata, PackageInfo, SealError, ThreadLocal, seal,
-    };
-}
 
 pub mod profiler;
 mod protocol;
-mod runtime_model;
 
 #[cfg(any(test, feature = "sim"))]
 #[doc(hidden)]
@@ -90,8 +76,6 @@ pub mod sim;
 pub use microscope_data::{object, sanitize, symbols, syscalls, view as capture_view};
 
 pub use backend::syscall_engines;
-#[cfg(test)]
-mod test_memory;
 #[cfg(test)]
 pub(crate) use microscope_test_strategies as test_strategies;
 
@@ -111,7 +95,6 @@ pub mod python_agent {
 #[cfg(feature = "tools")]
 #[doc(hidden)]
 pub mod tools;
-mod unwind;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

@@ -2,9 +2,13 @@
 //! `microscope-debuginfo`, `microscope-runtimes`, and `microscope-engine`.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::model::{ArgumentOrigin, CodeInstanceId, SourceLanguage, TypeIdentity};
+use crate::model::{
+    ArgumentOrigin, CodeInstanceId, GlobalVariableReference, LineNumber, SourceLanguage,
+    TypeIdentity, VirtualAddress,
+};
 use crate::numeric_id;
 
 pub const MAX_WINDOW_BEFORE: u32 = 1024;
@@ -304,4 +308,112 @@ pub fn interpreted_identity(
         origin: ArgumentOrigin::None,
         go: None,
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DebugFileOptions {
+    pub directories: Vec<PathBuf>,
+
+    pub debuginfod: bool,
+
+    pub debuginfod_urls: Option<Vec<String>>,
+
+    pub debuginfod_cache: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariableQuery {
+    All,
+
+    Name(String),
+
+    Global(GlobalVariableReference),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BreakpointSpec {
+    Function(String),
+
+    Source { path: PathBuf, line: LineNumber },
+
+    FileFunction { path: PathBuf, function: String },
+
+    Address(VirtualAddress),
+}
+
+impl fmt::Display for BreakpointSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Function(function) => f.write_str(function),
+            Self::Source { path, line } => write!(f, "{}:{line}", path.display()),
+            Self::FileFunction { path, function } => write!(f, "{}:{function}", path.display()),
+            Self::Address(address) => address.fmt(f),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum LanguageExceptionKind {
+    Raised,
+
+    Unhandled,
+
+    Fatal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExceptionFilter {
+    pub id: &'static str,
+
+    pub language: &'static str,
+    pub kind: LanguageExceptionKind,
+
+    pub label: &'static str,
+
+    pub description: &'static str,
+
+    pub default: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberKind {
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
+    F32,
+    F64,
+}
+
+impl NumberKind {
+    #[must_use]
+    pub const fn size(self) -> u64 {
+        match self {
+            Self::I8 | Self::U8 => 1,
+            Self::I16 | Self::U16 => 2,
+            Self::I32 | Self::U32 | Self::F32 => 4,
+            Self::I64 | Self::U64 | Self::F64 => 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepKind {
+    Instruction,
+
+    OverInstruction,
+
+    IntoSource,
+
+    OverSource,
+
+    Out,
+
+    Advance,
+
+    IntoNewTask,
 }

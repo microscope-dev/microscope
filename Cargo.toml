@@ -6,8 +6,10 @@ members = [
     "crates/microscope-cli",
     "crates/microscope-core",
     "crates/microscope-data",
+    "crates/microscope-debuginfo",
     "crates/microscope-engine",
     "crates/microscope-eval",
+    "crates/microscope-runtimes",
     "crates/microscope-test-strategies",
     "crates/microscope-wasm",
 ]
@@ -17,8 +19,10 @@ default-members = [
     "crates/microscope-cli",
     "crates/microscope-core",
     "crates/microscope-data",
+    "crates/microscope-debuginfo",
     "crates/microscope-engine",
     "crates/microscope-eval",
+    "crates/microscope-runtimes",
     "crates/microscope-test-strategies",
     "crates/microscope-wasm",
 ]
@@ -151,6 +155,15 @@ opt-level = 0
 debug = 0
 
 [profile.test.package.microscope-eval]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-debuginfo]
+opt-level = 1
+debug = 0
+codegen-units = 256
+
+[profile.test.package.microscope-runtimes]
 opt-level = 1
 debug = 0
 

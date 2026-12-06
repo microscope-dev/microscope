@@ -1,6 +1,6 @@
 pub mod bpf_verified;
 pub mod chunk_bench;
-pub mod dump;
+pub use microscope_debuginfo::dump;
 pub mod overhead;
 pub mod snapshot_pause;
 pub mod syscall_overhead;
