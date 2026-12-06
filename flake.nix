@@ -6,6 +6,8 @@
 
 
     nixpkgs-js.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Zig moves faster than the stable channel; pinned separately so bumping it never moves Node.
+    nixpkgs-zig.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay.url = "github:oxalica/rust-overlay";
 
 
@@ -15,7 +17,7 @@
     };
   };
 
-  outputs = { self, nixpkgs, nixpkgs-js, rust-overlay, advisory-db }:
+  outputs = { self, nixpkgs, nixpkgs-js, nixpkgs-zig, rust-overlay, advisory-db }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -23,6 +25,12 @@
         overlays = [ rust-overlay.overlays.default ];
       };
       jsPkgs = import nixpkgs-js { inherit system; };
+      # The supported Zig release. Fixtures, the std visualizers, and the DW_AT_producer
+      # check in build-test-programs.sh all target exactly this version.
+      zigVersion = "0.17.1";
+      zig =
+        let package = (import nixpkgs-zig { inherit system; }).zig_0_17;
+        in assert package.version == zigVersion; package;
       rustWith = targets: pkgs.rust-bin.nightly."2026-07-11".minimal.override {
         extensions = [ "clippy" "miri" "rust-src" "rustfmt" ];
         inherit targets;
@@ -1037,7 +1045,7 @@
 
       benchCorpus = pkgs.runCommand "microscope-bench-corpus" {
         src = ./bench/corpus;
-        nativeBuildInputs = [ pkgs.gcc rust goStable pkgs.zig pkgs.nukeReferences ];
+        nativeBuildInputs = [ pkgs.gcc rust goStable zig pkgs.nukeReferences ];
         hardeningDisable = [ "all" ];
         dontStrip = true;
         dontFixup = true;
@@ -1161,6 +1169,7 @@
       default = pkgs.mkShell {
         NIX_HARDENING_ENABLE = "";
         MICROSCOPE_BENCH_CORPUS = "${benchCorpus}";
+        MICROSCOPE_ZIG_VERSION = zigVersion;
 
 
 

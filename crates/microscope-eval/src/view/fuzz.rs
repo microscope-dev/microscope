@@ -523,7 +523,7 @@ fn linked_containers(world: &mut World, variables: &mut Vec<(String, TypeReferen
     world.container(go_map);
     variables.push(("Go map".to_owned(), go_map));
 
-    let name = "hash_map.HashMapUnmanaged(u32,u32,hash_map.AutoContext(u32),80)";
+    let name = "hash_map.Custom(u32,u32,hash_map.AutoContext(u32),80)";
     let u32_pointer = world.pointer(Some(u32));
     world.record(
         &format!("{name}.Header"),
@@ -548,7 +548,7 @@ fn linked_containers(world: &mut World, variables: &mut Vec<(String, TypeReferen
         zig_map,
         SourceLanguage::Zig,
         &["hash_map"],
-        "HashMapUnmanaged",
+        "Custom",
         vec![
             TypeArgument::Type(u32),
             TypeArgument::Type(u32),
@@ -556,7 +556,7 @@ fn linked_containers(world: &mut World, variables: &mut Vec<(String, TypeReferen
             TypeArgument::Value(IntegerValue::Unsigned(80)),
         ],
     );
-    variables.push(("Zig HashMapUnmanaged".to_owned(), zig_map));
+    variables.push(("Zig hash_map.Custom".to_owned(), zig_map));
 }
 
 fn sums_and_tuples(world: &mut World, variables: &mut Vec<(String, TypeReference)>) {

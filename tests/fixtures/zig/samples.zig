@@ -4,7 +4,7 @@
 const std = @import("std");
 
 const Ring = struct {
-    samples: [256]f32 = [_]f32{0} ** 256,
+    samples: [256]f32 = @splat(0),
     next: usize = 0,
 
     fn push(self: *Ring, sample: f32) void {

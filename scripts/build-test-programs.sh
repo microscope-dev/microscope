@@ -428,9 +428,7 @@ build_ubuntu_tls_fixture() {
         rm "$object"
     '
     local -a command=(bash -c "$script" _ "$kind" "$root" "$version" "$output" "$@")
-    if [[ -z "$zig_version" ]]; then
-        zig_version=$(zig version)
-    fi
+    read_zig_version
     read_dash_version gcc
     run_cached_build "$c_fixtures_dir/tls-modules" "$output" \
         "compiler=zig ${zig_version}"$'\n'"linker=${dash_version}"$'\n'"target=x86_64-linux-gnu.${version}" \
@@ -760,6 +758,20 @@ build_go_command() {
         "${command[@]}"
 }
 
+# Fixtures and the Zig std visualizers target exactly the flake's pinned release.
+read_zig_version() {
+    [[ -z "$zig_version" ]] || return 0
+    if [[ -z "${MICROSCOPE_ZIG_VERSION-}" ]]; then
+        printf 'error: MICROSCOPE_ZIG_VERSION is unset; build inside the Nix shell\n' >&2
+        exit 1
+    fi
+    zig_version=$(zig version)
+    if [[ "$zig_version" != "$MICROSCOPE_ZIG_VERSION" ]]; then
+        printf 'error: zig %s on PATH, expected %s\n' "$zig_version" "$MICROSCOPE_ZIG_VERSION" >&2
+        exit 1
+    fi
+}
+
 build_zig_fixture() {
     local source="$1"
     local output="$2"
@@ -768,9 +780,7 @@ build_zig_fixture() {
         zig build-exe "$source" -target x86_64-linux-gnu -fllvm -fno-strip
         -funwind-tables "$@" "-femit-bin=${output}"
     )
-    if [[ -z "$zig_version" ]]; then
-        zig_version=$(zig version)
-    fi
+    read_zig_version
     run_cached_build "$source" "$output" \
         "compiler=zig ${zig_version}"$'\n'"target=x86_64-linux-gnu"$'\n'"backend=llvm" \
         "${command[@]}"
@@ -789,9 +799,7 @@ build_zig_self_hosted_fixture() {
         --global-cache-dir "$output_dir/zig-self-hosted-cache" "$@"
         "-femit-bin=${output}"
     )
-    if [[ -z "$zig_version" ]]; then
-        zig_version=$(zig version)
-    fi
+    read_zig_version
     run_cached_build "$source" "$output" \
         "compiler=zig ${zig_version}"$'\n'"target=x86_64-linux-gnu"$'\n'"backend=self-hosted" \
         "${command[@]}"
@@ -2175,7 +2183,7 @@ build_zig_fixture "$zig_fixtures_dir/globals.zig" "$output_dir/globals-zig-o2" \
     -O ReleaseFast -fPIE -fomit-frame-pointer
 build_zig_fixture "$zig_fixtures_dir/globals.zig" "$output_dir/globals-zig-nopie" \
     -O Debug -fno-PIE -fno-omit-frame-pointer
-require_dwarf_operation "$output_dir/variables-zig-o0" 'DW_AT_producer.*zig 0.16.0'
+require_dwarf_operation "$output_dir/variables-zig-o0" "DW_AT_producer.*zig ${MICROSCOPE_ZIG_VERSION}"
 require_dwarf_operation "$output_dir/variables-zig-o0" variables.inspectScalars
 build_rust_fixture "$rust_fixtures_dir/stepping-boundaries.rs" "$output_dir/stepping-boundaries-rust-o0" \
     -C opt-level=0 -C force-frame-pointers=yes

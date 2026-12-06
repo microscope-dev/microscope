@@ -18,9 +18,9 @@
       "allocated_bytes": 153500000
     },
     "zig": {
-      "sha256": "ac1ff2b842fe0183e7a05e0006481a421eaf63f8d441dec62040ad85b7580c54",
+      "sha256": "bb40d53fc38fb73965bc41b9b57d15192ca912253c09a99ea605feb6423c43a8",
       "allocations": 338000,
-      "allocated_bytes": 101500000
+      "allocated_bytes": 106500000
     }
   }
 }

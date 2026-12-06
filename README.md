@@ -15,7 +15,7 @@ It combines interactive debugging, core-dump analysis, sampling profiling, and s
 
 - **Platform:** Linux `x86-64`. Kernel 5.15+ with BTF is required for eBPF profiling and non-stopping syscall tracing; `ptrace` is available as an unprivileged fallback on local dev machines only (ptrace is not safe in production).
 - **Interfaces:** CLI REPL and Debug Adapter Protocol (`microscope dap`) for VS Code and Neovim.
-- **Languages and runtimes:** C, C++, Rust (with Tokio), Go, Zig, Python (CPython), and JavaScript/TypeScript (Node.js/V8), plus DWARF support for Odin, Fortran, D, Nim, and Ada.
+- **Languages and runtimes:** C, C++, Rust (with Tokio), Go, Zig (0.17), Python (CPython), and JavaScript/TypeScript (Node.js/V8), plus DWARF support for Odin, Fortran, D, Nim, and Ada.
 
 ## License
 

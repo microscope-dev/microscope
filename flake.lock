@@ -48,6 +48,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-zig": {
+      "locked": {
+        "lastModified": 1796122893,
+        "narHash": "sha256-yWdn0ZJynCd2MH6Phnh4CBRNBgvkEQt07eGAvPh0yQ8=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "0239e8531fa85b5e6c75eb4bac462c20a9aae230",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
     "nixpkgs_2": {
       "locked": {
         "lastModified": 1744536153,
@@ -69,6 +85,7 @@
         "advisory-db": "advisory-db",
         "nixpkgs": "nixpkgs",
         "nixpkgs-js": "nixpkgs-js",
+        "nixpkgs-zig": "nixpkgs-zig",
         "rust-overlay": "rust-overlay"
       }
     },

@@ -48,7 +48,7 @@ view zig hash_map.HashMap(K, V, _, _) {
 
 
 
-view zig hash_map.HashMapUnmanaged(K, void, _, _) {
+view zig hash_map.Custom(K, void, _, _) {
     type Header = typeof(self).Header
     let header = (Header*)metadata - 1
     let used = (u8*)metadata
@@ -57,7 +57,7 @@ view zig hash_map.HashMapUnmanaged(K, void, _, _) {
         => header->keys[i]
 }
 
-view zig hash_map.HashMapUnmanaged(K, V, _, _) {
+view zig hash_map.Custom(K, V, _, _) {
     type Header = typeof(self).Header
     let header = (Header*)metadata - 1
     let used = (u8*)metadata
@@ -98,23 +98,23 @@ view zig buf_set.BufSet {
 
 
 
-view zig bit_set.IntegerBitSet(N) {
+view zig bit_set.Integer(N) {
     let mask = mask or bits
     show sequence(_) for i in range(N) if (mask >> i & 1) != 0 => i
 }
 
-view zig bit_set.ArrayBitSet(usize, N) {
+view zig bit_set.Array(usize, N) {
     show sequence(_) for w in range((N + 63) / 64) let word = masks[w]
         for b in range(64) if (word >> b & 1) != 0 && w * 64 + b < N => w * 64 + b
 }
 
-view zig bit_set.DynamicBitSetUnmanaged {
+view zig bit_set.Dynamic {
     show sequence(_) for w in range((bit_length + 63) / 64) let word = masks[w]
         for b in range(64) if (word >> b & 1) != 0 && w * 64 + b < bit_length => w * 64 + b
     field size = bit_length
 }
 
-view zig bit_set.DynamicBitSet {
+view zig bit_set.DynamicManaged {
     show value(unmanaged)
 }
 

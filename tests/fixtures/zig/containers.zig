@@ -79,7 +79,7 @@ pub fn main() !void {
     try managed_ints.appendSlice(&.{ 7, 8 });
     var buffer = [_]u8{ 'o', 'k' };
     var byte_slice: []u8 = &buffer; // VIEW: byte_slice => "ok"
-    var unmanaged_bits: std.DynamicBitSetUnmanaged = .{}; // VIEW: unmanaged_bits => len=0 []
+    var unmanaged_bits: std.bit_set.Dynamic = .{}; // VIEW: unmanaged_bits => len=0 []
     var deque: std.Deque(i32) = .empty; // VIEW: deque => len=3 [0, 1, 2]
     defer deque.deinit(allocator);
     try deque.pushBack(allocator, 1);
@@ -97,14 +97,14 @@ pub fn main() !void {
     defer keys.deinit(allocator);
     try keys.put(allocator, 4, {});
     try keys.put(allocator, 9, {});
-    var bits = std.StaticBitSet(10).initEmpty(); // VIEW: bits => len=2 [1, 8]
+    var bits: std.bit_set.Static(10) = .empty; // VIEW: bits => len=2 [1, 8]
     bits.set(1);
     bits.set(8);
-    var wide_bits = std.StaticBitSet(100).initEmpty(); // VIEW: wide_bits => len=2 [3, 99]
+    var wide_bits: std.bit_set.Static(100) = .empty; // VIEW: wide_bits => len=2 [3, 99]
     wide_bits.set(3);
     wide_bits.set(99);
-    var dynamic_bits: std.DynamicBitSet = undefined; // VIEW: dynamic_bits => len=2 [0, 69]
-    dynamic_bits = try std.DynamicBitSet.initEmpty(allocator, 70);
+    var dynamic_bits: std.bit_set.DynamicManaged = undefined; // VIEW: dynamic_bits => len=2 [0, 69]
+    dynamic_bits = try .initEmpty(allocator, 70);
     defer dynamic_bits.deinit();
     dynamic_bits.set(0);
     dynamic_bits.set(69);
