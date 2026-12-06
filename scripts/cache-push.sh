@@ -12,8 +12,14 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
-nix --extra-experimental-features 'nix-command flakes' develop --profile "$dir/shell" --command true
+# Push default (full), core (Amp orbs), and web shells; Cachix deduplicates shared
+# paths and skips anything cache.nixos.org already has.
+profiles=()
+for attr in default core web; do
+    nix --extra-experimental-features 'nix-command flakes' develop ".#${attr}" \
+        --profile "$dir/shell-${attr}" --command true
+    profiles+=("$(readlink -f "$dir/shell-${attr}")")
+done
 
-# Cachix skips paths that cache.nixos.org already has.
 nix --extra-experimental-features 'nix-command flakes' run --inputs-from . nixpkgs#cachix -- \
-    push "$cache" "$(readlink -f "$dir/shell")"
+    push "$cache" "${profiles[@]}"
