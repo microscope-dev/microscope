@@ -1567,6 +1567,7 @@ impl Snapshots {
         if std::time::Instant::now() < self.next {
             return;
         }
+        microscope_core::test_delay::maybe_pause(2);
         self.loaded(processor);
 
         let Some(snapshotter) = &mut self.snapshotter else {

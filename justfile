@@ -482,13 +482,25 @@ cache-warm: build-test-programs
 stress-load COUNT="3" *ARGS: build-test-programs
     cargo nextest run --features {{test_features}} --no-run
     cpus="$(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l)"
-    burners=()
-    trap 'kill "${burners[@]}" 2>/dev/null || true' EXIT
-    for (( i = 0; i < cpus / 2; i++ )); do (while :; do :; done) & burners+=($!); done
+    delay_seed="${MICROSCOPE_TEST_DELAY_SEED:-0x5eede57}"
+    echo "stress-load: MICROSCOPE_TEST_DELAY_SEED=${delay_seed} (replay with the same seed)" >&2
     ulimit -c 0
-    XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/contained.sh setarch "$(uname -m)" cargo nextest run --features {{test_features}} --test-threads "$(( cpus * 2 ))" --stress-count "$1" "${@:2}"
+    quota_cmd=()
+    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope -p CPUQuota=50% -- true >/dev/null 2>&1; then
+        quota_cmd=(systemd-run --user --scope -p CPUQuota=50% --)
+        echo "stress-load: throttling test cgroup with systemd-run CPUQuota=50%" >&2
+    else
+        burners=()
+        trap 'kill "${burners[@]}" 2>/dev/null || true' EXIT
+        for (( i = 0; i < cpus / 2; i++ )); do (while :; do :; done) & burners+=($!); done
+    fi
+    MICROSCOPE_TEST_DELAY_SEED="$delay_seed" XDG_CONFIG_HOME="$PWD/target/test-config" \
+        "${quota_cmd[@]}" ./scripts/contained.sh setarch "$(uname -m)" \
+        cargo nextest run --features {{test_features}} --test-threads "$(( cpus * 2 ))" --stress-count "$1" "${@:2}"
     if (( ${SOAK_MINUTES:-0} > 0 )); then
-        MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/contained.sh setarch "$(uname -m)" cargo nextest run --features {{test_features}} --profile soak --no-capture --run-ignored only --test tokio -E 'test(=soak::soak)'
+        MICROSCOPE_TEST_DELAY_SEED="$delay_seed" MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \
+            XDG_CONFIG_HOME="$PWD/target/test-config" "${quota_cmd[@]}" ./scripts/contained.sh setarch "$(uname -m)" \
+            cargo nextest run --features {{test_features}} --profile soak --no-capture --run-ignored only --test tokio -E 'test(=soak::soak)'
     fi
 
 [private]

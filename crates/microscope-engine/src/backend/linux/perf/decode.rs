@@ -45,8 +45,13 @@ const CONTEXT_USER: u64 = (-512_i64).cast_unsigned();
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Words<'a>(&'a [u8]);
 
-impl Words<'_> {
-    pub fn iter(self) -> impl Iterator<Item = u64> {
+impl<'a> Words<'a> {
+    #[must_use]
+    pub const fn new(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = u64> + 'a {
         self.0
             .as_chunks::<8>()
             .0

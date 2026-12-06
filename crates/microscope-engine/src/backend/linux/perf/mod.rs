@@ -1500,6 +1500,7 @@ impl Events {
     }
 
     pub fn wait(&self, timeout: Duration, exit: BorrowedFd<'_>) {
+        microscope_core::test_delay::maybe_pause(3);
         if self.buffered.is_some() {
             sys::poll([self.handed.as_fd(), exit], timeout);
             sys::clear(&self.handed);

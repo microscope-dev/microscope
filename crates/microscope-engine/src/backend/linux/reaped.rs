@@ -102,6 +102,7 @@ impl Reaped {
         if let Some(entry) = watched.iter_mut().find(|known| known.pid == pid) {
             entry.waiters = entry.waiters.saturating_sub(1);
         }
+        drop(watched);
     }
 
     pub fn leave(&self, pid: u32, status: i32) {
@@ -159,6 +160,7 @@ impl Reaped {
                 .wait(watched)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        drop(watched);
     }
 }
 

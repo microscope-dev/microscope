@@ -121,6 +121,7 @@ impl IdleSignal {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *parked = true;
+        drop(parked);
         self.changed.notify_all();
     }
 
@@ -135,6 +136,7 @@ impl IdleSignal {
                 .wait(parked)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        drop(parked);
     }
 }
 
@@ -219,6 +221,7 @@ struct Member {
     ended: Option<oneshot::Sender<thread::Result<()>>>,
 }
 
+#[allow(clippy::too_many_lines)]
 fn serve(
     _lease: &SessionLease,
     commands: &std_mpsc::Receiver<Command>,
