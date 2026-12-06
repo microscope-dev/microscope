@@ -752,9 +752,11 @@ async fn npm_start_is_followed_through_its_shell_into_the_app() {
         "the app stops at its JavaScript breakpoint, through its inspector: {stops:#?}"
     );
     assert!(
-        group.seen.iter().any(|event| matches!(event,
-            GroupEvent::MemberWatched { program, .. }
-                if program.file_name().is_some_and(|name| name.to_string_lossy().contains("sh")))),
+        group.seen.iter().any(|event| matches!(
+            event,
+            GroupEvent::MemberWatched { program, .. } | GroupEvent::ProcessWatched { program, .. }
+                if program.file_name().is_some_and(|name| name.to_string_lossy().contains("sh"))
+        )),
         "the shell between them is watched: {:#?}",
         group.seen
     );

@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-exec scripts/hermetic.sh just lint web-lint
+exec scripts/hermetic.sh just check

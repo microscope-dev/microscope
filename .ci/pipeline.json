@@ -1,13 +1,13 @@
 {
   "version": 1,
   "jobs": {
-    "check": {
-      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just check test-bpf",
+    "verify": {
+      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just verify test-bpf",
       "on": ["push", "pull_request"],
       "timeout_minutes": 120
     },
-    "all": {
-      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just all",
+    "stress": {
+      "run": "NEXTEST_PROFILE=ci MICROSCOPE_TEST_BUDGET_SCALE=4 just stress",
       "on": ["nightly"],
       "timeout_minutes": 360
     }

@@ -27,9 +27,6 @@
         extensions = [ "clippy" "miri" "rust-src" "rustfmt" ];
         inherit targets;
       };
-      # The bench corpus embeds the toolchain's store path in its debug info, so it keeps a
-      # toolchain whose path never changes when the dev shell gains a target.
-      rustCorpus = rustWith [ "x86_64-unknown-linux-musl" ];
       # wasm32 builds the browser's capture engine (crates/microscope-wasm).
       rust = rustWith [ "x86_64-unknown-linux-musl" "wasm32-unknown-unknown" ];
       cargo-nextest = pkgs.cargo-nextest.overrideAttrs (final: _: {
@@ -1040,10 +1037,14 @@
 
       benchCorpus = pkgs.runCommand "microscope-bench-corpus" {
         src = ./bench/corpus;
-        nativeBuildInputs = [ pkgs.gcc rustCorpus goStable pkgs.zig ];
+        nativeBuildInputs = [ pkgs.gcc rust goStable pkgs.zig pkgs.nukeReferences ];
         hardeningDisable = [ "all" ];
         dontStrip = true;
         dontFixup = true;
+        # Corpus binaries are loaded statically for DWARF/ELF benchmarks, never executed.
+        # Nuking store references keeps the closure at ~16 MiB instead of ~3.25 GiB and
+        # prevents toolchain store-hash changes from altering corpus SHA-256 digests.
+        allowedReferences = [ ];
       } ''
         build=$(mktemp -d)
         # Zig has no debug-path remapping; compile from the immutable source.
@@ -1078,7 +1079,55 @@
 
         mkdir "$out"
         install -m755 "$build/"{cpp,rust,go,zig} "$out/"
+        nuke-refs "$out/"{cpp,rust,go,zig}
       '';
+
+      coreEnv = {
+        NIX_HARDENING_ENABLE = "";
+        SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        NIX_SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        RUSTFLAGS = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--dynamic-linker=${pkgs.glibc}/lib/ld-linux-x86-64.so.2";
+        MICROSCOPE_BPF_CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
+        MICROSCOPE_BPF_INCLUDE = "${pkgs.libbpf}/include:${pkgs.linuxHeaders}/include";
+        MICROSCOPE_SDK_CHECKS = "1";
+        MICROSCOPE_ADVISORY_DB = "${advisory-db}";
+        MICROSCOPE_ADVISORY_DB_DATE = toString advisory-db.lastModified;
+      };
+
+      corePackages = with pkgs; [
+        rust
+        cargo-nextest
+        cargo-deny
+        cargo-vet
+        just
+        gcc
+        mold
+        systemd
+        git
+        jq
+        pkg-config
+        util-linux
+        jsPkgs.nodejs_24
+        jsPkgs.pnpm_12
+      ];
+
+      # Lean shell for Amp hosted cloud orbs and fast `just check` loops (~2.5 GiB).
+      core = pkgs.mkShell (coreEnv // {
+        packages = corePackages;
+      });
+
+      # Web-focused shell: lean core + Chromium-only Playwright for browser component/e2e tests.
+      chromiumOnly = pkgs.playwright-driver.browsers.override {
+        withFirefox = false;
+        withWebkit = false;
+        withFfmpeg = false;
+      };
+      web = pkgs.mkShell (coreEnv // {
+        PLAYWRIGHT_BROWSERS_PATH = "${chromiumOnly}";
+        PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+        PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
+        packages = corePackages;
+      });
 
       default = pkgs.mkShell {
         NIX_HARDENING_ENABLE = "";
@@ -1210,7 +1259,8 @@
       packages.${system}.bench-corpus = benchCorpus;
 
       devShells.${system} = {
-        inherit default;
+        inherit default core web;
+        full = default;
 
 
 

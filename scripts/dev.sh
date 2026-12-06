@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-
-
-
-
 set -euo pipefail
+
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+shell_attr="${MICROSCOPE_SHELL:-default}"
 
 keep=(
     HOME USER LOGNAME TERM COLORTERM NO_COLOR CLICOLOR CLICOLOR_FORCE
@@ -20,6 +19,7 @@ keep=(
     STORAGE_BUCKET STORAGE_ENDPOINT STORAGE_ACCESS_KEY STORAGE_SECRET_KEY STORAGE_PREFIX
 
     MICROSCOPE_SWARM_STEPS MICROSCOPE_SWARM_SEED MICROSCOPE_TEST_BUDGET_SCALE
+    MICROSCOPE_TEST_DELAY_SEED MICROSCOPE_SHELL
 
     NEXTEST_PROFILE
 
@@ -30,10 +30,95 @@ keep=(
 
     MICROSCOPE_HERMETIC
 )
-export MICROSCOPE_HERMETIC=1
-arguments=()
+
+# Parse optional `--command ...`; anything else falls back to `nix develop`.
+use_cache=1
+cmd=()
+if (( $# == 0 )); then
+    cmd=(bash)
+elif [[ "$1" == "--command" ]]; then
+    shift
+    if (( $# == 0 )); then
+        cmd=(bash)
+    else
+        cmd=("$@")
+    fi
+else
+    use_cache=0
+fi
+
+if (( use_cache == 0 )); then
+    export MICROSCOPE_HERMETIC=1
+    arguments=()
+    for name in "${keep[@]}"; do
+        arguments+=(--keep "$name")
+    done
+    exec nix --extra-experimental-features 'nix-command flakes' develop --no-update-lock-file --ignore-env \
+        "${arguments[@]}" "$repo#$shell_attr" "$@"
+fi
+
+hash_inputs=(
+    "$repo/flake.nix"
+    "$repo/flake.lock"
+)
+if [[ "$shell_attr" == "default" || "$shell_attr" == "full" || "$shell_attr" == "profile" ]]; then
+    hash_inputs+=(
+        "$repo/tests/fixtures/rust/tokio/Cargo.lock"
+        "$repo/tests/fixtures/rust/tokio/tokio-1.51/Cargo.lock"
+        "$repo/tests/fixtures/rust/tokio/tokio-1.53/Cargo.lock"
+        "$repo/bench/corpus/main.cpp"
+        "$repo/bench/corpus/main.rs"
+        "$repo/bench/corpus/main.go"
+        "$repo/bench/corpus/main.zig"
+    )
+fi
+
+env_hash="$(
+    {
+        printf '%s\n' "$shell_attr"
+        sha256sum "${hash_inputs[@]}"
+    } | sha256sum | cut -d' ' -f1 | cut -c1-16
+)"
+
+cache_dir="$repo/target/nix-env"
+mkdir -p "$cache_dir"
+env_file="$cache_dir/${shell_attr}-${env_hash}.env"
+profile="$cache_dir/${shell_attr}-${env_hash}.profile"
+
+if [[ ! -s "$env_file" ]]; then
+    (
+        flock 9
+        if [[ ! -s "$env_file" ]]; then
+            tmp="${env_file}.tmp.$$"
+            nix --extra-experimental-features 'nix-command flakes' print-dev-env \
+                --no-update-lock-file --profile "$profile" "$repo#$shell_attr" > "$tmp"
+            mv "$tmp" "$env_file"
+            # Prune stale cached envs for this shell attribute.
+            for old in "$cache_dir/${shell_attr}-"*.env "$cache_dir/${shell_attr}-"*.profile*; do
+                [[ -e "$old" || -L "$old" ]] || continue
+                case "$old" in
+                    "$env_file"|"$profile"|"$profile"-*) ;;
+                    *) rm -f "$old" ;;
+                esac
+            done
+        fi
+    ) 9>"$cache_dir/.lock"
+fi
+
+# Build a clean hermetic environment containing only the allowlisted variables,
+# then source the cached Nix dev-env script and exec the target command.
+env_args=(-i "MICROSCOPE_HERMETIC=1")
 for name in "${keep[@]}"; do
-    arguments+=(--keep "$name")
+    if [[ -n "${!name+x}" ]]; then
+        env_args+=("$name=${!name}")
+    fi
 done
-exec nix --extra-experimental-features 'nix-command flakes' develop --ignore-env \
-    "${arguments[@]}" "$@"
+
+exec env "${env_args[@]}" bash --norc -c '
+    env_file="$1"
+    shift
+    # Nix print-dev-env saves/restores vars and runs shellHook with bash defaults.
+    set +euo pipefail
+    source "$env_file"
+    exec "$@"
+' _ "$env_file" "${cmd[@]}"

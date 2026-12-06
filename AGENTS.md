@@ -22,13 +22,25 @@ Use the `justfile` for project tasks. Run `just --list` to see available recipes
 - When exploring the code, use `rg` to scope down your searches to save tokens.
 - We practice poka-yoke wherever possible to ensure our systems are mistake proof.
 
+## Commands
+
+Every repo follows the same five-verb `just` contract (run `just --list` for the full list):
+
+- `just check` — Fast (<10s) edit loop: diff-scoped fmt, fast clippy, deterministic unit/sim/property tests, and web lint+unit (in parallel). Run after every edit.
+- `just verify` — Pre-push / PR gate: full lint, supply chain (`deny`/`vet`), integration suite, `miri`, `loom`, web browser tests, and docs.
+- `just stress` — Deep / nightly gate: `verify` plus CPU-loaded stress, 10k proptests, fuzz replay, `miri 0..64`, `loom` bound 4 + mutants, web e2e, `sim` sweep, `bench-smoke`, `audit-bin`, and BPF tests.
+- `just fmt` — Format all Rust and TypeScript/JSON files in place.
+- `just dev` — Enter the hermetic Nix shell (set `MICROSCOPE_SHELL=core` on Amp hosted orbs for the lean shell).
+
+Focused commands: `just test [FILTER]`, `just web [dev|lint|test|e2e|bombadil]`, `just sim [sweep|replay|shrink]`, `just fuzz <TARGET|replay>`, `just tool <SUBCOMMAND>`.
+
 ## Testing
 
 - Always ensure our feedback loops are as fast as possible.
 - Use a variety of testing techniques as appropriate for the task at hand and test in-depth (integration tests, e2e tests, user acceptance tests, fuzz tests, property tests, swarm tests, miri, loom, benchmarks, etc.).
 - Use unit tests sparingly
-- Use `just check` and scope test runs down for fast linter/test runs as you iterate. Then when you reach critical points and want to ensure no regressions, run `just all`, which takes a long time.
-- For exploratory browser property testing of the web UI (kept out of `just check` to preserve fast loops), run `just web-bombadil --target profiler|debugger|cloud --time-limit 60s` (`cloud` requires `just up` in `../services`).
+- Run `just check` as you iterate, `just verify` before pushing or merging, and `just stress` when hunting concurrency/load bugs.
+- For exploratory browser property testing of the web UI, run `just web bombadil --target profiler|debugger|cloud --time-limit 60s` (`cloud` requires `just up` in `../services`).
 
 ## Style Guide
 

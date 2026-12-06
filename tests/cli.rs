@@ -7743,6 +7743,8 @@ fn main() {
             "record",
             "--event",
             "page-faults",
+            "--cpu",
+            "0",
             "--stack-bytes",
             "2048",
             "--syscalls",

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
-    sources_digest(&manifest);
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
+    sources_digest(&manifest, &out);
     bpf_programs(&manifest, &out);
     web_assets(&manifest, &out);
 }
@@ -37,28 +37,39 @@ fn web_assets(manifest: &Path, out: &Path) {
     std::fs::write(out.join("web_assets.rs"), table).expect("write the asset table");
 }
 
-fn sources_digest(manifest: &Path) {
+fn sources_digest(manifest: &Path, out: &Path) {
     let mut files = Vec::new();
-    let binary_only = ["bin", "cli", "dap", "main.rs", "present", "web"];
-    let mut roots = vec!["Cargo.lock".to_owned()];
+    // Only inputs that affect cached image/debug-info serialization invalidate
+    // the image cache digest. Hashing unrelated modules (cli, eval, agent, sim,
+    // backend, profiler) previously forced a full rebuild and invalidated the
+    // 16 GiB image cache on every edit.
+    let roots = [
+        "Cargo.lock",
+        "src/cache.rs",
+        "src/cache",
+        "src/debug_info",
+        "src/demangle.rs",
+        "src/demangle",
+        "src/disassembly.rs",
+        "src/disassembly",
+        "src/image",
+        "src/runtime_model",
+        "src/source_map.rs",
+        "src/type_identity.rs",
+        "src/type_identity",
+        "src/unwind",
+    ];
 
-    for entry in std::fs::read_dir(manifest.join("src"))
-        .expect("read src")
-        .flatten()
-    {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !binary_only.contains(&name.as_str()) {
-            roots.push(format!("src/{name}"));
-        }
-    }
-
-    for root in &roots {
-        println!("cargo::rerun-if-changed={root}");
+    for root in roots {
         let path = manifest.join(root);
+        if !path.exists() {
+            continue;
+        }
+        println!("cargo::rerun-if-changed={root}");
         if path.is_dir() {
             collect(manifest, &path, &mut files);
         } else {
-            files.push((root.clone(), path.to_string_lossy().into_owned()));
+            files.push((root.to_owned(), path.to_string_lossy().into_owned()));
         }
     }
 
@@ -72,10 +83,11 @@ fn sources_digest(manifest: &Path) {
         digest.write(&contents);
     }
 
-    println!(
-        "cargo::rustc-env=MICROSCOPE_SOURCES_DIGEST={:016x}",
-        digest.finish()
-    );
+    let rendered = format!("{:016x}", digest.finish());
+    let dest = out.join("sources_digest.txt");
+    if std::fs::read_to_string(&dest).ok().as_deref() != Some(rendered.as_str()) {
+        std::fs::write(&dest, &rendered).expect("write sources digest");
+    }
 }
 
 fn bpf_programs(manifest: &Path, out: &Path) {

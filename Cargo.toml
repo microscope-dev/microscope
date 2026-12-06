@@ -170,8 +170,21 @@ object = { version = "0.39", default-features = false, features = ["read", "std"
 
 [profile.test]
 opt-level = 1
-debug = 1
+debug = 0
 lto = "off"
+
+[profile.test.package."*"]
+opt-level = 2
+debug = 0
+
+[profile.test.package.microscope]
+opt-level = 1
+debug = 0
+codegen-units = 256
+
+[profile.test.package.microscope-data]
+opt-level = 1
+debug = 0
 
 
 
@@ -186,6 +199,15 @@ overflow-checks = true
 rustflags = ["-C", "force-frame-pointers=yes"]
 
 
+
+# Fast browser capture engine build for dev/test loops; release/web-build uses [profile.wasm].
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = 1
+debug = 0
+lto = "off"
+codegen-units = 16
+panic = "abort"
 
 # The browser's capture engine: small and fast matters more than build time.
 [profile.wasm]
@@ -204,15 +226,3 @@ debug = "line-tables-only"
 inherits = "release"
 debug-assertions = true
 overflow-checks = true
-
-
-
-
-[profile.test.package.microscope]
-debug = 0
-
-
-codegen-units = 4096
-
-[profile.test.package.microscope-data]
-debug = 0

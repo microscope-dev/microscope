@@ -10,42 +10,272 @@ decoding_fuzz_targets := "disassembly dispatch elf-symbols dwarf-load jit-code r
 
 js_files := "web/src web/test web/e2e web/bombadil web/*.ts web/*.json editors/vscode views/visualizers"
 
+dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
+
+# Slow multi-second fixture/matrix unit tests excluded from the <10s `just check` loop;
+# all five still run in `just verify` and `just stress`.
+slow_unit_filter := "not (test(=image::tests::damage_is_caught_by_the_checksum_or_by_validation) | test(=debug_info::v8::inspector_activation::tests::mutated_debian_activation_is_refused) | test(=debug_info::v8::conformance::every_build_in_the_matrix_binds_to_its_layout) | test(=debug_info::dwarf::tests::every_number_of_workers_loads_the_same_image) | test(=debug_info::cpython::conformance::each_described_interpreter_agrees_with_its_dwarf))"
+
+[private]
 default: check
 
-check: lint test miri loom web-test docs
+# Fast <10s edit loop: diff-scoped fmt, fast clippy, deterministic unit/sim/prop tests, and web unit+lint.
+[group('core')]
+[script]
+check:
+    web_log="$(mktemp)"
+    trap 'rm -f "$web_log"' EXIT
+    (
+        if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
+            (cd web && pnpm install --frozen-lockfile --silent)
+        fi
+        if [[ ! -f web/generated/microscope.wasm ]] || [[ -n "$(find crates/microscope-data/src crates/microscope-wasm/src -newer web/generated/microscope.wasm -print -quit 2>/dev/null)" ]]; then
+            {{just_executable()}} wasm-dev
+        fi
+        web/node_modules/.bin/oxlint {{ js_files }}
+        web/node_modules/.bin/oxfmt --check {{ js_files }}
+        (cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web)
+        (cd web && ./node_modules/.bin/vitest run --project unit --silent=passed-only)
+    ) >"$web_log" 2>&1 &
+    web_pid=$!
 
-all: check props fuzz-replay (miri-seeds "0..64") (loom "4") loom-mutants web-props web-e2e stress sim bench-smoke (audit-bin "debug") test-bpf-if-installed
+    rust_rc=0
+    bash --norc -euo pipefail -c '
+        mapfile -t changed_rs < <(git status --porcelain -- "*.rs" | awk "\$1 !~ /D/ { print \$NF }" | while read -r f; do [[ -f "$f" ]] && printf "%s\n" "$f"; done)
+        if (( ${#changed_rs[@]} > 0 )); then
+            rustfmt --edition 2024 --check "${changed_rs[@]}"
+        fi
+        ./scripts/unsafe-sites.sh
+        ./scripts/test-sleeps.sh
+        if [[ ! -d build/golden ]]; then
+            ./scripts/golden.sh build
+        fi
+        if [[ ! -f build/test-programs/.suite.stamp ]]; then
+            ./scripts/build-test-programs.sh
+        fi
+        cargo clippy --quiet --lib --bins --features {{test_features}} -- -D warnings
+        ulimit -c 0
+        test_threads="$(nproc)"
+        if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
+        MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
+            ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" \
+            --lib --bins --status-level fail --final-status-level slow \
+            -E '\''{{slow_unit_filter}}'\''
+    ' || rust_rc=$?
 
+    web_rc=0
+    wait "$web_pid" || web_rc=$?
+    if (( web_rc != 0 )); then
+        echo "=== web check failed ===" >&2
+        cat "$web_log" >&2
+    fi
+    if (( rust_rc != 0 || web_rc != 0 )); then
+        exit 1
+    fi
+
+# Full pre-push / PR verification: full lint, supply chain, integration suite, miri, loom, web browser, docs.
+[group('core')]
+[script]
+verify:
+    {{just_executable()}} lint
+    {{just_executable()}} test
+    {{just_executable()}} miri
+    {{just_executable()}} loom
+    {{just_executable()}} web-test
+    {{just_executable()}} docs
+
+# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 0..64, loom mutants, e2e, sim, bench-smoke, BPF.
+[group('core')]
+[script]
+stress:
+    {{just_executable()}} verify
+    {{just_executable()}} props
+    {{just_executable()}} fuzz-replay
+    {{just_executable()}} miri-seeds "0..64"
+    {{just_executable()}} loom "4"
+    {{just_executable()}} loom-mutants
+    {{just_executable()}} web-props
+    {{just_executable()}} web-e2e
+    {{just_executable()}} stress-load "3"
+    {{just_executable()}} sim sweep "30"
+    {{just_executable()}} bench-smoke
+    {{just_executable()}} audit-bin "debug"
+    {{just_executable()}} test-bpf-if-installed
+
+# Format all Rust and TypeScript/JSON files in place.
+[group('core')]
+[script]
+fmt:
+    cargo fmt
+    cargo fmt --manifest-path fuzz/Cargo.toml
+    cargo fmt --manifest-path loom/Cargo.toml
+    cargo fmt --manifest-path sdk/rust-probes/Cargo.toml
+    if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
+        (cd web && pnpm install --frozen-lockfile --silent)
+    fi
+    web/node_modules/.bin/oxfmt {{ js_files }}
+
+# Enter the hermetic Nix development shell (set MICROSCOPE_SHELL=core for the lean orb shell).
+[group('core')]
 [script("bash", "-euo", "pipefail")]
 dev *ARGS="":
     exec ./scripts/dev.sh "$@"
 
+# Run Rust tests via nextest (pass nextest flags/filters; warms fixtures only when integration tests run).
+[group('focused')]
+[script]
+test *ARGS:
+    needs_fixtures=1
+    for arg in "$@"; do
+        if [[ "$arg" == "--lib" ]]; then needs_fixtures=0; fi
+        if [[ "$arg" == "--test" || "$arg" == "--tests" || "$arg" == "--all-targets" ]]; then needs_fixtures=1; break; fi
+    done
+    if (( needs_fixtures )); then
+        {{just_executable()}} cache-warm
+    fi
+    ulimit -c 0
+    test_threads="$(nproc)"
+    if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
+    MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
+        ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" "$@"
+    if (( $# == 0 )); then
+        CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
+    fi
+
+# Web UI commands: `just web [dev|lint|test|watch|build|preview|e2e|props|bombadil|wasm|wasm-bench] [args]`.
+[group('focused')]
+[script]
+web *ARGS:
+    cmd="${1:-dev}"
+    if (( $# > 0 )); then shift; fi
+    case "$cmd" in
+        dev)        {{just_executable()}} web-dev "$@" ;;
+        lint)       {{just_executable()}} web-lint ;;
+        test)       {{just_executable()}} web-test "$@" ;;
+        watch)      {{just_executable()}} web-watch ;;
+        build)      {{just_executable()}} web-build ;;
+        preview)    {{just_executable()}} web-preview "$@" ;;
+        e2e)        {{just_executable()}} web-e2e "$@" ;;
+        props)      {{just_executable()}} web-props "$@" ;;
+        bombadil)   {{just_executable()}} web-bombadil "$@" ;;
+        wasm)       {{just_executable()}} wasm "$@" ;;
+        wasm-bench) {{just_executable()}} wasm-bench ;;
+        0.0.0.0|127.0.0.1|localhost|*:*) {{just_executable()}} web-dev "$cmd" "$@" ;;
+        *) echo "usage: just web [dev|lint|test|watch|build|preview|e2e|props|bombadil|wasm|wasm-bench]" >&2; exit 2 ;;
+    esac
+
+# Deterministic simulator: `just sim [sweep SECONDS | replay SEED | shrink SEED]`.
+[group('focused')]
+[script]
+sim *ARGS:
+    cmd="${1:-sweep}"
+    if (( $# > 0 )); then shift; fi
+    {{just_executable()}} golden
+    cargo build --quiet --profile sim --features sim --bin microscope-sim
+    case "$cmd" in
+        sweep)
+            seconds="${1:-30}"
+            MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim sweep --seconds "$seconds"
+            ;;
+        replay)
+            MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./target/sim/microscope-sim replay "$@"
+            ;;
+        shrink)
+            MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim shrink "$@"
+            ;;
+        *)
+            if [[ "$cmd" =~ ^[0-9]+$ ]]; then
+                MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim sweep --seconds "$cmd"
+            else
+                echo "usage: just sim [sweep SECONDS | replay SEED | shrink SEED]" >&2
+                exit 2
+            fi
+            ;;
+    esac
+
+# Run a libFuzzer target (`just fuzz TARGET [args]`) or replay all corpora (`just fuzz replay`).
+[group('focused')]
+[script]
+fuzz *ARGS:
+    if (( $# == 0 )); then
+        echo "usage: just fuzz <TARGET|replay> [args...]" >&2
+        exit 2
+    fi
+    if [[ "$1" == "replay" ]]; then
+        exec {{just_executable()}} fuzz-replay
+    fi
+    target="$1"; shift
+    {{just_executable()}} build-test-programs
+    leaks=1
+    if [[ " {{decoding_fuzz_targets}} " == *" $target "* ]]; then leaks=0; fi
+    ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run "$target" -- -detect_leaks="$leaks" "$@"
+
+# Developer tools & benchmarks: `just tool <bench|bench-smoke|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
+[group('focused')]
+[script]
+tool *ARGS:
+    if (( $# == 0 )); then
+        echo "usage: just tool <bench|bench-smoke|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args...]" >&2
+        exit 2
+    fi
+    cmd="$1"; shift
+    case "$cmd" in
+        bench)                {{just_executable()}} bench "$@" ;;
+        bench-smoke)          {{just_executable()}} bench-smoke "$@" ;;
+        overhead)             {{just_executable()}} profile-overhead "$@" ;;
+        syscall-overhead)     {{just_executable()}} syscall-overhead "$@" ;;
+        snapshot-pause)       {{just_executable()}} bench-snapshots "$@" ;;
+        chunk-bench)          {{just_executable()}} chunk-bench "$@" ;;
+        dump)                 {{just_executable()}} dump "$@" ;;
+        timings)              {{just_executable()}} timings "$@" ;;
+        unwind-oracle)        {{just_executable()}} unwind-oracle "$@" ;;
+        probe-cost)           {{just_executable()}} probe-cost "$@" ;;
+        profile-instructions) {{just_executable()}} profile-instructions "$@" ;;
+        profile-heap)         {{just_executable()}} profile-heap "$@" ;;
+        profile-counters)     {{just_executable()}} profile-counters "$@" ;;
+        bench-large)          {{just_executable()}} bench-large ;;
+        *) echo "unknown tool subcommand: $cmd" >&2; exit 2 ;;
+    esac
+
+# --- Private / internal & integration compatibility recipes ---
+
+[private]
 [script("bash")]
 install-hooks:
     git config core.hooksPath .githooks
 
+[private]
 [script("bash")]
 install-vscode-symlink:
     ln -s "$PWD/editors/vscode" ~/.vscode/extensions/microscope.microscope-0.1.0
 
 # Runs outside the hermetic shell, which would drop CACHIX_AUTH_TOKEN.
-[doc("Pushes the dev shell to Cachix. Run it after changing the dev shell.")]
+[private]
 [script("bash", "-euo", "pipefail")]
 cache-push:
     exec ./scripts/cache-push.sh
 
+[private]
 build-test-programs: golden
     ./scripts/build-test-programs.sh
 
+[private]
 golden:
     ./scripts/golden.sh build
 
+[private]
+golden-record NAME:
+    ./scripts/golden.sh record "$1"
+
+[private]
 build *ARGS="": build-test-programs
     cargo build --profile test {{ARGS}}
 
+[private]
 build-debug *ARGS="":
     cargo build --profile test --config 'profile.test.package.microscope.debug=2' {{ARGS}}
 
+[private]
 [script]
 build-static PROFILE="debug" *ARGS: web-build
     unset RUSTFLAGS
@@ -58,13 +288,19 @@ build-static PROFILE="debug" *ARGS: web-build
     fi
     echo "$binary (static, musl $MICROSCOPE_MUSL_VERSION)"
 
+[private]
 audit-bin PROFILE="release": (build-static PROFILE)
     cargo audit --db "$(./scripts/advisory-db.sh)" --no-fetch --deny warnings bin "target/x86_64-unknown-linux-musl/$1/microscope"
 
+[private]
 run *ARGS: build
     ./target/debug/microscope "$@"
 
-lint: deny vet
+[private]
+[script]
+lint:
+    {{just_executable()}} deny
+    {{just_executable()}} vet
     ./scripts/unsafe-sites.sh
     ./scripts/test-sleeps.sh
     cargo fmt --check
@@ -77,6 +313,7 @@ lint: deny vet
     cargo fmt --check --manifest-path loom/Cargo.toml
     CARGO_TARGET_DIR="$PWD/target/loom" cargo clippy --quiet --manifest-path loom/Cargo.toml --all-targets -- -D warnings
 
+[private]
 [script]
 deny *ARGS:
     ./scripts/advisory-db.sh >/dev/null
@@ -86,19 +323,15 @@ deny *ARGS:
             --allow advisory-not-detected --allow unmatched-skip --allow unnecessary-skip "$@"
     done
 
+[private]
 vet:
     cargo vet --locked
 
-[doc("Builds the native test fixtures and runs the Rust test suite.")]
-test *ARGS: cache-warm
-    ulimit -c 0; test_threads="$(nproc)"; if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi; MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" "$@"
-    if (( $# == 0 )); then CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c; fi
-
-[doc("Runs the unit tests with CASES cases for each property test.")]
+[private]
 props CASES="10000" *ARGS: cache-warm
     ulimit -c 0; test_threads="$(nproc)"; if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi; PROPTEST_CASES="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --features {{test_features}} --profile props --test-threads "$test_threads" --lib --bins "${@:2}"
 
-[doc("Runs the BPF engine's tests through the microscope-bpf wrapper.")]
+[private]
 [script]
 test-bpf LAUNCHER="/run/wrappers/bin/microscope-bpf" *ARGS: build-test-programs
     if [[ ! -x "$1" ]]; then
@@ -110,6 +343,7 @@ test-bpf LAUNCHER="/run/wrappers/bin/microscope-bpf" *ARGS: build-test-programs
     ulimit -c 0
     MICROSCOPE_BPF_LAUNCHER="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --features {{test_features}} --run-ignored only --test syscalls --test python --test node --test profiler_kernel --test agent -E 'test(/(^|::)bpf::/) | binary(profiler_kernel)' "${@:2}"
 
+[private]
 [script]
 test-bpf-if-installed LAUNCHER="/run/wrappers/bin/microscope-bpf":
     if [[ ! -x "$1" ]]; then
@@ -123,16 +357,32 @@ test-bpf-if-installed LAUNCHER="/run/wrappers/bin/microscope-bpf":
 
 miri_seeds := "0..8"
 
+[private]
 [script]
-miri *ARGS: && (miri-seeds miri_seeds ARGS)
+miri-prepare:
+    mkdir -p "$PWD/target/miri"
+    stamp="$PWD/target/miri/.toolchain-stamp"
+    want="$( { rustc -Vv; sha256sum Cargo.lock sdk/rust-probes/Cargo.lock; } | sha256sum | cut -d' ' -f1 )"
+    if [[ ! -f "$stamp" || "$(cat "$stamp")" != "$want" ]]; then
+        rm -rf "$PWD/target/miri"
+        mkdir -p "$PWD/target/miri"
+        printf '%s\n' "$want" > "$stamp"
+    fi
+
+[private]
+[script]
+miri *ARGS: miri-prepare && (miri-seeds miri_seeds ARGS)
+    export CARGO_TARGET_DIR="$PWD/target/miri/workspace"
     export MIRI_SYSROOT="$PWD/target/miri/sysroot"
     cargo miri setup >/dev/null
     MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test --quiet --test miri --test miri_global_allocator -- --skip concurrent "$@"
-    export CARGO_TARGET_DIR="$PWD/target/sdk-probes"
+    export CARGO_TARGET_DIR="$PWD/target/miri/sdk-probes"
     MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c --lib -- --skip concurrent "$@"
 
+[private]
 [script]
-miri-seeds SEEDS *ARGS:
+miri-seeds SEEDS *ARGS: miri-prepare
+    export CARGO_TARGET_DIR="$PWD/target/miri/workspace"
     export MIRI_SYSROOT="$PWD/target/miri/sysroot"
     cargo miri setup >/dev/null
     export MIRIFLAGS="-Zmiri-strict-provenance -Zmiri-many-seeds=$1"
@@ -140,12 +390,14 @@ miri-seeds SEEDS *ARGS:
     for filter in "${@:2}"; do [[ -n "$filter" ]] && filters+=("$filter"); done
     seeds() { grep -v '^Trying seed: ' || true; }
     cargo miri test --quiet --test miri --test miri_global_allocator -- concurrent "${filters[@]}" 2>&1 >/dev/null | seeds
-    export CARGO_TARGET_DIR="$PWD/target/sdk-probes"
+    export CARGO_TARGET_DIR="$PWD/target/miri/sdk-probes"
     cargo miri test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c --lib -- concurrent "${filters[@]}" 2>&1 >/dev/null | seeds
 
+[private]
 loom BOUND="3" *ARGS:
     CARGO_TARGET_DIR="$PWD/target/loom" LOOM_MAX_PREEMPTIONS="$1" cargo test --quiet --manifest-path loom/Cargo.toml --lib -- "${@:2}"
 
+[private]
 [script]
 loom-mutants BOUND="3" *ARGS:
     out="$PWD/target/loom-mutants"
@@ -189,20 +441,15 @@ loom-mutants BOUND="3" *ARGS:
     unset CARGO_TARGET_DIR
     LOOM_MAX_PREEMPTIONS="$1" cargo mutants --output "$out" --jobs 4 --cargo-test-arg=--lib "${files[@]}" "${@:2}"
 
+[private]
+[script]
 cache-warm: build-test-programs
     cargo build --quiet --profile test --features {{test_features}} --bin microscope-tools
     ./scripts/contained.sh ./target/debug/microscope-tools --cache target/image-cache warm build/test-programs build/golden
 
-tokio *ARGS:
-    ./scripts/build-test-programs.sh tokio
-    ulimit -c 0; test_threads="$(nproc)"; if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi; MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" --test tokio "$@"
-
-node *ARGS: cache-warm
-    ulimit -c 0; test_threads="$(nproc)"; if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi; MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" --test node "$@"
-
-[doc("Runs the test suite COUNT times under CPU load, then the soak if SOAK_MINUTES is set.")]
+[private]
 [script]
-stress COUNT="3" *ARGS: build-test-programs
+stress-load COUNT="3" *ARGS: build-test-programs
     cargo nextest run --features {{test_features}} --no-run
     cpus="$(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l)"
     burners=()
@@ -214,27 +461,37 @@ stress COUNT="3" *ARGS: build-test-programs
         MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/contained.sh setarch "$(uname -m)" cargo nextest run --features {{test_features}} --profile soak --no-capture --run-ignored only --test tokio -E 'test(=soak::soak)'
     fi
 
+[private]
+[script]
 web-deps:
-    cd web && pnpm install --frozen-lockfile --silent
+    if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
+        (cd web && pnpm install --frozen-lockfile --silent)
+    fi
 
+[private]
+[script]
 docs-deps:
-    cd docs && pnpm install --frozen-lockfile --silent
+    if [[ ! -f docs/node_modules/.modules.yaml || docs/pnpm-lock.yaml -nt docs/node_modules/.modules.yaml ]]; then
+        (cd docs && pnpm install --frozen-lockfile --silent)
+    fi
 
+[private]
 docs: docs-deps
     cd docs && ./node_modules/.bin/vitepress build .
 
+[private]
 docs-dev: docs-deps
     cd docs && ./node_modules/.bin/vitepress dev .
 
-web HOST="0.0.0.0": web-deps wasm
+[private]
+web-dev HOST="0.0.0.0": web-deps wasm-dev
     cd web && ./node_modules/.bin/vite --host "$1"
 
+[private]
 web-preview HOST="0.0.0.0": web-build
     cd web && ./node_modules/.bin/vite preview --host "$1" --outDir ../build/web
 
-dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
-
-[doc("Enrolls an agent with the key services' `just up` seeds and runs it, with its state under target/.")]
+[private]
 [script]
 agent-dev SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/microscope-bpf":
     cargo build --quiet --profile test --bin microscope
@@ -250,7 +507,7 @@ agent-dev SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/microscope-
     fi
     exec "${launcher[@]}" ./target/debug/microscope agent run --config /dev/null
 
-[doc("Builds and runs the dev-enrolled agent in release mode.")]
+[private]
 [script]
 agent-dev-release SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/microscope-bpf":
     cargo build --quiet --release --bin microscope
@@ -266,23 +523,39 @@ agent-dev-release SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/mic
     fi
     exec "${launcher[@]}" ./target/release/microscope agent run --config /dev/null
 
-[doc("Builds the capture engine the web UI runs in a Worker, into web/generated.")]
+# Fast dev/test WASM build (skips fat LTO; only rebuilds when wasm/data sources change).
+[private]
+[script]
+wasm-dev:
+    unset RUSTFLAGS
+    cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile wasm-dev
+    mkdir -p web/generated
+    out="target/wasm32-unknown-unknown/wasm-dev/microscope_wasm.wasm"
+    if ! cmp -s "$out" web/generated/microscope.wasm 2>/dev/null; then
+        cp "$out" web/generated/microscope.wasm
+    fi
+
+# Release fat-LTO WASM build for production bundles and benchmarks.
+[private]
 [script]
 wasm:
-    # The shell's RUSTFLAGS link native code with mold; rust-lld links wasm.
     unset RUSTFLAGS
     cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile wasm
     mkdir -p web/generated
-    cp target/wasm32-unknown-unknown/wasm/microscope_wasm.wasm web/generated/microscope.wasm
+    out="target/wasm32-unknown-unknown/wasm/microscope_wasm.wasm"
+    if ! cmp -s "$out" web/generated/microscope.wasm 2>/dev/null; then
+        cp "$out" web/generated/microscope.wasm
+    fi
 
-[doc("Writes the 10 MB capture the engine Worker benchmark opens, under target/wasm-bench.")]
+[private]
 wasm-bench-capture:
     cargo nextest run --cargo-quiet --status-level none --final-status-level none -p microscope-wasm --test parity --run-ignored only
 
-[doc("Times a 10 MB capture's open and slices in the engine Worker, in headless Chromium.")]
+[private]
 wasm-bench: wasm wasm-bench-capture
     cd web && ./node_modules/.bin/vitest run --project bench --silent=false
 
+[private]
 [script]
 web-build: web-deps wasm
     rm -rf build/web-next
@@ -300,87 +573,90 @@ web-build: web-deps wasm
     find build/web -mindepth 1 -type d -empty -delete
     rm -rf build/web-next
 
+[private]
+[script]
 web-lint: web-deps
     web/node_modules/.bin/oxlint {{ js_files }}
     web/node_modules/.bin/oxfmt --check {{ js_files }}
     cd web && ./node_modules/.bin/tsc && ./node_modules/.bin/tsc -p ../sdk/web
 
-web-test *ARGS: web-lint wasm wasm-bench-capture
-    cd web && ./node_modules/.bin/vitest run "$@"
+[private]
+[script]
+web-test *ARGS: web-lint wasm-dev
+    if (( $# == 0 )); then
+        cd web && ./node_modules/.bin/vitest run --project unit --project browser
+    else
+        cd web && ./node_modules/.bin/vitest run "$@"
+    fi
 
-web-watch: web-deps wasm
+[private]
+web-watch: web-deps wasm-dev
     cd web && ./node_modules/.bin/vitest --project unit --project browser
 
+[private]
 web-props CASES="10000": web-deps
     cd web && PROPTEST_CASES="$1" ./node_modules/.bin/vitest run --project unit
 
-# Builds the UI, checks the initial bundle budget, and runs the Playwright suite in Chromium and
-# Firefox. Cloud-mode specs run the services binary, so build services and `just up` there first,
-# or set MICROSCOPE_E2E_SKIP_SERVICES=1.
+[private]
+[script]
 web-e2e *ARGS: web-build
     cargo build --quiet --profile test --bin microscope
     node web/bundle-size.ts
     cd web && ./node_modules/.bin/playwright test "$@"
 
+[private]
 web-bombadil *ARGS: web-build
     cargo build --quiet --profile test --bin microscope
     node web/bombadil/run.ts "$@"
 
-web-fmt: web-deps
-    web/node_modules/.bin/oxfmt {{ js_files }}
-
-golden-record NAME:
-    ./scripts/golden.sh record "$1"
-
-sim SECONDS="30": golden
-    cargo build --profile sim --features sim --bin microscope-sim
-    MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim sweep --seconds "$1"
-
-sim-seed SEED *ARGS: golden
-    cargo build --profile sim --features sim --bin microscope-sim
-    MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./target/sim/microscope-sim replay "$1" "${@:2}"
-
-sim-shrink SEED *ARGS: golden
-    cargo build --profile sim --features sim --bin microscope-sim
-    MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim shrink "$1" "${@:2}"
-
+[private]
 timings *ARGS:
     cargo run --quiet --profile test --features {{test_features}} --bin microscope-tools -- timings "$@"
 
+[private]
 unwind-oracle PROGRAM *ARGS:
     cargo build --quiet --release --features tools --bin microscope-tools
     ./target/release/microscope-tools unwind-oracle "$@"
 
+[private]
 dump PROGRAM *ARGS:
     cargo run --quiet --profile test --features {{test_features}} --bin microscope-tools -- dump "$@"
 
+[private]
 bench *ARGS: build-test-programs
     cargo build --quiet --release --features tools --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools bench "$@"
 
+[private]
 profile-overhead *ARGS: build-test-programs
     cargo build --quiet --release --features tools --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools overhead "$@"
 
+[private]
 chunk-bench *ARGS:
     cargo build --quiet --release --features tools --bin microscope-tools
     ./target/release/microscope-tools chunk-bench "$@"
 
+[private]
 bench-snapshots *ARGS:
     cargo build --quiet --release --features tools --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools snapshot-pause "$@"
 
+[private]
 syscall-overhead LAUNCHER="/run/wrappers/bin/microscope-bpf" *ARGS: build-test-programs
     cargo build --quiet --release --bin microscope
     cargo build --quiet --release --features tools --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools syscall-overhead --launcher "$1" "${@:2}"
 
+[private]
 bench-smoke *ARGS:
     cargo build --quiet --profile test --features {{test_features}} --bin microscope-tools
     ./scripts/contained.sh ./target/debug/microscope-tools bench-smoke --corpus "$MICROSCOPE_BENCH_CORPUS" --budgets bench/smoke.json "$@"
 
 large_commit := "d089093868eba621d618c059b9bb7374dd61c9fe"
 large_digest := "db849566d2cc0547bdb9c209da44075a9b6dd1b14b45b1814cadfce8ae44e480"
+
+[private]
 [script]
 bench-large:
     dir="$PWD/target/bench/large"
@@ -395,6 +671,7 @@ bench-large:
     fi
     echo "$dir/microscope $digest"
 
+[private]
 [script]
 profile-instructions PROGRAM:
     cargo build --quiet --profile profiling --features tools --bin microscope-tools
@@ -403,6 +680,7 @@ profile-instructions PROGRAM:
     valgrind --tool=callgrind --callgrind-out-file="$out" ./target/profiling/microscope-tools load "$1" >/dev/null 2>&1
     callgrind_annotate --inclusive=yes "$out" | grep -E 'PROGRAM TOTALS|microscope' | head -80
 
+[private]
 [script]
 profile-heap PROGRAM:
     cargo build --quiet --profile profiling --features tools,system-alloc --bin microscope-tools
@@ -411,18 +689,18 @@ profile-heap PROGRAM:
     valgrind --tool=dhat --dhat-out-file="$out" ./target/profiling/microscope-tools load "$1" >/dev/null 2>&1
     ./target/profiling/microscope-tools heap "$out"
 
+[private]
 profile-counters PROGRAM:
     cargo build --quiet --profile profiling --features tools --bin microscope-tools
     perf stat -e instructions:u,cycles:u,cache-references:u,cache-misses:u,branch-misses:u ./target/profiling/microscope-tools load "$1" >/dev/null
 
+[private]
 probe-cost COUNT="100000000": build-test-programs
     cargo build --quiet --release --bin microscope
     ./build/test-programs/probes cost {{COUNT}}
     ./target/release/microscope record -o /dev/null -- ./build/test-programs/probes cost-on {{COUNT}} | grep 'a zone'
 
-fuzz TARGET *ARGS="": build-test-programs
-    leaks=1; if [[ " {{decoding_fuzz_targets}} " == *" $1 "* ]]; then leaks=0; fi; ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run "$1" -- -detect_leaks="$leaks" "${@:2}"
-
+[private]
 [script]
 fuzz-replay: build-test-programs
     cargo fuzz build
@@ -433,11 +711,13 @@ fuzz-replay: build-test-programs
         ASAN_OPTIONS="detect_leaks=$leaks" ./scripts/contained.sh cargo fuzz run "$target" -- -runs=0 -detect_leaks="$leaks"
     done
 
+[private]
 [script("bash", "-euo", "pipefail")]
 uat-vscode DIR="target/uat": build
     PATH="$PWD/target/debug:$PATH" editors/vscode/test/run.sh "$1"
     sed -i "s#$PWD#\${root}#g" "$1"/vscode-*.log
 
+[private]
 [script("bash", "-euo", "pipefail")]
 uat-nvim NVIM_DAP DIR="target/uat": build
     rm -f "$2"/nvim-*.log

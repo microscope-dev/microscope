@@ -171,7 +171,10 @@ impl Key {
     pub fn of(inputs: &[&[u8]]) -> Self {
         let mut digest = twox_hash::XxHash3_128::new();
         digest.write(b"microscope image\0");
-        digest.write(env!("MICROSCOPE_SOURCES_DIGEST").as_bytes());
+        digest.write(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/sources_digest.txt"
+        )));
 
         for revision in crate::image::revisions() {
             digest.write(&revision.to_le_bytes());
