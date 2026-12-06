@@ -399,7 +399,7 @@ pub enum ConfigCommand {
 }
 
 pub fn parse_args() -> Args {
-    let mut arguments = std::env::args_os().collect::<Vec<_>>();
+    let mut arguments = normalize_global_flags(std::env::args_os().collect::<Vec<_>>());
 
     if arguments.len() == 1 && !project_launches() {
         arguments.push("-h".into());
@@ -431,6 +431,7 @@ const REPORT_ALIASES: &[&str] = &[
     "hotspot",
     "top",
     "diff",
+    "compare",
     "disasm",
     "disassemble",
     "annotate",
@@ -504,12 +505,56 @@ pub fn tool_hint_for_missing_program(program: &std::path::Path) -> Option<String
     ))
 }
 
+/// Moves leading global flags (currently `--no-cache`) past a recognized
+/// subcommand so clap's `args_conflicts_with_subcommands` does not treat the
+/// subcommand name as `[EXECUTABLE]`.
+fn normalize_global_flags(mut arguments: Vec<OsString>) -> Vec<OsString> {
+    let mut idx = 1;
+    while arguments.get(idx).is_some_and(|arg| arg == "--no-cache") {
+        idx += 1;
+    }
+    if idx == 1 {
+        return arguments;
+    }
+    let Some(candidate) = arguments.get(idx).and_then(|arg| arg.to_str()) else {
+        return arguments;
+    };
+    let tools = subcommand_names();
+    if tools.iter().any(|tool| tool == candidate) {
+        let subcommand = arguments.remove(idx);
+        arguments.insert(1, subcommand);
+    }
+    arguments
+}
+
+fn format_suggested_tail(suggested: &str, args: &[String]) -> String {
+    let has_base_flag = args
+        .iter()
+        .any(|arg| arg == "--base" || arg.starts_with("--base="));
+    let profile_count = args.iter().filter(|arg| is_profile_path(arg)).count();
+    let insert_base = suggested == "report" && !has_base_flag && profile_count >= 2;
+
+    let mut inserted = false;
+    let mut parts = Vec::with_capacity(args.len() + usize::from(insert_base));
+    for arg in args {
+        if insert_base && !inserted && is_profile_path(arg) {
+            parts.push("--base".to_owned());
+            inserted = true;
+        }
+        parts.push(quote_arg(arg));
+    }
+    parts.join(" ")
+}
+
 fn unknown_tool_hint(arguments: &[OsString]) -> Option<String> {
-    let rest: Vec<String> = arguments
+    let mut rest: Vec<String> = arguments
         .iter()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    while rest.first().is_some_and(|arg| arg == "--no-cache") {
+        rest.remove(0);
+    }
     let first = rest.first()?;
 
     if first.starts_with('-') {
@@ -530,13 +575,7 @@ fn unknown_tool_hint(arguments: &[OsString]) -> Option<String> {
 
     let tail = rest
         .get(1..)
-        .map(|slice| {
-            slice
-                .iter()
-                .map(|arg| quote_arg(arg))
-                .collect::<Vec<_>>()
-                .join(" ")
-        })
+        .map(|slice| format_suggested_tail(&suggested, slice))
         .unwrap_or_default();
     let suffix = if tail.is_empty() {
         String::new()
@@ -605,6 +644,47 @@ mod tests {
             "{hint}"
         );
 
+        let hint = unknown_tool_hint(&os(&[
+            "microscope",
+            "diff",
+            "before.usprof",
+            "after.usprof",
+        ]))
+        .expect("hint for diff");
+        assert!(
+            hint.contains("did you mean 'microscope report --base before.usprof after.usprof'?"),
+            "{hint}"
+        );
+
+        let hint = unknown_tool_hint(&os(&[
+            "microscope",
+            "compare",
+            "before.usprof",
+            "after.usprof",
+            "--limit",
+            "10",
+        ]))
+        .expect("hint for compare");
+        assert!(
+            hint.contains(
+                "did you mean 'microscope report --base before.usprof after.usprof --limit 10'?"
+            ),
+            "{hint}"
+        );
+
+        let hint = unknown_tool_hint(&os(&[
+            "microscope",
+            "--no-cache",
+            "diff",
+            "before.usprof",
+            "after.usprof",
+        ]))
+        .expect("hint for --no-cache diff");
+        assert!(
+            hint.contains("did you mean 'microscope report --base before.usprof after.usprof'?"),
+            "{hint}"
+        );
+
         assert!(unknown_tool_hint(&os(&["microscope", "report", "--bad-flag"])).is_none());
         assert!(unknown_tool_hint(&os(&["microscope", "--bogus", "./app"])).is_none());
         assert!(unknown_tool_hint(&os(&["microscope", "myprog", "arg"])).is_none());
@@ -613,5 +693,56 @@ mod tests {
             .expect("hint for bare hotspots");
         assert!(bare.contains("did you mean 'microscope report'?"), "{bare}");
         assert!(tool_hint_for_missing_program(std::path::Path::new("./hotspots")).is_none());
+    }
+
+    #[test]
+    fn no_cache_before_subcommand_parses_subcommand_not_executable() {
+        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
+            "microscope",
+            "--no-cache",
+            "record",
+            "--cpu",
+            "2",
+            "-o",
+            "out.usprof",
+            "--",
+            "/bin/true",
+        ])))
+        .expect("parse --no-cache record");
+        assert!(parsed.no_cache);
+        assert!(matches!(parsed.tool, Some(Tool::Record(_))));
+
+        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
+            "microscope",
+            "--no-cache",
+            "report",
+            "out.usprof",
+            "--limit",
+            "5",
+        ])))
+        .expect("parse --no-cache report");
+        assert!(parsed.no_cache);
+        assert!(matches!(parsed.tool, Some(Tool::Report(_))));
+
+        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
+            "microscope",
+            "--no-cache",
+            "./myprog",
+        ])))
+        .expect("parse --no-cache executable");
+        assert!(parsed.no_cache);
+        assert!(parsed.tool.is_none());
+        assert_eq!(parsed.executable, Some(PathBuf::from("./myprog")));
+
+        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
+            "microscope",
+            "--attach",
+            "1234",
+            "record",
+        ])))
+        .expect("parse --attach with executable named record");
+        assert!(parsed.tool.is_none());
+        assert_eq!(parsed.attach.as_deref(), Some("1234"));
+        assert_eq!(parsed.executable, Some(PathBuf::from("record")));
     }
 }

@@ -273,7 +273,7 @@ impl Profile {
     ) -> Result<std::collections::BTreeSet<u32>, String> {
         let fn_keys = self.keys(Granularity::Function);
         let fn_costs = fn_keys.functions(&selection(query));
-        let sampled_keys = fn_keys.resolve_named(name, Some(&fn_costs), true)?;
+        let sampled_keys = fn_keys.resolve_named(name, Some(&fn_costs), true, 20)?;
         Ok(fn_keys.functions_of(&sampled_keys))
     }
 

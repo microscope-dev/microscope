@@ -1386,6 +1386,7 @@ fn json_report(
         || keys.functions(&query),
         &args.reshapes.0,
         false,
+        args.limit,
     )?;
 
     let base_keys = base.as_ref().map(|base| base.keys(granularity));
@@ -1405,6 +1406,7 @@ fn json_report(
                 || base_keys.functions(&bq),
                 &args.reshapes.0,
                 true,
+                args.limit,
             )?;
             Some(bq)
         }
@@ -1546,6 +1548,7 @@ fn ordinary_report(
             || keys.functions(&base_query),
             &args.reshapes.0,
             false,
+            args.limit,
         )?,
         ..base_query
     };

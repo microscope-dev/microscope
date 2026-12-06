@@ -3809,8 +3809,9 @@ pub fn symbolize(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedLine> {
                 .and_then(|instance| image.function(instance.function()))
                 .map(|function| {
                     let info = function.info();
+                    let raw = qualified(&info);
                     let named = qualify_anonymous_callable(
-                        qualified(&info),
+                        raw.clone(),
                         enclosing.as_deref(),
                         info.declaration.as_ref().and_then(|decl| {
                             Some((
@@ -3819,7 +3820,9 @@ pub fn symbolize(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedLine> {
                             ))
                         }),
                     );
-                    enclosing = Some(named.clone());
+                    if !is_anonymous_callable(&raw) {
+                        enclosing = Some(named.clone());
+                    }
                     named
                 });
             inline_names.push(resolved);
@@ -3872,8 +3875,38 @@ pub fn symbolize(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedLine> {
     lines
 }
 
-fn is_anonymous_callable(name: &str) -> bool {
-    name == "operator()" || name.starts_with("{closure#")
+pub fn is_anonymous_callable(name: &str) -> bool {
+    name == "operator()" || name.starts_with("operator()<") || name.starts_with("{closure#")
+}
+
+fn strip_trailing_operator_call(scope: &str) -> Option<&str> {
+    if let Some(prefix) = scope.strip_suffix("::operator()") {
+        return Some(prefix);
+    }
+    if !scope.ends_with('>') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (idx, byte) in scope.bytes().enumerate().rev() {
+        match byte {
+            b'>' => depth += 1,
+            b'<' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return scope.get(..idx)?.strip_suffix("::operator()");
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn named_enclosing_scope(mut scope: &str) -> &str {
+    while let Some(prefix) = strip_trailing_operator_call(scope) {
+        scope = prefix;
+    }
+    scope
 }
 
 pub fn qualify_anonymous_callable(
@@ -3884,7 +3917,10 @@ pub fn qualify_anonymous_callable(
     if !is_anonymous_callable(&name) {
         return name;
     }
-    if let Some(outer) = enclosing.filter(|outer| !outer.is_empty()) {
+    if let Some(outer) = enclosing
+        .map(named_enclosing_scope)
+        .filter(|outer| !outer.is_empty() && !is_anonymous_callable(outer))
+    {
         return Arc::from(format!("{outer}::{name}"));
     }
     if let Some((file, line)) = declared {
@@ -5479,5 +5515,68 @@ mod tests {
             drop(child.stdin.take());
             let _ = child.wait();
         }
+    }
+
+    #[test]
+    fn nested_and_generic_lambdas_attach_to_named_enclosing_scope() {
+        assert!(is_anonymous_callable("operator()"));
+        assert!(is_anonymous_callable(
+            "operator()<(lambda at highway_inflate.cpp:1104:36)>"
+        ));
+        assert!(is_anonymous_callable("{closure#0}"));
+        assert!(!is_anonymous_callable("Write<true>"));
+        assert!(!is_anonymous_callable("Write<true>::operator()"));
+
+        assert_eq!(
+            qualify_anonymous_callable(
+                Arc::from("operator()<(lambda at highway_inflate.cpp:1104:36)>"),
+                Some("Write<true>"),
+                Some(("highway_inflate.cpp".to_owned(), 1104)),
+            )
+            .as_ref(),
+            "Write<true>::operator()<(lambda at highway_inflate.cpp:1104:36)>"
+        );
+
+        assert_eq!(
+            qualify_anonymous_callable(
+                Arc::from("operator()"),
+                Some(
+                    "Write<true>::operator()<(lambda at highway_inflate.cpp:1104:36)>::operator()"
+                ),
+                None,
+            )
+            .as_ref(),
+            "Write<true>::operator()"
+        );
+
+        assert_eq!(
+            qualify_anonymous_callable(
+                Arc::from("operator()"),
+                Some("WTF::ScopedLambda::__invoke::operator()"),
+                None,
+            )
+            .as_ref(),
+            "WTF::ScopedLambda::__invoke::operator()"
+        );
+
+        assert_eq!(
+            qualify_anonymous_callable(
+                Arc::from("operator()"),
+                Some("A::operator()<B>::C::foo<int>"),
+                None,
+            )
+            .as_ref(),
+            "A::operator()<B>::C::foo<int>::operator()"
+        );
+
+        assert_eq!(
+            qualify_anonymous_callable(
+                Arc::from("operator()"),
+                Some("operator()"),
+                Some(("src/inflate.cpp".to_owned(), 42)),
+            )
+            .as_ref(),
+            "operator()@inflate.cpp:42"
+        );
     }
 }

@@ -661,7 +661,8 @@ impl<'a> Keys<'a> {
 
     /// Resolves `name` against sampled keys (`total > 0` in `costs`) when
     /// multiple distinct functions match, returning either the resolved keys or
-    /// a ranked ambiguity error string with copy-pasteable selectors.
+    /// a ranked ambiguity error string with copy-pasteable selectors (capped to
+    /// at most `limit` shown candidates).
     ///
     /// Returns `Ok(Vec::new())` when nothing in the profile matches `name`, or
     /// when `sampled_only` is true and every matching symbol had 0 samples.
@@ -670,7 +671,9 @@ impl<'a> Keys<'a> {
         name: &str,
         costs: Option<&Costs>,
         sampled_only: bool,
+        limit: usize,
     ) -> Result<Vec<u32>, String> {
+        let shown_limit = limit.max(1);
         let named = self.named(name);
         if named.is_empty() {
             return Ok(Vec::new());
@@ -709,6 +712,7 @@ impl<'a> Keys<'a> {
                 sampled.sort_by(|a, b| (b.1, b.2, a.0).cmp(&(a.1, a.2, b.0)));
                 let mut candidates = sampled
                     .iter()
+                    .take(shown_limit)
                     .map(|&(key, total, _)| {
                         #[expect(
                             clippy::cast_precision_loss,
@@ -723,6 +727,15 @@ impl<'a> Keys<'a> {
                     })
                     .collect::<Vec<_>>()
                     .join("\n");
+                let hidden = sampled.len().saturating_sub(shown_limit);
+                if hidden > 0 {
+                    use std::fmt::Write as _;
+                    let _ = write!(
+                        candidates,
+                        "\n  ... and {hidden} more (pass --limit {} to see all)",
+                        sampled.len()
+                    );
+                }
                 if omitted > 0 {
                     use std::fmt::Write as _;
                     let noun = if omitted == 1 { "symbol" } else { "symbols" };
@@ -741,11 +754,21 @@ impl<'a> Keys<'a> {
             }
         }
 
-        let candidates = named
+        let mut candidates = named
             .iter()
+            .take(shown_limit)
             .map(|&key| format!("  {}", self.qualified(key)))
             .collect::<Vec<_>>()
             .join("\n");
+        let hidden = named.len().saturating_sub(shown_limit);
+        if hidden > 0 {
+            use std::fmt::Write as _;
+            let _ = write!(
+                candidates,
+                "\n  ... and {hidden} more (pass --limit {} to see all)",
+                named.len()
+            );
+        }
         Err(format!(
             "{} things are named {name}; use a more exact name:\n{candidates}",
             named.len()

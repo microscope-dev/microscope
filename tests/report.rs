@@ -1148,6 +1148,49 @@ fn focus_filters_out_zero_sample_lambdas_ranks_by_cost_and_accepts_selectors() {
     assert!(!focus_section.contains("40 executions"), "{diff}");
 }
 
+#[test]
+fn ambiguous_focus_caps_candidates_to_limit() {
+    let mut owned_names = Vec::new();
+    for i in 0..30 {
+        owned_names.push(format!("fn_{i:02}::operator()@lambdas.cpp"));
+    }
+    let stacks: Vec<(Vec<(&str, u32)>, u64)> = owned_names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let line = 100 + u32::try_from(i).expect("index fits u32");
+            (vec![("main", 1), (name.as_str(), line)], (30 - i) as u64)
+        })
+        .collect();
+    let stack_refs: Vec<(&[(&str, u32)], u64)> = stacks
+        .iter()
+        .map(|(frames, weight)| (frames.as_slice(), *weight))
+        .collect();
+    let profile = fixture("executions", &stack_refs);
+
+    let mut out = Vec::new();
+    let err = report::write(
+        &profile,
+        None,
+        &report::Options {
+            focus: Some("operator()"),
+            limit: 5,
+            ..options()
+        },
+        &mut out,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("30 things are named operator()"), "{err}");
+    assert!(err.contains("fn_00::operator()"), "{err}");
+    assert!(err.contains("fn_04::operator()"), "{err}");
+    assert!(!err.contains("fn_05::operator()"), "{err}");
+    assert!(
+        err.contains("... and 25 more (pass --limit 30 to see all)"),
+        "{err}"
+    );
+}
+
 fn pmu_profile(
     unit: &str,
     stacks: &[(&[(&str, u32)], u64)],
@@ -1528,7 +1571,9 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
     .expect("write precise disassembly");
     let precise_text = String::from_utf8(precise_out).expect("utf8");
     assert!(
-        precise_text.contains("Sampling precision: precise (amd-ibs; exact-IP samples: 95/100)"),
+        precise_text.contains(
+            "Sampling precision: precise IP, dispatch-tagged (amd-ibs; exact-IP samples: 95/100; instructions queued behind a stall share counts)"
+        ),
         "{precise_text}"
     );
 

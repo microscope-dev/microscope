@@ -943,10 +943,13 @@ fn die_code_ranges<'data>(
 
 mod budget;
 use budget::LoadLimits;
+#[cfg(target_arch = "x86_64")]
+mod lazy_unwind;
 mod split;
 pub(in crate::debug_info) use split::DwarfSet;
 mod symbolize;
 pub use symbolize::{SymbolizedModule, symbolize_bytes};
+mod symbolize_bfs;
 mod variables;
 
 pub(in crate::debug_info) use variables::{PathStep, array_byte_offset};
@@ -963,10 +966,14 @@ pub(super) use fuzz::fuzz_load;
 
 struct DwarfUnwindInfo {
     tables: Arc<crate::image::Image>,
+    #[cfg(target_arch = "x86_64")]
+    path: Arc<PathBuf>,
 
     go: std::sync::OnceLock<Option<super::gopclntab::GoUnwind>>,
 
     rows: std::sync::Mutex<HashMap<(bool, u64), Arc<FrameRow>>>,
+    #[cfg(target_arch = "x86_64")]
+    lazy_proved: std::sync::OnceLock<Option<lazy_unwind::LazyProved>>,
 }
 
 pub fn load(
@@ -1687,6 +1694,7 @@ fn load_image(
                 go_code,
                 go,
                 limits.most_decompressed,
+                matches!(dwarf_use, DwarfUse::Deferred),
             )?;
             let symbols =
                 super::elf::load_symbols(&object, debug_object.as_ref(), &unwind.function_ranges());
@@ -1878,8 +1886,12 @@ fn bind(
     Ok(DebugInfo {
         unwind: Arc::new(DwarfUnwindInfo {
             tables: Arc::clone(image.tables()),
+            #[cfg(target_arch = "x86_64")]
+            path: Arc::clone(&binding.path),
             go: std::sync::OnceLock::new(),
             rows: std::sync::Mutex::default(),
+            #[cfg(target_arch = "x86_64")]
+            lazy_proved: std::sync::OnceLock::new(),
         }),
         variables: Arc::new(variables::DwarfVariableInfo::new(&image)),
         image,
@@ -2169,6 +2181,7 @@ fn load_unwind_info(
     go_code: Vec<AddressRange<ImageAddress>>,
     go: Option<crate::image::unwind::GoTableData>,
     most: u64,
+    defer_large_undescribed: bool,
 ) -> std::result::Result<crate::image::unwind::Unwind, DwarfError> {
     let data_in = |object: &object::File<'_>, name| -> std::result::Result<Arc<[u8]>, DwarfError> {
         Ok(super::compressed::read_one(object.section_by_name(name), most)?.into())
@@ -2236,7 +2249,13 @@ fn load_unwind_info(
         ));
         unwind.restored = restored;
         let mut functions = Vec::new();
-        unwind.proved_frames = proved_frames(object, debug_object, &unwind, &mut functions);
+        unwind.proved_frames = proved_frames(
+            object,
+            debug_object,
+            &unwind,
+            defer_large_undescribed,
+            &mut functions,
+        );
         unwind.proved_functions = functions;
     }
 
@@ -2248,6 +2267,7 @@ fn proved_frames(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
     unwind: &crate::image::unwind::Unwind,
+    defer_large_undescribed: bool,
     functions: &mut Vec<AddressRange<ImageAddress>>,
 ) -> Vec<(AddressRange<ImageAddress>, u32)> {
     let mut builtins = super::v8::builtins(object);
@@ -2304,15 +2324,17 @@ fn proved_frames(
         starts.insert(entry);
     }
 
-    let scan = scanned(object, unwind);
-    undescribed_frames(
-        (object, debug_object),
-        unwind,
-        &described,
-        &starts,
-        scan,
-        (&mut frames, functions),
-    );
+    if !(defer_large_undescribed && lazy_unwind::should_defer_undescribed(object, unwind)) {
+        let scan = scanned(object, unwind);
+        undescribed_frames(
+            (object, debug_object),
+            unwind,
+            &described,
+            &starts,
+            scan,
+            (&mut frames, functions),
+        );
+    }
 
     let clones = clone_returns(object, unwind, &described);
     if let Some(value) = super::x86_64::frames::CodeFrame::Clone.encode() {
@@ -2816,6 +2838,19 @@ impl DwarfUnwindInfo {
         Ok(row)
     }
 
+    #[cfg(target_arch = "x86_64")]
+    fn lazy_proved_frame(
+        &self,
+        view: crate::image::unwind::UnwindView<'_>,
+        address: ImageAddress,
+    ) -> Option<super::x86_64::frames::CodeFrame> {
+        let lazy = self
+            .lazy_proved
+            .get_or_init(|| lazy_unwind::LazyProved::open(&self.path, &self.tables))
+            .as_ref()?;
+        lazy.frame(view, address)
+    }
+
     fn call_clobbered_registers(&self, address: ImageAddress) -> &'static [DwarfRegister] {
         if self.view().is_go_code(address) || self.go().is_some_and(|go| go.is_go(address)) {
             &crate::unwind::GO_CALL_CLOBBERED_REGISTERS
@@ -2862,7 +2897,9 @@ impl UnwindInfo for DwarfUnwindInfo {
             return stub_cfa(pushed, registers);
         }
 
-        if let Some(frame) = proved_frame(view, address) {
+        if let Some(frame) =
+            proved_frame(view, address).or_else(|| self.lazy_proved_frame(view, address))
+        {
             return super::x86_64::frames::frame_cfa(frame, registers);
         }
 
@@ -2925,6 +2962,7 @@ impl UnwindInfo for DwarfUnwindInfo {
 
         let result = match result {
             Err(UnwindTermination::NoUnwindInfo { .. }) => proved_frame(view, address)
+                .or_else(|| self.lazy_proved_frame(view, address))
                 .map_or(result, |frame| {
                     super::x86_64::frames::frame_caller(frame, registers, memory)
                 }),
@@ -3586,7 +3624,7 @@ fn load_function_metadata<'data>(
     go_table: Option<&super::gopclntab::GoTable>,
     files: &mut Files,
 ) -> std::result::Result<FunctionMetadata, DwarfError> {
-    load_function_metadata_with_mode(dwarf, catalog, go_table, files, false)
+    load_function_metadata_with_mode(dwarf, catalog, go_table, files, false, None)
 }
 
 #[expect(
@@ -3600,9 +3638,15 @@ fn load_function_metadata_with_mode<'data>(
     go_table: Option<&super::gopclntab::GoTable>,
     files: &mut Files,
     allow_missing_refs: bool,
+    pc_filter: Option<(&[ImageAddress], &std::collections::BTreeSet<usize>)>,
 ) -> std::result::Result<FunctionMetadata, DwarfError> {
     let phase = crate::span!("functions.collect");
-    let (raw, futures) = collect_function_dies(dwarf, catalog, files, allow_missing_refs)?;
+    let (raw, futures) = match pc_filter {
+        Some((pcs, primary_units)) => {
+            collect_function_dies_for_pcs(dwarf, catalog, files, pcs, primary_units)?
+        }
+        None => collect_function_dies(dwarf, catalog, files, allow_missing_refs)?,
+    };
     crate::count!("function_dies", raw.len());
     drop(phase);
     let _phase = crate::span!("functions.resolve");
@@ -4257,12 +4301,465 @@ fn collect_unit_functions<'data>(
     Ok(batch)
 }
 
+#[inline]
+fn any_pc_in_range_slice(pcs: &[ImageAddress], start: u64, end: u64) -> bool {
+    if start >= end {
+        return false;
+    }
+    let idx = pcs.partition_point(|pc| pc.get() < start);
+    pcs.get(idx).is_some_and(|pc| pc.get() < end)
+}
+
+/// Demand-driven function DIE collector for lazy symbolication.
+///
+/// Pass 1 scans primary CUs and materializes ONLY subprograms/inlines whose
+/// code ranges cover a sampled PC (skipping 99.9%+ of cold DIEs in giant
+/// `UnifiedSource` / Rust codegen-unit CUs). Pass 2 resolves the tiny closure of
+/// referenced `abstract_origin`, `specification`, `parent`, and Rust `DW_AT_type`
+/// DIEs via direct `unit.entry(offset)` lookups (or lightweight namespace walks
+/// for Rust units).
+#[expect(
+    clippy::too_many_lines,
+    reason = "coordinates PC-filtered pass 1, transitive origin pass 2, and unit merging"
+)]
+fn collect_function_dies_for_pcs<'data>(
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    files: &mut Files,
+    pcs: &[ImageAddress],
+    primary_units: &std::collections::BTreeSet<usize>,
+) -> std::result::Result<(RawFunctions, Futures), DwarfError> {
+    let mut batches: Vec<UnitFunctions> = first_error(
+        (0..catalog.units.len())
+            .into_par_iter()
+            .map(|unit_index| {
+                if !primary_units.contains(&unit_index) {
+                    return Ok(UnitFunctions::default());
+                }
+                let unit = catalog.units.unit(unit_index)?;
+                collect_unit_functions_for_pcs(dwarf, catalog, unit_index, pcs)
+                    .map_err(|error| error.within(|| describe_unit(unit)))
+            })
+            .collect(),
+    )?;
+
+    // Track already-collected DIE offsets per unit so pass 2 never duplicates.
+    let mut seen: Vec<std::collections::BTreeSet<usize>> = batches
+        .iter()
+        .map(|batch| batch.functions.iter().map(|f| f.key.offset).collect())
+        .collect();
+
+    let mut pending: std::collections::BTreeMap<usize, std::collections::BTreeSet<usize>> =
+        std::collections::BTreeMap::new();
+    let enqueue_from = |func: &RawFunction,
+                        seen: &[std::collections::BTreeSet<usize>],
+                        pending: &mut std::collections::BTreeMap<
+        usize,
+        std::collections::BTreeSet<usize>,
+    >| {
+        for key in [
+            func.abstract_origin,
+            func.specification,
+            func.returns,
+            func.parent,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if key.unit < seen.len()
+                && seen
+                    .get(key.unit)
+                    .is_some_and(|set| !set.contains(&key.offset))
+            {
+                pending.entry(key.unit).or_default().insert(key.offset);
+            }
+        }
+    };
+
+    for batch in &batches {
+        for func in &batch.functions {
+            enqueue_from(func, &seen, &mut pending);
+        }
+    }
+
+    while !pending.is_empty() {
+        let wave = std::mem::take(&mut pending);
+        for (&unit_index, offsets) in &wave {
+            if let Some(set) = seen.get_mut(unit_index) {
+                set.extend(offsets.iter().copied());
+            }
+        }
+
+        let resolved: Vec<(usize, UnitFunctions)> = first_error(
+            wave.into_iter()
+                .collect::<Vec<_>>()
+                .into_par_iter()
+                .map(|(unit_index, offsets)| {
+                    let unit = catalog.units.unit(unit_index)?;
+                    let extra = collect_targeted_unit_dies(dwarf, catalog, unit_index, &offsets)
+                        .map_err(|error| error.within(|| describe_unit(unit)))?;
+                    Ok::<_, DwarfError>((unit_index, extra))
+                })
+                .collect(),
+        )?;
+
+        for (unit_index, extra) in resolved {
+            for func in &extra.functions {
+                enqueue_from(func, &seen, &mut pending);
+            }
+            if let Some(target) = batches.get_mut(unit_index) {
+                let ids: Vec<crate::SourceFileId> = extra
+                    .files
+                    .files
+                    .paths()
+                    .iter()
+                    .map(|path| target.files.files.intern(path.clone()))
+                    .collect();
+                for mut func in extra.functions {
+                    for location in [&mut func.declaration, &mut func.call_site]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(&mapped) = ids.get(location.file.index()) {
+                            location.file = mapped;
+                        }
+                    }
+                    target.functions.push(func);
+                }
+                target.futures.extend(extra.futures);
+            }
+        }
+    }
+
+    let mut futures = Futures::new();
+    let mut starts = vec![0];
+    let mut renumbered = Vec::with_capacity(batches.len());
+    for mut batch in batches {
+        batch.functions.sort_unstable_by_key(|f| f.key.offset);
+        batch.functions.dedup_by_key(|f| f.key.offset);
+        let ids = batch
+            .files
+            .files
+            .paths()
+            .iter()
+            .map(|path| files.intern(path.clone()))
+            .collect::<Vec<_>>();
+        starts.push(starts.last().copied().unwrap_or(0) + batch.functions.len());
+        futures.extend(batch.futures);
+        renumbered.push((batch.functions, ids));
+    }
+
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a unit's functions name only its own files, which `ids` maps one to one"
+    )]
+    let units: Vec<Vec<RawFunction>> = renumbered
+        .into_par_iter()
+        .map(|(mut functions, ids)| {
+            for function in &mut functions {
+                for location in [&mut function.declaration, &mut function.call_site]
+                    .into_iter()
+                    .flatten()
+                {
+                    location.file = ids[location.file.index()];
+                }
+            }
+            functions
+        })
+        .collect();
+
+    let unit_of = (0..units.len())
+        .into_par_iter()
+        .flat_map_iter(|unit: usize| {
+            #[expect(clippy::cast_possible_truncation, reason = "units are numbered by u32")]
+            std::iter::repeat_n(unit as u32, units.get(unit).map_or(0, Vec::len))
+        })
+        .collect();
+
+    Ok((
+        RawFunctions {
+            units,
+            starts,
+            unit_of,
+        },
+        futures,
+    ))
+}
+
+fn collect_unit_functions_for_pcs<'data>(
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    unit_index: usize,
+    pcs: &[ImageAddress],
+) -> std::result::Result<UnitFunctions, DwarfError> {
+    let units = &catalog.units;
+    let unit = units.unit(unit_index)?;
+    let mut batch = UnitFunctions::default();
+    if is_type_unit(unit) {
+        return Ok(batch);
+    }
+
+    let language = unit_language(dwarf, units, unit_index)?;
+    let wanted = |tag| {
+        matches!(
+            tag,
+            gimli::DW_TAG_subprogram | gimli::DW_TAG_inlined_subroutine | gimli::DW_TAG_namespace
+        )
+    };
+
+    let mut entries = unit.entries_raw(None)?;
+    let mut entry = gimli::DebuggingInformationEntry::null();
+    let mut levels = Vec::<(Option<DieKey>, Option<usize>)>::new();
+    let mut paths = Vec::<Arc<str>>::new();
+
+    while !entries.is_empty() {
+        let depth = entries.next_depth();
+        let mut next = entries.clone();
+        let Some(abbreviation) = next.read_abbreviation()? else {
+            entries = next;
+            continue;
+        };
+
+        let depth = usize::try_from(depth).map_err(|_| DwarfError::InvalidEntryDepth)?;
+        levels.truncate(depth);
+        let (parent, namespace) = levels.last().copied().unwrap_or_default();
+        if !wanted(abbreviation.tag()) {
+            next.skip_attributes(abbreviation.attributes())?;
+            entries = next;
+            levels.push((parent, namespace));
+            continue;
+        }
+
+        entries.read_entry(&mut entry)?;
+        let entry = &entry;
+        let kind = match entry.tag() {
+            gimli::DW_TAG_subprogram => Some(RawFunctionKind::Subprogram),
+            gimli::DW_TAG_inlined_subroutine => Some(RawFunctionKind::Inline),
+            _ => None,
+        };
+        let key = DieKey {
+            unit: unit_index,
+            offset: entry.offset().0,
+        };
+
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "namespace indexes are positions this walk pushed to `paths`, which only grows"
+        )]
+        let inner = if entry.tag() == gimli::DW_TAG_namespace {
+            string_attribute(dwarf, unit, entry, gimli::DW_AT_name)?.map(|name| {
+                paths.push(match namespace {
+                    Some(outer) => format!("{}::{name}", paths[outer]).into(),
+                    None => name,
+                });
+                paths.len() - 1
+            })
+        } else {
+            namespace
+        };
+
+        levels.push((if kind.is_some() { Some(key) } else { parent }, inner));
+        let Some(kind) = kind else {
+            continue;
+        };
+
+        let ranges = die_code_ranges(dwarf, unit, entry, &catalog.code)?;
+        if !ranges
+            .iter()
+            .any(|range| any_pc_in_range_slice(pcs, range.start.get(), range.end.get()))
+        {
+            continue;
+        }
+
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "namespace indexes are positions this walk pushed to `paths`, which only grows"
+        )]
+        let namespace = namespace.map(|index| paths[index].clone());
+        batch.functions.push(raw_function_with_ranges(
+            dwarf,
+            catalog,
+            entry,
+            (key, kind, parent, language),
+            namespace,
+            ranges.into(),
+            &mut batch.files,
+            true,
+        )?);
+    }
+
+    Ok(batch)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles fast direct DIE lookup for non-Rust units and namespace-preserving walk for Rust"
+)]
+fn collect_targeted_unit_dies<'data>(
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    unit_index: usize,
+    offsets: &std::collections::BTreeSet<usize>,
+) -> std::result::Result<UnitFunctions, DwarfError> {
+    let units = &catalog.units;
+    let unit = units.unit(unit_index)?;
+    let mut batch = UnitFunctions::default();
+    if is_type_unit(unit) || offsets.is_empty() {
+        return Ok(batch);
+    }
+
+    let language = unit_language(dwarf, units, unit_index)?;
+    if language != SourceLanguage::Rust {
+        for &offset in offsets {
+            let Ok(entry) = unit.entry(gimli::UnitOffset(offset)) else {
+                continue;
+            };
+            let kind = match entry.tag() {
+                gimli::DW_TAG_subprogram => RawFunctionKind::Subprogram,
+                gimli::DW_TAG_inlined_subroutine => RawFunctionKind::Inline,
+                _ => continue,
+            };
+            let key = DieKey {
+                unit: unit_index,
+                offset,
+            };
+            let ranges = die_code_ranges(dwarf, unit, &entry, &catalog.code)?.into();
+            batch.functions.push(raw_function_with_ranges(
+                dwarf,
+                catalog,
+                &entry,
+                (key, kind, None, language),
+                None,
+                ranges,
+                &mut batch.files,
+                true,
+            )?);
+        }
+        return Ok(batch);
+    }
+
+    // For Rust units, walk namespaces so `future_of` and `rust_role` get exact
+    // enclosing namespace paths while skipping all unrelated DIE attributes.
+    let mut entries = unit.entries_raw(None)?;
+    let mut entry = gimli::DebuggingInformationEntry::null();
+    let mut levels = Vec::<(Option<DieKey>, Option<usize>)>::new();
+    let mut paths = Vec::<Arc<str>>::new();
+
+    while !entries.is_empty() {
+        let depth = entries.next_depth();
+        let entry_offset = entries.next_offset().0;
+        let mut next = entries.clone();
+        let Some(abbreviation) = next.read_abbreviation()? else {
+            entries = next;
+            continue;
+        };
+
+        let depth = usize::try_from(depth).map_err(|_| DwarfError::InvalidEntryDepth)?;
+        levels.truncate(depth);
+        let (parent, namespace) = levels.last().copied().unwrap_or_default();
+        let is_ns = abbreviation.tag() == gimli::DW_TAG_namespace;
+        let is_target = offsets.contains(&entry_offset);
+        if !is_ns && !is_target {
+            next.skip_attributes(abbreviation.attributes())?;
+            entries = next;
+            levels.push((parent, namespace));
+            continue;
+        }
+
+        entries.read_entry(&mut entry)?;
+        let entry = &entry;
+        let kind = match entry.tag() {
+            gimli::DW_TAG_subprogram => Some(RawFunctionKind::Subprogram),
+            gimli::DW_TAG_inlined_subroutine => Some(RawFunctionKind::Inline),
+            _ => None,
+        };
+        let key = DieKey {
+            unit: unit_index,
+            offset: entry.offset().0,
+        };
+
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "namespace indexes are positions this walk pushed to `paths`, which only grows"
+        )]
+        let inner = if is_ns {
+            string_attribute(dwarf, unit, entry, gimli::DW_AT_name)?.map(|name| {
+                paths.push(match namespace {
+                    Some(outer) => format!("{}::{name}", paths[outer]).into(),
+                    None => name,
+                });
+                paths.len() - 1
+            })
+        } else {
+            namespace
+        };
+
+        levels.push((if kind.is_some() { Some(key) } else { parent }, inner));
+        if !is_target {
+            continue;
+        }
+
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "namespace indexes are positions this walk pushed to `paths`, which only grows"
+        )]
+        let namespace = namespace.map(|index| &paths[index]);
+        if let Some(function) = future_of(dwarf, unit, entry, namespace.map(|path| &**path))? {
+            batch.futures.insert(key, function);
+        }
+        let Some(kind) = kind else {
+            continue;
+        };
+        let ranges = die_code_ranges(dwarf, unit, entry, &catalog.code)?.into();
+        batch.functions.push(raw_function_with_ranges(
+            dwarf,
+            catalog,
+            entry,
+            (key, kind, parent, language),
+            namespace.cloned(),
+            ranges,
+            &mut batch.files,
+            true,
+        )?);
+    }
+
+    Ok(batch)
+}
+
 fn raw_function<'data>(
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    identity: (DieKey, RawFunctionKind, Option<DieKey>, SourceLanguage),
+    namespace: Option<Arc<str>>,
+    files: &mut UnitFiles,
+    allow_missing_refs: bool,
+) -> std::result::Result<RawFunction, DwarfError> {
+    let unit = catalog.units.unit(identity.0.unit)?;
+    let ranges = die_code_ranges(dwarf, unit, entry, &catalog.code)?.into();
+    raw_function_with_ranges(
+        dwarf,
+        catalog,
+        entry,
+        identity,
+        namespace,
+        ranges,
+        files,
+        allow_missing_refs,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper sharing DIE decoding with precomputed code ranges"
+)]
+fn raw_function_with_ranges<'data>(
     dwarf: &DwarfSet<'data>,
     catalog: &UnitCatalog<'data>,
     entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
     (key, kind, parent, language): (DieKey, RawFunctionKind, Option<DieKey>, SourceLanguage),
     namespace: Option<Arc<str>>,
+    ranges: Arc<[AddressRange<ImageAddress>]>,
     files: &mut UnitFiles,
     allow_missing_refs: bool,
 ) -> std::result::Result<RawFunction, DwarfError> {
@@ -4317,7 +4814,7 @@ fn raw_function<'data>(
             ],
             files,
         )?,
-        ranges: die_code_ranges(dwarf, unit, entry, &catalog.code)?.into(),
+        ranges,
         entry: entry
             .attr(gimli::DW_AT_entry_pc)
             .map(|attribute| unit_dwarf(dwarf, unit).attr_address(unit, attribute.value()))
@@ -4579,6 +5076,18 @@ fn load_lines<'data>(
     files: &mut Files,
     tables: &mut LineTables,
 ) -> std::result::Result<(), DwarfError> {
+    load_lines_filtered(dwarf, unit, program, code, None, files, tables)
+}
+
+fn load_lines_filtered<'data>(
+    dwarf: &DwarfSet<'data>,
+    unit: &gimli::Unit<Reader<'data>>,
+    program: Option<&LineProgram<'data>>,
+    code: &CodeRanges,
+    pcs: Option<&[ImageAddress]>,
+    files: &mut Files,
+    tables: &mut LineTables,
+) -> std::result::Result<(), DwarfError> {
     let Some(program) = program else {
         return Ok(());
     };
@@ -4609,15 +5118,27 @@ fn load_lines<'data>(
         }
 
         if kept {
-            add_sequence(
-                dwarf,
-                unit,
-                rows.header(),
-                &sequence,
-                files,
-                tables,
-                &mut file_ids,
-            )?;
+            let matches_pcs = pcs.is_none_or(|pcs| {
+                let mut seq_start = u64::MAX;
+                let mut seq_end = 0u64;
+                for seq_row in &sequence {
+                    let addr = seq_row.address();
+                    seq_start = seq_start.min(addr);
+                    seq_end = seq_end.max(addr);
+                }
+                any_pc_in_range_slice(pcs, seq_start, seq_end)
+            });
+            if matches_pcs {
+                add_sequence(
+                    dwarf,
+                    unit,
+                    rows.header(),
+                    &sequence,
+                    files,
+                    tables,
+                    &mut file_ids,
+                )?;
+            }
         }
 
         sequence.clear();
@@ -6408,6 +6929,7 @@ mod tests {
                 Vec::new(),
                 None,
                 LoadLimits::default().most_decompressed,
+                false,
             )
             .expect("CFI");
             let sections = UnwindSections::of(&unwind);

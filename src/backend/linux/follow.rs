@@ -370,6 +370,55 @@ impl Policy {
     }
 }
 
+fn strtab_has_runtime_hint(strings: &[u8]) -> bool {
+    memchr::memmem::find(strings, b"v8dbg_").is_some()
+        || memchr::memmem::find(strings, b"_PyRuntime").is_some()
+}
+
+fn runtime_from_symbol_name(name: &[u8]) -> Option<&'static str> {
+    if name.starts_with(b"v8dbg_") {
+        Some("node")
+    } else if name == b"_PyRuntime" {
+        Some("python")
+    } else {
+        None
+    }
+}
+
+/// Scans an ELF `.dynsym`/`.symtab` section in memory against its paired string
+/// table without triggering per-symbol `ReadCache` `lseek`+`read` syscalls.
+fn scan_elf_symtab_in_memory(
+    symtab: &[u8],
+    strtab: &[u8],
+    is_64: bool,
+    little_endian: bool,
+) -> Option<&'static str> {
+    let entry_size = if is_64 { 24 } else { 16 };
+    for entry in symtab.chunks_exact(entry_size) {
+        let Some(&[b0, b1, b2, b3]) = entry.first_chunk::<4>() else {
+            continue;
+        };
+        let st_name = if little_endian {
+            u32::from_le_bytes([b0, b1, b2, b3])
+        } else {
+            u32::from_be_bytes([b0, b1, b2, b3])
+        } as usize;
+        if st_name == 0 {
+            continue;
+        }
+        let Some(rest) = strtab.get(st_name..) else {
+            continue;
+        };
+        let len = memchr::memchr(0, rest).unwrap_or(rest.len());
+        if let Some(name) = rest.get(..len)
+            && let Some(runtime) = runtime_from_symbol_name(name)
+        {
+            return Some(runtime);
+        }
+    }
+    None
+}
+
 pub fn program_runtime(program: &Path) -> Option<&'static str> {
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
 
@@ -380,6 +429,9 @@ pub fn program_runtime(program: &Path) -> Option<&'static str> {
     if object.section_by_name(".go.buildinfo").is_some() {
         return Some("go");
     }
+
+    let is_64 = object.is_64();
+    let little_endian = object.is_little_endian();
 
     if let Some(strings) = object
         .section_by_name(".dynstr")
@@ -396,13 +448,49 @@ pub fn program_runtime(program: &Path) -> Option<&'static str> {
         if needs(b"libpython3.") {
             return Some("python");
         }
+        if strtab_has_runtime_hint(strings) {
+            if let Some(dynsym) = object
+                .section_by_name(".dynsym")
+                .and_then(|section| section.data().ok())
+            {
+                if let Some(runtime) =
+                    scan_elf_symtab_in_memory(dynsym, strings, is_64, little_endian)
+                {
+                    return Some(runtime);
+                }
+            } else {
+                for symbol in object.dynamic_symbols() {
+                    if let Ok(name) = symbol.name_bytes()
+                        && let Some(runtime) = runtime_from_symbol_name(name)
+                    {
+                        return Some(runtime);
+                    }
+                }
+            }
+        }
     }
 
-    for symbol in object.dynamic_symbols().chain(object.symbols()) {
-        match symbol.name_bytes() {
-            Ok(name) if name.starts_with(b"v8dbg_") => return Some("node"),
-            Ok(b"_PyRuntime") => return Some("python"),
-            _ => {}
+    if let Some(strings) = object
+        .section_by_name(".strtab")
+        .and_then(|section| section.data().ok())
+        && strtab_has_runtime_hint(strings)
+    {
+        if let Some(symtab) = object
+            .section_by_name(".symtab")
+            .and_then(|section| section.data().ok())
+        {
+            if let Some(runtime) = scan_elf_symtab_in_memory(symtab, strings, is_64, little_endian)
+            {
+                return Some(runtime);
+            }
+        } else {
+            for symbol in object.symbols() {
+                if let Ok(name) = symbol.name_bytes()
+                    && let Some(runtime) = runtime_from_symbol_name(name)
+                {
+                    return Some(runtime);
+                }
+            }
         }
     }
 
@@ -1001,6 +1089,48 @@ mod tests {
         assert_eq!(program_runtime(&fixture("callers-go")), Some("go"));
         assert_eq!(program_runtime(&fixture("process-tree")), None);
         assert_eq!(program_runtime(Path::new("/nonexistent")), None);
+    }
+
+    #[test]
+    fn in_memory_symtab_scan_matches_exact_runtime_symbols_only() {
+        let make_sym64 = |st_name: u32| -> [u8; 24] {
+            let mut entry = [0u8; 24];
+            entry[..4].copy_from_slice(&st_name.to_le_bytes());
+            entry
+        };
+
+        // Substring inside another symbol name must not trigger false positives.
+        let strtab = b"\0not_v8dbg_x\0my_PyRuntime_helper\0";
+        let mut symtab = Vec::new();
+        symtab.extend_from_slice(&make_sym64(0));
+        symtab.extend_from_slice(&make_sym64(1));
+        symtab.extend_from_slice(&make_sym64(13));
+        assert!(super::strtab_has_runtime_hint(strtab));
+        assert_eq!(
+            super::scan_elf_symtab_in_memory(&symtab, strtab, true, true),
+            None
+        );
+
+        // Exact `_PyRuntime` match.
+        let py_strtab = b"\0foo\0_PyRuntime\0";
+        let mut py_symtab = Vec::new();
+        py_symtab.extend_from_slice(&make_sym64(1));
+        py_symtab.extend_from_slice(&make_sym64(5));
+        assert_eq!(
+            super::scan_elf_symtab_in_memory(&py_symtab, py_strtab, true, true),
+            Some("python")
+        );
+
+        // Prefix `v8dbg_` match.
+        let v8_strtab = b"\0v8dbg_class_String\0";
+        let v8_symtab = make_sym64(1);
+        assert_eq!(
+            super::scan_elf_symtab_in_memory(&v8_symtab, v8_strtab, true, true),
+            Some("node")
+        );
+
+        // Absent hint short-circuits before symtab inspection.
+        assert!(!super::strtab_has_runtime_hint(b"\0main\0printf\0"));
     }
 
     #[test]

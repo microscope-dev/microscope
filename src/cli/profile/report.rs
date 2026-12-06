@@ -276,22 +276,23 @@ pub fn transforms(
     compute_costs: impl Fn() -> Costs,
     reshapes: &[Reshape],
     base: bool,
+    limit: usize,
 ) -> Result<Vec<Transform>> {
     let mut transforms = Vec::new();
     for reshape in reshapes {
         match reshape {
             Reshape::Merge(name) => {
-                for key in resolve(keys, costs, &compute_costs, name, base)? {
+                for key in resolve(keys, costs, &compute_costs, name, base, limit)? {
                     transforms.push(Transform::Merge(key));
                 }
             }
             Reshape::Drop(name) => {
-                for key in resolve(keys, costs, &compute_costs, name, base)? {
+                for key in resolve(keys, costs, &compute_costs, name, base, limit)? {
                     transforms.push(Transform::Drop(key));
                 }
             }
             Reshape::Collapse(name) => {
-                let resolved = resolve(keys, costs, &compute_costs, name, base)?;
+                let resolved = resolve(keys, costs, &compute_costs, name, base, limit)?;
                 if !resolved.is_empty() {
                     transforms.push(Transform::CollapseRecursion(resolved));
                 }
@@ -367,6 +368,7 @@ pub fn write(
             || keys.functions(&base_selection),
             options.reshapes,
             false,
+            options.limit,
         )?,
         ..base_selection
     };
@@ -385,6 +387,7 @@ pub fn write(
             || base_keys.functions(&base_selection_other),
             options.reshapes,
             true,
+            options.limit,
         )
         .context("resolving --base profile")?,
         ..base_selection_other
@@ -500,6 +503,7 @@ fn resolve(
     compute_costs: &impl Fn() -> Costs,
     name: &str,
     base: bool,
+    limit: usize,
 ) -> Result<Vec<u32>> {
     let named = keys.named(name);
     if named.is_empty() && base {
@@ -523,7 +527,7 @@ fn resolve(
         return Ok(named);
     }
     let costs = costs_cell.map(|cell| cell.get_or_init(compute_costs));
-    keys.resolve_named(name, costs, false)
+    keys.resolve_named(name, costs, false, limit)
         .map_err(|message| anyhow::anyhow!("{message}"))
 }
 
@@ -627,7 +631,14 @@ fn focus(
     };
     let sample_costs = std::cell::OnceCell::new();
     let compute_current = || keys.functions(&base_selection);
-    let focused_keys = resolve(&keys, Some(&sample_costs), &compute_current, name, false)?;
+    let focused_keys = resolve(
+        &keys,
+        Some(&sample_costs),
+        &compute_current,
+        name,
+        false,
+        options.limit,
+    )?;
     // When a short/suffix query resolved to a specific qualified function name on
     // the current side, match the same resolved function name in --base so the two
     // sides never silently compare different functions.
@@ -659,6 +670,7 @@ fn focus(
                 &compute_base,
                 base_target,
                 true,
+                options.limit,
             )
         })
         .transpose()
@@ -670,6 +682,7 @@ fn focus(
             compute_current,
             options.reshapes,
             false,
+            options.limit,
         )?,
         ..base_selection
     };
@@ -684,6 +697,7 @@ fn focus(
                     compute_base,
                     options.reshapes,
                     true,
+                    options.limit,
                 )
                 .context("resolving --base profile")?,
                 ..base_selection_other.clone()
@@ -1219,8 +1233,15 @@ fn precision_label(
     let text = match precision {
         Some(SamplingPrecision::Exact) => return None,
         Some(SamplingPrecision::AmdIbs) => exact_ip_samples.map_or_else(
-            || "precise (amd-ibs)".to_owned(),
-            |exact| format!("precise (amd-ibs; exact-IP samples: {exact})"),
+            || {
+                "precise IP, dispatch-tagged (amd-ibs; instructions queued behind a stall share counts)"
+                    .to_owned()
+            },
+            |exact| {
+                format!(
+                    "precise IP, dispatch-tagged (amd-ibs; exact-IP samples: {exact}; instructions queued behind a stall share counts)"
+                )
+            },
         ),
         Some(SamplingPrecision::PreciseIp(level @ (PreciseLevel::Two | PreciseLevel::Three))) => {
             let tag = SamplingPrecision::PreciseIp(level).as_setting();

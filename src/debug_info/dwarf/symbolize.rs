@@ -21,10 +21,10 @@ use object::Object as _;
 use rayon::prelude::*;
 
 use super::{
-    CodeRanges, DieWalk, DwarfError, Files, FunctionMetadata, LineTables, LoadKind, LoadLimits,
-    Outward, Reader, Sections, UnitCatalog, Units, cache_key_for, check_object, describe_unit,
-    first_error, is_runtime_binary, load_function_metadata_with_mode, load_lines, load_unwind_info,
-    parse_object, split, target_description, unit_end, unit_failure,
+    CodeRanges, DwarfError, Files, FunctionMetadata, LineTables, LoadKind, LoadLimits, Reader,
+    Sections, UnitCatalog, Units, cache_key_for, check_object, describe_unit, first_error,
+    is_runtime_binary, load_function_metadata_with_mode, load_lines_filtered, load_unwind_info,
+    parse_object, split, symbolize_bfs::select_matched_units, target_description, unit_end,
 };
 use crate::profiler::OwnedLine;
 use crate::{
@@ -36,6 +36,23 @@ pub struct SymbolizedModule {
     pub lines: BTreeMap<ImageAddress, Vec<OwnedLine>>,
     pub incomplete: Option<Arc<str>>,
 }
+
+/// Minimal sections needed to enumerate CU headers and filter address ranges.
+const FILTER_SECTIONS: &[SectionId] = &[
+    SectionId::DebugInfo,
+    SectionId::DebugAbbrev,
+    SectionId::DebugAddr,
+    SectionId::DebugRanges,
+    SectionId::DebugRngLists,
+];
+
+/// String and line-table sections needed only once at least one CU matches `pcs`.
+const DETAIL_SECTIONS: &[SectionId] = &[
+    SectionId::DebugStr,
+    SectionId::DebugStrOffsets,
+    SectionId::DebugLine,
+    SectionId::DebugLineStr,
+];
 
 const SYMBOLIZE_SECTIONS: &[SectionId] = &[
     SectionId::DebugInfo,
@@ -49,24 +66,43 @@ const SYMBOLIZE_SECTIONS: &[SectionId] = &[
     SectionId::DebugLineStr,
 ];
 
+type SectionMap<'data> = std::collections::HashMap<SectionId, Cow<'data, [u8]>>;
+
+fn load_section_subset<'data>(
+    object: &object::File<'data>,
+    ids: &[SectionId],
+    limits: LoadLimits,
+) -> std::result::Result<SectionMap<'data>, DwarfError> {
+    let found: Vec<_> = ids
+        .iter()
+        .map(|id| object.section_by_name(id.name()))
+        .collect();
+    let data = super::super::compressed::read(found, limits.most_decompressed)?;
+    Ok(ids.iter().copied().zip(data).collect())
+}
+
 fn load_symbolize_sections<'data>(
     object: &object::File<'data>,
     limits: LoadLimits,
-) -> std::result::Result<(Sections<'data>, Cow<'data, [u8]>), DwarfError> {
-    let mut found = Vec::with_capacity(SYMBOLIZE_SECTIONS.len() + 1);
-    for id in SYMBOLIZE_SECTIONS {
+) -> std::result::Result<Sections<'data>, DwarfError> {
+    let mut loaded = load_section_subset(object, SYMBOLIZE_SECTIONS, limits)?;
+    DwarfSections::load(|id| Ok::<_, DwarfError>(loaded.remove(&id).unwrap_or(Cow::Borrowed(&[]))))
+}
+
+fn load_filter_sections<'data>(
+    object: &object::File<'data>,
+    limits: LoadLimits,
+) -> std::result::Result<(SectionMap<'data>, Cow<'data, [u8]>), DwarfError> {
+    let mut found = Vec::with_capacity(FILTER_SECTIONS.len() + 1);
+    for id in FILTER_SECTIONS {
         found.push(object.section_by_name(id.name()));
     }
     found.push(object.section_by_name(".debug_aranges"));
 
     let mut data = super::super::compressed::read(found, limits.most_decompressed)?;
     let aranges = data.pop().unwrap_or(Cow::Borrowed(&[]));
-    let mut loaded: std::collections::HashMap<SectionId, Cow<'data, [u8]>> =
-        SYMBOLIZE_SECTIONS.iter().copied().zip(data).collect();
-    let sections = DwarfSections::load(|id| {
-        Ok::<_, DwarfError>(loaded.remove(&id).unwrap_or(Cow::Borrowed(&[])))
-    })?;
-    Ok((sections, aranges))
+    let loaded = FILTER_SECTIONS.iter().copied().zip(data).collect();
+    Ok((loaded, aranges))
 }
 
 #[inline]
@@ -162,24 +198,26 @@ fn cu_header_matches_pcs<'data>(
     let mut low_pc_attr = None;
     let mut high_pc_attr = None;
     let mut ranges_attr = None;
-    let mut has_stmt_list = false;
 
     for attr in root.attrs() {
         match attr.name() {
-            gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base => {
-                if let gimli::AttributeValue::DebugAddrBase(base) = attr.value() {
-                    addr_base = base;
+            gimli::DW_AT_addr_base | gimli::DW_AT_GNU_addr_base => match attr.value() {
+                gimli::AttributeValue::DebugAddrBase(base) => addr_base = base,
+                gimli::AttributeValue::SecOffset(off) => {
+                    addr_base = gimli::DebugAddrBase(off);
                 }
-            }
-            gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base => {
-                if let gimli::AttributeValue::DebugRngListsBase(base) = attr.value() {
-                    rnglists_base = base;
+                _ => {}
+            },
+            gimli::DW_AT_rnglists_base | gimli::DW_AT_GNU_ranges_base => match attr.value() {
+                gimli::AttributeValue::DebugRngListsBase(base) => rnglists_base = base,
+                gimli::AttributeValue::SecOffset(off) => {
+                    rnglists_base = gimli::DebugRngListsBase(off);
                 }
-            }
+                _ => {}
+            },
             gimli::DW_AT_low_pc => low_pc_attr = Some(attr.value()),
             gimli::DW_AT_high_pc => high_pc_attr = Some(attr.value()),
             gimli::DW_AT_ranges => ranges_attr = Some(attr.value()),
-            gimli::DW_AT_stmt_list => has_stmt_list = true,
             _ => {}
         }
     }
@@ -203,13 +241,17 @@ fn cu_header_matches_pcs<'data>(
 
     if let Some(val) = ranges_attr {
         let offset = match val {
-            // Main-file units (including split-DWARF skeletons) interpret
-            // `RangeListsRef` relative to section start, not `rnglists_base`.
+            // Raw `root.attrs()` yields `SecOffset` for `DW_FORM_sec_offset`
+            // (and `RangeListsRef` if already normalized).
             gimli::AttributeValue::RangeListsRef(off) => gimli::RangeListsOffset(off.0),
+            gimli::AttributeValue::SecOffset(off) => gimli::RangeListsOffset(off),
             gimli::AttributeValue::DebugRngListsIndex(idx) => {
                 dwarf.ranges.get_offset(encoding, rnglists_base, idx)?
             }
-            _ => return Ok(true),
+            other => match other.udata_value() {
+                Some(off) => gimli::RangeListsOffset(usize::try_from(off).unwrap_or(usize::MAX)),
+                None => return Ok(true),
+            },
         };
         let mut iter = dwarf.ranges.ranges(
             offset,
@@ -242,9 +284,11 @@ fn cu_header_matches_pcs<'data>(
         }
     }
 
-    // Rare non-standard CU without DW_AT_ranges or DW_AT_low_pc/high_pc:
-    // include conservatively only if it has a line program and children.
-    Ok(has_stmt_list && root.has_children())
+    // A CU with neither `DW_AT_ranges` nor `DW_AT_low_pc`+`DW_AT_high_pc`
+    // contributes no concrete machine code (e.g. ThinLTO / dead-stripped CUs
+    // that retain only types or abstract origins; any needed abstract origins
+    // are pulled in on demand by cross-CU BFS).
+    Ok(false)
 }
 
 fn try_cached_symbolize(
@@ -419,6 +463,7 @@ fn symbolize_bytes_inner(
                     Vec::new(),
                     None,
                     limits.most_decompressed,
+                    true,
                 )
             })
             .ok()
@@ -606,8 +651,9 @@ fn symbolize_bytes_inner(
                     .get(ci_id.index())
                     .and_then(|ci| meta.functions.get(ci.function.index()))
                     .map(|func| {
+                        let raw = resolve_qualified(func);
                         let named = crate::profiler::qualify_anonymous_callable(
-                            resolve_qualified(func),
+                            raw.clone(),
                             enclosing.as_deref(),
                             func.declaration.as_ref().and_then(|decl| {
                                 Some((
@@ -616,7 +662,9 @@ fn symbolize_bytes_inner(
                                 ))
                             }),
                         );
-                        enclosing = Some(named.clone());
+                        if !crate::profiler::is_anonymous_callable(&raw) {
+                            enclosing = Some(named.clone());
+                        }
                         named
                     });
                 inline_names.push(resolved);
@@ -674,9 +722,23 @@ fn symbolize_bytes_inner(
         } else {
             let unnamed_start = existing.map_or_else(
                 || {
-                    owned_unwind
-                        .as_ref()
-                        .and_then(|unwind| unwind_function_start(unwind, pc))
+                    owned_unwind.as_ref().and_then(|unwind| {
+                        unwind_function_start(unwind, pc).or_else(|| {
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                super::lazy_unwind::prove_function_start_in_object(
+                                    &object,
+                                    unwind.eh_frame_index.lookup(),
+                                    unwind.debug_frame_index.lookup(),
+                                    pc,
+                                )
+                            }
+                            #[cfg(not(target_arch = "x86_64"))]
+                            {
+                                None
+                            }
+                        })
+                    })
                 },
                 |image| {
                     let view = crate::image::unwind::UnwindView::new(image.tables());
@@ -684,6 +746,21 @@ fn symbolize_bytes_inner(
                         .into_iter()
                         .find_map(|index| index.function_start(pc.get()))
                         .or_else(|| view.proved_function_start(pc))
+                        .or_else(|| {
+                            #[cfg(target_arch = "x86_64")]
+                            {
+                                super::lazy_unwind::prove_function_start_in_object(
+                                    &object,
+                                    view.eh_frame_index(),
+                                    view.debug_frame_index(),
+                                    pc,
+                                )
+                            }
+                            #[cfg(not(target_arch = "x86_64"))]
+                            {
+                                None
+                            }
+                        })
                 },
             );
             if let Some(start) = unnamed_start {
@@ -767,8 +844,7 @@ fn load_dwarf_with_fallback<'data>(
         if dwarf_elf.section_by_name(".debug_info").is_none() {
             return Ok(empty());
         }
-        let (sections, aranges) = load_symbolize_sections(dwarf_elf, limits)?;
-        load_matched_dwarf(path, object, &sections, &aranges, sup, endian, limits, pcs)
+        load_matched_dwarf(path, object, dwarf_elf, sup, endian, limits, pcs)
     };
 
     let try_own = |note: Option<Arc<str>>, sup: &super::Supplementary| match try_dwarf(object, sup)
@@ -802,125 +878,33 @@ fn load_dwarf_with_fallback<'data>(
     }
 }
 
-/// Checks whether a function/inlined DIE's address ranges intersect `pcs`.
-/// Returns `true` conservatively if range decoding fails.
-fn die_ranges_match_pcs<'data>(
-    dwarf: &gimli::Dwarf<Reader<'data>>,
-    unit: &gimli::Unit<Reader<'data>>,
-    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
-    pcs: &[ImageAddress],
-) -> bool {
-    let Ok(mut iter) = dwarf.die_ranges(unit, entry) else {
-        return true;
-    };
-    let mut saw_any = false;
-    while let Ok(Some(range)) = iter.next() {
-        saw_any = true;
-        if any_pc_in_range(pcs, range.begin, range.end) {
-            return true;
-        }
-    }
-    let _ = saw_any;
-    false
-}
-
-/// Collects only the cross-CU DIE references needed by lazy symbolication.
-/// On wave 0 (initial PC-matched CUs), only concrete functions/inlines whose
-/// address ranges cover a sampled PC are followed (plus `DW_TAG_imported_unit`),
-/// preventing `ThinLTO` cold-function fan-out. On subsequent waves, all
-/// function/inlined origins in the pulled-in unit are followed transitively.
-fn symbolize_outward_references<'data>(
-    dwarf: &gimli::Dwarf<Reader<'data>>,
-    unit: &gimli::Unit<Reader<'data>>,
-    pcs: &[ImageAddress],
-    filter_by_pcs: bool,
-) -> std::result::Result<Vec<Outward>, DwarfError> {
-    let mut references = Vec::new();
-    let mut walk = DieWalk::new(unit)?;
-    let mut is_rust = false;
-
-    while let Some(die) = walk.next()? {
-        if die.depth == 0 {
-            let entry = walk.decode()?;
-            if matches!(
-                entry.attr_value(gimli::DW_AT_language),
-                Some(gimli::AttributeValue::Language(gimli::DW_LANG_Rust))
-            ) {
-                is_rust = true;
-            }
-            continue;
-        }
-
-        let (check_attrs, is_import): (&[gimli::DwAt], bool) = match die.tag {
-            gimli::DW_TAG_subprogram
-            | gimli::DW_TAG_inlined_subroutine
-            | gimli::DW_TAG_entry_point => {
-                if is_rust {
-                    (
-                        &[
-                            gimli::DW_AT_abstract_origin,
-                            gimli::DW_AT_specification,
-                            gimli::DW_AT_type,
-                        ],
-                        false,
-                    )
-                } else {
-                    (
-                        &[gimli::DW_AT_abstract_origin, gimli::DW_AT_specification],
-                        false,
-                    )
-                }
-            }
-            gimli::DW_TAG_imported_unit => (&[gimli::DW_AT_import], true),
-            _ => continue,
-        };
-
-        let entry = walk.decode()?;
-        if filter_by_pcs && !is_import && !die_ranges_match_pcs(dwarf, unit, entry, pcs) {
-            continue;
-        }
-        for &attr in check_attrs {
-            match entry.attr_value(attr) {
-                Some(gimli::AttributeValue::DebugInfoRef(offset)) => {
-                    references.push(Outward::Own(offset));
-                }
-                Some(gimli::AttributeValue::DebugInfoRefSup(offset)) => {
-                    references.push(Outward::Supplementary(offset));
-                }
-                _ => {}
-            }
-        }
-    }
-
-    references.sort_unstable();
-    references.dedup();
-    Ok(references)
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper passing borrowed sections, supplementary, and sorted PCs"
-)]
 #[expect(
     clippy::too_many_lines,
-    reason = "CU filtering, cross-CU BFS, split DWARF, and per-CU metadata loading"
+    reason = "staged section decompression, CU filtering, targeted cross-CU BFS, and per-CU loading"
 )]
-fn load_matched_dwarf<'s, 'data>(
+fn load_matched_dwarf<'data>(
     program: &Path,
     object: &object::File<'data>,
-    sections: &'s Sections<'data>,
-    aranges: &[u8],
+    dwarf_elf: &object::File<'data>,
     supplementary: &super::Supplementary,
     endian: RunTimeEndian,
     limits: LoadLimits,
     pcs: &[ImageAddress],
 ) -> std::result::Result<LoadedDwarf, DwarfError> {
-    let mut raw_dwarf = sections.borrow(|section| EndianSlice::new(section, endian));
-    raw_dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
+    let (mut section_map, aranges) = load_filter_sections(dwarf_elf, limits)?;
+    let filter_sections = DwarfSections::load(|id| {
+        Ok::<_, DwarfError>(
+            section_map
+                .get(&id)
+                .map_or(Cow::Borrowed(&[][..]), |cow| Cow::Borrowed(cow.as_ref())),
+        )
+    })?;
+    let mut filter_dwarf = filter_sections.borrow(|section| EndianSlice::new(section, endian));
+    filter_dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
 
     let mut all_headers = Vec::new();
     let mut next = 0;
-    let mut unit_headers = raw_dwarf.units();
+    let mut unit_headers = filter_dwarf.units();
     while let Some(header) = unit_headers.next().map_err(|error| {
         DwarfError::from(error).within(|| format!("the unit header at .debug_info+{next:#x}"))
     })? {
@@ -932,7 +916,7 @@ fn load_matched_dwarf<'s, 'data>(
         return Ok((None, LineTables::default(), Files::default(), None));
     }
 
-    let (aranges_covered, aranges_hits) = scan_aranges(aranges, endian, pcs);
+    let (aranges_covered, aranges_hits) = scan_aranges(&aranges, endian, pcs);
 
     // Parallel root-DIE range scan for all CUs not covered by `.debug_aranges`.
     // On a malformed CU header/range list, conservatively include the CU so
@@ -947,78 +931,50 @@ fn load_matched_dwarf<'s, 'data>(
             if aranges_covered.contains(&offset) {
                 return false;
             }
-            cu_header_matches_pcs(&raw_dwarf, header, pcs).unwrap_or(true)
+            cu_header_matches_pcs(&filter_dwarf, header, pcs).unwrap_or(true)
         })
         .collect();
 
-    let mut loaded_indices: BTreeSet<usize> = matched_flags
+    let wave0_indices: BTreeSet<usize> = matched_flags
         .into_iter()
         .enumerate()
         .filter_map(|(i, hit)| hit.then_some(i))
         .collect();
-    if loaded_indices.is_empty() {
+    if wave0_indices.is_empty() {
         return Ok((None, LineTables::default(), Files::default(), None));
     }
+    drop(filter_dwarf);
+    drop(filter_sections);
+    drop(aranges);
 
-    // Build sorted `(debug_info_offset, header_index)` for cross-CU BFS (LTO abstract_origin).
-    let mut header_starts: Vec<(usize, usize)> = all_headers
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, header)| Some((header.debug_info_offset()?.0, idx)))
-        .collect();
-    header_starts.sort_unstable();
+    // Only decompress `.debug_str`, `.debug_str_offsets`, `.debug_line`, and
+    // `.debug_line_str` once at least one CU actually matches `pcs`.
+    let detail_map = load_section_subset(dwarf_elf, DETAIL_SECTIONS, limits)?;
+    section_map.extend(detail_map);
+    let sections: Sections<'data> = DwarfSections::load(|id| {
+        Ok::<_, DwarfError>(section_map.remove(&id).unwrap_or(Cow::Borrowed(&[])))
+    })?;
 
-    let header_at = |offset: gimli::DebugInfoOffset| -> Option<usize> {
-        let after = header_starts.partition_point(|&(start, _)| start <= offset.0);
-        let &(start, idx) = header_starts.get(after.checked_sub(1)?)?;
-        let header = all_headers.get(idx)?;
-        (offset.0 - start < header.length_including_self()).then_some(idx)
-    };
+    let mut raw_dwarf = sections.borrow(|section| EndianSlice::new(section, endian));
+    raw_dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
 
-    let mut wave: Vec<usize> = loaded_indices.iter().copied().collect();
-    let mut loaded_pairs: Vec<(usize, gimli::Unit<Reader<'s>>)> = Vec::new();
-    let mut needs_supplementary = false;
-    let mut first_wave = true;
-
-    while !wave.is_empty() {
-        let filter_by_pcs = first_wave;
-        first_wave = false;
-        let batch: Vec<(usize, gimli::Unit<Reader<'s>>, Vec<Outward>)> = first_error(
-            std::mem::take(&mut wave)
-                .into_par_iter()
-                .filter_map(|idx| all_headers.get(idx).map(|h| (idx, *h)))
-                .map(|(idx, header)| {
-                    let unit = raw_dwarf.unit(header).map_err(|error| {
-                        DwarfError::from(error).within(|| unit_failure(&raw_dwarf, &header))
-                    })?;
-                    let refs = symbolize_outward_references(&raw_dwarf, &unit, pcs, filter_by_pcs)?;
-                    Ok::<_, DwarfError>((idx, unit, refs))
-                })
-                .collect(),
-        )?;
-
-        for (idx, unit, refs) in batch {
-            for r in refs {
-                match r {
-                    Outward::Own(offset) => {
-                        if let Some(target_idx) = header_at(offset)
-                            && loaded_indices.insert(target_idx)
-                        {
-                            wave.push(target_idx);
-                        }
-                    }
-                    Outward::Supplementary(_) => {
-                        needs_supplementary = true;
-                    }
-                }
-            }
-            loaded_pairs.push((idx, unit));
-        }
+    let mut all_headers = Vec::new();
+    let mut unit_headers = raw_dwarf.units();
+    while let Some(header) = unit_headers.next()? {
+        all_headers.push(header);
     }
 
-    loaded_pairs.sort_unstable_by_key(|(idx, _)| *idx);
-    let units: Vec<gimli::Unit<Reader<'s>>> =
-        loaded_pairs.into_iter().map(|(_, unit)| unit).collect();
+    let (loaded_pairs, primary_units, needs_supplementary) =
+        select_matched_units(&raw_dwarf, &all_headers, wave0_indices, pcs)?;
+
+    let mut primary_positions = BTreeSet::new();
+    let mut units: Vec<gimli::Unit<Reader<'_>>> = Vec::with_capacity(loaded_pairs.len());
+    for (pos, (idx, unit)) in loaded_pairs.into_iter().enumerate() {
+        if primary_units.contains(&idx) {
+            primary_positions.insert(pos);
+        }
+        units.push(unit);
+    }
 
     // Load supplementary (`dwz`/`.debug_sup`) sections ONLY if matched CUs reference them.
     let sup_object = if needs_supplementary && let super::Supplementary::Found(file) = supplementary
@@ -1035,7 +991,7 @@ fn load_matched_dwarf<'s, 'data>(
                     "its dwz supplementary file has another byte order".to_owned(),
                 ));
             }
-            load_symbolize_sections(sup, limits).map(|(s, _)| s)
+            load_symbolize_sections(sup, limits)
         })
         .transpose()?;
 
@@ -1071,21 +1027,32 @@ fn load_matched_dwarf<'s, 'data>(
     let split_incomplete = super::split_units(&dwarf, &catalog)?;
     let mut files = Files::default();
     let (function_metadata, unit_lines) = rayon::join(
-        || load_function_metadata_with_mode(&dwarf, &catalog, None, &mut files, true),
+        || {
+            load_function_metadata_with_mode(
+                &dwarf,
+                &catalog,
+                None,
+                &mut files,
+                true,
+                Some((pcs, &primary_positions)),
+            )
+        },
         || {
             catalog
                 .units
                 .par_iter()
-                .filter(|unit| !super::is_type_unit(unit))
-                .map(|unit| {
+                .enumerate()
+                .filter(|(pos, unit)| primary_positions.contains(pos) && !super::is_type_unit(unit))
+                .map(|(_, unit)| {
                     let mut unit_files = Files::default();
                     let mut tables = LineTables::default();
                     let program = catalog.units.line_program(unit);
-                    load_lines(
+                    load_lines_filtered(
                         &dwarf,
                         unit,
                         program,
                         &catalog.code,
+                        Some(pcs),
                         &mut unit_files,
                         &mut tables,
                     )
@@ -1353,5 +1320,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cu_header_filter_handles_raw_sec_offset_ranges_in_dwarf4_and_dwarf5() {
+        use gimli::write::{
+            Address, AttributeValue, Dwarf, EndianVec, LineProgram, Range, RangeList, Sections,
+            Unit,
+        };
+        use gimli::{Encoding, Format, LittleEndian};
+
+        for version in [4u16, 5u16] {
+            let encoding = Encoding {
+                format: Format::Dwarf32,
+                version,
+                address_size: 8,
+            };
+            let mut dwarf = Dwarf::new();
+            let cu = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
+            let unit = dwarf.units.get_mut(cu);
+            let ranges = unit.ranges.add(RangeList(vec![Range::StartLength {
+                begin: Address::Constant(0x4000),
+                length: 0x100,
+            }]));
+            let root = unit.root();
+            unit.get_mut(root)
+                .set(gimli::DW_AT_ranges, AttributeValue::RangeListRef(ranges));
+
+            let mut sections = Sections::new(EndianVec::new(LittleEndian));
+            dwarf.write(&mut sections).expect("write DWARF");
+            let read_sections = gimli::DwarfSections::load(|id| {
+                Ok::<_, gimli::Error>(
+                    sections
+                        .get(id)
+                        .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
+                )
+            })
+            .expect("load sections");
+            let read_dwarf =
+                read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
+            let mut units = read_dwarf.units();
+            let header = units.next().expect("header").expect("one unit");
+
+            assert!(
+                cu_header_matches_pcs(&read_dwarf, &header, &[ImageAddress::new(0x4050)])
+                    .expect("hot pc"),
+                "DWARF v{version}: hot PC inside DW_AT_ranges must match"
+            );
+            assert!(
+                !cu_header_matches_pcs(&read_dwarf, &header, &[ImageAddress::new(0x9000)])
+                    .expect("cold pc"),
+                "DWARF v{version}: cold PC outside DW_AT_ranges must NOT match"
+            );
+        }
+
+        // A code-less CU (has DW_AT_stmt_list and child DIEs, but no DW_AT_ranges
+        // or DW_AT_low_pc/DW_AT_high_pc — common in ThinLTO/Rust) must NOT match wave 0.
+        let encoding = Encoding {
+            format: Format::Dwarf32,
+            version: 5,
+            address_size: 8,
+        };
+        let mut dwarf = Dwarf::new();
+        let cu = dwarf.units.add(Unit::new(encoding, LineProgram::none()));
+        let unit = dwarf.units.get_mut(cu);
+        let root = unit.root();
+        unit.get_mut(root)
+            .set(gimli::DW_AT_stmt_list, AttributeValue::LineProgramRef);
+        let child = unit.add(root, gimli::DW_TAG_subprogram);
+        unit.get_mut(child).set(
+            gimli::DW_AT_name,
+            AttributeValue::String(b"abstract_only".to_vec()),
+        );
+        let mut sections = Sections::new(EndianVec::new(LittleEndian));
+        dwarf.write(&mut sections).expect("write DWARF");
+        let read_sections = gimli::DwarfSections::load(|id| {
+            Ok::<_, gimli::Error>(
+                sections
+                    .get(id)
+                    .map_or_else(Vec::new, |sec| sec.slice().to_vec()),
+            )
+        })
+        .expect("load sections");
+        let read_dwarf =
+            read_sections.borrow(|sec| EndianSlice::new(sec.as_slice(), RunTimeEndian::Little));
+        let mut units = read_dwarf.units();
+        let header = units.next().expect("header").expect("one unit");
+        assert!(
+            !cu_header_matches_pcs(&read_dwarf, &header, &[ImageAddress::new(0x4050)])
+                .expect("codeless cu"),
+            "code-less ThinLTO CU must not match wave 0"
+        );
     }
 }
