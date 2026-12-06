@@ -1,14 +1,6 @@
 {
   description = "microscope Linux debugger development environment";
 
-  # just cache-push fills this cache. scripts/dev.sh accepts this config.
-  nixConfig = {
-    extra-substituters = [ "https://microscope.cachix.org" ];
-    extra-trusted-public-keys = [
-      "microscope.cachix.org-1:Eex87yGVVAMybY6sK+7aEhfDmSSZ+e0rnJdVmEgAfx8="
-    ];
-  };
-
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
 

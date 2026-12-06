@@ -33,5 +33,5 @@ arguments=()
 for name in "${keep[@]}"; do
     arguments+=(--keep "$name")
 done
-exec nix --extra-experimental-features 'nix-command flakes' develop --accept-flake-config --ignore-env \
+exec nix --extra-experimental-features 'nix-command flakes' develop --ignore-env \
     "${arguments[@]}" "$@"
