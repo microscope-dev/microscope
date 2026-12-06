@@ -19,9 +19,20 @@ pub struct Args {
     /// Save the measurements, including provenance, as JSON.
     #[arg(long)]
     out: Option<PathBuf>,
+
+    /// Rewrite the budgets from this corpus instead of checking against them.
+    #[arg(long)]
+    update: bool,
 }
 
-#[derive(Deserialize)]
+/// Budgets sit this many percent above measured usage, so small allocator
+/// noise between toolchain-identical runs never trips the gate.
+const HEADROOM_PERCENT: u64 = 5;
+/// Rounding keeps regenerated budgets stable and their diffs readable.
+const ALLOCATIONS_STEP: u64 = 1_000;
+const BYTES_STEP: u64 = 100_000;
+
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Budgets {
     schema: u32,
@@ -29,7 +40,7 @@ struct Budgets {
     workloads: BTreeMap<String, Budget>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Budget {
     sha256: String,
@@ -86,7 +97,7 @@ fn check_inputs(budgets: &Budgets, report: &Report) -> Result<()> {
             .with_context(|| format!("the budgets have no workload {name}"))?;
         ensure!(
             usage.sha256 == expected.sha256,
-            "input/configuration mismatch: {name} SHA-256 is {}, expected {}; review the corpus build, not the resource budgets",
+            "input/configuration mismatch: {name} SHA-256 is {}, expected {}; if the corpus change is intended, run `just tool bench-smoke --update`",
             usage.sha256,
             expected.sha256
         );
@@ -150,16 +161,56 @@ fn inputs(corpus: &Path) -> Result<BTreeMap<String, Usage>> {
         .collect()
 }
 
+/// Budgets for exactly this report: same corpus hashes, usage plus headroom.
+fn budgets_for(report: &Report) -> Result<Budgets> {
+    const fn ceiling(used: u64, step: u64) -> u64 {
+        (used + used * HEADROOM_PERCENT / 100).div_ceil(step) * step
+    }
+    let workloads = report
+        .workloads
+        .iter()
+        .map(|(name, usage)| {
+            let (Some(allocations), Some(bytes)) = (usage.allocations, usage.allocated_bytes)
+            else {
+                anyhow::bail!("invalid measurement: {name} has no allocation counters");
+            };
+            Ok((
+                name.clone(),
+                Budget {
+                    sha256: usage.sha256.clone(),
+                    allocations: ceiling(allocations, ALLOCATIONS_STEP),
+                    allocated_bytes: ceiling(bytes, BYTES_STEP),
+                },
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    ensure!(
+        !workloads.is_empty(),
+        "input/configuration mismatch: the corpus contains no workloads"
+    );
+    Ok(Budgets {
+        schema: report.schema,
+        measurement: report.measurement.clone(),
+        workloads,
+    })
+}
+
 pub fn run(args: &Args) -> Result<bool> {
-    let budgets: Budgets = serde_json::from_slice(&std::fs::read(&args.budgets)?)
-        .context("input/configuration mismatch: invalid smoke budgets")?;
     let mut report = Report {
         schema: 1,
         measurement: configuration(),
         provenance: super::provenance(),
         workloads: inputs(&args.corpus)?,
     };
-    check_inputs(&budgets, &report)?;
+    // Check inputs before measuring so a stale corpus fails fast.
+    let budgets = if args.update {
+        None
+    } else {
+        let budgets: Budgets = serde_json::from_slice(&std::fs::read(&args.budgets)?)
+            .context("input/configuration mismatch: invalid smoke budgets")?;
+        check_inputs(&budgets, &report)?;
+        Some(budgets)
+    };
     for (name, usage) in &mut report.workloads {
         let measured = super::load_once(&args.corpus.join(name), 1, false)?;
         usage.allocations = measured.report.summary.allocations;
@@ -176,6 +227,15 @@ pub fn run(args: &Args) -> Result<bool> {
             println!("{name}: allocation counters unavailable");
         }
     }
+    let Some(budgets) = budgets else {
+        let budgets = budgets_for(&report)?;
+        std::fs::write(
+            &args.budgets,
+            serde_json::to_string_pretty(&budgets)? + "\n",
+        )?;
+        println!("wrote {}", args.budgets.display());
+        return Ok(true);
+    };
     check(&budgets, &report)?;
     println!("smoke resource budgets passed");
     Ok(true)
@@ -235,6 +295,34 @@ mod tests {
         usage.allocations = Some(20);
         usage.allocated_bytes = Some(18_001);
         assert!(check(&budgets, &report).is_err(), "fewer but larger blocks");
+    }
+
+    #[test]
+    fn regenerated_budgets_pass_their_own_report_and_are_stable() {
+        let (_, mut report) = case();
+        let usage = report.workloads.get_mut("sample").unwrap();
+        usage.allocations = Some(307_964);
+        usage.allocated_bytes = Some(101_478_636);
+        let budgets = budgets_for(&report).unwrap();
+        let budget = &budgets.workloads["sample"];
+        assert_eq!(budget.sha256, "immutable input");
+        assert_eq!(budget.allocations, 324_000);
+        assert_eq!(budget.allocated_bytes, 106_600_000);
+        check(&budgets, &report).unwrap();
+
+        let again = budgets_for(&report).unwrap();
+        assert_eq!(
+            serde_json::to_string(&budgets).unwrap(),
+            serde_json::to_string(&again).unwrap()
+        );
+
+        report.workloads.get_mut("sample").unwrap().allocations = None;
+        assert!(budgets_for(&report).is_err(), "no counters, no budget");
+        report.workloads.clear();
+        assert!(
+            budgets_for(&report).is_err(),
+            "an empty gate proves nothing"
+        );
     }
 
     #[test]
