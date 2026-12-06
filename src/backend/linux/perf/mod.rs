@@ -663,6 +663,8 @@ pub struct Events {
 
     event_ids: Vec<(u64, u32)>,
 
+    raw_ids: Vec<u64>,
+
     precisions: Vec<SamplingPrecision>,
 
     sideband: Vec<OwnedFd>,
@@ -859,8 +861,9 @@ pub struct Output {
 const fn max_sample_bytes(stack_bytes: u32) -> usize {
     const FIXED: usize = 8 * 8;
     const CHAIN: usize = 8 * (1 + 127 + 8);
+    const RAW_IBS: usize = 4 + 76;
     const REGISTERS: usize = 8 * (1 + decode::REGISTERS.count_ones() as usize);
-    FIXED + CHAIN + REGISTERS + 16 + stack_bytes as usize
+    FIXED + CHAIN + RAW_IBS + REGISTERS + 16 + stack_bytes as usize
 }
 
 fn min_pages(stack_bytes: u32) -> usize {
@@ -898,6 +901,14 @@ impl Events {
         };
         let mut precisions = Vec::with_capacity(1 + options.extra_sources.len());
         precisions.push(primary_precision);
+        let mut raw_ids = Vec::new();
+        if primary_precision == SamplingPrecision::AmdIbs {
+            for ring in &rings {
+                if let Ok(id) = sys::id(ring.fd()) {
+                    raw_ids.push(id);
+                }
+            }
+        }
         let mut extra_samplers = Vec::new();
         let mut event_ids = Vec::new();
         for (idx, &extra) in options.extra_sources.iter().enumerate() {
@@ -909,6 +920,9 @@ impl Events {
             for fd in &fds {
                 if let Ok(id) = sys::id(fd) {
                     event_ids.push((id, event_index));
+                    if extra_precision == SamplingPrecision::AmdIbs {
+                        raw_ids.push(id);
+                    }
                 }
             }
             extra_samplers.extend(fds);
@@ -932,6 +946,7 @@ impl Events {
             followers: Vec::new(),
             extra_samplers,
             event_ids,
+            raw_ids,
             precisions,
             sideband,
             gate: Mutex::default(),
@@ -1075,6 +1090,14 @@ impl Events {
                             };
                             let mut precisions = Vec::with_capacity(1 + extra_attrs.len());
                             precisions.push(primary_precision);
+                            let mut raw_ids = Vec::new();
+                            if primary_precision == SamplingPrecision::AmdIbs {
+                                for ring in &rings {
+                                    if let Ok(id) = sys::id(ring.fd()) {
+                                        raw_ids.push(id);
+                                    }
+                                }
+                            }
                             let mut extra_samplers = Vec::new();
                             let mut event_ids = Vec::new();
                             for (event_index, extra_attr) in &mut extra_attrs {
@@ -1085,6 +1108,9 @@ impl Events {
                                 for fd in &fds {
                                     if let Ok(id) = sys::id(fd) {
                                         event_ids.push((id, *event_index));
+                                        if extra_precision == SamplingPrecision::AmdIbs {
+                                            raw_ids.push(id);
+                                        }
                                     }
                                 }
                                 extra_samplers.extend(fds);
@@ -1103,6 +1129,7 @@ impl Events {
                                 followers: Vec::new(),
                                 extra_samplers,
                                 event_ids,
+                                raw_ids,
                                 precisions,
                                 sideband,
                                 gate: Mutex::default(),
@@ -1158,6 +1185,11 @@ impl Events {
                 };
 
                 sys::set_output(&fd, ring.fd()).map_err(|error| OpenError::Event { cpu, error })?;
+                if (attr.sample_type & sys::sample::RAW) != 0
+                    && let Ok(id) = sys::id(&fd)
+                {
+                    self.raw_ids.push(id);
+                }
                 fds.push(fd);
             }
             for &(event_index, ref extra_attr) in extra_attrs {
@@ -1170,6 +1202,9 @@ impl Events {
                 sys::set_output(&fd, ring.fd()).map_err(|error| OpenError::Event { cpu, error })?;
                 if let Ok(id) = sys::id(&fd) {
                     self.event_ids.push((id, event_index));
+                    if (extra_attr.sample_type & sys::sample::RAW) != 0 {
+                        self.raw_ids.push(id);
+                    }
                 }
                 self.extra_samplers.push(fd);
             }
@@ -1181,6 +1216,11 @@ impl Events {
     #[must_use]
     pub fn event_ids(&self) -> &[(u64, u32)] {
         &self.event_ids
+    }
+
+    #[must_use]
+    pub fn raw_ids(&self) -> &[u64] {
+        &self.raw_ids
     }
 
     #[must_use]
@@ -1343,6 +1383,7 @@ impl Events {
                             let shortened = decode::shorten_stacks(
                                 &drained,
                                 &sampling,
+                                &self.raw_ids,
                                 SHORT_STACK_BYTES,
                                 into,
                             );

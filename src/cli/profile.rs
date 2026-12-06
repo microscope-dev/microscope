@@ -1510,8 +1510,12 @@ fn ordinary_report(
         selected_event,
     )?;
 
-    if recorded_events.len() > 1 {
-        let listed: Vec<String> = recorded_events
+    let visible_events: Vec<&microscope::profiler::RecordedEventInfo> = recorded_events
+        .iter()
+        .filter(|ev| ev.name != microscope::profiler::IBS_STALLS_EVENT)
+        .collect();
+    if visible_events.len() > 1 {
+        let listed: Vec<String> = visible_events
             .iter()
             .map(|ev| {
                 let (count, _) = profile.event_totals(ev.index);
@@ -1713,9 +1717,9 @@ fn ordinary_report(
     // When a multi-event recording is viewed without `--event`, also print a
     // compact per-event breakdown for every secondary event so one `report`
     // invocation surfaces all recorded hotspots immediately.
-    if args.event.is_none() && !args.waits && recorded_events.len() > 1 {
+    if args.event.is_none() && !args.waits && visible_events.len() > 1 {
         let sub_limit = args.limit.min(10);
-        for ev in recorded_events.iter().skip(1) {
+        for ev in visible_events.iter().skip(1) {
             let (ev_samples, ev_weight) = profile.event_totals(ev.index);
             writeln!(out)?;
             writeln!(
@@ -1877,7 +1881,14 @@ fn selected_total(
 fn weight_text(unit: &str, value: u64) -> String {
     match unit {
         "nanoseconds" => format!("{:.3} s", value as f64 / 1e9),
-        unit => plural(value, unit.strip_suffix('s').unwrap_or(unit)),
+        unit => {
+            let noun = unit.strip_suffix('s').unwrap_or(unit);
+            if value == 1 {
+                format!("1 {noun}")
+            } else {
+                format!("{} {noun}s", report::grouped(u128::from(value)))
+            }
+        }
     }
 }
 
@@ -1989,6 +2000,43 @@ fn read_base_profile(
         .transpose()
 }
 
+fn precision_for_event(
+    profile: &Profile,
+    source: Source,
+    event: Option<u32>,
+) -> Option<microscope::profiler::SamplingPrecision> {
+    if source == Source::Waits {
+        return Some(microscope::profiler::SamplingPrecision::Exact);
+    }
+    let key = match event {
+        Some(index) if index > 0 => format!("precision {index}"),
+        _ => "precision".to_owned(),
+    };
+    profile
+        .setting(&key)
+        .and_then(microscope::profiler::SamplingPrecision::parse_setting)
+}
+
+fn ibs_stall_event_for(
+    profile: &Profile,
+    args: &ReportArgs,
+    source: Source,
+    precision: Option<microscope::profiler::SamplingPrecision>,
+) -> Option<u32> {
+    if args.event.is_some()
+        || source != Source::Samples
+        || precision != Some(microscope::profiler::SamplingPrecision::AmdIbs)
+    {
+        return None;
+    }
+    profile
+        .recorded_events()
+        .into_iter()
+        .find(|ev| ev.name == microscope::profiler::IBS_STALLS_EVENT)
+        .map(|ev| ev.index)
+        .filter(|&idx| profile.event_totals(idx).1 > 0)
+}
+
 fn disassemble_report(
     profile: &Profile,
     args: &ReportArgs,
@@ -2025,6 +2073,14 @@ fn disassemble_report(
             base_scale.unit
         );
     }
+    let precision = precision_for_event(profile, source, event);
+    let base_precision = base
+        .as_ref()
+        .and_then(|b| precision_for_event(b, source, base_event));
+    let current_stall_event = ibs_stall_event_for(profile, args, source, precision);
+    let base_stall_event = base
+        .as_ref()
+        .and_then(|b| ibs_stall_event_for(b, args, source, base_precision));
     let syntax: microscope::AssemblySyntax = args.disassembly_syntax.into();
     let query = microscope::profiler::Query {
         source,
@@ -2034,7 +2090,7 @@ fn disassemble_report(
         ..microscope::profiler::Query::default()
     };
     let mut current = profile
-        .disassemble_with_syntax(&query, symbol, syntax)
+        .disassemble_with_stalls(&query, symbol, syntax, current_stall_event)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     scale.scale_disassembly(&mut current);
     let base_sym = args.base_symbol.as_deref().unwrap_or(symbol);
@@ -2046,7 +2102,7 @@ fn disassemble_report(
                 event: base_event,
                 ..query.clone()
             };
-            base.disassemble_with_syntax(&base_query, base_sym, syntax)
+            base.disassemble_with_stalls(&base_query, base_sym, syntax, base_stall_event)
                 .map_err(|error| anyhow::anyhow!("disassembling --base profile: {error}"))
         })
         .transpose()?;
@@ -2056,20 +2112,6 @@ fn disassemble_report(
     if let Some(base) = base.as_ref() {
         pmu_diff_summary(base, profile, args.metric, out)?;
     }
-    let precision_for =
-        |p: &Profile, ev: Option<u32>| -> Option<microscope::profiler::SamplingPrecision> {
-            if source == Source::Waits {
-                return Some(microscope::profiler::SamplingPrecision::Exact);
-            }
-            let key = match ev {
-                Some(index) if index > 0 => format!("precision {index}"),
-                _ => "precision".to_owned(),
-            };
-            p.setting(&key)
-                .and_then(microscope::profiler::SamplingPrecision::parse_setting)
-        };
-    let precision = precision_for(profile, event);
-    let base_precision = base.as_ref().and_then(|b| precision_for(b, base_event));
     report::write_disassembly(
         symbol,
         &current,
@@ -2080,6 +2122,14 @@ fn disassemble_report(
             precision,
             base_precision,
             exact_ip_samples: profile.setting("exact ip samples"),
+            stall_weighted: current.stall_weighted
+                || scale.unit == microscope::profiler::IBS_STALLS_UNIT,
+            base_stall_weighted: base_code.as_ref().is_some_and(|code| {
+                code.stall_weighted
+                    || base_scale
+                        .as_ref()
+                        .is_some_and(|s| s.unit == microscope::profiler::IBS_STALLS_UNIT)
+            }),
         },
         out,
     )
@@ -2427,7 +2477,7 @@ fn summary(
     let unit = unit_owned.as_str();
     let weight = |value: u64| match unit {
         "nanoseconds" => format!("{:.3} s", value as f64 / 1e9),
-        unit => format!("{value} {unit}"),
+        unit => format!("{} {unit}", report::grouped(u128::from(value))),
     };
 
     if unit == "executions"
@@ -2548,29 +2598,44 @@ fn pmu_summary(profile: &Profile, unit: &str, out: &mut impl std::io::Write) -> 
             parts.push(format!("IPC: {ipc:.2}"));
             writeln!(
                 out,
-                "{} ({cycles} cycles, {insns} instructions)",
-                parts.join(", ")
+                "{} ({} cycles, {} instructions)",
+                parts.join(", "),
+                report::grouped(u128::from(cycles)),
+                report::grouped(u128::from(insns)),
             )?;
         } else if !parts.is_empty() {
-            writeln!(out, "{} ({cycles} cycles)", parts.join(", "))?;
+            writeln!(
+                out,
+                "{} ({} cycles)",
+                parts.join(", "),
+                report::grouped(u128::from(cycles)),
+            )?;
         }
     }
 
     let mut detail = Vec::new();
     if let Some(bm) = count_of(pmu_keys::BRANCH_MISSES) {
+        let bm_s = report::grouped(u128::from(bm));
         if let Some(br) = count_of(pmu_keys::BRANCHES).filter(|&b| b > 0) {
             let rate = bm as f64 * 100.0 / br as f64;
-            detail.push(format!("branch-misses: {bm} ({rate:.2}% of {br} branches)"));
+            detail.push(format!(
+                "branch-misses: {bm_s} ({rate:.2}% of {} branches)",
+                report::grouped(u128::from(br)),
+            ));
         } else {
-            detail.push(format!("branch-misses: {bm}"));
+            detail.push(format!("branch-misses: {bm_s}"));
         }
     }
     if let Some(cm) = count_of(pmu_keys::CACHE_MISSES) {
+        let cm_s = report::grouped(u128::from(cm));
         if let Some(cr) = count_of(pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0) {
             let rate = cm as f64 * 100.0 / cr as f64;
-            detail.push(format!("cache-misses: {cm} ({rate:.2}% of {cr} refs)"));
+            detail.push(format!(
+                "cache-misses: {cm_s} ({rate:.2}% of {} refs)",
+                report::grouped(u128::from(cr)),
+            ));
         } else {
-            detail.push(format!("cache-misses: {cm}"));
+            detail.push(format!("cache-misses: {cm_s}"));
         }
     }
     if !detail.is_empty() {
@@ -2636,6 +2701,8 @@ fn pmu_diff_summary(
         && c1 > 0
     {
         let c_pct = (c1 as f64 - c0 as f64) * 100.0 / c0 as f64;
+        let c0_s = report::grouped(u128::from(c0));
+        let c1_s = report::grouped(u128::from(c1));
         if let (Some(i0), Some(i1)) = (
             parse(base, pmu_keys::INSTRUCTIONS),
             parse(current, pmu_keys::INSTRUCTIONS),
@@ -2645,12 +2712,14 @@ fn pmu_diff_summary(
             let ipc1 = i1 as f64 / c1 as f64;
             writeln!(
                 out,
-                "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%), {i0} \u{2192} {i1} instructions ({i_delta}), IPC {ipc0:.2} \u{2192} {ipc1:.2}"
+                "Hardware counters: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%), {} \u{2192} {} instructions ({i_delta}), IPC {ipc0:.2} \u{2192} {ipc1:.2}",
+                report::grouped(u128::from(i0)),
+                report::grouped(u128::from(i1)),
             )?;
         } else {
             writeln!(
                 out,
-                "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%)"
+                "Hardware counters: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%)"
             )?;
         }
     }
@@ -2661,6 +2730,8 @@ fn pmu_diff_summary(
         parse(current, pmu_keys::BRANCH_MISSES),
     ) {
         let delta = pct_delta(bm0, bm1);
+        let bm0_s = report::grouped(u128::from(bm0));
+        let bm1_s = report::grouped(u128::from(bm1));
         if let (Some(br0), Some(br1)) = (
             parse(base, pmu_keys::BRANCHES).filter(|&b| b > 0),
             parse(current, pmu_keys::BRANCHES).filter(|&b| b > 0),
@@ -2668,10 +2739,10 @@ fn pmu_diff_summary(
             let r0 = bm0 as f64 * 100.0 / br0 as f64;
             let r1 = bm1 as f64 * 100.0 / br1 as f64;
             detail.push(format!(
-                "branch-misses: {r0:.2}% \u{2192} {r1:.2}% ({bm0} \u{2192} {bm1}, {delta})"
+                "branch-misses: {r0:.2}% \u{2192} {r1:.2}% ({bm0_s} \u{2192} {bm1_s}, {delta})"
             ));
         } else {
-            detail.push(format!("branch-misses: {bm0} \u{2192} {bm1} ({delta})"));
+            detail.push(format!("branch-misses: {bm0_s} \u{2192} {bm1_s} ({delta})"));
         }
     }
     if let (Some(cm0), Some(cm1)) = (
@@ -2679,6 +2750,8 @@ fn pmu_diff_summary(
         parse(current, pmu_keys::CACHE_MISSES),
     ) {
         let delta = pct_delta(cm0, cm1);
+        let cm0_s = report::grouped(u128::from(cm0));
+        let cm1_s = report::grouped(u128::from(cm1));
         if let (Some(cr0), Some(cr1)) = (
             parse(base, pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0),
             parse(current, pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0),
@@ -2686,10 +2759,10 @@ fn pmu_diff_summary(
             let r0 = cm0 as f64 * 100.0 / cr0 as f64;
             let r1 = cm1 as f64 * 100.0 / cr1 as f64;
             detail.push(format!(
-                "cache-misses: {r0:.2}% \u{2192} {r1:.2}% ({cm0} \u{2192} {cm1}, {delta})"
+                "cache-misses: {r0:.2}% \u{2192} {r1:.2}% ({cm0_s} \u{2192} {cm1_s}, {delta})"
             ));
         } else {
-            detail.push(format!("cache-misses: {cm0} \u{2192} {cm1} ({delta})"));
+            detail.push(format!("cache-misses: {cm0_s} \u{2192} {cm1_s} ({delta})"));
         }
     }
     if !detail.is_empty() {

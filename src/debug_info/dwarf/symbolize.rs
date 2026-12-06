@@ -21,10 +21,10 @@ use object::Object as _;
 use rayon::prelude::*;
 
 use super::{
-    CodeRanges, DwarfError, Files, FunctionMetadata, LineTables, LoadKind, LoadLimits, Reader,
-    Sections, UnitCatalog, Units, cache_key_for, check_object, describe_unit, first_error,
-    is_runtime_binary, load_function_metadata_with_mode, load_lines_filtered, load_unwind_info,
-    parse_object, split, symbolize_bfs::select_matched_units, target_description, unit_end,
+    CodeRanges, DwarfError, Files, FunctionMetadata, LineTables, LoadLimits, Reader, Sections,
+    UnitCatalog, Units, check_object, describe_unit, first_error, is_runtime_binary,
+    load_function_metadata_with_mode, load_lines_filtered, load_unwind_info, parse_object, split,
+    symbolize_bfs::select_matched_units, target_description, unit_end,
 };
 use crate::profiler::OwnedLine;
 use crate::{
@@ -291,7 +291,42 @@ fn cu_header_matches_pcs<'data>(
     Ok(false)
 }
 
+fn full_image_non_split_key(
+    data: &[u8],
+    separate: Option<&super::super::separate::DebugFile>,
+    rejected: Option<&(super::super::separate::DebugFile, String)>,
+    supplementary: &super::Supplementary,
+) -> crate::cache::Key {
+    let mut inputs = vec![data];
+    inputs.extend(separate.map(|file| file.data.as_slice()));
+    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
+    if let super::Supplementary::Found(file) = supplementary {
+        inputs.push(file.data.as_slice());
+    }
+    crate::cache::Key::of(&inputs)
+}
+
+fn symbol_cache_key(
+    path: &Path,
+    data: &[u8],
+    separate: Option<&super::super::separate::DebugFile>,
+    rejected: Option<&(super::super::separate::DebugFile, String)>,
+    supplementary: &super::Supplementary,
+) -> crate::cache::Key {
+    let mut inputs: Vec<&[u8]> = vec![b"lazy-symbols-v1", data];
+    if let Some(name) = path.file_name() {
+        inputs.push(name.as_encoded_bytes());
+    }
+    inputs.extend(separate.map(|file| file.data.as_slice()));
+    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
+    if let super::Supplementary::Found(file) = supplementary {
+        inputs.push(file.data.as_slice());
+    }
+    crate::cache::Key::of(&inputs)
+}
+
 fn try_cached_symbolize(
+    cache: &crate::cache::ImageCache,
     path: &Path,
     data: &[u8],
     separate: Option<&super::super::separate::DebugFile>,
@@ -299,15 +334,9 @@ fn try_cached_symbolize(
     supplementary: &super::Supplementary,
     pcs: &[ImageAddress],
 ) -> Option<SymbolizedModule> {
-    let cache = crate::cache::current()?;
-    let key = cache_key_for(
-        path,
-        data,
-        separate,
-        rejected,
-        supplementary,
-        LoadKind::Full,
-    );
+    // Only probe the non-split full-image key so cache misses never decompress
+    // all DWARF sections just to compute a split-DWARF fingerprint.
+    let key = full_image_non_split_key(data, separate, rejected, supplementary);
     let (image, stamp) = match cache.get(key) {
         crate::cache::Lookup::Hit { image, stamp } => (image, stamp),
         crate::cache::Lookup::Corrupt(error) => {
@@ -359,20 +388,30 @@ pub fn symbolize_bytes(
     existing: Option<&ModuleImage>,
     search: &super::super::DebugFileSearch,
 ) -> crate::Result<SymbolizedModule> {
-    crate::pool::install(|| symbolize_bytes_inner(path, data, addresses, existing, search))
-        .map_err(Error::debug_info)?
+    crate::pool::install(|| {
+        symbolize_bytes_with_cache(
+            path,
+            data,
+            addresses,
+            existing,
+            search,
+            crate::cache::current(),
+        )
+    })
+    .map_err(Error::debug_info)?
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "demand-driven symbolization coordinates section loading, CU filtering, metadata extraction, and PC lookup"
+    reason = "demand-driven symbolization coordinates cache lookup, section loading, CU filtering, metadata extraction, and PC lookup"
 )]
-fn symbolize_bytes_inner(
+fn symbolize_bytes_with_cache(
     path: &Path,
     data: &[u8],
     addresses: &[ImageAddress],
     existing: Option<&ModuleImage>,
     search: &super::super::DebugFileSearch,
+    cache: Option<&crate::cache::ImageCache>,
 ) -> crate::Result<SymbolizedModule> {
     let mut pcs: Vec<ImageAddress> = addresses.to_vec();
     pcs.sort_unstable();
@@ -420,34 +459,81 @@ fn symbolize_bytes_inner(
         },
     );
 
-    if let Some(hit) = try_cached_symbolize(
-        path,
-        data,
-        separate.as_ref(),
-        rejected.as_ref(),
-        &supplementary,
-        &pcs,
-    ) {
+    let sym_key = cache.map(|_| {
+        symbol_cache_key(
+            path,
+            data,
+            separate.as_ref(),
+            rejected.as_ref(),
+            &supplementary,
+        )
+    });
+    let cached_symbols = cache
+        .zip(sym_key)
+        .and_then(|(cache, key)| cache.get_symbols(key));
+
+    let mut cached_hits = BTreeMap::new();
+    let mut miss_pcs = Vec::new();
+    if let Some(ref cached) = cached_symbols {
+        for &pc in &pcs {
+            if let Some(lines) = cached.get(&pc) {
+                cached_hits.insert(pc, lines.clone());
+            } else {
+                miss_pcs.push(pc);
+            }
+        }
+        if miss_pcs.is_empty() {
+            return Ok(SymbolizedModule {
+                lines: cached_hits,
+                incomplete: None,
+            });
+        }
+    } else {
+        miss_pcs = pcs;
+    }
+
+    if let Some(cache) = cache
+        && let Some(mut hit) = try_cached_symbolize(
+            cache,
+            path,
+            data,
+            separate.as_ref(),
+            rejected.as_ref(),
+            &supplementary,
+            &miss_pcs,
+        )
+    {
+        hit.lines.extend(cached_hits);
         return Ok(hit);
     }
 
+    let pcs = miss_pcs;
     let endian = if object.is_little_endian() {
         RunTimeEndian::Little
     } else {
         RunTimeEndian::Big
     };
 
-    let (dwarf_object, (function_metadata, line_tables, files, split_incomplete), fallback_note) =
-        load_dwarf_with_fallback(
-            path,
-            &object,
-            separate.as_ref(),
-            rejected.as_ref(),
-            &supplementary,
-            endian,
-            limits,
-            &pcs,
-        );
+    let (
+        dwarf_object,
+        LoadedDwarf {
+            metadata: function_metadata,
+            line_tables,
+            files,
+            split_incomplete,
+            used_split_dwo,
+        },
+        fallback_note,
+    ) = load_dwarf_with_fallback(
+        path,
+        &object,
+        separate.as_ref(),
+        rejected.as_ref(),
+        &supplementary,
+        endian,
+        limits,
+        &pcs,
+    );
     let incomplete = fallback_note.or(split_incomplete);
 
     // When no collection-time `ModuleImage` is supplied, load unwind tables
@@ -778,6 +864,19 @@ fn symbolize_bytes_inner(
         lines_by_pc.insert(pc, out_lines);
     }
 
+    if incomplete.is_none()
+        && !used_split_dwo
+        && let (Some(cache), Some(key)) = (cache, sym_key)
+    {
+        let merged =
+            crate::cache::symbols::merge_capped(cached_symbols.unwrap_or_default(), &lines_by_pc);
+        if let Err(error) = cache.put_symbols(key, &merged) {
+            crate::cache::report(format_args!("{key} for {}: {error}", path.display()));
+        }
+    }
+
+    lines_by_pc.extend(cached_hits);
+
     Ok(SymbolizedModule {
         lines: lines_by_pc,
         incomplete,
@@ -811,12 +910,14 @@ fn unwind_function_start(unwind: &crate::image::unwind::Unwind, pc: ImageAddress
         })
 }
 
-type LoadedDwarf = (
-    Option<FunctionMetadata>,
-    LineTables,
-    Files,
-    Option<Arc<str>>,
-);
+#[derive(Default)]
+struct LoadedDwarf {
+    metadata: Option<FunctionMetadata>,
+    line_tables: LineTables,
+    files: Files,
+    split_incomplete: Option<Arc<str>>,
+    used_split_dwo: bool,
+}
 
 #[expect(
     clippy::too_many_arguments,
@@ -836,7 +937,7 @@ fn load_dwarf_with_fallback<'data>(
         rejected
             .map(|(file, reason)| Arc::<str>::from(format!("{}: {reason}", file.path.display())))
     };
-    let empty = || (None, LineTables::default(), Files::default(), None);
+    let empty = LoadedDwarf::default;
 
     let try_dwarf = |dwarf_elf: &object::File<'data>,
                      sup: &super::Supplementary|
@@ -913,7 +1014,7 @@ fn load_matched_dwarf<'data>(
     }
 
     if all_headers.is_empty() {
-        return Ok((None, LineTables::default(), Files::default(), None));
+        return Ok(LoadedDwarf::default());
     }
 
     let (aranges_covered, aranges_hits) = scan_aranges(&aranges, endian, pcs);
@@ -941,7 +1042,7 @@ fn load_matched_dwarf<'data>(
         .filter_map(|(i, hit)| hit.then_some(i))
         .collect();
     if wave0_indices.is_empty() {
-        return Ok((None, LineTables::default(), Files::default(), None));
+        return Ok(LoadedDwarf::default());
     }
     drop(filter_dwarf);
     drop(filter_sections);
@@ -1011,6 +1112,7 @@ fn load_matched_dwarf<'data>(
     } else {
         Vec::new()
     };
+    let used_split_dwo = !dwo_files.is_empty();
     let dwo_sections: Vec<(usize, Sections<'_>)> = dwo_files
         .iter()
         .filter_map(|(index, bytes)| Some((*index, split::sections(bytes)?)))
@@ -1081,12 +1183,13 @@ fn load_matched_dwarf<'data>(
         .collect();
     let line_tables = LineTables::concat(&merged)?;
 
-    Ok((
-        Some(function_metadata),
+    Ok(LoadedDwarf {
+        metadata: Some(function_metadata),
         line_tables,
         files,
         split_incomplete,
-    ))
+        used_split_dwo,
+    })
 }
 
 fn unique_inline_chain(
@@ -1411,5 +1514,80 @@ mod tests {
                 .expect("codeless cu"),
             "code-less ThinLTO CU must not match wave 0"
         );
+    }
+
+    #[test]
+    fn lazy_symbol_cache_hits_merges_partial_misses_and_respects_no_cache() {
+        let path = fixture("profile-stacks-gcc-o0");
+        let bytes = std::fs::read(&path).expect("fixture");
+        let s = search(&[]);
+        let full =
+            super::super::load_bytes(&path, &bytes, ModuleImageId::new(0), &s).expect("full image");
+
+        let mut pcs = Vec::new();
+        for symbol in full.image.symbols() {
+            if let Some(extent) = symbol.extent() {
+                pcs.push(extent.range.start);
+            }
+        }
+        pcs.sort_unstable();
+        pcs.dedup();
+        assert!(pcs.len() >= 4, "fixture must have at least 4 symbols");
+        let first_half = &pcs[..2];
+        let all_four = &pcs[..4];
+
+        let dir =
+            std::env::temp_dir().join(format!("microscope-lazy-sym-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache =
+            crate::cache::ImageCache::open(&dir, crate::cache::DEFAULT_CAPACITY).expect("cache");
+
+        // None (--no-cache) neither reads nor writes cache files.
+        let uncached = symbolize_bytes_with_cache(&path, &bytes, first_half, None, &s, None)
+            .expect("uncached");
+        assert!(
+            std::fs::read_dir(&dir).expect("dir").next().is_none(),
+            "--no-cache must not write symbol cache files"
+        );
+
+        // Cold miss populates the `.symbols` cache file.
+        let cold = symbolize_bytes_with_cache(&path, &bytes, first_half, None, &s, Some(&cache))
+            .expect("cold");
+        assert_eq!(cold.lines, uncached.lines);
+        let files: Vec<String> = std::fs::read_dir(&dir)
+            .expect("dir")
+            .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(files.len(), 1);
+        assert!(
+            files[0].ends_with(".symbols"),
+            "expected .symbols file: {files:?}"
+        );
+
+        // Warm hit returns exact cached results.
+        let warm = symbolize_bytes_with_cache(&path, &bytes, first_half, None, &s, Some(&cache))
+            .expect("warm");
+        assert_eq!(warm.lines, cold.lines);
+
+        // Partial hit merges cached PCs with newly symbolized PCs and updates the cache.
+        let partial = symbolize_bytes_with_cache(&path, &bytes, all_four, None, &s, Some(&cache))
+            .expect("partial");
+        let expected_all = symbolize_bytes_with_cache(&path, &bytes, all_four, None, &s, None)
+            .expect("expected all");
+        assert_eq!(partial.lines, expected_all.lines);
+
+        let key = symbol_cache_key(
+            &path,
+            &bytes,
+            None,
+            None,
+            &super::super::Supplementary::None,
+        );
+        let stored = cache.get_symbols(key).expect("updated cache");
+        for pc in all_four {
+            assert!(stored.contains_key(pc), "missing merged pc {pc:?}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

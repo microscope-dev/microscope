@@ -73,6 +73,9 @@ pub struct Sample<'a> {
     pub stack: &'a [u8],
 
     pub stack_asked: u64,
+
+    /// AMD IBS `IbsTagToRetCtr - IbsCompToRetCtr` stall cycles from `PERF_SAMPLE_RAW`.
+    pub ibs_stall_cycles: Option<u64>,
 }
 
 impl Sample<'_> {
@@ -241,6 +244,15 @@ pub fn next_with_period<'a>(
     outputs: &[u64],
     period: Option<u64>,
 ) -> Option<Result<(Record<'a>, usize), Malformed>> {
+    next_with_options(bytes, outputs, &[], period)
+}
+
+pub fn next_with_options<'a>(
+    bytes: &'a [u8],
+    outputs: &[u64],
+    raw_ids: &[u64],
+    period: Option<u64>,
+) -> Option<Result<(Record<'a>, usize), Malformed>> {
     if bytes.is_empty() {
         return None;
     }
@@ -260,7 +272,7 @@ pub fn next_with_period<'a>(
         return Some(Err(Malformed));
     };
 
-    Some(decode(kind, misc, body, outputs, period).map(|record| (record, size)))
+    Some(decode(kind, misc, body, outputs, raw_ids, period).map(|record| (record, size)))
 }
 
 fn decode<'a>(
@@ -268,6 +280,7 @@ fn decode<'a>(
     misc: u16,
     body: &'a [u8],
     outputs: &[u64],
+    raw_ids: &[u64],
     period: Option<u64>,
 ) -> Result<Record<'a>, Malformed> {
     if kind == RECORD_SAMPLE {
@@ -280,6 +293,7 @@ fn decode<'a>(
             body,
             misc & MISC_CPUMODE_MASK == MISC_KERNEL,
             misc & MISC_EXACT_IP != 0,
+            raw_ids.contains(&identifier),
             period,
         )
         .map(Record::Sample);
@@ -374,10 +388,21 @@ fn decode<'a>(
     })
 }
 
+/// Extracts tag-to-complete latency (`IbsTagToRetCtr - IbsCompToRetCtr`) from
+/// an AMD `ibs_op` `PERF_SAMPLE_RAW` payload (`arch/x86/events/amd/ibs.c`):
+/// 4-byte alignment pad, `op_ctl` (+4), `op_rip` (+12), `op_data` (+20).
+fn parse_ibs_op_stall_cycles(raw: &[u8]) -> Option<u64> {
+    let op_data = u64::from_le_bytes(field(raw, 20).ok()?);
+    let comp_to_ret = op_data & 0xffff;
+    let tag_to_ret = (op_data >> 16) & 0xffff;
+    Some(tag_to_ret.saturating_sub(comp_to_ret))
+}
+
 fn decode_sample(
     body: &[u8],
     kernel: bool,
     exact_ip: bool,
+    has_raw: bool,
     period: Option<u64>,
 ) -> Result<Sample<'_>, Malformed> {
     let mut fields = Fields { bytes: body };
@@ -391,6 +416,13 @@ fn decode_sample(
     };
     let chain_length = fields.u64()?;
     let chain = fields.words(chain_length)?;
+    let ibs_stall_cycles = if has_raw {
+        let raw_size = u32::from_le_bytes(fields.take(4)?.try_into().map_err(|_| Malformed)?);
+        let raw = fields.take(usize::try_from(raw_size).map_err(|_| Malformed)?)?;
+        exact_ip.then(|| parse_ibs_op_stall_cycles(raw)).flatten()
+    } else {
+        None
+    };
     let abi = fields.u64()?;
     let registers = if abi == 0 {
         Words(&[])
@@ -420,12 +452,19 @@ fn decode_sample(
         registers,
         stack,
         stack_asked: size,
+        ibs_stall_cycles,
     })
 }
 
 /// Rewrites `PERF_SAMPLE_STACK_USER` payloads down to `keep` bytes under backpressure while
 /// keeping record framing valid and passing all other records through verbatim.
-pub fn shorten_stacks(bytes: &[u8], sampling: &[u64], keep: usize, out: &mut Vec<u8>) -> u64 {
+pub fn shorten_stacks(
+    bytes: &[u8],
+    sampling: &[u64],
+    raw_ids: &[u64],
+    keep: usize,
+    out: &mut Vec<u8>,
+) -> u64 {
     debug_assert!(
         keep > 0 && keep.is_multiple_of(8),
         "shortening stacks to {keep} bytes, not a positive multiple of 8"
@@ -442,7 +481,7 @@ pub fn shorten_stacks(bytes: &[u8], sampling: &[u64], keep: usize, out: &mut Vec
         rest = after;
         let kind = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
         let short = (kind == RECORD_SAMPLE)
-            .then(|| short_sample(record, sampling, keep))
+            .then(|| short_sample(record, sampling, raw_ids, keep))
             .flatten();
         if let Some((stack, end)) = short {
             let used = field(record, end - 8).map_or(0, u64::from_le_bytes);
@@ -474,14 +513,27 @@ pub fn shorten_stacks(bytes: &[u8], sampling: &[u64], keep: usize, out: &mut Vec
     shortened
 }
 
-fn short_sample(record: &[u8], sampling: &[u64], keep: usize) -> Option<(usize, usize)> {
+fn short_sample(
+    record: &[u8],
+    sampling: &[u64],
+    raw_ids: &[u64],
+    keep: usize,
+) -> Option<(usize, usize)> {
     let word = |at: usize| field(record, at).ok().map(u64::from_le_bytes);
-    if !sampling.contains(&word(8)?) {
+    let identifier = word(8)?;
+    if !sampling.contains(&identifier) {
         return None;
     }
 
     let chain: usize = 8 + 8 * 5;
-    let abi = chain.checked_add(8 + 8 * usize::try_from(word(chain)?).ok()?)?;
+    let mut next = chain.checked_add(8 + 8 * usize::try_from(word(chain)?).ok()?)?;
+    if raw_ids.contains(&identifier) {
+        let raw_size = u32::from_le_bytes(field(record, next).ok()?);
+        next = next
+            .checked_add(4)?
+            .checked_add(usize::try_from(raw_size).ok()?)?;
+    }
+    let abi = next;
     let registers = if word(abi)? == 0 {
         0
     } else {
@@ -759,7 +811,7 @@ mod tests {
             let bytes = &stream[..cut];
 
             let mut out = Vec::new();
-            let shortened = shorten_stacks(bytes, &[SAMPLING], keep, &mut out);
+            let shortened = shorten_stacks(bytes, &[SAMPLING], &[], keep, &mut out);
 
             let mut expected = Vec::new();
             let mut count = 0;
@@ -788,5 +840,60 @@ mod tests {
                 rest = &rest[length..];
             }
         }
+    }
+
+    #[test]
+    fn ibs_raw_sample_decodes_tag_to_complete_latency_and_survives_stack_shortening() {
+        let mut raw_ibs = vec![0u8; 68];
+        // op_data at offset 20: comp_to_ret = 120 (0x78), tag_to_ret = 4120 -> stall = 4000
+        let op_data: u64 = (4120_u64 << 16) | 0x0078_u64;
+        raw_ibs[20..28].copy_from_slice(&op_data.to_le_bytes());
+
+        let mut rest = Vec::new();
+        rest.extend_from_slice(&500_000_u64.to_le_bytes()); // period
+        rest.extend_from_slice(&1_u64.to_le_bytes()); // chain len
+        rest.extend_from_slice(&0x0040_1234_u64.to_le_bytes()); // chain[0]
+        rest.extend_from_slice(&u32::try_from(raw_ibs.len()).unwrap().to_le_bytes());
+        rest.extend_from_slice(&raw_ibs);
+        rest.extend_from_slice(&0_u64.to_le_bytes()); // abi = 0
+        rest.extend_from_slice(&32_u64.to_le_bytes()); // stack size = 32
+        rest.extend_from_slice(&[0xab; 32]); // stack bytes
+        rest.extend_from_slice(&32_u64.to_le_bytes()); // dyn_size = 32
+
+        let mut exact_record = sample_record(99, &rest);
+        exact_record[4..6].copy_from_slice(&MISC_EXACT_IP.to_le_bytes());
+
+        let Some(Ok((Record::Sample(sample), len))) =
+            next_with_options(&exact_record, &[], &[99], None)
+        else {
+            panic!("ibs sample");
+        };
+        assert_eq!(len, exact_record.len());
+        assert!(sample.exact_ip);
+        assert_eq!(sample.ibs_stall_cycles, Some(4000));
+        assert_eq!(sample.stack.len(), 32);
+
+        // Without exact_ip, stall cycles are omitted so invalid-RIP samples are not attributed.
+        let inexact_record = sample_record(99, &rest);
+        let Some(Ok((Record::Sample(inexact), _))) =
+            next_with_options(&inexact_record, &[], &[99], None)
+        else {
+            panic!("inexact ibs sample");
+        };
+        assert_eq!(inexact.ibs_stall_cycles, None);
+
+        // shorten_stacks keeps RAW intact while trimming STACK_USER from 32 to 8 bytes.
+        let mut shortened_bytes = Vec::new();
+        let count = shorten_stacks(&exact_record, &[99], &[99], 8, &mut shortened_bytes);
+        assert_eq!(count, 1);
+        let Some(Ok((Record::Sample(short), short_len))) =
+            next_with_options(&shortened_bytes, &[], &[99], None)
+        else {
+            panic!("shortened ibs sample");
+        };
+        assert_eq!(short_len, shortened_bytes.len());
+        assert_eq!(short.ibs_stall_cycles, Some(4000));
+        assert_eq!(short.stack.len(), 8);
+        assert_eq!(short.stack_asked, 8);
     }
 }

@@ -16,6 +16,7 @@ use crate::image::backing::FileStamp;
 use crate::image::{AlignedBytes, Image, ImageError, Limits};
 
 mod one_at_a_time;
+pub(crate) mod symbols;
 
 pub const DIRECTORY_VARIABLE: &str = "MICROSCOPE_CACHE_DIR";
 
@@ -357,7 +358,9 @@ impl ImageCache {
             let entry = entry?;
             let name = entry.file_name();
             let name = name.to_string_lossy();
-            let evictable = name.ends_with(SUFFIX) || (abandoned && name.ends_with(TEMPORARY));
+            let evictable = name.ends_with(SUFFIX)
+                || name.ends_with(symbols::SYMBOLS_SUFFIX)
+                || (abandoned && name.ends_with(TEMPORARY));
             if !evictable {
                 continue;
             }

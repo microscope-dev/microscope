@@ -721,6 +721,7 @@ fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: Some("outer".to_owned()),
+        stall_weighted: false,
     };
 
     let mut out = Vec::new();
@@ -803,6 +804,7 @@ fn report_disassembly_base_matches_by_offset_and_splits_changed_code() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: Some("outer".to_owned()),
+        stall_weighted: false,
     };
 
     // Identical code shifted to a different VA joins by symbol-relative offset.
@@ -1247,11 +1249,11 @@ fn metric_cycles_and_instructions_normalize_clock_drift() {
         },
     );
     assert!(
-        cycle_diff.contains("Total: 500000000 cycles → 500000000 cycles (+0.0%)"),
+        cycle_diff.contains("Total: 500,000,000 cycles → 500,000,000 cycles (+0.0%)"),
         "{cycle_diff}"
     );
     assert!(
-        cycle_diff.contains("400000000 cycles  400000000 cycles"),
+        cycle_diff.contains("400,000,000 cycles  400,000,000 cycles"),
         "{cycle_diff}"
     );
     assert!(!cycle_diff.contains("+50.0%"), "{cycle_diff}");
@@ -1265,11 +1267,12 @@ fn metric_cycles_and_instructions_normalize_clock_drift() {
         },
     );
     assert!(
-        insn_diff.contains("Total: 1000000000 instructions → 1000000000 instructions (+0.0%)"),
+        insn_diff
+            .contains("Total: 1,000,000,000 instructions → 1,000,000,000 instructions (+0.0%)"),
         "{insn_diff}"
     );
     assert!(
-        insn_diff.contains("800000000 instructions  800000000 instructions"),
+        insn_diff.contains("800,000,000 instructions  800,000,000 instructions"),
         "{insn_diff}"
     );
 
@@ -1292,7 +1295,7 @@ fn metric_cycles_and_instructions_normalize_clock_drift() {
         },
     );
     assert!(
-        cross.contains("Total: 500000000 cycles → 500000000 cycles (+0.0%)"),
+        cross.contains("Total: 500,000,000 cycles → 500,000,000 cycles (+0.0%)"),
         "{cross}"
     );
 
@@ -1478,6 +1481,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: None,
+        stall_weighted: false,
     };
     let after = Disassembly {
         module: "/bin/after".to_owned(),
@@ -1489,6 +1493,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
         unplaced: Vec::new(),
         unlined: None,
         inlined_into: None,
+        stall_weighted: false,
     };
 
     // Imprecise header warning + multi-block renamed symbol pairing via --base-symbol.
@@ -1503,6 +1508,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             precision: Some(SamplingPrecision::Imprecise),
             base_precision: Some(SamplingPrecision::Imprecise),
             exact_ip_samples: None,
+            ..report::DisassemblyOptions::default()
         },
         &mut out,
     )
@@ -1539,6 +1545,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             precision: Some(SamplingPrecision::PreciseIp(PreciseLevel::Three)),
             base_precision: Some(SamplingPrecision::Imprecise),
             exact_ip_samples: Some("98/100"),
+            ..report::DisassemblyOptions::default()
         },
         &mut mismatch_out,
     )
@@ -1553,7 +1560,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
         "{mismatch}"
     );
 
-    // Precise sampling header (PEBS / AMD IBS) with exact-IP sample count.
+    // Precise sampling header (AMD IBS dispatch-tagged vs stall-weighted) with exact-IP sample count.
     let mut precise_out = Vec::new();
     report::write_disassembly(
         "N_AVX3_DL::chase",
@@ -1565,6 +1572,8 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             precision: Some(SamplingPrecision::AmdIbs),
             base_precision: None,
             exact_ip_samples: Some("95/100"),
+            stall_weighted: false,
+            base_stall_weighted: false,
         },
         &mut precise_out,
     )
@@ -1575,6 +1584,35 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             "Sampling precision: precise IP, dispatch-tagged (amd-ibs; exact-IP samples: 95/100; instructions queued behind a stall share counts)"
         ),
         "{precise_text}"
+    );
+    assert!(
+        precise_text.contains("Total: 100,000,000 cycles"),
+        "{precise_text}"
+    );
+
+    let mut stall_out = Vec::new();
+    report::write_disassembly(
+        "N_AVX3_DL::chase",
+        &after,
+        None,
+        "cycles",
+        report::DisassemblyOptions {
+            base_symbol: None,
+            precision: Some(SamplingPrecision::AmdIbs),
+            base_precision: None,
+            exact_ip_samples: Some("95/100"),
+            stall_weighted: true,
+            base_stall_weighted: false,
+        },
+        &mut stall_out,
+    )
+    .expect("write stall-weighted disassembly");
+    let stall_text = String::from_utf8(stall_out).expect("utf8");
+    assert!(
+        stall_text.contains(
+            "Sampling precision: precise (amd-ibs; stall-weighted via tag-to-complete latency; exact-IP samples: 95/100; pass --event cycles for dispatch counts)"
+        ),
+        "{stall_text}"
     );
 
     // Software clock and unknown precision wording.
@@ -1589,6 +1627,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             precision: Some(SamplingPrecision::SoftwareClock),
             base_precision: None,
             exact_ip_samples: None,
+            ..report::DisassemblyOptions::default()
         },
         &mut sw_out,
     )
@@ -1829,4 +1868,15 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
             .iter()
             .any(|f| f["name"] == "work" && f["status"] == "changed")
     );
+}
+
+#[test]
+fn grouped_formats_thousands_separators_while_json_stays_numeric() {
+    assert_eq!(report::grouped(0), "0");
+    assert_eq!(report::grouped(9), "9");
+    assert_eq!(report::grouped(999), "999");
+    assert_eq!(report::grouped(1_000), "1,000");
+    assert_eq!(report::grouped(12_345), "12,345");
+    assert_eq!(report::grouped(155_440_051), "155,440,051");
+    assert_eq!(report::grouped(1_000_000_000), "1,000,000,000");
 }

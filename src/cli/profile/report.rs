@@ -1045,6 +1045,24 @@ fn unit(profile: &Profile, source: Source) -> &str {
     }
 }
 
+/// Formats a non-negative integer with ASCII thousands separators (e.g. `155,440,051`).
+#[must_use]
+pub fn grouped(value: u128) -> String {
+    let digits = value.to_string();
+    let len = digits.len();
+    if len <= 3 {
+        return digits;
+    }
+    let mut out = String::with_capacity(len + (len - 1) / 3);
+    for (idx, ch) in digits.chars().enumerate() {
+        if idx > 0 && (len - idx).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 fn weight(value: i128, unit: &str, signed: bool) -> String {
     let sign = if value < 0 {
         "-"
@@ -1058,7 +1076,7 @@ fn weight(value: i128, unit: &str, signed: bool) -> String {
         let millis = (value + 500_000) / 1_000_000;
         format!("{sign}{}.{:03} s", millis / 1000, millis % 1000)
     } else {
-        format!("{sign}{value} {unit}")
+        format!("{sign}{} {unit}", grouped(value))
     }
 }
 
@@ -1193,7 +1211,7 @@ fn compact_weight(value: i128, unit: &str, signed: bool) -> String {
             format!("{sign}{ms:.1} ms")
         }
     } else {
-        format!("{sign}{abs}")
+        format!("{sign}{}", grouped(abs))
     }
 }
 
@@ -1223,15 +1241,29 @@ pub struct DisassemblyOptions<'a> {
     pub precision: Option<microscope::profiler::SamplingPrecision>,
     pub base_precision: Option<microscope::profiler::SamplingPrecision>,
     pub exact_ip_samples: Option<&'a str>,
+    pub stall_weighted: bool,
+    pub base_stall_weighted: bool,
 }
 
 fn precision_label(
     precision: Option<microscope::profiler::SamplingPrecision>,
     exact_ip_samples: Option<&str>,
+    stall_weighted: bool,
 ) -> Option<String> {
     use microscope::profiler::{PreciseLevel, SamplingPrecision};
     let text = match precision {
         Some(SamplingPrecision::Exact) => return None,
+        Some(SamplingPrecision::AmdIbs) if stall_weighted => exact_ip_samples.map_or_else(
+            || {
+                "precise (amd-ibs; stall-weighted via tag-to-complete latency; pass --event cycles for dispatch counts)"
+                    .to_owned()
+            },
+            |exact| {
+                format!(
+                    "precise (amd-ibs; stall-weighted via tag-to-complete latency; exact-IP samples: {exact}; pass --event cycles for dispatch counts)"
+                )
+            },
+        ),
         Some(SamplingPrecision::AmdIbs) => exact_ip_samples.map_or_else(
             || {
                 "precise IP, dispatch-tagged (amd-ibs; instructions queued behind a stall share counts)"
@@ -1341,18 +1373,33 @@ pub fn write_disassembly(
         writeln!(out, "Total: {}", weight(current.weight.into(), unit, false))?;
     }
     if unit != "executions" {
-        if base.is_some() && options.base_precision != options.precision {
+        let attribution_changed = base.is_some()
+            && (options.base_precision != options.precision
+                || options.base_stall_weighted != options.stall_weighted);
+        if attribution_changed {
+            let short = |prec, weighted| {
+                let name = precision_short_name(prec);
+                if weighted {
+                    format!("{name} stall-weighted")
+                } else {
+                    name.to_owned()
+                }
+            };
             writeln!(
                 out,
                 "Sampling precision: {} \u{2192} {}",
-                precision_short_name(options.base_precision),
-                precision_short_name(options.precision),
+                short(options.base_precision, options.base_stall_weighted),
+                short(options.precision, options.stall_weighted),
             )?;
             writeln!(
                 out,
                 "Warning: sampling precision changed between base and target; per-instruction deltas may reflect skid differences"
             )?;
-        } else if let Some(label) = precision_label(options.precision, options.exact_ip_samples) {
+        } else if let Some(label) = precision_label(
+            options.precision,
+            options.exact_ip_samples,
+            options.stall_weighted,
+        ) {
             writeln!(out, "Sampling precision: {label}")?;
         }
     }

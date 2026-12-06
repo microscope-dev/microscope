@@ -510,6 +510,8 @@ pub struct Processor {
 
     stack_bytes: u64,
     event_by_id: HashMap<u64, u32>,
+    raw_ids: Vec<u64>,
+    ibs_stalls_event: Option<u32>,
     parallel_modules: Vec<(Pid, Arc<ModuleIndex>)>,
     parallel_results: Vec<Option<PreUnwound>>,
 }
@@ -582,6 +584,8 @@ impl Processor {
             root_exec_awaiting_mmap: false,
             stack_bytes: 0,
             event_by_id: HashMap::default(),
+            raw_ids: Vec::new(),
+            ibs_stalls_event: None,
             parallel_modules: Vec::new(),
             parallel_results: Vec::new(),
         }
@@ -591,6 +595,18 @@ impl Processor {
         for &(id, event) in ids {
             self.event_by_id.insert(id, event);
         }
+    }
+
+    pub fn register_raw_ids(&mut self, ids: &[u64]) {
+        self.raw_ids.extend_from_slice(ids);
+    }
+
+    pub const fn set_ibs_stalls_event(&mut self, event: u32) {
+        self.ibs_stalls_event = Some(event);
+    }
+
+    pub const fn has_ibs_stalls_event(&self) -> bool {
+        self.ibs_stalls_event.is_some()
     }
 
     pub const fn copies_stacks_of(&mut self, bytes: u32) {
@@ -951,7 +967,7 @@ impl Processor {
                 }
                 None => break,
             };
-            let next = decode::next_with_period(bytes, &outputs, self.fixed_period);
+            let next = decode::next_with_options(bytes, &outputs, &self.raw_ids, self.fixed_period);
             let Some(Ok((record, length))) = next else {
                 if next.is_some() {
                     self.builder.count(AccountKind::Malformed as u32, 1);
@@ -1069,9 +1085,10 @@ impl Processor {
                         let data = self.output_data(batches.record(pair), outputs)?;
                         Some((key, data))
                     });
-                    if let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_with_period(
+                    if let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_with_options(
                         batches.record(sample_at),
                         outputs,
+                        &self.raw_ids,
                         self.fixed_period,
                     ) {
                         self.process_sample_record(sample, pre);
@@ -1092,9 +1109,12 @@ impl Processor {
                 Some((key, data))
             });
 
-            if let Some(Ok((record, _))) =
-                decode::next_with_period(batches.record(at), outputs, self.fixed_period)
-            {
+            if let Some(Ok((record, _))) = decode::next_with_options(
+                batches.record(at),
+                outputs,
+                &self.raw_ids,
+                self.fixed_period,
+            ) {
                 self.process(record);
             }
 
@@ -1128,7 +1148,12 @@ impl Processor {
                 break;
             }
             let at = record_at(records, index);
-            match decode::next_with_period(batches.record(at), outputs, self.fixed_period) {
+            match decode::next_with_options(
+                batches.record(at),
+                outputs,
+                &self.raw_ids,
+                self.fixed_period,
+            ) {
                 Some(Ok((decode::Record::Sample(_), _))) => end += 1,
                 _ => break,
             }
@@ -1148,9 +1173,12 @@ impl Processor {
         self.parallel_modules.clear();
         for &(_, index) in run {
             let at = record_at(records, index);
-            if let Some(Ok((decode::Record::Sample(sample), _))) =
-                decode::next_with_period(batches.record(at), outputs, self.fixed_period)
-            {
+            if let Some(Ok((decode::Record::Sample(sample), _))) = decode::next_with_options(
+                batches.record(at),
+                outputs,
+                &self.raw_ids,
+                self.fixed_period,
+            ) {
                 if let Some(allowed) = &self.exact_pids
                     && !allowed.contains(&sample.pid)
                 {
@@ -1173,6 +1201,7 @@ impl Processor {
         }
 
         let pid_modules = &self.parallel_modules;
+        let raw_ids = self.raw_ids.as_slice();
         let fixed_period = self.fixed_period;
         let limit = self.limit;
         let stack_bytes = self.stack_bytes;
@@ -1187,7 +1216,7 @@ impl Processor {
          -> Option<PreUnwound> {
             let at = record_at(records, index);
             let Some(Ok((decode::Record::Sample(sample), _))) =
-                decode::next_with_period(batches.record(at), outputs, fixed_period)
+                decode::next_with_options(batches.record(at), outputs, raw_ids, fixed_period)
             else {
                 return None;
             };
@@ -2606,6 +2635,12 @@ impl Processor {
             .unwrap_or(0);
         self.builder
             .sample_with_event(thread, time, sample.period, stack, NONE, event);
+        if let (Some(stall_event), Some(stalls)) = (self.ibs_stalls_event, sample.ibs_stall_cycles)
+            && stalls > 0
+        {
+            self.builder
+                .sample_with_event(thread, time, stalls, stack, NONE, stall_event);
+        }
     }
 
     pub fn shared(&mut self, from: u64, until: u64, raised: u64, kept: u64) {

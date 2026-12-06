@@ -68,6 +68,24 @@ pub struct Save<'a> {
     pub to: &'a mut dyn FnMut(Profile),
 }
 
+fn register_perf_events(
+    processor: &mut record::Processor,
+    events: &perf::Events,
+    options: &RecordOptions,
+) {
+    processor.register_event_ids(events.event_ids());
+    processor.register_raw_ids(events.raw_ids());
+    record_precisions(processor.builder(), events.precisions());
+    if !events.raw_ids().is_empty() {
+        let stall_index = u32::try_from(1 + options.extra_events.len()).unwrap_or(u32::MAX);
+        processor.set_ibs_stalls_event(stall_index);
+        processor.builder().setting(
+            &format!("precision {stall_index}"),
+            perf::SamplingPrecision::AmdIbs.as_setting(),
+        );
+    }
+}
+
 fn record_precisions(
     builder: &mut crate::capture::CaptureBuilder,
     precisions: &[perf::SamplingPrecision],
@@ -232,8 +250,7 @@ pub fn record_watched(
     let exclude_kernel = !options.kernel_stacks;
     let topdown = options.topdown;
     let launched = perf::launch(command, &events, &launch, |pid, events| {
-        processor.register_event_ids(events.event_ids());
-        record_precisions(processor.builder(), events.precisions());
+        register_perf_events(&mut processor, events, &options);
         pmu = perf::PmuCounters::open_opportunistic(pid, true, exclude_kernel, topdown);
         match Walker::beside(events, &mut processor, &options, &mut unwalked) {
             Ok(attached) => {
@@ -392,8 +409,7 @@ pub fn record_attached(
 
     let held = options.kernel_stacks || options.walk.tried();
     let perf::Attached { events, process } = perf::attach(pid, &events, options.max_events, held)?;
-    processor.register_event_ids(events.event_ids());
-    record_precisions(processor.builder(), events.precisions());
+    register_perf_events(&mut processor, &events, &options);
     let pmu = perf::PmuCounters::open_for_process(pid, !options.kernel_stacks, options.topdown);
     let mut unwalked = None;
     let mut walker = Walker::beside(&events, &mut processor, &options, &mut unwalked)?;
@@ -536,8 +552,7 @@ fn record_attached_many_mode(
     let held = options.kernel_stacks || options.walk.tried();
     let perf::AttachedMany { mut events, wake } =
         perf::attach_many(pids, follow_descendants, &events, options.max_events, held)?;
-    processor.register_event_ids(events.event_ids());
-    record_precisions(processor.builder(), events.precisions());
+    register_perf_events(&mut processor, &events, &options);
     if let Some(limit) = options.max_queue_bytes {
         events.set_queue_bytes(limit);
     }
@@ -888,6 +903,27 @@ fn processor(
     processor
 }
 
+fn record_event_names(
+    builder: &mut crate::capture::CaptureBuilder,
+    options: &RecordOptions,
+    has_ibs_stalls: bool,
+) {
+    if options.extra_events.is_empty() && !has_ibs_stalls {
+        return;
+    }
+    let primary = match &options.source {
+        SampleSource::Clock { .. } => "cpu-clock",
+        SampleSource::Event { event, .. } => event.name(),
+        SampleSource::Function { .. } => "function",
+    };
+    let mut names = vec![primary];
+    names.extend(options.extra_events.iter().map(|ev| ev.name()));
+    if has_ibs_stalls {
+        names.push(super::IBS_STALLS_EVENT);
+    }
+    builder.setting("events", &names.join(","));
+}
+
 fn settings(
     processor: &mut record::Processor,
     options: &RecordOptions,
@@ -898,6 +934,7 @@ fn settings(
     stack_copy: String,
 ) {
     processor.copies_stacks_of(stack_bytes);
+    let has_ibs_stalls = processor.has_ibs_stalls_event();
     let builder = processor.builder();
     if let SampleSource::Function { .. } = options.source {
         builder.setting("function stacks", "sampled");
@@ -906,16 +943,7 @@ fn settings(
     for (key, value) in options.syscalls.settings() {
         builder.setting(key, &value);
     }
-    if !options.extra_events.is_empty() {
-        let primary = match &options.source {
-            SampleSource::Clock { .. } => "cpu-clock",
-            SampleSource::Event { event, .. } => event.name(),
-            SampleSource::Function { .. } => "function",
-        };
-        let mut names = vec![primary];
-        names.extend(options.extra_events.iter().map(|ev| ev.name()));
-        builder.setting("events", &names.join(","));
-    }
+    record_event_names(builder, options, has_ibs_stalls);
     if let (Some(budget), SampleSource::Clock { .. }) = (options.budget, &options.source)
         && let Some(why) = Thin::unavailable()
     {

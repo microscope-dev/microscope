@@ -328,3 +328,67 @@ fn the_first_source_that_names_a_cache_wins() {
     );
     assert_eq!(resolve(None, None, None, None, false), None);
 }
+
+#[test]
+fn symbol_cache_round_trips_discards_corrupt_and_respects_permissions_and_cap() {
+    use std::collections::BTreeMap;
+
+    use crate::profiler::OwnedLine;
+    use crate::{CodeRole, ImageAddress};
+
+    let dir = ScratchDir::new("cache-symbols");
+    let cache = ImageCache::open(&dir.join("images"), DEFAULT_CAPACITY).unwrap();
+    let key = Key::of(&[b"lazy-symbols-v1", b"program"]);
+
+    assert!(cache.get_symbols(key).is_none());
+
+    let mut map = BTreeMap::new();
+    map.insert(
+        ImageAddress::new(0x1000),
+        vec![
+            OwnedLine::new(
+                Arc::from("inlined_fn"),
+                CodeRole::Wrapper,
+                Some("src/a.rs".to_owned()),
+                42,
+                7,
+                Some(("src/a.rs".to_owned(), 40)),
+            ),
+            OwnedLine::new(Arc::from("outer_fn"), CodeRole::Ordinary, None, 0, 0, None),
+        ],
+    );
+    map.insert(ImageAddress::new(0x2000), Vec::new());
+
+    cache.put_symbols(key, &map).unwrap();
+    assert_eq!(cache.get_symbols(key), Some(map.clone()));
+
+    // World/group-writable entries are ignored until rewritten with 0o600.
+    let path = cache.directory().join(format!("{key}.symbols"));
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o620)).unwrap();
+    assert!(cache.get_symbols(key).is_none());
+    cache.put_symbols(key, &map).unwrap();
+    assert_eq!(cache.get_symbols(key), Some(map));
+
+    // Bit-flip corruption is detected, discarded, and returns None.
+    let mut raw = std::fs::read(&path).unwrap();
+    let mid = raw.len() / 2;
+    raw[mid] ^= 0xff;
+    std::fs::write(&path, &raw).unwrap();
+    assert!(cache.get_symbols(key).is_none());
+    assert!(
+        !path.exists(),
+        "corrupt symbol cache file should be removed"
+    );
+
+    // merge_capped always retains fresh PCs and enforces MAX_CACHED_PCS.
+    let mut existing = BTreeMap::new();
+    for i in 0..symbols::MAX_CACHED_PCS as u64 {
+        existing.insert(ImageAddress::new(i), Vec::new());
+    }
+    let mut fresh = BTreeMap::new();
+    let hot = ImageAddress::new(u64::MAX - 1);
+    fresh.insert(hot, Vec::new());
+    let merged = symbols::merge_capped(existing, &fresh);
+    assert_eq!(merged.len(), symbols::MAX_CACHED_PCS);
+    assert!(merged.contains_key(&hot));
+}

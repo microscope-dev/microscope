@@ -73,6 +73,11 @@ pub struct Disassembly {
     pub unlined: Option<String>,
 
     pub inlined_into: Option<String>,
+
+    /// True when per-instruction self weights were redistributed using AMD IBS
+    /// tag-to-complete stall latency (`ibs-stalls`) scaled to the function's
+    /// true cycle count.
+    pub stall_weighted: bool,
 }
 
 impl Disassembly {
@@ -164,6 +169,20 @@ impl Profile {
         name: &str,
         syntax: AssemblySyntax,
     ) -> Result<Disassembly, String> {
+        self.disassemble_with_stalls(query, name, syntax, None)
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "resolves functions, aggregates primary and optional IBS stall weights, decodes instructions, and places source lines"
+    )]
+    pub fn disassemble_with_stalls(
+        &self,
+        query: &Query,
+        name: &str,
+        syntax: AssemblySyntax,
+        stall_event: Option<u32>,
+    ) -> Result<Disassembly, String> {
         let keys = self.keys(Granularity::Address);
         let capture = &self.capture;
 
@@ -233,13 +252,40 @@ impl Profile {
             weights.1 += total;
         }
 
-        let (module, addresses) = sampled
+        let (module, mut addresses) = sampled
             .into_iter()
             .max_by_key(|(_, addresses)| addresses.values().map(|(_, total)| total).sum::<u64>())
             .ok_or_else(|| self.no_code(name))?;
         if module == NONE {
             return Err(format!("{name}'s samples ran code outside every module"));
         }
+
+        let stall_weighted = stall_event.is_some_and(|stall_idx| {
+            let stall_query = Query {
+                event: Some(stall_idx),
+                ..selection(query)
+            };
+            let stall_costs = keys.functions(&stall_query);
+            let mut stall_by_addr: BTreeMap<u64, u64> = BTreeMap::new();
+            for cost in stall_costs.rows {
+                let KeyKind::Address { frame } = keys.kind(cost.key) else {
+                    continue;
+                };
+                if !physical_fn(frame).is_some_and(|outer| shown.contains(&outer)) {
+                    continue;
+                }
+                let Some(frame) = capture.frames.get(frame as usize) else {
+                    continue;
+                };
+                if frame.module.get() != module {
+                    continue;
+                }
+                if cost.own > 0 {
+                    *stall_by_addr.entry(frame.address.get()).or_default() += cost.own;
+                }
+            }
+            apply_stall_weights(&mut addresses, &stall_by_addr)
+        });
 
         let record = capture.modules.get(module as usize).ok_or_else(|| {
             format!("{name}'s samples name module {module}, which the profile lacks")
@@ -262,6 +308,7 @@ impl Profile {
         let mut code = decode(&file, path.clone(), addresses, syntax)?;
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
+        code.stall_weighted = stall_weighted;
         code.unlined = place_lines(&path, &bytes, &mut code).err();
         Ok(code)
     }
@@ -310,6 +357,66 @@ impl Profile {
             format!("no selected sample ran {name}'s code")
         }
     }
+}
+
+/// Redistributes per-address self (`own`) weights according to `stall_by_addr`
+/// while preserving the exact total self weight of the disassembled function
+/// (via largest-remainder apportionment) and keeping callee (`total - own`)
+/// weights intact.
+fn apply_stall_weights(
+    addresses: &mut BTreeMap<u64, (u64, u64)>,
+    stall_by_addr: &BTreeMap<u64, u64>,
+) -> bool {
+    let primary_own_sum: u64 = addresses
+        .values()
+        .fold(0u64, |acc, &(own, _)| acc.saturating_add(own));
+    let stall_sum: u128 = stall_by_addr.values().map(|&w| u128::from(w)).sum();
+    if primary_own_sum == 0 || stall_sum == 0 {
+        return false;
+    }
+
+    let primary_sum = u128::from(primary_own_sum);
+    let mut scaled: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut remainders: Vec<(u128, u64)> = Vec::with_capacity(stall_by_addr.len());
+    let mut allocated: u64 = 0;
+
+    for (&addr, &stall) in stall_by_addr {
+        let num = u128::from(stall).saturating_mul(primary_sum);
+        let floor = u64::try_from(num / stall_sum).unwrap_or(u64::MAX);
+        let rem = num % stall_sum;
+        scaled.insert(addr, floor);
+        remainders.push((rem, addr));
+        allocated = allocated.saturating_add(floor);
+    }
+
+    let mut leftover = primary_own_sum.saturating_sub(allocated);
+    if leftover > 0 {
+        remainders.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for &(_, addr) in &remainders {
+            if leftover == 0 {
+                break;
+            }
+            if let Some(entry) = scaled.get_mut(&addr) {
+                *entry = entry.saturating_add(1);
+                leftover -= 1;
+            }
+        }
+    }
+
+    for (&addr, &new_own) in &scaled {
+        let entry = addresses.entry(addr).or_default();
+        let callees = entry.1.saturating_sub(entry.0);
+        entry.0 = new_own;
+        entry.1 = new_own.saturating_add(callees);
+    }
+    for (&addr, entry) in addresses.iter_mut() {
+        if !scaled.contains_key(&addr) {
+            let callees = entry.1.saturating_sub(entry.0);
+            entry.0 = 0;
+            entry.1 = callees;
+        }
+    }
+    true
 }
 
 fn target_for_object(file: &object::File<'_>) -> TargetDescription {
@@ -437,6 +544,7 @@ fn decode(
             .collect(),
         unlined: None,
         inlined_into: None,
+        stall_weighted: false,
     })
 }
 
@@ -613,6 +721,7 @@ mod tests {
             unplaced: Vec::new(),
             unlined: None,
             inlined_into: None,
+            stall_weighted: false,
         };
 
         assert_eq!(
@@ -625,5 +734,37 @@ mod tests {
                 cost("h.h", 3, 2, 2),
             ]
         );
+    }
+
+    #[test]
+    fn stall_weighting_preserves_total_own_cycles_and_callee_weights() {
+        // Simulate AMD IBS on a cache-miss load + 4 nops + call instruction:
+        // Primary dispatch counts are spread across mov (200) and nops (800),
+        // while call has 100 own + 5000 callee cycles.
+        let mut addresses = BTreeMap::from([
+            (0x1000, (200, 200)),  // mov (stalling load)
+            (0x1004, (400, 400)),  // nop 1
+            (0x1005, (400, 400)),  // nop 2
+            (0x1006, (100, 5100)), // call (100 self + 5000 callees)
+        ]);
+        // IBS tag-to-complete stalls concentrate 99.9% on mov, 0 on nops, tiny on call.
+        let stalls = BTreeMap::from([(0x1000, 999_000), (0x1006, 1_000)]);
+
+        assert!(apply_stall_weights(&mut addresses, &stalls));
+        let sum_own: u64 = addresses.values().map(|&(own, _)| own).sum();
+        assert_eq!(sum_own, 1100, "function self cycles must be conserved");
+        assert_eq!(addresses[&0x1000], (1099, 1099));
+        assert_eq!(addresses[&0x1004], (0, 0));
+        assert_eq!(addresses[&0x1005], (0, 0));
+        assert_eq!(
+            addresses[&0x1006],
+            (1, 5001),
+            "callee cycles must remain intact"
+        );
+
+        // Empty stalls leaves primary weights untouched.
+        let mut unchanged = BTreeMap::from([(0x2000, (50, 50))]);
+        assert!(!apply_stall_weights(&mut unchanged, &BTreeMap::new()));
+        assert_eq!(unchanged[&0x2000], (50, 50));
     }
 }

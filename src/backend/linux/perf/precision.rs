@@ -181,6 +181,7 @@ pub fn candidates(
             let mut ibs_attr = attr;
             ibs_attr.kind = ibs.pmu_type;
             ibs_attr.config = 0;
+            ibs_attr.sample_type |= sys::sample::RAW;
             ibs_attr.flags &= !(sys::flag::PRECISE_IP_MASK | sys::flag::EXCLUDE_HV);
             if exclude_kernel && let Some((field, bit)) = ibs.swfilt {
                 ibs_attr.set_config_bit(field, bit);
@@ -308,6 +309,11 @@ mod tests {
         assert_eq!(precision, SamplingPrecision::AmdIbs);
         assert_eq!(ibs_attr.kind, 11);
         assert_eq!(ibs_attr.config, 0, "cnt_ctl must stay 0 to sample cycles");
+        assert_ne!(
+            ibs_attr.sample_type & sys::sample::RAW,
+            0,
+            "ibs_op must request PERF_SAMPLE_RAW for stall latency attribution"
+        );
         assert_eq!(
             ibs_attr.bp_len, 1,
             "swfilt config2:0 must be set in bp_len/config2"

@@ -52,6 +52,13 @@ pub mod pmu_keys {
 pub const NO_TASK: u32 = NONE;
 
 pub const NO_KEY: u32 = NONE;
+
+/// Derived event name for AMD IBS per-sample tag-to-complete stall latency
+/// (`IbsTagToRetCtr - IbsCompToRetCtr`).
+pub const IBS_STALLS_EVENT: &str = "ibs-stalls";
+
+/// Display unit for [`IBS_STALLS_EVENT`].
+pub const IBS_STALLS_UNIT: &str = "stall cycles";
 pub use crate::capture::records::MarkerKind;
 pub use crate::unwind::sample::CHAIN_LIMIT;
 pub use annotate::{CodeBlock, CodeLine, Disassembly, InstructionCost, LineCost, LineCosts};
@@ -766,16 +773,20 @@ impl Profile {
             .filter(|name| !name.is_empty())
             .enumerate()
             .map(|(idx, name)| {
-                let unit = ProfileEvent::from_name(name).map_or_else(
-                    || {
-                        if idx == 0 {
-                            self.setting("weight").unwrap_or("nanoseconds").to_owned()
-                        } else {
-                            name.to_owned()
-                        }
-                    },
-                    |event| event.unit().to_owned(),
-                );
+                let unit = if name == IBS_STALLS_EVENT {
+                    IBS_STALLS_UNIT.to_owned()
+                } else {
+                    ProfileEvent::from_name(name).map_or_else(
+                        || {
+                            if idx == 0 {
+                                self.setting("weight").unwrap_or("nanoseconds").to_owned()
+                            } else {
+                                name.to_owned()
+                            }
+                        },
+                        |event| event.unit().to_owned(),
+                    )
+                };
                 RecordedEventInfo {
                     index: u32::try_from(idx).unwrap_or(u32::MAX),
                     name: name.to_owned(),
@@ -885,7 +896,10 @@ impl Profile {
 
     #[must_use]
     pub fn samples(&self) -> usize {
-        self.capture.samples.len()
+        if self.capture.sample_events.is_empty() {
+            return self.capture.samples.len();
+        }
+        usize::try_from(self.event_totals(0).0).unwrap_or(usize::MAX)
     }
 
     #[must_use]
