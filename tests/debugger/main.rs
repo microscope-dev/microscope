@@ -488,3 +488,12 @@ fn wait_for_zombie(process: ProcessId) {
         })
     });
 }
+mod breakpoint_states;
+mod catchpoints;
+mod disassembly;
+mod frames;
+mod hit_counts;
+mod post_mortem;
+mod symbols;
+mod watch_conditions;
+mod watchpoints;

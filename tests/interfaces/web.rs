@@ -1,7 +1,7 @@
 //! `microscope web` end to end: the real binary, real fixtures, and a
 //! WebSocket client that speaks to it the way the page does.
 
-mod support;
+use crate::support;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, BufReader};

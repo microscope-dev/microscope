@@ -1,6 +1,6 @@
-#[path = "../crates/microscope-cli/src/cli/profile/json.rs"]
+#[path = "../../crates/microscope-cli/src/cli/profile/json.rs"]
 mod json;
-#[path = "../crates/microscope-cli/src/cli/profile/report.rs"]
+#[path = "../../crates/microscope-cli/src/cli/profile/report.rs"]
 mod report;
 
 use microscope::profiler::{Granularity, Look, Profile, Source, SourceFrame};

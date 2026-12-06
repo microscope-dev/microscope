@@ -5,11 +5,8 @@ nextest-version = "0.9.150"
 slow-timeout = { period = "30s", terminate-after = 4 }
 
 
-
-
-
 [[profile.default.overrides]]
-filter = 'binary(disassembly) | binary(symbols) | binary(frames) | binary(tokio)'
+filter = '(binary(debugger) & test(/^(disassembly|symbols|frames)::/)) | binary(tokio)'
 priority = 50
 
 
@@ -25,29 +22,19 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 slow-timeout = { period = "60s", terminate-after = 1440 }
 
 
-
 [test-groups]
 bpf-profiles = { max-threads = 1 }
 
 
-
-
-
 [[profile.default.overrides]]
-filter = 'binary(profiler_kernel) | (test(/(^|::)bpf::/) & (binary(node) | (binary(python) & test(/^profile::/))))'
+filter = '(binary(profiler) & test(/^profiler_kernel::/)) | (test(/(^|::)bpf::/) & (binary(node) | (binary(python) & test(/^profile::/))))'
 test-group = 'bpf-profiles'
 
 
-
-
-
 [[profile.default.overrides]]
-filter = '(binary(profiler) & test(/^(maximum_rate_keeps_at_least_99_percent_of_a_short_rust_burst|a_rolling_window_saves_on_a_trigger_and_keeps_only_its_last_span|segments_tile_a_recording_and_read_back_as_one|.*_save_asked_for_at_once_.*)$/)) | (package(microscope-engine) & test(/^backend::linux::perf::tests::(a_reader_(that_falls_behind|far_behind)|a_waiting_processor_wakes)/)) | (binary(syscalls) & test(=bpf::a_burst_of_copied_stacks_loses_no_calls))'
+filter = '(binary(profiler) & test(/^sampling::(maximum_rate_keeps_at_least_99_percent_of_a_short_rust_burst|a_rolling_window_saves_on_a_trigger_and_keeps_only_its_last_span|segments_tile_a_recording_and_read_back_as_one|.*_save_asked_for_at_once_.*)$/)) | (package(microscope-engine) & test(/^backend::linux::perf::tests::(a_reader_(that_falls_behind|far_behind)|a_waiting_processor_wakes)/)) | (binary(profiler) & test(=syscalls::bpf::a_burst_of_copied_stacks_loses_no_calls))'
 threads-required = 'num-test-threads'
 priority = 100
-
-
-
 
 
 [test-groups.node-recordings]
@@ -59,16 +46,12 @@ test-group = 'node-recordings'
 priority = 90
 
 
-
-
 [test-groups.bpf-recordings]
 max-threads = 8
 
 [[profile.default.overrides]]
-filter = 'binary(syscalls) & test(/^bpf::/)'
+filter = 'binary(profiler) & test(/^syscalls::bpf::/)'
 test-group = 'bpf-recordings'
-
-
 
 
 [test-groups.python-snapshots]

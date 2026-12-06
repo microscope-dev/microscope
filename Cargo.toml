@@ -95,6 +95,7 @@ twox-hash = { version = "2.1", default-features = false, features = ["std", "xxh
 [dev-dependencies]
 anstyle = "1.0"
 anstyle-query = "1.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.22"
 expectrl = "0.9"
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
@@ -103,6 +104,7 @@ getrandom = "0.3"
 jsonschema = { version = "0.58", default-features = false }
 microscope-data = { path = "crates/microscope-data", features = ["testing"] }
 microscope-test-strategies = { path = "crates/microscope-test-strategies" }
+mimalloc = { version = "0.1", default-features = false }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"
 regex = "1.13"
@@ -115,6 +117,7 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 zstd = "0.14"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+iced-x86 = { version = "1.21", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 

@@ -1,4 +1,4 @@
-mod support;
+use crate::support;
 
 use std::fmt::Write as _;
 use std::fs;

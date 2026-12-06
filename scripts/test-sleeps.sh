@@ -55,7 +55,7 @@ settle   crates/microscope-engine/src/backend/linux/tracer.rs                  t
 poll     crates/microscope-engine/src/profiler/collector.rs                    std::thread::sleep(std::time::Duration::from_millis(1));
 poll     crates/microscope-engine/src/profiler/session.rs                      std::thread::sleep(Duration::from_micros(100));
 workload crates/microscope-engine/src/profiler/session.rs                      std::thread::sleep(Duration::from_millis(30));
-poll     tests/agent.rs                               std::thread::sleep(Duration::from_millis(50));
+poll     tests/profiler/agent.rs                               std::thread::sleep(Duration::from_millis(50));
 poll     tests/debugger/group.rs                      std::thread::sleep(Duration::from_millis(1));
 poll     tests/debugger/group.rs                      tokio::time::sleep(Duration::from_millis(1)).await;
 workload tests/fixtures/c/kvstore.c                   nanosleep(&pause, NULL);
@@ -115,9 +115,9 @@ poll     tests/python/session.rs                      tokio::time::sleep(Duratio
 poll     tests/python/session.rs                      tokio::time::sleep(Duration::from_millis(20)).await;
 poll     tests/support/mod.rs                         std::thread::sleep(Duration::from_millis(1));
 poll     tests/support/mod.rs                         tokio::time::sleep(Duration::from_millis(1)).await;
-poll     tests/syscalls.rs                            std::thread::sleep(Duration::from_millis(10));
-workload tests/syscalls.rs                            std::thread::sleep(Duration::from_millis(200));
-workload tests/syscalls.rs                            std::thread::sleep(Duration::from_millis(250));
+poll     tests/profiler/syscalls.rs                            std::thread::sleep(Duration::from_millis(10));
+workload tests/profiler/syscalls.rs                            std::thread::sleep(Duration::from_millis(200));
+workload tests/profiler/syscalls.rs                            std::thread::sleep(Duration::from_millis(250));
 poll     tests/tokio/soak.rs                          tokio::time::sleep(Duration::from_millis(5)).await;
 LIST
 

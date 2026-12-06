@@ -773,10 +773,106 @@ dependencies = [
 name = "microscope"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "clap",
+ "microscope-agent",
+ "microscope-cli",
+ "microscope-data",
+ "microscope-engine",
+ "microscope-probes",
+ "ring",
+ "serde",
+ "serde_json",
+ "twox-hash",
+]
+
+[[package]]
+name = "microscope-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "clap",
+ "getrandom 0.3.4",
+ "microscope-data",
+ "microscope-engine",
+ "nix",
+ "object",
+ "ring",
+ "rustix",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "toml",
+ "tungstenite",
+ "twox-hash",
+ "ureq",
+ "zstd",
+]
+
+[[package]]
+name = "microscope-cli"
+version = "0.1.0"
+dependencies = [
  "anstyle",
  "anstyle-query",
  "anyhow",
  "axum",
+ "base64 0.22.1",
+ "clap",
+ "flate2",
+ "foldhash 0.2.0",
+ "getrandom 0.3.4",
+ "microscope-agent",
+ "microscope-data",
+ "microscope-engine",
+ "microscope-probes",
+ "nix",
+ "regex",
+ "ring",
+ "rustix",
+ "rustyline",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "thiserror",
+ "tokio",
+ "toml",
+ "ureq",
+]
+
+[[package]]
+name = "microscope-data"
+version = "0.1.0"
+dependencies = [
+ "cpp_demangle",
+ "flate2",
+ "foldhash 0.2.0",
+ "gimli",
+ "memchr",
+ "microscope-probes",
+ "nix",
+ "object",
+ "rayon",
+ "regex",
+ "ring",
+ "rustc-demangle",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "twox-hash",
+ "zerocopy",
+ "zstd",
+]
+
+[[package]]
+name = "microscope-engine"
+version = "0.1.0"
+dependencies = [
+ "anstyle",
+ "anstyle-query",
+ "anyhow",
  "aya",
  "aya-obj",
  "base64 0.22.1",
@@ -802,7 +898,6 @@ dependencies = [
  "rustc-demangle",
  "rustc_apfloat",
  "rustix",
- "rustyline",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -813,31 +908,6 @@ dependencies = [
  "twox-hash",
  "ureq",
  "wasmi",
- "zerocopy",
- "zstd",
-]
-
-[[package]]
-name = "microscope-data"
-version = "0.1.0"
-dependencies = [
- "cpp_demangle",
- "flate2",
- "foldhash 0.2.0",
- "gimli",
- "memchr",
- "microscope-probes",
- "nix",
- "object",
- "rayon",
- "regex",
- "ring",
- "rustc-demangle",
- "ruzstd",
- "serde",
- "serde_json",
- "thiserror",
- "twox-hash",
  "zerocopy",
  "zstd",
 ]
