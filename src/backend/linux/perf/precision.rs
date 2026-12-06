@@ -1,0 +1,392 @@
+//! Sampling precision types and kernel PMU negotiation (`ibs_op`, `precise_ip`).
+//!
+//! Probes the highest supported sampling precision for hardware PMU events on
+//! Linux — AMD `ibs_op` (when exposed and permitted with `swfilt` for user-only
+//! filtering) and descending `precise_ip` (`3 -> 2 -> 1 -> 0`) — while keeping
+//! invalid precision levels unrepresentable.
+
+use nix::libc;
+
+use super::sys;
+
+/// Hardware `perf_event_attr.precise_ip` level (`1..=3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PreciseLevel {
+    /// `precise_ip = 1`: constant skid.
+    One,
+    /// `precise_ip = 2`: requested zero skid.
+    Two,
+    /// `precise_ip = 3`: required zero skid (or zero-skid PEBS).
+    Three,
+}
+
+impl PreciseLevel {
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        match self {
+            Self::One => 1,
+            Self::Two => 2,
+            Self::Three => 3,
+        }
+    }
+}
+
+/// Achieved sampling precision for a perf event stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SamplingPrecision {
+    /// Hardware PMU or generic software sampling with `precise_ip = 0` (skid possible).
+    Imprecise,
+    /// Software timer interrupt (`cpu-clock` / `task-clock`), not hardware stall attribution.
+    SoftwareClock,
+    /// Hardware precise sampling via `perf_event_attr.precise_ip` (`1..=3`).
+    PreciseIp(PreciseLevel),
+    /// AMD Instruction-Based Sampling (`ibs_op`) for cycles.
+    AmdIbs,
+    /// Exact instrumentation (e.g. hardware breakpoints or off-CPU waits).
+    Exact,
+}
+
+impl SamplingPrecision {
+    #[must_use]
+    pub const fn as_setting(self) -> &'static str {
+        match self {
+            Self::Imprecise => "imprecise",
+            Self::SoftwareClock => "software-clock",
+            Self::PreciseIp(PreciseLevel::One) => "precise_ip=1",
+            Self::PreciseIp(PreciseLevel::Two) => "precise_ip=2",
+            Self::PreciseIp(PreciseLevel::Three) => "precise_ip=3",
+            Self::AmdIbs => "amd-ibs",
+            Self::Exact => "exact",
+        }
+    }
+
+    #[must_use]
+    pub fn parse_setting(value: &str) -> Option<Self> {
+        match value.trim() {
+            "imprecise" => Some(Self::Imprecise),
+            "software-clock" => Some(Self::SoftwareClock),
+            "precise_ip=1" => Some(Self::PreciseIp(PreciseLevel::One)),
+            "precise_ip=2" => Some(Self::PreciseIp(PreciseLevel::Two)),
+            "precise_ip=3" => Some(Self::PreciseIp(PreciseLevel::Three)),
+            "amd-ibs" => Some(Self::AmdIbs),
+            "exact" => Some(Self::Exact),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for SamplingPrecision {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_setting())
+    }
+}
+
+impl std::str::FromStr for SamplingPrecision {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse_setting(s).ok_or(())
+    }
+}
+
+/// Which `perf_event_attr` config word a sysfs `format/*` entry targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigField {
+    Config,
+    Config1,
+    Config2,
+}
+
+/// Parsed AMD `ibs_op` PMU metadata from `/sys/bus/event_source/devices/ibs_op/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IbsOpConfig {
+    pub pmu_type: u32,
+    pub swfilt: Option<(ConfigField, u32)>,
+}
+
+/// Parses a sysfs PMU format bit specification like `config:19`, `config1:0-11`, or `config2:0`.
+#[must_use]
+pub fn parse_format_bit(text: &str) -> Option<(ConfigField, u32)> {
+    let trimmed = text.trim();
+    let (field, rest) = if let Some(rest) = trimmed.strip_prefix("config:") {
+        (ConfigField::Config, rest)
+    } else if let Some(rest) = trimmed.strip_prefix("config1:") {
+        (ConfigField::Config1, rest)
+    } else {
+        (ConfigField::Config2, trimmed.strip_prefix("config2:")?)
+    };
+    let bit = rest.split('-').next()?.parse::<u32>().ok()?;
+    (bit < 64).then_some((field, bit))
+}
+
+/// Reads `/sys/bus/event_source/devices/ibs_op/` if exposed by the kernel.
+#[must_use]
+pub fn detect_ibs_op() -> Option<IbsOpConfig> {
+    let pmu_type = std::fs::read_to_string("/sys/bus/event_source/devices/ibs_op/type")
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()?;
+    let swfilt = std::fs::read_to_string("/sys/bus/event_source/devices/ibs_op/format/swfilt")
+        .ok()
+        .and_then(|text| parse_format_bit(&text));
+    Some(IbsOpConfig { pmu_type, swfilt })
+}
+
+/// Returns true when a `perf_event_open` error indicates an unsupported or busy
+/// precision level that should step down to a lower precision candidate.
+#[must_use]
+pub fn is_fallback_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EOPNOTSUPP | libc::EINVAL | libc::ENOENT | libc::EBUSY | libc::EACCES)
+    )
+}
+
+/// Builds the ordered precision candidate list (highest precision first, ending
+/// with the baseline imprecise/software/exact attr) for `attr`.
+#[must_use]
+pub fn candidates(
+    attr: sys::Attr,
+    ibs: Option<IbsOpConfig>,
+) -> Vec<(sys::Attr, SamplingPrecision)> {
+    if attr.kind == sys::TYPE_BREAKPOINT {
+        return vec![(attr, SamplingPrecision::Exact)];
+    }
+    if attr.kind == sys::TYPE_SOFTWARE {
+        let precision = if attr.config == sys::COUNT_SW_CPU_CLOCK {
+            SamplingPrecision::SoftwareClock
+        } else {
+            SamplingPrecision::Imprecise
+        };
+        return vec![(attr, precision)];
+    }
+    if attr.kind != sys::TYPE_HARDWARE && attr.kind != sys::TYPE_RAW {
+        return vec![(attr, SamplingPrecision::Imprecise)];
+    }
+
+    let mut list = Vec::with_capacity(5);
+
+    // On AMD CPUs with `ibs_op` exposed, try IBS Op for `cycles` (`config = 0`
+    // counts cycles; setting `cnt_ctl` would count dispatched micro-ops instead).
+    // IBS refuses `EXCLUDE_HV`, and rejects `EXCLUDE_KERNEL` unless `swfilt`
+    // (typically `config2:0`) is set.
+    if attr.kind == sys::TYPE_HARDWARE
+        && attr.config == sys::COUNT_HW_CPU_CYCLES
+        && let Some(ibs) = ibs
+    {
+        let exclude_kernel = (attr.flags & sys::flag::EXCLUDE_KERNEL) != 0;
+        let can_filter = !exclude_kernel || ibs.swfilt.is_some();
+        if can_filter {
+            let mut ibs_attr = attr;
+            ibs_attr.kind = ibs.pmu_type;
+            ibs_attr.config = 0;
+            ibs_attr.flags &= !(sys::flag::PRECISE_IP_MASK | sys::flag::EXCLUDE_HV);
+            if exclude_kernel && let Some((field, bit)) = ibs.swfilt {
+                ibs_attr.set_config_bit(field, bit);
+            }
+            list.push((ibs_attr, SamplingPrecision::AmdIbs));
+        }
+    }
+
+    for level in [PreciseLevel::Three, PreciseLevel::Two, PreciseLevel::One] {
+        let mut candidate = attr;
+        candidate.flags = (candidate.flags & !sys::flag::PRECISE_IP_MASK)
+            | (level.raw() << sys::flag::PRECISE_IP_SHIFT);
+        list.push((candidate, SamplingPrecision::PreciseIp(level)));
+    }
+
+    list.push((attr, SamplingPrecision::Imprecise));
+    list
+}
+
+/// Probes `candidates` against a single CPU to find the starting index of the
+/// highest supported precision level, returning all remaining candidates from
+/// that point down so multi-CPU ring opening can still step down if another
+/// CPU (e.g., hybrid Intel E-core) refuses the probed level.
+pub fn probe_candidates_with<F>(
+    all: Vec<(sys::Attr, SamplingPrecision)>,
+    mut probe: F,
+) -> Vec<(sys::Attr, SamplingPrecision)>
+where
+    F: FnMut(&sys::Attr) -> std::io::Result<()>,
+{
+    if all.len() <= 1 {
+        return all;
+    }
+
+    for (index, &(candidate, precision)) in all.iter().enumerate() {
+        if index + 1 == all.len() {
+            return vec![(candidate, precision)];
+        }
+        match probe(&candidate) {
+            Ok(()) => return all.into_iter().skip(index).collect(),
+            Err(error) if is_fallback_error(&error) => {}
+            Err(_) => {
+                // Non-precision error (e.g. ESRCH/EPERM on the task): return
+                // only the baseline candidate so the caller surfaces the error.
+                return all.into_iter().last().into_iter().collect();
+            }
+        }
+    }
+    all
+}
+
+/// Probes precision candidates for `attr` on `first_cpu`, returning candidates
+/// from the highest probed precision down to the baseline.
+pub fn probe_candidates(
+    attr: sys::Attr,
+    pid: i32,
+    first_cpu: Option<u32>,
+) -> Vec<(sys::Attr, SamplingPrecision)> {
+    let all = candidates(attr, detect_ibs_op());
+    let Some(cpu) = first_cpu.and_then(|c| i32::try_from(c).ok()) else {
+        return all.into_iter().last().into_iter().collect();
+    };
+    probe_candidates_with(all, |candidate| sys::open(candidate, pid, cpu).map(|_| ()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_sysfs_format_bits_across_config_words() {
+        assert_eq!(
+            parse_format_bit("config:19\n"),
+            Some((ConfigField::Config, 19))
+        );
+        assert_eq!(
+            parse_format_bit("config1:0-11"),
+            Some((ConfigField::Config1, 0))
+        );
+        assert_eq!(
+            parse_format_bit("config2:0\n"),
+            Some((ConfigField::Config2, 0))
+        );
+        assert_eq!(parse_format_bit("config2:64"), None);
+        assert_eq!(parse_format_bit("other:0"), None);
+        assert_eq!(parse_format_bit(""), None);
+    }
+
+    #[test]
+    fn sampling_precision_round_trips_setting_strings() {
+        let all = [
+            SamplingPrecision::Imprecise,
+            SamplingPrecision::SoftwareClock,
+            SamplingPrecision::PreciseIp(PreciseLevel::One),
+            SamplingPrecision::PreciseIp(PreciseLevel::Two),
+            SamplingPrecision::PreciseIp(PreciseLevel::Three),
+            SamplingPrecision::AmdIbs,
+            SamplingPrecision::Exact,
+        ];
+        for precision in all {
+            let text = precision.as_setting();
+            assert_eq!(SamplingPrecision::parse_setting(text), Some(precision));
+            assert_eq!(text.parse::<SamplingPrecision>(), Ok(precision));
+            assert_eq!(precision.to_string(), text);
+        }
+        assert_eq!(SamplingPrecision::parse_setting("precise_ip=0"), None);
+        assert_eq!(SamplingPrecision::parse_setting("unknown"), None);
+    }
+
+    #[test]
+    fn ibs_candidate_uses_config2_swfilt_clears_exclude_hv_and_keeps_cycles_config_zero() {
+        let base = sys::Attr {
+            kind: sys::TYPE_HARDWARE,
+            config: sys::COUNT_HW_CPU_CYCLES,
+            flags: sys::flag::EXCLUDE_KERNEL | sys::flag::EXCLUDE_HV,
+            ..sys::Attr::default()
+        };
+        let ibs = IbsOpConfig {
+            pmu_type: 11,
+            swfilt: Some((ConfigField::Config2, 0)),
+        };
+        let list = candidates(base, Some(ibs));
+        assert_eq!(list.len(), 5);
+        let &(ibs_attr, precision) = list.first().expect("ibs candidate");
+        assert_eq!(precision, SamplingPrecision::AmdIbs);
+        assert_eq!(ibs_attr.kind, 11);
+        assert_eq!(ibs_attr.config, 0, "cnt_ctl must stay 0 to sample cycles");
+        assert_eq!(
+            ibs_attr.bp_len, 1,
+            "swfilt config2:0 must be set in bp_len/config2"
+        );
+        assert_eq!(ibs_attr.flags & sys::flag::EXCLUDE_HV, 0);
+        assert_ne!(ibs_attr.flags & sys::flag::EXCLUDE_KERNEL, 0);
+
+        // Without swfilt, EXCLUDE_KERNEL skips IBS entirely.
+        let no_swfilt = IbsOpConfig {
+            pmu_type: 11,
+            swfilt: None,
+        };
+        let list_no_swfilt = candidates(base, Some(no_swfilt));
+        assert_eq!(list_no_swfilt.len(), 4);
+        assert_eq!(
+            list_no_swfilt.first().map(|(_, p)| *p),
+            Some(SamplingPrecision::PreciseIp(PreciseLevel::Three))
+        );
+    }
+
+    #[test]
+    fn probe_descends_through_fallback_errors_and_handles_software_and_breakpoints() {
+        let base = sys::Attr {
+            kind: sys::TYPE_HARDWARE,
+            config: sys::COUNT_HW_CPU_CYCLES,
+            ..sys::Attr::default()
+        };
+        let ibs = IbsOpConfig {
+            pmu_type: 11,
+            swfilt: Some((ConfigField::Config2, 0)),
+        };
+        let list = candidates(base, Some(ibs));
+
+        let mut seen = Vec::new();
+        let kept = probe_candidates_with(list, |attr| {
+            let level = (attr.flags & sys::flag::PRECISE_IP_MASK) >> sys::flag::PRECISE_IP_SHIFT;
+            seen.push((attr.kind, level));
+            if attr.kind == sys::TYPE_HARDWARE && level == 2 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP))
+            }
+        });
+        assert_eq!(
+            seen,
+            vec![(11, 0), (sys::TYPE_HARDWARE, 3), (sys::TYPE_HARDWARE, 2)]
+        );
+        assert_eq!(
+            kept.iter().map(|(_, p)| *p).collect::<Vec<_>>(),
+            vec![
+                SamplingPrecision::PreciseIp(PreciseLevel::Two),
+                SamplingPrecision::PreciseIp(PreciseLevel::One),
+                SamplingPrecision::Imprecise,
+            ]
+        );
+
+        let clock = sys::Attr {
+            kind: sys::TYPE_SOFTWARE,
+            config: sys::COUNT_SW_CPU_CLOCK,
+            ..sys::Attr::default()
+        };
+        assert_eq!(
+            candidates(clock, None)
+                .iter()
+                .map(|(_, p)| *p)
+                .collect::<Vec<_>>(),
+            vec![SamplingPrecision::SoftwareClock]
+        );
+
+        let bp = sys::Attr {
+            kind: sys::TYPE_BREAKPOINT,
+            ..sys::Attr::default()
+        };
+        assert_eq!(
+            candidates(bp, None)
+                .iter()
+                .map(|(_, p)| *p)
+                .collect::<Vec<_>>(),
+            vec![SamplingPrecision::Exact]
+        );
+    }
+}

@@ -68,7 +68,89 @@ pub struct Save<'a> {
     pub to: &'a mut dyn FnMut(Profile),
 }
 
-fn ready(command: &mut Command, options: &RecordOptions, processor: &mut record::Processor) {
+fn record_precisions(
+    builder: &mut crate::capture::CaptureBuilder,
+    precisions: &[perf::SamplingPrecision],
+) {
+    for (index, precision) in precisions.iter().enumerate() {
+        if index == 0 {
+            builder.setting("precision", precision.as_setting());
+        } else {
+            builder.setting(&format!("precision {index}"), precision.as_setting());
+        }
+    }
+}
+
+struct JitDumpDir {
+    path: PathBuf,
+}
+
+impl JitDumpDir {
+    fn create() -> Option<Self> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let pid = std::process::id();
+        let seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("microscope-jitdump-{pid}-{seq}"));
+        std::fs::DirBuilder::new().mode(0o700).create(&path).ok()?;
+        Some(Self { path })
+    }
+}
+
+impl Drop for JitDumpDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn is_jsc_program_name(program: &std::ffi::OsStr) -> bool {
+    let Some(name) = Path::new(program).file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower == "bun"
+        || lower == "bunx"
+        || lower == "jsc"
+        || lower.starts_with("bun-")
+        || lower.starts_with("jsc-")
+}
+
+fn is_jsc_command(command: &Command) -> bool {
+    if is_jsc_program_name(command.get_program()) {
+        return true;
+    }
+    let Some(wrapper) = Path::new(command.get_program())
+        .file_name()
+        .and_then(|s| s.to_str())
+    else {
+        return false;
+    };
+    if !matches!(
+        wrapper,
+        "taskset" | "env" | "nice" | "ionice" | "numactl" | "timeout" | "stdbuf" | "chrt"
+    ) {
+        return false;
+    }
+    command.get_args().any(is_jsc_program_name)
+}
+
+fn command_or_env_has(command: &Command, key: &str) -> bool {
+    let key_os = std::ffi::OsStr::new(key);
+    for (k, v) in command.get_envs() {
+        if k == key_os {
+            return v.is_some();
+        }
+    }
+    std::env::var_os(key_os).is_some()
+}
+
+fn ready(
+    command: &mut Command,
+    options: &RecordOptions,
+    processor: &mut record::Processor,
+) -> Option<JitDumpDir> {
     if options.probes == ProbeSelection::All {
         command.env(
             microscope_probes::abi::RECORDER,
@@ -80,6 +162,28 @@ fn ready(command: &mut Command, options: &RecordOptions, processor: &mut record:
     processor
         .builder()
         .setting(super::ARGUMENTS, &super::encode_arguments(arguments));
+
+    let jsc_env_keys = [
+        "BUN_JSC_useJITDump",
+        "JSC_useJITDump",
+        "BUN_JSC_jitDumpDirectory",
+        "JSC_jitDumpDirectory",
+    ];
+    if is_jsc_command(command)
+        && !jsc_env_keys
+            .iter()
+            .any(|key| command_or_env_has(command, key))
+        && let Some(dir) = JitDumpDir::create()
+    {
+        command
+            .env("BUN_JSC_useJITDump", "1")
+            .env("BUN_JSC_jitDumpDirectory", &dir.path)
+            .env("JSC_useJITDump", "1")
+            .env("JSC_jitDumpDirectory", &dir.path);
+        return Some(dir);
+    }
+
+    None
 }
 
 #[expect(
@@ -99,10 +203,12 @@ pub fn record_watched(
 
     let watched = watch.every != Duration::MAX;
     let mut processor = processor(&options, breakpoint, !watched);
-    ready(&mut command, &options, &mut processor);
+    let _jitdump_dir = ready(&mut command, &options, &mut processor);
     let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, None, options.stack);
+    let extra_sources = extra_perf_sources(&options);
     let events = perf::EventOptions {
         source,
+        extra_sources,
         stack_bytes,
         kernel: options.kernel_stacks,
         ring_pages: options.ring_pages,
@@ -123,8 +229,12 @@ pub fn record_watched(
     let mut thin = None;
     let mut refused = None;
     let mut pmu = perf::PmuCounters::default();
+    let exclude_kernel = !options.kernel_stacks;
+    let topdown = options.topdown;
     let launched = perf::launch(command, &events, &launch, |pid, events| {
-        pmu = perf::PmuCounters::open_opportunistic(pid, true);
+        processor.register_event_ids(events.event_ids());
+        record_precisions(processor.builder(), events.precisions());
+        pmu = perf::PmuCounters::open_opportunistic(pid, true, exclude_kernel, topdown);
         match Walker::beside(events, &mut processor, &options, &mut unwalked) {
             Ok(attached) => {
                 walker = attached.map(|mut attached| {
@@ -166,6 +276,7 @@ pub fn record_watched(
         options.walk = Walk::Unable(why);
     }
     let options = &options;
+    processor.root_pid(Pid::new(pid));
 
     settings(
         &mut processor,
@@ -219,17 +330,7 @@ pub fn record_watched(
     }
     record!("record: the program ended: {status}");
     processor.exited(Pid::new(pid));
-    let (pmu_cycles, pmu_instructions) = pmu.read();
-    if let Some(cycles) = pmu_cycles {
-        processor
-            .builder()
-            .setting("pmu cycles", &cycles.to_string());
-    }
-    if let Some(instructions) = pmu_instructions {
-        processor
-            .builder()
-            .setting("pmu instructions", &instructions.to_string());
-    }
+    record_pmu_counts(processor.builder(), &pmu.read());
     let mut capture = processor.finish();
 
     if let Some(syscalls) = syscalls {
@@ -255,6 +356,7 @@ fn launch_options(options: &RecordOptions, fixed: bool) -> perf::LaunchOptions {
                 options.syscalls.single_fd(),
             )
         }),
+        cpus: options.cpus.clone(),
     }
 }
 
@@ -272,8 +374,10 @@ pub fn record_attached(
     let watched = watch.every != Duration::MAX;
     let mut processor = processor(&options, breakpoint, !watched);
     let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, Some(pid), options.stack);
+    let extra_sources = extra_perf_sources(&options);
     let events = perf::EventOptions {
         source,
+        extra_sources,
         stack_bytes,
         kernel: options.kernel_stacks,
         ring_pages: options.ring_pages,
@@ -288,6 +392,9 @@ pub fn record_attached(
 
     let held = options.kernel_stacks || options.walk.tried();
     let perf::Attached { events, process } = perf::attach(pid, &events, options.max_events, held)?;
+    processor.register_event_ids(events.event_ids());
+    record_precisions(processor.builder(), events.precisions());
+    let pmu = perf::PmuCounters::open_for_process(pid, !options.kernel_stacks, options.topdown);
     let mut unwalked = None;
     let mut walker = Walker::beside(&events, &mut processor, &options, &mut unwalked)?;
     if let Some(why) = unwalked {
@@ -340,11 +447,13 @@ pub fn record_attached(
         );
     });
     processor.collection_cpu(events.reader_cpu());
+    pmu.disable();
 
     record!("record: detached from {pid}, stopped {stopped}");
     if !stopped {
         processor.exited(Pid::new(pid));
     }
+    record_pmu_counts(processor.builder(), &pmu.read());
 
     let mut capture = processor.finish();
     if let Some(syscalls) = syscalls {
@@ -408,8 +517,10 @@ fn record_attached_many_mode(
             stack_copy_desc = desc;
         }
     }
+    let extra_sources = extra_perf_sources(&options);
     let events = perf::EventOptions {
         source,
+        extra_sources,
         stack_bytes,
         kernel: options.kernel_stacks,
         ring_pages: options.ring_pages,
@@ -425,6 +536,8 @@ fn record_attached_many_mode(
     let held = options.kernel_stacks || options.walk.tried();
     let perf::AttachedMany { mut events, wake } =
         perf::attach_many(pids, follow_descendants, &events, options.max_events, held)?;
+    processor.register_event_ids(events.event_ids());
+    record_precisions(processor.builder(), events.precisions());
     if let Some(limit) = options.max_queue_bytes {
         events.set_queue_bytes(limit);
     }
@@ -793,6 +906,16 @@ fn settings(
     for (key, value) in options.syscalls.settings() {
         builder.setting(key, &value);
     }
+    if !options.extra_events.is_empty() {
+        let primary = match &options.source {
+            SampleSource::Clock { .. } => "cpu-clock",
+            SampleSource::Event { event, .. } => event.name(),
+            SampleSource::Function { .. } => "function",
+        };
+        let mut names = vec![primary];
+        names.extend(options.extra_events.iter().map(|ev| ev.name()));
+        builder.setting("events", &names.join(","));
+    }
     if let (Some(budget), SampleSource::Clock { .. }) = (options.budget, &options.source)
         && let Some(why) = Thin::unavailable()
     {
@@ -809,11 +932,15 @@ fn settings(
         builder.setting(
             "ring warning",
             &format!(
-                "perf rings shrank from {} to {ring_pages} pages per CPU ({} KiB); raise ulimit -l or kernel.perf_event_mlock_kb, or pin single-threaded targets with taskset -c",
+                "perf rings shrank from {} to {ring_pages} pages per CPU ({} KiB); raise ulimit -l or kernel.perf_event_mlock_kb, or pin single-threaded targets with --cpu",
                 options.ring_pages.next_power_of_two(),
                 ring_pages * perf::sys::page_size() / 1024,
             ),
         );
+    }
+
+    if let Some(cpus) = &options.cpus {
+        builder.setting("cpus", &cpus.to_string());
     }
 
     for (key, value) in [
@@ -896,8 +1023,45 @@ fn interpreted_frames(options: &RecordOptions, program: &Path) -> String {
     }
 }
 
+/// Advisory note emitted while resolving recording options.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RecordNote {
+    /// Default unprivileged recording turned syscalls off without BPF privileges.
+    SyscallsUnavailable { why: String },
+    /// Syscalls could not run alongside stopping snapshots without BPF privileges.
+    SyscallsBesideSnapshots { why: String },
+    /// Syscalls fell back to ptrace because `--allow-stopping` was enabled.
+    SyscallsPtrace { why: String },
+}
+
+impl RecordNote {
+    #[must_use]
+    pub const fn is_unprivileged_default_fallback(&self) -> bool {
+        matches!(self, Self::SyscallsUnavailable { .. })
+    }
+}
+
+impl std::fmt::Display for RecordNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SyscallsUnavailable { why } => write!(
+                f,
+                "system calls not recorded ({why}); use --allow-stopping or --syscalls off"
+            ),
+            Self::SyscallsBesideSnapshots { why } => write!(
+                f,
+                "system calls not recorded ({why}); use --syscalls off to silence"
+            ),
+            Self::SyscallsPtrace { why } => write!(
+                f,
+                "system calls are traced with ptrace, which stops the program at each call: {why}"
+            ),
+        }
+    }
+}
+
 impl RecordOptions {
-    pub fn resolve(&mut self) -> Result<Vec<String>, RecordError> {
+    pub fn resolve(&mut self) -> Result<Vec<RecordNote>, RecordError> {
         let mut notes = Vec::new();
         let untraceable = self.snapshots_stop()
             && !matches!(
@@ -916,9 +1080,9 @@ impl RecordOptions {
             }
             self.syscalls.level = SyscallLevel::Off;
             self.syscalls.unavailable = Some(why.to_owned());
-            notes.push(format!(
-                "system calls not recorded: {why}; --syscalls off silences this"
-            ));
+            notes.push(RecordNote::SyscallsBesideSnapshots {
+                why: why.to_owned(),
+            });
         } else if let Some(note) = self
             .syscalls
             .resolve(self.stopping)
@@ -1811,6 +1975,101 @@ fn percent(share: f64) -> String {
     }
 }
 
+fn record_pmu_counts(builder: &mut crate::capture::CaptureBuilder, counts: &perf::PmuCounts) {
+    use super::pmu_keys;
+
+    if let Some(cycles) = counts.cycles {
+        builder.setting(pmu_keys::CYCLES, &cycles.to_string());
+    }
+    if let Some(instructions) = counts.instructions {
+        builder.setting(pmu_keys::INSTRUCTIONS, &instructions.to_string());
+    }
+    if let Some(branches) = counts.branches {
+        builder.setting(pmu_keys::BRANCHES, &branches.to_string());
+    }
+    if let Some(branch_misses) = counts.branch_misses {
+        builder.setting(pmu_keys::BRANCH_MISSES, &branch_misses.to_string());
+    }
+    if let Some(cache_references) = counts.cache_references {
+        builder.setting(pmu_keys::CACHE_REFERENCES, &cache_references.to_string());
+    }
+    if let Some(cache_misses) = counts.cache_misses {
+        builder.setting(pmu_keys::CACHE_MISSES, &cache_misses.to_string());
+    }
+    if let Some(td) = counts.topdown {
+        builder.setting(pmu_keys::TOPDOWN_RETIRING, &format!("{:.2}", td.retiring));
+        builder.setting(
+            pmu_keys::TOPDOWN_BAD_SPECULATION,
+            &format!("{:.2}", td.bad_speculation),
+        );
+        builder.setting(
+            pmu_keys::TOPDOWN_FRONTEND_BOUND,
+            &format!("{:.2}", td.frontend_bound),
+        );
+        builder.setting(
+            pmu_keys::TOPDOWN_BACKEND_BOUND,
+            &format!("{:.2}", td.backend_bound),
+        );
+        if let Some(smt) = td.smt_contention {
+            builder.setting(pmu_keys::TOPDOWN_SMT_CONTENTION, &format!("{smt:.2}"));
+        }
+    }
+    if let Some(note) = &counts.topdown_note {
+        builder.setting(pmu_keys::TOPDOWN_NOTE, note);
+    }
+}
+
+fn extra_perf_sources(options: &RecordOptions) -> Vec<perf::Source> {
+    let rate = match &options.source {
+        SampleSource::Clock { rate } | SampleSource::Event { rate, .. } => *rate,
+        SampleSource::Function { .. } => 999,
+    };
+    options
+        .extra_events
+        .iter()
+        .map(|&event| perf_event_source(event, None, rate))
+        .collect()
+}
+
+fn perf_event_source(
+    event: super::ProfileEvent,
+    event_period: Option<u64>,
+    rate: u32,
+) -> perf::Source {
+    use super::ProfileEvent;
+    let (kind, config) = match event {
+        ProfileEvent::CpuClock => {
+            return perf::Source::Clock {
+                period: Duration::from_nanos(1_000_000_000 / u64::from(rate.max(1))),
+            };
+        }
+        ProfileEvent::Cycles => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CPU_CYCLES),
+        ProfileEvent::Instructions => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_INSTRUCTIONS),
+        ProfileEvent::BranchMisses => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_BRANCH_MISSES),
+        ProfileEvent::CacheMisses => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CACHE_MISSES),
+        ProfileEvent::PageFaults => (perf::sys::TYPE_SOFTWARE, perf::sys::COUNT_SW_PAGE_FAULTS),
+        ProfileEvent::MinorFaults => (
+            perf::sys::TYPE_SOFTWARE,
+            perf::sys::COUNT_SW_PAGE_FAULTS_MIN,
+        ),
+        ProfileEvent::MajorFaults => (
+            perf::sys::TYPE_SOFTWARE,
+            perf::sys::COUNT_SW_PAGE_FAULTS_MAJ,
+        ),
+    };
+    let (sample_period, freq) = match event_period {
+        Some(p) => (p.max(1), false),
+        None if event.is_fault() => (1, false),
+        None => (u64::from(rate.max(1)), true),
+    };
+    perf::Source::Event {
+        kind,
+        config,
+        period: sample_period,
+        freq,
+    }
+}
+
 fn perf_source(
     program: &Path,
     source: &SampleSource,
@@ -1828,54 +2087,7 @@ fn perf_source(
             event,
             period: event_period,
             rate,
-        } => {
-            use super::ProfileEvent;
-            let (kind, config) = match event {
-                ProfileEvent::CpuClock => {
-                    return Ok((
-                        perf::Source::Clock {
-                            period: Duration::from_nanos(1_000_000_000 / u64::from((*rate).max(1))),
-                        },
-                        None,
-                    ));
-                }
-                ProfileEvent::Cycles => (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CPU_CYCLES),
-                ProfileEvent::Instructions => {
-                    (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_INSTRUCTIONS)
-                }
-                ProfileEvent::BranchMisses => {
-                    (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_BRANCH_MISSES)
-                }
-                ProfileEvent::CacheMisses => {
-                    (perf::sys::TYPE_HARDWARE, perf::sys::COUNT_HW_CACHE_MISSES)
-                }
-                ProfileEvent::PageFaults => {
-                    (perf::sys::TYPE_SOFTWARE, perf::sys::COUNT_SW_PAGE_FAULTS)
-                }
-                ProfileEvent::MinorFaults => (
-                    perf::sys::TYPE_SOFTWARE,
-                    perf::sys::COUNT_SW_PAGE_FAULTS_MIN,
-                ),
-                ProfileEvent::MajorFaults => (
-                    perf::sys::TYPE_SOFTWARE,
-                    perf::sys::COUNT_SW_PAGE_FAULTS_MAJ,
-                ),
-            };
-            let (sample_period, freq) = match event_period {
-                Some(p) => ((*p).max(1), false),
-                None if event.is_fault() => (1, false),
-                None => (u64::from((*rate).max(1)), true),
-            };
-            (
-                perf::Source::Event {
-                    kind,
-                    config,
-                    period: sample_period,
-                    freq,
-                },
-                None,
-            )
-        }
+        } => (perf_event_source(*event, *event_period, *rate), None),
         SampleSource::Function { symbol } => {
             let calls = calls::plan(program, symbol, bias)?;
             (
@@ -2009,6 +2221,7 @@ mod tests {
             .expect("find hot");
             let options = super::perf::EventOptions {
                 source,
+                extra_sources: Vec::new(),
                 stack_bytes: 32768,
                 kernel: false,
                 ring_pages,
@@ -2024,6 +2237,7 @@ mod tests {
                 &super::perf::LaunchOptions {
                     no_address_randomization: true,
                     filter: None,
+                    cpus: None,
                 },
                 |pid, _| {
                     sched_setaffinity(Pid::from_raw(pid.cast_signed()), &affinity)
@@ -2116,6 +2330,7 @@ mod tests {
             source: super::perf::Source::Clock {
                 period: Duration::from_millis(20),
             },
+            extra_sources: Vec::new(),
             stack_bytes: 1024,
             kernel: false,
             ring_pages: 8,
@@ -2135,6 +2350,7 @@ mod tests {
             &super::perf::LaunchOptions {
                 no_address_randomization: true,
                 filter: None,
+                cpus: None,
             },
             |_, _| Ok(()),
         )
@@ -2197,6 +2413,28 @@ mod tests {
             "collection is bounded: {}",
             records.len()
         );
+    }
+
+    #[test]
+    fn jsc_command_detection_and_jitdump_dir_cleanup() {
+        use std::process::Command;
+
+        assert!(super::is_jsc_command(&Command::new("/usr/local/bin/bun")));
+        assert!(super::is_jsc_command(&Command::new("bun-profile")));
+        assert!(super::is_jsc_command(&Command::new("jsc")));
+        let mut wrapped = Command::new("taskset");
+        wrapped.args(["-c", "2", "/opt/bun/bun-profile", "run", "bench.js"]);
+        assert!(super::is_jsc_command(&wrapped));
+        assert!(!super::is_jsc_command(&Command::new("python3")));
+        let mut non_jsc_wrapped = Command::new("taskset");
+        non_jsc_wrapped.args(["-c", "2", "/bin/true"]);
+        assert!(!super::is_jsc_command(&non_jsc_wrapped));
+
+        let dir = super::JitDumpDir::create().expect("create temp jitdump dir");
+        let path = dir.path.clone();
+        assert!(path.is_dir());
+        drop(dir);
+        assert!(!path.exists(), "JitDumpDir must clean up on drop");
     }
 
     #[test]

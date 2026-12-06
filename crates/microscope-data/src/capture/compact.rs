@@ -399,6 +399,7 @@ impl Compactor<'_> {
                 ..*sample
             })
             .collect();
+        to.sample_events.clone_from(&from.sample_events);
         to.sample_ranges = ranges(&from.sample_ranges);
         to.off_cpu.clone_from(&from.off_cpu);
         to.off_cpu_ranges = ranges(&from.off_cpu_ranges);

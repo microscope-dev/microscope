@@ -1,16 +1,15 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::Path;
 
 use object::{Object as _, ObjectSection as _, ObjectSymbol as _, SymbolKind};
 
-use super::record::symbolize;
 use super::{Granularity, KeyKind, Profile, Query};
 use crate::capture::records::{FrameKind, NONE};
-use crate::debug_info::{DebugFileSearch, DebugInfo};
+use crate::debug_info::DebugFileSearch;
 use crate::disassembly::{
     AssemblySyntax, InstructionReferenceKind, InstructionToken, RawDecode, decoder_for,
 };
-use crate::{ImageAddress, MAX_FUNCTION_INSTRUCTIONS, ModuleImageId, TargetDescription};
+use crate::{ImageAddress, MAX_FUNCTION_INSTRUCTIONS, TargetDescription};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineCost {
@@ -179,45 +178,46 @@ impl Profile {
             })
             .collect();
 
-        let physical = |frame: u32| {
+        // Resolve exact, qualified (`name [mod, file:line]`), `file:line`, and
+        // `::`-suffix names against sampled functions only, ranked by descending cost.
+        let resolved_functions = self.resolve_disassembly_functions(query, name)?;
+
+        let mut shown: Vec<u32> = Vec::new();
+        let physical_fn = |frame: u32| {
             capture
                 .frame_lines(frame)
                 .last()
-                .map(|line| function_name(line.function.get()))
+                .map(|line| line.function.get())
         };
-
-        // Resolve unqualified unique function names (e.g. `parse_tokens` -> `bench_repro::parse_tokens`)
-        // to match `Keys::named` and debugger `disassemble`.
-        let resolved_name = resolve_symbol_name(capture, &frames, name)?;
-
-        let mut shown: Vec<&str> = Vec::new();
-        if !frames
-            .iter()
-            .any(|&(frame, ..)| physical(frame) == Some(resolved_name))
-        {
+        if !frames.iter().any(|&(frame, ..)| {
+            physical_fn(frame).is_some_and(|id| resolved_functions.contains(&id))
+        }) {
             for &(frame, ..) in &frames {
                 let lines = capture.frame_lines(frame);
                 let inlined = lines.split_last().is_some_and(|(_, inner)| {
                     inner
                         .iter()
-                        .any(|line| function_name(line.function.get()) == resolved_name)
+                        .any(|line| resolved_functions.contains(&line.function.get()))
                 });
                 if let Some(outer) =
-                    physical(frame).filter(|outer| inlined && !shown.contains(outer))
+                    physical_fn(frame).filter(|outer| inlined && !shown.contains(outer))
                 {
                     shown.push(outer);
                 }
             }
             shown.sort_unstable();
         }
-        let inlined_into = (!shown.is_empty()).then(|| shown.join(", "));
+        let mut shown_names: Vec<&str> = shown.iter().map(|&id| function_name(id)).collect();
+        shown_names.sort_unstable();
+        shown_names.dedup();
+        let inlined_into = (!shown_names.is_empty()).then(|| shown_names.join(", "));
         if shown.is_empty() {
-            shown.push(resolved_name);
+            shown.extend(resolved_functions.iter().copied());
         }
 
         let mut sampled: BTreeMap<u32, BTreeMap<u64, (u64, u64)>> = BTreeMap::new();
         for (frame, own, total) in frames {
-            if !physical(frame).is_some_and(|outer| shown.contains(&outer)) {
+            if !physical_fn(frame).is_some_and(|outer| shown.contains(&outer)) {
                 continue;
             }
 
@@ -262,8 +262,19 @@ impl Profile {
         let mut code = decode(&file, path.clone(), addresses, syntax)?;
         code.weight = costs.weight;
         code.inlined_into = inlined_into;
-        code.unlined = place_lines(&path, &bytes, record.digest, &mut code).err();
+        code.unlined = place_lines(&path, &bytes, &mut code).err();
         Ok(code)
+    }
+
+    fn resolve_disassembly_functions(
+        &self,
+        query: &Query,
+        name: &str,
+    ) -> Result<std::collections::BTreeSet<u32>, String> {
+        let fn_keys = self.keys(Granularity::Function);
+        let fn_costs = fn_keys.functions(&selection(query));
+        let sampled_keys = fn_keys.resolve_named(name, Some(&fn_costs), true)?;
+        Ok(fn_keys.functions_of(&sampled_keys))
     }
 
     fn no_code(&self, name: &str) -> String {
@@ -298,39 +309,6 @@ impl Profile {
         } else {
             format!("no selected sample ran {name}'s code")
         }
-    }
-}
-
-fn resolve_symbol_name<'a>(
-    capture: &'a crate::capture::Capture,
-    frames: &[(u32, u64, u64)],
-    name: &'a str,
-) -> Result<&'a str, String> {
-    let mut all_names: Vec<&str> = Vec::new();
-    for &(frame, ..) in frames {
-        for line in capture.frame_lines(frame) {
-            let candidate = super::function_name(capture, line.function.get());
-            if !all_names.contains(&candidate) {
-                all_names.push(candidate);
-            }
-        }
-    }
-    if all_names.contains(&name) {
-        return Ok(name);
-    }
-    let mut short_matches: Vec<&str> = all_names
-        .iter()
-        .copied()
-        .filter(|candidate| candidate.rsplit("::").next() == Some(name))
-        .collect();
-    short_matches.sort_unstable();
-    match short_matches.as_slice() {
-        [only] => Ok(*only),
-        [] => Ok(name),
-        many => Err(format!(
-            "{name} matches multiple functions: {} (use a qualified name)",
-            many.join(", ")
-        )),
     }
 }
 
@@ -462,13 +440,21 @@ fn decode(
     })
 }
 
-fn place_lines(
-    path: &str,
-    bytes: &[u8],
-    digest: [u8; 16],
-    code: &mut Disassembly,
-) -> Result<(), String> {
-    let info = loaded(path, bytes, digest)?;
+fn place_lines(path: &str, bytes: &[u8], code: &mut Disassembly) -> Result<(), String> {
+    let pcs: Vec<ImageAddress> = code
+        .blocks
+        .iter()
+        .flat_map(|block| &block.instructions)
+        .map(|instruction| ImageAddress::new(instruction.address))
+        .collect();
+    let symbolized = crate::debug_info::symbolize_module_bytes(
+        Path::new(path),
+        bytes,
+        &pcs,
+        None,
+        &DebugFileSearch::default(),
+    )
+    .map_err(|error| format!("{path}'s debug information cannot be read: {error}"))?;
 
     let mut placed = false;
     for instruction in code
@@ -476,17 +462,23 @@ fn place_lines(
         .iter_mut()
         .flat_map(|block| &mut block.instructions)
     {
-        instruction.lines = symbolize(&info.image, ImageAddress::new(instruction.address))
-            .iter()
-            .map(|line| {
-                let line = line.input();
-                CodeLine {
-                    function: line.function.to_owned(),
-                    file: line.file.map(str::to_owned),
-                    line: line.line,
-                }
+        instruction.lines = symbolized
+            .lines
+            .get(&ImageAddress::new(instruction.address))
+            .map(|lines| {
+                lines
+                    .iter()
+                    .map(|line| {
+                        let line = line.input();
+                        CodeLine {
+                            function: line.function.to_owned(),
+                            file: line.file.map(str::to_owned),
+                            line: line.line,
+                        }
+                    })
+                    .collect()
             })
-            .collect();
+            .unwrap_or_default();
         placed |= instruction.lines.iter().any(|line| line.line > 0);
     }
 
@@ -497,46 +489,6 @@ fn place_lines(
             "{path}'s debug information has no source lines for this code"
         ))
     }
-}
-
-const KEPT_MODULES: usize = 2;
-
-static LOADED: Mutex<Vec<([u8; 16], Arc<DebugInfo>)>> = Mutex::new(Vec::new());
-
-fn loaded(path: &str, bytes: &[u8], digest: [u8; 16]) -> Result<Arc<DebugInfo>, String> {
-    let kept = |loaded: &mut Vec<([u8; 16], Arc<DebugInfo>)>| {
-        let at = loaded.iter().position(|(key, _)| *key == digest)?;
-        let entry = loaded.remove(at);
-        let info = Arc::clone(&entry.1);
-        loaded.push(entry);
-        Some(info)
-    };
-    let hit = kept(&mut LOADED.lock().unwrap_or_else(PoisonError::into_inner));
-    if let Some(info) = hit {
-        return Ok(info);
-    }
-
-    let info = Arc::new(
-        crate::debug_info::load_module_bytes(
-            std::path::Path::new(path),
-            bytes,
-            ModuleImageId::new(0),
-            &DebugFileSearch::default(),
-        )
-        .map_err(|error| format!("{path}'s debug information cannot be read: {error}"))?,
-    );
-
-    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
-    let info = kept(&mut loaded).unwrap_or_else(|| {
-        loaded.push((digest, Arc::clone(&info)));
-        if loaded.len() > KEPT_MODULES {
-            loaded.remove(0);
-        }
-        info
-    });
-    debug_assert!(loaded.len() <= KEPT_MODULES);
-    drop(loaded);
-    Ok(info)
 }
 
 #[cfg(test)]
@@ -563,26 +515,59 @@ mod tests {
     }
 
     #[test]
-    fn debug_information_is_kept_for_the_modules_shown_last() {
+    fn lazy_symbolization_matches_full_image_symbolization_on_fixture() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/build/test-programs/profile-stacks-gcc-o0"
         );
         let bytes = std::fs::read(path).expect("the fixture");
-        let load = |digest: u8| loaded(path, &bytes, [digest; 16]).expect("its debug information");
+        let search = DebugFileSearch::default();
+        let full = crate::debug_info::load_module_bytes(
+            Path::new(path),
+            &bytes,
+            crate::ModuleImageId::new(0),
+            &search,
+        )
+        .expect("full debug info");
+        let mut pcs = Vec::new();
+        for symbol in full.image.symbols() {
+            if let Some(extent) = symbol.extent() {
+                pcs.push(extent.range.start);
+                if extent.range.end.get() > extent.range.start.get() + 4 {
+                    pcs.push(ImageAddress::new(extent.range.start.get() + 4));
+                }
+            }
+        }
+        pcs.sort_unstable();
+        pcs.dedup();
+        pcs.truncate(64);
+        assert!(!pcs.is_empty());
 
-        let first = load(1);
-        assert!(Arc::ptr_eq(&first, &load(1)), "a second show loads again");
-        let second = load(2);
-        assert!(!Arc::ptr_eq(&first, &second), "two digests share one entry");
+        let lazy =
+            crate::debug_info::symbolize_module_bytes(Path::new(path), &bytes, &pcs, None, &search)
+                .expect("lazy symbolize");
 
-        assert!(Arc::ptr_eq(&first, &load(1)));
-        load(3);
-        assert!(Arc::ptr_eq(&first, &load(1)), "the first was put out");
-        assert!(
-            !Arc::ptr_eq(&second, &load(2)),
-            "{KEPT_MODULES} modules are kept"
-        );
+        for &pc in &pcs {
+            let expected = super::super::record::symbolize(&full.image, pc);
+            let actual = lazy.lines.get(&pc).expect("pc symbolized");
+            let norm = |lines: &[super::super::record::OwnedLine]| -> Vec<_> {
+                lines
+                    .iter()
+                    .map(|l| {
+                        let i = l.input();
+                        (
+                            i.function.to_owned(),
+                            i.file.map(str::to_owned),
+                            i.line,
+                            i.column,
+                            i.declared.map(|(f, n)| (f.to_owned(), n)),
+                            i.role,
+                        )
+                    })
+                    .collect()
+            };
+            assert_eq!(norm(actual), norm(&expected), "mismatch at {pc:?}");
+        }
     }
 
     fn cost(file: &str, line: u32, own: u64, total: u64) -> LineCost {

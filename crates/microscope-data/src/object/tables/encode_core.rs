@@ -1126,6 +1126,12 @@ fn encode_samples(
         add_plain_u64_col(&mut w, WHOLE_SECTION_GROUP, 1, &weights)?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 2, &stacks)?;
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 3, &tasks)?;
+        if !capture.sample_events.is_empty() {
+            let events: Vec<u64> = (start..end)
+                .map(|idx| u64::from(capture.sample_events.get(idx).copied().unwrap_or(0)))
+                .collect();
+            add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 5, &events)?;
+        }
 
         w.finish_page(min_t, max_t, count_u32(slice.len())?)?;
         start = end;

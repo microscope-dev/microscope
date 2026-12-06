@@ -134,6 +134,7 @@ pub struct FlameBundle {
     pub weight_unit: Option<String>,
     pub end_setting: Option<i64>,
     pub samples: Vec<Sample>,
+    pub sample_events: Vec<u32>,
 }
 
 pub fn decode_flame_bundle(
@@ -200,23 +201,24 @@ pub fn decode_flame_bundle(
         Vec::new()
     };
 
-    let samples = if let Some(sec) = by_kind.get(&SectionKind::Samples) {
-        let decoded = decode_samples_section(sec.bytes, &sample_ranges, false, budget)?;
+    let (samples, sample_events) = if let Some(sec) = by_kind.get(&SectionKind::Samples) {
+        let (decoded, events) = decode_samples_section(sec.bytes, &sample_ranges, false, budget)?;
         for s in &decoded {
             let stack = s.stack.get();
             if stack != NONE && (stack as usize) >= shared.stacks.len() {
                 return Err(ObjectError::Capture("sample stack out of bounds".into()));
             }
         }
-        decoded
+        (decoded, events)
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
 
     Ok(FlameBundle {
         weight_unit,
         end_setting,
         samples,
+        sample_events,
     })
 }
 
@@ -345,11 +347,13 @@ fn decode_samples_section(
     sample_ranges: &[ThreadRange],
     keep_tasks: bool,
     budget: &DecodeBudget,
-) -> Result<Vec<Sample>, ObjectError> {
+) -> Result<(Vec<Sample>, Vec<u32>), ObjectError> {
     let reader = open_table_section(bytes, SectionKind::Samples, budget)?;
     let total = reader.rows as usize;
     charge_rows::<Sample>(&reader, total)?;
     let mut samples = Vec::with_capacity(total);
+    let mut sample_events: Vec<u32> = Vec::new();
+    let mut charged_events = false;
     let mut resets_opt: Option<ResetCursor<'_>> = None;
     let mut global_offset = 0_usize;
 
@@ -357,6 +361,7 @@ fn decode_samples_section(
     let mut w_buf = [0_u64; CHUNK];
     let mut s_buf = [0_u32; CHUNK];
     let mut k_buf = [0_u32; CHUNK];
+    let mut e_buf = [0_u32; CHUNK];
 
     for page_idx in 0..reader.page_count() {
         let page = reader.read_page(page_idx)?;
@@ -369,6 +374,18 @@ fn decode_samples_section(
         let mut weight_cur = page.column(WHOLE_SECTION_GROUP, 1)?.cursor(rows, true)?;
         let mut stack_cur = page.column(WHOLE_SECTION_GROUP, 2)?.cursor(rows, true)?;
         let mut task_cur = page.column(WHOLE_SECTION_GROUP, 3)?.cursor(rows, true)?;
+        let mut event_cur = page
+            .optional_column(WHOLE_SECTION_GROUP, 5)
+            .map(|col| col.cursor(rows, true))
+            .transpose()?;
+        if event_cur.is_some() && !charged_events {
+            charge_rows::<u32>(&reader, total)?;
+            charged_events = true;
+            sample_events.reserve(total);
+            if global_offset > 0 {
+                sample_events.resize(global_offset, 0);
+            }
+        }
 
         let mut prev = reader.base_time;
         let mut offset = 0_usize;
@@ -378,6 +395,9 @@ fn decode_samples_section(
             weight_cur.fill_u64(&mut w_buf[..step])?;
             stack_cur.fill_u32(&mut s_buf[..step])?;
             task_cur.fill_u32(&mut k_buf[..step])?;
+            if let Some(cur) = event_cur.as_mut() {
+                cur.fill_u32(&mut e_buf[..step])?;
+            }
             for idx in 0..step {
                 let row_idx = offset + idx;
                 let global_idx = global_offset + row_idx;
@@ -397,6 +417,11 @@ fn decode_samples_section(
                     stack: s_buf[idx].into(),
                     task: if keep_tasks { k_buf[idx] } else { NONE }.into(),
                 });
+                if event_cur.is_some() {
+                    sample_events.push(e_buf[idx]);
+                } else if !sample_events.is_empty() {
+                    sample_events.push(0);
+                }
             }
             offset += step;
         }
@@ -404,9 +429,12 @@ fn decode_samples_section(
         weight_cur.finish()?;
         stack_cur.finish()?;
         task_cur.finish()?;
+        if let Some(cur) = event_cur {
+            cur.finish()?;
+        }
         global_offset += rows;
     }
-    Ok(samples)
+    Ok((samples, sample_events))
 }
 
 #[expect(
@@ -742,12 +770,14 @@ fn decode_selected(
     }
 
     if let Some(sec) = by_kind.get(&SectionKind::Samples) {
-        capture.samples = decode_samples_section(
+        let (samples, sample_events) = decode_samples_section(
             sec.bytes,
             &capture.sample_ranges,
             include(SectionKind::Tasks),
             budget,
         )?;
+        capture.samples = samples;
+        capture.sample_events = sample_events;
     }
 
     if let Some(sec) = by_kind.get(&SectionKind::FrameSymbols) {

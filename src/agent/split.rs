@@ -329,18 +329,23 @@ pub fn filter_capture_by_pids(from: &Capture, allowed_pids: &BTreeSet<u32>) -> C
         });
     }
 
+    let has_events = !from.sample_events.is_empty();
     for range in &from.sample_ranges {
         if range.count.get() == 0 || !kept_threads.has(range.thread.get()) {
             continue;
         }
         let start = u32::try_from(to.samples.len()).unwrap_or(NONE);
         let rows = from.thread_samples(range);
-        for sample in rows {
+        let events = from.thread_sample_events(range);
+        for (idx, sample) in rows.iter().enumerate() {
             to.samples.push(Sample {
                 stack: map_id(&stack_map, sample.stack.get()).into(),
                 task: map_id(&task_map, sample.task.get()).into(),
                 ..*sample
             });
+            if has_events {
+                to.sample_events.push(events.get(idx).copied().unwrap_or(0));
+            }
         }
         let count = u32::try_from(rows.len()).unwrap_or(0);
         if count > 0 {

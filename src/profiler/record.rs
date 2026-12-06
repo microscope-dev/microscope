@@ -194,6 +194,10 @@ struct Mapped {
     loaded: LoadedModule,
 }
 
+fn is_dynamic_linker(name: &str) -> bool {
+    name.starts_with("ld-linux") || name.starts_with("ld-musl") || name.starts_with("ld.so")
+}
+
 fn uncover(mapped: &mut Vec<Mapped>, start: u64, end: u64) {
     let mut kept = Vec::with_capacity(mapped.len() + 1);
 
@@ -230,10 +234,26 @@ struct ProcessState {
     execs: u64,
 
     command_read: bool,
+    is_jsc: bool,
     threads: BTreeSet<Tid>,
     jit: Jit,
 
     before_v8: Vec<std::ops::Range<u64>>,
+    before_jsc: Vec<std::ops::Range<u64>>,
+}
+
+fn is_jsc_binary(path: &[u8]) -> bool {
+    let base = path.rsplit(|&byte| byte == b'/').next().unwrap_or(path);
+    let Ok(name) = std::str::from_utf8(base) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower == "bun"
+        || lower == "bunx"
+        || lower == "jsc"
+        || lower.starts_with("bun-")
+        || lower.starts_with("jsc-")
+        || lower.starts_with("libjavascriptcore")
 }
 
 struct Located {
@@ -272,16 +292,96 @@ const fn classify_stack_end(
     }
 }
 
+fn same_symbol_in_modules(modules: &ModuleIndex, a: u64, b: u64) -> bool {
+    use crate::unwind::Modules as _;
+
+    let (Some((mod_a, img_a)), Some((mod_b, img_b))) = (
+        modules.module_at(crate::VirtualAddress::new(a)),
+        modules.module_at(crate::VirtualAddress::new(b)),
+    ) else {
+        return false;
+    };
+    if mod_a != mod_b {
+        return false;
+    }
+    let um = modules.module(mod_a);
+    let sym_a = um.image.symbolize(img_a).map(|s| s.symbol);
+    let sym_b = um.image.symbolize(img_b).map(|s| s.symbol);
+    sym_a.is_some() && sym_a == sym_b
+}
+
 fn unwind_with_modules(
     modules: &Arc<ModuleIndex>,
     rules: &mut FrameRules,
-    state: SampledState<'_>,
+    registers: &mut [(crate::unwind::DwarfRegister, u64)],
+    chain: &[u64],
     sample: &decode::Sample<'_>,
-    limit: usize,
-    stack_bytes: u64,
+    (limit, stack_bytes): (usize, u64),
     frames: &mut Vec<SampledFrame>,
 ) -> StackEnd {
+    use crate::unwind::{Modules as _, PROGRAM_COUNTER};
+
+    // For precise samples (PEBS / AMD IBS), the kernel writes the precise IP
+    // into `REGS_USER` while `RSP`/`RBP`/stack copy and `PERF_SAMPLE_CALLCHAIN`
+    // reflect the interrupt state. When they differ, unwind CFI from the
+    // consistent interrupt IP (`chain[0]`) and attribute the leaf to the
+    // precise IP so prologue/epilogue/ret skew cannot corrupt caller stacks.
+    let pc_entry = sample
+        .exact_ip
+        .then(|| {
+            let pc_idx = registers
+                .iter()
+                .position(|&(reg, _)| reg == PROGRAM_COUNTER)?;
+            let precise_ip = registers.get(pc_idx)?.1;
+            let intr_ip = *chain.first()?;
+            (precise_ip != intr_ip).then_some((pc_idx, precise_ip, intr_ip))
+        })
+        .flatten();
+
+    if let Some((pc_idx, _, intr_ip)) = pc_entry
+        && let Some(slot) = registers.get_mut(pc_idx)
+    {
+        slot.1 = intr_ip;
+    }
+
+    let state = SampledState {
+        registers,
+        stack: sample.stack,
+        chain,
+    };
     let end = unwind_sample_into(&**modules, rules, state, limit, frames);
+
+    if let Some((pc_idx, precise_ip, intr_ip)) = pc_entry {
+        if let Some(slot) = registers.get_mut(pc_idx) {
+            slot.1 = precise_ip;
+        }
+        let precise_va = crate::VirtualAddress::new(precise_ip);
+        if same_symbol_in_modules(modules, precise_ip, intr_ip) {
+            if let Some(leaf) = frames.first_mut() {
+                leaf.address = precise_va;
+            }
+        } else if limit > 0 {
+            let (module, role) = match modules.module_at(precise_va) {
+                Some((index, image_address)) => {
+                    let role = modules.module(index).image.code_role(image_address);
+                    (Some(index), role)
+                }
+                None => (None, crate::CodeRole::Ordinary),
+            };
+            frames.insert(
+                0,
+                SampledFrame {
+                    address: precise_va,
+                    module,
+                    role,
+                    frame_pointer: None,
+                    cfa: None,
+                },
+            );
+            frames.truncate(limit);
+        }
+    }
+
     classify_stack_end(end, sample, stack_bytes)
 }
 
@@ -313,6 +413,10 @@ struct Share {
 /// Records past the watermark (or after a probe/mapping sync stop) stay in `held`
 /// across drains until all CPUs have caught up, preserving causal ordering for
 /// mappings, context switches, and BPF `Output`/`Sample` pairing.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent lifecycle flags tracked on the single recording processor"
+)]
 pub struct Processor {
     builder: CaptureBuilder,
     rules: FrameRules,
@@ -323,6 +427,8 @@ pub struct Processor {
     vdso_read: bool,
     vdso: Option<(usize, u64)>,
     processes: BTreeMap<Pid, ProcessState>,
+    exited_jit: Vec<(Pid, Jit)>,
+    recorded_since: std::time::SystemTime,
     next_module: u32,
     limit: usize,
 
@@ -371,6 +477,7 @@ pub struct Processor {
 
     thread_changes: u64,
     samples_recorded: u64,
+    exact_ip_samples: u64,
 
     processed: u64,
     cut: Cut,
@@ -398,8 +505,11 @@ pub struct Processor {
 
     paired_bytes: Vec<u8>,
     exact_pids: Option<BTreeSet<Pid>>,
+    root_pid: Option<Pid>,
+    root_exec_awaiting_mmap: bool,
 
     stack_bytes: u64,
+    event_by_id: HashMap<u64, u32>,
     parallel_modules: Vec<(Pid, Arc<ModuleIndex>)>,
     parallel_results: Vec<Option<PreUnwound>>,
 }
@@ -417,6 +527,8 @@ impl Processor {
             vdso_read: false,
             vdso: None,
             processes: BTreeMap::new(),
+            exited_jit: Vec::new(),
+            recorded_since: std::time::SystemTime::now(),
             next_module: 0,
             limit: limit.max(1),
             batches: Batches::default(),
@@ -447,6 +559,7 @@ impl Processor {
             pool_began: crate::pool::cpu(),
             thread_changes: 0,
             samples_recorded: 0,
+            exact_ip_samples: 0,
             processed: 0,
             cut: Cut::Whole,
             tasks_of: None,
@@ -465,9 +578,18 @@ impl Processor {
             paired: None,
             paired_bytes: Vec::new(),
             exact_pids: None,
+            root_pid: None,
+            root_exec_awaiting_mmap: false,
             stack_bytes: 0,
+            event_by_id: HashMap::default(),
             parallel_modules: Vec::new(),
             parallel_results: Vec::new(),
+        }
+    }
+
+    pub fn register_event_ids(&mut self, ids: &[(u64, u32)]) {
+        for &(id, event) in ids {
+            self.event_by_id.insert(id, event);
         }
     }
 
@@ -477,6 +599,10 @@ impl Processor {
 
     pub(super) fn restrict_pids(&mut self, pids: BTreeSet<Pid>) {
         self.exact_pids = Some(pids);
+    }
+
+    pub(super) const fn root_pid(&mut self, pid: Pid) {
+        self.root_pid = Some(pid);
     }
 
     pub fn interpret(&mut self, outputs: Vec<u64>) {
@@ -1085,14 +1211,10 @@ impl Processor {
             let end = unwind_with_modules(
                 &modules,
                 rules,
-                SampledState {
-                    registers,
-                    stack: sample.stack,
-                    chain,
-                },
+                registers,
+                chain,
                 &sample,
-                limit,
-                stack_bytes,
+                (limit, stack_bytes),
                 &mut frames,
             );
             Some(PreUnwound {
@@ -1206,6 +1328,10 @@ impl Processor {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "dispatches every perf record variant in one match"
+    )]
     pub(super) fn process(&mut self, record: decode::Record<'_>) {
         if let Some(allowed) = &self.exact_pids
             && let Some(pid) = Self::record_pid(&record)
@@ -1242,8 +1368,12 @@ impl Processor {
                     state.execs += 1;
                     self.thread_changes += 1;
                     state.command_read = false;
+                    state.is_jsc = false;
                     state.mapped.edit().clear();
                     state.before_v8.clear();
+                    state.before_jsc.clear();
+                    state.jit.set_recorded_since(self.recorded_since);
+                    state.jit.identify_if_needed(pid.get());
                     state.jit.exec();
                     if let Some(interpreted) = &mut self.interpreted {
                         interpreted.forget(pid);
@@ -1256,6 +1386,12 @@ impl Processor {
                     self.builder.setting(&super::command_setting(process), "");
                     self.builder
                         .setting(&super::arguments_setting(process), "[]");
+                    if self.root_pid == Some(pid) {
+                        self.root_exec_awaiting_mmap = true;
+                        if !name.is_empty() {
+                            self.builder.setting("executed", &name);
+                        }
+                    }
                 } else if tid == pid.leader() {
                     let process = self.builder.process(pid, at);
                     self.builder.process_name(process, &name);
@@ -1302,7 +1438,15 @@ impl Processor {
                     process.threads.is_empty()
                 });
                 if ended {
-                    self.processes.remove(&pid);
+                    if let Some(process) = self.processes.remove(&pid)
+                        && process.jit.has_state()
+                    {
+                        const MAX_EXITED_JIT: usize = 64;
+                        if self.exited_jit.len() >= MAX_EXITED_JIT {
+                            self.exited_jit.remove(0);
+                        }
+                        self.exited_jit.push((pid, process.jit));
+                    }
                     self.builder.process_exit(pid, at);
                 }
             }
@@ -1343,14 +1487,25 @@ impl Processor {
     fn fork(&mut self, (pid, tid): (Pid, Tid), (parent, maker): (Pid, Tid), at: i64) {
         self.thread_changes += 1;
         if tid == pid.leader() && pid != parent {
-            let (mapped, before_v8) = self
+            let (mapped, before_v8, is_jsc, before_jsc) = self
                 .processes
                 .get(&parent)
-                .map(|parent| (parent.mapped.clone(), parent.before_v8.clone()))
+                .map(|parent| {
+                    (
+                        parent.mapped.clone(),
+                        parent.before_v8.clone(),
+                        parent.is_jsc,
+                        parent.before_jsc.clone(),
+                    )
+                })
                 .unwrap_or_default();
             let child = self.processes.entry(pid).or_default();
             child.mapped = mapped;
             child.before_v8 = before_v8;
+            child.is_jsc = is_jsc;
+            child.before_jsc = before_jsc;
+            child.jit.set_recorded_since(self.recorded_since);
+            child.jit.identify_if_needed(pid.get());
         }
 
         let thread = self.thread(pid, tid, at);
@@ -1365,9 +1520,39 @@ impl Processor {
         self.builder.thread(pid, tid, time)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "handles ELF, JIT, probe, and post-exec mapping registration together"
+    )]
     fn mmap(&mut self, mmap: &decode::Mmap<'_>) {
+        if mmap.executable && crate::debug_info::jitdump::is_jitdump_path(mmap.path) {
+            let path = String::from_utf8_lossy(mmap.path).into_owned();
+            let state = self.processes.entry(mmap.pid).or_default();
+            state.jit.set_recorded_since(self.recorded_since);
+            state.jit.identify_if_needed(mmap.pid.get());
+            state.jit.register_jitdump(path);
+            return;
+        }
+
         let end = mmap.start.saturating_add(mmap.length);
         let process = self.builder.process(mmap.pid, mmap.time.cast_signed());
+        if self.root_exec_awaiting_mmap
+            && self.root_pid == Some(mmap.pid)
+            && mmap.executable
+            && !mmap.path.is_empty()
+            && !perf::is_vdso(mmap)
+            && !perf::jit::is_anonymous_code(mmap)
+        {
+            let path = String::from_utf8_lossy(mmap.path);
+            if let Some(name) = std::path::Path::new(path.as_ref())
+                .file_name()
+                .and_then(|file| file.to_str())
+                .filter(|name| !name.is_empty() && !is_dynamic_linker(name))
+            {
+                self.builder.setting("executed", name);
+                self.root_exec_awaiting_mmap = false;
+            }
+        }
         let image = if perf::is_vdso(mmap) {
             self.vdso().map(|(image, link)| {
                 let start = crate::VirtualAddress::new(mmap.start);
@@ -1407,10 +1592,22 @@ impl Processor {
             })
             .filter(|piece| !piece.is_empty())
             .collect();
+        state.before_jsc = std::mem::take(&mut state.before_jsc)
+            .into_iter()
+            .flat_map(|code| {
+                [
+                    code.start..code.end.min(mmap.start),
+                    code.start.max(end)..code.end,
+                ]
+            })
+            .filter(|piece| !piece.is_empty())
+            .collect();
         if image.is_some() || replaces_module {
             state.mappings += 1;
             self.thread_changes += 1;
         }
+        state.jit.set_recorded_since(self.recorded_since);
+        state.jit.identify_if_needed(mmap.pid.get());
         state.jit.mapped(
             mmap.start,
             end,
@@ -1423,11 +1620,15 @@ impl Processor {
                 .mapped
                 .iter()
                 .any(|mapped| image_of(&self.images, mapped.image).v8);
+            let carries_jsc = state.is_jsc;
             if perf::jit::is_anonymous_code(mmap) {
                 if carries_v8 {
                     self.v8_code(mmap.pid, mmap.time, mmap.start..end, true);
+                } else if carries_jsc {
+                    self.jsc_code(mmap.pid, mmap.time, mmap.start..end);
                 } else {
                     state.before_v8.push(mmap.start..end);
+                    state.before_jsc.push(mmap.start..end);
                 }
             } else if mmap.executable && carries_v8 {
                 // A file's code that no segment places, such as V8's builtins
@@ -1464,11 +1665,17 @@ impl Processor {
 
         let state = self.processes.entry(mmap.pid).or_default();
         let is_v8 = image_of(&self.images, image).v8;
+        let is_jsc = !is_v8 && is_jsc_binary(mmap.path);
+        state.is_jsc |= is_jsc;
         state.jit.names_only |= is_v8;
         let carries_v8 = !state.before_v8.is_empty() && is_v8;
         if carries_v8 {
             for code in std::mem::take(&mut state.before_v8) {
                 self.v8_code(mmap.pid, mmap.time, code, true);
+            }
+        } else if is_jsc && !state.before_jsc.is_empty() {
+            for code in std::mem::take(&mut state.before_jsc) {
+                self.jsc_code(mmap.pid, mmap.time, code);
             }
         }
     }
@@ -1746,11 +1953,17 @@ impl Processor {
             digest.write(function.entry.name.as_bytes());
         }
 
-        let info = crate::debug_info::perf_map::load(
+        let is_jsc = self
+            .processes
+            .get(&pid)
+            .is_some_and(|process| process.is_jsc);
+        let info = crate::debug_info::perf_map::load_with_options(
             std::path::Path::new(&stale.path),
             id,
             range,
             &stale.functions,
+            &stale.lines,
+            is_jsc || stale.from_jitdump,
         )
         .ok();
         let code = stale.start..stale.end;
@@ -1776,6 +1989,24 @@ impl Processor {
         let digest = twox_hash::XxHash3_128::oneshot(&object.bytes);
         let code = object.start..object.end;
         self.anonymous_module(pid, time, (id, &object.path, digest), code, info);
+        self.loading += self.own_cpu().saturating_sub(began);
+    }
+
+    fn jsc_code(&mut self, pid: Pid, time: u64, code: std::ops::Range<u64>) {
+        let began = self.own_cpu();
+        let id = ModuleImageId::new(u32::try_from(self.images.len()).unwrap_or(u32::MAX));
+        let path = format!("[JSC JIT {:#x}]", code.start);
+        let bounds = crate::AddressRange {
+            start: ImageAddress::new(code.start),
+            end: ImageAddress::new(code.end),
+        };
+        let info =
+            crate::debug_info::runtime_code::load(std::path::Path::new(&path), id, bounds).ok();
+        let digest = twox_hash::XxHash3_128::oneshot(path.as_bytes());
+        self.anonymous_module(pid, time, (id, &path, digest), code, info);
+        if let Some(image) = self.images.last_mut() {
+            image.generated = true;
+        }
         self.loading += self.own_cpu().saturating_sub(began);
     }
 
@@ -1985,31 +2216,15 @@ impl Processor {
             .or_default()
             .mapped
             .index(&self.images);
-        let end = unwind_sample_into(
-            &*modules,
+        let end = unwind_with_modules(
+            &modules,
             &mut self.rules,
-            SampledState {
-                registers: &self.registers,
-                stack: sample.stack,
-                chain: &self.chain,
-            },
-            self.limit,
+            &mut self.registers,
+            &self.chain,
+            sample,
+            (self.limit, self.stack_bytes),
             frames,
         );
-
-        let end = match end {
-            StackEnd::Truncated(Truncation::StackCopyExhausted, module) => {
-                let reason = if sample.stack_asked < self.stack_bytes {
-                    Truncation::StackShortened
-                } else if (sample.stack.len() as u64) < sample.stack_asked {
-                    Truncation::Unreadable
-                } else {
-                    Truncation::StackCopyExhausted
-                };
-                StackEnd::Truncated(reason, module)
-            }
-            end => end,
-        };
         (end, modules)
     }
 
@@ -2262,6 +2477,9 @@ impl Processor {
     #[allow(clippy::too_many_lines)]
     fn sample_inner(&mut self, sample: &decode::Sample<'_>, preunwound: Option<PreUnwound>) {
         self.samples_recorded = self.samples_recorded.saturating_add(1);
+        if sample.exact_ip {
+            self.exact_ip_samples = self.exact_ip_samples.saturating_add(1);
+        }
         let kernel = self.kernel_leaf(sample);
         let time = sample.time.cast_signed();
         let thread = self.thread(sample.pid, sample.tid, time);
@@ -2381,8 +2599,13 @@ impl Processor {
         }
 
         let stack = self.builder.stack(&self.frames);
+        let event = self
+            .event_by_id
+            .get(&sample.identifier)
+            .copied()
+            .unwrap_or(0);
         self.builder
-            .sample(thread, time, sample.period, stack, NONE);
+            .sample_with_event(thread, time, sample.period, stack, NONE, event);
     }
 
     pub fn shared(&mut self, from: u64, until: u64, raised: u64, kept: u64) {
@@ -2656,6 +2879,7 @@ impl Processor {
 
     pub fn snapshot(&mut self) -> Capture {
         let _span = crate::span!("record snapshot");
+        self.symbolize_jit_late();
         self.symbolize_new();
         let mut builder = self.builder.clone();
         if self.images.iter().any(|image| image.deferred.is_some()) {
@@ -2665,12 +2889,19 @@ impl Processor {
         self.close(&mut builder, end);
         self.start(&mut builder);
         self.scale(&mut builder);
+        if self.exact_ip_samples > 0 {
+            builder.setting(
+                "exact ip samples",
+                &format!("{}/{}", self.exact_ip_samples, self.samples_recorded),
+            );
+        }
         self.trimmed(builder.finish(), end)
     }
 
     pub fn finish(mut self) -> Capture {
         let _span = crate::span!("record finish");
         self.ingest(&[], None);
+        self.symbolize_jit_late();
         if !self.symbols_later {
             self.enrich();
         }
@@ -2680,6 +2911,12 @@ impl Processor {
         self.close(&mut builder, end);
         self.start(&mut builder);
         self.scale(&mut builder);
+        if self.exact_ip_samples > 0 {
+            builder.setting(
+                "exact ip samples",
+                &format!("{}/{}", self.exact_ip_samples, self.samples_recorded),
+            );
+        }
         self.trimmed(builder.finish(), end)
     }
 
@@ -2855,7 +3092,8 @@ impl Processor {
             interpreted.forget_early(pid, u64::MAX);
         }
 
-        if let Some(process) = self.processes.get(&pid) {
+        if let Some(process) = self.processes.get_mut(&pid) {
+            process.jit.note_exited();
             for tid in &process.threads {
                 self.off_cpu.exited(&mut self.builder, *tid);
             }
@@ -3217,47 +3455,70 @@ impl Processor {
         }
         let _span = crate::span!("record enrich");
         let began = self.own_cpu();
-        let sampled: BTreeSet<u32> = self
-            .builder
-            .frames()
-            .iter()
-            .filter(|frame| frame.kind == FrameKind::Native as u8)
-            .map(|frame| frame.module.get())
-            .collect();
-        let mut forget_indexes = false;
-        for image in &mut self.images {
-            if !sampled.contains(&image.module) {
+
+        // Group unsymbolized native frames by module so each deferred module
+        // parses only the DWARF CUs covering its sampled PCs.
+        let mut module_frames: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
+        for (index, frame) in self.builder.frames().iter().enumerate() {
+            if frame.kind != FrameKind::Native as u8 || frame.module.get() == NONE {
                 continue;
             }
+            let Ok(frame_id) = u32::try_from(index) else {
+                break;
+            };
+            if self.builder.symbolized(frame_id) {
+                continue;
+            }
+            module_frames
+                .entry(frame.module.get())
+                .or_default()
+                .push((frame_id, frame.address.get()));
+        }
+
+        for image in &mut self.images {
+            let Some(frames) = module_frames.get(&image.module) else {
+                continue;
+            };
             let Some((digest, build_id)) = image.deferred.take() else {
                 continue;
             };
             let Some(info) = &image.info else { continue };
             let path = info.image.path().to_string_lossy().into_owned();
-            match super::symbols::locate(&path, build_id.as_deref(), digest, image.id, &self.search)
-            {
-                Ok((_, info)) => {
-                    if let crate::DebugInformation::Incomplete { reason } =
-                        info.image.debug_information()
-                        && info.image.locals_left_out().as_deref() != Some(&*reason)
-                    {
+            let pcs: Vec<ImageAddress> = frames
+                .iter()
+                .map(|&(_, addr)| ImageAddress::new(addr))
+                .collect();
+            match super::symbols::symbolize_located(
+                &path,
+                build_id.as_deref(),
+                digest,
+                &pcs,
+                Some(&info.image),
+                &self.search,
+            ) {
+                Ok((_, symbolized)) => {
+                    if let Some(reason) = symbolized.incomplete {
                         self.builder.setting(
                             &format!("debug information {path}"),
                             &format!("incomplete: {reason}"),
                         );
                     }
-                    image.info = Some(info);
-                    forget_indexes = true;
+                    for &(frame_id, address) in frames {
+                        let Some(lines) = symbolized.lines.get(&ImageAddress::new(address)) else {
+                            continue;
+                        };
+                        if lines.is_empty() {
+                            continue;
+                        }
+                        let inputs: Vec<LineInput<'_>> =
+                            lines.iter().map(OwnedLine::input).collect();
+                        self.builder.symbolize(frame_id, image.module, &inputs);
+                    }
                 }
                 Err(why) => self.builder.setting(
                     &format!("debug information {path}"),
                     &format!("final metadata unavailable: {why}; keeping collection symbols"),
                 ),
-            }
-        }
-        if forget_indexes {
-            for process in self.processes.values_mut() {
-                process.mapped.forget_index();
             }
         }
         let used = self.own_cpu().saturating_sub(began);
@@ -3266,6 +3527,85 @@ impl Processor {
             "final debug enrichment cpu ns",
             &used.as_nanos().to_string(),
         );
+    }
+
+    /// Drains any `jitdump` / `perf-<pid>.map` records flushed at process exit
+    /// (for example buffered `FILE*` writes in JSC/Bun) and symbolizes any
+    /// remaining unsymbolized native frames that fall inside JIT functions.
+    fn symbolize_jit_late(&mut self) {
+        for (&pid, process) in &mut self.processes {
+            if process.jit.has_state() {
+                process.jit.drain_after_exit(pid.get());
+            }
+        }
+        for (pid, jit) in &mut self.exited_jit {
+            jit.drain_after_exit(pid.get());
+        }
+
+        let frames: Vec<(u32, u64)> = self
+            .builder
+            .frames()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, frame)| {
+                let idx = u32::try_from(index).ok()?;
+                if frame.kind != FrameKind::Native as u8
+                    || frame.module.get() != NONE
+                    || self.builder.symbolized(idx)
+                {
+                    return None;
+                }
+                Some((idx, frame.address.get()))
+            })
+            .collect();
+        if frames.is_empty() {
+            return;
+        }
+
+        for (frame, address) in frames {
+            let mut matched: Option<(&str, Option<(&str, u32)>)> = None;
+            let mut ambiguous = false;
+            for jit in self
+                .processes
+                .values()
+                .map(|process| &process.jit)
+                .chain(self.exited_jit.iter().map(|(_, jit)| jit))
+            {
+                if let Some(hit) = jit.lookup(address) {
+                    if let Some((prev_name, _)) = matched {
+                        if prev_name != hit.0 {
+                            ambiguous = true;
+                            break;
+                        }
+                    } else {
+                        matched = Some(hit);
+                    }
+                }
+            }
+            if ambiguous {
+                continue;
+            }
+            let Some((function, location)) = matched else {
+                continue;
+            };
+            let (file, line) = match location {
+                Some((file, line)) => (Some(file.to_owned()), line),
+                None => (None, 0),
+            };
+            let function = function.to_owned();
+            self.builder.symbolize(
+                frame,
+                NONE,
+                &[LineInput {
+                    function: &function,
+                    file: file.as_deref(),
+                    line,
+                    column: 0,
+                    declared: None,
+                    role: 0,
+                }],
+            );
+        }
     }
 
     fn symbolize_new(&mut self) {
@@ -3359,6 +3699,7 @@ fn began_by(pid: u32, time: i64) -> bool {
     began <= i128::from(time)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedLine {
     function: Arc<str>,
     file: Option<String>,
@@ -3369,6 +3710,24 @@ pub struct OwnedLine {
 }
 
 impl OwnedLine {
+    pub const fn new(
+        function: Arc<str>,
+        role: CodeRole,
+        file: Option<String>,
+        line: u32,
+        column: u32,
+        declared: Option<(String, u32)>,
+    ) -> Self {
+        Self {
+            function,
+            file,
+            line,
+            column,
+            declared,
+            role,
+        }
+    }
+
     pub fn input(&self) -> LineInput<'_> {
         LineInput {
             function: &self.function,
@@ -3384,6 +3743,10 @@ impl OwnedLine {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves inline chain, physical function, ELF symbol, and unwind fallback in one pass"
+)]
 pub fn symbolize(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedLine> {
     let location = image.locate(address);
     let path = |file| {
@@ -3413,18 +3776,65 @@ pub fn symbolize(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedLine> {
         }),
     };
 
+    let physical = location
+        .physical_instance
+        .and_then(|instance| image.code_instance(instance))
+        .and_then(|instance| image.function(instance.function()))
+        .map(crate::Function::info);
+    let physical_symbol = location
+        .symbol
+        .as_ref()
+        .and_then(|symbol| image.symbol(symbol.symbol));
+    let physical_display: Option<Arc<str>> = if let Some(function) = &physical {
+        Some(physical_name(function, physical_symbol))
+    } else {
+        location.symbol.as_ref().map(|symbol| {
+            physical_symbol
+                .and_then(crate::Symbol::demangled_name)
+                .map_or_else(|| symbol.name.clone(), Arc::from)
+        })
+    };
+
     let mut lines = Vec::new();
     let mut source = location.source.clone();
     if let InlineFrameLookup::Unique(chain) = &location.inline_frames {
-        for &instance in chain.instances.iter().rev() {
+        // Compute qualified names outermost-to-innermost so bare anonymous
+        // lambdas/closures (`operator()`, `{closure#N}`) inherit their
+        // enclosing function scope even under `-gline-tables-only`.
+        let mut enclosing = physical_display.clone();
+        let mut inline_names: Vec<Option<Arc<str>>> = Vec::with_capacity(chain.instances.len());
+        for &instance in chain.instances.iter() {
+            let resolved = image
+                .code_instance(instance)
+                .and_then(|instance| image.function(instance.function()))
+                .map(|function| {
+                    let info = function.info();
+                    let named = qualify_anonymous_callable(
+                        qualified(&info),
+                        enclosing.as_deref(),
+                        info.declaration.as_ref().and_then(|decl| {
+                            Some((
+                                path(decl.file)?,
+                                u32::try_from(decl.line.get()).unwrap_or(u32::MAX),
+                            ))
+                        }),
+                    );
+                    enclosing = Some(named.clone());
+                    named
+                });
+            inline_names.push(resolved);
+        }
+
+        for (&instance, resolved_name) in chain.instances.iter().zip(inline_names).rev() {
             let Some(instance) = image.code_instance(instance) else {
                 continue;
             };
 
             if let Some(function) = image.function(instance.function()) {
                 let function = function.info();
+                let name = resolved_name.unwrap_or_else(|| qualified(&function));
                 lines.push(line(
-                    qualified(&function),
+                    name,
                     function.role,
                     function.declaration.as_ref(),
                     source.as_ref(),
@@ -3438,28 +3848,17 @@ pub fn symbolize(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedLine> {
         }
     }
 
-    let physical = location
-        .physical_instance
-        .and_then(|instance| image.code_instance(instance))
-        .and_then(|instance| image.function(instance.function()))
-        .map(crate::Function::info);
     if let Some(function) = physical {
-        let symbol = location
-            .symbol
-            .as_ref()
-            .and_then(|symbol| image.symbol(symbol.symbol));
+        let name = physical_display.unwrap_or_else(|| physical_name(&function, physical_symbol));
         lines.push(line(
-            physical_name(&function, symbol),
+            name,
             function.role,
             function.declaration.as_ref(),
             source.as_ref(),
         ));
     } else if let Some(symbol) = &location.symbol {
-        let found = image.symbol(symbol.symbol);
-        let name = found
-            .and_then(crate::Symbol::demangled_name)
-            .map_or_else(|| symbol.name.clone(), Arc::from);
-        let role = found.map_or(CodeRole::Ordinary, crate::Symbol::role);
+        let name = physical_display.unwrap_or_else(|| symbol.name.clone());
+        let role = physical_symbol.map_or(CodeRole::Ordinary, crate::Symbol::role);
         lines.push(line(name, role, None, source.as_ref()));
     } else if let Some(start) = unnamed_function(image, address) {
         let module = image.path().file_name().map_or_else(
@@ -3471,6 +3870,30 @@ pub fn symbolize(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedLine> {
     }
 
     lines
+}
+
+fn is_anonymous_callable(name: &str) -> bool {
+    name == "operator()" || name.starts_with("{closure#")
+}
+
+pub fn qualify_anonymous_callable(
+    name: Arc<str>,
+    enclosing: Option<&str>,
+    declared: Option<(String, u32)>,
+) -> Arc<str> {
+    if !is_anonymous_callable(&name) {
+        return name;
+    }
+    if let Some(outer) = enclosing.filter(|outer| !outer.is_empty()) {
+        return Arc::from(format!("{outer}::{name}"));
+    }
+    if let Some((file, line)) = declared {
+        let base = file.rsplit('/').next().unwrap_or(&file);
+        if !base.is_empty() && line > 0 {
+            return Arc::from(format!("{name}@{base}:{line}"));
+        }
+    }
+    name
 }
 
 fn unnamed_function(image: &ModuleImage, address: ImageAddress) -> Option<u64> {
@@ -4529,6 +4952,7 @@ mod tests {
     fn recorded(fixture: &str, arguments: &[&str], source: perf::Source) -> Vec<u8> {
         let options = perf::EventOptions {
             source,
+            extra_sources: Vec::new(),
             stack_bytes: 16 * 1024,
             kernel: false,
             ring_pages: 256,

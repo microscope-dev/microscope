@@ -35,6 +35,7 @@ const MISC_COMM_EXEC: u16 = 1 << 13;
 const MISC_SWITCH_OUT: u16 = 1 << 13;
 const MISC_SWITCH_OUT_PREEMPT: u16 = 1 << 14;
 const MISC_MMAP_BUILD_ID: u16 = 1 << 14;
+const MISC_EXACT_IP: u16 = 1 << 14;
 const MISC_CPUMODE_MASK: u16 = 7;
 const MISC_KERNEL: u16 = 1;
 
@@ -56,12 +57,14 @@ impl Words<'_> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sample<'a> {
+    pub identifier: u64,
     pub pid: Pid,
     pub tid: Tid,
     pub time: u64,
     pub cpu: u32,
     pub period: u64,
     pub kernel: bool,
+    pub exact_ip: bool,
 
     pub chain: Words<'a>,
 
@@ -273,8 +276,13 @@ fn decode<'a>(
             return decode_output(body);
         }
 
-        return decode_sample(body, misc & MISC_CPUMODE_MASK == MISC_KERNEL, period)
-            .map(Record::Sample);
+        return decode_sample(
+            body,
+            misc & MISC_CPUMODE_MASK == MISC_KERNEL,
+            misc & MISC_EXACT_IP != 0,
+            period,
+        )
+        .map(Record::Sample);
     }
 
     let Some(split) = body.len().checked_sub(SAMPLE_ID) else {
@@ -366,9 +374,14 @@ fn decode<'a>(
     })
 }
 
-fn decode_sample(body: &[u8], kernel: bool, period: Option<u64>) -> Result<Sample<'_>, Malformed> {
+fn decode_sample(
+    body: &[u8],
+    kernel: bool,
+    exact_ip: bool,
+    period: Option<u64>,
+) -> Result<Sample<'_>, Malformed> {
     let mut fields = Fields { bytes: body };
-    let _identifier = fields.u64()?;
+    let identifier = fields.u64()?;
     let (pid, tid) = fields.pair()?;
     let time = fields.u64()?;
     let (cpu, _) = fields.pair()?;
@@ -395,12 +408,14 @@ fn decode_sample(body: &[u8], kernel: bool, period: Option<u64>) -> Result<Sampl
     };
 
     Ok(Sample {
+        identifier,
         pid: Pid::new(pid),
         tid: Tid::new(tid),
         time,
         cpu,
         period,
         kernel,
+        exact_ip,
         chain,
         registers,
         stack,

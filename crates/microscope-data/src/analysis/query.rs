@@ -47,6 +47,9 @@ pub struct Query {
     pub during: Option<Vec<u32>>,
 
     pub calls: bool,
+
+    /// Optional 0-based event index filter for multi-event recordings.
+    pub event: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -359,6 +362,10 @@ impl<'a> LabelQuery<'a> {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles both sample and wait selection with thread, task, zone, label, and event filters"
+)]
 fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(Selected)) {
     let Some(mut labels) = LabelQuery::new(keys, query) else {
         return;
@@ -400,7 +407,18 @@ fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(
                 }
 
                 let samples = capture.thread_samples(range);
-                for sample in in_range(samples, |sample| sample.time.get(), query.range) {
+                let sample_events = capture.thread_sample_events(range);
+                let wanted_event = query.event.unwrap_or(0);
+                let filter_event = !capture.sample_events.is_empty() || query.event.is_some();
+                let (slice, offset) =
+                    in_range_with_offset(samples, |sample| sample.time.get(), query.range);
+                for (idx, sample) in slice.iter().enumerate() {
+                    if filter_event {
+                        let event = sample_events.get(offset + idx).copied().unwrap_or(0);
+                        if event != wanted_event {
+                            continue;
+                        }
+                    }
                     let (stack, task, time) =
                         (sample.stack.get(), sample.task.get(), sample.time.get());
                     if stack == NONE || !task_kept(task) {
@@ -570,10 +588,21 @@ fn kept_calls(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl 
 /// Any sample weight recorded on the same thread during `[entered, exited)` is
 /// subtracted so on-CPU time already attributed to samples is not double-counted.
 fn call_groups(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Vec<Group> {
-    let by_thread: HashMap<u32, &[crate::capture::records::Sample]> = capture
+    if query.event.unwrap_or(0) != 0 {
+        return Vec::new();
+    }
+    let by_thread: HashMap<u32, (&[crate::capture::records::Sample], &[u32])> = capture
         .sample_ranges
         .iter()
-        .map(|range| (range.thread.get(), capture.thread_samples(range)))
+        .map(|range| {
+            (
+                range.thread.get(),
+                (
+                    capture.thread_samples(range),
+                    capture.thread_sample_events(range),
+                ),
+            )
+        })
         .collect();
     let mut groups = Vec::new();
     kept_calls(capture, keys, query, |row, label| {
@@ -588,12 +617,19 @@ fn call_groups(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Vec<Group> 
 
         let sampled: u64 = by_thread
             .get(&call.thread.get())
-            .map_or(&[][..], |samples| {
-                in_range(samples, |sample| sample.time.get(), Some((entered, exited)))
-            })
-            .iter()
-            .map(|sample| sample.weight.get())
-            .sum();
+            .map_or(0, |&(samples, events)| {
+                let (slice, offset) = in_range_with_offset(
+                    samples,
+                    |sample| sample.time.get(),
+                    Some((entered, exited)),
+                );
+                slice
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, _)| events.get(offset + idx).copied().unwrap_or(0) == 0)
+                    .map(|(_, sample)| sample.weight.get())
+                    .sum()
+            });
         let weight = (exited - entered).unsigned_abs().saturating_sub(sampled);
         if weight > 0 {
             groups.push(Group {
@@ -687,14 +723,22 @@ fn select_samples(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Vec<Grou
     clippy::indexing_slicing,
     reason = "`partition_point` returns at most the length"
 )]
-fn in_range<T>(rows: &[T], time: impl Fn(&T) -> i64, range: Option<(i64, i64)>) -> &[T] {
+fn in_range_with_offset<T>(
+    rows: &[T],
+    time: impl Fn(&T) -> i64,
+    range: Option<(i64, i64)>,
+) -> (&[T], usize) {
     let Some((start, end)) = range else {
-        return rows;
+        return (rows, 0);
     };
 
     let first = rows.partition_point(|row| time(row) < start);
     let last = rows.partition_point(|row| time(row) < end);
-    &rows[first..last.max(first)]
+    (&rows[first..last.max(first)], first)
+}
+
+fn in_range<T>(rows: &[T], time: impl Fn(&T) -> i64, range: Option<(i64, i64)>) -> &[T] {
+    in_range_with_offset(rows, time, range).0
 }
 
 struct Paths<'a> {

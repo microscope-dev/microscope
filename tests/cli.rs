@@ -181,10 +181,8 @@ fn a_recording_without_bpf_records_no_calls_unless_they_were_asked_for() {
     assert!(recorded.status.success(), "{recorded:?}");
     let said = String::from_utf8_lossy(&recorded.stderr);
     assert!(
-        said.contains("system calls not recorded: this process ")
-            && said.contains("--allow-stopping")
-            && said.contains("--syscalls off"),
-        "{said}"
+        !said.contains("system calls not recorded"),
+        "non-TTY scripts should not be spammed with unprivileged syscall warnings: {said}"
     );
     let profile = microscope::profiler::Profile::read(&profile)
         .expect("read the profile")
@@ -257,6 +255,221 @@ fn a_recording_without_bpf_records_no_calls_unless_they_were_asked_for() {
     assert!(!counted.status.success());
     let said = String::from_utf8_lossy(&counted.stderr);
     assert!(said.contains("cannot count calls"), "{said}");
+}
+
+#[test]
+fn unknown_tools_suggest_report_and_record() {
+    let hotspots = microscope(&["hotspots", "foo.usprof"]);
+    assert!(!hotspots.status.success());
+    let said = String::from_utf8_lossy(&hotspots.stderr);
+    assert!(
+        said.contains("did you mean 'microscope report foo.usprof'?"),
+        "{said}"
+    );
+
+    let bare_hotspots = microscope(&["hotspots"]);
+    assert!(!bare_hotspots.status.success());
+    let said = String::from_utf8_lossy(&bare_hotspots.stderr);
+    assert!(said.contains("did you mean 'microscope report'?"), "{said}");
+
+    let dash_i = microscope(&["-i", "foo.usprof"]);
+    assert!(!dash_i.status.success());
+    let said = String::from_utf8_lossy(&dash_i.stderr);
+    assert!(
+        said.contains("did you mean 'microscope report foo.usprof'?"),
+        "{said}"
+    );
+
+    let bogus = microscope(&["--bogus", "./app"]);
+    assert!(!bogus.status.success());
+    let said = String::from_utf8_lossy(&bogus.stderr);
+    assert!(!said.contains("microscope report"), "{said}");
+}
+
+#[test]
+fn help_documents_symbols_later_base_workflow() {
+    let record_help = assert_success(microscope(&["record", "--help"]));
+    assert!(
+        record_help.contains("--symbols later") && record_help.contains("report --base"),
+        "{record_help}"
+    );
+    let report_help = assert_success(microscope(&["report", "--help"]));
+    assert!(
+        report_help.contains("--symbols later") && report_help.contains("report --base"),
+        "{report_help}"
+    );
+}
+
+#[test]
+fn record_config_syscalls_setting_is_honored_and_user_only() {
+    let scratch = support::ScratchDir::new("cli-record-config");
+    let config = scratch.path().join("config.toml");
+    std::fs::write(&config, "[record]\nsyscalls = \"off\"\n").expect("write config");
+    let profile_path = scratch.path().join("cfg.usprof");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_microscope"));
+    command.env("MICROSCOPE_CONFIG", &config).args([
+        "record",
+        "-o",
+        &profile_path.to_string_lossy(),
+        "--",
+        "true",
+    ]);
+    let output = command.output().expect("run microscope record");
+    assert!(output.status.success(), "{output:?}");
+    let profile = microscope::profiler::Profile::read(&profile_path)
+        .expect("read profile")
+        .profile;
+    assert_eq!(profile.setting("syscalls"), Some("off"));
+    assert_eq!(profile.setting("syscalls not recorded"), None);
+
+    // Invalid user config value fails cleanly instead of being silently ignored.
+    std::fs::write(&config, "[record]\nsyscalls = \"cals\"\n").expect("write bad config");
+    let mut bad = Command::new(env!("CARGO_BIN_EXE_microscope"));
+    bad.env("MICROSCOPE_CONFIG", &config)
+        .args(["record", "-o", "/dev/null", "--", "true"]);
+    let bad_output = bad.output().expect("run bad config");
+    assert!(!bad_output.status.success());
+    let stderr = String::from_utf8_lossy(&bad_output.stderr);
+    assert!(stderr.contains("cals"), "{stderr}");
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end test verifies target CPU pinning, wrapper post-exec naming, and error cases"
+)]
+fn record_cpu_pins_only_target_and_taskset_labels_post_exec_binary() {
+    let scratch = support::ScratchDir::new("cli-record-cpu");
+    let status = std::fs::read_to_string("/proc/self/status").expect("read /proc/self/status");
+    let allowed_str = status
+        .lines()
+        .find_map(|line| line.strip_prefix("Cpus_allowed_list:"))
+        .expect("Cpus_allowed_list in /proc/self/status")
+        .trim();
+    let allowed = microscope::profiler::CpuList::parse(allowed_str).expect("parse allowed CPUs");
+    let chosen_cpu = *allowed
+        .as_slice()
+        .first()
+        .expect("at least one allowed CPU");
+    let cpu_arg = chosen_cpu.to_string();
+
+    let pinned_profile = scratch.path().join("pinned.usprof");
+    let pinned_out = scratch.path().join("affinity.txt");
+    let child_out = scratch.path().join("child-affinity.txt");
+    let script = format!(
+        "grep ^Cpus_allowed_list /proc/self/status > {} && sh -c 'grep ^Cpus_allowed_list /proc/self/status' > {}",
+        pinned_out.display(),
+        child_out.display()
+    );
+
+    let pinned = microscope(&[
+        "record",
+        "--syscalls",
+        "off",
+        "--cpu",
+        &cpu_arg,
+        "-o",
+        &pinned_profile.to_string_lossy(),
+        "--",
+        "sh",
+        "-c",
+        &script,
+    ]);
+    assert!(pinned.status.success(), "{pinned:?}");
+    let affinity = std::fs::read_to_string(&pinned_out).expect("read target affinity");
+    assert_eq!(
+        affinity.split_whitespace().nth(1),
+        Some(cpu_arg.as_str()),
+        "target should be pinned to CPU {cpu_arg}: {affinity}"
+    );
+    let child_affinity = std::fs::read_to_string(&child_out).expect("read child affinity");
+    assert_eq!(
+        child_affinity.split_whitespace().nth(1),
+        Some(cpu_arg.as_str()),
+        "child should inherit CPU pin {cpu_arg}: {child_affinity}"
+    );
+    let profile = microscope::profiler::Profile::read(&pinned_profile)
+        .expect("read pinned profile")
+        .profile;
+    assert_eq!(profile.setting("cpus"), Some(cpu_arg.as_str()));
+
+    // Non-wrapper `sh -c` keeps its own program title (not `grep`).
+    let pinned_report = assert_success(microscope(&["report", &pinned_profile.to_string_lossy()]));
+    assert!(
+        pinned_report
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .starts_with("sh:"),
+        "non-wrapper sh should keep its label: {pinned_report}"
+    );
+
+    // Invalid CPU number and huge ranges fail cleanly with specific errors.
+    let bad = microscope(&[
+        "record",
+        "--syscalls",
+        "off",
+        "--cpu",
+        "99999",
+        "-o",
+        "/dev/null",
+        "--",
+        "true",
+    ]);
+    assert!(!bad.status.success());
+    let bad_err = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        bad_err.contains("99999") && !bad_err.contains("reading the online CPUs"),
+        "{bad_err}"
+    );
+
+    let huge = microscope(&[
+        "record",
+        "--syscalls",
+        "off",
+        "--cpu",
+        "0-4294967295",
+        "-o",
+        "/dev/null",
+        "--",
+        "true",
+    ]);
+    assert!(!huge.status.success());
+    let huge_err = String::from_utf8_lossy(&huge.stderr);
+    assert!(huge_err.contains("exceeds CpuSet capacity"), "{huge_err}");
+
+    // Wrapper exec (`taskset -c <cpu> <binary>`) labels the profile after the post-exec binary,
+    // even when the binary name exceeds Linux's 15-byte TASK_COMM_LEN limit.
+    if std::process::Command::new("taskset")
+        .arg("--version")
+        .output()
+        .is_ok()
+    {
+        let long_bin = scratch.path().join("long-target-binary-name-12345");
+        std::fs::copy(fixture("build/test-programs/basic"), &long_bin)
+            .expect("copy fixture to long name");
+        let wrapped_profile = scratch.path().join("taskset.usprof");
+        let wrapped = microscope(&[
+            "record",
+            "--syscalls",
+            "off",
+            "-o",
+            &wrapped_profile.to_string_lossy(),
+            "--",
+            "taskset",
+            "-c",
+            &cpu_arg,
+            &long_bin.to_string_lossy(),
+        ]);
+        assert!(wrapped.status.success(), "{wrapped:?}");
+        let report = assert_success(microscope(&["report", &wrapped_profile.to_string_lossy()]));
+        let first_line = report.lines().next().unwrap_or_default();
+        assert!(
+            first_line.starts_with("long-target-binary-name-12345:"),
+            "expected untruncated post-exec title, got: {first_line}"
+        );
+    }
 }
 
 fn record_zones(scratch: &support::ScratchDir) -> PathBuf {
@@ -5945,18 +6158,17 @@ fn stack_copies_reach_past_large_frames_or_say_how_far_to_copy() {
         ]))
     };
 
+    let has_start = |text: &str| {
+        text.lines().any(|line| {
+            line.ends_with("%  _start") || line.ends_with("%  _start [profile-bigframe]")
+        })
+    };
     let complete = tree("default.usprof", &[]);
-    assert!(
-        complete.lines().any(|line| line.ends_with("%  _start")),
-        "{complete}"
-    );
+    assert!(has_start(&complete), "{complete}");
     assert!(!complete.contains("stack copy exhausted"), "{complete}");
 
     let production = tree("prod.usprof", &["--preset", "prod", "--rate", "999"]);
-    assert!(
-        production.lines().any(|line| line.ends_with("%  _start")),
-        "{production}"
-    );
+    assert!(has_start(&production), "{production}");
     assert!(!production.contains("stack copy exhausted"), "{production}");
 
     let short = tree("short.usprof", &["--stack-bytes", "4096"]);

@@ -972,6 +972,7 @@ pub fn sanitize_chunk(
         frames,
         stacks: old.stacks,
         samples: old.samples,
+        sample_events: old.sample_events,
         sample_ranges: old.sample_ranges,
         frame_symbols: old.frame_symbols,
         lines,

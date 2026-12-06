@@ -438,6 +438,7 @@ fn begin(
 
 const MAPPINGS: perf::EventOptions = perf::EventOptions {
     source: perf::Source::Mappings,
+    extra_sources: Vec::new(),
     kernel: false,
     stack_bytes: 0,
     ring_pages: 16,

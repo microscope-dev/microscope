@@ -173,6 +173,7 @@ fn resolve_in(
         by_task: query.by_task,
         during: None,
         calls: query.syscall_leaves,
+        event: None,
     })
 }
 
@@ -298,7 +299,9 @@ pub(super) fn summary(view: &CaptureView) -> ProfileSummary {
     let total_weight = capture
         .samples
         .iter()
-        .map(|sample| sample.weight.get())
+        .enumerate()
+        .filter(|&(idx, _)| capture.sample_events.get(idx).copied().unwrap_or(0) == 0)
+        .map(|(_, sample)| sample.weight.get())
         .sum();
     let waited = capture
         .task_waits
@@ -394,10 +397,15 @@ fn threads(capture: &Capture) -> Vec<ProfileThread> {
 
     for range in &capture.sample_ranges {
         let samples = capture.thread_samples(range);
+        let events = capture.thread_sample_events(range);
         let row = range.thread.get();
         let thread = out.entry(row).or_insert_with(|| new(row));
-        thread.samples = samples.len() as u64;
-        thread.weight = samples.iter().map(|sample| sample.weight.get()).sum();
+        for (idx, sample) in samples.iter().enumerate() {
+            if events.get(idx).copied().unwrap_or(0) == 0 {
+                thread.samples += 1;
+                thread.weight += sample.weight.get();
+            }
+        }
     }
 
     for range in &capture.zone_ranges {
@@ -463,7 +471,10 @@ fn tasks(capture: &Capture) -> Vec<ProfileTask> {
         return Vec::new();
     }
     let mut weights = vec![(0_u64, 0_u64); capture.tasks.len()];
-    for sample in &capture.samples {
+    for (idx, sample) in capture.samples.iter().enumerate() {
+        if capture.sample_events.get(idx).copied().unwrap_or(0) != 0 {
+            continue;
+        }
         if let Some(weight) = weights.get_mut(sample.task.get() as usize) {
             weight.0 += sample.weight.get();
         }

@@ -309,7 +309,7 @@ impl<'a> FdeLookup<'a> {
 }
 
 impl FdeIndex {
-    #[cfg(test)]
+    #[must_use]
     pub fn lookup(&self) -> FdeLookup<'_> {
         FdeLookup {
             entries: &self.entries,

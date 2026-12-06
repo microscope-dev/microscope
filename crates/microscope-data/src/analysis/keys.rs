@@ -86,6 +86,7 @@ impl LabelSpan {
 )]
 pub(crate) struct KeysIndex {
     granularity: Granularity,
+    canonical: Vec<u32>,
     starts: Vec<u32>,
     flat: Vec<u32>,
     kinds: Vec<KeyKind>,
@@ -348,6 +349,7 @@ impl KeysIndex {
         tasks.resize(kinds.len(), NONE);
         Self {
             granularity,
+            canonical,
             starts,
             flat,
             kinds,
@@ -586,12 +588,16 @@ impl<'a> Keys<'a> {
             }
         }
         let qualified: Vec<u32> = (0..index(self.count()))
-            .filter(|key| self.qualified(*key) == name)
+            .filter(|&key| self.qualified(key) == name)
             .collect();
         if !qualified.is_empty() || name.is_empty() {
             return qualified;
         }
-        (0..index(self.count()))
+        // Accept `name@file:line` or bare `file:line` / `basename:line` selectors.
+        if let Some(matched) = self.named_by_location(name) {
+            return matched;
+        }
+        let prefixed: Vec<u32> = (0..index(self.count()))
             .filter(|&key| {
                 let candidate = match self.kind(key) {
                     KeyKind::Line { function, .. } => self.function_name(function),
@@ -601,7 +607,217 @@ impl<'a> Keys<'a> {
                     .strip_prefix(name)
                     .is_some_and(|rest| rest.starts_with('('))
             })
+            .collect();
+        if !prefixed.is_empty() {
+            return prefixed;
+        }
+        // Accept `::`-suffix matches (e.g. `operator()` -> `alpha_work::operator()`,
+        // or `alpha_work::operator()` -> `ns::alpha_work::operator()`).
+        (0..index(self.count()))
+            .filter(|&key| {
+                let candidate = match self.kind(key) {
+                    KeyKind::Line { function, .. } | KeyKind::Function { function } => {
+                        self.function_name(function)
+                    }
+                    _ => return false,
+                };
+                candidate
+                    .strip_suffix(name)
+                    .is_some_and(|prefix| prefix.ends_with("::"))
+            })
             .collect()
+    }
+
+    /// Expands canonical keys to every raw `capture.functions` index sharing
+    /// their canonical identity (including duplicate rows across reloaded or
+    /// multi-process modules).
+    #[must_use]
+    pub fn functions_of(&self, keys: &[u32]) -> std::collections::BTreeSet<u32> {
+        let canonical = &self.idx().canonical;
+        let mut wanted = std::collections::BTreeSet::new();
+        for &key in keys {
+            if let KeyKind::Function { function } | KeyKind::Line { function, .. } = self.kind(key)
+            {
+                let canon = canonical
+                    .get(function as usize)
+                    .copied()
+                    .unwrap_or(function);
+                wanted.insert(canon);
+            }
+        }
+        let mut rows = std::collections::BTreeSet::new();
+        if wanted.is_empty() {
+            return rows;
+        }
+        for (raw, &canon) in canonical.iter().enumerate() {
+            if wanted.contains(&canon)
+                && let Ok(id) = u32::try_from(raw)
+            {
+                rows.insert(id);
+            }
+        }
+        rows
+    }
+
+    /// Resolves `name` against sampled keys (`total > 0` in `costs`) when
+    /// multiple distinct functions match, returning either the resolved keys or
+    /// a ranked ambiguity error string with copy-pasteable selectors.
+    ///
+    /// Returns `Ok(Vec::new())` when nothing in the profile matches `name`, or
+    /// when `sampled_only` is true and every matching symbol had 0 samples.
+    pub fn resolve_named(
+        &self,
+        name: &str,
+        costs: Option<&Costs>,
+        sampled_only: bool,
+    ) -> Result<Vec<u32>, String> {
+        let named = self.named(name);
+        if named.is_empty() {
+            return Ok(Vec::new());
+        }
+        if named.len() == 1 || self.same_function(&named) {
+            if sampled_only
+                && let Some(costs) = costs
+                && !named
+                    .iter()
+                    .any(|&k| costs.rows.iter().any(|row| row.key == k && row.total > 0))
+            {
+                return Ok(Vec::new());
+            }
+            return Ok(named);
+        }
+
+        if let Some(costs) = costs {
+            let weights: std::collections::BTreeMap<u32, (u64, u64)> = costs
+                .rows
+                .iter()
+                .map(|row| (row.key, (row.total, row.own)))
+                .collect();
+            let mut sampled: Vec<(u32, u64, u64)> = named
+                .iter()
+                .filter_map(|&key| {
+                    let &(total, own) = weights.get(&key)?;
+                    (total > 0).then_some((key, total, own))
+                })
+                .collect();
+            let omitted = named.len().saturating_sub(sampled.len());
+            if !sampled.is_empty() {
+                let sampled_keys: Vec<u32> = sampled.iter().map(|&(key, ..)| key).collect();
+                if sampled_keys.len() == 1 || self.same_function(&sampled_keys) {
+                    return Ok(sampled_keys);
+                }
+                sampled.sort_by(|a, b| (b.1, b.2, a.0).cmp(&(a.1, a.2, b.0)));
+                let mut candidates = sampled
+                    .iter()
+                    .map(|&(key, total, _)| {
+                        #[expect(
+                            clippy::cast_precision_loss,
+                            reason = "percentages need no more precision than f64's"
+                        )]
+                        let pct = if costs.weight == 0 {
+                            0.0
+                        } else {
+                            total as f64 * 100.0 / costs.weight as f64
+                        };
+                        format!("  {pct:5.1}%  {}", self.exact_name(key))
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if omitted > 0 {
+                    use std::fmt::Write as _;
+                    let noun = if omitted == 1 { "symbol" } else { "symbols" };
+                    let _ = write!(
+                        candidates,
+                        "\n  ({omitted} other matching {noun} had 0 samples)"
+                    );
+                }
+                return Err(format!(
+                    "{} things are named {name}; use a more exact name:\n{candidates}",
+                    sampled.len()
+                ));
+            }
+            if sampled_only {
+                return Ok(Vec::new());
+            }
+        }
+
+        let candidates = named
+            .iter()
+            .map(|&key| format!("  {}", self.qualified(key)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Err(format!(
+            "{} things are named {name}; use a more exact name:\n{candidates}",
+            named.len()
+        ))
+    }
+
+    fn named_by_location(&self, query: &str) -> Option<Vec<u32>> {
+        let (wanted_name, loc) = if let Some((n, rest)) = query.rsplit_once('@') {
+            (Some(n), rest)
+        } else {
+            (None, query)
+        };
+        let (wanted_file, line_str) = loc.rsplit_once(':')?;
+        if wanted_file.is_empty() || line_str.is_empty() {
+            return None;
+        }
+        let wanted_line: u32 = line_str.parse().ok()?;
+        if wanted_line == 0 {
+            return None;
+        }
+        let slash_suffix = format!("/{wanted_file}");
+        let file_matches = |file: &str| file == wanted_file || file.ends_with(&slash_suffix);
+        let name_matches = |key: u32| {
+            wanted_name.is_none_or(|wanted| {
+                let fname = match self.kind(key) {
+                    KeyKind::Function { function } | KeyKind::Line { function, .. } => {
+                        self.function_name(function)
+                    }
+                    _ => Cow::Owned(self.name(key)),
+                };
+                fname.as_ref() == wanted
+                    || fname
+                        .strip_suffix(wanted)
+                        .is_some_and(|prefix| prefix.ends_with("::"))
+            })
+        };
+        let matched: Vec<u32> = (0..index(self.count()))
+            .filter(|&key| {
+                self.location(key)
+                    .is_some_and(|(file, line)| line == wanted_line && file_matches(file))
+                    && name_matches(key)
+            })
+            .collect();
+        if !matched.is_empty() {
+            return Some(matched);
+        }
+        // Under Function granularity, also match body lines recorded for a function
+        // (e.g. `--focus highway_inflate.cpp:593` where 593 is inside the lambda body).
+        let canonical = &self.idx().canonical;
+        let mut funcs_at_line = std::collections::BTreeSet::new();
+        for row in &self.capture.lines {
+            if row.number.get() == wanted_line && row.file.get() != NONE {
+                let file = self.capture.string(row.file.get());
+                if file_matches(file) {
+                    let raw = row.function.get();
+                    let canon = canonical.get(raw as usize).copied().unwrap_or(raw);
+                    funcs_at_line.insert(canon);
+                }
+            }
+        }
+        if funcs_at_line.is_empty() {
+            return None;
+        }
+        let body_matched: Vec<u32> = (0..index(self.count()))
+            .filter(|&key| {
+                let KeyKind::Function { function } = self.kind(key) else {
+                    return false;
+                };
+                funcs_at_line.contains(&function) && name_matches(key)
+            })
+            .collect();
+        (!body_matched.is_empty()).then_some(body_matched)
     }
 
     #[must_use]

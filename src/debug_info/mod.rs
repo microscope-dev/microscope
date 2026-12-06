@@ -27,6 +27,8 @@ mod elf;
 pub mod gdb_jit;
 #[cfg(target_os = "linux")]
 pub mod gopclntab;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub mod jitdump;
 #[allow(dead_code, reason = "until frames and breakpoints read source maps")]
 pub mod js_source_map;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -581,6 +583,21 @@ pub(crate) fn load_module_bytes(
     search: &DebugFileSearch,
 ) -> Result<DebugInfo> {
     dwarf::load_bytes(path, data, id, search)
+}
+
+#[cfg(target_os = "linux")]
+#[expect(clippy::redundant_pub_crate, reason = "shared with the profiler")]
+pub(crate) use dwarf::SymbolizedModule;
+
+#[expect(clippy::redundant_pub_crate, reason = "shared with the profiler")]
+pub(crate) fn symbolize_module_bytes(
+    path: &Path,
+    data: &[u8],
+    addresses: &[crate::ImageAddress],
+    existing: Option<&crate::ModuleImage>,
+    search: &DebugFileSearch,
+) -> Result<SymbolizedModule> {
+    dwarf::symbolize_bytes(path, data, addresses, existing, search)
 }
 
 #[expect(clippy::redundant_pub_crate, reason = "shared with the recorder")]

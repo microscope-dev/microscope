@@ -504,3 +504,78 @@ proptest::proptest! {
         file::fuzz(&data);
     }
 }
+
+#[test]
+fn multi_event_samples_round_trip_and_filter_by_event() {
+    use crate::analysis::{Granularity, Keys, Query};
+    use crate::capture::builder::LineInput;
+
+    let mut builder = CaptureBuilder::new();
+    builder.setting("weight", "cycles");
+    builder.setting("events", "cycles,branch-misses,cache-misses");
+    let thread = builder.thread(Pid::new(10), Tid::new(10), 0);
+    let f_branch = builder.frame(FrameKind::Native, NONE, 0x1000, 0);
+    let f_cache = builder.frame(FrameKind::Native, NONE, 0x2000, 0);
+    builder.symbolize(
+        f_branch,
+        NONE,
+        &[LineInput {
+            function: "branch_bound",
+            file: None,
+            line: 0,
+            column: 0,
+            declared: None,
+            role: 0,
+        }],
+    );
+    builder.symbolize(
+        f_cache,
+        NONE,
+        &[LineInput {
+            function: "cache_bound",
+            file: None,
+            line: 0,
+            column: 0,
+            declared: None,
+            role: 0,
+        }],
+    );
+    let s_branch = builder.stack(&[f_branch]);
+    let s_cache = builder.stack(&[f_cache]);
+
+    builder.sample_with_event(thread, 100, 500, s_branch, NONE, 0);
+    builder.sample_with_event(thread, 110, 95, s_branch, NONE, 1);
+    builder.sample_with_event(thread, 120, 5, s_cache, NONE, 1);
+    builder.sample_with_event(thread, 130, 500, s_cache, NONE, 0);
+    builder.sample_with_event(thread, 140, 92, s_cache, NONE, 2);
+    builder.sample_with_event(thread, 150, 8, s_branch, NONE, 2);
+
+    let capture = builder.finish();
+    assert_eq!(capture.sample_events, vec![0, 1, 1, 0, 2, 2]);
+    let mut bytes = Vec::new();
+    file::write(&capture, &mut bytes).expect("encode multi-event capture");
+    let read = file::read(&bytes).expect("decode multi-event capture");
+    assert_eq!(read.capture.sample_events, capture.sample_events);
+
+    let keys = Keys::new(&read.capture, Granularity::Function);
+    let q0 = keys.functions(&Query {
+        event: Some(0),
+        ..Query::default()
+    });
+    assert_eq!(q0.weight, 1000);
+    let q1 = keys.functions(&Query {
+        event: Some(1),
+        ..Query::default()
+    });
+    assert_eq!(q1.weight, 100);
+    assert_eq!(keys.name(q1.rows[0].key), "branch_bound");
+    assert_eq!(q1.rows[0].own, 95);
+
+    let q2 = keys.functions(&Query {
+        event: Some(2),
+        ..Query::default()
+    });
+    assert_eq!(q2.weight, 100);
+    assert_eq!(keys.name(q2.rows[0].key), "cache_bound");
+    assert_eq!(q2.rows[0].own, 92);
+}

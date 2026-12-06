@@ -5,11 +5,11 @@
 use std::path::PathBuf;
 
 use super::Profile;
-use super::record::{OwnedLine, symbolize};
+use super::record::OwnedLine;
 use crate::capture::CaptureBuilder;
 use crate::capture::records::{FrameKind, NONE};
-use crate::debug_info::{DebugFileSearch, DebugInfo};
-use crate::{ImageAddress, ModuleImageId};
+use crate::debug_info::{DebugFileSearch, DebugInfo, SymbolizedModule};
+use crate::{ImageAddress, ModuleImage, ModuleImageId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleSymbols {
@@ -66,22 +66,29 @@ impl Profile {
         builder.absorb(capture);
         let mut found = Vec::with_capacity(modules.len());
 
-        for (number, module) in modules.into_iter().enumerate() {
+        for module in modules {
             let Some(row) = capture.modules.get(module as usize) else {
                 continue;
             };
             let path = capture.string(row.path.get()).to_owned();
             let build_id = (row.build_id.get() != NONE).then(|| capture.string(row.build_id.get()));
-            let id = ModuleImageId::new(u32::try_from(number).unwrap_or(u32::MAX));
-            let located = locate(&path, build_id, row.digest, id, search);
-            let frames = located.as_ref().map_or(0, |(_, info)| {
-                let new = builder.module(&path, build_id, row.digest, row.size.get());
-                symbolize_module(&mut builder, new, info)
+            let new = builder.module(&path, build_id, row.digest, row.size.get());
+            let frames = unsymbolized_module_frames(&builder, new);
+            if frames.is_empty() {
+                continue;
+            }
+            let pcs: Vec<ImageAddress> = frames
+                .iter()
+                .map(|&(_, addr)| ImageAddress::new(addr))
+                .collect();
+            let located = symbolize_located(&path, build_id, row.digest, &pcs, None, search);
+            let count = located.as_ref().map_or(0, |(_, symbolized)| {
+                apply_symbolized_module(&mut builder, new, &frames, symbolized)
             });
             found.push(ModuleSymbols {
                 module: path,
                 source: located.map(|(file, _)| file),
-                frames,
+                frames: count,
             });
         }
 
@@ -91,29 +98,72 @@ impl Profile {
     }
 }
 
-fn symbolize_module(builder: &mut CaptureBuilder, module: u32, info: &DebugInfo) -> u64 {
-    let frames: Vec<(u32, u64)> = builder
+fn unsymbolized_module_frames(builder: &CaptureBuilder, module: u32) -> Vec<(u32, u64)> {
+    builder
         .frames()
         .iter()
         .enumerate()
         .filter(|(_, frame)| frame.kind == FrameKind::Native as u8 && frame.module.get() == module)
         .filter_map(|(index, frame)| Some((u32::try_from(index).ok()?, frame.address.get())))
         .filter(|&(frame, _)| !builder.symbolized(frame))
-        .collect();
-    let mut symbolized = 0;
+        .collect()
+}
 
-    for (frame, address) in frames {
-        let lines = symbolize(&info.image, ImageAddress::new(address));
+fn apply_symbolized_module(
+    builder: &mut CaptureBuilder,
+    module: u32,
+    frames: &[(u32, u64)],
+    symbolized: &SymbolizedModule,
+) -> u64 {
+    let mut count = 0;
+    for &(frame, address) in frames {
+        let Some(lines) = symbolized.lines.get(&ImageAddress::new(address)) else {
+            continue;
+        };
         if lines.is_empty() {
             continue;
         }
-
         let inputs: Vec<_> = lines.iter().map(OwnedLine::input).collect();
         builder.symbolize(frame, module, &inputs);
-        symbolized += 1;
+        count += 1;
     }
+    count
+}
 
-    symbolized
+pub fn symbolize_located(
+    path: &str,
+    build_id: Option<&str>,
+    digest: [u8; 16],
+    addresses: &[ImageAddress],
+    existing: Option<&ModuleImage>,
+    search: &DebugFileSearch,
+) -> Result<(PathBuf, SymbolizedModule), String> {
+    let path = PathBuf::from(path);
+    let mut why = match crate::image::backing::read_input(&path) {
+        Ok((data, _)) if twox_hash::XxHash3_128::oneshot(&data).to_le_bytes() == digest => {
+            return crate::debug_info::symbolize_module_bytes(
+                &path, &data, addresses, existing, search,
+            )
+            .map(|symbolized| (path, symbolized))
+            .map_err(|error| error.to_string());
+        }
+        Ok(_) => "its file has changed since it was recorded".to_owned(),
+        Err(_) => "its file is gone".to_owned(),
+    };
+
+    let Some(build_id) = build_id.and_then(unhex) else {
+        why.push_str(", and it has no build id");
+        return Err(why);
+    };
+
+    let Some(file) = search.with_build_id(&build_id) else {
+        why.push_str(", and no debug directory or server has its build id");
+        return Err(why);
+    };
+
+    crate::debug_info::symbolize_module_bytes(&file.path, &file.data, addresses, existing, search)
+        .map(|symbolized| (file.path, symbolized))
+        .map_err(|error| error.to_string())
 }
 
 pub fn locate(

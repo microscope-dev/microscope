@@ -184,7 +184,7 @@ impl SyscallOptions {
         Ok(())
     }
 
-    pub fn resolve(&mut self, stopping: Stopping) -> Result<Option<String>, String> {
+    pub fn resolve(&mut self, stopping: Stopping) -> Result<Option<super::RecordNote>, String> {
         if self.level == SyscallLevel::Sampled {
             self.engine = SyscallEngine::Proc;
             self.check()?;
@@ -205,9 +205,9 @@ impl SyscallOptions {
         if stopping == Stopping::Allowed {
             self.engine = SyscallEngine::Ptrace;
             self.check()?;
-            return Ok(Some(format!(
-                "system calls are traced with ptrace, which stops the program at each call: {missing}"
-            )));
+            return Ok(Some(super::RecordNote::SyscallsPtrace {
+                why: format!("{missing}"),
+            }));
         }
 
         if self.asked {
@@ -220,10 +220,7 @@ impl SyscallOptions {
         let why = format!("{missing}");
         self.level = SyscallLevel::Off;
         self.unavailable = Some(why.clone());
-        Ok(Some(format!(
-            "system calls not recorded: {why}; --allow-stopping records them with ptrace, which \
-             stops the program at each call, or --syscalls off silences this"
-        )))
+        Ok(Some(super::RecordNote::SyscallsUnavailable { why }))
     }
 
     /// Returns the syscall set to intercept, adding `fds::followed` whenever a

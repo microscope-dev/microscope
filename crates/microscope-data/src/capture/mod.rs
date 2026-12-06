@@ -31,6 +31,7 @@ pub struct Capture {
     pub frames: Vec<Frame>,
     pub stacks: Vec<Stack>,
     pub samples: Vec<Sample>,
+    pub sample_events: Vec<u32>,
     pub sample_ranges: Vec<ThreadRange>,
     pub frame_symbols: Vec<Range>,
     pub lines: Vec<Line>,
@@ -83,6 +84,14 @@ impl Capture {
     #[must_use]
     pub fn thread_samples(&self, range: &ThreadRange) -> &[Sample] {
         rows(&self.samples, range.start.get(), range.count.get())
+    }
+
+    #[must_use]
+    pub fn thread_sample_events(&self, range: &ThreadRange) -> &[u32] {
+        if self.sample_events.is_empty() {
+            return &[];
+        }
+        rows(&self.sample_events, range.start.get(), range.count.get())
     }
 
     #[must_use]
@@ -357,6 +366,14 @@ impl Capture {
             |sample| sample.time.get(),
             "samples",
         )?;
+
+        if !self.sample_events.is_empty() && self.sample_events.len() != self.samples.len() {
+            return Err(format!(
+                "sample_events has {} rows for {} samples",
+                self.sample_events.len(),
+                self.samples.len()
+            ));
+        }
 
         for sample in &self.samples {
             index(sample.stack.get(), symbols.stacks.len(), "samples")?;

@@ -1,7 +1,10 @@
 pub mod decode;
 pub mod jit;
 mod lease;
+mod precision;
 pub mod sys;
+
+pub use precision::{PreciseLevel, SamplingPrecision};
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
@@ -36,54 +39,543 @@ pub enum Source {
     Mappings,
 }
 
-/// Opportunistic non-sampling hardware PMU counters (`cycles`, `instructions`)
-/// attached alongside a recording to compute effective clock (GHz) and IPC.
+/// `TopDown` Level-1 pipeline breakdown percentages.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TopDown {
+    pub retiring: f64,
+    pub bad_speculation: f64,
+    pub frontend_bound: f64,
+    pub backend_bound: f64,
+    pub smt_contention: Option<f64>,
+}
+
+/// Snapshot of opportunistic hardware PMU counters collected alongside a recording.
+#[derive(Debug, Clone, Default)]
+pub struct PmuCounts {
+    pub cycles: Option<u64>,
+    pub instructions: Option<u64>,
+    pub branches: Option<u64>,
+    pub branch_misses: Option<u64>,
+    pub cache_references: Option<u64>,
+    pub cache_misses: Option<u64>,
+    pub topdown: Option<TopDown>,
+    pub topdown_note: Option<String>,
+}
+
+#[derive(Debug)]
+enum TopDownBackend {
+    AmdZen {
+        dispatch_width: u64,
+        cycles: Vec<OwnedFd>,
+        ret_ops: Vec<OwnedFd>,
+        disp_ops: Vec<OwnedFd>,
+        frontend_stalls: Vec<OwnedFd>,
+        backend_stalls: Vec<OwnedFd>,
+        smt_stalls: Vec<OwnedFd>,
+    },
+    IntelTma {
+        slots: Vec<OwnedFd>,
+        retiring: Vec<OwnedFd>,
+        bad_spec: Vec<OwnedFd>,
+        frontend: Vec<OwnedFd>,
+        backend: Vec<OwnedFd>,
+    },
+}
+
+/// Opportunistic non-sampling hardware PMU counters (`cycles`, `instructions`,
+/// `branches`, `branch-misses`, `cache-references`, `cache-misses`, plus
+/// optional `TopDown` L1 pipeline counters) attached alongside a recording.
 #[derive(Debug, Default)]
 pub struct PmuCounters {
-    cycles: Option<OwnedFd>,
-    instructions: Option<OwnedFd>,
+    cycles: Vec<OwnedFd>,
+    instructions: Vec<OwnedFd>,
+    branches: Vec<OwnedFd>,
+    branch_misses: Vec<OwnedFd>,
+    cache_references: Vec<OwnedFd>,
+    cache_misses: Vec<OwnedFd>,
+    topdown: Option<TopDownBackend>,
+    topdown_note: Option<String>,
 }
 
 impl PmuCounters {
     #[must_use]
-    pub fn open_opportunistic(pid: u32, enable_on_exec: bool) -> Self {
-        let cycles = sys::open_counter(
-            pid,
-            sys::TYPE_HARDWARE,
-            sys::COUNT_HW_CPU_CYCLES,
-            enable_on_exec,
-        )
-        .ok();
-        let instructions = sys::open_counter(
-            pid,
-            sys::TYPE_HARDWARE,
-            sys::COUNT_HW_INSTRUCTIONS,
-            enable_on_exec,
-        )
-        .ok();
+    pub fn open_opportunistic(
+        pid: u32,
+        enable_on_exec: bool,
+        exclude_kernel: bool,
+        topdown: bool,
+    ) -> Self {
+        Self::open_for_tids(&[pid], enable_on_exec, exclude_kernel, topdown)
+    }
+
+    /// Opens PMU counters across every existing thread of `pid` and its
+    /// descendants so attached multi-threaded targets measure all threads.
+    /// Skips opening per-thread PMU counters if the process exceeds 128 threads
+    /// to avoid exhausting file descriptors before BPF/syscall setup.
+    #[must_use]
+    pub fn open_for_process(pid: u32, exclude_kernel: bool, topdown: bool) -> Self {
+        const MAX_PMU_ATTACH_THREADS: usize = 128;
+        let mut tids = Vec::new();
+        for proc_pid in std::iter::once(pid).chain(descendants(pid)) {
+            if let Ok(found) = threads(proc_pid) {
+                tids.extend(found);
+            }
+        }
+        tids.sort_unstable();
+        tids.dedup();
+        if tids.is_empty() || tids.len() > MAX_PMU_ATTACH_THREADS {
+            return Self {
+                topdown_note: (topdown && tids.len() > MAX_PMU_ATTACH_THREADS).then(|| {
+                    format!(
+                        "TopDown skipped: process has {} threads (limit {MAX_PMU_ATTACH_THREADS})",
+                        tids.len()
+                    )
+                }),
+                ..Self::default()
+            };
+        }
+        Self::open_for_tids(&tids, false, exclude_kernel, topdown)
+    }
+
+    fn open_for_tids(
+        tids: &[u32],
+        enable_on_exec: bool,
+        exclude_kernel: bool,
+        topdown: bool,
+    ) -> Self {
+        let open_hw = |config: u64| -> Vec<OwnedFd> {
+            tids.iter()
+                .filter_map(|&tid| {
+                    sys::open_counter(
+                        tid,
+                        sys::TYPE_HARDWARE,
+                        config,
+                        enable_on_exec,
+                        exclude_kernel,
+                    )
+                    .ok()
+                })
+                .collect()
+        };
+        let (td, topdown_note) = if topdown {
+            match open_topdown_for_tids(tids, enable_on_exec, exclude_kernel) {
+                Ok(backend) => (Some(backend), None),
+                Err(reason) => (None, Some(reason)),
+            }
+        } else {
+            (None, None)
+        };
         Self {
-            cycles,
-            instructions,
+            cycles: open_hw(sys::COUNT_HW_CPU_CYCLES),
+            instructions: open_hw(sys::COUNT_HW_INSTRUCTIONS),
+            branches: open_hw(sys::COUNT_HW_BRANCH_INSTRUCTIONS),
+            branch_misses: open_hw(sys::COUNT_HW_BRANCH_MISSES),
+            cache_references: open_hw(sys::COUNT_HW_CACHE_REFERENCES),
+            cache_misses: open_hw(sys::COUNT_HW_CACHE_MISSES),
+            topdown: td,
+            topdown_note,
+        }
+    }
+
+    pub fn disable(&self) {
+        let all = self
+            .cycles
+            .iter()
+            .chain(&self.instructions)
+            .chain(&self.branches)
+            .chain(&self.branch_misses)
+            .chain(&self.cache_references)
+            .chain(&self.cache_misses);
+        for fd in all {
+            let _ = sys::enable(fd, false);
+        }
+        match &self.topdown {
+            Some(TopDownBackend::AmdZen {
+                cycles,
+                ret_ops,
+                disp_ops,
+                frontend_stalls,
+                backend_stalls,
+                smt_stalls,
+                ..
+            }) => {
+                for fd in cycles
+                    .iter()
+                    .chain(ret_ops)
+                    .chain(disp_ops)
+                    .chain(frontend_stalls)
+                    .chain(backend_stalls)
+                    .chain(smt_stalls)
+                {
+                    let _ = sys::enable(fd, false);
+                }
+            }
+            Some(TopDownBackend::IntelTma {
+                slots,
+                retiring,
+                bad_spec,
+                frontend,
+                backend,
+            }) => {
+                for fd in slots
+                    .iter()
+                    .chain(retiring)
+                    .chain(bad_spec)
+                    .chain(frontend)
+                    .chain(backend)
+                {
+                    let _ = sys::enable(fd, false);
+                }
+            }
+            None => {}
         }
     }
 
     #[must_use]
-    pub fn read(&self) -> (Option<u64>, Option<u64>) {
-        let cycles = self
-            .cycles
-            .as_ref()
-            .and_then(|fd| sys::read_counter(fd).ok());
-        let instructions = self
-            .instructions
-            .as_ref()
-            .and_then(|fd| sys::read_counter(fd).ok());
-        (cycles, instructions)
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "TopDown L1 percentages need no more precision than f64's"
+    )]
+    pub fn read(&self) -> PmuCounts {
+        let sum = |fds: &[OwnedFd]| -> Option<u64> {
+            if fds.is_empty() {
+                return None;
+            }
+            let mut total = 0_u64;
+            let mut any = false;
+            for fd in fds {
+                if let Ok(value) = sys::read_counter(fd) {
+                    total = total.saturating_add(value);
+                    any = true;
+                }
+            }
+            any.then_some(total)
+        };
+        let cycles = sum(&self.cycles);
+        let topdown = match &self.topdown {
+            Some(TopDownBackend::AmdZen {
+                dispatch_width,
+                cycles: td_cycles,
+                ret_ops,
+                disp_ops,
+                frontend_stalls,
+                backend_stalls,
+                smt_stalls,
+            }) => {
+                let total_slots = sum(td_cycles)
+                    .or(cycles)
+                    .map(|c| c.saturating_mul(*dispatch_width))
+                    .filter(|&s| s > 0);
+                match (
+                    total_slots,
+                    sum(ret_ops),
+                    sum(disp_ops),
+                    sum(frontend_stalls),
+                    sum(backend_stalls),
+                ) {
+                    (Some(slots), Some(ret), Some(disp), Some(fe), Some(be)) => {
+                        let denom = slots as f64;
+                        let smt = sum(smt_stalls).map(|s| (s as f64 * 100.0 / denom).max(0.0));
+                        Some(TopDown {
+                            retiring: (ret as f64 * 100.0 / denom).max(0.0),
+                            bad_speculation: (disp.saturating_sub(ret) as f64 * 100.0 / denom)
+                                .max(0.0),
+                            frontend_bound: (fe as f64 * 100.0 / denom).max(0.0),
+                            backend_bound: (be as f64 * 100.0 / denom).max(0.0),
+                            smt_contention: smt,
+                        })
+                    }
+                    _ => None,
+                }
+            }
+            Some(TopDownBackend::IntelTma {
+                slots,
+                retiring,
+                bad_spec,
+                frontend,
+                backend,
+            }) => match (
+                sum(slots).filter(|&s| s > 0),
+                sum(retiring),
+                sum(bad_spec),
+                sum(frontend),
+                sum(backend),
+            ) {
+                (Some(slots), Some(ret), Some(bad), Some(fe), Some(be)) => {
+                    let denom = slots as f64;
+                    Some(TopDown {
+                        retiring: (ret as f64 * 100.0 / denom).max(0.0),
+                        bad_speculation: (bad as f64 * 100.0 / denom).max(0.0),
+                        frontend_bound: (fe as f64 * 100.0 / denom).max(0.0),
+                        backend_bound: (be as f64 * 100.0 / denom).max(0.0),
+                        smt_contention: None,
+                    })
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        PmuCounts {
+            cycles,
+            instructions: sum(&self.instructions),
+            branches: sum(&self.branches),
+            branch_misses: sum(&self.branch_misses),
+            cache_references: sum(&self.cache_references),
+            cache_misses: sum(&self.cache_misses),
+            topdown,
+            topdown_note: self.topdown_note.clone(),
+        }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+fn cpu_vendor_family_model() -> Option<(String, u32, u32)> {
+    let text = std::fs::read_to_string("/proc/cpuinfo").ok()?;
+    let mut vendor = None;
+    let mut family = None;
+    let mut model = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match key.trim() {
+            "vendor_id" if vendor.is_none() => vendor = Some(value.trim().to_owned()),
+            "cpu family" if family.is_none() => family = value.trim().parse::<u32>().ok(),
+            "model" if model.is_none() => model = value.trim().parse::<u32>().ok(),
+            _ => {}
+        }
+        if vendor.is_some() && family.is_some() && model.is_some() {
+            break;
+        }
+    }
+    Some((vendor?, family?, model?))
+}
+
+fn parse_intel_sysfs_pmu_config(pmu: &str, name: &str) -> Option<u64> {
+    let path = format!("/sys/bus/event_source/devices/{pmu}/events/{name}");
+    let text = std::fs::read_to_string(path).ok()?;
+    let mut event: u64 = 0;
+    let mut umask: u64 = 0;
+    let mut saw_event = false;
+    for part in text.trim().split(',') {
+        let (k, v) = part.split_once('=')?;
+        let raw = v
+            .trim()
+            .strip_prefix("0x")
+            .or_else(|| v.trim().strip_prefix("0X"))
+            .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+            .or_else(|| v.trim().parse::<u64>().ok())?;
+        match k.trim() {
+            "event" => {
+                event = raw;
+                saw_event = true;
+            }
+            "umask" => umask = raw,
+            _ => return None,
+        }
+    }
+    saw_event.then_some((event & 0xff) | ((umask & 0xff) << 8))
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "probing and opening grouped AMD Zen 4/5 and Intel ICL+/hybrid TopDown L1 counters"
+)]
+fn open_topdown_for_tids(
+    tids: &[u32],
+    enable_on_exec: bool,
+    exclude_kernel: bool,
+) -> Result<TopDownBackend, String> {
+    let Some((vendor, family, model)) = cpu_vendor_family_model() else {
+        return Err(
+            "TopDown unavailable: could not identify host CPU from /proc/cpuinfo".to_owned(),
+        );
+    };
+    if vendor == "AuthenticAMD" {
+        // AMD PPR Family 19h (Zen 4) / Family 1Ah (Zen 5) PipelineL1 raw encodings.
+        // Group {cycles (leader), ex_ret_ops, de_src_op_disp.all, frontend_stalls,
+        // backend_stalls} fits in 5 of 6 general PMCs so all four L1 components
+        // come from the exact same scheduled time window.
+        const EX_RET_OPS: u64 = 0x00c1;
+        const DE_SRC_OP_DISP_ALL: u64 = 0x07aa;
+        const DE_NO_DISP_FRONTEND: u64 = (1_u64 << 32) | 0x01a0;
+        const DE_NO_DISP_BACKEND: u64 = (1_u64 << 32) | 0x1ea0;
+        const DE_NO_DISP_SMT: u64 = (1_u64 << 32) | 0x60a0;
+
+        let dispatch_width = match family {
+            26 => 8,                                               // AMD Zen 5 (Family 1Ah)
+            25 if matches!(model, 0x10..=0x1f | 0x60..=0xaf) => 6, // AMD Zen 4 (Family 19h)
+            _ => {
+                return Err(format!(
+                    "TopDown unavailable on AMD family {family:#x} model {model:#x} (requires Zen 4 or Zen 5)"
+                ));
+            }
+        };
+
+        let mut cycles = Vec::new();
+        let mut ret_ops = Vec::new();
+        let mut disp_ops = Vec::new();
+        let mut frontend_stalls = Vec::new();
+        let mut backend_stalls = Vec::new();
+        let mut smt_stalls = Vec::new();
+        for &tid in tids {
+            let Ok(leader) = sys::open_counter_in_group(
+                tid,
+                sys::TYPE_HARDWARE,
+                sys::COUNT_HW_CPU_CYCLES,
+                -1,
+                enable_on_exec,
+                exclude_kernel,
+            ) else {
+                continue;
+            };
+            let gfd = leader.as_raw_fd();
+            if let (Ok(r), Ok(d), Ok(f), Ok(b)) = (
+                sys::open_counter_in_group(
+                    tid,
+                    sys::TYPE_RAW,
+                    EX_RET_OPS,
+                    gfd,
+                    false,
+                    exclude_kernel,
+                ),
+                sys::open_counter_in_group(
+                    tid,
+                    sys::TYPE_RAW,
+                    DE_SRC_OP_DISP_ALL,
+                    gfd,
+                    false,
+                    exclude_kernel,
+                ),
+                sys::open_counter_in_group(
+                    tid,
+                    sys::TYPE_RAW,
+                    DE_NO_DISP_FRONTEND,
+                    gfd,
+                    false,
+                    exclude_kernel,
+                ),
+                sys::open_counter_in_group(
+                    tid,
+                    sys::TYPE_RAW,
+                    DE_NO_DISP_BACKEND,
+                    gfd,
+                    false,
+                    exclude_kernel,
+                ),
+            ) {
+                cycles.push(leader);
+                ret_ops.push(r);
+                disp_ops.push(d);
+                frontend_stalls.push(f);
+                backend_stalls.push(b);
+                if let Ok(s) = sys::open_counter(
+                    tid,
+                    sys::TYPE_RAW,
+                    DE_NO_DISP_SMT,
+                    enable_on_exec,
+                    exclude_kernel,
+                ) {
+                    smt_stalls.push(s);
+                }
+            }
+        }
+        if cycles.is_empty() {
+            return Err(
+                "TopDown unavailable: kernel refused Zen PipelineL1 PMU counters".to_owned(),
+            );
+        }
+        return Ok(TopDownBackend::AmdZen {
+            dispatch_width,
+            cycles,
+            ret_ops,
+            disp_ops,
+            frontend_stalls,
+            backend_stalls,
+            smt_stalls,
+        });
+    }
+
+    if vendor == "GenuineIntel" {
+        let pmu_candidates: &[(&str, Option<u32>)] = &[
+            (
+                "cpu_core",
+                std::fs::read_to_string("/sys/bus/event_source/devices/cpu_core/type")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u32>().ok()),
+            ),
+            ("cpu", Some(sys::TYPE_RAW)),
+        ];
+        for &(pmu, kind) in pmu_candidates {
+            let Some(kind) = kind else {
+                continue;
+            };
+            let (Some(slots_cfg), Some(ret_cfg), Some(bad_cfg), Some(fe_cfg), Some(be_cfg)) = (
+                parse_intel_sysfs_pmu_config(pmu, "slots"),
+                parse_intel_sysfs_pmu_config(pmu, "topdown-retiring"),
+                parse_intel_sysfs_pmu_config(pmu, "topdown-bad-spec"),
+                parse_intel_sysfs_pmu_config(pmu, "topdown-fe-bound"),
+                parse_intel_sysfs_pmu_config(pmu, "topdown-be-bound"),
+            ) else {
+                continue;
+            };
+            let mut slots = Vec::new();
+            let mut retiring = Vec::new();
+            let mut bad_spec = Vec::new();
+            let mut frontend = Vec::new();
+            let mut backend = Vec::new();
+            for &tid in tids {
+                let Ok(leader) = sys::open_counter_in_group(
+                    tid,
+                    kind,
+                    slots_cfg,
+                    -1,
+                    enable_on_exec,
+                    exclude_kernel,
+                ) else {
+                    continue;
+                };
+                let gfd = leader.as_raw_fd();
+                if let (Ok(r), Ok(b), Ok(f), Ok(e)) = (
+                    sys::open_counter_in_group(tid, kind, ret_cfg, gfd, false, exclude_kernel),
+                    sys::open_counter_in_group(tid, kind, bad_cfg, gfd, false, exclude_kernel),
+                    sys::open_counter_in_group(tid, kind, fe_cfg, gfd, false, exclude_kernel),
+                    sys::open_counter_in_group(tid, kind, be_cfg, gfd, false, exclude_kernel),
+                ) {
+                    slots.push(leader);
+                    retiring.push(r);
+                    bad_spec.push(b);
+                    frontend.push(f);
+                    backend.push(e);
+                }
+            }
+            if !slots.is_empty() {
+                return Ok(TopDownBackend::IntelTma {
+                    slots,
+                    retiring,
+                    bad_spec,
+                    frontend,
+                    backend,
+                });
+            }
+        }
+        return Err(
+            "TopDown unavailable: Intel TMA slots/topdown-* events not exposed by kernel PMU"
+                .to_owned(),
+        );
+    }
+
+    Err(format!(
+        "TopDown unavailable on unsupported CPU vendor {vendor:?}"
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EventOptions {
     pub source: Source,
+
+    /// Optional additional sampling sources multiplexed into the same per-CPU
+    /// rings (indexed 1, 2, ... in recorded `sample_events`).
+    pub extra_sources: Vec<Source>,
 
     pub stack_bytes: u32,
 
@@ -126,6 +618,12 @@ pub enum OpenError {
     #[error("reading the online CPUs failed: {0}")]
     Cpus(std::io::Error),
 
+    #[error("invalid --cpu selection: {0}")]
+    CpuRequest(String),
+
+    #[error("pinning the target to CPUs {cpus} failed: {error}")]
+    Pin { cpus: String, error: std::io::Error },
+
     #[error("the process cannot be read: {0}")]
     NoProcess(std::io::Error),
 
@@ -160,6 +658,12 @@ pub struct Events {
     cpus: Vec<u32>,
 
     followers: Vec<OwnedFd>,
+
+    extra_samplers: Vec<OwnedFd>,
+
+    event_ids: Vec<(u64, u32)>,
+
+    precisions: Vec<SamplingPrecision>,
 
     sideband: Vec<OwnedFd>,
 
@@ -380,12 +884,35 @@ impl Events {
     ) -> Result<Self, OpenError> {
         let start = sys::flag::DISABLED | sys::flag::ENABLE_ON_EXEC;
         let pid = i32::try_from(pid).map_err(|_| OpenError::Cpus(std::io::Error::other("pid")))?;
-        let (rings, pages, _, lease) =
-            rings(attr(options, start, true), pid, &cpus, options, leased)?;
+        let base_attr = attr(options, start, true);
+        let OpenedRings {
+            precision: primary_precision,
+            rings,
+            pages,
+            lease,
+            ..
+        } = open_rings_with_precision(base_attr, pid, &cpus, options, leased)?;
         let sideband = match sideband_attr(options, start, true) {
             Some(attr) => into_rings(&attr, pid, &cpus, &rings)?,
             None => Vec::new(),
         };
+        let mut precisions = Vec::with_capacity(1 + options.extra_sources.len());
+        precisions.push(primary_precision);
+        let mut extra_samplers = Vec::new();
+        let mut event_ids = Vec::new();
+        for (idx, &extra) in options.extra_sources.iter().enumerate() {
+            let extra_base = source_attr(extra, options, start, true);
+            let (_, extra_precision, fds) =
+                into_rings_with_precision(extra_base, pid, &cpus, &rings)?;
+            precisions.push(extra_precision);
+            let event_index = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+            for fd in &fds {
+                if let Ok(id) = sys::id(fd) {
+                    event_ids.push((id, event_index));
+                }
+            }
+            extra_samplers.extend(fds);
+        }
         record!(
             "perf events for {pid}: {} CPUs, {pages} pages each",
             rings.len()
@@ -403,6 +930,9 @@ impl Events {
             handed: sys::handoff().map_err(OpenError::Handoff)?,
             cpus,
             followers: Vec::new(),
+            extra_samplers,
+            event_ids,
+            precisions,
             sideband,
             gate: Mutex::default(),
             _lease: lease,
@@ -448,6 +978,10 @@ impl Events {
         Self::attach_starting(&[pid], true, options, budget, cpus, 0)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "loops over /proc thread discovery to attach primary, sideband, and extra sampling events"
+    )]
     fn attach_starting(
         pids: &[u32],
         follow_descendants: bool,
@@ -457,9 +991,21 @@ impl Events {
         start: u64,
     ) -> Result<Self, OpenError> {
         raise_descriptor_limit();
-        let mut attr = attr(options, start, follow_descendants);
+        let base_attr = attr(options, start, follow_descendants);
+        let mut attr = base_attr;
         let sideband = sideband_attr(options, 0, follow_descendants);
-        let per_thread = cpus.len() * if sideband.is_some() { 2 } else { 1 };
+        let mut extra_attrs: Vec<(u32, sys::Attr)> = options
+            .extra_sources
+            .iter()
+            .enumerate()
+            .map(|(idx, &extra)| {
+                (
+                    u32::try_from(idx + 1).unwrap_or(u32::MAX),
+                    source_attr(extra, options, start, follow_descendants),
+                )
+            })
+            .collect();
+        let per_thread = cpus.len() * (1 + usize::from(sideband.is_some()) + extra_attrs.len());
         let mut opened = std::collections::BTreeSet::new();
         let mut owner = None;
 
@@ -512,13 +1058,37 @@ impl Events {
 
                 let Some(events) = owner.as_mut() else {
                     let leased = Leased::take(options, cpus.len());
-                    match rings(attr, thread, cpus, options, leased) {
-                        Ok((rings, pages, watermark, lease)) => {
+                    match open_rings_with_precision(base_attr, thread, cpus, options, leased) {
+                        Ok(OpenedRings {
+                            attr: negotiated,
+                            precision: primary_precision,
+                            rings,
+                            pages,
+                            watermark,
+                            lease,
+                        }) => {
+                            attr = negotiated;
                             attr.wakeup_watermark = watermark;
                             let sideband = match &sideband {
                                 Some(sideband) => into_rings(sideband, thread, cpus, &rings)?,
                                 None => Vec::new(),
                             };
+                            let mut precisions = Vec::with_capacity(1 + extra_attrs.len());
+                            precisions.push(primary_precision);
+                            let mut extra_samplers = Vec::new();
+                            let mut event_ids = Vec::new();
+                            for (event_index, extra_attr) in &mut extra_attrs {
+                                let (negotiated_extra, extra_precision, fds) =
+                                    into_rings_with_precision(*extra_attr, thread, cpus, &rings)?;
+                                *extra_attr = negotiated_extra;
+                                precisions.push(extra_precision);
+                                for fd in &fds {
+                                    if let Ok(id) = sys::id(fd) {
+                                        event_ids.push((id, *event_index));
+                                    }
+                                }
+                                extra_samplers.extend(fds);
+                            }
                             owner = Some(Self {
                                 rings,
                                 pages,
@@ -531,6 +1101,9 @@ impl Events {
                                 handed: sys::handoff().map_err(OpenError::Handoff)?,
                                 cpus: cpus.to_vec(),
                                 followers: Vec::new(),
+                                extra_samplers,
+                                event_ids,
+                                precisions,
                                 sideband,
                                 gate: Mutex::default(),
                                 _lease: lease,
@@ -545,7 +1118,7 @@ impl Events {
                     continue;
                 };
 
-                events.follow(&attr, sideband.as_ref(), thread, cpus)?;
+                events.follow(&attr, sideband.as_ref(), &extra_attrs, thread, cpus)?;
             }
         }
 
@@ -566,6 +1139,7 @@ impl Events {
         &mut self,
         attr: &sys::Attr,
         sideband: Option<&sys::Attr>,
+        extra_attrs: &[(u32, sys::Attr)],
         thread: i32,
         cpus: &[u32],
     ) -> Result<(), OpenError> {
@@ -586,9 +1160,32 @@ impl Events {
                 sys::set_output(&fd, ring.fd()).map_err(|error| OpenError::Event { cpu, error })?;
                 fds.push(fd);
             }
+            for &(event_index, ref extra_attr) in extra_attrs {
+                let fd = match sys::open(extra_attr, thread, i32::try_from(cpu).unwrap_or(i32::MAX))
+                {
+                    Ok(fd) => fd,
+                    Err(error) if error.raw_os_error() == Some(libc::ESRCH) => return Ok(()),
+                    Err(error) => return Err(OpenError::Event { cpu, error }),
+                };
+                sys::set_output(&fd, ring.fd()).map_err(|error| OpenError::Event { cpu, error })?;
+                if let Ok(id) = sys::id(&fd) {
+                    self.event_ids.push((id, event_index));
+                }
+                self.extra_samplers.push(fd);
+            }
         }
 
         Ok(())
+    }
+
+    #[must_use]
+    pub fn event_ids(&self) -> &[(u64, u32)] {
+        &self.event_ids
+    }
+
+    #[must_use]
+    pub fn precisions(&self) -> &[SamplingPrecision] {
+        &self.precisions
     }
 
     pub const fn pages(&self) -> usize {
@@ -601,7 +1198,13 @@ impl Events {
     }
 
     pub fn run_program(&self, program: std::os::fd::BorrowedFd<'_>) -> std::io::Result<()> {
-        for fd in self.rings.iter().map(sys::Ring::fd).chain(&self.followers) {
+        for fd in self
+            .rings
+            .iter()
+            .map(sys::Ring::fd)
+            .chain(&self.followers)
+            .chain(&self.extra_samplers)
+        {
             sys::set_bpf(fd, program)?;
         }
 
@@ -703,6 +1306,7 @@ impl Events {
                         .iter()
                         .map(sys::Ring::fd)
                         .chain(&self.followers)
+                        .chain(&self.extra_samplers)
                         .filter_map(|fd| sys::id(fd).ok())
                         .collect()
                 } else {
@@ -877,11 +1481,12 @@ impl Events {
                 })
         };
         let (counted, lost) = sum(&mut self.rings.iter().map(sys::Ring::fd).chain(&self.followers));
+        let (_, extra_lost) = sum(&mut self.extra_samplers.iter());
         let (_, sideband) = sum(&mut self.sideband.iter());
         let (lost_samples, lost_records) = if self.sideband.is_empty() {
-            (0, lost)
+            (extra_lost, lost)
         } else {
-            (lost, sideband)
+            (lost + extra_lost, sideband)
         };
 
         Counts {
@@ -938,7 +1543,13 @@ impl Events {
     }
 
     fn enable_sampling(&self, on: bool) {
-        for fd in self.rings.iter().map(sys::Ring::fd).chain(&self.followers) {
+        for fd in self
+            .rings
+            .iter()
+            .map(sys::Ring::fd)
+            .chain(&self.followers)
+            .chain(&self.extra_samplers)
+        {
             let _ = sys::enable(fd, on);
         }
     }
@@ -988,6 +1599,15 @@ const fn inherit_flags(follow_descendants: bool) -> u64 {
 }
 
 fn attr(options: &EventOptions, start: u64, follow_descendants: bool) -> sys::Attr {
+    source_attr(options.source, options, start, follow_descendants)
+}
+
+fn source_attr(
+    source: Source,
+    options: &EventOptions,
+    start: u64,
+    follow_descendants: bool,
+) -> sys::Attr {
     use sys::flag;
     let mut attr = sys::Attr {
         size: sys::ATTR_SIZE,
@@ -1012,11 +1632,11 @@ fn attr(options: &EventOptions, start: u64, follow_descendants: bool) -> sys::At
         ..sys::Attr::default()
     };
 
-    if options.source == Source::Mappings {
+    if source == Source::Mappings {
         attr.flags |= sideband_flags(options.switches);
     }
 
-    match options.source {
+    match source {
         Source::Clock { period } => {
             attr.kind = sys::TYPE_SOFTWARE;
             attr.config = sys::COUNT_SW_CPU_CLOCK;
@@ -1116,35 +1736,101 @@ impl Leased {
     }
 }
 
-fn rings(
-    mut attr: sys::Attr,
+struct OpenedRings {
+    attr: sys::Attr,
+    precision: SamplingPrecision,
+    rings: Vec<sys::Ring>,
+    pages: usize,
+    watermark: u32,
+    lease: lease::Lease,
+}
+
+fn open_rings_with_precision(
+    base_attr: sys::Attr,
     pid: i32,
     cpus: &[u32],
     options: &EventOptions,
     leased: Leased,
-) -> Result<(Vec<sys::Ring>, usize, u32, lease::Lease), OpenError> {
-    let fewest = min_pages(options.stack_bytes);
-    let Leased { mut pages, lease } = leased;
-
-    loop {
+) -> Result<OpenedRings, OpenError> {
+    let candidates = precision::probe_candidates(base_attr, pid, cpus.first().copied());
+    let mut leased = Some(leased);
+    let last_index = candidates.len().saturating_sub(1);
+    for (idx, (candidate, prec)) in candidates.into_iter().enumerate() {
+        let Some(current_lease) = leased.take() else {
+            break;
+        };
+        let Leased { mut pages, lease } = current_lease;
+        let fewest = min_pages(options.stack_bytes);
+        let mut attr = candidate;
         attr.wakeup_watermark = u32::try_from(pages * sys::page_size() / 4).unwrap_or(u32::MAX);
-        let rings: std::io::Result<Vec<sys::Ring>> = open_each(&attr, pid, cpus)?
-            .into_iter()
-            .map(|fd| sys::Ring::map(fd, pages))
-            .collect();
-
-        match rings {
-            Ok(rings) => return Ok((rings, pages, attr.wakeup_watermark, lease)),
-            Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
-                if pages == fewest {
-                    return Err(OpenError::RingBudget { pages });
-                }
-
-                pages /= 2;
+        let fds = match open_each(&attr, pid, cpus) {
+            Ok(fds) => fds,
+            Err(OpenError::Event { error, .. })
+                if idx < last_index && precision::is_fallback_error(&error) =>
+            {
+                leased = Some(Leased { pages, lease });
+                continue;
             }
-            Err(error) => return Err(OpenError::Ring(error)),
+            Err(error) => return Err(error),
+        };
+        let mut current_fds = Some(fds);
+        loop {
+            attr.wakeup_watermark = u32::try_from(pages * sys::page_size() / 4).unwrap_or(u32::MAX);
+            let fds = match current_fds.take() {
+                Some(fds) => fds,
+                None => open_each(&attr, pid, cpus)?,
+            };
+            let mapped: std::io::Result<Vec<sys::Ring>> = fds
+                .into_iter()
+                .map(|fd| sys::Ring::map(fd, pages))
+                .collect();
+            match mapped {
+                Ok(rings) => {
+                    return Ok(OpenedRings {
+                        attr,
+                        precision: prec,
+                        rings,
+                        pages,
+                        watermark: attr.wakeup_watermark,
+                        lease,
+                    });
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EPERM) => {
+                    if pages == fewest {
+                        return Err(OpenError::RingBudget { pages });
+                    }
+                    pages /= 2;
+                }
+                Err(error) => return Err(OpenError::Ring(error)),
+            }
         }
     }
+    Err(OpenError::Event {
+        cpu: cpus.first().copied().unwrap_or(0),
+        error: std::io::Error::from_raw_os_error(libc::EOPNOTSUPP),
+    })
+}
+
+fn into_rings_with_precision(
+    base_attr: sys::Attr,
+    pid: i32,
+    cpus: &[u32],
+    rings: &[sys::Ring],
+) -> Result<(sys::Attr, SamplingPrecision, Vec<OwnedFd>), OpenError> {
+    let candidates = precision::probe_candidates(base_attr, pid, cpus.first().copied());
+    let last_index = candidates.len().saturating_sub(1);
+    for (idx, (candidate, prec)) in candidates.into_iter().enumerate() {
+        match into_rings(&candidate, pid, cpus, rings) {
+            Ok(fds) => return Ok((candidate, prec, fds)),
+            Err(OpenError::Event { error, .. })
+                if idx < last_index && precision::is_fallback_error(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(OpenError::Event {
+        cpu: cpus.first().copied().unwrap_or(0),
+        error: std::io::Error::from_raw_os_error(libc::EOPNOTSUPP),
+    })
 }
 
 fn threads(pid: u32) -> std::io::Result<Vec<u32>> {
@@ -1229,6 +1915,172 @@ fn open_each(attr: &sys::Attr, pid: i32, cpus: &[u32]) -> Result<Vec<OwnedFd>, O
             )
         })
         .collect()
+}
+
+/// A non-empty, sorted, deduplicated list of Linux CPU indices within `CpuSet` capacity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CpuList(Vec<u32>);
+
+impl CpuList {
+    #[must_use]
+    pub fn as_slice(&self) -> &[u32] {
+        &self.0
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("CPU list must not be empty (expected e.g. 0, 2, or 0-3)".to_owned());
+        }
+
+        let max_cpu = u32::try_from(nix::sched::CpuSet::count()).unwrap_or(u32::MAX);
+        let mut cpus = std::collections::BTreeSet::new();
+        for part in trimmed.split(',') {
+            let part = part.trim();
+            if part.is_empty() {
+                return Err(format!("empty entry in CPU list '{text}'"));
+            }
+
+            if let Some((first, last)) = part.split_once('-') {
+                let start = first
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid CPU '{part}' in '{text}'"))?;
+                let end = last
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid CPU '{part}' in '{text}'"))?;
+                if start > end {
+                    return Err(format!("reversed CPU range '{part}' in '{text}'"));
+                }
+                if end >= max_cpu {
+                    return Err(format!(
+                        "CPU {end} in '{part}' exceeds CpuSet capacity ({max_cpu})"
+                    ));
+                }
+                for cpu in start..=end {
+                    cpus.insert(cpu);
+                }
+            } else {
+                let cpu = part
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid CPU '{part}' in '{text}'"))?;
+                if cpu >= max_cpu {
+                    return Err(format!("CPU {cpu} exceeds CpuSet capacity ({max_cpu})"));
+                }
+                cpus.insert(cpu);
+            }
+        }
+
+        Ok(Self(cpus.into_iter().collect()))
+    }
+}
+
+impl std::str::FromStr for CpuList {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::parse(s)
+    }
+}
+
+impl std::fmt::Display for CpuList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&format_cpu_slice(&self.0))
+    }
+}
+
+fn format_cpu_slice(cpus: &[u32]) -> String {
+    let mut parts = Vec::new();
+    let mut i = 0;
+    while let Some(&start) = cpus.get(i) {
+        let mut end = start;
+        while cpus
+            .get(i + 1)
+            .is_some_and(|&next| end.checked_add(1) == Some(next))
+        {
+            i += 1;
+            end += 1;
+        }
+        if start == end {
+            parts.push(start.to_string());
+        } else {
+            parts.push(format!("{start}-{end}"));
+        }
+        i += 1;
+    }
+    parts.join(",")
+}
+
+fn validate_cpus(requested: &CpuList) -> Result<(), OpenError> {
+    let online = online_cpus().map_err(OpenError::Cpus)?;
+    for &cpu in requested.as_slice() {
+        if !online.contains(&cpu) {
+            return Err(OpenError::CpuRequest(format!(
+                "CPU {cpu} is not online (online: {})",
+                format_cpu_slice(&online)
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn pin_pid_to_cpus(pid: u32, cpus: &CpuList) -> Result<(), OpenError> {
+    let mut set = nix::sched::CpuSet::new();
+    for &cpu in cpus.as_slice() {
+        let index = usize::try_from(cpu)
+            .map_err(|_| OpenError::CpuRequest(format!("CPU {cpu} out of range")))?;
+        set.set(index).map_err(|err| OpenError::Pin {
+            cpus: cpus.to_string(),
+            error: std::io::Error::from(err),
+        })?;
+    }
+    let raw = i32::try_from(pid).map_err(|_| OpenError::Pin {
+        cpus: cpus.to_string(),
+        error: std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("invalid pid {pid}"),
+        ),
+    })?;
+    let target = nix::unistd::Pid::from_raw(raw);
+    nix::sched::sched_setaffinity(target, &set).map_err(|err| {
+        let error = if err == nix::errno::Errno::EINVAL {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid CPU mask (check cgroup cpuset restrictions)",
+            )
+        } else {
+            std::io::Error::from(err)
+        };
+        OpenError::Pin {
+            cpus: cpus.to_string(),
+            error,
+        }
+    })?;
+
+    // Verify the kernel did not silently narrow the mask (e.g. via cgroup cpuset).
+    if let Ok(actual) = nix::sched::sched_getaffinity(target) {
+        let missing: Vec<u32> = cpus
+            .as_slice()
+            .iter()
+            .copied()
+            .filter(|&cpu| !usize::try_from(cpu).is_ok_and(|i| actual.is_set(i).unwrap_or(false)))
+            .collect();
+        if !missing.is_empty() {
+            return Err(OpenError::Pin {
+                cpus: cpus.to_string(),
+                error: std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!(
+                        "kernel narrowed affinity (CPUs {} excluded, likely by cgroup cpuset)",
+                        format_cpu_slice(&missing)
+                    ),
+                ),
+            });
+        }
+    }
+
+    Ok(())
 }
 
 pub fn online_cpus() -> std::io::Result<Vec<u32>> {
@@ -1430,6 +2282,8 @@ pub struct LaunchOptions {
     pub no_address_randomization: bool,
 
     pub filter: Option<Vec<super::syscalls::seccomp::Instruction>>,
+
+    pub cpus: Option<CpuList>,
 }
 
 pub fn launch(
@@ -1438,6 +2292,12 @@ pub fn launch(
     launch: &LaunchOptions,
     held: impl FnOnce(u32, &Events) -> Result<(), String>,
 ) -> Result<Launched, LaunchError> {
+    if let Some(requested) = &launch.cpus {
+        validate_cpus(requested).map_err(LaunchError::Events)?;
+    }
+    // Keep rings across all CPUs available to microscope so a target that widens
+    // its own affinity later (e.g. a runtime or nested taskset) never silently
+    // loses samples.
     let cpus = affinity_cpus(0).map_err(|error| LaunchError::Events(OpenError::Cpus(error)))?;
     let leased = Leased::take(options, cpus.len());
     let (pid_read, pid_write) = pipe()?;
@@ -1479,6 +2339,15 @@ pub fn launch(
     record!("perf launch: {pid} waits at its gate");
 
     super::reaped::REAPED.watch(pid);
+
+    if let Some(requested) = &launch.cpus
+        && let Err(error) = pin_pid_to_cpus(pid, requested)
+    {
+        record!("perf launch: pinning {pid} failed: {error}");
+        drop(go_write);
+        let _ = spawner.join();
+        return Err(LaunchError::Events(error));
+    }
 
     let killer = match super::native::pidfd_open(nix::unistd::Pid::from_raw(
         i32::try_from(pid).unwrap_or(i32::MAX),
@@ -1977,6 +2846,7 @@ mod tests {
         let queued = |source| {
             let options = EventOptions {
                 source,
+                extra_sources: Vec::new(),
                 stack_bytes: 512,
                 kernel: false,
                 ring_pages: 1,
@@ -2125,6 +2995,7 @@ mod tests {
             source: Source::Clock {
                 period: Duration::from_nanos(PERIOD_NS),
             },
+            extra_sources: Vec::new(),
             stack_bytes: 512,
             kernel: false,
             ring_pages: 1,
@@ -2270,6 +3141,7 @@ mod tests {
             source: Source::Clock {
                 period: Duration::from_millis(1),
             },
+            extra_sources: Vec::new(),
             stack_bytes: 65528,
             kernel: false,
             ring_pages: 128,
@@ -2293,6 +3165,7 @@ mod tests {
             source: Source::Clock {
                 period: Duration::from_millis(20),
             },
+            extra_sources: Vec::new(),
             stack_bytes: 512,
             kernel: false,
             ring_pages: 16,
@@ -2324,6 +3197,7 @@ mod tests {
             source: Source::Clock {
                 period: Duration::from_millis(1),
             },
+            extra_sources: Vec::new(),
             stack_bytes: 512,
             kernel: false,
             ring_pages: 16,
@@ -2431,6 +3305,7 @@ mod tests {
                 source: Source::Clock {
                     period: Duration::from_millis(1),
                 },
+                extra_sources: Vec::new(),
                 stack_bytes: 512,
                 kernel: false,
                 ring_pages: 1024,
@@ -2450,5 +3325,28 @@ mod tests {
             assert!(status.success(), "{status}");
         });
         handle.join().expect("pinned thread");
+    }
+
+    #[test]
+    fn cpu_list_parses_formats_and_rejects_invalid_ranges() {
+        let list = CpuList::parse(" 3, 0-2, 2 , 5-6 ").expect("parse cpu list");
+        assert_eq!(list.as_slice(), &[0, 1, 2, 3, 5, 6]);
+        assert_eq!(list.to_string(), "0-3,5-6");
+        assert_eq!(CpuList::parse(&list.to_string()).expect("roundtrip"), list);
+
+        for bad in [
+            "",
+            " ",
+            "0,",
+            ",1",
+            "0,,2",
+            "3-1",
+            "1-2-3",
+            "-1",
+            "0-4294967295",
+            "abc",
+        ] {
+            assert!(CpuList::parse(bad).is_err(), "expected error for '{bad}'");
+        }
     }
 }

@@ -384,6 +384,7 @@ impl NativeTracee {
     pub fn sample_at(&mut self, address: u64, stack_bytes: u32) {
         let options = super::perf::EventOptions {
             source: super::perf::Source::Breakpoint { address, period: 1 },
+            extra_sources: Vec::new(),
             stack_bytes,
             kernel: false,
             ring_pages: 64,

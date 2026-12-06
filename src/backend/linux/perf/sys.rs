@@ -36,9 +36,27 @@ pub struct Attr {
 pub const ATTR_SIZE: u32 = 136;
 const _: () = assert!(std::mem::size_of::<Attr>() == ATTR_SIZE as usize);
 
+impl Attr {
+    /// Sets a single bit in `config`, `config1` (`bp_addr` union slot), or
+    /// `config2` (`bp_len` union slot) as named by sysfs `format/*` files.
+    pub const fn set_config_bit(&mut self, field: super::precision::ConfigField, bit: u32) {
+        if bit >= 64 {
+            return;
+        }
+        let mask = 1_u64 << bit;
+        match field {
+            super::precision::ConfigField::Config => self.config |= mask,
+            super::precision::ConfigField::Config1 => self.bp_addr |= mask,
+            super::precision::ConfigField::Config2 => self.bp_len |= mask,
+        }
+    }
+}
+
 pub const TYPE_HARDWARE: u32 = 0;
 
 pub const TYPE_SOFTWARE: u32 = 1;
+
+pub const TYPE_RAW: u32 = 4;
 
 pub const TYPE_BREAKPOINT: u32 = 5;
 
@@ -46,7 +64,11 @@ pub const COUNT_HW_CPU_CYCLES: u64 = 0;
 
 pub const COUNT_HW_INSTRUCTIONS: u64 = 1;
 
+pub const COUNT_HW_CACHE_REFERENCES: u64 = 2;
+
 pub const COUNT_HW_CACHE_MISSES: u64 = 3;
+
+pub const COUNT_HW_BRANCH_INSTRUCTIONS: u64 = 4;
 
 pub const COUNT_HW_BRANCH_MISSES: u64 = 5;
 
@@ -87,6 +109,9 @@ pub mod flag {
     pub const TASK: u64 = 1 << 13;
 
     pub const WATERMARK: u64 = 1 << 14;
+
+    pub const PRECISE_IP_SHIFT: u64 = 15;
+    pub const PRECISE_IP_MASK: u64 = 3 << PRECISE_IP_SHIFT;
 
     pub const SAMPLE_ID_ALL: u64 = 1 << 18;
 
@@ -134,6 +159,8 @@ const IOC_SET_BPF: libc::Ioctl = 0x4004_2408;
 
 const BPF_MAP_UPDATE_ELEM: libc::c_long = 2;
 
+pub const FORMAT_TOTAL_TIME_ENABLED: u64 = 1 << 0;
+pub const FORMAT_TOTAL_TIME_RUNNING: u64 = 1 << 1;
 pub const FORMAT_LOST: u64 = 1 << 4;
 
 pub fn counts(fd: &OwnedFd) -> std::io::Result<(u64, u64)> {
@@ -171,6 +198,10 @@ pub fn counts(fd: &OwnedFd) -> std::io::Result<(u64, u64)> {
 }
 
 pub fn open(attr: &Attr, pid: i32, cpu: i32) -> std::io::Result<OwnedFd> {
+    open_in_group(attr, pid, cpu, -1)
+}
+
+pub fn open_in_group(attr: &Attr, pid: i32, cpu: i32, group_fd: i32) -> std::io::Result<OwnedFd> {
     let mut attr = *attr;
 
     // SAFETY: `attr` is a valid, initialized perf_event_attr of the size
@@ -182,7 +213,7 @@ pub fn open(attr: &Attr, pid: i32, cpu: i32) -> std::io::Result<OwnedFd> {
             std::ptr::from_mut(&mut attr),
             libc::c_long::from(pid),
             libc::c_long::from(cpu),
-            libc::c_long::from(-1_i32),
+            libc::c_long::from(group_fd),
             FLAG_FD_CLOEXEC,
         )
     };
@@ -203,32 +234,71 @@ pub fn open_counter(
     kind: u32,
     config: u64,
     enable_on_exec: bool,
+    exclude_kernel: bool,
 ) -> std::io::Result<OwnedFd> {
-    let mut flags = flag::INHERIT | flag::EXCLUDE_KERNEL | flag::EXCLUDE_HV;
-    if enable_on_exec {
+    open_counter_in_group(pid, kind, config, -1, enable_on_exec, exclude_kernel)
+}
+
+pub fn open_counter_in_group(
+    pid: u32,
+    kind: u32,
+    config: u64,
+    group_fd: i32,
+    enable_on_exec: bool,
+    exclude_kernel: bool,
+) -> std::io::Result<OwnedFd> {
+    let mut flags = flag::INHERIT | flag::EXCLUDE_HV;
+    if exclude_kernel {
+        flags |= flag::EXCLUDE_KERNEL;
+    }
+    if enable_on_exec && group_fd < 0 {
         flags |= flag::DISABLED | flag::ENABLE_ON_EXEC;
     }
     let attr = Attr {
         kind,
         size: ATTR_SIZE,
         config,
+        read_format: FORMAT_TOTAL_TIME_ENABLED | FORMAT_TOTAL_TIME_RUNNING,
         flags,
         ..Attr::default()
     };
     let pid = i32::try_from(pid).map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
-    open(&attr, pid, -1)
+    open_in_group(&attr, pid, -1, group_fd)
 }
 
 pub fn read_counter(fd: &OwnedFd) -> std::io::Result<u64> {
-    let mut bytes = [0_u8; 8];
+    let mut bytes = [0_u8; 24];
     let read = rustix::io::read(fd, &mut bytes[..])?;
     if read != bytes.len() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
-            format!("a perf counter read {read} of 8 bytes"),
+            format!("a perf counter read {read} of 24 bytes"),
         ));
     }
-    Ok(u64::from_ne_bytes(bytes))
+    let raw = u64::from_ne_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]);
+    let enabled = u64::from_ne_bytes([
+        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15],
+    ]);
+    let running = u64::from_ne_bytes([
+        bytes[16], bytes[17], bytes[18], bytes[19], bytes[20], bytes[21], bytes[22], bytes[23],
+    ]);
+    if enabled > 0 && running == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "perf counter was never scheduled",
+        ));
+    }
+    if running == 0 || running >= enabled {
+        return Ok(raw);
+    }
+    // Scale multiplexed counter reads by enabled / running using u128 to avoid overflow.
+    let scaled = (u128::from(raw)
+        .saturating_mul(u128::from(enabled))
+        .saturating_add(u128::from(running) / 2))
+        / u128::from(running);
+    Ok(u64::try_from(scaled).unwrap_or(u64::MAX))
 }
 
 #[repr(C)]

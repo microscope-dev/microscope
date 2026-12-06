@@ -53,9 +53,17 @@ fn main() -> ExitCode {
     if std::env::args_os()
         .skip(1)
         .any(|argument| argument == "agent")
-        && let Some(Tool::Agent(agent)) = parse_args().tool
     {
-        return microscope::agent::main(&agent, Some(web::remote::launcher()));
+        let parsed = parse_args();
+        if let Some(Tool::Agent(agent)) = parsed.tool {
+            if parsed.no_cache
+                && let Err(error) =
+                    microscope::cache::configure(Some(microscope::cache::Setting::Off))
+            {
+                eprintln!("warning: {error}; loading debug information without it");
+            }
+            return microscope::agent::main(&agent, Some(web::remote::launcher()));
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -288,7 +296,15 @@ async fn open_target(session: &Session) -> Result<Opened> {
         Target::Program(executable) => {
             let program = microscope::Program::load(executable, &session.debug_files)
                 .with_context(|| {
-                    format!("failed to initialize debugger for {}", executable.display())
+                    args::tool_hint_for_missing_program(executable).map_or_else(
+                        || format!("failed to initialize debugger for {}", executable.display()),
+                        |hint| {
+                            format!(
+                                "failed to initialize debugger for {} ({hint})",
+                                executable.display()
+                            )
+                        },
+                    )
                 })?;
             Ok(Opened::Group(
                 microscope::ProcessGroup::new(program, policy).with_context(|| {

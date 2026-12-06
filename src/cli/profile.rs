@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::io::IsTerminal as _;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -9,12 +10,13 @@ use super::format::plural;
 use anyhow::{Context, Result};
 use microscope::profiler::budget::Budget;
 use microscope::profiler::{
-    CommandIdentity, Cuts, GapReason, Granularity, MOST_STACK_COPY, MarkerKind, Preset,
+    CommandIdentity, CpuList, Cuts, GapReason, Granularity, MOST_STACK_COPY, MarkerKind, Preset,
     ProbeSelection, Profile, RecordOptions, SampleSource, Save, Source, StackCopy, StackView,
     Stopping, SyscallLevel, SyscallOptions, Watch,
 };
 
 mod calls;
+mod json;
 mod report;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -87,7 +89,26 @@ impl From<EventArg> for microscope::profiler::ProfileEvent {
     }
 }
 
+const RECORD_EXAMPLES: &str = "\
+Examples:
+  microscope record -o out.usprof -- ./program arg1
+  microscope record --symbols later -o base.usprof -- ./program
+      Skips debug-info loading while still capturing hardware counters (cycles, instructions).
+      Compare two runs immediately with `microscope report --base base.usprof new.usprof`.";
+
+const REPORT_EXAMPLES: &str = "\
+Examples:
+  microscope report out.usprof
+  microscope report --base base.usprof new.usprof
+      Compares functions and hardware counters; works on `--symbols later` profiles too
+      for fast hardware-counter A/B diffs without symbolizing.";
+
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "CLI boolean flags parsed directly by clap"
+)]
 #[derive(Debug, clap::Args)]
+#[command(after_help = RECORD_EXAMPLES)]
 pub struct RecordArgs {
     /// Write the profile to FILE.
     #[arg(short, long, value_name = "FILE", default_value = "microscope.usprof")]
@@ -101,10 +122,22 @@ pub struct RecordArgs {
     #[arg(long, alias = "freq", value_name = "HZ")]
     rate: Option<u32>,
 
-    /// Event to sample instead of CPU time (e.g. cycles, instructions,
+    /// Event(s) to sample instead of CPU time (e.g. cycles, instructions,
     /// branch-misses, cache-misses, page-faults, minor-faults, major-faults).
-    #[arg(long, value_enum, value_name = "EVENT", conflicts_with = "function")]
-    event: Option<EventArg>,
+    /// Repeatable or comma-separated (e.g. `--event cycles,branch-misses,cache-misses`).
+    #[arg(
+        long,
+        value_enum,
+        value_name = "EVENT",
+        value_delimiter = ',',
+        conflicts_with = "function"
+    )]
+    event: Vec<EventArg>,
+
+    /// Collect `TopDown` L1 pipeline counters (Retiring, Bad Speculation,
+    /// Frontend Bound, Backend Bound) on AMD Zen 4/5 and Intel Ice Lake+ CPUs.
+    #[arg(long)]
+    topdown: bool,
 
     /// Sample every N occurrences of --event (default: 1 for page-faults,
     /// or frequency-based at --rate for hardware counters).
@@ -259,6 +292,16 @@ pub struct RecordArgs {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     syscall_cap: Option<u32>,
 
+    /// Pin only the launched target process to these CPUs (e.g. `2` or `0,2-3`),
+    /// leaving microscope free to use all cores for post-processing.
+    #[arg(
+        long,
+        visible_alias = "pin",
+        value_name = "LIST",
+        conflicts_with = "attach"
+    )]
+    cpu: Option<CpuList>,
+
     /// The program to record and its arguments.
     #[arg(
         last = true,
@@ -269,6 +312,7 @@ pub struct RecordArgs {
 }
 
 #[derive(Debug, clap::Args)]
+#[command(after_help = REPORT_EXAMPLES)]
 #[expect(clippy::struct_excessive_bools, reason = "one per flag")]
 pub struct ReportArgs {
     /// The profile to report, or a directory of --continuous segments.
@@ -290,6 +334,16 @@ pub struct ReportArgs {
         conflicts_with_all = ["syscalls", "focus", "tree"]
     )]
     disassemble: Option<String>,
+
+    /// Symbol name to disassemble in the --base profile when a function was
+    /// renamed or changed template/namespace between before and after.
+    #[arg(
+        long = "base-symbol",
+        value_name = "SYMBOL",
+        requires = "disassemble",
+        requires = "base"
+    )]
+    base_symbol: Option<String>,
 
     /// The assembly syntax `--disassemble` renders (`intel` or `att`).
     #[arg(
@@ -340,9 +394,14 @@ pub struct ReportArgs {
     #[arg(long, requires = "tree", conflicts_with = "base")]
     invert: bool,
 
-    /// Hide call-tree nodes below this percentage of the total.
+    /// Hide call-tree nodes below this percentage of the total (or of each
+    /// focused tree's total when `--focus` is set).
     #[arg(long, value_name = "PERCENT", default_value_t = 1.0)]
     min_percent: f64,
+
+    /// Limit call-tree output to at most N levels below each root (`0` shows only roots).
+    #[arg(long, value_name = "N", requires = "tree")]
+    max_depth: Option<usize>,
 
     /// Report only the samples of process PID; repeatable.
     #[arg(long, value_name = "PID", conflicts_with = "base")]
@@ -357,8 +416,61 @@ pub struct ReportArgs {
     #[arg(long, value_name = "TEXT")]
     command: Option<String>,
 
+    /// Metric unit for function weights and --base diffs (scales sample shares
+    /// against recorded PMU hardware counters when the recording used cpu-clock).
+    #[arg(long, value_enum, conflicts_with = "syscalls")]
+    metric: Option<MetricArg>,
+
+    /// Select which recorded event to report in a multi-event profile
+    /// (e.g. `--event branch-misses`).
+    #[arg(
+        long,
+        value_name = "EVENT",
+        conflicts_with = "waits",
+        conflicts_with = "syscalls"
+    )]
+    event: Option<String>,
+
+    /// Rewrite symbol names with FROM=TO regex substitution before aggregating,
+    /// focusing, disassembling, or diffing (repeatable; escape `=` in FROM as
+    /// `\=`; `$1`/`${name}` expand captures, `$$` is a literal `$`), e.g.
+    /// `--rewrite-symbol 'N_AVX2::=N_AVX3_DL::'`.
+    #[arg(long = "rewrite-symbol", value_name = "FROM=TO")]
+    rewrite_symbol: Vec<String>,
+
+    /// Output format: human-readable `text` or machine-readable `json`.
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text, conflicts_with = "json")]
+    format: OutputFormat,
+
+    /// Emit machine-readable JSON (shorthand for `--format json`).
+    #[arg(long, conflicts_with_all = ["syscalls", "disassemble", "tree", "focus"])]
+    json: bool,
+
     #[command(flatten)]
     reshapes: Reshapes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OutputFormat {
+    Text,
+    Json,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum MetricArg {
+    Time,
+    Cycles,
+    Instructions,
+}
+
+impl From<MetricArg> for report::Metric {
+    fn from(arg: MetricArg) -> Self {
+        match arg {
+            MetricArg::Time => Self::Time,
+            MetricArg::Cycles => Self::Cycles,
+            MetricArg::Instructions => Self::Instructions,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -598,6 +710,10 @@ pub fn run_report(args: &ReportArgs) -> std::process::ExitCode {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "maps all RecordArgs CLI flags into RecordOptions"
+)]
 fn options(args: &RecordArgs) -> Result<RecordOptions> {
     let mut options = RecordOptions::preset(match args.preset {
         PresetArg::Prod => Preset::Production,
@@ -605,28 +721,39 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
         PresetArg::Max => Preset::Maximum,
     });
     options.kernel_stacks = args.kernel_stacks;
+    options.topdown = args.topdown;
 
     if let Some(rate) = args.rate {
         options.source = SampleSource::Clock { rate };
     }
 
-    if let Some(event) = args.event {
-        let event = microscope::profiler::ProfileEvent::from(event);
-        let rate = args.rate.unwrap_or_else(|| match args.preset {
-            PresetArg::Prod => Preset::Production.rate(),
-            PresetArg::Dev => Preset::Development.rate(),
-            PresetArg::Max => Preset::Maximum.rate(),
-        });
-        options.source =
-            if event == microscope::profiler::ProfileEvent::CpuClock && args.period.is_none() {
+    if !args.event.is_empty() {
+        let mut unique: Vec<microscope::profiler::ProfileEvent> = Vec::new();
+        for &ev in &args.event {
+            let ev = microscope::profiler::ProfileEvent::from(ev);
+            if !unique.contains(&ev) {
+                unique.push(ev);
+            }
+        }
+        if let Some((&primary, rest)) = unique.split_first() {
+            let rate = args.rate.unwrap_or_else(|| match args.preset {
+                PresetArg::Prod => Preset::Production.rate(),
+                PresetArg::Dev => Preset::Development.rate(),
+                PresetArg::Max => Preset::Maximum.rate(),
+            });
+            options.source = if primary == microscope::profiler::ProfileEvent::CpuClock
+                && args.period.is_none()
+            {
                 SampleSource::Clock { rate }
             } else {
                 SampleSource::Event {
-                    event,
+                    event: primary,
                     period: args.period,
                     rate,
                 }
             };
+            options.extra_events = rest.to_vec();
+        }
     }
 
     if let Some(symbol) = &args.function {
@@ -676,7 +803,12 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
     }
 
     syscall_options(args, &mut options.syscalls)?;
-    for note in options.resolve()? {
+    let notes = options.resolve()?;
+    let hide_unprivileged_syscalls = !std::io::stderr().is_terminal();
+    for note in notes {
+        if hide_unprivileged_syscalls && note.is_unprivileged_default_fallback() {
+            continue;
+        }
         eprintln!("microscope: {note}");
     }
 
@@ -703,13 +835,27 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
 
     options.probe_timeout = args.probe_timeout;
     options.symbols_later = matches!(args.symbols, SymbolsArg::Later);
+    options.cpus.clone_from(&args.cpu);
     Ok(options)
+}
+
+fn configured_record_syscalls() -> Result<Option<SyscallLevel>> {
+    let user = super::config::UserFile::choose(false, None);
+    let config = super::config::Files::read_user_config(&user)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(config.record.syscalls.level())
 }
 
 fn syscall_options(args: &RecordArgs, syscalls: &mut SyscallOptions) -> Result<()> {
     if let Some(level) = args.syscalls {
         syscalls.level = level;
         syscalls.asked = true;
+    } else if let Some(level) = configured_record_syscalls()? {
+        syscalls.level = if matches!(args.preset, PresetArg::Prod) && level > SyscallLevel::Counts {
+            SyscallLevel::Counts
+        } else {
+            level
+        };
     }
 
     if let Some(text) = &args.syscall_filter {
@@ -1063,34 +1209,236 @@ pub(super) fn handle_signals(
 }
 
 fn report(args: &ReportArgs, out: &mut impl std::io::Write) -> Result<()> {
+    let is_json = args.json || args.format == OutputFormat::Json;
+    if is_json {
+        anyhow::ensure!(
+            args.syscalls.is_none()
+                && args.disassemble.is_none()
+                && !args.tree
+                && args.focus.is_none(),
+            "--format json is not supported with --syscalls, --disassemble, --tree, or --focus"
+        );
+    }
+
     let read = {
         let _span = microscope::span!("report read");
         Profile::read(&args.file).with_context(|| format!("reading {}", args.file.display()))?
     };
     let mut profile = read.profile;
+    let mut notes = Vec::new();
 
     if read.truncated {
-        writeln!(
-            out,
-            "The file was cut short; this is the part that was complete."
-        )?;
+        let msg = "The file was cut short; this is the part that was complete.";
+        if is_json {
+            notes.push(msg.to_owned());
+        } else {
+            writeln!(out, "{msg}")?;
+        }
     }
 
-    symbolize_here(&mut profile, out)?;
+    let symbolized = if is_json {
+        symbolize_collecting_notes(&mut profile, &mut notes)
+    } else {
+        symbolize_here(&mut profile, out)?;
+        true
+    };
+
+    let rewrites: Vec<microscope::profiler::SymbolRewrite> = args
+        .rewrite_symbol
+        .iter()
+        .map(|spec| microscope::profiler::SymbolRewrite::parse(spec))
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    if !rewrites.is_empty() {
+        profile = profile.with_rewritten_symbols(&rewrites);
+    }
+
+    if is_json {
+        return json_report(
+            &profile,
+            args,
+            &rewrites,
+            (read.truncated, symbolized),
+            notes,
+            out,
+        );
+    }
 
     if let Some(text) = &args.syscalls {
         return calls_report(&profile, args, text, out);
     }
 
     if let Some(symbol) = &args.disassemble {
-        return disassemble_report(&profile, args, symbol, out);
+        return disassemble_report(&profile, args, &rewrites, symbol, out);
     }
 
     if args.base.is_some() || args.focus.is_some() {
-        return selected_report(&profile, args, out);
+        return selected_report(&profile, args, &rewrites, out);
     }
     let _span = microscope::span!("report tables");
     ordinary_report(&profile, args, out)
+}
+
+fn symbolize_collecting_notes(profile: &mut Profile, notes: &mut Vec<String>) -> bool {
+    let _span = microscope::span!("report symbolize");
+    let mut all_ok = true;
+    for module in profile.symbolize(&microscope::DebugFileOptions::default()) {
+        if let Err(why) = &module.source {
+            all_ok = false;
+            notes.push(format!(
+                "{} could not be symbolized, so its addresses stay: {why}",
+                module.module
+            ));
+        }
+    }
+    all_ok
+}
+
+struct BaseJsonProfile {
+    profile: Profile,
+    truncated: bool,
+    symbolized: bool,
+    notes: Vec<String>,
+}
+
+fn read_base_for_json(
+    profile: &Profile,
+    args: &ReportArgs,
+    rewrites: &[microscope::profiler::SymbolRewrite],
+    notes: &mut Vec<String>,
+) -> Result<Option<BaseJsonProfile>> {
+    args.base
+        .as_ref()
+        .map(|file| -> Result<BaseJsonProfile> {
+            let read = {
+                let _span = microscope::span!("report read base");
+                Profile::read(file).with_context(|| format!("reading {}", file.display()))?
+            };
+            let mut base_notes = Vec::new();
+            if read.truncated {
+                base_notes.push(
+                    "The base file was cut short; this is the part that was complete.".to_owned(),
+                );
+            }
+            let mut base = read.profile;
+            let base_symbolized = symbolize_collecting_notes(&mut base, &mut base_notes);
+            if !rewrites.is_empty() {
+                base = base.with_rewritten_symbols(rewrites);
+            }
+            if base.setting("recorder") != profile.setting("recorder") {
+                notes.push(
+                    "The two profiles were not recorded by the same build of microscope."
+                        .to_owned(),
+                );
+            }
+            Ok(BaseJsonProfile {
+                profile: base,
+                truncated: read.truncated,
+                symbolized: base_symbolized,
+                notes: base_notes,
+            })
+        })
+        .transpose()
+}
+
+fn json_report(
+    profile: &Profile,
+    args: &ReportArgs,
+    rewrites: &[microscope::profiler::SymbolRewrite],
+    (truncated, symbolized): (bool, bool),
+    mut notes: Vec<String>,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let base_loaded = read_base_for_json(profile, args, rewrites, &mut notes)?;
+    let base_truncated = base_loaded.as_ref().is_some_and(|b| b.truncated);
+    let base_symbolized = base_loaded.as_ref().is_none_or(|b| b.symbolized);
+    let base_notes: Vec<String> = base_loaded
+        .as_ref()
+        .map(|b| b.notes.clone())
+        .unwrap_or_default();
+    let base = base_loaded.map(|b| b.profile);
+
+    let source = if args.waits {
+        Source::Waits
+    } else {
+        Source::Samples
+    };
+    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
+    let base_event = base
+        .as_ref()
+        .map(|base| resolve_report_event(base, args.event.as_deref(), true))
+        .transpose()?
+        .flatten();
+    let granularity = args.granularity();
+    let view = look(args.look.view());
+    let keys = profile.keys(granularity);
+    let mut query = microscope::profiler::Query {
+        source,
+        look: view,
+        threads: selected_threads(profile, args, false)?,
+        event,
+        ..microscope::profiler::Query::default()
+    };
+    let costs_cell = std::cell::OnceCell::new();
+    query.transforms = report::transforms(
+        &keys,
+        Some(&costs_cell),
+        || keys.functions(&query),
+        &args.reshapes.0,
+        false,
+    )?;
+
+    let base_keys = base.as_ref().map(|base| base.keys(granularity));
+    let base_query = match (&base, &base_keys) {
+        (Some(base), Some(base_keys)) => {
+            let mut bq = microscope::profiler::Query {
+                source,
+                look: view,
+                threads: selected_threads(base, args, true)?,
+                event: base_event,
+                ..microscope::profiler::Query::default()
+            };
+            let base_cell = std::cell::OnceCell::new();
+            bq.transforms = report::transforms(
+                base_keys,
+                Some(&base_cell),
+                || base_keys.functions(&bq),
+                &args.reshapes.0,
+                true,
+            )?;
+            Some(bq)
+        }
+        _ => None,
+    };
+    let base_arg = match (&base, &base_keys, &base_query) {
+        (Some(b), Some(bk), Some(bq)) => Some((b, display_program(b), bk, bq)),
+        _ => None,
+    };
+
+    json::write_report(
+        profile,
+        display_program(profile),
+        &keys,
+        &query,
+        base_arg,
+        json::JsonOptions {
+            limit: args.limit,
+            metric: args.metric.map(Into::into),
+            event,
+            base_event,
+            current: json::JsonSideMeta {
+                truncated,
+                symbolized,
+                notes: &notes,
+            },
+            base: json::JsonSideMeta {
+                truncated: base_truncated,
+                symbolized: base_symbolized,
+                notes: &base_notes,
+            },
+        },
+        out,
+    )
 }
 
 fn calls_report(
@@ -1135,8 +1483,10 @@ fn ordinary_report(
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     let view = args.look.view();
+    let recorded_events = profile.recorded_events();
+    let selected_event = resolve_report_event(profile, args.event.as_deref(), false)?;
 
-    summary(profile, args.limit, out)?;
+    summary(profile, selected_event, args.limit, out)?;
 
     if profile.has_syscalls() {
         writeln!(out)?;
@@ -1146,23 +1496,82 @@ fn ordinary_report(
     let (source, total) = if args.waits {
         let waited = profile.task_waits().iter().map(|wait| wait.weight).sum();
         (Source::Waits, waited)
+    } else if let Some(ev) = selected_event {
+        (Source::Samples, profile.event_totals(ev).1)
     } else {
         (Source::Samples, profile.total_weight())
     };
+    let scale = report::MetricScale::resolve_for_event(
+        profile,
+        source,
+        args.metric.map(Into::into),
+        selected_event,
+    )?;
+
+    if recorded_events.len() > 1 {
+        let listed: Vec<String> = recorded_events
+            .iter()
+            .map(|ev| {
+                let (count, _) = profile.event_totals(ev.index);
+                format!("{} ({count} samples)", ev.name)
+            })
+            .collect();
+        let active_name = selected_event
+            .and_then(|idx| recorded_events.iter().find(|e| e.index == idx))
+            .map_or("primary", |e| e.name.as_str());
+        writeln!(
+            out,
+            "Recorded events: {} — showing {active_name} (use --event <NAME> to select another).",
+            listed.join(", ")
+        )?;
+    }
 
     processes(profile, args.limit, out)?;
 
     let granularity = args.granularity();
     let keys = profile.keys(granularity);
     let threads = selected_threads(profile, args, false)?;
-    let query = microscope::profiler::Query {
+    let base_query = microscope::profiler::Query {
         source,
         look: look(view),
-        transforms: report::transforms(&keys, &args.reshapes.0, false)?,
         threads,
+        event: selected_event,
         ..microscope::profiler::Query::default()
     };
-    let total = selected_total(profile, &keys, &query, total, out)?;
+    let sample_costs = std::cell::OnceCell::new();
+    let query = microscope::profiler::Query {
+        transforms: report::transforms(
+            &keys,
+            Some(&sample_costs),
+            || keys.functions(&base_query),
+            &args.reshapes.0,
+            false,
+        )?,
+        ..base_query
+    };
+    let total = selected_total(
+        profile,
+        &keys,
+        &query,
+        total,
+        selected_event
+            .and_then(|idx| recorded_events.iter().find(|e| e.index == idx))
+            .map(|e| e.unit.as_str()),
+        out,
+    )?;
+    if args.metric.is_some() {
+        let qualifier = if scale.is_identity() {
+            ""
+        } else {
+            ", scaled from time share × PMU total"
+        };
+        writeln!(
+            out,
+            "Metric: {} ({}{qualifier})",
+            scale.unit,
+            report::format_weight(scale.scale(total).into(), &scale.unit, false)
+        )?;
+    }
 
     let percent = |value: u64| {
         if total == 0 {
@@ -1174,9 +1583,13 @@ fn ordinary_report(
 
     writeln!(out)?;
     if args.tree {
+        anyhow::ensure!(
+            args.min_percent.is_finite() && (0.0..=100.0).contains(&args.min_percent),
+            "--min-percent must be between 0 and 100"
+        );
         let tree = keys.aggregate(&microscope::profiler::Query {
             invert: args.invert,
-            ..query
+            ..query.clone()
         });
         #[expect(
             clippy::indexing_slicing,
@@ -1186,7 +1599,7 @@ fn ordinary_report(
             .map(|node| microscope::profiler::CallNode {
                 parent: (tree.parent[node] != microscope::profiler::NO_KEY)
                     .then_some(tree.parent[node] as usize),
-                name: keys.name(tree.key[node]),
+                name: keys.exact_name(tree.key[node]),
                 own: tree.own[node],
                 total: tree.total[node],
             })
@@ -1227,7 +1640,25 @@ fn ordinary_report(
                 continue;
             }
 
-            if args.invert {
+            if args.metric.is_some() {
+                if args.invert {
+                    write!(
+                        out,
+                        "{:6.2}% {:>18}",
+                        percent(node.total),
+                        report::format_weight(scale.scale(node.total).into(), &scale.unit, false)
+                    )?;
+                } else {
+                    write!(
+                        out,
+                        "{:6.2}% {:6.2}% {:>18} {:>18}",
+                        percent(node.total),
+                        percent(node.own),
+                        report::format_weight(scale.scale(node.total).into(), &scale.unit, false),
+                        report::format_weight(scale.scale(node.own).into(), &scale.unit, false),
+                    )?;
+                }
+            } else if args.invert {
                 write!(out, "{:6.2}%", percent(node.total))?;
             } else {
                 write!(
@@ -1238,9 +1669,29 @@ fn ordinary_report(
                 )?;
             }
             writeln!(out, "  {}{}", "  ".repeat(depth), node.name)?;
-            if let Some(children) = children.get(index) {
+            if args.max_depth.is_none_or(|max| depth < max)
+                && let Some(children) = children.get(index)
+            {
                 pending.extend(children.iter().rev().map(|&child| (child, depth + 1)));
             }
+        }
+    } else if args.metric.is_some() {
+        writeln!(
+            out,
+            "{:>7} {:>7} {:>18} {:>18}  function",
+            "own%", "total%", "own", "total"
+        )?;
+
+        for cost in keys.functions(&query).rows.iter().take(args.limit) {
+            writeln!(
+                out,
+                "{:6.2}% {:6.2}% {:>18} {:>18}  {}",
+                percent(cost.own),
+                percent(cost.total),
+                report::format_weight(scale.scale(cost.own).into(), &scale.unit, false),
+                report::format_weight(scale.scale(cost.total).into(), &scale.unit, false),
+                keys.exact_name(cost.key)
+            )?;
         }
     } else {
         writeln!(out, "{:>7} {:>7}  function", "own", "total")?;
@@ -1251,8 +1702,44 @@ fn ordinary_report(
                 "{:6.2}% {:6.2}%  {}",
                 percent(cost.own),
                 percent(cost.total),
-                keys.name(cost.key)
+                keys.exact_name(cost.key)
             )?;
+        }
+    }
+
+    // When a multi-event recording is viewed without `--event`, also print a
+    // compact per-event breakdown for every secondary event so one `report`
+    // invocation surfaces all recorded hotspots immediately.
+    if args.event.is_none() && !args.waits && recorded_events.len() > 1 {
+        let sub_limit = args.limit.min(10);
+        for ev in recorded_events.iter().skip(1) {
+            let (ev_samples, ev_weight) = profile.event_totals(ev.index);
+            writeln!(out)?;
+            writeln!(
+                out,
+                "Event: {} ({ev_samples} samples, {})",
+                ev.name,
+                report::format_weight(ev_weight.into(), &ev.unit, false)
+            )?;
+            if ev_samples == 0 || ev_weight == 0 {
+                continue;
+            }
+            let ev_query = microscope::profiler::Query {
+                event: Some(ev.index),
+                ..query.clone()
+            };
+            let ev_costs = keys.functions(&ev_query);
+            let ev_total = ev_costs.weight.max(1);
+            writeln!(out, "{:>7} {:>7}  function", "own", "total")?;
+            for cost in ev_costs.rows.iter().take(sub_limit) {
+                writeln!(
+                    out,
+                    "{:6.2}% {:6.2}%  {}",
+                    cost.own as f64 * 100.0 / ev_total as f64,
+                    cost.total as f64 * 100.0 / ev_total as f64,
+                    keys.exact_name(cost.key)
+                )?;
+            }
         }
     }
 
@@ -1361,6 +1848,7 @@ fn selected_total(
     keys: &microscope::profiler::Keys<'_>,
     query: &microscope::profiler::Query,
     total: u64,
+    event_unit: Option<&str>,
     out: &mut impl std::io::Write,
 ) -> Result<u64> {
     if query.threads.is_none() {
@@ -1368,12 +1856,13 @@ fn selected_total(
     }
 
     let selected = keys.functions(query).weight;
+    let unit = event_unit.unwrap_or_else(|| profile.setting("weight").unwrap_or("nanoseconds"));
     writeln!(out)?;
     writeln!(
         out,
         "Selected: {} of {}.",
-        weight_text(profile, selected),
-        weight_text(profile, total)
+        weight_text(unit, selected),
+        weight_text(unit, total)
     )?;
     Ok(selected)
 }
@@ -1382,8 +1871,8 @@ fn selected_total(
     clippy::cast_precision_loss,
     reason = "seconds need no more precision than f64's"
 )]
-fn weight_text(profile: &Profile, value: u64) -> String {
-    match profile.setting("weight").unwrap_or("nanoseconds") {
+fn weight_text(unit: &str, value: u64) -> String {
+    match unit {
         "nanoseconds" => format!("{:.3} s", value as f64 / 1e9),
         unit => plural(value, unit.strip_suffix('s').unwrap_or(unit)),
     }
@@ -1465,6 +1954,7 @@ fn shortened(command: String, widest: usize) -> String {
 fn read_base_profile(
     profile: &Profile,
     args: &ReportArgs,
+    rewrites: &[microscope::profiler::SymbolRewrite],
     out: &mut impl std::io::Write,
 ) -> Result<Option<Profile>> {
     args.base
@@ -1482,6 +1972,9 @@ fn read_base_profile(
             }
             let mut base = read.profile;
             symbolize_here(&mut base, out)?;
+            if !rewrites.is_empty() {
+                base = base.with_rewritten_symbols(rewrites);
+            }
             if base.setting("recorder") != profile.setting("recorder") {
                 writeln!(
                     out,
@@ -1496,51 +1989,114 @@ fn read_base_profile(
 fn disassemble_report(
     profile: &Profile,
     args: &ReportArgs,
+    rewrites: &[microscope::profiler::SymbolRewrite],
     symbol: &str,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let base = read_base_profile(profile, args, out)?;
+    let base = read_base_profile(profile, args, rewrites, out)?;
     let source = if args.waits {
         Source::Waits
     } else {
         Source::Samples
     };
+    let metric = args.metric.map(Into::into);
+    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
+    let base_event = base
+        .as_ref()
+        .map(|base| resolve_report_event(base, args.event.as_deref(), true))
+        .transpose()?
+        .flatten();
+    let scale = report::MetricScale::resolve_for_event(profile, source, metric, event)?;
+    let base_scale = base
+        .as_ref()
+        .map(|base| {
+            report::MetricScale::resolve_for_event(base, source, metric, base_event)
+                .context("resolving --metric for --base profile")
+        })
+        .transpose()?;
+    if let Some(base_scale) = &base_scale {
+        anyhow::ensure!(
+            scale.unit == base_scale.unit,
+            "cannot compare profiles with different units: after is {}, before is {}",
+            scale.unit,
+            base_scale.unit
+        );
+    }
     let syntax: microscope::AssemblySyntax = args.disassembly_syntax.into();
     let query = microscope::profiler::Query {
         source,
         look: look(args.look.view()),
         threads: selected_threads(profile, args, false)?,
+        event,
         ..microscope::profiler::Query::default()
     };
-    let current = profile
+    let mut current = profile
         .disassemble_with_syntax(&query, symbol, syntax)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
-    let base_code = base
+    scale.scale_disassembly(&mut current);
+    let base_sym = args.base_symbol.as_deref().unwrap_or(symbol);
+    let mut base_code = base
         .as_ref()
         .map(|base| -> Result<microscope::profiler::Disassembly> {
             let base_query = microscope::profiler::Query {
                 threads: selected_threads(base, args, true)?,
+                event: base_event,
                 ..query.clone()
             };
-            base.disassemble_with_syntax(&base_query, symbol, syntax)
+            base.disassemble_with_syntax(&base_query, base_sym, syntax)
                 .map_err(|error| anyhow::anyhow!("disassembling --base profile: {error}"))
         })
         .transpose()?;
-    let unit = match source {
-        Source::Waits => "nanoseconds",
-        Source::Samples => profile.setting("weight").unwrap_or("nanoseconds"),
-    };
-    report::write_disassembly(symbol, &current, base_code.as_ref(), unit, out)
+    if let (Some(base_code), Some(base_scale)) = (base_code.as_mut(), base_scale.as_ref()) {
+        base_scale.scale_disassembly(base_code);
+    }
+    if let Some(base) = base.as_ref() {
+        pmu_diff_summary(base, profile, args.metric, out)?;
+    }
+    let precision_for =
+        |p: &Profile, ev: Option<u32>| -> Option<microscope::profiler::SamplingPrecision> {
+            if source == Source::Waits {
+                return Some(microscope::profiler::SamplingPrecision::Exact);
+            }
+            let key = match ev {
+                Some(index) if index > 0 => format!("precision {index}"),
+                _ => "precision".to_owned(),
+            };
+            p.setting(&key)
+                .and_then(microscope::profiler::SamplingPrecision::parse_setting)
+        };
+    let precision = precision_for(profile, event);
+    let base_precision = base.as_ref().and_then(|b| precision_for(b, base_event));
+    report::write_disassembly(
+        symbol,
+        &current,
+        base_code.as_ref(),
+        &scale.unit,
+        report::DisassemblyOptions {
+            base_symbol: args.base_symbol.as_deref(),
+            precision,
+            base_precision,
+            exact_ip_samples: profile.setting("exact ip samples"),
+        },
+        out,
+    )
 }
 
 fn selected_report(
     profile: &Profile,
     args: &ReportArgs,
+    rewrites: &[microscope::profiler::SymbolRewrite],
     out: &mut impl std::io::Write,
 ) -> Result<()> {
-    let base = read_base_profile(profile, args, out)?;
+    let base = read_base_profile(profile, args, rewrites, out)?;
+    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
+    let base_event = base
+        .as_ref()
+        .map(|base| resolve_report_event(base, args.event.as_deref(), true))
+        .transpose()?
+        .flatten();
     if let Some(base) = base.as_ref() {
-        pmu_diff_summary(base, profile, out)?;
+        pmu_diff_summary(base, profile, args.metric, out)?;
     }
     report::write(
         profile,
@@ -1549,6 +2105,7 @@ fn selected_report(
             tree: args.tree,
             limit: args.limit,
             min_percent: args.min_percent,
+            max_depth: args.max_depth,
             granularity: args.granularity(),
             source: if args.waits {
                 Source::Waits
@@ -1565,6 +2122,9 @@ fn selected_report(
                 None => None,
             }
             .as_deref(),
+            metric: args.metric.map(Into::into),
+            event,
+            base_event,
         },
         out,
     )
@@ -1800,15 +2360,68 @@ fn snapshots(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     Ok(())
 }
 
+const EXEC_WRAPPERS: &[&str] = &[
+    "taskset", "env", "numactl", "nice", "ionice", "chrt", "setsid", "nohup", "timeout", "stdbuf",
+];
+
+pub(super) fn display_program(profile: &Profile) -> &str {
+    let program = profile.setting("program").unwrap_or("the program");
+    let base = std::path::Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    if EXEC_WRAPPERS.contains(&base)
+        && let Some(executed) = profile.setting("executed")
+        && !executed.is_empty()
+        && executed != base
+    {
+        return executed;
+    }
+    program
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "seconds and percentages need no more precision than f64's"
 )]
-fn summary(profile: &Profile, limit: usize, out: &mut impl std::io::Write) -> Result<()> {
+fn summary(
+    profile: &Profile,
+    selected_event: Option<u32>,
+    limit: usize,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     let _span = microscope::span!("report summary");
-    let total = profile.total_weight();
-    let program = profile.setting("program").unwrap_or("the program");
-    let unit = profile.setting("weight").unwrap_or("nanoseconds");
+    let (sample_count, total, unit_owned) = selected_event.map_or_else(
+        || {
+            (
+                u64::try_from(profile.samples()).unwrap_or(u64::MAX),
+                profile.total_weight(),
+                profile
+                    .setting("weight")
+                    .unwrap_or("nanoseconds")
+                    .to_owned(),
+            )
+        },
+        |ev| {
+            let (count, weight) = profile.event_totals(ev);
+            let unit = profile
+                .recorded_events()
+                .into_iter()
+                .find(|info| info.index == ev)
+                .map_or_else(
+                    || {
+                        profile
+                            .setting("weight")
+                            .unwrap_or("nanoseconds")
+                            .to_owned()
+                    },
+                    |info| info.unit,
+                );
+            (count, weight, unit)
+        },
+    );
+    let program = display_program(profile);
+    let unit = unit_owned.as_str();
     let weight = |value: u64| match unit {
         "nanoseconds" => format!("{:.3} s", value as f64 / 1e9),
         unit => format!("{value} {unit}"),
@@ -1826,30 +2439,26 @@ fn summary(profile: &Profile, limit: usize, out: &mut impl std::io::Write) -> Re
         let share = if calls == 0 {
             0.0
         } else {
-            profile.samples() as f64 * 100.0 / calls as f64
+            sample_count as f64 * 100.0 / calls as f64
         };
         writeln!(
             out,
-            "{program}: {bound}{calls} executions, {} with stacks ({share:.1}%)",
-            profile.samples()
+            "{program}: {bound}{calls} executions, {sample_count} with stacks ({share:.1}%)"
         )?;
         writeln!(
             out,
             "Stacks are sampled; function costs are estimates, not exact call counts."
         )?;
-    } else if let Some((raised, kept)) = profile.kept_share() {
+    } else if selected_event.is_none()
+        && let Some((raised, kept)) = profile.kept_share()
+    {
         writeln!(
             out,
             "{program}: {kept} of {raised} samples kept, {}",
             weight(total)
         )?;
     } else {
-        writeln!(
-            out,
-            "{program}: {} samples, {}",
-            profile.samples(),
-            weight(total)
-        )?;
+        writeln!(out, "{program}: {sample_count} samples, {}", weight(total))?;
     }
 
     let lost = profile.lost_samples();
@@ -1881,80 +2490,237 @@ fn summary(profile: &Profile, limit: usize, out: &mut impl std::io::Write) -> Re
     instrumentation(profile, limit, out)
 }
 
+fn resolve_report_event(
+    profile: &Profile,
+    requested: Option<&str>,
+    base: bool,
+) -> Result<Option<u32>> {
+    let recorded = profile.recorded_events();
+    let side = if base { " in the --base profile" } else { "" };
+    if let Some(name) = requested {
+        if !recorded.is_empty() {
+            if let Some(found) = recorded.iter().find(|ev| ev.name == name) {
+                return Ok(Some(found.index));
+            }
+            let available: Vec<&str> = recorded.iter().map(|ev| ev.name.as_str()).collect();
+            anyhow::bail!(
+                "no recorded event named {name:?}{side}; available events: {}",
+                available.join(", ")
+            );
+        }
+        let native = profile.setting("weight").unwrap_or("nanoseconds");
+        let matches_single = microscope::profiler::ProfileEvent::from_name(name)
+            .is_some_and(|ev| ev.unit() == native)
+            || name == native;
+        anyhow::ensure!(
+            matches_single,
+            "no recorded event named {name:?}{side} (this single-event profile was recorded in {native})"
+        );
+        return Ok(None);
+    }
+    Ok((recorded.len() > 1).then_some(0))
+}
+
 #[expect(
     clippy::cast_precision_loss,
-    reason = "GHz and IPC display need no more precision than f64's"
+    reason = "GHz, IPC, miss rates, and TopDown percentages need no more precision than f64's"
 )]
 fn pmu_summary(profile: &Profile, unit: &str, out: &mut impl std::io::Write) -> Result<()> {
-    let cycles = profile
-        .setting("pmu cycles")
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&c| c > 0);
-    let instructions = profile
-        .setting("pmu instructions")
-        .and_then(|v| v.parse::<u64>().ok());
-    let Some(cycles) = cycles else {
-        return Ok(());
-    };
-    let mut parts = Vec::new();
-    if unit == "nanoseconds" {
-        let cpu_ns = profile.counted().max(profile.sampled_cpu());
-        if cpu_ns > 0 {
-            let ghz = cycles as f64 / cpu_ns as f64;
-            parts.push(format!("Effective clock: {ghz:.2} GHz"));
+    use microscope::profiler::pmu_keys;
+
+    let count_of = |key: &str| profile.setting(key).and_then(|v| v.parse::<u64>().ok());
+    let pct_of = |key: &str| profile.setting(key).and_then(|v| v.parse::<f64>().ok());
+    if let Some(cycles) = count_of(pmu_keys::CYCLES).filter(|&c| c > 0) {
+        let instructions = count_of(pmu_keys::INSTRUCTIONS);
+        let mut parts = Vec::new();
+        if unit == "nanoseconds" {
+            let cpu_ns = profile.counted().max(profile.sampled_cpu());
+            if cpu_ns > 0 {
+                let ghz = cycles as f64 / cpu_ns as f64;
+                parts.push(format!("Effective clock: {ghz:.2} GHz"));
+            }
+        }
+        if let Some(insns) = instructions {
+            let ipc = insns as f64 / cycles as f64;
+            parts.push(format!("IPC: {ipc:.2}"));
+            writeln!(
+                out,
+                "{} ({cycles} cycles, {insns} instructions)",
+                parts.join(", ")
+            )?;
+        } else if !parts.is_empty() {
+            writeln!(out, "{} ({cycles} cycles)", parts.join(", "))?;
         }
     }
-    if let Some(insns) = instructions {
-        let ipc = insns as f64 / cycles as f64;
-        parts.push(format!("IPC: {ipc:.2}"));
-        writeln!(
-            out,
-            "{} ({cycles} cycles, {insns} instructions)",
-            parts.join(", ")
-        )?;
-    } else if !parts.is_empty() {
-        writeln!(out, "{} ({cycles} cycles)", parts.join(", "))?;
+
+    let mut detail = Vec::new();
+    if let Some(bm) = count_of(pmu_keys::BRANCH_MISSES) {
+        if let Some(br) = count_of(pmu_keys::BRANCHES).filter(|&b| b > 0) {
+            let rate = bm as f64 * 100.0 / br as f64;
+            detail.push(format!("branch-misses: {bm} ({rate:.2}% of {br} branches)"));
+        } else {
+            detail.push(format!("branch-misses: {bm}"));
+        }
+    }
+    if let Some(cm) = count_of(pmu_keys::CACHE_MISSES) {
+        if let Some(cr) = count_of(pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0) {
+            let rate = cm as f64 * 100.0 / cr as f64;
+            detail.push(format!("cache-misses: {cm} ({rate:.2}% of {cr} refs)"));
+        } else {
+            detail.push(format!("cache-misses: {cm}"));
+        }
+    }
+    if !detail.is_empty() {
+        writeln!(out, "Hardware events: {}", detail.join(", "))?;
+    }
+
+    if let (Some(ret), Some(bad), Some(fe), Some(be)) = (
+        pct_of(pmu_keys::TOPDOWN_RETIRING),
+        pct_of(pmu_keys::TOPDOWN_BAD_SPECULATION),
+        pct_of(pmu_keys::TOPDOWN_FRONTEND_BOUND),
+        pct_of(pmu_keys::TOPDOWN_BACKEND_BOUND),
+    ) {
+        if let Some(smt) = pct_of(pmu_keys::TOPDOWN_SMT_CONTENTION).filter(|&s| s >= 0.05) {
+            writeln!(
+                out,
+                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%, SMT Contention {smt:.1}%"
+            )?;
+        } else {
+            writeln!(
+                out,
+                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%"
+            )?;
+        }
+    } else if let Some(note) = profile.setting(pmu_keys::TOPDOWN_NOTE) {
+        writeln!(out, "Note: {note}.")?;
     }
     Ok(())
 }
 
 #[expect(
     clippy::cast_precision_loss,
-    reason = "percentage and IPC deltas need no more precision than f64's"
+    reason = "percentage, IPC, miss-rate, and TopDown deltas need no more precision than f64's"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "renders cycles/instructions, branch/cache misses, TopDown L1, and clock shift notice together"
 )]
 fn pmu_diff_summary(
     base: &Profile,
     current: &Profile,
+    metric: Option<MetricArg>,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
+    use microscope::profiler::pmu_keys;
+
     let parse = |p: &Profile, key: &str| p.setting(key).and_then(|v| v.parse::<u64>().ok());
-    let (Some(c0), Some(c1)) = (parse(base, "pmu cycles"), parse(current, "pmu cycles")) else {
-        return Ok(());
-    };
-    if c0 == 0 || c1 == 0 {
-        return Ok(());
-    }
-    let c_pct = (c1 as f64 - c0 as f64) * 100.0 / c0 as f64;
-    if let (Some(i0), Some(i1)) = (
-        parse(base, "pmu instructions"),
-        parse(current, "pmu instructions"),
-    ) {
-        let i_pct = if i0 > 0 {
-            (i1 as f64 - i0 as f64) * 100.0 / i0 as f64
+    let parse_f64 = |p: &Profile, key: &str| p.setting(key).and_then(|v| v.parse::<f64>().ok());
+    let pct_delta = |before: u64, after: u64| -> String {
+        if before > 0 {
+            format!(
+                "{:+.1}%",
+                (after as f64 - before as f64) * 100.0 / before as f64
+            )
         } else {
-            0.0
-        };
-        let ipc0 = i0 as f64 / c0 as f64;
-        let ipc1 = i1 as f64 / c1 as f64;
+            "n/a".to_owned()
+        }
+    };
+
+    if let (Some(c0), Some(c1)) = (
+        parse(base, pmu_keys::CYCLES),
+        parse(current, pmu_keys::CYCLES),
+    ) && c0 > 0
+        && c1 > 0
+    {
+        let c_pct = (c1 as f64 - c0 as f64) * 100.0 / c0 as f64;
+        if let (Some(i0), Some(i1)) = (
+            parse(base, pmu_keys::INSTRUCTIONS),
+            parse(current, pmu_keys::INSTRUCTIONS),
+        ) {
+            let i_delta = pct_delta(i0, i1);
+            let ipc0 = i0 as f64 / c0 as f64;
+            let ipc1 = i1 as f64 / c1 as f64;
+            writeln!(
+                out,
+                "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%), {i0} \u{2192} {i1} instructions ({i_delta}), IPC {ipc0:.2} \u{2192} {ipc1:.2}"
+            )?;
+        } else {
+            writeln!(
+                out,
+                "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%)"
+            )?;
+        }
+    }
+
+    let mut detail = Vec::new();
+    if let (Some(bm0), Some(bm1)) = (
+        parse(base, pmu_keys::BRANCH_MISSES),
+        parse(current, pmu_keys::BRANCH_MISSES),
+    ) {
+        let delta = pct_delta(bm0, bm1);
+        if let (Some(br0), Some(br1)) = (
+            parse(base, pmu_keys::BRANCHES).filter(|&b| b > 0),
+            parse(current, pmu_keys::BRANCHES).filter(|&b| b > 0),
+        ) {
+            let r0 = bm0 as f64 * 100.0 / br0 as f64;
+            let r1 = bm1 as f64 * 100.0 / br1 as f64;
+            detail.push(format!(
+                "branch-misses: {r0:.2}% \u{2192} {r1:.2}% ({bm0} \u{2192} {bm1}, {delta})"
+            ));
+        } else {
+            detail.push(format!("branch-misses: {bm0} \u{2192} {bm1} ({delta})"));
+        }
+    }
+    if let (Some(cm0), Some(cm1)) = (
+        parse(base, pmu_keys::CACHE_MISSES),
+        parse(current, pmu_keys::CACHE_MISSES),
+    ) {
+        let delta = pct_delta(cm0, cm1);
+        if let (Some(cr0), Some(cr1)) = (
+            parse(base, pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0),
+            parse(current, pmu_keys::CACHE_REFERENCES).filter(|&c| c > 0),
+        ) {
+            let r0 = cm0 as f64 * 100.0 / cr0 as f64;
+            let r1 = cm1 as f64 * 100.0 / cr1 as f64;
+            detail.push(format!(
+                "cache-misses: {r0:.2}% \u{2192} {r1:.2}% ({cm0} \u{2192} {cm1}, {delta})"
+            ));
+        } else {
+            detail.push(format!("cache-misses: {cm0} \u{2192} {cm1} ({delta})"));
+        }
+    }
+    if !detail.is_empty() {
+        writeln!(out, "Hardware events: {}", detail.join(", "))?;
+    }
+
+    if let (Some(r0), Some(r1), Some(b0), Some(b1), Some(f0), Some(f1), Some(e0), Some(e1)) = (
+        parse_f64(base, "topdown retiring"),
+        parse_f64(current, "topdown retiring"),
+        parse_f64(base, "topdown bad speculation"),
+        parse_f64(current, "topdown bad speculation"),
+        parse_f64(base, "topdown frontend bound"),
+        parse_f64(current, "topdown frontend bound"),
+        parse_f64(base, "topdown backend bound"),
+        parse_f64(current, "topdown backend bound"),
+    ) {
         writeln!(
             out,
-            "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%), {i0} \u{2192} {i1} instructions ({i_pct:+.1}%), IPC {ipc0:.2} \u{2192} {ipc1:.2}"
+            "TopDown L1: Retiring {r0:.1}% \u{2192} {r1:.1}%, Bad Spec {b0:.1}% \u{2192} {b1:.1}%, Frontend {f0:.1}% \u{2192} {f1:.1}%, Backend {e0:.1}% \u{2192} {e1:.1}%"
         )?;
-    } else {
-        writeln!(
-            out,
-            "Hardware counters: {c0} \u{2192} {c1} cycles ({c_pct:+.1}%)"
-        )?;
+    }
+
+    if let (Some(ghz0), Some(ghz1)) = (
+        report::effective_clock_ghz(base),
+        report::effective_clock_ghz(current),
+    ) && ghz0 > 0.0
+    {
+        let shift_pct = (ghz1 - ghz0) * 100.0 / ghz0;
+        if shift_pct.abs() > 3.0 && matches!(metric, None | Some(MetricArg::Time)) {
+            writeln!(
+                out,
+                "Note: effective clock shifted {ghz0:.2} GHz \u{2192} {ghz1:.2} GHz ({shift_pct:+.1}%); use --metric cycles for frequency-independent per-function deltas."
+            )?;
+        }
     }
     Ok(())
 }
@@ -2419,7 +3185,7 @@ impl Profiling {
                 let note: String = options
                     .resolve()?
                     .into_iter()
-                    .flat_map(|note| [note, "\n".to_owned()])
+                    .flat_map(|note| [note.to_string(), "\n".to_owned()])
                     .collect();
                 if let [seconds] = window {
                     let seconds: f64 = seconds.parse().context("a window in seconds")?;

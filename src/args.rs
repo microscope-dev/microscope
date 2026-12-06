@@ -9,6 +9,8 @@ use crate::{cli, dap};
 
 const COMMON_FORMS: &str = "\
 Common forms:
+  microscope record -o out.usprof -- PROGRAM [ARGS...]
+  microscope report out.usprof
   microscope EXECUTABLE [-- ARGS...]
   microscope --attach PID|NAME [EXECUTABLE]
   microscope --core CORE [EXECUTABLE]
@@ -180,7 +182,12 @@ pub struct Args {
 
     /// Read debug information afresh, neither reading nor writing the image
     /// cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
-    #[arg(long, hide_short_help = true, help_heading = "Debug information")]
+    #[arg(
+        long,
+        global = true,
+        hide_short_help = true,
+        help_heading = "Debug information"
+    )]
     pub no_cache: bool,
 
     /// Present values with the views in FILE, ahead of the project's, the
@@ -400,8 +407,146 @@ pub fn parse_args() -> Args {
 
     let color = cli::help::color_choice(&arguments);
     let command = cli::help::configure(Args::command(), color);
-    let matches = command.get_matches_from(arguments);
+    let matches = match command.try_get_matches_from(&arguments) {
+        Ok(matches) => matches,
+        Err(error) => {
+            let hint = matches!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument | clap::error::ErrorKind::InvalidSubcommand
+            )
+            .then(|| unknown_tool_hint(&arguments))
+            .flatten();
+            let _ = error.print();
+            if let Some(hint) = hint {
+                eprintln!("{hint}");
+            }
+            std::process::exit(error.exit_code());
+        }
+    };
     Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+}
+
+const REPORT_ALIASES: &[&str] = &[
+    "hotspots",
+    "hotspot",
+    "top",
+    "diff",
+    "disasm",
+    "disassemble",
+    "annotate",
+    "flame",
+    "flamegraph",
+    "stats",
+    "summary",
+    "inspect",
+    "view",
+    "show",
+    "read",
+    "analyze",
+    "analyse",
+];
+
+const RECORD_ALIASES: &[&str] = &["profile", "prof", "capture", "trace", "sample", "rec"];
+
+fn is_profile_path(arg: &str) -> bool {
+    std::path::Path::new(arg)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("usprof"))
+}
+
+fn subcommand_names() -> Vec<String> {
+    Args::command()
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_owned())
+        .collect()
+}
+
+fn quote_arg(arg: &str) -> String {
+    if arg.is_empty()
+        || arg
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\' | '$'))
+    {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    } else {
+        arg.to_owned()
+    }
+}
+
+fn suggest_tool(word: &str, has_profile: bool, tools: &[String]) -> Option<String> {
+    let lower = word.to_ascii_lowercase();
+    if REPORT_ALIASES.contains(&lower.as_str()) || has_profile {
+        Some("report".to_owned())
+    } else if RECORD_ALIASES.contains(&lower.as_str()) {
+        Some("record".to_owned())
+    } else {
+        microscope::suggest::nearest(&lower, tools.iter().map(String::as_str))
+            .into_iter()
+            .next()
+            .map(str::to_owned)
+    }
+}
+
+/// Suggests a subcommand when the user passed a bare word (e.g. `microscope hotspots`)
+/// that clap parsed as `EXECUTABLE` and that does not exist on disk.
+pub fn tool_hint_for_missing_program(program: &std::path::Path) -> Option<String> {
+    if program.exists() || program.components().count() != 1 {
+        return None;
+    }
+    let word = program.to_str()?;
+    let tools = subcommand_names();
+    if tools.iter().any(|tool| tool == word) {
+        return None;
+    }
+    let suggested = suggest_tool(word, is_profile_path(word), &tools)?;
+    Some(format!(
+        "did you mean 'microscope {suggested}'? (profiling tools: record, report, symbolize)"
+    ))
+}
+
+fn unknown_tool_hint(arguments: &[OsString]) -> Option<String> {
+    let rest: Vec<String> = arguments
+        .iter()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let first = rest.first()?;
+
+    if first.starts_with('-') {
+        let profile = rest.iter().find(|arg| is_profile_path(arg))?;
+        return Some(format!(
+            "tip: did you mean 'microscope report {}'?\n     profiling tools: record, report, symbolize",
+            quote_arg(profile)
+        ));
+    }
+
+    let tools = subcommand_names();
+    if tools.iter().any(|tool| tool == first) || std::path::Path::new(first).exists() {
+        return None;
+    }
+
+    let has_profile = rest.iter().skip(1).any(|arg| is_profile_path(arg));
+    let suggested = suggest_tool(first, has_profile, &tools)?;
+
+    let tail = rest
+        .get(1..)
+        .map(|slice| {
+            slice
+                .iter()
+                .map(|arg| quote_arg(arg))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .unwrap_or_default();
+    let suffix = if tail.is_empty() {
+        String::new()
+    } else {
+        format!(" {tail}")
+    };
+
+    Some(format!(
+        "tip: did you mean 'microscope {suggested}{suffix}'?\n     profiling tools: record, report, symbolize"
+    ))
 }
 
 fn project_launches() -> bool {
@@ -413,4 +558,60 @@ fn project_launches() -> bool {
     cli::config::Files::read(&start, &user)
         .and_then(|files| files.settings(true))
         .is_ok_and(|settings| !settings.config.launch.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn os(args: &[&str]) -> Vec<OsString> {
+        args.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn unknown_tool_hints_suggest_report_and_record() {
+        let hint = unknown_tool_hint(&os(&["microscope", "hotspots", "foo.usprof"]))
+            .expect("hint for hotspots");
+        assert!(
+            hint.contains("did you mean 'microscope report foo.usprof'?"),
+            "{hint}"
+        );
+
+        let hint =
+            unknown_tool_hint(&os(&["microscope", "-i", "foo.usprof"])).expect("hint for -i");
+        assert!(
+            hint.contains("did you mean 'microscope report foo.usprof'?"),
+            "{hint}"
+        );
+
+        let hint =
+            unknown_tool_hint(&os(&["microscope", "reprt", "foo.usprof"])).expect("hint for typo");
+        assert!(
+            hint.contains("did you mean 'microscope report foo.usprof'?"),
+            "{hint}"
+        );
+
+        let hint = unknown_tool_hint(&os(&["microscope", "profile", "--", "./app"]))
+            .expect("hint for profile");
+        assert!(
+            hint.contains("did you mean 'microscope record -- ./app'?"),
+            "{hint}"
+        );
+
+        let hint = unknown_tool_hint(&os(&["microscope", "hotspots", "my file.usprof"]))
+            .expect("quoted hint");
+        assert!(
+            hint.contains("did you mean 'microscope report 'my file.usprof''?"),
+            "{hint}"
+        );
+
+        assert!(unknown_tool_hint(&os(&["microscope", "report", "--bad-flag"])).is_none());
+        assert!(unknown_tool_hint(&os(&["microscope", "--bogus", "./app"])).is_none());
+        assert!(unknown_tool_hint(&os(&["microscope", "myprog", "arg"])).is_none());
+
+        let bare = tool_hint_for_missing_program(std::path::Path::new("hotspots"))
+            .expect("hint for bare hotspots");
+        assert!(bare.contains("did you mean 'microscope report'?"), "{bare}");
+        assert!(tool_hint_for_missing_program(std::path::Path::new("./hotspots")).is_none());
+    }
 }

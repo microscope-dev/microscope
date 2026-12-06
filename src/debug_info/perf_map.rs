@@ -62,19 +62,35 @@ fn entry(line: &[u8]) -> Option<Entry> {
     })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Jitted {
     pub entry: Entry,
     pub code: Option<Arc<[u8]>>,
 }
 
+#[cfg(any(test, feature = "fuzzing"))]
 pub fn load(
     path: &Path,
     id: ModuleImageId,
     range: AddressRange<ImageAddress>,
     jitted: &[Jitted],
 ) -> Result<DebugInfo, crate::model::SealError> {
+    load_with_options(path, id, range, jitted, &[], false)
+}
+
+/// Loads JIT symbol entries into a `DebugInfo`, optionally attaching `jitdump`
+/// source-line mappings and enabling RBP frame-pointer fallback unwinding when
+/// machine code is unavailable or `CodeFrames::analyze` cannot prove a frame.
+pub fn load_with_options(
+    path: &Path,
+    id: ModuleImageId,
+    range: AddressRange<ImageAddress>,
+    jitted: &[Jitted],
+    debug_lines: &[super::jitdump::DebugLine],
+    frame_pointer_fallback: bool,
+) -> Result<DebugInfo, crate::model::SealError> {
     let functions = within(range, jitted);
+    let (files, lines) = build_lines(&functions, debug_lines);
     let tables = crate::model::seal(
         crate::TargetDescription {
             architecture: crate::Architecture::X86_64,
@@ -84,6 +100,8 @@ pub fn load(
         range,
         crate::model::ModuleMetadata {
             symbols: symbols(&functions),
+            files,
+            lines,
             ..crate::model::ModuleMetadata::default()
         },
     )?;
@@ -109,6 +127,7 @@ pub fn load(
                 )
             })
             .collect(),
+        frame_pointer_fallback,
     };
 
     Ok(DebugInfo {
@@ -116,6 +135,69 @@ pub fn load(
         variables: super::dwarf::no_variables(&image),
         image,
     })
+}
+
+fn build_lines(
+    functions: &BTreeMap<u64, &Jitted>,
+    debug_lines: &[super::jitdump::DebugLine],
+) -> (crate::image::lines::Files, crate::image::lines::LineTables) {
+    let mut files = crate::image::lines::Files::default();
+    let mut tables = crate::image::lines::LineTables::default();
+    if debug_lines.is_empty() || functions.is_empty() {
+        return (files, tables);
+    }
+
+    let mut per_func: BTreeMap<u64, Vec<&super::jitdump::DebugLine>> = BTreeMap::new();
+    for line in debug_lines {
+        if let Some((&start, _)) = functions
+            .range(..=line.address)
+            .next_back()
+            .filter(|(_, func)| line.address < func.entry.end)
+        {
+            per_func.entry(start).or_default().push(line);
+        }
+    }
+
+    for (start, mut entries) in per_func {
+        let Some(func) = functions.get(&start) else {
+            continue;
+        };
+        entries.sort_by_key(|entry| entry.address);
+        entries.dedup_by_key(|entry| entry.address);
+        if tables.begin_sequence().is_err() {
+            break;
+        }
+        for (idx, entry) in entries.iter().enumerate() {
+            let next_end = entries
+                .get(idx + 1)
+                .map_or(func.entry.end, |next| next.address)
+                .min(func.entry.end);
+            if next_end <= entry.address {
+                continue;
+            }
+            let file_id = files.intern(std::path::PathBuf::from(entry.file.as_ref()));
+            let Ok(row) = tables.push_row(&crate::image::lines::Row {
+                address: entry.address,
+                file: Some(file_id),
+                line: u64::from(entry.line),
+                column: 0,
+                statement: true,
+                ..crate::image::lines::Row::default()
+            }) else {
+                break;
+            };
+            let _ = tables.push_range(
+                AddressRange {
+                    start: ImageAddress::new(entry.address),
+                    end: ImageAddress::new(next_end),
+                },
+                row,
+                true,
+            );
+        }
+    }
+
+    (files, tables)
 }
 
 pub fn load_runtime_code(
@@ -188,6 +270,7 @@ fn symbols(functions: &BTreeMap<u64, &Jitted>) -> Vec<SymbolInfo> {
 
 struct PerfMapUnwind {
     functions: BTreeMap<u64, Function>,
+    frame_pointer_fallback: bool,
 }
 
 struct Function {
@@ -229,9 +312,15 @@ impl UnwindInfo for PerfMapUnwind {
         &self,
         address: ImageAddress,
         registers: &RegisterFile,
-        _memory: &mut dyn MemoryReader,
+        memory: &mut dyn MemoryReader,
     ) -> Result<VirtualAddress, UnwindTermination> {
-        frame_cfa(self.frame(address)?, registers)
+        match self.frame(address) {
+            Ok(frame) => frame_cfa(frame, registers),
+            Err(_) if self.frame_pointer_fallback => {
+                super::runtime_code::cfa_at(VirtualAddress::new(address.get()), registers, memory)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn unwind(
@@ -240,7 +329,15 @@ impl UnwindInfo for PerfMapUnwind {
         registers: &RegisterFile,
         memory: &mut dyn MemoryReader,
     ) -> Result<UnwindStep, UnwindTermination> {
-        frame_caller(self.frame(address)?, registers, memory)
+        match self.frame(address) {
+            Ok(frame) => frame_caller(frame, registers, memory),
+            Err(_) if self.frame_pointer_fallback => super::runtime_code::caller_at(
+                VirtualAddress::new(address.get()),
+                registers,
+                memory,
+            ),
+            Err(err) => Err(err),
+        }
     }
 }
 
@@ -430,5 +527,53 @@ mod tests {
             .map(|symbol| symbol.name().to_owned())
             .collect();
         assert_eq!(names, ["reused"]);
+    }
+
+    #[test]
+    fn frame_pointer_fallback_unwinds_unread_jit_code_and_attaches_debug_lines() {
+        let jitted = [Jitted {
+            entry: named(0x1000, 0x1040, "JSC-FTL: hotJs#By760H"),
+            code: None,
+        }];
+        let debug_lines = [super::super::jitdump::DebugLine {
+            address: 0x1010,
+            line: 42,
+            file: "/app/bench.js".into(),
+        }];
+        let info = load_with_options(
+            Path::new("/tmp/jit-1.dump"),
+            ModuleImageId::new(0),
+            AddressRange {
+                start: ImageAddress::new(0x1000),
+                end: ImageAddress::new(0x2000),
+            },
+            &jitted,
+            &debug_lines,
+            true,
+        )
+        .expect("loads with fallback and debug lines");
+
+        let mut memory = Words(BTreeMap::from([(0x6000, 0x7000), (0x6008, 0xcccc)]));
+        let registers = RegisterFile::new([
+            (STACK_POINTER, 0x5ff0),
+            (crate::unwind::FRAME_POINTER, 0x6000),
+        ]);
+        let step = info
+            .unwind
+            .unwind(ImageAddress::new(0x1018), &registers, &mut memory)
+            .expect("falls back to RBP unwinding");
+        assert_eq!(
+            step.registers,
+            RegisterFile::new([
+                (PROGRAM_COUNTER, 0xcccc),
+                (STACK_POINTER, 0x6010),
+                (crate::unwind::FRAME_POINTER, 0x7000),
+            ])
+        );
+        let line = info
+            .image
+            .line_entry_containing(ImageAddress::new(0x1018))
+            .expect("has jitdump debug line");
+        assert_eq!(line.location.line.get(), 42);
     }
 }

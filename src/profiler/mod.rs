@@ -11,7 +11,7 @@ mod jit;
 pub mod ladder;
 mod probes;
 mod record;
-pub(crate) use record::{OwnedLine, hex, symbolize as symbolize_lines};
+pub(crate) use record::{OwnedLine, hex, qualify_anonymous_callable, symbolize as symbolize_lines};
 pub(crate) use symbols::locate;
 
 mod inspect;
@@ -27,7 +27,25 @@ pub(crate) use interpreted::{Sampled, positions, read_record};
 pub(crate) use tasks::{InterpretedWait, LiveStop};
 mod zones;
 
+pub use crate::backend::perf::{CpuList, PreciseLevel, SamplingPrecision};
 pub use crate::capture::records::GapReason;
+
+/// Shared `Capture::settings` keys for opportunistic PMU and `TopDown` counters,
+/// used by both the recorder (`session.rs`) and report renderers (`text` & `json`).
+pub mod pmu_keys {
+    pub const CYCLES: &str = "pmu cycles";
+    pub const INSTRUCTIONS: &str = "pmu instructions";
+    pub const BRANCHES: &str = "pmu branches";
+    pub const BRANCH_MISSES: &str = "pmu branch misses";
+    pub const CACHE_REFERENCES: &str = "pmu cache references";
+    pub const CACHE_MISSES: &str = "pmu cache misses";
+    pub const TOPDOWN_RETIRING: &str = "topdown retiring";
+    pub const TOPDOWN_BAD_SPECULATION: &str = "topdown bad speculation";
+    pub const TOPDOWN_FRONTEND_BOUND: &str = "topdown frontend bound";
+    pub const TOPDOWN_BACKEND_BOUND: &str = "topdown backend bound";
+    pub const TOPDOWN_SMT_CONTENTION: &str = "topdown smt contention";
+    pub const TOPDOWN_NOTE: &str = "topdown note";
+}
 
 pub const NO_TASK: u32 = NONE;
 
@@ -37,7 +55,7 @@ pub use crate::unwind::sample::CHAIN_LIMIT;
 pub use annotate::{CodeBlock, CodeLine, Disassembly, InstructionCost, LineCost, LineCosts};
 pub use collector::ProbeSelection;
 pub use session::{
-    Attachment, Recording, Save, Watch, affordable_rate, record, record_attached,
+    Attachment, RecordNote, Recording, Save, Watch, affordable_rate, record, record_attached,
     record_attached_many, record_attached_many_exact, record_watched,
 };
 pub use symbols::ModuleSymbols;
@@ -172,6 +190,21 @@ impl ProfileEvent {
     }
 
     #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "cpu-clock" => Some(Self::CpuClock),
+            "cycles" => Some(Self::Cycles),
+            "instructions" => Some(Self::Instructions),
+            "branch-misses" => Some(Self::BranchMisses),
+            "cache-misses" => Some(Self::CacheMisses),
+            "page-faults" => Some(Self::PageFaults),
+            "minor-faults" => Some(Self::MinorFaults),
+            "major-faults" => Some(Self::MajorFaults),
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub const fn is_fault(self) -> bool {
         matches!(
             self,
@@ -269,6 +302,10 @@ pub enum Cuts {
     Segments(std::time::Duration),
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent recording feature toggles (kernel_stacks, off_cpu, symbols_later, topdown)"
+)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordOptions {
     pub source: SampleSource,
@@ -307,6 +344,16 @@ pub struct RecordOptions {
     pub symbols_later: bool,
 
     pub syscalls: SyscallOptions,
+
+    pub cpus: Option<CpuList>,
+
+    /// Additional sampling events recorded alongside the primary `source`
+    /// (indexed 1, 2, ... in `Capture::sample_events`).
+    pub extra_events: Vec<ProfileEvent>,
+
+    /// Collect `TopDown` L1 pipeline counters (Retiring, Bad Speculation,
+    /// Frontend Bound, Backend Bound) on AMD Zen 4/5 and Intel ICL+ CPUs.
+    pub topdown: bool,
 }
 
 impl RecordOptions {
@@ -334,6 +381,9 @@ impl RecordOptions {
             debug_directories: Vec::new(),
             symbols_later: false,
             syscalls: SyscallOptions::preset(preset),
+            cpus: None,
+            extra_events: Vec::new(),
+            topdown: false,
         }
     }
 }
@@ -511,6 +561,68 @@ pub struct OffCpuInterval {
     pub ended_unseen: bool,
 }
 
+/// Regex-based symbol rename rule (`FROM=TO`) for `report --rewrite-symbol`.
+#[derive(Debug, Clone)]
+pub struct SymbolRewrite {
+    pattern: regex::Regex,
+    replacement: String,
+}
+
+impl SymbolRewrite {
+    /// Parses a `FROM=TO` rule where `FROM` is a regular expression (plain
+    /// literal substrings work directly; escape a literal `=` in `FROM` as `\=`)
+    /// and `TO` is the replacement text (`$1` / `${name}` expand captures, `$$`
+    /// produces a literal `$`).
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let mut from = String::new();
+        let mut chars = spec.char_indices().peekable();
+        let mut split_at = None;
+        while let Some((idx, ch)) = chars.next() {
+            if ch == '\\'
+                && let Some(&(_, '=')) = chars.peek()
+            {
+                let _ = chars.next();
+                from.push('=');
+            } else if ch == '=' {
+                split_at = Some(idx);
+                break;
+            } else {
+                from.push(ch);
+            }
+        }
+        let Some(eq) = split_at else {
+            return Err(format!(
+                "invalid --rewrite-symbol {spec:?}: expected FROM=TO"
+            ));
+        };
+        let to = spec.get(eq + 1..).unwrap_or_default();
+        if from.is_empty() {
+            return Err(format!(
+                "invalid --rewrite-symbol {spec:?}: pattern before '=' must not be empty"
+            ));
+        }
+        let pattern = regex::Regex::new(&from)
+            .map_err(|error| format!("invalid --rewrite-symbol regex {from:?}: {error}"))?;
+        Ok(Self {
+            pattern,
+            replacement: to.to_owned(),
+        })
+    }
+
+    #[must_use]
+    pub fn apply<'a>(&self, name: &'a str) -> std::borrow::Cow<'a, str> {
+        self.pattern.replace_all(name, self.replacement.as_str())
+    }
+}
+
+/// Metadata for one recorded sampling event in a multi-event profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedEventInfo {
+    pub index: u32,
+    pub name: String,
+    pub unit: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionCost {
     pub name: String,
@@ -572,6 +684,137 @@ impl Profile {
         }
 
         Self::from_bytes(&std::fs::read(path)?)
+    }
+
+    #[must_use]
+    pub fn with_rewritten_symbols(&self, rules: &[SymbolRewrite]) -> Self {
+        if rules.is_empty() {
+            return Self::from_capture((*self.capture).clone());
+        }
+        let mut capture = (*self.capture).clone();
+        // Pre-seed with existing function name offsets so rewriting function A
+        // to match existing function B reuses B's exact StrId and merges them
+        // in `canonical_functions`.
+        let mut interned: std::collections::BTreeMap<String, u32> =
+            std::collections::BTreeMap::new();
+        for func in &capture.functions {
+            let id = func.name.get();
+            if id != NONE {
+                let text = capture.string(id);
+                if !text.is_empty() {
+                    interned.entry(text.to_owned()).or_insert(id);
+                }
+            }
+        }
+        for index in 0..capture.functions.len() {
+            let Some(func) = capture.functions.get(index) else {
+                continue;
+            };
+            let orig = capture.string(func.name.get());
+            if orig.is_empty() {
+                continue;
+            }
+            let mut current = std::borrow::Cow::Borrowed(orig);
+            for rule in rules {
+                let next = rule.apply(&current);
+                if matches!(next, std::borrow::Cow::Owned(_)) {
+                    current = std::borrow::Cow::Owned(next.into_owned());
+                }
+            }
+            if let std::borrow::Cow::Owned(rewritten) = current {
+                if rewritten.as_bytes().contains(&0) {
+                    continue;
+                }
+                let id = if let Some(&existing) = interned.get(&rewritten) {
+                    existing
+                } else {
+                    if capture.strings.is_empty() {
+                        capture.strings.push(0);
+                    }
+                    let end = capture
+                        .strings
+                        .len()
+                        .saturating_add(rewritten.len())
+                        .saturating_add(1);
+                    let Ok(offset) = u32::try_from(capture.strings.len()) else {
+                        continue;
+                    };
+                    if end >= NONE as usize {
+                        continue;
+                    }
+                    capture.strings.extend_from_slice(rewritten.as_bytes());
+                    capture.strings.push(0);
+                    interned.insert(rewritten, offset);
+                    offset
+                };
+                if let Some(func_mut) = capture.functions.get_mut(index) {
+                    func_mut.name = id.into();
+                }
+            }
+        }
+        Self::from_capture(capture)
+    }
+
+    #[must_use]
+    pub fn recorded_events(&self) -> Vec<RecordedEventInfo> {
+        let Some(raw) = self.setting("events") else {
+            return Vec::new();
+        };
+        raw.split(',')
+            .filter(|name| !name.is_empty())
+            .enumerate()
+            .map(|(idx, name)| {
+                let unit = ProfileEvent::from_name(name).map_or_else(
+                    || {
+                        if idx == 0 {
+                            self.setting("weight").unwrap_or("nanoseconds").to_owned()
+                        } else {
+                            name.to_owned()
+                        }
+                    },
+                    |event| event.unit().to_owned(),
+                );
+                RecordedEventInfo {
+                    index: u32::try_from(idx).unwrap_or(u32::MAX),
+                    name: name.to_owned(),
+                    unit,
+                }
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn event_totals(&self, event: u32) -> (u64, u64) {
+        if self.capture.sample_events.is_empty() {
+            return if event == 0 {
+                (
+                    u64::try_from(self.samples()).unwrap_or(u64::MAX),
+                    self.total_weight(),
+                )
+            } else {
+                (0, 0)
+            };
+        }
+        let mut count = 0_u64;
+        let mut weight = 0_u64;
+        for (idx, sample) in self.capture.samples.iter().enumerate() {
+            if self.capture.sample_events.get(idx).copied().unwrap_or(0) == event {
+                count = count.saturating_add(1);
+                weight = weight.saturating_add(sample.weight.get());
+            }
+        }
+        (count, weight)
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_settings(&self, settings: &[(&str, &str)]) -> Self {
+        let mut builder = crate::capture::builder::CaptureBuilder::new();
+        builder.absorb(&self.capture);
+        for &(key, value) in settings {
+            builder.setting(key, value);
+        }
+        Self::from_capture(builder.finish())
     }
 
     #[doc(hidden)]
@@ -670,11 +913,15 @@ impl Profile {
 
     #[must_use]
     pub fn total_weight(&self) -> u64 {
-        self.capture
-            .samples
-            .iter()
-            .map(|sample| sample.weight.get())
-            .sum()
+        if self.capture.sample_events.is_empty() {
+            return self
+                .capture
+                .samples
+                .iter()
+                .map(|sample| sample.weight.get())
+                .sum();
+        }
+        self.event_totals(0).1
     }
 
     #[must_use]
@@ -706,10 +953,15 @@ impl Profile {
 
         for range in &capture.sample_ranges {
             let samples = capture.thread_samples(range);
+            let events = capture.thread_sample_events(range);
             let row = range.thread.get();
             let thread = threads.entry(row).or_insert_with(|| new(row));
-            thread.samples = samples.len() as u64;
-            thread.weight = samples.iter().map(|sample| sample.weight.get()).sum();
+            for (idx, sample) in samples.iter().enumerate() {
+                if events.get(idx).copied().unwrap_or(0) == 0 {
+                    thread.samples += 1;
+                    thread.weight += sample.weight.get();
+                }
+            }
         }
 
         for range in &capture.zone_ranges {

@@ -388,8 +388,30 @@ fn closing(text: &str) -> Option<usize> {
     None
 }
 
+fn last_scope_start(name: &str) -> usize {
+    let mut last = 0;
+    let mut previous = None;
+    find_outside(name, |at, character| {
+        if character == ':'
+            && at
+                .checked_sub(1)
+                .is_some_and(|before| previous == Some((before, ':')))
+        {
+            last = at + 1;
+            previous = None;
+        } else {
+            previous = Some((at, character));
+        }
+        false
+    });
+    last
+}
+
 fn split_parameters(name: &str) -> (&str, &str) {
-    find_outside(name, |_, character| character == '(').map_or((name, ""), |at| name.split_at(at))
+    let scope = last_scope_start(name);
+    let tail = &name[scope..];
+    find_outside(tail, |_, character| character == '(')
+        .map_or((name, ""), |at| name.split_at(scope + at))
 }
 
 const SPLIT_SUFFIXES: [&str; 6] = ["cold", "warm", "part", "isra", "constprop", "lto_priv"];
@@ -1007,5 +1029,40 @@ mod tests {
             let other = format!("q::{}", path.join("::"));
             proptest::prop_assert!(!spells(&mangled, &other), "{} as {}", mangled, other);
         }
+    }
+
+    #[test]
+    fn qualified_name_preserves_cpp_lambda_enclosing_function_and_operator_call() {
+        let alpha =
+            super::qualified_name("_ZZ10alpha_workPKhmENKUlmE_clEm").expect("demangle lambda");
+        assert!(
+            alpha.contains("alpha_work") && alpha.ends_with("::operator()"),
+            "{alpha}"
+        );
+        assert_eq!(
+            super::split_parameters("foo(int)::bar(double)"),
+            ("foo(int)::bar", "(double)")
+        );
+        assert_eq!(
+            super::split_parameters("foo::bar(ns::Baz)"),
+            ("foo::bar", "(ns::Baz)")
+        );
+        assert_eq!(
+            super::split_parameters("foo::operator()(int) const"),
+            ("foo::operator()", "(int) const")
+        );
+        assert_eq!(
+            super::split_parameters(
+                "outer(int)::{lambda(int)#1}::operator()(int) const::{lambda()#1}::operator()()"
+            ),
+            (
+                "outer(int)::{lambda(int)#1}::operator()(int) const::{lambda()#1}::operator()",
+                "()"
+            )
+        );
+        assert_eq!(
+            super::split_parameters("Foo::operator ns::Bar() const"),
+            ("Foo::operator ns::Bar", "() const")
+        );
     }
 }

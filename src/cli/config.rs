@@ -30,6 +30,7 @@ pub struct Config {
     pub debug_info: DebugInfo,
     pub history: History,
     pub follow: Follow,
+    pub record: RecordConfig,
 
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub signals: BTreeMap<String, SignalActions>,
@@ -325,6 +326,38 @@ pub enum FollowStop {
     Group,
 
     Process,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
+pub struct RecordConfig {
+    pub syscalls: RecordSyscalls,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RecordSyscalls {
+    #[default]
+    Auto,
+    Off,
+    Sampled,
+    Counts,
+    Calls,
+    Full,
+}
+
+impl RecordSyscalls {
+    pub const fn level(self) -> Option<microscope::profiler::SyscallLevel> {
+        use microscope::profiler::SyscallLevel;
+        match self {
+            Self::Auto => None,
+            Self::Off => Some(SyscallLevel::Off),
+            Self::Sampled => Some(SyscallLevel::Sampled),
+            Self::Counts => Some(SyscallLevel::Counts),
+            Self::Calls => Some(SyscallLevel::Calls),
+            Self::Full => Some(SyscallLevel::Full),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -980,6 +1013,34 @@ pub fn read_text(path: &Path) -> Result<Option<String>, String> {
 }
 
 impl Files {
+    /// Reads only the user's settings file (never project/local files), for
+    /// user-only preferences such as `[record]`.
+    pub fn read_user_config(user: &UserFile) -> Result<Config, ConfigError> {
+        let (path, required) = match user {
+            UserFile::Disabled => return Ok(Config::default()),
+            UserFile::Standard => {
+                let Some(directory) = user_directory() else {
+                    return Ok(Config::default());
+                };
+                (directory.join("config.toml"), false)
+            }
+            UserFile::Named(path) => (path.clone(), true),
+        };
+        let Some(text) = read_text(&path).map_err(|error| ConfigError::new(None, error))? else {
+            if required {
+                return Err(ConfigError::new(
+                    Some(&path),
+                    "settings file does not exist",
+                ));
+            }
+            return Ok(Config::default());
+        };
+        let file = File::parse(FileKind::User, path, text)?;
+        file.table
+            .try_into()
+            .map_err(|error: toml::de::Error| ConfigError::new(None, error.message()))
+    }
+
     pub fn read(start: &Path, user: &UserFile) -> Result<Self, ConfigError> {
         let root = project_root(start);
         let mut files = Self {
@@ -1276,6 +1337,13 @@ impl File {
             return Err(self.error_at(
                 &[Step::Key("projects")],
                 "[projects] may be set only in the user's file, so a project cannot trust itself",
+            ));
+        }
+
+        if self.kind != FileKind::User && self.table.contains_key("record") {
+            return Err(self.error_at(
+                &[Step::Key("record")],
+                "[record] may be set only in the user's file, so a project cannot change recording privileges",
             ));
         }
 

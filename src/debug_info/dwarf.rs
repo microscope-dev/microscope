@@ -945,6 +945,8 @@ mod budget;
 use budget::LoadLimits;
 mod split;
 pub(in crate::debug_info) use split::DwarfSet;
+mod symbolize;
+pub use symbolize::{SymbolizedModule, symbolize_bytes};
 mod variables;
 
 pub(in crate::debug_info) use variables::{PathStep, array_byte_offset};
@@ -998,6 +1000,13 @@ pub fn load_bytes(
     load_bytes_on_pool(path, data, image_id, search, crate::cache::current(), false)
 }
 
+pub(super) fn is_runtime_binary(object: &object::File<'_>) -> bool {
+    super::cpython::carries_runtime(object)
+        || super::cpython::is_asyncio(object)
+        || super::v8::carries_runtime(object)
+        || !matches!(super::gopclntab::load(object), Ok(None))
+}
+
 pub fn load_profile_bytes(
     path: &Path,
     data: &[u8],
@@ -1006,11 +1015,7 @@ pub fn load_profile_bytes(
 ) -> Result<(DebugInfo, bool)> {
     let _load = crate::span!("load", "{}", path.display());
     let object = parse_object(data).map_err(Error::debug_info)?;
-    let runtime = super::cpython::carries_runtime(&object)
-        || super::cpython::is_asyncio(&object)
-        || super::v8::carries_runtime(&object)
-        || !matches!(super::gopclntab::load(&object), Ok(None));
-    if runtime {
+    if is_runtime_binary(&object) {
         return load_bytes(path, data, image_id, search).map(|info| (info, false));
     }
     let cache = crate::cache::current();
@@ -1180,28 +1185,14 @@ fn load_debug_info_kind(
     };
 
     let phase = crate::span!("cache.read");
-    let mut inputs = vec![data];
-    if kind == LoadKind::Profile {
-        inputs.push(b"native-recording-without-unit-dwarf-v1");
-    }
-    inputs.extend(separate.as_ref().map(|file| file.data.as_slice()));
-
-    inputs.extend(rejected.as_ref().map(|(file, _)| file.data.as_slice()));
-    if let Supplementary::Found(file) = &supplementary {
-        inputs.push(file.data.as_slice());
-    }
-
-    let dwarf_data = separate.as_ref().map_or(data, |file| file.data.as_slice());
-    let split = (kind == LoadKind::Full)
-        .then(|| {
-            object::File::parse(dwarf_data)
-                .ok()
-                .and_then(|object| split::fingerprint(&object, path))
-        })
-        .flatten();
-    inputs.extend(split.as_deref());
-
-    let key = crate::cache::Key::of(&inputs);
+    let key = cache_key_for(
+        path,
+        data,
+        separate.as_ref(),
+        rejected.as_ref(),
+        &supplementary,
+        kind,
+    );
     let outcome = match cache.get(key) {
         crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
             Ok(info) => {
@@ -1233,6 +1224,37 @@ fn load_debug_info_kind(
         bind(&binding, image, unkept).map_err(DwarfError::Binding)?,
         outcome,
     ))
+}
+
+fn cache_key_for(
+    path: &Path,
+    data: &[u8],
+    separate: Option<&super::separate::DebugFile>,
+    rejected: Option<&(super::separate::DebugFile, String)>,
+    supplementary: &Supplementary,
+    kind: LoadKind,
+) -> crate::cache::Key {
+    let mut inputs = vec![data];
+    if kind == LoadKind::Profile {
+        inputs.push(b"native-recording-without-unit-dwarf-v1");
+    }
+    inputs.extend(separate.map(|file| file.data.as_slice()));
+    inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
+    if let Supplementary::Found(file) = supplementary {
+        inputs.push(file.data.as_slice());
+    }
+
+    let dwarf_data = separate.map_or(data, |file| file.data.as_slice());
+    let split = (kind == LoadKind::Full)
+        .then(|| {
+            object::File::parse(dwarf_data)
+                .ok()
+                .and_then(|object| split::fingerprint(&object, path))
+        })
+        .flatten();
+    inputs.extend(split.as_deref());
+
+    crate::cache::Key::of(&inputs)
 }
 
 fn cache_and_map(
@@ -3558,19 +3580,29 @@ struct FunctionMetadata {
     body_futures: Vec<(FunctionId, Arc<str>)>,
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "each definition is an index into `raw`, from `definition_of`, and each table \
-              indexed by one is `raw.len()` long"
-)]
 fn load_function_metadata<'data>(
     dwarf: &DwarfSet<'data>,
     catalog: &UnitCatalog<'data>,
     go_table: Option<&super::gopclntab::GoTable>,
     files: &mut Files,
 ) -> std::result::Result<FunctionMetadata, DwarfError> {
+    load_function_metadata_with_mode(dwarf, catalog, go_table, files, false)
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "each definition is an index into `raw`, from `definition_of`, and each table \
+              indexed by one is `raw.len()` long"
+)]
+fn load_function_metadata_with_mode<'data>(
+    dwarf: &DwarfSet<'data>,
+    catalog: &UnitCatalog<'data>,
+    go_table: Option<&super::gopclntab::GoTable>,
+    files: &mut Files,
+    allow_missing_refs: bool,
+) -> std::result::Result<FunctionMetadata, DwarfError> {
     let phase = crate::span!("functions.collect");
-    let (raw, futures) = collect_function_dies(dwarf, catalog, files)?;
+    let (raw, futures) = collect_function_dies(dwarf, catalog, files, allow_missing_refs)?;
     crate::count!("function_dies", raw.len());
     drop(phase);
     let _phase = crate::span!("functions.resolve");
@@ -4050,6 +4082,7 @@ fn collect_function_dies<'data>(
     dwarf: &DwarfSet<'data>,
     catalog: &UnitCatalog<'data>,
     files: &mut Files,
+    allow_missing_refs: bool,
 ) -> std::result::Result<(RawFunctions, Futures), DwarfError> {
     let batches = first_error(
         catalog
@@ -4057,7 +4090,7 @@ fn collect_function_dies<'data>(
             .par_iter()
             .enumerate()
             .map(|(index, unit)| {
-                collect_unit_functions(dwarf, catalog, index)
+                collect_unit_functions(dwarf, catalog, index, allow_missing_refs)
                     .map_err(|error| error.within(|| describe_unit(unit)))
             })
             .collect(),
@@ -4121,6 +4154,7 @@ fn collect_unit_functions<'data>(
     dwarf: &DwarfSet<'data>,
     catalog: &UnitCatalog<'data>,
     unit_index: usize,
+    allow_missing_refs: bool,
 ) -> std::result::Result<UnitFunctions, DwarfError> {
     let units = &catalog.units;
     let unit = units.unit(unit_index)?;
@@ -4216,6 +4250,7 @@ fn collect_unit_functions<'data>(
             (key, kind, parent, language),
             namespace.cloned(),
             &mut batch.files,
+            allow_missing_refs,
         )?);
     }
 
@@ -4229,6 +4264,7 @@ fn raw_function<'data>(
     (key, kind, parent, language): (DieKey, RawFunctionKind, Option<DieKey>, SourceLanguage),
     namespace: Option<Arc<str>>,
     files: &mut UnitFiles,
+    allow_missing_refs: bool,
 ) -> std::result::Result<RawFunction, DwarfError> {
     let units = &catalog.units;
     let unit = units.unit(key.unit)?;
@@ -4237,15 +4273,17 @@ fn raw_function<'data>(
         language,
         kind,
         parent,
-        abstract_origin: die_reference(
+        abstract_origin: die_reference_opt(
             entry.attr_value(gimli::DW_AT_abstract_origin),
             key.unit,
             units,
+            allow_missing_refs,
         )?,
-        specification: die_reference(
+        specification: die_reference_opt(
             entry.attr_value(gimli::DW_AT_specification),
             key.unit,
             units,
+            allow_missing_refs,
         )?,
         name: string_attribute(dwarf, unit, entry, gimli::DW_AT_name)?,
         linkage_name: string_attribute(dwarf, unit, entry, gimli::DW_AT_linkage_name)?,
@@ -4287,7 +4325,16 @@ fn raw_function<'data>(
             .flatten()
             .map(ImageAddress::new),
         namespace,
-        returns: die_reference(entry.attr_value(gimli::DW_AT_type), key.unit, units)?,
+        returns: if language == SourceLanguage::Rust {
+            die_reference_opt(
+                entry.attr_value(gimli::DW_AT_type),
+                key.unit,
+                units,
+                allow_missing_refs,
+            )?
+        } else {
+            None
+        },
     })
 }
 
@@ -4370,6 +4417,23 @@ fn str_attribute<'data>(
 fn text(value: Reader<'_>) -> Cow<'_, str> {
     std::str::from_utf8(value.slice())
         .map_or_else(|_| String::from_utf8_lossy(value.slice()), Cow::Borrowed)
+}
+
+fn die_reference_opt(
+    value: Option<gimli::AttributeValue<Reader<'_>>>,
+    unit_index: usize,
+    units: &Units<'_>,
+    allow_missing: bool,
+) -> std::result::Result<Option<DieKey>, DwarfError> {
+    match die_reference(value, unit_index, units) {
+        Ok(found) => Ok(found),
+        Err(
+            DwarfError::ReferenceOutsideUnits(_)
+            | DwarfError::SupplementaryReferenceOutsideUnits(_)
+            | DwarfError::UnsupportedSupplementaryReference,
+        ) if allow_missing => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 fn die_reference(

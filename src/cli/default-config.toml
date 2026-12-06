@@ -77,6 +77,10 @@ mode = "auto"             # "auto": the program, Node, Python, and Go programs,
 programs = []             # more programs to debug, by file name: "node", "py*"
 stop = "group"            # a stop stops "group", or only its "process"
 
+[record]                  # the user's file only
+syscalls = "auto"         # auto | off | sampled | counts | calls | full; --syscalls wins,
+                          # and --preset prod never raises above counts
+
 # [signals]               # as `handle` takes them
 # SIGUSR1 = "nostop noprint pass"
 

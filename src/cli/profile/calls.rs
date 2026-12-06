@@ -214,7 +214,7 @@ pub fn summary(profile: &Profile, limit: usize, out: &mut impl Write) -> Result<
     let syscalls = profile.syscalls();
     let calls = syscalls.stats().per_call();
     let (start, end) = profile.span();
-    let program = profile.setting("program").unwrap_or("the program");
+    let program = super::display_program(profile);
     let made: u64 = calls.values().map(|stats| stats.calls).sum();
     let failed: u64 = calls.values().map(|stats| stats.errors).sum();
 

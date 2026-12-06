@@ -57,7 +57,7 @@ pub struct CaptureBuilder {
     frame_index: HashMap<(u64, u32, u8), u32>,
     stacks: Vec<Stack>,
     stack_index: HashMap<(u32, u32), u32>,
-    samples: Vec<Vec<Sample>>,
+    samples: Vec<Vec<(Sample, u32)>>,
     off_cpu: Vec<Vec<OffCpu>>,
     accounts: BTreeMap<u32, u64>,
     symbols: HashMap<u32, Range>,
@@ -407,6 +407,18 @@ impl CaptureBuilder {
     }
 
     pub fn sample(&mut self, thread: u32, time: i64, weight: u64, stack: u32, task: u32) {
+        self.sample_with_event(thread, time, weight, stack, task, 0);
+    }
+
+    pub fn sample_with_event(
+        &mut self,
+        thread: u32,
+        time: i64,
+        weight: u64,
+        stack: u32,
+        task: u32,
+        event: u32,
+    ) {
         debug_assert!(
             stack == NONE || (stack as usize) < self.stacks.len(),
             "a sample of thread {thread} at {time} has stack {stack}, not among the {} stacks",
@@ -417,12 +429,15 @@ impl CaptureBuilder {
             "a sample of thread {thread} at {time} has task {task}, not among the {} tasks",
             self.tasks.len()
         );
-        own_mut(&mut self.samples, thread).push(Sample {
-            time: time.into(),
-            weight: weight.into(),
-            stack: stack.into(),
-            task: task.into(),
-        });
+        own_mut(&mut self.samples, thread).push((
+            Sample {
+                time: time.into(),
+                weight: weight.into(),
+                stack: stack.into(),
+                task: task.into(),
+            },
+            event,
+        ));
     }
 
     #[must_use]
@@ -430,11 +445,14 @@ impl CaptureBuilder {
         self.samples
             .iter()
             .flatten()
-            .fold(0, |total, sample| total.saturating_add(sample.weight.get()))
+            .filter(|(_, event)| *event == 0)
+            .fold(0, |total, (sample, _)| {
+                total.saturating_add(sample.weight.get())
+            })
     }
 
     pub fn scale_samples(&mut self, scale: impl Fn(i64) -> Option<(u64, u64)>) {
-        for sample in self.samples.iter_mut().flatten() {
+        for (sample, _) in self.samples.iter_mut().flatten() {
             if let Some((of, kept)) = scale(sample.time.get()) {
                 let weight = u128::from(sample.weight.get()) * u128::from(of) / u128::from(kept);
                 sample.weight = u64::try_from(weight).unwrap_or(u64::MAX).into();
@@ -452,7 +470,10 @@ impl CaptureBuilder {
             return None;
         }
 
-        for sample in self.samples.iter_mut().flatten() {
+        for (sample, event) in self.samples.iter_mut().flatten() {
+            if *event != 0 {
+                continue;
+            }
             let weight = u128::from(sample.weight.get()) * u128::from(total) / u128::from(sampled);
             sample.weight = u64::try_from(weight).unwrap_or(u64::MAX).into();
         }
@@ -462,7 +483,7 @@ impl CaptureBuilder {
     pub fn claim(&mut self, thread: u32, time: i64, task: u32) -> u64 {
         let mut claimed = 0;
 
-        for sample in own_mut(&mut self.samples, thread).iter_mut().rev() {
+        for (sample, _) in own_mut(&mut self.samples, thread).iter_mut().rev() {
             let at = sample.time.get();
             if at < time {
                 break;
@@ -665,7 +686,7 @@ impl CaptureBuilder {
     /// with `*_BEGAN_UNSEEN`.
     pub fn forget_before(&mut self, time: i64) {
         for samples in &mut self.samples {
-            samples.retain(|sample| sample.time.get() >= time);
+            samples.retain(|(sample, _)| sample.time.get() >= time);
         }
 
         for intervals in &mut self.off_cpu {
@@ -714,7 +735,7 @@ impl CaptureBuilder {
     /// with `*_ENDED_UNSEEN`.
     pub fn forget_from(&mut self, time: i64) {
         for samples in &mut self.samples {
-            samples.retain(|sample| sample.time.get() < time);
+            samples.retain(|(sample, _)| sample.time.get() < time);
         }
 
         for intervals in &mut self.off_cpu {
@@ -1125,8 +1146,14 @@ impl CaptureBuilder {
 
         for range in &capture.sample_ranges {
             let thread = Remap::get(&map.threads, range.thread.get());
-            own_mut(&mut self.samples, thread)
-                .extend(capture.thread_samples(range).iter().map(sample));
+            let events = capture.thread_sample_events(range);
+            own_mut(&mut self.samples, thread).extend(
+                capture
+                    .thread_samples(range)
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, row)| (sample(row), events.get(idx).copied().unwrap_or(0))),
+            );
         }
 
         for range in &capture.off_cpu_ranges {
@@ -1248,7 +1275,22 @@ impl CaptureBuilder {
     )]
     fn assemble(self) -> Capture {
         let _span = crate::span!("capture build");
-        let (samples, sample_ranges) = grouped(self.samples);
+        let (grouped_samples, sample_ranges) = grouped(self.samples);
+        let has_multi_event = grouped_samples.iter().any(|(_, event)| *event != 0);
+        let (samples, sample_events) = if has_multi_event {
+            let mut s = Vec::with_capacity(grouped_samples.len());
+            let mut e = Vec::with_capacity(grouped_samples.len());
+            for (row, event) in grouped_samples {
+                s.push(row);
+                e.push(event);
+            }
+            (s, e)
+        } else {
+            (
+                grouped_samples.into_iter().map(|(row, _)| row).collect(),
+                Vec::new(),
+            )
+        };
         let (off_cpu, off_cpu_ranges) = grouped(self.off_cpu);
         let frame_symbols = if self.symbols.is_empty() {
             Vec::new()
@@ -1324,6 +1366,7 @@ impl CaptureBuilder {
             frames: self.frames,
             stacks: self.stacks,
             samples,
+            sample_events,
             sample_ranges,
             frame_symbols,
             lines: self.lines,
@@ -1458,9 +1501,9 @@ trait Timed {
     fn time(&self) -> i64;
 }
 
-impl Timed for Sample {
+impl Timed for (Sample, u32) {
     fn time(&self) -> i64 {
-        self.time.get()
+        self.0.time.get()
     }
 }
 

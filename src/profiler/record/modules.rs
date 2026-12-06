@@ -26,10 +26,6 @@ impl Mappings {
         &mut self.pieces
     }
 
-    pub(super) fn forget_index(&mut self) {
-        self.index = None;
-    }
-
     pub(super) fn piece_at(&self, address: u64) -> Option<&Mapped> {
         let Some((index, by_start)) = self
             .index

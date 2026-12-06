@@ -1,16 +1,248 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use microscope::profiler::{
     CallTree, CodeBlock, Cost, Costs, DiffTree, Disassembly, Granularity, InstructionCost, Keys,
     Look, NO_KEY, Profile, Query, Side, Source, Transform, diff_costs, diff_trees,
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Metric {
+    Time,
+    Cycles,
+    Instructions,
+}
+
+#[derive(Debug, Clone)]
+pub struct MetricScale<'a> {
+    pub unit: Cow<'a, str>,
+    pub numerator: u128,
+    pub denominator: u128,
+}
+
+impl<'a> MetricScale<'a> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "resolves time, cycles, and instructions metrics across native and PMU-scaled profiles"
+    )]
+    pub fn resolve_for_event(
+        profile: &'a Profile,
+        source: Source,
+        requested: Option<Metric>,
+        event: Option<u32>,
+    ) -> Result<Self> {
+        let native: Cow<'a, str> = if source == Source::Samples
+            && let Some(ev) = event
+            && let Some(info) = profile
+                .recorded_events()
+                .into_iter()
+                .find(|info| info.index == ev)
+        {
+            Cow::Owned(info.unit)
+        } else {
+            Cow::Borrowed(unit(profile, source))
+        };
+        let Some(metric) = requested else {
+            return Ok(Self {
+                unit: native,
+                numerator: 1,
+                denominator: 1,
+            });
+        };
+        if source == Source::Waits {
+            ensure!(
+                metric == Metric::Time,
+                "--metric {} cannot be used with --waits",
+                match metric {
+                    Metric::Time => "time",
+                    Metric::Cycles => "cycles",
+                    Metric::Instructions => "instructions",
+                }
+            );
+            return Ok(Self {
+                unit: Cow::Borrowed("nanoseconds"),
+                numerator: 1,
+                denominator: 1,
+            });
+        }
+        let denominator =
+            event.map_or_else(|| profile.total_weight(), |ev| profile.event_totals(ev).1);
+        match metric {
+            Metric::Time => {
+                if native == "nanoseconds" {
+                    Ok(Self {
+                        unit: Cow::Borrowed("nanoseconds"),
+                        numerator: 1,
+                        denominator: 1,
+                    })
+                } else {
+                    bail!(
+                        "--metric time requires a time-weighted profile (this profile was recorded in {native})"
+                    );
+                }
+            }
+            Metric::Cycles => {
+                if native == "cycles" {
+                    return Ok(Self {
+                        unit: Cow::Borrowed("cycles"),
+                        numerator: 1,
+                        denominator: 1,
+                    });
+                }
+                ensure!(
+                    native == "nanoseconds",
+                    "--metric cycles requires a cycles or cpu-clock profile (this profile was recorded in {native})"
+                );
+                let pmu = profile
+                    .setting("pmu cycles")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|&c| c > 0)
+                    .context(
+                        "--metric cycles requires hardware cycle counters (no recorded PMU cycles in profile)",
+                    )?;
+                Ok(Self {
+                    unit: Cow::Borrowed("cycles"),
+                    numerator: u128::from(pmu),
+                    denominator: u128::from(denominator),
+                })
+            }
+            Metric::Instructions => {
+                if native == "instructions" {
+                    return Ok(Self {
+                        unit: Cow::Borrowed("instructions"),
+                        numerator: 1,
+                        denominator: 1,
+                    });
+                }
+                ensure!(
+                    native == "nanoseconds",
+                    "--metric instructions requires an instructions or cpu-clock profile (this profile was recorded in {native})"
+                );
+                let pmu = profile
+                    .setting("pmu instructions")
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|&c| c > 0)
+                    .context(
+                        "--metric instructions requires hardware instruction counters (no recorded PMU instructions in profile)",
+                    )?;
+                Ok(Self {
+                    unit: Cow::Borrowed("instructions"),
+                    numerator: u128::from(pmu),
+                    denominator: u128::from(denominator),
+                })
+            }
+        }
+    }
+
+    #[must_use]
+    pub const fn is_identity(&self) -> bool {
+        self.numerator == self.denominator
+    }
+
+    #[must_use]
+    pub fn scale(&self, value: u64) -> u64 {
+        if self.is_identity() {
+            return value;
+        }
+        if value == 0 || self.denominator == 0 {
+            return 0;
+        }
+        let scaled = (u128::from(value)
+            .saturating_mul(self.numerator)
+            .saturating_add(self.denominator / 2))
+            / self.denominator;
+        u64::try_from(scaled).unwrap_or(u64::MAX)
+    }
+
+    pub fn scale_costs(&self, costs: &mut Costs) {
+        if self.is_identity() {
+            return;
+        }
+        costs.weight = self.scale(costs.weight);
+        for row in &mut costs.rows {
+            row.own = self.scale(row.own);
+            row.total = self.scale(row.total);
+        }
+    }
+
+    pub fn scale_tree(&self, tree: &mut CallTree) {
+        if self.is_identity() {
+            return;
+        }
+        tree.weight = self.scale(tree.weight);
+        for own in &mut tree.own {
+            *own = self.scale(*own);
+        }
+        for total in &mut tree.total {
+            *total = self.scale(*total);
+        }
+    }
+
+    #[allow(
+        dead_code,
+        reason = "used by cli/profile.rs; tests/report.rs includes this file directly via #[path]"
+    )]
+    pub fn scale_disassembly(&self, disasm: &mut Disassembly) {
+        if self.is_identity() {
+            return;
+        }
+        disasm.weight = self.scale(disasm.weight);
+        for block in &mut disasm.blocks {
+            for instruction in &mut block.instructions {
+                instruction.own = self.scale(instruction.own);
+                instruction.total = self.scale(instruction.total);
+            }
+        }
+    }
+
+    fn scale_butterfly(&self, butterfly: &mut Butterfly) {
+        if self.is_identity() {
+            return;
+        }
+        butterfly.profile_total = self.scale(butterfly.profile_total);
+        butterfly.total = self.scale(butterfly.total);
+        butterfly.own = self.scale(butterfly.own);
+        self.scale_costs(&mut butterfly.lines);
+        self.scale_costs(&mut butterfly.callers);
+        self.scale_costs(&mut butterfly.callees);
+    }
+}
+
+#[allow(
+    dead_code,
+    reason = "used by cli/profile.rs; tests/report.rs includes this file directly via #[path]"
+)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "GHz display needs no more precision than f64's"
+)]
+pub fn effective_clock_ghz(profile: &Profile) -> Option<f64> {
+    if profile.setting("weight").unwrap_or("nanoseconds") != "nanoseconds" {
+        return None;
+    }
+    let cycles = profile
+        .setting("pmu cycles")
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&c| c > 0)?;
+    let total_ns = profile.total_weight();
+    (total_ns > 0).then(|| cycles as f64 / total_ns as f64)
+}
+
+#[allow(
+    dead_code,
+    reason = "used by cli/profile.rs; tests/report.rs includes this file directly via #[path]"
+)]
+pub fn format_weight(value: i128, unit: &str, signed: bool) -> String {
+    weight(value, unit, signed)
+}
+
 pub struct Options<'a> {
     pub tree: bool,
     pub limit: usize,
     pub min_percent: f64,
+    pub max_depth: Option<usize>,
     pub granularity: Granularity,
     pub source: Source,
     pub look: Look,
@@ -22,6 +254,9 @@ pub struct Options<'a> {
 
     pub threads: Option<&'a [u32]>,
     pub base_threads: Option<&'a [u32]>,
+    pub metric: Option<Metric>,
+    pub event: Option<u32>,
+    pub base_event: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,22 +270,28 @@ pub enum Reshape {
     Cycles,
 }
 
-pub fn transforms(keys: &Keys<'_>, reshapes: &[Reshape], base: bool) -> Result<Vec<Transform>> {
+pub fn transforms(
+    keys: &Keys<'_>,
+    costs: Option<&std::cell::OnceCell<Costs>>,
+    compute_costs: impl Fn() -> Costs,
+    reshapes: &[Reshape],
+    base: bool,
+) -> Result<Vec<Transform>> {
     let mut transforms = Vec::new();
     for reshape in reshapes {
         match reshape {
             Reshape::Merge(name) => {
-                for key in resolve(keys, name, base)? {
+                for key in resolve(keys, costs, &compute_costs, name, base)? {
                     transforms.push(Transform::Merge(key));
                 }
             }
             Reshape::Drop(name) => {
-                for key in resolve(keys, name, base)? {
+                for key in resolve(keys, costs, &compute_costs, name, base)? {
                     transforms.push(Transform::Drop(key));
                 }
             }
             Reshape::Collapse(name) => {
-                let resolved = resolve(keys, name, base)?;
+                let resolved = resolve(keys, costs, &compute_costs, name, base)?;
                 if !resolved.is_empty() {
                     transforms.push(Transform::CollapseRecursion(resolved));
                 }
@@ -64,6 +305,10 @@ pub fn transforms(keys: &Keys<'_>, reshapes: &[Reshape], base: bool) -> Result<V
     Ok(transforms)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "resolves metrics, transforms, and renders flat or tree comparison"
+)]
 pub fn write(
     current: &Profile,
     base: Option<&Profile>,
@@ -74,42 +319,94 @@ pub fn write(
         options.min_percent.is_finite() && (0.0..=100.0).contains(&options.min_percent),
         "--min-percent must be between 0 and 100"
     );
-    let unit = unit(current, options.source);
-    if let Some(base) = base {
+    let scale =
+        MetricScale::resolve_for_event(current, options.source, options.metric, options.event)?;
+    let base_scale = base
+        .map(|base| {
+            MetricScale::resolve_for_event(base, options.source, options.metric, options.base_event)
+                .context("resolving --metric for --base profile")
+        })
+        .transpose()?;
+    if let Some(base_scale) = &base_scale {
         ensure!(
-            unit == self::unit(base, options.source),
-            "cannot compare profiles with different units: after is {unit}, before is {}",
-            self::unit(base, options.source)
+            scale.unit == base_scale.unit,
+            "cannot compare profiles with different units: after is {}, before is {}",
+            scale.unit,
+            base_scale.unit
         );
     }
+    let unit = scale.unit.as_ref();
     if let Some(name) = options.focus {
-        return focus(current, base, options, name, out);
+        return focus(
+            current,
+            base,
+            options,
+            &scale,
+            base_scale.as_ref(),
+            name,
+            out,
+        );
     }
     let _span = microscope::span!("report diff");
     let base = base.context("a comparison needs --base FILE")?;
+    let base_scale = base_scale.context("a comparison needs --base FILE")?;
     let keys = current.keys(options.granularity);
     let base_keys = base.keys(options.granularity);
-    let query = Query {
+    let base_selection = Query {
         source: options.source,
         look: options.look,
-        transforms: transforms(&keys, options.reshapes, false)?,
         threads: options.threads.map(<[u32]>::to_vec),
+        event: options.event,
         ..Query::default()
     };
-    let base_query = Query {
-        transforms: transforms(&base_keys, options.reshapes, true)
-            .context("resolving --base profile")?,
-        threads: options.base_threads.map(<[u32]>::to_vec),
-        ..query.clone()
+    let current_costs = std::cell::OnceCell::new();
+    let query = Query {
+        transforms: transforms(
+            &keys,
+            Some(&current_costs),
+            || keys.functions(&base_selection),
+            options.reshapes,
+            false,
+        )?,
+        ..base_selection
     };
-    let costs = keys.functions(&query);
-    let base_costs = base_keys.functions(&base_query);
+    let base_selection_other = Query {
+        source: options.source,
+        look: options.look,
+        threads: options.base_threads.map(<[u32]>::to_vec),
+        event: options.base_event,
+        ..Query::default()
+    };
+    let base_costs = std::cell::OnceCell::new();
+    let base_query = Query {
+        transforms: transforms(
+            &base_keys,
+            Some(&base_costs),
+            || base_keys.functions(&base_selection_other),
+            options.reshapes,
+            true,
+        )
+        .context("resolving --base profile")?,
+        ..base_selection_other
+    };
+    let mut costs = keys.functions(&query);
+    let mut base_costs = base_keys.functions(&base_query);
+    scale.scale_costs(&mut costs);
+    base_scale.scale_costs(&mut base_costs);
+    if !scale.is_identity() || !base_scale.is_identity() {
+        writeln!(
+            out,
+            "Metric: {unit} (per-function shares scaled by recorded PMU total)"
+        )?;
+    }
     total(base_costs.weight, costs.weight, unit, out)?;
     writeln!(out)?;
 
     if options.tree {
-        let tree = keys.aggregate(&query);
-        let base_tree = base_keys.aggregate(&base_query);
+        let mut tree = keys.aggregate(&query);
+        let mut base_tree = base_keys.aggregate(&base_query);
+        scale.scale_tree(&mut tree);
+        base_scale.scale_tree(&mut base_tree);
         compared_tree((&keys, &tree), (&base_keys, &base_tree), options, unit, out)?;
     } else {
         let mut rows = diff_costs((&keys, &costs), (&base_keys, &base_costs));
@@ -119,7 +416,7 @@ pub fn write(
         let rows = rows.iter().take(options.limit).map(|cost| {
             (
                 comparison(cost.base_own, cost.own, unit).to_vec(),
-                on_side(&keys, &base_keys, cost.side).name(cost.key),
+                on_side(&keys, &base_keys, cost.side).exact_name(cost.key),
             )
         });
         table(&COMPARISON, "function", rows, out)?;
@@ -151,6 +448,12 @@ fn compared_tree(
 ) -> Result<()> {
     let diff = diff_trees((keys, tree), (base_keys, base_tree));
     let rows = tree_order(&diff).into_iter().filter_map(|node| {
+        if options
+            .max_depth
+            .is_some_and(|max| diff.depth[node] as usize > max)
+        {
+            return None;
+        }
         let shown = percent(diff.total[node], tree.weight)
             .max(percent(diff.base_total[node], base_tree.weight))
             >= options.min_percent;
@@ -166,7 +469,7 @@ fn compared_tree(
                 format!(
                     "{}{}",
                     "  ".repeat(diff.depth[node] as usize),
-                    on_side(keys, base_keys, diff.side[node]).name(diff.key[node])
+                    on_side(keys, base_keys, diff.side[node]).exact_name(diff.key[node])
                 ),
             )
         })
@@ -191,7 +494,13 @@ fn compared_tree(
     )
 }
 
-fn resolve(keys: &Keys<'_>, name: &str, base: bool) -> Result<Vec<u32>> {
+fn resolve(
+    keys: &Keys<'_>,
+    costs_cell: Option<&std::cell::OnceCell<Costs>>,
+    compute_costs: &impl Fn() -> Costs,
+    name: &str,
+    base: bool,
+) -> Result<Vec<u32>> {
     let named = keys.named(name);
     if named.is_empty() && base {
         return Ok(Vec::new());
@@ -210,21 +519,16 @@ fn resolve(keys: &Keys<'_>, name: &str, base: bool) -> Result<Vec<u32>> {
             "nothing in the profile is named {name}; names that contain it:\n{candidates}"
         );
     }
-    if named.len() > 1 && !keys.same_function(&named) {
-        let candidates = named
-            .iter()
-            .map(|&key| format!("  {}", keys.qualified(key)))
-            .collect::<Vec<_>>()
-            .join("\n");
-        anyhow::bail!(
-            "{} things are named {name}; use a more exact name:\n{candidates}",
-            named.len()
-        );
+    if named.len() == 1 || keys.same_function(&named) {
+        return Ok(named);
     }
-    Ok(named)
+    let costs = costs_cell.map(|cell| cell.get_or_init(compute_costs));
+    keys.resolve_named(name, costs, false)
+        .map_err(|message| anyhow::anyhow!("{message}"))
 }
 
 struct Butterfly {
+    profile_total: u64,
     total: u64,
     own: u64,
     lines: Costs,
@@ -238,6 +542,7 @@ struct Butterfly {
 )]
 fn butterfly(keys: &Keys<'_>, query: &Query, focused: &[u32]) -> Butterfly {
     let costs = keys.functions(query);
+    let profile_total = costs.weight;
     let mut own = 0u64;
     let mut lines = BTreeMap::<u32, u64>::new();
     for cost in &costs.rows {
@@ -282,6 +587,7 @@ fn butterfly(keys: &Keys<'_>, query: &Query, focused: &[u32]) -> Butterfly {
             .collect(),
     };
     Butterfly {
+        profile_total,
         total,
         own,
         lines: costs(lines),
@@ -290,10 +596,16 @@ fn butterfly(keys: &Keys<'_>, query: &Query, focused: &[u32]) -> Butterfly {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "handles focus resolution, optional --base comparison, and tree/butterfly dispatch"
+)]
 fn focus(
     current: &Profile,
     base: Option<&Profile>,
     options: &Options<'_>,
+    scale: &MetricScale<'_>,
+    base_scale: Option<&MetricScale<'_>>,
     name: &str,
     out: &mut impl Write,
 ) -> Result<()> {
@@ -306,41 +618,95 @@ fn focus(
         "{name} is only ever inlined, so --fold-inlines folds it into its callers; \
          focus on it without --fold-inlines"
     );
-    let focused_keys = resolve(&keys, name, false)?;
+    let base_selection = Query {
+        source: options.source,
+        look: options.look,
+        threads: options.threads.map(<[u32]>::to_vec),
+        event: options.event,
+        ..Query::default()
+    };
+    let sample_costs = std::cell::OnceCell::new();
+    let compute_current = || keys.functions(&base_selection);
+    let focused_keys = resolve(&keys, Some(&sample_costs), &compute_current, name, false)?;
+    // When a short/suffix query resolved to a specific qualified function name on
+    // the current side, match the same resolved function name in --base so the two
+    // sides never silently compare different functions.
+    let base_focus_name = (options.granularity != Granularity::Line)
+        .then(|| {
+            focused_keys
+                .first()
+                .map(|&key| keys.name(key))
+                .filter(|resolved| resolved != name && keys.same_function(&focused_keys))
+        })
+        .flatten();
+    let base_target = base_focus_name.as_deref().unwrap_or(name);
     let base_keys = base.map(|base| base.keys(options.granularity));
+    let base_selection_other = Query {
+        source: options.source,
+        look: options.look,
+        threads: options.base_threads.map(<[u32]>::to_vec),
+        event: options.base_event,
+        ..Query::default()
+    };
+    let base_sample_costs = std::cell::OnceCell::new();
     let base_focused = base_keys
         .as_ref()
-        .map(|keys| resolve(keys, name, true))
+        .map(|keys| {
+            let compute_base = || keys.functions(&base_selection_other);
+            resolve(
+                keys,
+                Some(&base_sample_costs),
+                &compute_base,
+                base_target,
+                true,
+            )
+        })
         .transpose()
         .context("resolving focus in --base profile")?;
     let query = Query {
-        source: options.source,
-        look: options.look,
-        transforms: transforms(&keys, options.reshapes, false)?,
-        threads: options.threads.map(<[u32]>::to_vec),
-        ..Query::default()
+        transforms: transforms(
+            &keys,
+            Some(&sample_costs),
+            compute_current,
+            options.reshapes,
+            false,
+        )?,
+        ..base_selection
     };
     let base_query = base_keys
         .as_ref()
         .map(|keys| -> Result<Query> {
+            let compute_base = || keys.functions(&base_selection_other);
             Ok(Query {
-                transforms: transforms(keys, options.reshapes, true)
-                    .context("resolving --base profile")?,
-                threads: options.base_threads.map(<[u32]>::to_vec),
-                ..query.clone()
+                transforms: transforms(
+                    keys,
+                    Some(&base_sample_costs),
+                    compute_base,
+                    options.reshapes,
+                    true,
+                )
+                .context("resolving --base profile")?,
+                ..base_selection_other.clone()
             })
         })
         .transpose()?;
-    let unit = unit(current, options.source);
-    let focused = butterfly(&keys, &query, &focused_keys);
+    let unit = scale.unit.as_ref();
+    let mut focused = butterfly(&keys, &query, &focused_keys);
+    scale.scale_butterfly(&mut focused);
     let before = base_keys
         .as_ref()
         .zip(base_focused.as_deref())
         .zip(base_query.as_ref())
-        .map(|((keys, focused), query)| butterfly(keys, query, focused));
-    if let Some((base_keys, base_query)) = base_keys.as_ref().zip(base_query.as_ref()) {
-        let before = base_keys.functions(base_query).weight;
-        total(before, keys.functions(&query).weight, unit, out)?;
+        .map(|((keys, focused), query)| {
+            let mut b = butterfly(keys, query, focused);
+            if let Some(bs) = base_scale {
+                bs.scale_butterfly(&mut b);
+            }
+            b
+        });
+    let profile_total = focused.profile_total;
+    if let Some(before) = &before {
+        total(before.profile_total, profile_total, unit, out)?;
     }
     writeln!(out, "Focus: {name}")?;
     if let Some(before) = &before {
@@ -350,6 +716,19 @@ fn focus(
         ]
         .map(|(before, after, name)| (comparison(before, after, unit).to_vec(), name.to_owned()));
         table(&COMPARISON, "cost", rows, out)?;
+    } else if profile_total > 0 {
+        writeln!(
+            out,
+            "Total: {} ({:.1}% of total)",
+            weight(focused.total.into(), unit, false),
+            percent(focused.total, profile_total)
+        )?;
+        writeln!(
+            out,
+            "Own: {} ({:.1}% of total)",
+            weight(focused.own.into(), unit, false),
+            percent(focused.own, profile_total)
+        )?;
     } else {
         writeln!(out, "Total: {}", weight(focused.total.into(), unit, false))?;
         writeln!(out, "Own: {}", weight(focused.own.into(), unit, false))?;
@@ -358,13 +737,17 @@ fn focus(
         let mut selected = query;
         selected.transforms.push(Transform::Focus(focused_keys));
         selected.invert = options.invert;
-        let tree = keys.aggregate(&selected);
+        let mut tree = keys.aggregate(&selected);
+        scale.scale_tree(&mut tree);
         if let Some(((base_keys, base_focused), mut base_query)) =
             base_keys.as_ref().zip(base_focused).zip(base_query)
         {
             base_query.transforms.push(Transform::Focus(base_focused));
             base_query.invert = options.invert;
-            let base_tree = base_keys.aggregate(&base_query);
+            let mut base_tree = base_keys.aggregate(&base_query);
+            if let Some(bs) = base_scale {
+                bs.scale_tree(&mut base_tree);
+            }
             return compared_tree((&keys, &tree), (base_keys, &base_tree), options, unit, out);
         }
         focused_tree(&keys, &tree, options, unit, out)?;
@@ -419,6 +802,54 @@ fn write_butterfly(
     )
 }
 
+#[expect(
+    clippy::indexing_slicing,
+    reason = "CallTree invariant guarantees node < tree.end[node] <= tree.len()"
+)]
+fn direct_children(tree: &CallTree, range: std::ops::Range<usize>) -> Vec<usize> {
+    let mut children = Vec::new();
+    let mut cursor = range.start;
+    while cursor < range.end {
+        children.push(cursor);
+        let next = tree.end[cursor] as usize;
+        debug_assert!(
+            next > cursor && next <= range.end,
+            "CallTree end must advance within parent range"
+        );
+        cursor = next;
+    }
+    children
+}
+
+fn write_focused_summary_row(
+    depth: usize,
+    invert: bool,
+    label: &str,
+    out: &mut impl Write,
+) -> Result<()> {
+    if invert {
+        writeln!(out, "{:>7} {:>18}  {}{label}", "", "", "  ".repeat(depth))?;
+    } else {
+        writeln!(
+            out,
+            "{:>7} {:>18} {:>18}  {}{label}",
+            "",
+            "",
+            "",
+            "  ".repeat(depth)
+        )?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "CallTree columns share length tree.len(), and direct_children stays in bounds"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "iterative stack traversal handles pruning, max-depth, and summary formatting"
+)]
 fn focused_tree(
     keys: &Keys<'_>,
     tree: &CallTree,
@@ -426,26 +857,135 @@ fn focused_tree(
     unit: &str,
     out: &mut impl Write,
 ) -> Result<()> {
-    if options.invert {
-        writeln!(out, "{:>18}  function", "total")?;
-    } else {
-        writeln!(out, "{:>18} {:>18}  function", "total", "own")?;
+    enum Entry {
+        Node(usize),
+        Summary { depth: usize, label: String },
     }
-    let nodes = tree
-        .total
-        .iter()
-        .zip(&tree.own)
-        .zip(&tree.depth)
-        .zip(&tree.key);
-    for (((&total, &own), &depth), &key) in nodes {
-        if percent(total, tree.weight) < options.min_percent {
-            continue;
+
+    if options.invert {
+        writeln!(out, "{:>7} {:>18}  function", "focus%", "total")?;
+    } else {
+        writeln!(
+            out,
+            "{:>7} {:>18} {:>18}  function",
+            "focus%", "total", "own"
+        )?;
+    }
+
+    let kind = |count: usize| -> &'static str {
+        match (options.invert, count == 1) {
+            (true, true) => "caller",
+            (true, false) => "callers",
+            (false, true) => "callee",
+            (false, false) => "callees",
         }
-        write!(out, "{:>18}", weight(total.into(), unit, false))?;
-        if !options.invert {
-            write!(out, " {:>18}", weight(own.into(), unit, false))?;
+    };
+
+    let roots = direct_children(tree, 0..tree.len());
+    let always_keep_single_root = roots.len() == 1;
+    let mut pruned_roots = 0usize;
+    let mut pruned_root_weight = 0u64;
+    let mut stack: Vec<Entry> = Vec::new();
+
+    let mut kept_roots = Vec::new();
+    for root in roots {
+        if !always_keep_single_root && percent(tree.total[root], tree.weight) < options.min_percent
+        {
+            pruned_roots += 1;
+            pruned_root_weight = pruned_root_weight.saturating_add(tree.total[root]);
+        } else {
+            kept_roots.push(root);
         }
-        writeln!(out, "  {}{}", "  ".repeat(depth as usize), keys.name(key))?;
+    }
+    if pruned_roots > 0 {
+        let noun = if pruned_roots == 1 { "root" } else { "roots" };
+        stack.push(Entry::Summary {
+            depth: 0,
+            label: format!(
+                "... ({pruned_roots} other {noun} < {}%, total {})",
+                options.min_percent,
+                weight(pruned_root_weight.into(), unit, false)
+            ),
+        });
+    }
+    for root in kept_roots.into_iter().rev() {
+        stack.push(Entry::Node(root));
+    }
+
+    while let Some(entry) = stack.pop() {
+        match entry {
+            Entry::Summary { depth, label } => {
+                write_focused_summary_row(depth, options.invert, &label, out)?;
+            }
+            Entry::Node(node) => {
+                let total = tree.total[node];
+                let own = tree.own[node];
+                let depth = tree.depth[node] as usize;
+                let key = tree.key[node];
+                write!(
+                    out,
+                    "{:6.2}% {:>18}",
+                    percent(total, tree.weight),
+                    weight(total.into(), unit, false)
+                )?;
+                if !options.invert {
+                    write!(out, " {:>18}", weight(own.into(), unit, false))?;
+                }
+                writeln!(out, "  {}{}", "  ".repeat(depth), keys.exact_name(key))?;
+
+                let end = tree.end[node] as usize;
+                if node + 1 >= end {
+                    continue;
+                }
+                let children = direct_children(tree, (node + 1)..end);
+
+                if let Some(max_depth) = options.max_depth
+                    && depth >= max_depth
+                {
+                    let hidden_count = children.len();
+                    let hidden_weight: u64 = children
+                        .iter()
+                        .fold(0u64, |acc, &c| acc.saturating_add(tree.total[c]));
+                    if hidden_count > 0 {
+                        stack.push(Entry::Summary {
+                            depth: depth + 1,
+                            label: format!(
+                                "... ({hidden_count} {} hidden by --max-depth {max_depth}, total {})",
+                                kind(hidden_count),
+                                weight(hidden_weight.into(), unit, false)
+                            ),
+                        });
+                    }
+                    continue;
+                }
+
+                let mut kept = Vec::new();
+                let mut pruned_count = 0usize;
+                let mut pruned_weight = 0u64;
+                for child in children {
+                    if percent(tree.total[child], tree.weight) < options.min_percent {
+                        pruned_count += 1;
+                        pruned_weight = pruned_weight.saturating_add(tree.total[child]);
+                    } else {
+                        kept.push(child);
+                    }
+                }
+                if pruned_count > 0 {
+                    stack.push(Entry::Summary {
+                        depth: depth + 1,
+                        label: format!(
+                            "... ({pruned_count} other {} < {}%, total {})",
+                            kind(pruned_count),
+                            options.min_percent,
+                            weight(pruned_weight.into(), unit, false)
+                        ),
+                    });
+                }
+                for child in kept.into_iter().rev() {
+                    stack.push(Entry::Node(child));
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -465,7 +1005,7 @@ fn relations(
         let rows = rows.iter().take(options.limit).map(|cost| {
             (
                 comparison(cost.base_own, cost.own, unit).to_vec(),
-                on_side(keys, base_keys, cost.side).name(cost.key),
+                on_side(keys, base_keys, cost.side).exact_name(cost.key),
             )
         });
         table(&COMPARISON, "function", rows, out)?;
@@ -477,7 +1017,7 @@ fn relations(
                 out,
                 "{:>18}  {}",
                 weight(cost.own.into(), unit, false),
-                keys.name(cost.key)
+                keys.exact_name(cost.key)
             )?;
         }
     }
@@ -663,6 +1203,81 @@ fn block_own(block: &CodeBlock) -> u64 {
     block.instructions.iter().map(|i| i.own).sum()
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DisassemblyOptions<'a> {
+    pub base_symbol: Option<&'a str>,
+    pub precision: Option<microscope::profiler::SamplingPrecision>,
+    pub base_precision: Option<microscope::profiler::SamplingPrecision>,
+    pub exact_ip_samples: Option<&'a str>,
+}
+
+fn precision_label(
+    precision: Option<microscope::profiler::SamplingPrecision>,
+    exact_ip_samples: Option<&str>,
+) -> Option<String> {
+    use microscope::profiler::{PreciseLevel, SamplingPrecision};
+    let text = match precision {
+        Some(SamplingPrecision::Exact) => return None,
+        Some(SamplingPrecision::AmdIbs) => exact_ip_samples.map_or_else(
+            || "precise (amd-ibs)".to_owned(),
+            |exact| format!("precise (amd-ibs; exact-IP samples: {exact})"),
+        ),
+        Some(SamplingPrecision::PreciseIp(level @ (PreciseLevel::Two | PreciseLevel::Three))) => {
+            let tag = SamplingPrecision::PreciseIp(level).as_setting();
+            exact_ip_samples.map_or_else(
+                || format!("precise ({tag})"),
+                |exact| format!("precise ({tag}; exact-IP samples: {exact})"),
+            )
+        }
+        Some(SamplingPrecision::PreciseIp(PreciseLevel::One)) => {
+            "constant-skid (precise_ip=1)".to_owned()
+        }
+        Some(SamplingPrecision::SoftwareClock) => {
+            "software timer (samples reflect timer interrupts, not hardware stall attribution)"
+                .to_owned()
+        }
+        Some(SamplingPrecision::Imprecise) => {
+            "imprecise (skid possible; samples may land 1\u{2013}2 instructions after the stalling load/branch)"
+                .to_owned()
+        }
+        None => "unknown (precision not recorded)".to_owned(),
+    };
+    Some(text)
+}
+
+fn precision_short_name(
+    precision: Option<microscope::profiler::SamplingPrecision>,
+) -> &'static str {
+    precision.map_or(
+        "unknown",
+        microscope::profiler::SamplingPrecision::as_setting,
+    )
+}
+
+fn displayed_instruction_count(name: &str, inlined: bool, blocks: &[CodeBlock]) -> usize {
+    blocks
+        .iter()
+        .map(|block| {
+            let filter_inlined = inlined
+                && block
+                    .instructions
+                    .iter()
+                    .any(|instruction| instruction.lines.iter().any(|line| line.function == name));
+            if filter_inlined {
+                block
+                    .instructions
+                    .iter()
+                    .filter(|instruction| {
+                        instruction.lines.iter().any(|line| line.function == name)
+                    })
+                    .count()
+            } else {
+                block.instructions.len()
+            }
+        })
+        .sum()
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "formats single-profile and before/after diff disassembly sections"
@@ -672,6 +1287,7 @@ pub fn write_disassembly(
     current: &Disassembly,
     base: Option<&Disassembly>,
     unit: &str,
+    options: DisassemblyOptions<'_>,
     out: &mut impl Write,
 ) -> Result<()> {
     writeln!(out, "Module: {}", current.module)?;
@@ -680,10 +1296,44 @@ pub fn write_disassembly(
     } else {
         writeln!(out, "Symbol: {name}")?;
     }
+    let base_filter_name = options.base_symbol.unwrap_or(name);
+    if let Some(base_sym) = options.base_symbol.filter(|&sym| sym != name) {
+        writeln!(out, "Base symbol: {base_sym}")?;
+    }
     if let Some(base) = base {
         total(base.weight, current.weight, unit, out)?;
+        let before_insns = displayed_instruction_count(
+            base_filter_name,
+            base.inlined_into.is_some(),
+            &base.blocks,
+        );
+        let after_insns =
+            displayed_instruction_count(name, current.inlined_into.is_some(), &current.blocks);
+        if before_insns > 0 || after_insns > 0 {
+            writeln!(
+                out,
+                "Instructions: {before_insns} \u{2192} {after_insns} ({})",
+                relative(before_insns as u64, after_insns as u64)
+            )?;
+        }
     } else {
         writeln!(out, "Total: {}", weight(current.weight.into(), unit, false))?;
+    }
+    if unit != "executions" {
+        if base.is_some() && options.base_precision != options.precision {
+            writeln!(
+                out,
+                "Sampling precision: {} \u{2192} {}",
+                precision_short_name(options.base_precision),
+                precision_short_name(options.precision),
+            )?;
+            writeln!(
+                out,
+                "Warning: sampling precision changed between base and target; per-instruction deltas may reflect skid differences"
+            )?;
+        } else if let Some(label) = precision_label(options.precision, options.exact_ip_samples) {
+            writeln!(out, "Sampling precision: {label}")?;
+        }
     }
     if let Some(note) = &current.unlined {
         writeln!(out, "Note: {note}")?;
@@ -695,18 +1345,40 @@ pub fn write_disassembly(
             .iter()
             .map(|block| (block.symbol.as_str(), block))
             .collect();
+        let renamed_base_blocks: BTreeMap<String, &CodeBlock> = options
+            .base_symbol
+            .filter(|&sym| sym != name)
+            .map(|base_sym| {
+                base.blocks
+                    .iter()
+                    .map(|block| (block.symbol.replacen(base_sym, name, 1), block))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let renamed_single_pair = options.base_symbol.is_some_and(|sym| sym != name)
+            && current.blocks.len() == 1
+            && base.blocks.len() == 1;
         let mut seen = std::collections::BTreeSet::new();
 
         for block in &current.blocks {
-            seen.insert(block.symbol.as_str());
             let after_own = block_own(block);
-            if let Some(&base_block) = base_blocks.get(block.symbol.as_str()) {
+            let matched_base = base_blocks
+                .get(block.symbol.as_str())
+                .copied()
+                .or_else(|| renamed_base_blocks.get(block.symbol.as_str()).copied())
+                .or_else(|| renamed_single_pair.then(|| base.blocks.first()).flatten());
+            if let Some(base_block) = matched_base {
+                seen.insert(base_block.symbol.as_str());
                 let before_own = block_own(base_block);
+                let header_symbol = if base_block.symbol == block.symbol {
+                    block.symbol.clone()
+                } else {
+                    format!("{} \u{2192} {}", base_block.symbol, block.symbol)
+                };
                 if blocks_match_code(base_block, block) {
                     writeln!(
                         out,
-                        "\n<{}>: {} \u{2192} {} ({})",
-                        block.symbol,
+                        "\n<{header_symbol}>: {} \u{2192} {} ({})",
                         weight(before_own.into(), unit, false),
                         weight(after_own.into(), unit, false),
                         relative(before_own, after_own),
@@ -736,15 +1408,14 @@ pub fn write_disassembly(
                 } else {
                     writeln!(
                         out,
-                        "\n<{}>: {} \u{2192} {} ({}) [machine code changed]",
-                        block.symbol,
+                        "\n<{header_symbol}>: {} \u{2192} {} ({}) [machine code changed]",
                         weight(before_own.into(), unit, false),
                         weight(after_own.into(), unit, false),
                         relative(before_own, after_own),
                     )?;
                     writeln!(out, "\nBefore ({}):", base.module)?;
                     write_disassembly_block(
-                        name,
+                        base_filter_name,
                         base.inlined_into.is_some(),
                         base_block,
                         base.weight,
@@ -764,6 +1435,7 @@ pub fn write_disassembly(
                     )?;
                 }
             } else {
+                seen.insert(block.symbol.as_str());
                 writeln!(
                     out,
                     "\n<{}>: {} \u{2192} {} (new)",
@@ -798,7 +1470,7 @@ pub fn write_disassembly(
             )?;
             writeln!(out, "\nBefore ({}):", base.module)?;
             write_disassembly_block(
-                name,
+                base_filter_name,
                 base.inlined_into.is_some(),
                 base_block,
                 base.weight,
