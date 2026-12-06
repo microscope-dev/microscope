@@ -169,18 +169,17 @@ mod imp {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner);
                     *waiters += 1;
+                    drop(waiters);
                     self.files.waiter_joined.notify_all();
                 }
 
-                let slots = self
-                    .files
-                    .slots
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                let _ = self
-                    .files
-                    .released
-                    .wait_timeout(slots, RETRY.min(remaining));
+                let _ = self.files.released.wait_timeout(
+                    self.files
+                        .slots
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                    RETRY.min(remaining),
+                );
 
                 #[cfg(test)]
                 {
