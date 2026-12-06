@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use aws_lc_rs::digest::{SHA256, digest};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use microscope_agent::wire::{SanitizerPolicyDirective, Server};
 use microscope_data::capture::{Capture, file::write as write_capture};
@@ -10,7 +11,6 @@ use microscope_engine::credentials::{self, Credentials};
 use microscope_engine::sanitize::{
     Action, Builtin, HashKey, Rule, RuleSpec, Sanitizer, sanitize_capture,
 };
-use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 
 use super::auth::http_agent;

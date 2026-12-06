@@ -142,6 +142,17 @@ pub fn http_agent_for_url(
     url: &str,
     server: &Server,
 ) -> Result<ureq::Agent> {
+    if !url.starts_with('/') {
+        let origin = url.split_once("://").map_or_else(
+            || url.to_owned(),
+            |(scheme, rest)| {
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+                format!("{scheme}://{authority}")
+            },
+        );
+        Server::parse(&origin)
+            .with_context(|| format!("refusing insecure upload URL: {origin}"))?;
+    }
     let same_origin = url.starts_with('/')
         || credentials::normalize_origin(url)
             .starts_with(&credentials::normalize_origin(server.origin()));

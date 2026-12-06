@@ -4,11 +4,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use aws_lc_rs::digest::{SHA256, digest};
 use microscope_data::{
     object::TimeUnit,
     sanitize::{Action, Builtin, Rule, RuleSpec},
 };
-use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 
 use super::{

@@ -5,13 +5,13 @@ use std::process::{Command, ExitCode};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
+use aws_lc_rs::digest::{SHA256, digest};
 use clap::{Args, Subcommand};
 use microscope_agent::wire::Server;
 use microscope_data::symbols::{
     BuildId, extract_build_id, has_debug_or_symtab, has_dwarf_sections, strip_to_debug_elf,
 };
 use microscope_engine::credentials;
-use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 
 use super::auth::http_agent;

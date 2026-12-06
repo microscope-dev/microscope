@@ -29,7 +29,7 @@ microscope-eval = { path = "../microscope-eval" }
 microscope-probes = { path = "../../sdk/rust-probes" }
 rayon = "1.11"
 regex = "1.13"
-ring = "0.17"
+aws-lc-rs = "1.19"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "2.0"
@@ -45,7 +45,7 @@ iced-x86 = { version = "1.21", default-features = false, features = ["decoder", 
 lzma-rs = "0.3"
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 microscope-test-strategies = { path = "../microscope-test-strategies" }

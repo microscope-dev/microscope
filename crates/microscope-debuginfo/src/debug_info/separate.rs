@@ -408,7 +408,7 @@ fn default_cache() -> Option<PathBuf> {
 }
 
 fn auth_cache_scope(origin: &str, token: &str) -> String {
-    use ring::digest::{Context, SHA256};
+    use aws_lc_rs::digest::{Context, SHA256};
     let mut ctx = Context::new(&SHA256);
     ctx.update(origin.as_bytes());
     ctx.update(b"\0");
@@ -430,7 +430,7 @@ fn create_owner_only_dir(path: &Path) -> std::io::Result<()> {
 }
 
 fn keep_private(path: &Path, data: &[u8]) -> bool {
-    use ring::rand::{SecureRandom as _, SystemRandom};
+    use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
 

@@ -1,12 +1,12 @@
 use std::fmt;
 
+use aws_lc_rs::{
+    digest::{Context, SHA256, digest},
+    signature::{Ed25519KeyPair, KeyPair as _},
+};
 use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD},
-};
-use ring::{
-    digest::{Context, SHA256, digest},
-    signature::{Ed25519KeyPair, KeyPair as _},
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +72,8 @@ impl KeyPair {
     pub fn generate() -> anyhow::Result<Self> {
         let mut seed = [0; 32];
         getrandom::fill(&mut seed)?;
-        Self::from_seed(seed).ok_or_else(|| anyhow::anyhow!("ring refused a random Ed25519 seed"))
+        Self::from_seed(seed)
+            .ok_or_else(|| anyhow::anyhow!("aws-lc-rs refused a random Ed25519 seed"))
     }
 
     #[must_use]

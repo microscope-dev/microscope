@@ -37,7 +37,7 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 nix = { version = "0.31", features = ["fs", "mman", "resource", "time", "user"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 rayon = "1.11"
-ring = "0.17"
+aws-lc-rs = "1.19"
 zerocopy = { version = "0.8", features = ["alloc", "derive", "simd"] }
 zstd = "0.14"
 

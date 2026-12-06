@@ -64,6 +64,14 @@ criteria = "safe-to-deploy"
 version = "1.5.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.aws-lc-rs]]
+version = "1.19.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.aws-lc-sys]]
+version = "0.47.0"
+criteria = "safe-to-deploy"
+
 [[exemptions.axum]]
 version = "0.8.9"
 criteria = "safe-to-deploy"
@@ -140,6 +148,10 @@ criteria = "safe-to-deploy"
 version = "5.4.1"
 criteria = "safe-to-deploy"
 
+[[exemptions.cmake]]
+version = "0.1.58"
+criteria = "safe-to-deploy"
+
 [[exemptions.colorchoice]]
 version = "1.0.5"
 criteria = "safe-to-deploy"
@@ -192,6 +204,10 @@ criteria = "safe-to-deploy"
 version = "0.10.7"
 criteria = "safe-to-deploy"
 
+[[exemptions.dunce]]
+version = "1.0.5"
+criteria = "safe-to-deploy"
+
 [[exemptions.either]]
 version = "1.19.0"
 criteria = "safe-to-deploy"
@@ -239,6 +255,10 @@ criteria = "safe-to-run"
 [[exemptions.fraction]]
 version = "0.17.0"
 criteria = "safe-to-run"
+
+[[exemptions.fs_extra]]
+version = "1.3.0"
+criteria = "safe-to-deploy"
 
 [[exemptions.futures-core]]
 version = "0.3.34"
@@ -573,7 +593,7 @@ version = "1.1.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls]]
-version = "0.23.46"
+version = "0.23.48"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustls-pki-types]]
@@ -753,15 +773,15 @@ version = "1.0.24"
 criteria = "safe-to-deploy"
 
 [[exemptions.untrusted]]
-version = "0.9.0"
+version = "0.7.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq]]
-version = "3.4.2"
+version = "3.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.ureq-proto]]
-version = "0.6.4"
+version = "0.7.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.utf8-zero]]

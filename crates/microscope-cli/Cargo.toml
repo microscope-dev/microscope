@@ -23,7 +23,7 @@ microscope-engine = { path = "../microscope-engine" }
 microscope-probes = { path = "../../sdk/rust-probes" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 regex = "1.13"
-ring = "0.17"
+aws-lc-rs = "1.19"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 rustyline = "18.0"
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -32,7 +32,7 @@ serde_path_to_error = "0.1"
 thiserror = "2.0"
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1.1"
-ureq = { version = "3", default-features = false, features = ["rustls"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 microscope-data = { path = "../microscope-data", features = ["testing"] }

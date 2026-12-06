@@ -37,6 +37,7 @@ allow = [
     "MIT",
 
     "NCSA",
+    "OpenSSL",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
@@ -52,10 +53,13 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+deny = [
+    { name = "ring", reason = "use aws-lc-rs for post-quantum TLS (X25519MLKEM768); ring has no PQ support and is deprecated in rustls 0.23.48+" },
+]
 skip = [
     { crate = "base64@0.22", reason = "axum 0.8 uses base64 0.22 and ureq 3 uses 0.23" },
-    { crate = "getrandom@0.2", reason = "ring 0.17 uses getrandom 0.2 and rand_core 0.9 uses 0.3" },
     { crate = "syn@2", reason = "tokio-macros, zerocopy-derive, and strum_macros are still on syn 2" },
+    { crate = "untrusted@0.7", reason = "aws-lc-rs 1.19 uses untrusted 0.7 and rustls-webpki 0.103 uses 0.9" },
 ]
 
 allow-wildcard-paths = true

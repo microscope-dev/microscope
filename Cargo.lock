@@ -112,6 +112,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "048006790404103c488e6c5616b3e7e702a71292aadda08e8f7698a9e0d2eb53"
+dependencies = [
+ "aws-lc-sys",
+ "untrusted 0.7.1",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.47.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8bfbe32ac36b3c428696ce315464181bc4029d689fd58e3f2a4e58c252242f52"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "fs_extra",
+ "pkg-config",
+]
+
+[[package]]
 name = "axum"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -343,6 +367,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -448,6 +481,12 @@ dependencies = [
  "block-buffer",
  "crypto-common",
 ]
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "either"
@@ -575,6 +614,12 @@ dependencies = [
  "num",
  "num-bigint",
 ]
+
+[[package]]
+name = "fs_extra"
+version = "1.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "futures-core"
@@ -973,6 +1018,7 @@ dependencies = [
  "anstyle",
  "anstyle-query",
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "clap",
@@ -996,7 +1042,6 @@ dependencies = [
  "proptest",
  "proptest-state-machine",
  "regex",
- "ring",
  "rustix",
  "serde",
  "serde_json",
@@ -1014,6 +1059,7 @@ name = "microscope-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "clap",
@@ -1023,8 +1069,8 @@ dependencies = [
  "nix 0.31.3",
  "object",
  "proptest",
- "ring",
  "rustix",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror",
@@ -1043,6 +1089,7 @@ dependencies = [
  "anstyle",
  "anstyle-query",
  "anyhow",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "clap",
@@ -1056,7 +1103,6 @@ dependencies = [
  "nix 0.31.3",
  "proptest",
  "regex",
- "ring",
  "rustc_apfloat",
  "rustix",
  "rustyline",
@@ -1074,6 +1120,7 @@ name = "microscope-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "cpp_demangle",
  "foldhash 0.2.0",
  "microscope-data",
@@ -1085,7 +1132,6 @@ dependencies = [
  "proptest",
  "rayon",
  "regex",
- "ring",
  "rustc-demangle",
  "serde",
  "serde_json",
@@ -1097,6 +1143,7 @@ dependencies = [
 name = "microscope-data"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "cpp_demangle",
  "flate2",
  "foldhash 0.2.0",
@@ -1109,7 +1156,6 @@ dependencies = [
  "proptest",
  "rayon",
  "regex",
- "ring",
  "rustc-demangle",
  "ruzstd",
  "serde",
@@ -1125,6 +1171,7 @@ name = "microscope-debuginfo"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "clap",
  "crc32fast",
  "flate2",
@@ -1144,7 +1191,6 @@ dependencies = [
  "proptest",
  "rayon",
  "regex",
- "ring",
  "serde",
  "serde_json",
  "thiserror",
@@ -1162,6 +1208,7 @@ dependencies = [
  "anstyle",
  "anstyle-query",
  "anyhow",
+ "aws-lc-rs",
  "aya",
  "aya-obj",
  "base64 0.22.1",
@@ -1190,7 +1237,6 @@ dependencies = [
  "proptest-state-machine",
  "rayon",
  "regex",
- "ring",
  "rustc-demangle",
  "rustc_apfloat",
  "rustix",
@@ -1291,9 +1337,9 @@ dependencies = [
 name = "microscope-wasm"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "microscope-data",
  "microscope-probes",
- "ring",
  "serde",
  "serde_json",
  "thiserror",
@@ -1775,7 +1821,7 @@ dependencies = [
  "cfg-if",
  "getrandom 0.2.17",
  "libc",
- "untrusted",
+ "untrusted 0.9.0",
  "windows-sys 0.52.0",
 ]
 
@@ -1810,13 +1856,13 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.46"
+version = "0.23.48"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
+checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
 dependencies = [
+ "aws-lc-rs",
  "log",
  "once_cell",
- "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -1838,9 +1884,10 @@ version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
- "untrusted",
+ "untrusted 0.9.0",
 ]
 
 [[package]]
@@ -2306,15 +2353,21 @@ checksum = "b4ac048d71ede7ee76d585517add45da530660ef4390e49b098733c6e897f254"
 
 [[package]]
 name = "untrusted"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a156c684c91ea7d62626509bce3cb4e1d9ed5c4d978f7b4352658f96a4c26b4a"
+
+[[package]]
+name = "untrusted"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "ureq"
-version = "3.4.2"
+version = "3.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9a7ac20be9b7726e0bbdbf974c059676d9acb1cd414961f570a4e8231cacd7fc"
+checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
  "base64 0.23.1",
  "log",
@@ -2328,9 +2381,9 @@ dependencies = [
 
 [[package]]
 name = "ureq-proto"
-version = "0.6.4"
+version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f86fd172ccca569e458f61b6bdd6220965a9ef36e672a6852953b51a0e1583be"
+checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
 dependencies = [
  "base64 0.23.1",
  "http",

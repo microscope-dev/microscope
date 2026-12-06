@@ -57,7 +57,7 @@ fn encode(capture: &microscope_data::capture::Capture) -> Vec<u8> {
 /// byte of an answer.
 fn digest(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
-    ring::digest::digest(&ring::digest::SHA256, bytes)
+    aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes)
         .as_ref()
         .iter()
         .fold(String::with_capacity(64), |mut out, byte| {

@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use aws_lc_rs::digest::{SHA256, digest};
 use microscope_data::symbols::{
     BuildId, extract_build_id, has_debug_or_symtab, read_elf_build_id_from_reader,
     strip_to_debug_elf,
 };
 use nix::libc;
-use ring::digest::{SHA256, digest};
 
 use super::client::{Client, SymbolPartHeader, SymbolPartReply};
 use microscope_engine::DebugFileOptions;

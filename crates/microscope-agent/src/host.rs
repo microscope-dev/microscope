@@ -1,6 +1,6 @@
 use std::{os::unix::fs::MetadataExt as _, path::PathBuf};
 
-use ring::hmac;
+use aws_lc_rs::hmac;
 use serde::Serialize;
 
 const HOST_ID_MESSAGE: &[u8] = b"microscope host id v1";

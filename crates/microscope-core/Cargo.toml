@@ -23,7 +23,7 @@ microscope-probes = { path = "../../sdk/rust-probes" }
 mimalloc = { version = "0.1", default-features = false }
 rayon = "1.11"
 regex = "1.13"
-ring = "0.17"
+aws-lc-rs = "1.19"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "2.0"

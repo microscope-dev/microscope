@@ -182,7 +182,7 @@ impl NodeLaunch {
     }
 
     fn create(follows: bool) -> Result<Self, Arc<str>> {
-        use ring::digest::{SHA256, digest};
+        use aws_lc_rs::digest::{SHA256, digest};
         use std::fmt::Write as _;
 
         // Followed descendants inherit `NODE_OPTIONS` and may outlive this launch, so persist the

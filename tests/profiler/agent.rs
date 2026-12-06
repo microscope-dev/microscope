@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use axum::{
     Router,
     body::Bytes,
@@ -23,7 +24,6 @@ use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
 };
-use ring::signature::{ED25519, UnparsedPublicKey};
 use serde_json::{Value, json};
 
 const KEY: &str = "mse_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaasnb47oni";

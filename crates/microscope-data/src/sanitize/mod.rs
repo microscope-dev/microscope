@@ -333,17 +333,20 @@ fn span(captures: &Captures<'_>) -> std::ops::Range<usize> {
         .map_or(0..0, |found| found.range())
 }
 
-pub struct HashKey(ring::hmac::Key);
+pub struct HashKey(aws_lc_rs::hmac::Key);
 
 impl HashKey {
     #[must_use]
     pub fn new(secret: &[u8]) -> Self {
-        Self(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret))
+        Self(aws_lc_rs::hmac::Key::new(
+            aws_lc_rs::hmac::HMAC_SHA256,
+            secret,
+        ))
     }
 
     fn token(&self, value: &[u8]) -> Vec<u8> {
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        let tag = ring::hmac::sign(&self.0, value);
+        let tag = aws_lc_rs::hmac::sign(&self.0, value);
         let mut buf = [0_u8; HASH_TOKEN_LEN];
         buf[..6].copy_from_slice(HASH_TOKEN_PREFIX);
         for (i, &byte) in tag.as_ref().iter().take(8).enumerate() {

@@ -3,6 +3,7 @@ use std::{
     time::Duration,
 };
 
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use axum::{
     Router,
     body::Bytes,
@@ -11,7 +12,6 @@ use axum::{
     routing::post,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::signature::{ED25519, UnparsedPublicKey};
 use serde_json::{Value, json};
 
 use super::{Client, Reply, outcome};
@@ -413,4 +413,17 @@ fn a_ca_file_must_hold_certificates() {
     let server = Server::parse("https://a.test").unwrap().0;
     assert!(Client::new(server.clone(), Some(&empty)).is_err());
     assert!(Client::new(server, Some(&scratch.path().join("missing.pem"))).is_err());
+}
+
+#[test]
+fn tls_prefers_hybrid_post_quantum_key_exchange() {
+    let provider = rustls::crypto::aws_lc_rs::default_provider();
+    assert_eq!(
+        provider.kx_groups.first().map(|group| group.name()),
+        Some(rustls::NamedGroup::X25519MLKEM768)
+    );
+    assert_eq!(
+        ureq::tls::TlsConfig::default().provider(),
+        ureq::tls::TlsProvider::Rustls
+    );
 }
