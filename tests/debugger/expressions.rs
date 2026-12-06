@@ -29,7 +29,6 @@ fn rendered(kind: &str, value: &VariableValue) -> Option<String> {
     let integer = |value: &IntegerValue| match value {
         IntegerValue::Signed(value) => value.to_string(),
         IntegerValue::Unsigned(value) => value.to_string(),
-        _ => unreachable!("integer values are signed or unsigned"),
     };
 
     Some(match (kind, value) {

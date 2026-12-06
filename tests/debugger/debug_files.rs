@@ -352,7 +352,7 @@ fn described(image: &ModuleImage) -> BTreeSet<String> {
                 let kind = kind.split([' ', '(', '{']).next().unwrap_or_default();
                 format!("type {} {:?} {kind}", info.name, info.byte_size)
             }
-            malformed => format!("{malformed:?}"),
+            malformed @ microscope::TypeNode::Malformed { .. } => format!("{malformed:?}"),
         });
     }
 

@@ -348,7 +348,7 @@ impl Sum {
                 Some(VariantSelector::Value(value)) => unsigned(*value).expect("an unsigned tag"),
                 other => panic!("{name}: {other:?}"),
             },
-            _ => (1..=u64::from(u8::MAX))
+            VariantSelection::Default => (1..=u64::from(u8::MAX))
                 .find(|tag| !claimed(*tag))
                 .expect("a free tag"),
         };

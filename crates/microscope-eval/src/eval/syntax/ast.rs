@@ -11,6 +11,7 @@ pub struct Tree {
 }
 
 impl Tree {
+    #[must_use]
     pub const fn root(&self) -> NodeId {
         self.root
     }
@@ -19,14 +20,17 @@ impl Tree {
         clippy::indexing_slicing,
         reason = "the parser makes every id from the length of the tree's nodes"
     )]
+    #[must_use]
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id.0 as usize]
     }
 
+    #[must_use]
     pub fn kind(&self, id: NodeId) -> &NodeKind {
         &self.node(id).kind
     }
 
+    #[must_use]
     pub fn span(&self, id: NodeId) -> Span {
         self.node(id).span
     }
@@ -57,6 +61,7 @@ impl Tree {
         Ok(())
     }
 
+    #[must_use]
     pub fn same_shape(&self, other: &Self) -> bool {
         self.same_node(self.root, other, other.root)
     }
@@ -122,46 +127,7 @@ pub enum TypeBase {
     Tagged(Tag, Path),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CWord {
-    Signed,
-    Unsigned,
-    Short,
-    Long,
-    Char,
-    Int,
-    Float,
-    Double,
-}
-
-impl CWord {
-    pub fn parse(word: &str) -> Option<Self> {
-        Some(match word {
-            "signed" => Self::Signed,
-            "unsigned" => Self::Unsigned,
-            "short" => Self::Short,
-            "long" => Self::Long,
-            "char" => Self::Char,
-            "int" => Self::Int,
-            "float" => Self::Float,
-            "double" => Self::Double,
-            _ => return None,
-        })
-    }
-
-    pub const fn text(self) -> &'static str {
-        match self {
-            Self::Signed => "signed",
-            Self::Unsigned => "unsigned",
-            Self::Short => "short",
-            Self::Long => "long",
-            Self::Char => "char",
-            Self::Int => "int",
-            Self::Float => "float",
-            Self::Double => "double",
-        }
-    }
-}
+pub use microscope_core::CWord;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tag {
@@ -172,6 +138,7 @@ pub enum Tag {
 }
 
 impl Tag {
+    #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         Some(match word {
             "struct" => Self::Struct,
@@ -182,6 +149,7 @@ impl Tag {
         })
     }
 
+    #[must_use]
     pub const fn text(self) -> &'static str {
         match self {
             Self::Struct => "struct",
@@ -222,6 +190,7 @@ pub enum Builtin {
 }
 
 impl Builtin {
+    #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "inner" => Some(Self::Inner),
@@ -229,6 +198,7 @@ impl Builtin {
         }
     }
 
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Inner => "inner",
@@ -375,6 +345,7 @@ pub enum NodeKind {
 }
 
 impl NodeKind {
+    #[must_use]
     pub fn children(&self) -> Vec<NodeId> {
         match self {
             Self::Name(_)

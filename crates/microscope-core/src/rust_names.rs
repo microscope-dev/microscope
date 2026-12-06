@@ -16,10 +16,12 @@ pub const THREAD_LOCAL_STORAGE: [&str; 2] = ["__RUST_STD_INTERNAL_VAL", "VAL"];
 
 pub const ARC: [&str; 2] = ["alloc::sync::Arc", "alloc::rcs::arc::Arc"];
 
+#[must_use]
 pub fn drop_glue_of(ty: &str) -> [String; 2] {
     DROP_GLUE.map(|glue| format!("{glue}<{ty}>"))
 }
 
+#[must_use]
 pub fn is_drop_glue(name: &str) -> bool {
     DROP_GLUE.iter().any(|glue| {
         name.strip_prefix(glue)
@@ -27,6 +29,7 @@ pub fn is_drop_glue(name: &str) -> bool {
     })
 }
 
+#[must_use]
 pub fn with_each_arc(name: &str) -> Vec<String> {
     let [written, ..] = ARC;
     if !name.contains(written) {

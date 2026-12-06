@@ -1,0 +1,40 @@
+[package]
+name = "microscope-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Shared model types, errors, demangling, type identity, timings, and utilities for Microscope"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[features]
+system-alloc = []
+self-probes = ["microscope-probes/enabled", "microscope-data/self-probes"]
+tools = []
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0"
+foldhash = "0.2"
+microscope-data = { path = "../microscope-data" }
+microscope-probes = { path = "../../sdk/rust-probes" }
+mimalloc = { version = "0.1", default-features = false }
+rayon = "1.11"
+regex = "1.13"
+ring = "0.17"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+thiserror = "2.0"
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
+nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
+perf-event = "0.4"
+rustc-demangle = "0.1"
+
+[dev-dependencies]
+microscope-test-strategies = { path = "../microscope-test-strategies" }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

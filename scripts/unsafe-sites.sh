@@ -10,7 +10,7 @@ allowed=(
   crates/microscope-engine/src/backend/linux/sys.rs                # pre_exec, raw ptrace requests, tgkill
   crates/microscope-engine/src/backend/linux/perf/sys.rs           # perf_event_open, its ioctls and mapping
   crates/microscope-engine/src/backend/linux/syscalls/ptrace.rs    # the SIGURG handler
-  crates/microscope-engine/src/timings/alloc.rs                    # the counting allocator
+  crates/microscope-core/src/timings/alloc.rs                      # the counting allocator
   crates/microscope-cli/src/cli/syscalls.rs   # localtime_r
   crates/microscope-cli/src/cli/config.rs     # remove_var before any thread starts
   crates/microscope-cli/src/lib.rs            # the same, and mimalloc option before threads start

@@ -4,12 +4,6 @@ use std::sync::Arc;
 
 use crate::{Error, Result};
 
-mod image;
-
-pub use image::free;
-pub use image::{Binding, SealError, seal};
-pub use image::{ModuleImage, ModuleMetadata, PackageInfo, ThreadLocal};
-
 macro_rules! address_type {
     ($name:ident, $description:literal) => {
         #[doc = $description]
@@ -167,6 +161,8 @@ impl<A: Copy + Ord> AddressRange<A> {
     }
 }
 
+#[macro_export]
+#[doc(hidden)]
 macro_rules! id_type {
     ($name:ident, $description:literal) => {
         #[doc = $description]
@@ -174,7 +170,9 @@ macro_rules! id_type {
         pub struct $name(u32);
 
         impl $name {
-            pub(crate) const fn new(value: u32) -> Self {
+            #[doc(hidden)]
+            #[must_use]
+            pub const fn new(value: u32) -> Self {
                 Self(value)
             }
 
@@ -184,8 +182,10 @@ macro_rules! id_type {
                 self.0
             }
 
+            #[doc(hidden)]
+            #[must_use]
             #[allow(dead_code, reason = "not every identifier indexes a slice")]
-            pub(crate) const fn index(self) -> usize {
+            pub const fn index(self) -> usize {
                 self.0 as usize
             }
         }
@@ -198,8 +198,10 @@ macro_rules! id_type {
     };
 }
 
-pub(crate) use id_type;
+pub use crate::id_type;
 
+#[macro_export]
+#[doc(hidden)]
 macro_rules! numeric_id {
     ($name:ident, $description:literal) => {
         #[doc = $description]
@@ -218,15 +220,15 @@ macro_rules! numeric_id {
             }
         }
 
-        impl std::fmt::Display for $name {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        impl ::std::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 self.0.fmt(f)
             }
         }
     };
 }
 
-pub(crate) use numeric_id;
+pub use crate::numeric_id;
 
 id_type!(
     ModuleImageId,
@@ -437,8 +439,10 @@ impl fmt::Display for ThreadLabel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TaskCursor {
-    pub(crate) runtime: usize,
-    pub(crate) position: u64,
+    #[doc(hidden)]
+    pub runtime: usize,
+    #[doc(hidden)]
+    pub position: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,7 +495,6 @@ impl std::fmt::Display for ExecutionContext {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum RegisterRole {
     ProgramCounter,
 
@@ -530,7 +533,6 @@ pub struct RegisterSnapshot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum BaseTypeEncoding {
     Boolean,
     Signed,
@@ -588,14 +590,12 @@ pub struct BaseType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum IntegerValue {
     Signed(i128),
     Unsigned(u128),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum EnumerationOrigin {
     Language,
 
@@ -617,7 +617,6 @@ pub struct TypeReference {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum TypeModifier {
     Const,
 
@@ -635,7 +634,6 @@ pub enum TypeModifier {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum NamedTypeRelationship {
     Synonym,
 
@@ -647,21 +645,18 @@ pub enum NamedTypeRelationship {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum ReferenceKind {
     Lvalue,
     Rvalue,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum RecordKind {
     Struct,
     Class,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum VariantStorageKind {
     Struct,
     Class,
@@ -669,7 +664,6 @@ pub enum VariantStorageKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum Accessibility {
     Public,
     Protected,
@@ -677,7 +671,6 @@ pub enum Accessibility {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum RecordMemberLayout {
     ByteOffset(u64),
 
@@ -708,7 +701,6 @@ pub struct RecordMember {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum BaseClassVirtuality {
     None,
     Virtual,
@@ -726,7 +718,6 @@ pub struct BaseClass {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum VariantSelector {
     Value(IntegerValue),
 
@@ -738,7 +729,6 @@ pub enum VariantSelector {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum VariantSelection {
     Default,
 
@@ -746,7 +736,6 @@ pub enum VariantSelection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum VariantDiscriminant {
     Stored(RecordMember),
 
@@ -765,7 +754,6 @@ pub struct Variant {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum TypeKind {
     Base(BaseType),
 
@@ -1002,7 +990,6 @@ impl TypeInfo {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[non_exhaustive]
 pub enum SourceLanguage {
     C,
 
@@ -1053,7 +1040,6 @@ pub struct TypeIdentity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum TypeArgument {
     Type(TypeReference),
 
@@ -1063,7 +1049,6 @@ pub enum TypeArgument {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum ArgumentOrigin {
     Dwarf,
 
@@ -1080,7 +1065,6 @@ pub struct GoTypeAttributes {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum GoKind {
     Bool,
     Int,
@@ -1148,7 +1132,6 @@ impl GoKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-#[non_exhaustive]
 pub enum TypeNode {
     Resolved(TypeInfo),
 
@@ -1170,7 +1153,6 @@ impl TypeNode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum FloatValue {
     Binary16(u16),
 
@@ -1190,7 +1172,6 @@ pub enum FloatValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ScalarValue {
     Boolean(bool),
 
@@ -1213,7 +1194,6 @@ pub struct AddressValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum VariableValue {
     /// A supported scalar value.
     Scalar(ScalarValue),
@@ -1266,7 +1246,6 @@ pub enum VariableValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ValueChildRelationship {
     ArrayElement {
         index: u64,
@@ -1308,7 +1287,6 @@ pub struct MapKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum InspectionLimit {
     Variables,
 
@@ -1392,7 +1370,6 @@ pub struct InspectionExhaustion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum InspectionCompletion {
     Complete,
 
@@ -1468,40 +1445,59 @@ pub enum PieceLocation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValueChildrenReference {
-    pub(crate) stop_id: crate::StopId,
-    pub(crate) context: ExecutionContext,
-    pub(crate) frame: StackFrameId,
-    pub(crate) module: ModuleId,
-    pub(crate) image: ModuleImageId,
-    pub(crate) context_address: Option<ImageAddress>,
-    pub(crate) target_type: TypeId,
-    pub(crate) storage: ValueStorage,
-    pub(crate) total: u64,
-    pub(crate) active_variant: Option<usize>,
+    #[doc(hidden)]
+    pub stop_id: crate::StopId,
+    #[doc(hidden)]
+    pub context: ExecutionContext,
+    #[doc(hidden)]
+    pub frame: StackFrameId,
+    #[doc(hidden)]
+    pub module: ModuleId,
+    #[doc(hidden)]
+    pub image: ModuleImageId,
+    #[doc(hidden)]
+    pub context_address: Option<ImageAddress>,
+    #[doc(hidden)]
+    pub target_type: TypeId,
+    #[doc(hidden)]
+    pub storage: ValueStorage,
+    #[doc(hidden)]
+    pub total: u64,
+    #[doc(hidden)]
+    pub active_variant: Option<usize>,
 
-    pub(crate) view: Option<ViewChildren>,
+    #[doc(hidden)]
+    pub view: Option<ViewChildren>,
 
-    pub(crate) placement: Option<Arc<ArrayPlacement>>,
+    #[doc(hidden)]
+    pub placement: Option<Arc<ArrayPlacement>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrayPlacement {
-    pub(crate) dimensions: Arc<[ArrayDimension]>,
+    #[doc(hidden)]
+    pub dimensions: Arc<[ArrayDimension]>,
 
-    pub(crate) strides: Arc<[i64]>,
+    #[doc(hidden)]
+    pub strides: Arc<[i64]>,
 }
 
 #[derive(Clone)]
 pub struct ViewChildren {
-    pub(crate) bound: Option<Arc<dyn std::any::Any + Send + Sync>>,
+    #[doc(hidden)]
+    pub bound: Option<Arc<dyn std::any::Any + Send + Sync>>,
 
-    pub(crate) elements: u64,
+    #[doc(hidden)]
+    pub elements: u64,
 
-    pub(crate) fields: u64,
+    #[doc(hidden)]
+    pub fields: u64,
 
-    pub(crate) inner: Option<Arc<ValueChildrenReference>>,
+    #[doc(hidden)]
+    pub inner: Option<Arc<ValueChildrenReference>>,
 
-    pub(crate) picked: Option<Arc<[u64]>>,
+    #[doc(hidden)]
+    pub picked: Option<Arc<[u64]>>,
 }
 
 impl fmt::Debug for ViewChildren {
@@ -1553,7 +1549,6 @@ impl ValueChildrenReference {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ValueChildren {
     NotApplicable,
 
@@ -1587,7 +1582,6 @@ pub struct ValueChildPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum VariableValueSource {
     Memory(VirtualAddress),
 
@@ -1603,7 +1597,6 @@ pub enum VariableValueSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum DereferenceUnavailableReason {
     Null,
 
@@ -1646,14 +1639,22 @@ pub enum DereferenceTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DereferenceReference {
-    pub(crate) stop_id: crate::StopId,
-    pub(crate) context: ExecutionContext,
-    pub(crate) frame: StackFrameId,
-    pub(crate) module: ModuleId,
-    pub(crate) image: ModuleImageId,
-    pub(crate) context_address: Option<ImageAddress>,
-    pub(crate) target_type: TypeId,
-    pub(crate) target: DereferenceTarget,
+    #[doc(hidden)]
+    pub stop_id: crate::StopId,
+    #[doc(hidden)]
+    pub context: ExecutionContext,
+    #[doc(hidden)]
+    pub frame: StackFrameId,
+    #[doc(hidden)]
+    pub module: ModuleId,
+    #[doc(hidden)]
+    pub image: ModuleImageId,
+    #[doc(hidden)]
+    pub context_address: Option<ImageAddress>,
+    #[doc(hidden)]
+    pub target_type: TypeId,
+    #[doc(hidden)]
+    pub target: DereferenceTarget,
 }
 
 impl DereferenceReference {
@@ -1677,7 +1678,6 @@ pub enum DereferenceState {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum UnsupportedVariableFeature {
     EntryValue,
 
@@ -1743,7 +1743,6 @@ pub struct ValueBitRange {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum OptimizedOutReason {
     NoLocation,
 
@@ -1756,7 +1755,6 @@ pub enum OptimizedOutReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum CallFrameUnavailableReason {
     NoInstructionContext,
 
@@ -1770,7 +1768,6 @@ pub enum CallFrameUnavailableReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum EntryValueUnavailableReason {
     NoCaller,
 
@@ -1813,7 +1810,6 @@ impl fmt::Display for EntryValueUnavailableReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum TlsUnavailableReason {
     ModuleIdentityUnavailable,
 
@@ -1825,7 +1821,6 @@ pub enum TlsUnavailableReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ValueAccessUnavailableReason {
     UnspecifiedPointee,
 
@@ -1857,7 +1852,6 @@ pub enum ValueAccessUnavailableReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum VariableUnavailableReason {
     OptimizedOut(OptimizedOutReason),
 
@@ -2082,7 +2076,6 @@ impl From<UnsupportedVariableFeature> for VariableUnavailableReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum VariableMalformedKind {
     InvalidAttribute,
 
@@ -2107,7 +2100,6 @@ pub struct VariableMalformedReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum VariableInvalidReason {
     BooleanRepresentation(u128),
 }
@@ -2235,7 +2227,6 @@ impl fmt::Display for ViewName {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum PresentedShape {
     Text,
 
@@ -2257,7 +2248,6 @@ pub enum PresentedShape {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum PresentedCount {
     Exact(u64),
 
@@ -2274,7 +2264,6 @@ impl PresentedCount {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ViewProblem {
     CheckFailed {
         check: Arc<str>,
@@ -2389,9 +2378,11 @@ pub struct Visualizer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualizerReference {
-    pub(crate) children: Arc<ValueChildrenReference>,
+    #[doc(hidden)]
+    pub children: Arc<ValueChildrenReference>,
 
-    pub(crate) index: usize,
+    #[doc(hidden)]
+    pub index: usize,
 }
 
 impl VisualizerReference {
@@ -2444,7 +2435,6 @@ pub struct InspectedValue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum VariableKind {
     Parameter,
 
@@ -2464,7 +2454,6 @@ pub enum VariableKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum GlobalVariableVisibility {
     External,
 
@@ -2472,7 +2461,6 @@ pub enum GlobalVariableVisibility {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum GlobalVariableType {
     Resolved(TypeInfo),
 
@@ -2560,7 +2548,6 @@ pub struct Variable {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum ShapeUnresolvedReason {
     NoDictionary,
 
@@ -2646,6 +2633,7 @@ pub struct VariableSnapshot {
     pub usage: InspectionUsage,
 }
 
+#[must_use]
 pub fn c_base_type(target: TargetDescription, ty: CBaseType) -> Option<BaseType> {
     use BaseTypeEncoding as E;
     if target.architecture != Architecture::X86_64 || target.pointer_width != PointerWidth::Bits64 {
@@ -2740,7 +2728,6 @@ impl CBaseType {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum MemoryReadUnavailableReason {
     Inaccessible,
 }
@@ -2754,7 +2741,6 @@ impl fmt::Display for MemoryReadUnavailableReason {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum MemoryReadCompletion {
     Complete,
 
@@ -3455,7 +3441,9 @@ pub struct FrameMetadata {
 }
 
 impl StackFrame {
-    pub(crate) fn new(
+    #[doc(hidden)]
+    #[must_use]
+    pub fn new(
         level: u32,
         kind: FrameKind,
         module: Option<ModuleId>,
@@ -3476,7 +3464,9 @@ impl StackFrame {
         )
     }
 
-    pub(crate) fn from_parts(
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_parts(
         level: u32,
         kind: FrameKind,
         module: Option<ModuleId>,
@@ -3688,19 +3678,27 @@ impl StatementFlags {
     const PROLOGUE_END: u8 = 1 << 1;
     const EPILOGUE_BEGIN: u8 = 1 << 2;
 
-    pub(crate) const fn empty() -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn empty() -> Self {
         Self(0)
     }
 
-    pub(crate) const fn with_statement(self, enabled: bool) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_statement(self, enabled: bool) -> Self {
         self.with(Self::IS_STATEMENT, enabled)
     }
 
-    pub(crate) const fn with_prologue_end(self, enabled: bool) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_prologue_end(self, enabled: bool) -> Self {
         self.with(Self::PROLOGUE_END, enabled)
     }
 
-    pub(crate) const fn with_epilogue_begin(self, enabled: bool) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_epilogue_begin(self, enabled: bool) -> Self {
         self.with(Self::EPILOGUE_BEGIN, enabled)
     }
 
@@ -3752,7 +3750,9 @@ pub struct LoadedModuleSnapshot {
 }
 
 impl LoadedModule {
-    pub(crate) const fn main(image: ModuleImageId, load_bias: LoadBias) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn main(image: ModuleImageId, load_bias: LoadBias) -> Self {
         Self {
             id: ModuleId::new(0),
             image,
@@ -3775,7 +3775,9 @@ impl LoadedModule {
             .ok_or(Error::AddressOutsideModule)
     }
 
-    pub(crate) fn windows(self, address: ImageAddress) -> bool {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn windows(self, address: ImageAddress) -> bool {
         self.window.is_none_or(|window| window.contains(address))
     }
 }

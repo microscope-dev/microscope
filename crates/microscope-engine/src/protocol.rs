@@ -119,38 +119,7 @@ pub struct ViewCheck {
     pub renderers: Arc<[Arc<Renderer>]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct KernelSource {
-    pub name: Arc<str>,
-
-    pub origin: Arc<str>,
-
-    pub source: Arc<str>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Renderer {
-    pub name: Arc<str>,
-
-    pub origin: Arc<str>,
-
-    pub source: Arc<str>,
-
-    pub digest: Arc<str>,
-}
-
-impl Renderer {
-    #[must_use]
-    pub fn new(name: &str, origin: &str, source: &str) -> Self {
-        let digest = twox_hash::XxHash3_128::oneshot(source.as_bytes());
-        Self {
-            name: name.into(),
-            origin: origin.into(),
-            source: source.into(),
-            digest: format!("{digest:032x}").into(),
-        }
-    }
-}
+pub use microscope_core::{KernelSource, PresentedFrame, Renderer, StopId, WatchAccess};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualizerInputs {
@@ -576,28 +545,6 @@ pub struct SyscallStop {
     pub catchpoints: Arc<[CatchpointId]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum WatchAccess {
-    Change,
-
-    Write,
-
-    Read,
-
-    ReadWrite,
-}
-
-impl fmt::Display for WatchAccess {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Change => "change",
-            Self::Write => "write",
-            Self::Read => "read",
-            Self::ReadWrite => "read/write",
-        })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchpointCapabilities {
     pub slots: u32,
@@ -786,15 +733,6 @@ pub struct InvalidatedWatchpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PresentedFrame {
-    Physical,
-
-    Inline(CodeInstanceId),
-
-    Ambiguous(Arc<[CodeInstanceId]>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FramePresentation {
     pub instruction: VirtualAddress,
 
@@ -955,11 +893,6 @@ pub struct CoreDumpInfo {
 
     pub modules: Arc<[CoreModule]>,
 }
-
-numeric_id!(
-    StopId,
-    "Identifies an externally observable stopped snapshot."
-);
 
 numeric_id!(
     ExecutionId,

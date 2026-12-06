@@ -448,7 +448,6 @@ fn value_summary(type_info: &TypeInfo, value: &VariableValue, children: &ValueCh
                 },
             )
         }
-        _ => "<unsupported value>".to_owned(),
     }
 }
 
@@ -838,7 +837,6 @@ fn hexadecimal_text(type_info: &TypeInfo, state: &VariableState) -> Option<Strin
         }
         (IntegerValue::Signed(value), None) => Some(format!("{value:#x}")),
         (IntegerValue::Unsigned(value), _) => Some(format!("{value:#x}")),
-        _ => None,
     }
 }
 
@@ -962,10 +960,6 @@ pub async fn expanded(
             let length = match count {
                 PresentedCount::Exact(count) => format!("len={count}"),
                 PresentedCount::AtLeast(count) => format!("len>={count}"),
-                _ => {
-                    output.text(presentation.summary.to_string());
-                    continue;
-                }
             };
 
             if let Some(resource) = exhausted_resource(&remaining) {
@@ -1211,7 +1205,6 @@ fn schedule_children(
                     format!("{}: ", state_summary(&key.type_info, &key.state))
                 }
                 ValueChildRelationship::Raw => "[raw] = ".to_owned(),
-                _ => "<child> = ".to_owned(),
             };
 
             let (opened, closed) = match &child.relationship {
@@ -1683,6 +1676,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)]
     fn scalars_render_characters_and_special_floats() {
         use microscope_engine::Characters;
         let character = |value: i128| {

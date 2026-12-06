@@ -892,6 +892,7 @@ pub fn hostile(data: &[u8]) {
 }
 
 #[cfg(test)]
+#[must_use]
 pub fn built_in_choices() -> Vec<(String, Option<String>)> {
     let mut input = Input {
         data: &[],

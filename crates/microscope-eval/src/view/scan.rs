@@ -34,6 +34,7 @@ fn exact<P>(value: impl Into<Exact>) -> Value<P> {
 }
 
 impl Var {
+    #[must_use]
     pub fn value<P>(&self) -> Value<P> {
         match self {
             Self::Integer(value) => exact(*value),
@@ -141,6 +142,7 @@ pub struct Checkpoints {
 }
 
 impl Checkpoints {
+    #[must_use]
     pub const fn recording(recordings: Recordings) -> Self {
         Self {
             cursors: Vec::new(),
@@ -211,6 +213,7 @@ impl<'b, St, P: Clone> Scanner<'b, St, P> {
         }
     }
 
+    #[must_use]
     pub const fn position(&self) -> u64 {
         self.cursor.position
     }

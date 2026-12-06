@@ -388,6 +388,7 @@ pub enum Rules {
 }
 
 impl Rules {
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Python => "Python",
@@ -437,6 +438,7 @@ pub enum Stop {
 }
 
 impl Stop {
+    #[must_use]
     pub fn missing(state: VariableState) -> Self {
         Self::Missing(Box::new(state))
     }

@@ -1,0 +1,23 @@
+[package]
+name = "microscope-eval"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure expression evaluator, type visualizers (.views), conditions, and view discovery for Microscope"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[features]
+fuzzing = []
+
+[lints]
+workspace = true
+
+[dependencies]
+microscope-core = { path = "../microscope-core" }
+rustc_apfloat = "=0.2.3"
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
+
+[dev-dependencies]
+microscope-test-strategies = { path = "../microscope-test-strategies" }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

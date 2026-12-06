@@ -21,37 +21,7 @@ pub(super) use parser::binary_text;
 pub(super) use print::path_text;
 
 use super::error::ExpressionError;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Span {
-    pub start: u32,
-    pub end: u32,
-}
-
-impl Span {
-    #[must_use]
-    pub fn new(start: usize, end: usize) -> Self {
-        let offset = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
-        Self {
-            start: offset(start),
-            end: offset(end),
-        }
-    }
-
-    #[must_use]
-    pub fn to(self, other: Self) -> Self {
-        Self {
-            start: self.start.min(other.start),
-            end: self.end.max(other.end),
-        }
-    }
-
-    #[must_use]
-    pub fn text(self, text: &str) -> &str {
-        text.get(self.start as usize..self.end as usize)
-            .unwrap_or_default()
-    }
-}
+pub use microscope_core::Span;
 
 /// Syntax dialect controlling which built-ins and forms are accepted.
 ///

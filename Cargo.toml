@@ -4,8 +4,10 @@ cargo-features = ["profile-rustflags"]
 members = [
     "crates/microscope-agent",
     "crates/microscope-cli",
+    "crates/microscope-core",
     "crates/microscope-data",
     "crates/microscope-engine",
+    "crates/microscope-eval",
     "crates/microscope-test-strategies",
     "crates/microscope-wasm",
 ]
@@ -13,8 +15,10 @@ default-members = [
     ".",
     "crates/microscope-agent",
     "crates/microscope-cli",
+    "crates/microscope-core",
     "crates/microscope-data",
     "crates/microscope-engine",
+    "crates/microscope-eval",
     "crates/microscope-test-strategies",
     "crates/microscope-wasm",
 ]
@@ -140,6 +144,14 @@ debug = 0
 
 [profile.test.package.microscope-agent]
 opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-core]
+opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-eval]
+opt-level = 1
 debug = 0
 
 [profile.test.package.microscope-engine]

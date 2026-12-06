@@ -109,10 +109,12 @@ impl Kernel {
         })
     }
 
+    #[must_use]
     pub const fn name(&self) -> &Arc<str> {
         &self.name
     }
 
+    #[must_use]
     pub fn source(&self) -> &str {
         &self.source
     }

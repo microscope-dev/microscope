@@ -166,7 +166,8 @@ pub fn configure(
 
 /// Runs `work` on the shared loader pool, or inline if already on a `rayon`
 /// worker thread to avoid nested pool switches.
-pub(crate) fn install<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, JobsError> {
+#[doc(hidden)]
+pub fn install<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, JobsError> {
     if rayon::current_thread_index().is_some() {
         return Ok(work());
     }
@@ -182,7 +183,8 @@ pub(crate) fn install<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, Job
 
 /// Runs small loads on a dedicated single-thread pool so they don't spin up the
 /// full worker pool or contend with large parallel loads.
-pub(crate) fn install_small<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, JobsError> {
+#[doc(hidden)]
+pub fn install_small<R: Send>(work: impl FnOnce() -> R + Send) -> Result<R, JobsError> {
     if rayon::current_thread_index().is_some() {
         return Ok(work());
     }

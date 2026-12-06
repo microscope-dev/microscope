@@ -9,7 +9,7 @@ fn member_byte_offset(layout: &microscope::RecordMemberLayout) -> Option<u64> {
     match layout {
         microscope::RecordMemberLayout::ByteOffset(offset) => Some(*offset),
         microscope::RecordMemberLayout::BitRange { bit_offset, .. } => Some(bit_offset / 8),
-        _ => None,
+        microscope::RecordMemberLayout::Runtime => None,
     }
 }
 
@@ -26,7 +26,6 @@ fn format_integer_value(value: IntegerValue) -> String {
     match value {
         IntegerValue::Signed(value) => value.to_string(),
         IntegerValue::Unsigned(value) => value.to_string(),
-        _ => "?".to_owned(),
     }
 }
 
@@ -167,7 +166,7 @@ fn format_variant_type<'a>(
                 renderer.paint(Role::Type, disc_type),
             );
         }
-        microscope::VariantDiscriminant::Absent | _ => {}
+        microscope::VariantDiscriminant::Absent => {}
     }
 
     if !common_members.is_empty() {
@@ -224,13 +223,11 @@ fn format_variant_type<'a>(
                             format_integer_value(*low),
                             format_integer_value(*high)
                         ),
-                        _ => "?".to_owned(),
                     })
                     .collect::<Vec<_>>()
                     .join(" | ");
                 format!("discriminant = {values}")
             }
-            _ => "?".to_owned(),
         };
 
         // Rust emits each DW_TAG_variant with a single member whose type is a
@@ -403,7 +400,6 @@ pub fn type_definition(
                 microscope::TypeArgument::Value(IntegerValue::Signed(value)) => value.to_string(),
                 microscope::TypeArgument::Value(IntegerValue::Unsigned(value)) => value.to_string(),
                 microscope::TypeArgument::Unknown(text) => text.to_string(),
-                _ => "?".to_owned(),
             })
             .map(|argument| renderer.paint(Role::Type, argument).to_string())
             .collect::<Vec<_>>();

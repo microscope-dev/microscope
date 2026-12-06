@@ -8,12 +8,12 @@ repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
 [features]
-fuzzing = ["object/write", "microscope-data/fuzzing"]
+fuzzing = ["object/write", "microscope-data/fuzzing", "microscope-eval/fuzzing"]
 sim = []
-system-alloc = []
+system-alloc = ["microscope-core/system-alloc"]
 bpf-walk-timing = []
-self-probes = ["microscope-probes/enabled", "microscope-data/self-probes"]
-tools = []
+self-probes = ["microscope-core/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
+tools = ["microscope-core/tools"]
 bpf-faults = []
 ring-lease = []
 
@@ -30,7 +30,9 @@ flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 foldhash = "0.2"
 getrandom = "0.3"
 memchr = "2.8"
+microscope-core = { path = "../microscope-core" }
 microscope-data = { path = "../microscope-data" }
+microscope-eval = { path = "../microscope-eval" }
 microscope-probes = { path = "../../sdk/rust-probes" }
 mimalloc = { version = "0.1", default-features = false }
 rayon = "1.11"

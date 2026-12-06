@@ -24,11 +24,13 @@ pub fn packaged_name(
     Some((package, local))
 }
 
+#[must_use]
 pub fn ada_packaged_name(name: &str) -> Option<(&str, String)> {
     let (unit, local) = name.split_once('.')?;
     Some((unit, local.to_owned()))
 }
 
+#[must_use]
 pub fn plain_location(location: &str) -> Option<String> {
     if location.contains('[') {
         return None;

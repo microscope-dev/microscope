@@ -122,7 +122,7 @@ fn languages_stay_at_their_seams() {
         "backend",
         "../../microscope-cli/src/cli",
         "../../microscope-cli/src/dap",
-        "eval",
+        "../../microscope-eval/src/eval",
         "../../microscope-cli/src/present",
         "runtime_model",
         "unwind",

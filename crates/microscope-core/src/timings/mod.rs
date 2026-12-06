@@ -507,25 +507,25 @@ fn add_to(counters: &mut Vec<(&'static str, u64)>, name: &'static str, amount: u
 #[doc(hidden)]
 macro_rules! span {
     (parent = $parent:expr, $name:literal) => {
-        $crate::timings::span($name, $parent, None, ::microscope_probes::zone!($name))
+        $crate::timings::span($name, $parent, None, $crate::microscope_probes::zone!($name))
     };
     (parent = $parent:expr, $name:literal, $($label:tt)+) => {
         $crate::timings::span(
             $name,
             $parent,
             Some(&|| ::std::format!($($label)+)),
-            ::microscope_probes::zone!($name),
+            $crate::microscope_probes::zone!($name),
         )
     };
     ($name:literal) => {
-        $crate::timings::span($name, None, None, ::microscope_probes::zone!($name))
+        $crate::timings::span($name, None, None, $crate::microscope_probes::zone!($name))
     };
     ($name:literal, $($label:tt)+) => {
         $crate::timings::span(
             $name,
             None,
             Some(&|| ::std::format!($($label)+)),
-            ::microscope_probes::zone!($name),
+            $crate::microscope_probes::zone!($name),
         )
     };
 }

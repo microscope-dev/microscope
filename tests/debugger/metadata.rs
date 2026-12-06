@@ -81,7 +81,7 @@ async fn normalized_type_graphs_preserve_language_semantics() {
             .types()
             .filter_map(|node| match node {
                 microscope::TypeNode::Resolved(info) => Some(info),
-                _ => None,
+                microscope::TypeNode::Malformed { .. } => None,
             })
             .collect::<Vec<_>>();
 
@@ -293,7 +293,7 @@ async fn normalized_type_graphs_preserve_language_semantics() {
         .types()
         .filter_map(|node| match node {
             microscope::TypeNode::Resolved(info) => Some(info.name.as_ref()),
-            _ => None,
+            microscope::TypeNode::Malformed { .. } => None,
         })
         .collect::<Vec<_>>();
 
@@ -334,7 +334,7 @@ async fn normalized_type_graphs_preserve_language_semantics() {
         rust.types()
             .filter_map(|node| match node {
                 microscope::TypeNode::Resolved(info) => Some(info.name.as_ref()),
-                _ => None,
+                microscope::TypeNode::Malformed { .. } => None,
             })
             .all(|name| name != "AliasedInt"),
         "rustc-erased source aliases must not be reconstructed heuristically"

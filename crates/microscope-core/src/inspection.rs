@@ -12,6 +12,8 @@ pub const MAX_INSPECTION_LIMITS: InspectionLimits = InspectionLimits {
     expression_work: 10_240_000,
 };
 
+/// Tracks per-operation inspection resource limits.
+///
 /// Multi-resource reservations are atomic (all checked before any counter is
 /// incremented). Exhaustion is sticky for normal reservations
 /// (`consume_memory_up_to` does not latch it), so subsequent calls report the
@@ -30,6 +32,7 @@ impl Default for InspectionBudget {
 }
 
 impl InspectionBudget {
+    #[must_use]
     pub const fn new(limits: InspectionLimits) -> Self {
         Self {
             limits,
@@ -45,10 +48,12 @@ impl InspectionBudget {
         }
     }
 
+    #[must_use]
     pub const fn usage(&self) -> InspectionUsage {
         self.usage
     }
 
+    #[must_use]
     pub const fn completion(&self) -> InspectionCompletion {
         match self.exhaustion {
             Some(exhaustion) => InspectionCompletion::Truncated(exhaustion),
@@ -56,22 +61,26 @@ impl InspectionBudget {
         }
     }
 
+    #[must_use]
     pub const fn exhaustion(&self) -> Option<InspectionExhaustion> {
         self.exhaustion
     }
 
+    #[must_use]
     pub const fn remaining_value_nodes(&self) -> u64 {
         self.limits
             .value_nodes
             .saturating_sub(self.usage.value_nodes)
     }
 
+    #[must_use]
     pub const fn remaining_memory_reads(&self) -> u64 {
         self.limits
             .memory_reads
             .saturating_sub(self.usage.memory_reads)
     }
 
+    #[must_use]
     pub const fn remaining_memory_bytes(&self) -> u64 {
         self.limits
             .memory_bytes
@@ -80,6 +89,7 @@ impl InspectionBudget {
 
     /// Carves out a sub-budget with a quarter of each remaining consumable
     /// quota while keeping `remaining.aggregate_depth`.
+    #[must_use]
     pub fn share(&self) -> Self {
         let remaining = self.limits.remaining_after(self.usage);
         let quarter = |value: u64| value / 4;
@@ -123,6 +133,7 @@ impl InspectionBudget {
         ])
     }
 
+    #[must_use]
     pub fn memory_shortfall(&self, bytes: u64) -> Option<InspectionExhaustion> {
         if let Some(exhaustion) = self.exhaustion {
             return Some(exhaustion);

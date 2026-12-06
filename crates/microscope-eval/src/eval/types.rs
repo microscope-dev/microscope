@@ -7,7 +7,6 @@
 use std::sync::Arc;
 
 use super::number::{FloatFormat, IntType};
-use super::syntax::ast::CWord;
 use crate::{
     ArrayDimension, BaseType, BaseTypeEncoding, CBaseType, Enumerator, ModuleImageId,
     NamedTypeRelationship, TypeId, TypeInfo, TypeKind, TypeReference,
@@ -360,6 +359,7 @@ fn language_type_id(leaf: &Ty, depth: u32) -> Option<u32> {
 /// into the high bits of `TypeId`. Pointers to program types fold `(image, depth)`
 /// downward from `LANGUAGE_IMAGE` into the reserved upper half of `ModuleImageId`
 /// (`>= LANGUAGE_IMAGES`) so they never collide with real module images.
+#[must_use]
 pub fn type_reference(ty: &Ty) -> TypeReference {
     let mut depth = 0_u32;
     let mut leaf = ty;
@@ -449,39 +449,7 @@ pub fn type_info(types: &dyn TypeSource, ty: &Ty) -> TypeInfo {
     }
 }
 
-pub fn c_type_key(words: &[CWord]) -> Option<String> {
-    let count = |word| words.iter().filter(|&&found| found == word).count();
-    let (signed, unsigned) = (count(CWord::Signed), count(CWord::Unsigned));
-    let (short, long, char) = (count(CWord::Short), count(CWord::Long), count(CWord::Char));
-    let (int, float, double) = (count(CWord::Int), count(CWord::Float), count(CWord::Double));
-    if words.is_empty() || signed + unsigned > 1 || int > 1 || char > 1 || short > 1 {
-        return None;
-    }
-
-    let sign = if unsigned == 1 { "unsigned " } else { "" };
-    let key = match (short, long, char, float, double) {
-        (0, 0, 0, 1, 0) if signed + unsigned + int == 0 => "float".to_owned(),
-        (0, 0, 0, 0, 1) if signed + unsigned + int == 0 => "double".to_owned(),
-        (0, 1, 0, 0, 1) if signed + unsigned + int == 0 => "long double".to_owned(),
-        (0, 0, 1, 0, 0) if int == 0 => match (signed, unsigned) {
-            (1, _) => "signed char".to_owned(),
-            (_, 1) => "unsigned char".to_owned(),
-            _ => "char".to_owned(),
-        },
-        (1, 0, 0, 0, 0) => format!("{sign}short"),
-        (0, 1, 0, 0, 0) => format!("{sign}long"),
-        (0, 2, 0, 0, 0) => format!("{sign}long long"),
-        (0, 0, 0, 0, 0) => format!("{sign}int"),
-        _ => return None,
-    };
-
-    Some(key)
-}
-
-pub fn c_type_key_of_name(name: &str) -> Option<String> {
-    let words: Option<Vec<CWord>> = name.split_whitespace().map(CWord::parse).collect();
-    c_type_key(&words?)
-}
+pub use microscope_core::{c_type_key, c_type_key_of_name};
 
 pub fn builtin(name: &str, pointer_size: u8) -> Option<Ty> {
     match name {

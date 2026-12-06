@@ -435,7 +435,6 @@ impl Walk<'_> {
                         let count = exact(presentation.count, path)?;
                         return self.map(&presentation.children, count, path, depth).await;
                     }
-                    _ => return Err(format!("`{path}`: a value of this kind cannot be drawn")),
                 }
             }
 
@@ -748,7 +747,6 @@ impl Walk<'_> {
             ValueChildren::Available(reference) => {
                 self.page(reference, 0, reference.total(), path).await
             }
-            _ => Err(format!("`{path}`: its parts cannot be read")),
         }
     }
 
@@ -798,7 +796,6 @@ fn exact(count: Option<PresentedCount>, path: &str) -> Result<u64, String> {
             "`{path}`: it has at least {count} elements, too many to count"
         )),
         None => Ok(0),
-        Some(_) => Err(format!("`{path}`: its count is not known")),
     }
 }
 
@@ -819,7 +816,6 @@ fn integer_datum(value: microscope_engine::IntegerValue, size: u64) -> Datum {
         microscope_engine::IntegerValue::Unsigned(value) => {
             (i64::try_from(value).ok(), value.to_string())
         }
-        _ => (None, String::new()),
     };
 
     match wide {
@@ -996,7 +992,6 @@ fn scalar_datum(scalar: &ScalarValue, type_info: Option<&TypeInfo>) -> Datum {
                 ),
             ],
         },
-        _ => Datum::Null,
     }
 }
 

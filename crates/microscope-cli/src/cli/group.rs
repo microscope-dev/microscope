@@ -598,8 +598,8 @@ mod tests {
                 ProcessGroup::new(program, FollowPolicy::default()).expect("make the group");
             let mut cli = Cli::new(
                 group.handle().root(),
-                Renderers::console(false, root.to_owned()),
-                Settings::defaults(root.to_owned()),
+                Renderers::console(false, root.clone()),
+                Settings::defaults(root),
                 LaunchSettings::default(),
             )
             .with_group(group.handle(), microscope_engine::SourcePathMap::default());

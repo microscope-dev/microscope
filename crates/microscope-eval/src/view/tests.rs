@@ -1082,7 +1082,7 @@ fn lineage(world: &World, index: usize) -> Vec<crate::TypeIdentity> {
         .iter()
         .map(|class| {
             let (module, name) = class.rsplit_once('.').expect("a qualified class");
-            crate::runtime_model::interpreted_identity(SourceLanguage::Python, Some(module), name)
+            microscope_core::interpreted_identity(SourceLanguage::Python, Some(module), name)
         })
         .collect()
 }

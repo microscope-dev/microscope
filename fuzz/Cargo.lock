@@ -842,6 +842,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "microscope-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cpp_demangle",
+ "foldhash 0.2.0",
+ "microscope-data",
+ "microscope-probes",
+ "mimalloc",
+ "nix",
+ "perf-event",
+ "rayon",
+ "regex",
+ "ring",
+ "rustc-demangle",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "twox-hash",
+]
+
+[[package]]
 name = "microscope-data"
 version = "0.1.0"
 dependencies = [
@@ -886,7 +908,9 @@ dependencies = [
  "iced-x86",
  "lzma-rs",
  "memchr",
+ "microscope-core",
  "microscope-data",
+ "microscope-eval",
  "microscope-probes",
  "mimalloc",
  "nix",
@@ -910,6 +934,15 @@ dependencies = [
  "wasmi",
  "zerocopy",
  "zstd",
+]
+
+[[package]]
+name = "microscope-eval"
+version = "0.1.0"
+dependencies = [
+ "microscope-core",
+ "rustc_apfloat",
+ "wasmi",
 ]
 
 [[package]]

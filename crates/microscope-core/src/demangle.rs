@@ -2,6 +2,7 @@ mod dlang;
 
 const CPP_RECURSION_LIMIT: u32 = 96;
 
+#[must_use]
 pub fn demangle(name: &str) -> Option<String> {
     demangle_with_scheme(name).map(|(demangled, _)| demangled)
 }
@@ -40,6 +41,7 @@ fn demangle_with_scheme(name: &str) -> Option<(String, Scheme)> {
         .map(|demangled| (demangled, Scheme::Cpp))
 }
 
+#[must_use]
 pub fn spells(mangled: &str, name: &str) -> bool {
     if !Clue::of(name).is_in(mangled) {
         return false;
@@ -304,17 +306,20 @@ fn rust_spelling(name: &str) -> String {
     unwrapped.as_deref().unwrap_or(name).replace("::<", "<")
 }
 
+#[must_use]
 pub fn last_part(name: &str) -> &str {
     let (written, _) = split_parameters(name);
     components(written).last().copied().unwrap_or(written)
 }
 
+#[must_use]
 pub fn qualified_name(mangled: &str) -> Option<String> {
     let demangled = demangle(mangled)?;
     let (qualified, _) = split_parameters(&demangled);
     Some(qualified.to_owned())
 }
 
+#[must_use]
 pub fn ada_name(encoded: &str) -> Option<String> {
     let name = ["Xb", "Xn", "X"]
         .into_iter()
@@ -340,6 +345,7 @@ pub fn ada_name(encoded: &str) -> Option<String> {
         .then(|| name.replace("__", "."))
 }
 
+#[must_use]
 pub fn rust_path(demangled: &str) -> Option<String> {
     let unwrapped;
     let mut name = demangled;
@@ -416,6 +422,7 @@ fn split_parameters(name: &str) -> (&str, &str) {
 
 const SPLIT_SUFFIXES: [&str; 6] = ["cold", "warm", "part", "isra", "constprop", "lto_priv"];
 
+#[must_use]
 pub fn split_from(name: &str) -> &str {
     let mut name = name;
     loop {

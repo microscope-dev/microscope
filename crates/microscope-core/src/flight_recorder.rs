@@ -68,7 +68,8 @@ fn with_recorder<T>(change: impl FnOnce(&mut Recorder) -> T) -> T {
     change(&mut recorder)
 }
 
-pub(crate) fn record(message: fmt::Arguments<'_>) {
+#[doc(hidden)]
+pub fn record(message: fmt::Arguments<'_>) {
     let mut body = Bounded(String::new());
     if body.write_fmt(message).is_err() {
         body.0.push_str(" …");

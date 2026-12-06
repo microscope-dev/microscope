@@ -14,9 +14,7 @@ use crate::{
     SymbolId, TargetDescription, VirtualAddress,
 };
 
-pub const MAX_WINDOW_BEFORE: u32 = 1024;
-
-pub const MAX_WINDOW_AFTER: u32 = 4096;
+pub use microscope_core::{MAX_WINDOW_AFTER, MAX_WINDOW_BEFORE};
 
 pub const MAX_FUNCTION_INSTRUCTIONS: usize = 32768;
 

@@ -2606,7 +2606,6 @@ pub fn globals(page: &GlobalVariablePage, renderer: Renderer) -> String {
                 }
                 microscope_engine::GlobalVariableType::Unsupported(_) => "<unsupported type>",
                 microscope_engine::GlobalVariableType::Malformed(_) => "<malformed type>",
-                _ => "<unknown type>",
             };
 
             format!(
@@ -3362,7 +3361,7 @@ mod tests {
             .types()
             .find_map(|node| match node {
                 TypeNode::Resolved(info) => Some(info.reference),
-                _ => None,
+                TypeNode::Malformed { .. } => None,
             })
             .expect("fixture has a type");
         debugger.shutdown().await.expect("shut down the debugger");

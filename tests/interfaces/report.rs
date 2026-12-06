@@ -1,6 +1,7 @@
 #[path = "../../crates/microscope-cli/src/cli/profile/json.rs"]
 mod json;
 #[path = "../../crates/microscope-cli/src/cli/profile/report.rs"]
+#[allow(clippy::module_inception)]
 mod report;
 
 use microscope::profiler::{Granularity, Look, Profile, Source, SourceFrame};

@@ -115,7 +115,6 @@ fn integer(value: &VariableValue) -> Option<i128> {
     let integer = |value: &IntegerValue| match *value {
         IntegerValue::Signed(value) => Some(value),
         IntegerValue::Unsigned(value) => i128::try_from(value).ok(),
-        _ => None,
     };
 
     match value {

@@ -730,7 +730,6 @@ pub fn child_name(child: &ValueChild) -> String {
         ValueChildRelationship::Field { name } => name.to_string(),
         ValueChildRelationship::Raw => "[raw]".to_owned(),
         ValueChildRelationship::Base(_) => format!("<base {}>", child.type_info.name),
-        _ => "<child>".to_owned(),
     }
 }
 

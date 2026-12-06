@@ -405,8 +405,8 @@ pub enum Error {
 
     #[error(
         "a disassembly window needs at most {max_before} instructions before its address, at most {max_after} from it, and at least one in all; {before} and {after} were requested",
-        max_before = crate::disassembly::MAX_WINDOW_BEFORE,
-        max_after = crate::disassembly::MAX_WINDOW_AFTER
+        max_before = crate::MAX_WINDOW_BEFORE,
+        max_after = crate::MAX_WINDOW_AFTER
     )]
     InvalidDisassemblyWindow { before: u32, after: u32 },
 
@@ -447,15 +447,18 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 impl Error {
-    pub(crate) fn debug_info(error: impl StdError + Send + Sync + 'static) -> Self {
+    #[doc(hidden)]
+    pub fn debug_info(error: impl StdError + Send + Sync + 'static) -> Self {
         Self::DebugInfo(Box::new(error))
     }
 
-    pub(crate) fn backend(error: impl StdError + Send + Sync + 'static) -> Self {
+    #[doc(hidden)]
+    pub fn backend(error: impl StdError + Send + Sync + 'static) -> Self {
         Self::Backend(Box::new(error))
     }
 
-    pub(crate) fn internal(fact: impl Into<Arc<str>>) -> Self {
+    #[doc(hidden)]
+    pub fn internal(fact: impl Into<Arc<str>>) -> Self {
         Self::Internal(fact.into())
     }
 }

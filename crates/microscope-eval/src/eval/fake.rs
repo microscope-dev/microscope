@@ -188,6 +188,7 @@ impl Dynamic {
 }
 
 impl World {
+    #[must_use]
     pub fn new() -> Self {
         Self {
             next: 0x1000,
@@ -706,6 +707,7 @@ impl World {
         self.poisoned.push((address, address + size));
     }
 
+    #[must_use]
     pub fn type_of(&self, name: &str) -> TypeReference {
         self.objects
             .iter()
@@ -713,6 +715,7 @@ impl World {
             .map_or_else(|| panic!("no variable `{name}`"), |object| object.ty)
     }
 
+    #[must_use]
     pub fn address_of(&self, name: &str) -> u64 {
         match self
             .objects
@@ -1812,6 +1815,7 @@ impl World {
         self.dynamic.len() - 1
     }
 
+    #[must_use]
     pub fn dynamic_index(&self, name: &str) -> Option<usize> {
         self.objects
             .iter()
@@ -1822,6 +1826,7 @@ impl World {
             })
     }
 
+    #[must_use]
     pub fn lineage(&self, index: usize) -> Vec<String> {
         let value = &self.dynamic[index];
         let bases = match value {
@@ -2132,6 +2137,7 @@ impl World {
     }
 }
 
+#[must_use]
 pub fn world(name: &str) -> World {
     match name {
         "scalars" => scalars(),
@@ -2142,6 +2148,7 @@ pub fn world(name: &str) -> World {
     }
 }
 
+#[must_use]
 pub fn python() -> World {
     let mut world = World::new();
     let variable = |world: &mut World, name: &str, value: Dynamic| {
@@ -2239,6 +2246,7 @@ pub fn python() -> World {
     world
 }
 
+#[must_use]
 pub fn syscall() -> World {
     World {
         call: Some(super::target::CallValues {
@@ -2250,6 +2258,7 @@ pub fn syscall() -> World {
     }
 }
 
+#[must_use]
 pub fn scalars() -> World {
     use BaseTypeEncoding as E;
     let mut world = World::new();

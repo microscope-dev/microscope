@@ -77,7 +77,6 @@ fn argument_names(image: &ModuleImage, identity: &TypeIdentity) -> Vec<String> {
             TypeArgument::Value(IntegerValue::Signed(value)) => value.to_string(),
             TypeArgument::Value(IntegerValue::Unsigned(value)) => value.to_string(),
             TypeArgument::Unknown(text) => format!("?{text}"),
-            other => panic!("unexpected argument {other:?}"),
         })
         .collect()
 }

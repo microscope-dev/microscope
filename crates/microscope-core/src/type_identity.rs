@@ -11,7 +11,7 @@ use std::sync::Arc;
 use foldhash::{HashMap, HashMapExt};
 use rayon::prelude::*;
 
-use crate::eval::types::c_type_key_of_name;
+use crate::c_type_key_of_name;
 use crate::{
     ArrayOrdering, IntegerValue, ModuleImageId, SourceLanguage, TypeArgument, TypeId, TypeIdentity,
     TypeInfo, TypeKind, TypeModifier, TypeNode, TypeReference,
@@ -37,6 +37,7 @@ pub enum NameSyntax {
 impl NameSyntax {
     const ALL: [Self; 5] = [Self::Angle, Self::Go, Self::Zig, Self::Odin, Self::D];
 
+    #[must_use]
     pub const fn of(language: SourceLanguage) -> Self {
         match language {
             SourceLanguage::Go => Self::Go,
@@ -58,6 +59,7 @@ pub struct TypeName<'a> {
 }
 
 impl<'a> TypeName<'a> {
+    #[must_use]
     pub fn parse(name: &'a str, syntax: NameSyntax) -> Self {
         let name = name.trim();
         let parsed = match syntax {
@@ -338,6 +340,7 @@ fn step(
     Some(())
 }
 
+#[must_use]
 pub fn parse_integer(text: &str) -> Option<IntegerValue> {
     let text = text.trim();
 
@@ -392,6 +395,7 @@ pub fn parse_integer(text: &str) -> Option<IntegerValue> {
     }
 }
 
+#[must_use]
 pub fn same_integer(left: IntegerValue, right: IntegerValue) -> bool {
     match (left, right) {
         (IntegerValue::Signed(left), IntegerValue::Signed(right)) => left == right,
@@ -619,6 +623,7 @@ impl TypeIndex {
         );
     }
 
+    #[must_use]
     pub fn key(&self, reference: TypeReference) -> Option<&Arc<str>> {
         if self.image != Some(reference.image) {
             return None;
@@ -627,6 +632,7 @@ impl TypeIndex {
         self.keys.get(reference.id.index())
     }
 
+    #[must_use]
     pub fn same_type(&self, left: TypeReference, right: TypeReference) -> bool {
         left == right
             || self.image == Some(left.image)

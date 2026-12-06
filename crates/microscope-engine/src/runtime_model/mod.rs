@@ -1607,31 +1607,7 @@ pub struct ObjectTypes {
     pub cast: &'static str,
 }
 
-#[must_use]
-pub fn interpreted_identity(
-    language: crate::SourceLanguage,
-    module: Option<&str>,
-    qualified: &str,
-) -> crate::TypeIdentity {
-    let mut path: Vec<Arc<str>> = module
-        .into_iter()
-        .flat_map(|module| module.split('.'))
-        .chain(qualified.split('.'))
-        .map(Arc::from)
-        .collect();
-    let base = path.pop().unwrap_or_else(|| Arc::from(qualified));
-
-    crate::TypeIdentity {
-        language,
-        path: path.into(),
-        inline_namespaces: Arc::from([]),
-        base,
-        arguments: Arc::from([]),
-        pack: None,
-        origin: crate::ArgumentOrigin::None,
-        go: None,
-    }
-}
+pub use microscope_core::interpreted_identity;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct InterpretedHandle(u64);

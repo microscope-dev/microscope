@@ -5,6 +5,11 @@
 //! `rustc_apfloat` so results match target formats (`f16`, `bf16`, `f32`, `f64`,
 //! x87 `f80`, `f128`) independent of the host CPU.
 
+#![allow(
+    clippy::should_implement_trait,
+    reason = "fallible/typed evaluator arithmetic methods intentionally mirror operator names"
+)]
+
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -77,18 +82,22 @@ impl Exact {
         })
     }
 
+    #[must_use]
     pub const fn is_zero(self) -> bool {
         self.magnitude == 0
     }
 
+    #[must_use]
     pub const fn is_negative(self) -> bool {
         self.negative
     }
 
+    #[must_use]
     pub const fn magnitude(self) -> u128 {
         self.magnitude
     }
 
+    #[must_use]
     pub const fn to_i128(self) -> Option<i128> {
         if self.negative {
             Some(0_i128.wrapping_sub_unsigned(self.magnitude))
@@ -99,6 +108,7 @@ impl Exact {
         }
     }
 
+    #[must_use]
     pub const fn to_u128(self) -> Option<u128> {
         if self.negative {
             None
@@ -315,6 +325,7 @@ impl IntType {
         signed: true,
     };
 
+    #[must_use]
     pub const fn new(width: u8, signed: bool) -> Option<Self> {
         if width == 0 || width > MAX_WIDTH {
             return None;
@@ -323,10 +334,12 @@ impl IntType {
         Some(Self { width, signed })
     }
 
+    #[must_use]
     pub const fn width(self) -> u8 {
         self.width
     }
 
+    #[must_use]
     pub const fn is_signed(self) -> bool {
         self.signed
     }
@@ -335,6 +348,7 @@ impl IntType {
         u128::MAX >> (128 - self.width as u32)
     }
 
+    #[must_use]
     pub const fn min(self) -> Exact {
         if self.signed {
             Exact {
@@ -346,6 +360,7 @@ impl IntType {
         }
     }
 
+    #[must_use]
     pub fn max(self) -> Exact {
         let bits = if self.signed {
             self.width - 1
@@ -356,10 +371,12 @@ impl IntType {
         Exact::from(u128::MAX.checked_shr(128 - u32::from(bits)).unwrap_or(0))
     }
 
+    #[must_use]
     pub fn contains(self, value: Exact) -> bool {
         self.min() <= value && value <= self.max()
     }
 
+    #[must_use]
     pub fn common(self, other: Self) -> Self {
         match self.width.cmp(&other.width) {
             Ordering::Less => other,
@@ -380,6 +397,7 @@ pub struct Bits {
 }
 
 impl Bits {
+    #[must_use]
     pub const fn truncate(ty: IntType, value: Exact) -> Self {
         let (_, low) = value.twos_complement();
         Self {
@@ -414,6 +432,7 @@ impl Bits {
         }
     }
 
+    #[must_use]
     pub const fn from_raw(ty: IntType, raw: u128) -> Self {
         Self {
             ty,
@@ -421,14 +440,17 @@ impl Bits {
         }
     }
 
+    #[must_use]
     pub const fn ty(self) -> IntType {
         self.ty
     }
 
+    #[must_use]
     pub const fn raw(self) -> u128 {
         self.raw
     }
 
+    #[must_use]
     pub fn value(self) -> Exact {
         let top = 1_u128 << (self.ty.width - 1);
         if self.ty.signed && self.raw & top != 0 {
@@ -441,14 +463,17 @@ impl Bits {
         }
     }
 
+    #[must_use]
     pub fn cast(self, ty: IntType) -> Self {
         Self::truncate(ty, self.value())
     }
 
+    #[must_use]
     pub const fn not(self) -> Self {
         Self::from_raw(self.ty, !self.raw)
     }
 
+    #[must_use]
     pub fn bitwise(self, operator: BitOperator, rhs: Self) -> Self {
         debug_assert_eq!(self.ty, rhs.ty);
         let raw = match operator {
@@ -494,6 +519,7 @@ pub enum Integer {
 }
 
 impl Integer {
+    #[must_use]
     pub fn value(self) -> Exact {
         match self {
             Self::Exact(value) => value,
@@ -550,7 +576,9 @@ pub enum FloatFormat {
 }
 
 impl FloatFormat {
-    pub(crate) const fn of(layout: crate::model::FloatLayout) -> Self {
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn of(layout: crate::model::FloatLayout) -> Self {
         use crate::model::FloatLayout;
         match layout {
             FloatLayout::Binary16 => Self::Binary16,
@@ -562,6 +590,7 @@ impl FloatFormat {
         }
     }
 
+    #[must_use]
     pub const fn size(self) -> u64 {
         match self {
             Self::Binary16 | Self::BFloat16 => 2,
@@ -571,6 +600,7 @@ impl FloatFormat {
         }
     }
 
+    #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Binary16 => "f16",
@@ -627,6 +657,7 @@ macro_rules! each_format {
 }
 
 impl Float {
+    #[must_use]
     pub fn from_value(value: FloatValue) -> Self {
         match value {
             FloatValue::Binary16(bits) => Self::Binary16(Half::from_bits(u128::from(bits))),
@@ -643,6 +674,7 @@ impl Float {
         }
     }
 
+    #[must_use]
     pub fn to_value(self) -> FloatValue {
         match self {
             #[allow(clippy::cast_possible_truncation, reason = "binary16 has 16 bits")]
@@ -669,14 +701,17 @@ impl Float {
         }
     }
 
+    #[must_use]
     pub fn from_f32(value: f32) -> Self {
         Self::Binary32(Single::from_bits(u128::from(value.to_bits())))
     }
 
+    #[must_use]
     pub fn from_f64(value: f64) -> Self {
         Self::Binary64(Double::from_bits(u128::from(value.to_bits())))
     }
 
+    #[must_use]
     pub fn to_f64(self) -> f64 {
         let value: Double = self.to();
 
@@ -684,6 +719,7 @@ impl Float {
         f64::from_bits(value.to_bits() as u64)
     }
 
+    #[must_use]
     pub const fn format(self) -> FloatFormat {
         match self {
             Self::Binary16(_) => FloatFormat::Binary16,
@@ -695,10 +731,12 @@ impl Float {
         }
     }
 
+    #[must_use]
     pub fn convert(self, format: FloatFormat) -> Self {
         self.rounded(format).0
     }
 
+    #[must_use]
     pub fn convert_exactly(self, format: FloatFormat) -> Option<Self> {
         let (converted, loses_info) = self.rounded(format);
         (!loses_info).then_some(converted)
@@ -720,6 +758,7 @@ impl Float {
         (converted, loses_info)
     }
 
+    #[must_use]
     pub fn from_exact(value: Exact, format: FloatFormat) -> Self {
         fn convert<F: rustc_apfloat::Float>(value: Exact) -> F {
             let magnitude = F::from_u128_r(value.magnitude, Round::NearestTiesToEven).value;
@@ -740,6 +779,7 @@ impl Float {
         }
     }
 
+    #[must_use]
     pub fn binary(operator: FloatOperator, left: Self, right: Self) -> Self {
         fn apply<F: rustc_apfloat::Float>(operator: FloatOperator, left: F, right: F) -> F {
             let round = Round::NearestTiesToEven;
@@ -779,14 +819,17 @@ impl Float {
         }
     }
 
+    #[must_use]
     pub fn is_nan(self) -> bool {
         each_format!(self, value => value.is_nan())
     }
 
+    #[must_use]
     pub fn is_zero(self) -> bool {
         each_format!(self, value => value.is_zero())
     }
 
+    #[must_use]
     pub fn compare(self, other: Self) -> Option<Ordering> {
         fn compare<F: rustc_apfloat::Float>(left: F, right: F) -> Option<Ordering> {
             left.partial_cmp(&right)
@@ -820,6 +863,7 @@ impl Float {
         Ok(each_format!(self, value => truncate(value)))
     }
 
+    #[must_use]
     pub fn compare_exact(self, integer: Exact) -> Option<Ordering> {
         let (truncated, is_exact) = self.truncated().ok()?;
         match truncated.cmp(&integer) {

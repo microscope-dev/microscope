@@ -18,10 +18,21 @@
 
 macro_rules! record {
     ($($argument:tt)*) => {{
-        #[cfg(debug_assertions)]
-        $crate::flight_recorder::record(::std::format_args!($($argument)*));
+        $crate::record!($($argument)*);
     }};
 }
+
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use microscope_core::flight_recorder;
+pub use microscope_core::{
+    count, credentials, demangle, error, inspection, pool, record, rust_names, source_map, span,
+    step_skip, suggest, sync, timings, type_identity,
+};
+pub use microscope_eval::{
+    ReplayedRun, built_in_views, condition, eval, is_built_in_view, replay_kernel_runs, view,
+    view_files,
+};
 
 #[cfg(test)]
 extern crate self as microscope;
@@ -46,30 +57,26 @@ pub mod agent_hooks {
 use microscope_data::analysis;
 mod backend;
 pub(crate) use microscope_data::capture;
-pub mod credentials;
 
-mod condition;
 mod debug_info;
-mod demangle;
 mod disassembly;
-mod error;
-mod eval;
-#[cfg(debug_assertions)]
-#[doc(hidden)]
-pub mod flight_recorder;
 mod group;
 pub(crate) mod image;
 pub use image::functions::{CodeInstance, Function};
 pub use image::symbols::Symbol;
 pub mod cache;
-mod inspection;
-pub(crate) mod model;
+pub(crate) mod model {
+    pub use microscope_core::model::*;
+    mod image;
+    pub use image::free;
+    pub use image::{
+        Binding, ModuleImage, ModuleMetadata, PackageInfo, SealError, ThreadLocal, seal,
+    };
+}
 
-pub mod pool;
 pub mod profiler;
 mod protocol;
 mod runtime_model;
-mod rust_names;
 
 #[cfg(any(test, feature = "sim"))]
 #[doc(hidden)]
@@ -80,10 +87,6 @@ mod rust_names;
     clippy::unwrap_used
 )]
 pub mod sim;
-mod source_map;
-mod step_skip;
-pub mod suggest;
-mod sync;
 pub use microscope_data::{object, sanitize, symbols, syscalls, view as capture_view};
 
 pub use backend::syscall_engines;
@@ -91,7 +94,6 @@ pub use backend::syscall_engines;
 mod test_memory;
 #[cfg(test)]
 pub(crate) use microscope_test_strategies as test_strategies;
-pub mod timings;
 
 #[doc(hidden)]
 pub mod unsafe_parts {
@@ -109,10 +111,7 @@ pub mod python_agent {
 #[cfg(feature = "tools")]
 #[doc(hidden)]
 pub mod tools;
-mod type_identity;
 mod unwind;
-mod view;
-pub mod view_files;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -215,61 +214,6 @@ pub use view::summary::{
 };
 
 pub use view::syntax::Error as ViewFileError;
-
-#[must_use]
-pub fn built_in_views() -> Vec<Arc<ViewName>> {
-    view::ViewSet::built_in()
-        .views()
-        .iter()
-        .map(|view| view::name_of(view))
-        .collect()
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReplayedRun {
-    pub kernel: String,
-
-    pub events: usize,
-
-    pub outcome: std::result::Result<usize, String>,
-}
-
-pub fn replay_kernel_runs(
-    text: &str,
-    wasm: Option<&[u8]>,
-) -> std::result::Result<Vec<ReplayedRun>, String> {
-    let recordings = view::kernel::parse_recordings(text)?;
-    let mut replayed = Vec::new();
-
-    for recording in &recordings {
-        let kernel = match wasm {
-            Some(wasm) => Arc::new(view::kernel::Kernel::new(
-                &recording.kernel,
-                "replayed",
-                wasm,
-            )?),
-            None => view::ViewSet::built_in()
-                .kernel(&recording.kernel)
-                .ok_or_else(|| format!("no built-in kernel is named `{}`", recording.kernel))?,
-        };
-
-        replayed.push(ReplayedRun {
-            kernel: recording.kernel.clone(),
-            events: recording.events.len(),
-            outcome: view::kernel::replay(&kernel, recording),
-        });
-    }
-
-    Ok(replayed)
-}
-
-#[must_use]
-pub fn is_built_in_view(name: &ViewName) -> bool {
-    view::ViewSet::built_in()
-        .views()
-        .iter()
-        .any(|view| view.source == name.source && view.line == name.line)
-}
 
 pub fn processes_named(name: &str) -> Result<Vec<NamedProcess>> {
     backend::processes_named(name)

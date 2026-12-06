@@ -511,7 +511,6 @@ fn shown(kind: &str, state: &VariableState, type_info: Option<&TypeInfo>) -> Str
     let integer = |value: &IntegerValue| match value {
         IntegerValue::Signed(value) => value.to_string(),
         IntegerValue::Unsigned(value) => value.to_string(),
-        _ => unreachable!("integers are signed or unsigned"),
     };
 
     match (kind, value) {
