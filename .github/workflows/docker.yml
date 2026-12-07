@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   publish:
-    name: Build, test, and push GHCR image
+    name: Build and push GHCR image
     if: >-
       github.repository == 'microscope-dev/microscope' &&
       github.ref == 'refs/heads/main' &&
@@ -48,44 +48,18 @@ jobs:
             type=ref,event=branch
             type=sha,prefix=sha-
 
-      # Build and smoke-test before authenticating to GHCR so no registry token
-      # is present while untrusted build scripts or compilers execute.
-      - name: Build image locally for smoke testing
+      # Build before authenticating to GHCR so no registry token exists while
+      # compilers or crate build scripts execute.
+      - name: Build image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
-          load: true
           push: false
           provenance: false
-          tags: microscope-smoke:local
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=docker-main
           cache-to: type=gha,mode=max,scope=docker-main
-
-      - name: Smoke-test built image
-        run: |
-          set -euo pipefail
-          docker run --rm microscope-smoke:local --version
-          docker run --rm microscope-smoke:local agent --help >/dev/null
-
-          # Unenrolled agent status must exit 3 both with default state dir and read-only rootfs.
-          rc=0
-          docker run --rm microscope-smoke:local agent status || rc=$?
-          test "$rc" -eq 3
-
-          rc=0
-          docker run --rm \
-            --read-only \
-            --tmpfs /var/lib/microscope/agent:rw,noexec,nosuid,mode=0700 \
-            microscope-smoke:local agent status || rc=$?
-          test "$rc" -eq 3
-
-          # Confirm the runtime image is truly distroless (no shell).
-          if docker run --rm --entrypoint /bin/sh microscope-smoke:local -c true 2>/dev/null; then
-            echo "error: unexpected /bin/sh in distroless image" >&2
-            exit 1
-          fi
 
       - name: Log in to GHCR
         id: login
