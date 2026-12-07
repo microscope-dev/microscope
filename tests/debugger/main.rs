@@ -3,6 +3,7 @@ mod support;
 
 mod attach;
 mod concurrency;
+mod cpp_stepping;
 mod debug_files;
 mod exec;
 mod execution;

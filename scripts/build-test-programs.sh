@@ -568,6 +568,23 @@ build_shapes_fixture() {
         '-Wl,-rpath,$ORIGIN' -o "$directory/plain/shapes"
 }
 
+build_cpp_stepping_fixture() {
+    local compiler="$1"
+    local directory="$2"
+    shift 2
+    local source_dir="$cpp_fixtures_dir/stepping"
+    local -a common=("$compiler" -std=c++20 -Wall -Wextra -Werror -g "$@")
+    read_dash_version "$compiler"
+    local signature="compiler=${dash_version}"$'\n'"target=x86_64-linux"$'\n'"backend=${compiler}"
+    mkdir -p "$directory"
+    run_cached_build "$source_dir" "$directory/libstepping.so" "$signature" \
+        "${common[@]}" -shared -fPIC -Wl,-soname,libstepping.so "$source_dir/library.cpp" \
+        -o "$directory/libstepping.so"
+    run_cached_build "$source_dir" "$directory/stepping" "$signature" \
+        "${common[@]}" -fPIE -pie -Wl,-z,lazy "$source_dir/main.cpp" "$directory/libstepping.so" \
+        '-Wl,-rpath,$ORIGIN' -o "$directory/stepping"
+}
+
 
 
 
@@ -1774,6 +1791,8 @@ run_cached_build "$output_dir/split/basic-build-id" "$output_dir/split/altlink-r
 build_shapes_fixture g++ "$output_dir/dwz/gcc-o0" -O0
 build_shapes_fixture g++ "$output_dir/dwz/gcc-o2" -O2
 build_shapes_fixture clang++ "$output_dir/dwz/clang-o2" -O2 -gdwarf-4
+build_cpp_stepping_fixture g++ "$output_dir/cpp-stepping/gcc-o0" -O0
+build_cpp_stepping_fixture clang++ "$output_dir/cpp-stepping/clang-o0" -O0
 for variant in gcc-o0 gcc-o2 clang-o2; do
     derive_dwz "$output_dir/dwz/$variant" whole
     derive_dwz "$output_dir/dwz/$variant" dwarf5

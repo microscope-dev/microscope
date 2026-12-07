@@ -12,9 +12,9 @@ use crate::protocol::{
 
 use crate::unwind::{CallerProvider, CallerResult, DEFAULT_MAX_FRAMES, FrameContext};
 use crate::{
-    CodeInstanceId, CodeInstanceKind, CodeRole, Error, ImageLocation, InlineFrameLookup,
-    LoadedModule, ModuleImage, Result, SourceLocation, StackFrameId, StackSegment, TaskId,
-    ThreadActivity, VirtualAddress,
+    CodeInstanceId, CodeInstanceKind, CodeRole, Error, GotTarget, ImageLocation, InlineFrameLookup,
+    LoadedModule, ModuleImage, Result, SourceLocation, StackFrameId, StackSegment, SymbolKind,
+    TaskId, ThreadActivity, VirtualAddress,
 };
 
 use super::activation::{Activation, StackPosition, StackView};
@@ -1852,6 +1852,14 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn call_out(&self, pid: Pid, registers: &Registers) -> Option<VirtualAddress> {
         let inferior = self.session.inferior()?;
         let rip = registers.program_counter();
+        if let Some(target) = self.plt_target(inferior, pid, rip) {
+            return self
+                .ptrace
+                .executable(pid, target)
+                .unwrap_or(false)
+                .then_some(target);
+        }
+
         let file = registers.register_file();
         let target = self.runtimes(inferior).into_iter().find_map(|runtime| {
             let entry = runtime.module.image_address(rip).ok()?;
@@ -1878,6 +1886,54 @@ impl<P: LinuxTraceOps> Controller<P> {
                 None
             }
         }
+    }
+
+    /// Where the PLT stub at `rip` jumps. A lazily bound GOT slot still points back
+    /// into a PLT until the loader's resolver runs, so an unbound import is found
+    /// the way the loader would bind it: in the first loaded module exporting it.
+    fn plt_target(
+        &self,
+        inferior: &Inferior,
+        pid: Pid,
+        rip: VirtualAddress,
+    ) -> Option<VirtualAddress> {
+        let (stub_module, stub_image) = self.loaded_images(inferior).find(|(module, image)| {
+            module
+                .image_address(rip)
+                .is_ok_and(|address| image.contains_address(address))
+        })?;
+        let stub = stub_image.symbolize(stub_module.image_address(rip).ok()?)?;
+        let import = stub.name.strip_suffix("@plt")?;
+
+        let in_plt = |address: VirtualAddress| {
+            self.loaded_images(inferior).any(|(module, image)| {
+                module.image_address(address).is_ok_and(|address| {
+                    image.sections().iter().any(|section| {
+                        section.range.contains(address)
+                            && (section.name.starts_with(".plt") || &*section.name == ".iplt")
+                    })
+                })
+            })
+        };
+
+        let bound = stub_image
+            .got_slots()
+            .iter()
+            .filter(|slot| matches!(&slot.target, GotTarget::Import(name) if &**name == import))
+            .filter_map(|slot| stub_module.virtual_address(slot.address).ok())
+            .filter_map(|slot| self.ptrace.read_word(pid, slot.get()).ok())
+            .map(VirtualAddress::new)
+            .find(|target| !in_plt(*target));
+        if bound.is_some() {
+            return bound;
+        }
+
+        self.loaded_images(inferior).find_map(|(module, image)| {
+            image
+                .symbols_named(import)
+                .find(|symbol| symbol.exported() && symbol.kind() == SymbolKind::Function)
+                .and_then(|symbol| module.virtual_address(symbol.address()).ok())
+        })
     }
 
     pub(super) fn code_role(&self, address: VirtualAddress) -> Option<CodeRole> {
