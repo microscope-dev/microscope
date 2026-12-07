@@ -1049,6 +1049,21 @@ async fn execution_end(
     }
 }
 
+pub fn microscope_bin() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_microscope").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_microscope")),
+        PathBuf::from,
+    )
+}
+
+#[cfg(feature = "tools")]
+pub fn microscope_tools_bin() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_microscope-tools").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_microscope-tools")),
+        PathBuf::from,
+    )
+}
+
 pub const VDSO: &str = "[vdso]";
 
 pub fn vdso_mapping(process: ProcessId) -> std::ops::Range<u64> {
@@ -1062,6 +1077,34 @@ pub fn vdso_mapping(process: ProcessId) -> std::ops::Range<u64> {
 
     u64::from_str_radix(start, 16).expect("vDSO start")
         ..u64::from_str_radix(end, 16).expect("vDSO end")
+}
+
+/// Returns every `.dynsym` function symbol in the running kernel's `[vdso]`
+/// covering `offset`, paired with the byte offset from that symbol's start.
+pub fn vdso_symbols_at(offset: u64) -> Vec<(String, u64)> {
+    use object::{Object as _, ObjectSymbol as _, SymbolKind};
+    use std::os::unix::fs::FileExt as _;
+
+    let mapping = vdso_mapping(ProcessId::new(u64::from(std::process::id())));
+    let len = usize::try_from(mapping.end - mapping.start).expect("vDSO size");
+    let mut image = vec![0u8; len];
+    let mem = std::fs::File::open("/proc/self/mem").expect("open /proc/self/mem");
+    mem.read_exact_at(&mut image, mapping.start)
+        .expect("read [vdso] image");
+
+    let elf = object::File::parse(image.as_slice()).expect("parse [vdso] ELF");
+    elf.dynamic_symbols()
+        .filter(|symbol| symbol.kind() == SymbolKind::Text && symbol.size() > 0)
+        .filter_map(|symbol| {
+            let start = symbol.address();
+            let end = start.checked_add(symbol.size())?;
+            if !(start..end).contains(&offset) {
+                return None;
+            }
+            let name = symbol.name().ok()?;
+            Some((name.to_owned(), offset - start))
+        })
+        .collect()
 }
 
 pub fn vdso_module(modules: &LoadedModuleSnapshot) -> microscope::LoadedModuleRecord {

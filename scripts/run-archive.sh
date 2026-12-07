@@ -68,9 +68,17 @@ export MIMALLOC_ALLOW_THP=0
 export MICROSCOPE_CACHE_DIR="$repo/target/image-cache"
 export XDG_CONFIG_HOME="$repo/target/test-config"
 
+# Extract outside /tmp: Debian node namespace tests mount a fresh tmpfs over /tmp,
+# which hides any archive unpacked under $TMPDIR.
+mkdir -p "$repo/target"
+extract_dir="$(mktemp -d "$repo/target/nextest-archive.XXXXXX")"
+trap 'rm -rf "$extract_dir"' EXIT
+
 ./scripts/nextest.sh \
     "${profile_args[@]}" \
     --archive-file "$archive" \
+    --extract-to "$extract_dir" \
+    --extract-overwrite \
     --workspace-remap "$repo" \
     --test-threads "$test_threads" \
     --status-level fail \
@@ -87,6 +95,8 @@ if (( ${#extra_args[@]} == 0 )); then
             ./scripts/nextest.sh \
             "${profile_args[@]}" \
             --archive-file "$archive" \
+            --extract-to "$extract_dir" \
+            --extract-overwrite \
             --workspace-remap "$repo" \
             --run-ignored only \
             --status-level fail \

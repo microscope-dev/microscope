@@ -42,7 +42,7 @@ impl Project {
     }
 
     fn command(&self, arguments: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_microscope"));
+        let mut command = Command::new(crate::support::microscope_bin());
         command
             .args(arguments)
             .current_dir(self.root())

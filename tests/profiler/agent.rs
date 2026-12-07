@@ -334,7 +334,7 @@ fn start(scratch: &support::ScratchDir, config: &str) -> Agent {
     let state = scratch.path().join("state");
     let path = scratch.path().join("agent.toml");
     std::fs::write(&path, config).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_microscope"))
+    let child = Command::new(support::microscope_bin())
         .args(["agent", "run", "--config"])
         .arg(&path)
         .env("MICROSCOPE_STATE_DIR", &state)
@@ -374,7 +374,7 @@ impl Agent {
     }
 
     fn status(&self) -> (i32, String) {
-        let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+        let output = Command::new(support::microscope_bin())
             .args(["agent", "status", "--config"])
             .arg(&self.config)
             .env("MICROSCOPE_STATE_DIR", &self.state)
@@ -635,7 +635,7 @@ fn a_bad_config_fails_at_start_with_a_reason() {
     let scratch = support::ScratchDir::new("agent-bad-config");
     let path = scratch.path().join("agent.toml");
     std::fs::write(&path, "enroll = \"http://mse_x@microscope.dev\"\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+    let output = Command::new(support::microscope_bin())
         .args(["agent", "run", "--config"])
         .arg(&path)
         .env_remove("MICROSCOPE_ENROLL")
@@ -682,7 +682,7 @@ mod bpf {
         )
         .unwrap();
         let mut agent = Command::new(launcher)
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(support::microscope_bin())
             .args(["agent", "run", "--config"])
             .arg(&config)
             .env("MICROSCOPE_STATE_DIR", scratch.path().join("state"))

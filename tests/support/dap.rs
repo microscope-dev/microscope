@@ -198,7 +198,7 @@ impl Dap {
     }
 
     pub fn start_in(name: impl Into<String>, environment: &[(&str, &str)]) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_microscope"));
+        let mut command = Command::new(crate::support::microscope_bin());
         command.arg("dap").envs(environment.iter().copied());
         let recording = flight_recordings::watch_adapter(&mut command);
         let mut dap = Self::spawn(name, &mut command);
@@ -394,7 +394,7 @@ impl Dap {
                 let mut child = if *relayed {
                     Self::spawn(
                         name,
-                        Command::new(env!("CARGO_BIN_EXE_microscope")).args([
+                        Command::new(crate::support::microscope_bin()).args([
                             "dap",
                             "--connect",
                             socket,

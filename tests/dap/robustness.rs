@@ -16,7 +16,7 @@ struct ListeningAdapter {
 
 impl ListeningAdapter {
     fn start(log: &Path) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_microscope"))
+        let child = Command::new(support::microscope_bin())
             .args(["dap", "--listen", "127.0.0.1:0", "--log"])
             .arg(log)
             .stdin(Stdio::null())

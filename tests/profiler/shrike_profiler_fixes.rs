@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const fn microscope_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_microscope")
+fn microscope_bin() -> PathBuf {
+    crate::support::microscope_bin()
 }
 
 struct TempDir {

@@ -27,7 +27,7 @@ struct Web {
 
 impl Web {
     fn start(arguments: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_microscope"))
+        let mut child = Command::new(crate::support::microscope_bin())
             .args(["web", "--no-open", "--port", "0"])
             .args(arguments)
             .env("MICROSCOPE_CACHE_DIR", cache_dir())
@@ -883,7 +883,7 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
             "is not a directory",
         ),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+        let output = Command::new(crate::support::microscope_bin())
             .args(["web", "--no-open", "--port", "0"])
             .args(&arguments)
             .output()
@@ -896,7 +896,7 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
 
     let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = taken.local_addr().expect("address").port().to_string();
-    let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+    let output = Command::new(crate::support::microscope_bin())
         .args(["web", "--no-open", "--port", &port])
         .output()
         .expect("run microscope web");

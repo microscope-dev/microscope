@@ -596,6 +596,29 @@ async fn go_backtraces_match_the_runtimes_own_frames_with_and_without_dwarf() {
     }
 }
 
+fn assert_vdso_clock_symbol(
+    context: &str,
+    offset: u64,
+    innermost: Option<&microscope::SymbolLocation>,
+) {
+    let covering = support::vdso_symbols_at(offset);
+    if covering.is_empty() {
+        assert!(innermost.is_none(), "{context}: {innermost:?}");
+        return;
+    }
+
+    let symbol =
+        innermost.unwrap_or_else(|| panic!("{context}: expected one of {covering:?}, got None"));
+    assert!(
+        covering.iter().any(|(name, expected)| {
+            ["clock_gettime", "__vdso_clock_gettime"].contains(&name.as_str())
+                && symbol.name.as_ref() == name
+                && symbol.offset == *expected
+        }),
+        "{context}: {symbol:?} not in {covering:?}"
+    );
+}
+
 #[tokio::test]
 async fn backtraces_unwind_through_the_vdso() {
     for variant in ["gcc-o0", "gcc-o2", "clang-o2-nopie"] {
@@ -634,21 +657,17 @@ async fn backtraces_unwind_through_the_vdso() {
                 .await;
 
             let frames = frame_modules(&trace, &modules);
-            assert!(
-                mapping.contains(
-                    &trace.frames[0]
-                        .instruction
-                        .expect("a thread's frame has an instruction")
-                        .get()
-                ),
-                "{context}: {trace:#?}"
-            );
+            let instruction = trace.frames[0]
+                .instruction
+                .expect("a thread's frame has an instruction")
+                .get();
+            assert!(mapping.contains(&instruction), "{context}: {trace:#?}");
 
             assert_eq!(frames[0].0, support::VDSO, "{context}: {frames:#?}");
             let level = position_of(&frames, &fixture, caller);
             let innermost = trace.frames[0].symbol.as_ref();
             if mode == "clock" {
-                assert!(innermost.is_none(), "{context}: {innermost:?}");
+                assert_vdso_clock_symbol(&context, instruction - mapping.start, innermost);
                 assert_eq!(level, 2, "{context}: {frames:#?}");
                 assert!(frames[1].0.starts_with("libc.so"), "{context}: {frames:#?}");
                 let wrapper = trace.frames[1].symbol.as_ref().expect("a libc symbol");

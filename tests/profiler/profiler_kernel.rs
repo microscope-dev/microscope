@@ -18,7 +18,7 @@ fn kernel_sampling_without_privileges_explains_how_to_enable_it() {
         return;
     }
     let scratch = ScratchDir::new("profiler-kernel-denied");
-    let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+    let output = Command::new(crate::support::microscope_bin())
         .args([
             "record",
             "--kernel-stacks",
@@ -51,7 +51,7 @@ fn kernel_read_samples_cover_cpu_time_and_keep_the_calling_user_stack() {
         let path = scratch.path().join(format!("{kernel}.usprof"));
         let mut command = Command::new(&launcher);
         command
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--preset", "dev", "-o"])
             .arg(&path);
         if kernel {
@@ -108,7 +108,7 @@ fn kernel_read_samples_cover_cpu_time_and_keep_the_calling_user_stack() {
         u128::from(sampled) * 10 >= u128::from(counted) * 9,
         "sampled {sampled} of {counted} ns"
     );
-    let callers = Command::new(env!("CARGO_BIN_EXE_microscope"))
+    let callers = Command::new(crate::support::microscope_bin())
         .args(["report", "--focus", "[kernel: read]", "--invert", "--tree"])
         .arg(scratch.path().join("true.usprof"))
         .output()
@@ -139,7 +139,7 @@ fn a_budget_keeps_a_share_of_each_process_samples_and_scales_them_to_its_cpu_tim
     let scratch = ScratchDir::new("profiler-kept-share");
     let path = scratch.path().join("kept.usprof");
     let output = Command::new(&launcher)
-        .arg(env!("CARGO_BIN_EXE_microscope"))
+        .arg(crate::support::microscope_bin())
         .args([
             "record", "--preset", "prod", "--rate", "9999", "--budget", "0.001",
         ])
@@ -194,7 +194,7 @@ fn samples_during_calls_and_calls_as_leaves_account_for_each_others_time() {
     let scratch = ScratchDir::new("profiler-kernel-calls");
     let path = scratch.path().join("work.usprof");
     let output = Command::new(&launcher)
-        .arg(env!("CARGO_BIN_EXE_microscope"))
+        .arg(crate::support::microscope_bin())
         .args(["record", "--preset", "dev", "--kernel-stacks", "-o"])
         .arg(&path)
         .arg("--")

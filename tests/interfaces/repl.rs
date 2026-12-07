@@ -13,7 +13,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn command(executable: &Path, state: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_microscope"));
+    let mut command = Command::new(support::microscope_bin());
     command
         .arg(executable)
         .current_dir(state)

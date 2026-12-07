@@ -753,7 +753,7 @@ while time.monotonic() < end:
     pass
 ";
     let microscope = |args: &[&std::ffi::OsStr]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_microscope"))
+        let output = Command::new(crate::support::microscope_bin())
             .args(args)
             .env(
                 "MICROSCOPE_PROBES_LIBRARY",
@@ -951,7 +951,7 @@ fn a_namespaced_recorder_records_python_unnamed_and_says_why() {
                 "--kill-child=KILL",
                 "--mount-proc",
             ])
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--output"])
             .arg(scratch.path().join("capture.usprof"))
             .arg("--")
@@ -1100,7 +1100,7 @@ mod bpf {
         for interpreter in PROFILED {
             let output = scratch.path().join(format!("{interpreter}.usprof"));
             let finished = Command::new(held::launcher())
-                .arg(env!("CARGO_BIN_EXE_microscope"))
+                .arg(crate::support::microscope_bin())
                 .args(["record", "--output"])
                 .arg(&output)
                 .arg("--")

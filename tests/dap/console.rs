@@ -213,7 +213,7 @@ fn console_commands_print_what_the_cli_prints_at_the_same_stop() {
     dap.finish();
 
     for (command, console) in commands.iter().zip(console) {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_microscope"))
+        let output = std::process::Command::new(crate::support::microscope_bin())
             .env(
                 "MICROSCOPE_CONFIG",
                 concat!(

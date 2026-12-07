@@ -48,8 +48,17 @@ priority = 100
 [test-groups.node-recordings]
 max-threads = 2
 
+[test-groups.node-live-stress]
+max-threads = 1
+
 [[profile.default.overrides]]
-filter = 'binary(node) & test(/^(profile|syscalls|live)::|^debian::debian_live/)'
+filter = 'binary(node) & test(/^live::live_reads_under_/)'
+test-group = 'node-live-stress'
+threads-required = 2
+priority = 95
+
+[[profile.default.overrides]]
+filter = 'binary(node) & test(/^(profile|syscalls|live)::|^debian::debian_live/) & not test(/^live::live_reads_under_/)'
 test-group = 'node-recordings'
 priority = 90
 

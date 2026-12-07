@@ -539,7 +539,18 @@ fn vdso_frames_belong_to_a_module_named_as_the_kernel_names_it() {
         );
         let name = innermost["name"].as_str().expect("a name");
         if mode == "clock" {
-            assert_eq!(name, format!("{address} in [vdso]"));
+            let covering = crate::support::vdso_symbols_at(number(address) - number(start));
+            if covering.is_empty() {
+                assert_eq!(name, format!("{address} in [vdso]"));
+            } else {
+                assert!(
+                    covering.iter().any(|(symbol, offset)| {
+                        ["clock_gettime", "__vdso_clock_gettime"].contains(&symbol.as_str())
+                            && name == format!("{symbol}+{offset:#x}")
+                    }),
+                    "{name} not in {covering:?}"
+                );
+            }
         } else {
             assert!(
                 name.starts_with("time+0x") || name.starts_with("__vdso_time+0x"),

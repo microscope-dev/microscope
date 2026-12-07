@@ -24,12 +24,12 @@ pub fn launcher() -> PathBuf {
 
 pub fn bpf() -> Command {
     let mut command = Command::new(launcher());
-    command.arg(env!("CARGO_BIN_EXE_microscope"));
+    command.arg(super::microscope_bin());
     command
 }
 
 pub fn unprivileged() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_microscope"))
+    Command::new(super::microscope_bin())
 }
 
 pub fn recorded_until(

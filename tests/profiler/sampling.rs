@@ -1359,7 +1359,14 @@ fn a_stack_through_the_vdso_goes_on_to_its_callers() {
         );
 
         assert!(!stack.functions[0].starts_with("[vdso]+"), "{context}");
-        if stack.functions[0].starts_with("<unnamed [vdso]+0x") {
+        let in_vdso = stack.functions[0].starts_with("<unnamed [vdso]+0x")
+            || stack.functions[0] == "__vdso_clock_gettime"
+            || (stack.functions[0] == "clock_gettime"
+                && stack
+                    .functions
+                    .get(1)
+                    .is_some_and(|caller| caller.ends_with("clock_gettime")));
+        if in_vdso {
             let main = [
                 "read_clock",
                 "main",

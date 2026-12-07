@@ -25,7 +25,7 @@ fn tools_load_reports_failure_in_both_json_and_exit_status() {
     let scratch = support::ScratchDir::new("tools-load-failure");
     let input = scratch.path().join("not-an-elf");
     fs::write(&input, b"not an ELF file").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_microscope-tools"))
+    let output = Command::new(support::microscope_tools_bin())
         .args(["--jobs=1", "load"])
         .arg(input)
         .output()
@@ -45,7 +45,7 @@ fn tools_fail_when_the_cache_cannot_keep_an_image() {
     fs::create_dir(&cache).unwrap();
     fs::set_permissions(&cache, fs::Permissions::from_mode(0o500)).unwrap();
     let run = |tool: &str| {
-        Command::new(env!("CARGO_BIN_EXE_microscope-tools"))
+        Command::new(support::microscope_tools_bin())
             .arg("--cache")
             .arg(&cache)
             .arg(tool)
@@ -83,7 +83,7 @@ fn bench_smoke_checks_the_nix_corpus_without_host_worker_or_cache_settings() {
     let scratch = support::ScratchDir::new("bench-smoke");
     let report = scratch.path().join("measurements.json");
     let corpus = std::env::var_os("MICROSCOPE_BENCH_CORPUS").expect("Nix benchmark corpus");
-    let output = Command::new(env!("CARGO_BIN_EXE_microscope-tools"))
+    let output = Command::new(support::microscope_tools_bin())
         .env("MICROSCOPE_JOBS", "8")
         .env("MICROSCOPE_CACHE_DIR", scratch.path().join("cache"))
         .arg("bench-smoke")
@@ -307,7 +307,7 @@ fn record_config_syscalls_setting_is_honored_and_user_only() {
     std::fs::write(&config, "[record]\nsyscalls = \"off\"\n").expect("write config");
     let profile_path = scratch.path().join("cfg.usprof");
 
-    let mut command = Command::new(env!("CARGO_BIN_EXE_microscope"));
+    let mut command = Command::new(support::microscope_bin());
     command.env("MICROSCOPE_CONFIG", &config).args([
         "record",
         "-o",
@@ -325,7 +325,7 @@ fn record_config_syscalls_setting_is_honored_and_user_only() {
 
     // Invalid user config value fails cleanly instead of being silently ignored.
     std::fs::write(&config, "[record]\nsyscalls = \"cals\"\n").expect("write bad config");
-    let mut bad = Command::new(env!("CARGO_BIN_EXE_microscope"));
+    let mut bad = Command::new(support::microscope_bin());
     bad.env("MICROSCOPE_CONFIG", &config)
         .args(["record", "-o", "/dev/null", "--", "true"]);
     let bad_output = bad.output().expect("run bad config");
@@ -845,7 +845,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn microscope_command() -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_microscope"));
+    let mut command = Command::new(support::microscope_bin());
     command.env(
         "MICROSCOPE_CONFIG",
         fixture("tests/support/settings/ascii.toml"),

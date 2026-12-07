@@ -239,7 +239,7 @@ fn profiling_and_tracing_write_nothing() {
     let scratch = ScratchDir::new("node-read-only");
     let recording = scratch.path().join("record.log");
     let (reader, mut writer) = std::io::pipe().expect("pipe");
-    let mut record = Command::new(env!("CARGO_BIN_EXE_microscope"))
+    let mut record = Command::new(crate::support::microscope_bin())
         .env("MICROSCOPE_FLIGHT_RECORDING", &recording)
         .args(["record", "--snapshots", "0.1", "--allow-stopping", "-o"])
         .arg(scratch.path().join("profile.json"))
@@ -273,7 +273,7 @@ fn profiling_and_tracing_write_nothing() {
 
     let trace = scratch.path().join("trace.usprof");
     let tracing = scratch.path().join("syscalls.log");
-    let mut microscope = Command::new(env!("CARGO_BIN_EXE_microscope"));
+    let mut microscope = Command::new(crate::support::microscope_bin());
     microscope.env("MICROSCOPE_FLIGHT_RECORDING", &tracing);
     let (reported, records) =
         crate::syscalls::run(crate::syscalls::command(microscope, &trace), &trace);
@@ -942,7 +942,7 @@ mod bpf {
         let (fixture, output) = busy(&scratch, 10);
         let mut command = Command::new(launcher);
         command
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--output"])
             .arg(&profile)
             .arg("--")
@@ -991,7 +991,7 @@ mod bpf {
         let scratch = ScratchDir::new("node-busy-isolates");
         let profile = scratch.path().join("busy.usprof");
         let warmed = Command::new(&launcher)
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--output"])
             .arg(scratch.path().join("warm.usprof"))
             .arg("--")
@@ -1007,7 +1007,7 @@ mod bpf {
         );
         let (fixture, output) = busy_on(entry, &scratch, 5);
         let finished = Command::new(launcher)
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--output"])
             .arg(&profile)
             .arg("--")
@@ -1073,7 +1073,7 @@ mod bpf {
         let profile = scratch.path().join("frameless.usprof");
         let record = |output: &Path, arguments: &[&std::ffi::OsStr]| {
             let finished = Command::new(&launcher)
-                .arg(env!("CARGO_BIN_EXE_microscope"))
+                .arg(crate::support::microscope_bin())
                 .args(["record", "--output"])
                 .arg(output)
                 .arg("--")
@@ -1117,7 +1117,7 @@ mod bpf {
         let scratch = ScratchDir::new("node-first-bpf");
         let profile = scratch.path().join("first.usprof");
         let finished = Command::new(&launcher)
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--output"])
             .arg(&profile)
             .arg("--")
@@ -1197,7 +1197,7 @@ mod bpf {
         assert_eq!(ready.trim_end(), "ready");
 
         let finished = Command::new(&launcher)
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--attach"])
             .arg(spinning.0.id().to_string())
             .args(["--duration", "5"])
@@ -1254,7 +1254,7 @@ mod bpf {
         };
         let script = format!("{} & {}; wait", run(&outputs[0]), run(&outputs[1]));
         let finished = Command::new(launcher)
-            .arg(env!("CARGO_BIN_EXE_microscope"))
+            .arg(crate::support::microscope_bin())
             .args(["record", "--output"])
             .arg(&profile)
             .args(["--", "sh", "-c", &script])

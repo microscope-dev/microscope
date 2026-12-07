@@ -48,7 +48,7 @@ const addon = require(addonPath);
 const fast = require(fastPath);
 
 
-const BLOCK_MS = 1;
+const BLOCK_MS = 10;
 
 
 const PHASE_MS = 400;
