@@ -819,6 +819,24 @@ impl Profile {
         (count, weight)
     }
 
+    /// Total weight of samples taken strictly before `cutoff_ns` (monotonic ns),
+    /// optionally restricted to one recorded event index.
+    #[must_use]
+    pub fn weight_before(&self, cutoff_ns: i64, event: Option<u32>) -> u64 {
+        let mut weight = 0_u64;
+        for (idx, sample) in self.capture.samples.iter().enumerate() {
+            if let Some(ev) = event
+                && self.capture.sample_events.get(idx).copied().unwrap_or(0) != ev
+            {
+                continue;
+            }
+            if sample.time.get() < cutoff_ns {
+                weight = weight.saturating_add(sample.weight.get());
+            }
+        }
+        weight
+    }
+
     #[doc(hidden)]
     #[must_use]
     pub fn with_settings(&self, settings: &[(&str, &str)]) -> Self {

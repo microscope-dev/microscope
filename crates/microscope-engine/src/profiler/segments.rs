@@ -97,6 +97,97 @@ impl Profile {
             chunks,
         })
     }
+
+    /// Merge multiple independent recordings (such as `--repeat` or
+    /// `--min-duration` runs) into a single aggregate profile, summing additive
+    /// PMU hardware counters and cycle-weighting `TopDown` L1 percentages.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "TopDown L1 cycle-weighted averages need no more precision than f64's"
+    )]
+    pub fn merge_runs(profiles: &[Self]) -> Result<Self, ProfileFileError> {
+        use super::pmu_keys;
+
+        let Some((first, rest)) = profiles.split_first() else {
+            return Err(ProfileFileError::Invalid(
+                "cannot merge zero profiles".to_owned(),
+            ));
+        };
+        if rest.is_empty() {
+            return Ok(first.clone());
+        }
+
+        let mut builder = CaptureBuilder::new();
+        for profile in profiles {
+            builder.absorb(&profile.capture);
+        }
+
+        for key in [
+            pmu_keys::CYCLES,
+            pmu_keys::INSTRUCTIONS,
+            pmu_keys::BRANCHES,
+            pmu_keys::BRANCH_MISSES,
+            pmu_keys::CACHE_REFERENCES,
+            pmu_keys::CACHE_MISSES,
+        ] {
+            let mut sum = 0_u64;
+            let mut found = false;
+            for profile in profiles {
+                if let Some(value) = profile.setting(key).and_then(|v| v.parse::<u64>().ok()) {
+                    sum = sum.saturating_add(value);
+                    found = true;
+                }
+            }
+            if found {
+                builder.setting(key, &sum.to_string());
+            }
+        }
+
+        for key in [
+            pmu_keys::TOPDOWN_RETIRING,
+            pmu_keys::TOPDOWN_BAD_SPECULATION,
+            pmu_keys::TOPDOWN_FRONTEND_BOUND,
+            pmu_keys::TOPDOWN_BACKEND_BOUND,
+            pmu_keys::TOPDOWN_SMT_CONTENTION,
+        ] {
+            let mut weighted = 0.0_f64;
+            let mut total_weight = 0.0_f64;
+            for profile in profiles {
+                let Some(pct) = profile.setting(key).and_then(|v| v.parse::<f64>().ok()) else {
+                    continue;
+                };
+                let weight = profile
+                    .setting(pmu_keys::CYCLES)
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|&c| c > 0)
+                    .unwrap_or_else(|| profile.total_weight().max(1))
+                    as f64;
+                weighted = pct.mul_add(weight, weighted);
+                total_weight += weight;
+            }
+            if total_weight > 0.0 {
+                builder.setting(key, &format!("{:.2}", weighted / total_weight));
+            }
+        }
+
+        if let Some(min_ring) = profiles
+            .iter()
+            .filter_map(|p| {
+                p.setting("ring pages")
+                    .and_then(|v| v.parse::<usize>().ok())
+            })
+            .min()
+        {
+            builder.setting("ring pages", &min_ring.to_string());
+        }
+
+        builder.setting("runs", &profiles.len().to_string());
+
+        let capture = builder.finish_read().map_err(|error| {
+            ProfileFileError::Invalid(format!("the repeated runs do not merge: {error}"))
+        })?;
+        Ok(Self::from_capture(capture))
+    }
 }
 
 #[cfg(test)]
@@ -128,5 +219,35 @@ mod tests {
             matches!(read, Err(ProfileFileError::Invalid(_))),
             "the merged weight overflows"
         );
+    }
+
+    #[test]
+    fn merge_runs_aggregates_samples_pmu_counters_and_weighted_topdown() {
+        use super::super::pmu_keys;
+
+        let make_run = |pid: u32, weight: u64, cycles: u64, insns: u64, ret: &str, ring: &str| {
+            let mut builder = CaptureBuilder::new();
+            let thread = builder.thread(Pid::new(pid), Tid::new(pid), 0);
+            let frame = builder.frame(FrameKind::Native, NONE, 0x100, 0);
+            let stack = builder.stack(&[frame]);
+            builder.sample(thread, 10, weight, stack, NONE);
+            builder.setting(pmu_keys::CYCLES, &cycles.to_string());
+            builder.setting(pmu_keys::INSTRUCTIONS, &insns.to_string());
+            builder.setting(pmu_keys::TOPDOWN_RETIRING, ret);
+            builder.setting("ring pages", ring);
+            Profile::from_capture(builder.finish())
+        };
+
+        let run1 = make_run(10, 1000, 1000, 2000, "20.00", "128");
+        let run2 = make_run(11, 3000, 3000, 9000, "60.00", "64");
+
+        let merged = Profile::merge_runs(&[run1, run2]).expect("merge runs");
+        assert_eq!(merged.samples(), 2);
+        assert_eq!(merged.total_weight(), 4000);
+        assert_eq!(merged.setting("runs"), Some("2"));
+        assert_eq!(merged.setting(pmu_keys::CYCLES), Some("4000"));
+        assert_eq!(merged.setting(pmu_keys::INSTRUCTIONS), Some("11000"));
+        assert_eq!(merged.setting(pmu_keys::TOPDOWN_RETIRING), Some("50.00"));
+        assert_eq!(merged.setting("ring pages"), Some("64"));
     }
 }

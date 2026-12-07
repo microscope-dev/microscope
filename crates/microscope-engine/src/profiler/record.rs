@@ -1428,6 +1428,7 @@ impl Processor {
                         if !name.is_empty() {
                             self.builder.setting("executed", &name);
                         }
+                        self.builder.setting("executed at", &at.to_string());
                     }
                 } else if tid == pid.leader() {
                     let process = self.builder.process(pid, at);

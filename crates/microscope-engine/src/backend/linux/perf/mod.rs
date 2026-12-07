@@ -1753,6 +1753,45 @@ fn into_rings(
     Ok(events)
 }
 
+fn has_cap_ipc_lock() -> bool {
+    const CAP_IPC_LOCK_BIT: u32 = 14;
+    std::fs::read("/proc/self/status")
+        .ok()
+        .and_then(|status| super::proc_status::hex_field(&status, b"CapEff:"))
+        .is_some_and(|eff| eff & (1_u64 << CAP_IPC_LOCK_BIT) != 0)
+}
+
+/// Largest power-of-two per-CPU ring page count expected to fit within the
+/// unprivileged `perf_event_mlock_kb` + `RLIMIT_MEMLOCK` budget, avoiding
+/// repeated `EPERM` open/mmap retry loops on high-core-count machines.
+fn mlock_budget_pages(cpus: usize) -> Option<usize> {
+    if cpus == 0 || nix::unistd::geteuid().is_root() || has_cap_ipc_lock() {
+        return None;
+    }
+    let (soft, _) =
+        nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_MEMLOCK).ok()?;
+    if soft == nix::sys::resource::RLIM_INFINITY {
+        return None;
+    }
+    let kib: usize = std::fs::read_to_string("/proc/sys/kernel/perf_event_mlock_kb")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    let online = online_cpus().ok()?.len().max(cpus);
+    let page = sys::page_size();
+    let total_bytes = kib
+        .saturating_mul(1024)
+        .saturating_mul(online)
+        .saturating_add(usize::try_from(soft).unwrap_or(usize::MAX));
+    let per_cpu_pages = total_bytes / page / cpus;
+    let data_pages = per_cpu_pages.saturating_sub(1);
+    if data_pages == 0 {
+        return Some(1);
+    }
+    Some(1_usize << (usize::BITS - 1 - data_pages.leading_zeros()))
+}
+
 struct Leased {
     pages: usize,
     lease: lease::Lease,
@@ -1761,7 +1800,9 @@ struct Leased {
 impl Leased {
     fn take(options: &EventOptions, cpus: usize) -> Self {
         let fewest = min_pages(options.stack_bytes);
-        let mut pages = options.ring_pages.next_power_of_two().max(fewest);
+        let requested = options.ring_pages.next_power_of_two().max(fewest);
+        let mut pages =
+            mlock_budget_pages(cpus).map_or(requested, |cap| requested.min(cap).max(fewest));
 
         loop {
             let bytes = (pages + 1) * sys::page_size() * cpus;

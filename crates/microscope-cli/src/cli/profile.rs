@@ -89,6 +89,32 @@ impl From<EventArg> for microscope_engine::profiler::ProfileEvent {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EnvVar {
+    key: OsString,
+    value: OsString,
+}
+
+impl std::str::FromStr for EnvVar {
+    type Err = String;
+
+    fn from_str(raw: &str) -> Result<Self, Self::Err> {
+        let Some((key, value)) = raw.split_once('=') else {
+            return Err(format!("{raw:?} must be KEY=VALUE (e.g. --env FOO=bar)"));
+        };
+        if key.is_empty() {
+            return Err("environment variable name before '=' must not be empty".to_owned());
+        }
+        if key.contains('\0') || value.contains('\0') {
+            return Err("environment variable must not contain NUL bytes".to_owned());
+        }
+        Ok(Self {
+            key: OsString::from(key),
+            value: OsString::from(value),
+        })
+    }
+}
+
 const RECORD_EXAMPLES: &str = "\
 Examples:
   microscope record -o out.usprof -- ./program arg1
@@ -302,6 +328,39 @@ pub struct RecordArgs {
     )]
     cpu: Option<CpuList>,
 
+    /// Set environment variable KEY=VALUE on the launched target without
+    /// wrapping it in `/usr/bin/env` (repeatable).
+    #[arg(
+        short = 'E',
+        long = "env",
+        value_name = "KEY=VALUE",
+        conflicts_with = "attach"
+    )]
+    env: Vec<EnvVar>,
+
+    /// Run the launched program N times and merge all runs into one profile.
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = clap::value_parser!(u32).range(1..),
+        conflicts_with_all = ["attach", "continuous", "window", "min_duration"]
+    )]
+    repeat: Option<u32>,
+
+    /// Re-run the launched program until at least DURATION of wall time has
+    /// elapsed, merging all runs into one profile.
+    #[arg(
+        long = "min-duration",
+        value_name = "DURATION",
+        value_parser = positive_duration,
+        conflicts_with_all = ["attach", "continuous", "window", "repeat"]
+    )]
+    min_duration: Option<Duration>,
+
+    /// Print the summary report to standard output immediately after recording.
+    #[arg(long, conflicts_with = "continuous")]
+    report: bool,
+
     /// The program to record and its arguments.
     #[arg(
         last = true,
@@ -370,7 +429,7 @@ pub struct ReportArgs {
 
     /// Show this many functions, call sites of system calls, messages, and
     /// threads that ran zones.
-    #[arg(long, default_value_t = 20)]
+    #[arg(long, visible_alias = "top", default_value_t = 20)]
     limit: usize,
 
     #[command(flatten)]
@@ -592,6 +651,39 @@ pub struct LookArgs {
 }
 
 impl ReportArgs {
+    fn default_for(file: PathBuf) -> Self {
+        Self {
+            file,
+            base: None,
+            focus: None,
+            disassemble: None,
+            base_symbol: None,
+            disassembly_syntax: super::DisassemblySyntax::Intel,
+            syscalls: None,
+            summary: false,
+            tree: false,
+            limit: 20,
+            look: LookArgs {
+                stacks: StacksArg::Code,
+            },
+            waits: false,
+            lines: false,
+            fold_inlines: false,
+            invert: false,
+            min_percent: 1.0,
+            max_depth: None,
+            pid: Vec::new(),
+            tid: Vec::new(),
+            command: None,
+            metric: None,
+            event: None,
+            rewrite_symbol: Vec::new(),
+            format: OutputFormat::Text,
+            json: false,
+            reshapes: Reshapes::default(),
+        }
+    }
+
     const fn granularity(&self) -> Granularity {
         if self.lines {
             Granularity::Line
@@ -847,9 +939,20 @@ fn configured_record_syscalls() -> Result<Option<SyscallLevel>> {
 }
 
 fn syscall_options(args: &RecordArgs, syscalls: &mut SyscallOptions) -> Result<()> {
+    let explicit_syscall_flag = args.syscalls.is_some()
+        || args.syscall_filter.is_some()
+        || args.save_on_slow.is_some()
+        || args.save_on_errno.is_some()
+        || args.print_syscalls
+        || args.syscall_cap.is_some();
+
     if let Some(level) = args.syscalls {
         syscalls.level = level;
         syscalls.asked = true;
+    } else if !args.event.is_empty() && !explicit_syscall_flag {
+        // Explicit `--event` recordings focus on hardware/fault counters rather
+        // than syscall tracing; keep syscalls off unless explicitly requested.
+        syscalls.level = SyscallLevel::Off;
     } else if let Some(level) = configured_record_syscalls()? {
         syscalls.level = if matches!(args.preset, PresetArg::Prod) && level > SyscallLevel::Counts {
             SyscallLevel::Counts
@@ -916,9 +1019,10 @@ fn record(args: &RecordArgs) -> Result<i32> {
         .transpose()?;
     let stop = Arc::new(AtomicBool::new(false));
     let trigger = Arc::new(AtomicBool::new(false));
+    let repeated = args.repeat.is_some_and(|n| n > 1) || args.min_duration.is_some();
 
     handle_signals(
-        attached.is_some().then(|| Arc::clone(&stop)),
+        (attached.is_some() || repeated).then(|| Arc::clone(&stop)),
         Arc::clone(&trigger),
     )?;
 
@@ -974,18 +1078,23 @@ fn record(args: &RecordArgs) -> Result<i32> {
         }),
     };
 
-    let (profile, code) = if let Some(pid) = attached {
+    let (profile, code, run_count) = if let Some(pid) = attached {
         let attachment = microscope_engine::profiler::record_attached(pid, &options, &mut watch)?;
-        (attachment.profile, 0)
+        (attachment.profile, 0, 1)
     } else {
-        let (program, arguments) = (args.command.split_first())
-            .ok_or_else(|| anyhow::anyhow!("profile needs a program to record, or --attach"))?;
-        let mut command = Command::new(program);
-        command.args(arguments);
-        let recording = microscope_engine::profiler::record_watched(command, &options, &mut watch)?;
-        (recording.profile, recording.status.code().unwrap_or(1))
+        record_launched(args, &options, &mut watch, &stop, repeated)?
     };
 
+    write_record_output(args, &profile, continuous, run_count)?;
+    Ok(code)
+}
+
+fn write_record_output(
+    args: &RecordArgs,
+    profile: &Profile,
+    continuous: Option<(&std::path::Path, Duration)>,
+    run_count: u32,
+) -> Result<()> {
     if let Some((directory, keep)) = continuous {
         let path = profile
             .write_segment(directory, keep)
@@ -999,17 +1108,99 @@ fn record(args: &RecordArgs) -> Result<i32> {
         profile
             .write(&args.output)
             .with_context(|| format!("writing {}", args.output.display()))?;
-        eprintln!(
-            "microscope: recorded {} samples to {}",
-            profile.samples(),
-            args.output.display()
-        );
+        if run_count > 1 {
+            eprintln!(
+                "microscope: recorded {} samples across {run_count} runs to {}",
+                profile.samples(),
+                args.output.display()
+            );
+        } else {
+            eprintln!(
+                "microscope: recorded {} samples to {}",
+                profile.samples(),
+                args.output.display()
+            );
+        }
     }
 
-    report_losses(&profile);
-    calls::brief(&profile, &mut std::io::stderr().lock())?;
+    report_losses(profile);
+    calls::brief(profile, &mut std::io::stderr().lock())?;
 
-    Ok(code)
+    if args.report {
+        let mut out = std::io::stdout().lock();
+        let default_args = ReportArgs::default_for(args.output.clone());
+        if profile.symbols_later() {
+            let mut view = profile.clone();
+            symbolize_here(&mut view, &mut out)?;
+            ordinary_report(&view, &default_args, &mut out)?;
+        } else {
+            ordinary_report(profile, &default_args, &mut out)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn record_launched(
+    args: &RecordArgs,
+    options: &RecordOptions,
+    watch: &mut Watch<'_>,
+    stop: &AtomicBool,
+    repeated: bool,
+) -> Result<(Profile, i32, u32)> {
+    let (program, arguments) = (args.command.split_first())
+        .ok_or_else(|| anyhow::anyhow!("profile needs a program to record, or --attach"))?;
+    let build_command = || {
+        let mut command = Command::new(program);
+        command.args(arguments);
+        for var in &args.env {
+            command.env(&var.key, &var.value);
+        }
+        command
+    };
+
+    if !repeated {
+        let recording =
+            microscope_engine::profiler::record_watched(build_command(), options, watch)?;
+        return Ok((recording.profile, recording.status.code().unwrap_or(1), 1));
+    }
+
+    // Defer symbolization until after all iterations are merged so DWARF debug
+    // information is loaded once instead of N times.
+    let mut run_options = options.clone();
+    let defer_symbols = !options.symbols_later;
+    if defer_symbols {
+        run_options.symbols_later = true;
+    }
+
+    let started = std::time::Instant::now();
+    let mut runs = Vec::new();
+    let code = loop {
+        let recording =
+            microscope_engine::profiler::record_watched(build_command(), &run_options, watch)?;
+        let code = recording.status.code().unwrap_or(1);
+        runs.push(recording.profile);
+        if code != 0 || stop.load(Ordering::Relaxed) {
+            break code;
+        }
+        if let Some(target) = args.repeat
+            && runs.len() >= target as usize
+        {
+            break code;
+        }
+        if let Some(min_duration) = args.min_duration
+            && started.elapsed() >= min_duration
+        {
+            break code;
+        }
+    };
+
+    let run_count = u32::try_from(runs.len()).unwrap_or(u32::MAX);
+    let mut profile = Profile::merge_runs(&runs).context("merging repeated runs")?;
+    if defer_symbols {
+        profile.symbolize(&microscope_engine::DebugFileOptions::default());
+    }
+    Ok((profile, code, run_count))
 }
 
 fn save_cut(
@@ -1049,8 +1240,24 @@ fn save_cut(
     }
 }
 
+/// Show ring-shrink warnings only when records were actually lost or when
+/// rings shrank below 64 pages (256 KiB/CPU). Standard unprivileged Linux
+/// hosts cap rings at 128 pages (512 KiB/CPU) under default
+/// `perf_event_mlock_kb`, which is ample when nothing was dropped.
+fn should_show_ring_warning(profile: &Profile) -> bool {
+    if profile.lost_samples() > 0 || profile.lost_records() > 0 {
+        return true;
+    }
+    profile
+        .setting("ring pages")
+        .and_then(|pages| pages.parse::<usize>().ok())
+        .is_none_or(|pages| pages < 64)
+}
+
 fn report_losses(profile: &Profile) {
-    if let Some(warning) = profile.setting("ring warning") {
+    if should_show_ring_warning(profile)
+        && let Some(warning) = profile.setting("ring warning")
+    {
         eprintln!("microscope: {warning}");
     }
     if let Some(dropped) = profile.dropped_samples() {
@@ -1923,6 +2130,19 @@ fn processes(profile: &Profile, limit: usize, out: &mut impl std::io::Write) -> 
     if processes.len() < 2 {
         return Ok(());
     }
+    if profile
+        .setting("runs")
+        .and_then(|r| r.parse::<u32>().ok())
+        .is_some_and(|r| r > 1)
+    {
+        let distinct_commands: std::collections::BTreeSet<_> = processes
+            .keys()
+            .map(|row| profile.command_identity(*row).map(CommandIdentity::text))
+            .collect();
+        if distinct_commands.len() <= 1 {
+            return Ok(());
+        }
+    }
 
     let total: u64 = processes.values().map(|process| process.1).sum();
     let mut rows: Vec<_> = processes.into_iter().collect();
@@ -2120,6 +2340,9 @@ fn disassemble_report(
     }
     if let Some(base) = base.as_ref() {
         pmu_diff_summary(base, profile, args.metric, out)?;
+        if !args.waits {
+            other_shared_events_hint(profile, base, event, out)?;
+        }
     }
     report::write_disassembly(
         symbol,
@@ -2159,6 +2382,9 @@ fn selected_report(
         .flatten();
     if let Some(base) = base.as_ref() {
         pmu_diff_summary(base, profile, args.metric, out)?;
+        if !args.waits {
+            other_shared_events_hint(profile, base, event, out)?;
+        }
     }
     report::write(
         profile,
@@ -2192,45 +2418,85 @@ fn selected_report(
     )
 }
 
-const FEWEST_JUDGED_SAMPLES: usize = 20;
+fn other_shared_events_hint(
+    profile: &Profile,
+    base: &Profile,
+    selected_event: Option<u32>,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let current_events = profile.recorded_events();
+    let base_events = base.recorded_events();
+    let active_name = selected_event
+        .and_then(|idx| current_events.iter().find(|e| e.index == idx))
+        .map(|e| e.name.as_str());
+    let other_shared: Vec<&str> = current_events
+        .iter()
+        .filter(|ev| ev.name != microscope_engine::profiler::IBS_STALLS_EVENT)
+        .filter(|ev| Some(ev.name.as_str()) != active_name)
+        .filter(|ev| base_events.iter().any(|b| b.name == ev.name))
+        .map(|ev| ev.name.as_str())
+        .collect();
+    if !other_shared.is_empty() {
+        writeln!(
+            out,
+            "Other recorded events in both profiles: {} (pass --event <NAME> to diff).",
+            other_shared.join(", ")
+        )?;
+    }
+    Ok(())
+}
+
+const FEWEST_JUDGED_SAMPLES: u64 = 50;
 const LEAST_JUDGED_CPU: u64 = 50_000_000;
 
 #[expect(
     clippy::cast_precision_loss,
     reason = "seconds and percentages need no more precision than f64's"
 )]
-fn coverage(profile: &Profile, unit: &str, lost: u64, out: &mut impl std::io::Write) -> Result<()> {
+fn coverage(
+    profile: &Profile,
+    sample_count: u64,
+    unit: &str,
+    lost: u64,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
     let paused = !profile.gaps().is_empty();
     let total = profile.sampled_cpu();
     let seconds = |value: u64| format!("{:.3} s", value as f64 / 1e9);
     let counted = profile.counted();
-    let judged = profile.samples() >= FEWEST_JUDGED_SAMPLES
+    let is_exact_source = unit == "executions"
+        || (matches!(unit, "page faults" | "minor faults" | "major faults")
+            && profile
+                .setting("source")
+                .is_some_and(|src| src.contains("(every fault)")));
+    if is_exact_source {
+        return Ok(());
+    }
+    let judged = sample_count >= FEWEST_JUDGED_SAMPLES
         && (unit != "nanoseconds" || counted == 0 || counted >= LEAST_JUDGED_CPU);
     if !judged {
         if unit == "nanoseconds" && counted > 0 && counted < LEAST_JUDGED_CPU {
             writeln!(
                 out,
-                "The program ran {} of CPU time, too little to judge the samples' coverage or \
-                 what recording cost.",
-                seconds(counted)
+                "The program ran {} of CPU time ({}); function percentages have high variance. \
+                 Record with --preset max, --repeat N, or --min-duration 1s for tighter estimates.",
+                seconds(counted),
+                plural(sample_count, "sample")
             )?;
-        } else if unit == "nanoseconds" && counted > 0 {
+        } else if unit == "nanoseconds" {
             writeln!(
                 out,
-                "The run took {}, too few to judge coverage or what recording cost.",
-                plural(profile.samples() as u64, "sample")
-            )?;
-            writeln!(
-                out,
-                "A thread is sampled each time it runs a full period on one CPU, so threads \
-                 that move between CPUs or exit early can go unsampled. Try a higher --rate or \
-                 --function SYMBOL --function-period 1."
+                "Only {} collected; function percentages have high variance. Record with \
+                 --preset max, a higher --rate, --repeat N, or --min-duration 1s \
+                 (or --function SYMBOL --function-period 1 for exact calls).",
+                plural(sample_count, "sample")
             )?;
         } else {
             writeln!(
                 out,
-                "{} are too few to judge what recording cost.",
-                plural(profile.samples() as u64, "sample")
+                "Only {} collected; function percentages have high variance. Record with \
+                 --preset max, a smaller --period, --repeat N, or --min-duration 1s.",
+                plural(sample_count, "sample")
             )?;
         }
     } else if unit == "nanoseconds" && counted > total {
@@ -2426,11 +2692,66 @@ const EXEC_WRAPPERS: &[&str] = &[
     "taskset", "env", "numactl", "nice", "ionice", "chrt", "setsid", "nohup", "timeout", "stdbuf",
 ];
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "percentage display needs no more precision than f64's"
+)]
+fn wrapper_exec_hint(
+    profile: &Profile,
+    selected_event: Option<u32>,
+    total: u64,
+    unit: &str,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    if total == 0 || profile.setting("runs").is_some() {
+        return Ok(());
+    }
+    let Some(program) = profile.setting("program") else {
+        return Ok(());
+    };
+    let wrapper = std::path::Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(program);
+    if !EXEC_WRAPPERS.contains(&wrapper) {
+        return Ok(());
+    }
+    let Some(executed) = profile
+        .setting("executed")
+        .filter(|name| !name.is_empty() && *name != wrapper)
+    else {
+        return Ok(());
+    };
+    let Some(exec_at) = profile
+        .setting("executed at")
+        .and_then(|value| value.parse::<i64>().ok())
+    else {
+        return Ok(());
+    };
+    let pre_exec = profile.weight_before(exec_at, selected_event);
+    if pre_exec.saturating_mul(2) <= total {
+        return Ok(());
+    }
+    let pct = pre_exec as f64 * 100.0 / total as f64;
+    let advice = match wrapper {
+        "env" => "; pass environment variables with --env KEY=VALUE instead",
+        "taskset" => "; pin CPUs with --cpu instead",
+        _ => "",
+    };
+    writeln!(
+        out,
+        "Note: {pct:.0}% of recorded {unit} came from the '{wrapper}' wrapper before executing \
+         '{executed}'{advice}."
+    )?;
+    Ok(())
+}
+
 pub(super) fn display_program(profile: &Profile) -> &str {
     let program = profile.setting("program").unwrap_or("the program");
     let base = std::path::Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
         .unwrap_or(program);
     if EXEC_WRAPPERS.contains(&base)
         && let Some(executed) = profile.setting("executed")
@@ -2439,13 +2760,74 @@ pub(super) fn display_program(profile: &Profile) -> &str {
     {
         return executed;
     }
-    program
+    base
 }
 
 #[expect(
     clippy::cast_precision_loss,
     reason = "seconds and percentages need no more precision than f64's"
 )]
+fn write_summary_header(
+    profile: &Profile,
+    sample_count: u64,
+    total: u64,
+    selected_event: Option<u32>,
+    unit: &str,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let program = display_program(profile);
+    let weight = |value: u64| match unit {
+        "nanoseconds" => format!("{:.3} s", value as f64 / 1e9),
+        unit => format!("{} {unit}", report::grouped(u128::from(value))),
+    };
+    let runs_suffix = profile
+        .setting("runs")
+        .and_then(|r| r.parse::<u32>().ok())
+        .filter(|&r| r > 1)
+        .map(|r| format!(" ({r} runs)"))
+        .unwrap_or_default();
+
+    if unit == "executions"
+        && (profile.counted() > 0 || profile.setting("function stacks").is_some())
+    {
+        let calls = profile.counted().saturating_sub(profile.repeats());
+        let bound = if profile.setting("function retries").is_some() && profile.lost_samples() > 0 {
+            "at most "
+        } else {
+            ""
+        };
+        let share = if calls == 0 {
+            0.0
+        } else {
+            sample_count as f64 * 100.0 / calls as f64
+        };
+        writeln!(
+            out,
+            "{program}: {bound}{calls} executions, {sample_count} with stacks ({share:.1}%){runs_suffix}"
+        )?;
+        writeln!(
+            out,
+            "Stacks are sampled; function costs are estimates, not exact call counts."
+        )?;
+    } else if selected_event.is_none()
+        && let Some((raised, kept)) = profile.kept_share()
+    {
+        writeln!(
+            out,
+            "{program}: {kept} of {raised} samples kept, {}{runs_suffix}",
+            weight(total)
+        )?;
+    } else {
+        writeln!(
+            out,
+            "{program}: {sample_count} samples, {}{runs_suffix}",
+            weight(total)
+        )?;
+    }
+
+    Ok(())
+}
+
 fn summary(
     profile: &Profile,
     selected_event: Option<u32>,
@@ -2482,46 +2864,8 @@ fn summary(
             (count, weight, unit)
         },
     );
-    let program = display_program(profile);
     let unit = unit_owned.as_str();
-    let weight = |value: u64| match unit {
-        "nanoseconds" => format!("{:.3} s", value as f64 / 1e9),
-        unit => format!("{} {unit}", report::grouped(u128::from(value))),
-    };
-
-    if unit == "executions"
-        && (profile.counted() > 0 || profile.setting("function stacks").is_some())
-    {
-        let calls = profile.counted().saturating_sub(profile.repeats());
-        let bound = if profile.setting("function retries").is_some() && profile.lost_samples() > 0 {
-            "at most "
-        } else {
-            ""
-        };
-        let share = if calls == 0 {
-            0.0
-        } else {
-            sample_count as f64 * 100.0 / calls as f64
-        };
-        writeln!(
-            out,
-            "{program}: {bound}{calls} executions, {sample_count} with stacks ({share:.1}%)"
-        )?;
-        writeln!(
-            out,
-            "Stacks are sampled; function costs are estimates, not exact call counts."
-        )?;
-    } else if selected_event.is_none()
-        && let Some((raised, kept)) = profile.kept_share()
-    {
-        writeln!(
-            out,
-            "{program}: {kept} of {raised} samples kept, {}",
-            weight(total)
-        )?;
-    } else {
-        writeln!(out, "{program}: {sample_count} samples, {}", weight(total))?;
-    }
+    write_summary_header(profile, sample_count, total, selected_event, unit, out)?;
 
     let lost = profile.lost_samples();
     if let Some(dropped) = profile.dropped_samples() {
@@ -2535,7 +2879,9 @@ fn summary(
             plural(records, "record")
         )?;
     }
-    if let Some(warning) = profile.setting("ring warning") {
+    if should_show_ring_warning(profile)
+        && let Some(warning) = profile.setting("ring warning")
+    {
         writeln!(out, "{warning}.")?;
     }
 
@@ -2543,7 +2889,8 @@ fn summary(
         writeln!(out, "The recording kept {window} it reached.")?;
     }
 
-    coverage(profile, unit, lost, out)?;
+    wrapper_exec_hint(profile, selected_event, total, unit, out)?;
+    coverage(profile, sample_count, unit, lost, out)?;
     pmu_summary(profile, unit, out)?;
     cost(profile, out)?;
     snapshots(profile, out)?;
@@ -3431,5 +3778,53 @@ mod tests {
             "nothing larger to suggest: {most}"
         );
         assert!(most.contains(frame_pointers), "{most}");
+    }
+
+    #[test]
+    fn env_var_parser_validates_key_value_pairs() {
+        let simple: super::EnvVar = "FOO=bar".parse().unwrap();
+        assert_eq!(simple.key, "FOO");
+        assert_eq!(simple.value, "bar");
+
+        let with_equals: super::EnvVar = "FLAGS=a=1,b=2".parse().unwrap();
+        assert_eq!(with_equals.key, "FLAGS");
+        assert_eq!(with_equals.value, "a=1,b=2");
+
+        let empty_val: super::EnvVar = "EMPTY=".parse().unwrap();
+        assert_eq!(empty_val.key, "EMPTY");
+        assert_eq!(empty_val.value, "");
+
+        for bad in ["NOEQUALS", "=missing_key", "", "BAD\0=1", "OK=bad\0"] {
+            assert!(bad.parse::<super::EnvVar>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn display_program_uses_basename_and_unwraps_exec_wrappers() {
+        use microscope_engine::profiler::Profile;
+
+        let base = Profile::of_stacks("nanoseconds", &[]);
+        assert_eq!(super::display_program(&base), "the program");
+
+        let long_path = base.with_settings(&[(
+            "program",
+            "target/x86_64-unknown-linux-gnu/profiling/build/rcore-ops/abc/out/ops_bench-123",
+        )]);
+        assert_eq!(super::display_program(&long_path), "ops_bench-123");
+
+        let wrapped = base.with_settings(&[("program", "/usr/bin/env"), ("executed", "ops_bench")]);
+        assert_eq!(super::display_program(&wrapped), "ops_bench");
+    }
+
+    #[test]
+    fn ring_warning_shown_only_when_dropped_or_below_threshold() {
+        use microscope_engine::profiler::Profile;
+
+        let base = Profile::of_stacks("nanoseconds", &[]);
+        let ample = base.with_settings(&[("ring pages", "128"), ("ring warning", "shrank")]);
+        assert!(!super::should_show_ring_warning(&ample));
+
+        let tight = base.with_settings(&[("ring pages", "32"), ("ring warning", "shrank")]);
+        assert!(super::should_show_ring_warning(&tight));
     }
 }

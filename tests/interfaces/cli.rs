@@ -8199,3 +8199,309 @@ pub extern "C" fn _start() -> ! {
         "expected clean static panic message:\n{nostd_out}"
     );
 }
+
+const UX_ENV_BENCH_SRC: &str = r#"
+#[inline(never)]
+fn hot_spin(iters: u64) -> u64 {
+    let mut acc = 0_u64;
+    for i in 0..iters {
+        acc = acc.wrapping_add(std::hint::black_box(i).wrapping_mul(2654435761));
+    }
+    acc
+}
+
+fn main() {
+    assert_eq!(std::env::var("MICROSCOPE_UX_MODE").as_deref(), Ok("full"));
+    let mut buf = vec![0_u8; 64 * 1024];
+    for i in (0..buf.len()).step_by(4096) {
+        buf[i] = 1;
+    }
+    std::hint::black_box(hot_spin(400_000));
+    std::hint::black_box(&buf);
+}
+"#;
+
+#[test]
+fn record_env_one_shot_report_and_wrapper_exec_hint() {
+    let scratch = support::ScratchDir::new("cli-record-env-wrapper");
+    let env_bin = compile_rust_fixture(&scratch, "ux_env_bench", UX_ENV_BENCH_SRC, &[]);
+
+    let one_shot_path = scratch.path().join("one_shot.usprof");
+    let one_shot = microscope_command()
+        .args([
+            "record",
+            "-E",
+            "MICROSCOPE_UX_MODE=full",
+            "--cpu",
+            "0",
+            "--stack-bytes",
+            "2048",
+            "--event",
+            "page-faults",
+            "--report",
+            "-o",
+        ])
+        .arg(&one_shot_path)
+        .arg("--")
+        .arg(&env_bin)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run record --env --event --report");
+    assert!(
+        one_shot.status.success(),
+        "{}",
+        String::from_utf8_lossy(&one_shot.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&one_shot.stderr);
+    let stdout = String::from_utf8_lossy(&one_shot.stdout);
+    assert!(!stderr.contains("system calls not recorded"), "{stderr}");
+    assert!(stdout.starts_with("ux_env_bench: "), "{stdout}");
+    assert!(!stdout.contains("high variance"), "{stdout}");
+    let profile = microscope::profiler::Profile::read(&one_shot_path)
+        .expect("read one-shot profile")
+        .profile;
+    assert_eq!(profile.setting("syscalls"), Some("off"));
+    assert!(profile.setting("syscalls not recorded").is_none());
+
+    let tiny_static = compile_rust_fixture(
+        &scratch,
+        "ux_tiny_static",
+        r#"
+#![no_std]
+#![no_main]
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop {} }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rust_eh_personality() {}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn _start() -> ! {
+    unsafe {
+        core::arch::asm!("syscall", in("rax") 231usize, in("rdi") 0usize, options(noreturn));
+    }
+}
+"#,
+        &[
+            "--edition=2024",
+            "-C",
+            "panic=abort",
+            "-C",
+            "relocation-model=static",
+            "-C",
+            "link-arg=-nostartfiles",
+            "-C",
+            "link-arg=-static",
+        ],
+    );
+    let wrapped_path = scratch.path().join("wrapped.usprof");
+    let wrapped = microscope_command()
+        .args([
+            "record",
+            "--cpu",
+            "0",
+            "--stack-bytes",
+            "2048",
+            "--event",
+            "page-faults",
+            "-o",
+        ])
+        .arg(&wrapped_path)
+        .args(["--", "/usr/bin/env", "MICROSCOPE_UX_MODE=full"])
+        .arg(&tiny_static)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run wrapped record");
+    assert!(wrapped.status.success());
+    let wrapped_report = assert_success(microscope(&["report", &wrapped_path.to_string_lossy()]));
+    assert!(
+        wrapped_report.contains("came from the 'env' wrapper")
+            && wrapped_report.contains("--env KEY=VALUE"),
+        "{wrapped_report}"
+    );
+}
+
+#[test]
+fn record_repeat_and_min_duration_aggregate_runs() {
+    let scratch = support::ScratchDir::new("cli-record-repeat");
+    let env_bin = compile_rust_fixture(&scratch, "ux_repeat_bench", UX_ENV_BENCH_SRC, &[]);
+
+    let single_path = scratch.path().join("single.usprof");
+    let single = microscope_command()
+        .args([
+            "record",
+            "-E",
+            "MICROSCOPE_UX_MODE=full",
+            "--cpu",
+            "0",
+            "--stack-bytes",
+            "2048",
+            "--event",
+            "page-faults",
+            "-o",
+        ])
+        .arg(&single_path)
+        .arg("--")
+        .arg(&env_bin)
+        .stdin(Stdio::null())
+        .output()
+        .expect("single run");
+    assert!(single.status.success());
+    let single_profile = microscope::profiler::Profile::read(&single_path)
+        .expect("read single")
+        .profile;
+    let single_total = single_profile.samples() as u64 + single_profile.lost_samples();
+
+    let repeat_path = scratch.path().join("repeat.usprof");
+    let repeat_run = microscope_command()
+        .args([
+            "record",
+            "-E",
+            "MICROSCOPE_UX_MODE=full",
+            "--cpu",
+            "0",
+            "--stack-bytes",
+            "2048",
+            "--event",
+            "page-faults",
+            "--repeat",
+            "3",
+            "-o",
+        ])
+        .arg(&repeat_path)
+        .arg("--")
+        .arg(&env_bin)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run --repeat 3");
+    assert!(repeat_run.status.success());
+    let repeat_stderr = String::from_utf8_lossy(&repeat_run.stderr);
+    assert!(repeat_stderr.contains("across 3 runs"), "{repeat_stderr}");
+    let repeat_profile = microscope::profiler::Profile::read(&repeat_path)
+        .expect("read repeat")
+        .profile;
+    assert_eq!(repeat_profile.setting("runs"), Some("3"));
+    let repeat_total = repeat_profile.samples() as u64 + repeat_profile.lost_samples();
+    assert!(
+        repeat_total >= single_total * 2,
+        "repeat should aggregate samples: {repeat_total} vs {single_total}"
+    );
+    let repeat_report = assert_success(microscope(&["report", &repeat_path.to_string_lossy()]));
+    assert!(repeat_report.contains("(3 runs)"), "{repeat_report}");
+    assert!(!repeat_report.contains("\nProcesses:\n"), "{repeat_report}");
+
+    let min_dur_path = scratch.path().join("min_dur.usprof");
+    let min_dur = microscope_command()
+        .args([
+            "record",
+            "--cpu",
+            "0",
+            "--stack-bytes",
+            "2048",
+            "--symbols",
+            "later",
+            "--event",
+            "page-faults",
+            "--min-duration",
+            "1s",
+            "-o",
+        ])
+        .arg(&min_dur_path)
+        .args(["--", "/bin/true"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run --min-duration");
+    assert!(min_dur.status.success());
+    let runs: u32 = microscope::profiler::Profile::read(&min_dur_path)
+        .expect("read min-duration")
+        .profile
+        .setting("runs")
+        .and_then(|r| r.parse().ok())
+        .unwrap_or(1);
+    assert!(runs >= 2, "expected multiple runs, got {runs}");
+}
+
+#[test]
+fn record_quiet_rings_low_sample_guidance_and_multi_event_diff_hint() {
+    let scratch = support::ScratchDir::new("cli-report-polish");
+    let env_bin = compile_rust_fixture(&scratch, "ux_diff_bench", UX_ENV_BENCH_SRC, &[]);
+
+    let low_path = scratch.path().join("low.usprof");
+    let low_run = microscope_command()
+        .args(["record", "--cpu", "0", "--syscalls", "off", "-o"])
+        .arg(&low_path)
+        .args(["--", "/bin/true"])
+        .stdin(Stdio::null())
+        .output()
+        .expect("run low-sample record");
+    assert!(low_run.status.success());
+    let low_report = assert_success(microscope(&["report", &low_path.to_string_lossy()]));
+    assert!(
+        low_report.contains("high variance") && low_report.contains("--min-duration"),
+        "{low_report}"
+    );
+
+    let ample_ring_path = scratch.path().join("ample_ring.usprof");
+    microscope::profiler::Profile::of_stacks("nanoseconds", &[])
+        .with_settings(&[
+            ("ring pages", "128"),
+            ("ring warning", "perf rings shrank from 1024 to 128 pages"),
+        ])
+        .write(&ample_ring_path)
+        .expect("write ample ring profile");
+    let ample_report = assert_success(microscope(&["report", &ample_ring_path.to_string_lossy()]));
+    assert!(
+        !ample_report.contains("perf rings shrank"),
+        "{ample_report}"
+    );
+
+    let tight_ring_path = scratch.path().join("tight_ring.usprof");
+    microscope::profiler::Profile::of_stacks("nanoseconds", &[])
+        .with_settings(&[
+            ("ring pages", "32"),
+            ("ring warning", "perf rings shrank from 128 to 32 pages"),
+        ])
+        .write(&tight_ring_path)
+        .expect("write tight ring profile");
+    let tight_report = assert_success(microscope(&["report", &tight_ring_path.to_string_lossy()]));
+    assert!(tight_report.contains("perf rings shrank"), "{tight_report}");
+
+    let multi_a = scratch.path().join("multi_a.usprof");
+    let multi_b = scratch.path().join("multi_b.usprof");
+    for path in [&multi_a, &multi_b] {
+        let out = microscope_command()
+            .args([
+                "record",
+                "-E",
+                "MICROSCOPE_UX_MODE=full",
+                "--cpu",
+                "0",
+                "--stack-bytes",
+                "2048",
+                "--event",
+                "cpu-clock,page-faults",
+                "-o",
+            ])
+            .arg(path)
+            .arg("--")
+            .arg(&env_bin)
+            .stdin(Stdio::null())
+            .output()
+            .expect("record multi-event");
+        assert!(out.status.success());
+    }
+    let diff_report = assert_success(microscope(&[
+        "report",
+        "--top",
+        "5",
+        "--base",
+        &multi_a.to_string_lossy(),
+        &multi_b.to_string_lossy(),
+    ]));
+    assert!(
+        diff_report.contains("Other recorded events in both profiles: page-faults")
+            && diff_report.contains("--event <NAME>"),
+        "{diff_report}"
+    );
+}
