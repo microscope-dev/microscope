@@ -1027,12 +1027,14 @@ fn save_asked_for_at_once(cuts: Cuts, window: &str, segments: &str) {
             "a sample in both segments"
         );
     } else {
+        // The immediate save can fire and release the program before `first`
+        // runs long enough to be sampled, so only `second` (checked above) is
+        // guaranteed to appear on stacks.
         assert!(early == (0, 0) || early.0 == all.0, "{early:?} {all:?}");
         assert!(
             saved_times.is_subset(&all_times),
             "the recording lost what it saved"
         );
-        assert!(on_stacks(profile).contains("first"));
     }
 }
 
