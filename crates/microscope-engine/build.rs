@@ -27,6 +27,7 @@ fn bpf_programs(manifest: &Path, out: &Path) {
     let mut flags: Vec<OsString> = [
         "-target",
         "bpf",
+        "-mcpu=v3",
         "-O2",
         "-g",
         "-Wall",
