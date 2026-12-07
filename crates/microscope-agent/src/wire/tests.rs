@@ -6,41 +6,17 @@ use super::{
     EnrollKey, EnrollKeyError, KeyAlg, KeyPair, PollResponse, Server, ServerError, signed_message,
 };
 
-const RFC_8032_SEED: [u8; 32] = [
-    0x9d, 0x61, 0xb1, 0x9d, 0xef, 0xfd, 0x5a, 0x60, 0xba, 0x84, 0x4a, 0xf4, 0x92, 0xec, 0x2c, 0xc4,
-    0x44, 0x49, 0xc5, 0x69, 0x7b, 0x32, 0x69, 0x19, 0x70, 0x3b, 0xac, 0x03, 0x1c, 0xae, 0x7f, 0x60,
-];
-
 #[test]
 fn requests_are_signed_exactly_as_services_checks_them() {
     let message = signed_message(
-        KeyAlg::Ed25519,
+        KeyAlg::Ed25519MlDsa65,
         "https://microscope.dev",
         "/api/agent/v1/refresh",
         b"{\"agent_id\":7}",
     );
     assert_eq!(
         message,
-        b"ed25519\0microscope agent request v1\0https://microscope.dev\0POST /api/agent/v1/refresh\0{\"agent_id\":7}"
-    );
-
-    let pair = KeyPair::from_seed(RFC_8032_SEED).unwrap();
-    assert_eq!(
-        pair.signature_header(
-            "https://microscope.dev",
-            "/api/agent/v1/refresh",
-            b"{\"agent_id\":7}"
-        )
-        .unwrap(),
-        "ed25519 1xIJHJa5encBZVch8wC_T17sIx6wE6B_3LIGNKYPyapvuwki6qrp8JEMdZ4RFhi7pYyF0KKWExG_b0PYUHS0Cg"
-    );
-    assert_eq!(
-        pair.public_key().fingerprint(),
-        "SHA256:QDAjKeQfPMdlxEbMOQLsdwVuNewLif//OD7UUhTXxbA"
-    );
-    assert_eq!(
-        serde_json::to_value(pair.public_key()).unwrap(),
-        serde_json::json!({ "alg": "ed25519", "key": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" })
+        b"ed25519+ml-dsa-65\0microscope agent request v1\0https://microscope.dev\0POST /api/agent/v1/refresh\0{\"agent_id\":7}"
     );
 }
 
@@ -85,6 +61,9 @@ fn hybrid_ed25519_ml_dsa_65_keys_encode_sign_and_verify() {
     assert_eq!(decoded.alg(), KeyAlg::Ed25519MlDsa65);
     assert_eq!(decoded.public_key(), pubkey);
     assert_eq!(decoded.seed(), pair.seed());
+    assert!(
+        KeyPair::decode(&format!("ed25519 {}\n", URL_SAFE_NO_PAD.encode([1_u8; 32]))).is_none()
+    );
 }
 
 #[test]
@@ -212,16 +191,8 @@ impl PartialEq for super::KeyPair {
 
 proptest! {
     #[test]
-    fn a_stored_key_reads_back_as_the_same_key(seed in any::<[u8; 32]>()) {
-        let pair = KeyPair::from_seed(seed).unwrap();
-        let read = KeyPair::decode(&pair.encode()).unwrap();
-        prop_assert_eq!(read.public_key().fingerprint(), pair.public_key().fingerprint());
-        prop_assert!(read == pair);
-    }
-
-    #[test]
     fn a_stored_hybrid_key_reads_back_as_the_same_key(seed in any::<[u8; 64]>()) {
-        let pair = KeyPair::from_hybrid_seed(seed).unwrap();
+        let pair = KeyPair::from_seed(seed).unwrap();
         let read = KeyPair::decode(&pair.encode()).unwrap();
         prop_assert_eq!(read.public_key().fingerprint(), pair.public_key().fingerprint());
         prop_assert!(read == pair);

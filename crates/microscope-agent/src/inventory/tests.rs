@@ -68,7 +68,7 @@ fn the_inventory_has_the_shape_services_reads() {
 
     assert_eq!(value["hostname"], "ip-10-0-3-17.us-west-2.compute.internal");
     assert_eq!(value["agent_version"], AGENT_VERSION);
-    assert_eq!(value["key_algs"], json!(["ed25519+ml-dsa-65", "ed25519"]));
+    assert_eq!(value["key_algs"], json!(["ed25519+ml-dsa-65"]));
     assert_eq!(
         value["tags"],
         json!({ "environment": "prod", "team": "payments" })

@@ -34,14 +34,12 @@ pub const SYMBOL_PROJECT_ID_HEADER: &str = "x-microscope-symbol-project-id";
 pub const SYMBOL_SERVICE_HEADER: &str = "x-microscope-symbol-service";
 
 const CONTEXT: &[u8] = b"microscope agent request v1";
-const ED25519: &str = "ed25519";
 const ED25519_ML_DSA_65: &str = "ed25519+ml-dsa-65";
 const ED25519_SEED_LEN: usize = 32;
 const HYBRID_SEED_LEN: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyAlg {
-    Ed25519,
     Ed25519MlDsa65,
 }
 
@@ -49,7 +47,6 @@ impl KeyAlg {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Ed25519 => ED25519,
             Self::Ed25519MlDsa65 => ED25519_ML_DSA_65,
         }
     }
@@ -57,7 +54,6 @@ impl KeyAlg {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         match text {
-            ED25519 => Some(Self::Ed25519),
             ED25519_ML_DSA_65 => Some(Self::Ed25519MlDsa65),
             _ => None,
         }
@@ -94,20 +90,10 @@ pub fn signed_message(alg: KeyAlg, origin: &str, path: &str, body: &[u8]) -> Vec
     message
 }
 
-enum KeyPairInner {
-    Ed25519 {
-        seed: [u8; ED25519_SEED_LEN],
-        pair: Ed25519KeyPair,
-    },
-    Ed25519MlDsa65 {
-        seed: [u8; HYBRID_SEED_LEN],
-        ed25519: Ed25519KeyPair,
-        ml_dsa: PqdsaKeyPair,
-    },
-}
-
 pub struct KeyPair {
-    inner: KeyPairInner,
+    seed: [u8; HYBRID_SEED_LEN],
+    ed25519: Ed25519KeyPair,
+    ml_dsa: PqdsaKeyPair,
 }
 
 impl KeyPair {
@@ -117,16 +103,10 @@ impl KeyPair {
 
     pub fn generate_alg(alg: KeyAlg) -> anyhow::Result<Self> {
         match alg {
-            KeyAlg::Ed25519 => {
-                let mut seed = [0; ED25519_SEED_LEN];
-                getrandom::fill(&mut seed)?;
-                Self::from_seed(seed)
-                    .ok_or_else(|| anyhow::anyhow!("aws-lc-rs refused a random Ed25519 seed"))
-            }
             KeyAlg::Ed25519MlDsa65 => {
                 let mut seed = [0; HYBRID_SEED_LEN];
                 getrandom::fill(&mut seed)?;
-                Self::from_hybrid_seed(seed).ok_or_else(|| {
+                Self::from_seed(seed).ok_or_else(|| {
                     anyhow::anyhow!("aws-lc-rs refused a random Ed25519+ML-DSA-65 seed")
                 })
             }
@@ -134,63 +114,37 @@ impl KeyPair {
     }
 
     #[must_use]
-    pub fn from_seed(seed: [u8; ED25519_SEED_LEN]) -> Option<Self> {
-        let pair = Ed25519KeyPair::from_seed_unchecked(&seed).ok()?;
-        Some(Self {
-            inner: KeyPairInner::Ed25519 { seed, pair },
-        })
-    }
-
-    #[must_use]
-    pub fn from_hybrid_seed(seed: [u8; HYBRID_SEED_LEN]) -> Option<Self> {
+    pub fn from_seed(seed: [u8; HYBRID_SEED_LEN]) -> Option<Self> {
         let (ed_seed, ml_seed) = seed.split_at(ED25519_SEED_LEN);
         let ed25519 = Ed25519KeyPair::from_seed_unchecked(ed_seed).ok()?;
         let ml_dsa = PqdsaKeyPair::from_seed(&ML_DSA_65_SIGNING, ml_seed).ok()?;
         Some(Self {
-            inner: KeyPairInner::Ed25519MlDsa65 {
-                seed,
-                ed25519,
-                ml_dsa,
-            },
+            seed,
+            ed25519,
+            ml_dsa,
         })
     }
 
     #[must_use]
     pub const fn alg(&self) -> KeyAlg {
-        match self.inner {
-            KeyPairInner::Ed25519 { .. } => KeyAlg::Ed25519,
-            KeyPairInner::Ed25519MlDsa65 { .. } => KeyAlg::Ed25519MlDsa65,
-        }
+        KeyAlg::Ed25519MlDsa65
     }
 
     #[must_use]
-    pub const fn seed(&self) -> &[u8] {
-        match &self.inner {
-            KeyPairInner::Ed25519 { seed, .. } => seed,
-            KeyPairInner::Ed25519MlDsa65 { seed, .. } => seed,
-        }
+    pub const fn seed(&self) -> &[u8; HYBRID_SEED_LEN] {
+        &self.seed
     }
 
     #[must_use]
     pub fn public_key(&self) -> PublicKey {
-        match &self.inner {
-            KeyPairInner::Ed25519 { pair, .. } => PublicKey {
-                alg: KeyAlg::Ed25519,
-                bytes: pair.public_key().as_ref().to_vec(),
-            },
-            KeyPairInner::Ed25519MlDsa65 {
-                ed25519, ml_dsa, ..
-            } => {
-                let ed_pub = ed25519.public_key();
-                let ml_pub = ml_dsa.public_key();
-                let mut bytes = Vec::with_capacity(ed_pub.as_ref().len() + ml_pub.as_ref().len());
-                bytes.extend_from_slice(ed_pub.as_ref());
-                bytes.extend_from_slice(ml_pub.as_ref());
-                PublicKey {
-                    alg: KeyAlg::Ed25519MlDsa65,
-                    bytes,
-                }
-            }
+        let ed_pub = self.ed25519.public_key();
+        let ml_pub = self.ml_dsa.public_key();
+        let mut bytes = Vec::with_capacity(ed_pub.as_ref().len() + ml_pub.as_ref().len());
+        bytes.extend_from_slice(ed_pub.as_ref());
+        bytes.extend_from_slice(ml_pub.as_ref());
+        PublicKey {
+            alg: self.alg(),
+            bytes,
         }
     }
 
@@ -202,34 +156,21 @@ impl KeyPair {
     ) -> anyhow::Result<String> {
         let alg = self.alg();
         let message = signed_message(alg, origin, path, body);
-        match &self.inner {
-            KeyPairInner::Ed25519 { pair, .. } => {
-                let signature = pair.sign(&message);
-                Ok(format!(
-                    "{} {}",
-                    alg.as_str(),
-                    URL_SAFE_NO_PAD.encode(signature.as_ref())
-                ))
-            }
-            KeyPairInner::Ed25519MlDsa65 {
-                ed25519, ml_dsa, ..
-            } => {
-                let ed_sig = ed25519.sign(&message);
-                let mut ml_sig = vec![0_u8; ML_DSA_65_SIGNING.signature_len()];
-                let ml_len = ml_dsa
-                    .sign(&message, &mut ml_sig)
-                    .map_err(|_| anyhow::anyhow!("ML-DSA-65 signing failed"))?;
-                ml_sig.truncate(ml_len);
-                let mut combined = Vec::with_capacity(ed_sig.as_ref().len() + ml_sig.len());
-                combined.extend_from_slice(ed_sig.as_ref());
-                combined.extend_from_slice(&ml_sig);
-                Ok(format!(
-                    "{} {}",
-                    alg.as_str(),
-                    URL_SAFE_NO_PAD.encode(&combined)
-                ))
-            }
-        }
+        let ed_sig = self.ed25519.sign(&message);
+        let mut ml_sig = vec![0_u8; ML_DSA_65_SIGNING.signature_len()];
+        let ml_len = self
+            .ml_dsa
+            .sign(&message, &mut ml_sig)
+            .map_err(|_| anyhow::anyhow!("ML-DSA-65 signing failed"))?;
+        ml_sig.truncate(ml_len);
+        let mut combined = Vec::with_capacity(ed_sig.as_ref().len() + ml_sig.len());
+        combined.extend_from_slice(ed_sig.as_ref());
+        combined.extend_from_slice(&ml_sig);
+        Ok(format!(
+            "{} {}",
+            alg.as_str(),
+            URL_SAFE_NO_PAD.encode(&combined)
+        ))
     }
 
     #[must_use]
@@ -237,19 +178,16 @@ impl KeyPair {
         format!(
             "{} {}\n",
             self.alg().as_str(),
-            URL_SAFE_NO_PAD.encode(self.seed())
+            URL_SAFE_NO_PAD.encode(self.seed)
         )
     }
 
     #[must_use]
     pub fn decode(text: &str) -> Option<Self> {
         let (alg, encoded) = text.trim_end_matches('\n').split_once(' ')?;
-        let alg = KeyAlg::parse(alg)?;
+        let KeyAlg::Ed25519MlDsa65 = KeyAlg::parse(alg)?;
         let seed = URL_SAFE_NO_PAD.decode(encoded).ok()?;
-        match alg {
-            KeyAlg::Ed25519 => Self::from_seed(seed.try_into().ok()?),
-            KeyAlg::Ed25519MlDsa65 => Self::from_hybrid_seed(seed.try_into().ok()?),
-        }
+        Self::from_seed(seed.try_into().ok()?)
     }
 }
 

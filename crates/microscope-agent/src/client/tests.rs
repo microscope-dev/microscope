@@ -71,9 +71,6 @@ fn verify_header(
     };
     let msg = signed_message(alg, origin, path, body);
     match alg {
-        KeyAlg::Ed25519 => UnparsedPublicKey::new(&ED25519, public_key.bytes())
-            .verify(&msg, &signature)
-            .is_ok(),
         KeyAlg::Ed25519MlDsa65 => {
             if public_key.bytes().len() != 32 + 1952 || signature.len() != 64 + 3309 {
                 return false;
@@ -207,7 +204,7 @@ fn sent_times(fake: &Fake) -> Vec<i64> {
 }
 
 fn pair() -> KeyPair {
-    KeyPair::from_hybrid_seed([9; 64]).unwrap()
+    KeyPair::from_seed([9; 64]).unwrap()
 }
 
 fn public(pair: &KeyPair) -> PublicKey {
@@ -460,8 +457,8 @@ fn a_ca_file_must_hold_certificates() {
 
 #[test]
 fn rekey_sends_dual_signed_request() {
-    let old = KeyPair::from_seed([5; 32]).unwrap();
-    let new = KeyPair::from_hybrid_seed([6; 64]).unwrap();
+    let old = KeyPair::from_seed([5; 64]).unwrap();
+    let new = KeyPair::from_seed([6; 64]).unwrap();
     let fake = fake_with_new_key(&public(&old), Some(&public(&new)), vec![token(7)]);
     let mut client = client(&fake);
 

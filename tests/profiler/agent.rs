@@ -19,7 +19,7 @@ use axum::{
     routing::post,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use microscope::agent::wire::{KeyAlg, KeyPair, signed_message};
+use microscope::agent::wire::{KeyAlg, signed_message};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -77,9 +77,6 @@ fn verified_header(
     };
     let msg = signed_message(alg, origin, path, body);
     match alg {
-        KeyAlg::Ed25519 => UnparsedPublicKey::new(&ED25519, key)
-            .verify(&msg, &signature)
-            .is_ok(),
         KeyAlg::Ed25519MlDsa65 => {
             key.len() == 32 + 1952
                 && signature.len() == 64 + 3309
@@ -424,7 +421,7 @@ fn an_agent_enrolls_refreshes_and_says_goodbye_on_sigterm() {
     );
     assert_eq!(
         enroll.body["inventory"]["key_algs"],
-        json!(["ed25519+ml-dsa-65", "ed25519"])
+        json!(["ed25519+ml-dsa-65"])
     );
     assert_eq!(enroll.body["public_key"]["alg"], "ed25519+ml-dsa-65");
     assert_eq!(enroll.body.get("previous"), None);
@@ -601,52 +598,30 @@ fn a_host_clock_hours_off_is_corrected_from_the_server() {
 }
 
 #[test]
-fn an_ed25519_agent_upgrades_to_hybrid_pq_key_when_told_to_rekey() {
+fn a_legacy_ed25519_key_file_is_replaced_with_a_hybrid_pq_key() {
     let server = Server::start();
-    let scratch = support::ScratchDir::new("agent-rekey");
+    let scratch = support::ScratchDir::new("agent-legacy-key");
     let state = scratch.path().join("state");
     std::fs::create_dir_all(&state).unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-    let old_key = KeyPair::from_seed([11; 32]).unwrap();
-    std::fs::write(state.join("key"), old_key.encode()).unwrap();
+    std::fs::write(
+        state.join("key"),
+        format!("ed25519 {}\n", URL_SAFE_NO_PAD.encode([11_u8; 32])),
+    )
+    .unwrap();
     std::fs::set_permissions(state.join("key"), std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(
         state.join("agent.json"),
         json!({ "agent_id": 1, "server": server.fake.origin }).to_string(),
     )
     .unwrap();
-    server
-        .fake
-        .books
-        .lock()
-        .unwrap()
-        .keys
-        .insert(1, (KeyAlg::Ed25519, old_key.public_key().bytes().to_vec()));
-    server.answer_next(
-        "/api/agent/v1/refresh",
-        StatusCode::OK,
-        json!({
-            "agent_id": 1,
-            "token": "msa1.1",
-            "expires_in": 900,
-            "refresh_after": 1,
-            "rekey": "ed25519+ml-dsa-65"
-        }),
-    );
 
     let agent = start(&scratch, &server.enroll(KEY));
-    let first_refresh = server.next("/api/agent/v1/refresh");
-    assert!(first_refresh.verified, "{first_refresh:?}");
+    let enrolled = server.next("/api/agent/v1/enroll");
+    assert!(enrolled.verified, "{enrolled:?}");
+    assert_eq!(enrolled.body["public_key"]["alg"], "ed25519+ml-dsa-65");
 
-    let rekey = server.next("/api/agent/v1/rekey");
-    assert!(rekey.verified, "{rekey:?}");
-    assert_eq!(rekey.body["agent_id"], 1);
-    assert_eq!(rekey.body["new_key"]["alg"], "ed25519+ml-dsa-65");
-
-    let next_refresh = server.next("/api/agent/v1/refresh");
-    assert!(next_refresh.verified, "{next_refresh:?}");
-    assert!(!state.join("key.next").exists());
     let stored = std::fs::read_to_string(state.join("key")).unwrap();
     assert!(stored.starts_with("ed25519+ml-dsa-65 "), "{stored}");
 

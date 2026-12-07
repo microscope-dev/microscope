@@ -15,7 +15,7 @@ fn a_key_is_kept_private_and_reads_back() {
     assert_eq!(mode(&dir), 0o700);
     assert!(matches!(store.key().unwrap(), Stored::Missing));
 
-    let key = KeyPair::from_hybrid_seed([7; 64]).unwrap();
+    let key = KeyPair::from_seed([7; 64]).unwrap();
     store.save_key(&key).unwrap();
     assert_eq!(mode(&dir.join("key")), 0o600);
     let Stored::Found(read) = store.key().unwrap() else {
@@ -25,7 +25,7 @@ fn a_key_is_kept_private_and_reads_back() {
     assert_eq!(read.seed(), key.seed());
     assert!(!dir.join(".key.new").exists());
 
-    let next = KeyPair::from_hybrid_seed([8; 64]).unwrap();
+    let next = KeyPair::from_seed([8; 64]).unwrap();
     store.save_next_key(&next).unwrap();
     assert_eq!(mode(&dir.join("key.next")), 0o600);
     let Stored::Found(read_next) = store.next_key().unwrap() else {
