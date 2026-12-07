@@ -13,8 +13,10 @@ import {
 import { getJson, isRecord } from "../api";
 import { useSession } from "../shell/account";
 import { Button } from "../ui/Button";
+import { aria } from "../ui/focus";
 import { LoadingState } from "../ui/States";
 import { toast } from "../ui/Toast";
+import { startSsoWithInvite } from "./api";
 import { ChallengeStep } from "./Challenge";
 import { errorMessage } from "./errors";
 import { AuthCard, Field, FormError, formValues, Message, Submit, useAction } from "./forms";
@@ -77,6 +79,18 @@ export function Sso() {
   }
   const [key, setKey] = createSignal<string | null>(fromLink ?? rememberedKey());
   const [org, setOrg] = createSignal<string | null>(null);
+  const [inviteCode, setInviteCode] = createSignal("");
+
+  const proceed = useAction(async () => {
+    const startPath = `/api/sso/saml/${key() ?? ""}/start`;
+    const code = inviteCode().trim();
+    if (features.inviteOnly && code) {
+      const url = await startSsoWithInvite(startPath, code);
+      goToProvider(url, next());
+    } else {
+      goToProvider(startPath, next());
+    }
+  });
 
   const find = useAction(async (candidate: string | null) => {
     setOrg(null);
@@ -115,9 +129,22 @@ export function Sso() {
             {(name) => (
               <>
                 <p class={styles.note}>Sign in through {name()}'s identity provider.</p>
+                <Show when={features.inviteOnly}>
+                  <Field
+                    label="Invite code (new accounts only)"
+                    name="invite_code"
+                    value={inviteCode()}
+                    onInput={setInviteCode}
+                    placeholder="XXXX-XXXX-XXXX"
+                    hint="Leave blank if you already have a Microscope account."
+                    required={false}
+                  />
+                </Show>
+                <FormError error={proceed.error()} />
                 <Button
                   variant="primary"
-                  onClick={() => goToProvider(`/api/sso/saml/${key() ?? ""}/start`, next())}
+                  aria-disabled={aria(proceed.busy())}
+                  onClick={() => void proceed.start()}
                 >
                   Continue to {name()}
                 </Button>
@@ -128,6 +155,7 @@ export function Sso() {
                     rememberKey(null);
                     setKey(null);
                     setOrg(null);
+                    setInviteCode("");
                   }}
                 >
                   Use another organization
@@ -223,9 +251,10 @@ export function SignedIn() {
   );
 
   const signInAgain = () => (
-    <a class={styles.inline} href={withNext("/app/login", next())}>
-      Back to sign in
-    </a>
+    <p class={styles.links}>
+      <a href={withNext("/app/login", next())}>Back to sign in</a>
+      <a href={withNext("/app/signup", next())}>Create an account</a>
+    </p>
   );
 
   return (

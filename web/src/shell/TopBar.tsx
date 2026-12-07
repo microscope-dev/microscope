@@ -80,6 +80,16 @@ export function TopBar(props: TopBarProps) {
         ? [
             { kind: "item", id: "account", label: "Account", run: () => go("/app/account") },
             { kind: "item", id: "orgs", label: "Organizations", run: () => go("/app/orgs") },
+            ...(props.account.superAdmin
+              ? [
+                  {
+                    kind: "item" as const,
+                    id: "admin",
+                    label: "Admin",
+                    run: () => go("/app/admin"),
+                  },
+                ]
+              : []),
             { kind: "item", id: "sign-out", label: "Sign out", run: props.onSignOut },
             { kind: "separator", id: "account-separator" },
           ]

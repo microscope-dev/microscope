@@ -118,6 +118,13 @@ export function Drawer(props: DrawerProps) {
                     Organizations
                   </a>
                 </li>
+                <Show when={props.account?.superAdmin}>
+                  <li>
+                    <a href="/app/admin" class={styles.row}>
+                      Admin
+                    </a>
+                  </li>
+                </Show>
                 <li>
                   <button
                     type="button"

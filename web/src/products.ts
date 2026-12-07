@@ -1,4 +1,5 @@
 import { accountProduct } from "./account/product";
+import { adminProduct } from "./admin/product";
 import { debuggerProduct } from "./debugger/product";
 import { homeProduct } from "./home/product";
 import { machinesProduct } from "./machines/product";
@@ -15,6 +16,7 @@ export const PRODUCTS: readonly Product[] = [
   machinesProduct,
   orgsProduct,
   accountProduct,
+  adminProduct,
   metricsProduct,
   logsProduct,
   tracesProduct,

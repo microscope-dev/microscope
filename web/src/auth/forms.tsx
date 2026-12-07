@@ -24,6 +24,8 @@ export interface FieldProps {
   autocomplete?: string;
   hint?: string;
   value?: string;
+  placeholder?: string;
+  onInput?: (value: string) => void;
   required?: boolean;
   minLength?: number;
   maxLength?: number;
@@ -55,6 +57,8 @@ export function Field(props: FieldProps) {
         type={props.type ?? "text"}
         autocomplete={props.autocomplete ?? "off"}
         value={props.value ?? ""}
+        placeholder={props.placeholder}
+        onInput={props.onInput ? (event) => props.onInput?.(event.currentTarget.value) : undefined}
         required={props.required ?? true}
         minlength={props.minLength}
         maxlength={props.maxLength}

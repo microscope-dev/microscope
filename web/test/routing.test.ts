@@ -105,19 +105,35 @@ describe("runtime answers", () => {
     totp: false,
     passkeys: true,
     agents: false,
+    inviteOnly: false,
+    sso: { google: true, github: false, saml: true },
+  };
+  const wire = {
+    email: true,
+    totp: false,
+    passkeys: true,
+    agents: false,
+    invite_only: false,
     sso: { google: true, github: false, saml: true },
   };
 
   test("reads what services says it offers", () => {
-    expect(parseFeatures({ ...features, extra: 1 })).toEqual(features);
+    expect(parseFeatures({ ...wire, extra: 1 })).toEqual(features);
+    expect(parseFeatures({ ...wire, invite_only: true })).toEqual({
+      ...features,
+      inviteOnly: true,
+    });
+    const { invite_only: _, ...legacy } = wire;
+    expect(parseFeatures(legacy)).toEqual(features);
   });
 
   test.each([
     null,
     [],
-    { ...features, email: "yes" },
-    { ...features, sso: null },
-    { ...features, sso: { google: true, github: false } },
+    { ...wire, email: "yes" },
+    { ...wire, invite_only: "yes" },
+    { ...wire, sso: null },
+    { ...wire, sso: { google: true, github: false } },
   ])("refuses a malformed features answer: %j", (body) => {
     expect(() => parseFeatures(body)).toThrow(/unexpected shape/u);
   });

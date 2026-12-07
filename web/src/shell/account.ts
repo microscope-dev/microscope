@@ -6,13 +6,23 @@ import { ApiError, getJson, isRecord } from "../api";
 export interface Account {
   username: string;
   email: string;
+  superAdmin: boolean;
 }
 
 export function parseAccount(body: unknown): Account {
-  if (!isRecord(body) || typeof body.username !== "string" || typeof body.email !== "string") {
+  if (
+    !isRecord(body) ||
+    typeof body.username !== "string" ||
+    typeof body.email !== "string" ||
+    (body.super_admin !== undefined && typeof body.super_admin !== "boolean")
+  ) {
     throw new Error("GET /api/users/me answered with an unexpected shape");
   }
-  return { username: body.username, email: body.email };
+  return {
+    username: body.username,
+    email: body.email,
+    superAdmin: body.super_admin ?? false,
+  };
 }
 
 /** The signed-in account, or null when nobody is signed in. */

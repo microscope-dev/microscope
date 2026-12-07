@@ -1,3 +1,16 @@
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 420px;
+  margin: var(--space-6) auto;
+}
+
+.stack .card {
+  margin: 0;
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -128,6 +141,10 @@
 }
 
 @media (width < 640px) {
+  .stack {
+    margin: 0 auto;
+  }
+
   .card {
     margin: 0 auto;
     padding: var(--space-4);

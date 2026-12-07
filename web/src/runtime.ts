@@ -8,6 +8,7 @@ export interface Features {
   totp: boolean;
   passkeys: boolean;
   agents: boolean;
+  inviteOnly: boolean;
   sso: { google: boolean; github: boolean; saml: boolean };
 }
 
@@ -37,6 +38,7 @@ export function parseFeatures(body: unknown): Features {
     !bool(body.totp) ||
     !bool(body.passkeys) ||
     !bool(body.agents) ||
+    (body.invite_only !== undefined && !bool(body.invite_only)) ||
     !isRecord(sso) ||
     !bool(sso.google) ||
     !bool(sso.github) ||
@@ -49,6 +51,7 @@ export function parseFeatures(body: unknown): Features {
     totp: body.totp,
     passkeys: body.passkeys,
     agents: body.agents,
+    inviteOnly: body.invite_only ?? false,
     sso: { google: sso.google, github: sso.github, saml: sso.saml },
   };
 }

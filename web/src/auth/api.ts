@@ -45,12 +45,30 @@ export async function answerChallenge(
   }
 }
 
-export async function signUp(username: string, email: string, password: string): Promise<void> {
+export async function signUp(
+  username: string,
+  email: string,
+  password: string,
+  inviteCode?: string,
+): Promise<void> {
+  const code = inviteCode?.trim();
   await sendJson("POST", "/api/users", {
     username: username.trim(),
     email: email.trim(),
     password,
+    ...(code ? { invite_code: code } : {}),
   });
+}
+
+export async function startSsoWithInvite(path: string, inviteCode?: string): Promise<string> {
+  const code = inviteCode?.trim();
+  const body = await sendJson("POST", path, {
+    invite_code: code ? code : null,
+  });
+  if (!isRecord(body) || typeof body.url !== "string") {
+    throw new Error("services answered in an unexpected shape");
+  }
+  return body.url;
 }
 
 export async function resendConfirmation(email: string): Promise<void> {

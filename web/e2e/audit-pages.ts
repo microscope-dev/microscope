@@ -125,6 +125,7 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
     mode: "cloud" as const,
     path: `/app/account/data/${tab}`,
   })),
+  { route: "/app/admin", mode: "cloud", path: "/app/admin" },
   { route: "/app/metrics/*rest", mode: "cloud", path: "/app/metrics" },
   { route: "/app/logs/*rest", mode: "cloud", path: "/app/logs" },
   { route: "/app/traces/*rest", mode: "cloud", path: "/app/traces" },
