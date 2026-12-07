@@ -3,7 +3,7 @@ use std::{
     time::Duration,
 };
 
-use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use aws_lc_rs::signature::{ED25519, ML_DSA_65, UnparsedPublicKey};
 use axum::{
     Router,
     body::Bytes,
@@ -14,10 +14,13 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
-use super::{Client, Reply, outcome};
+use super::{Client, Reply, outcome, tls13_crypto_provider};
 use crate::{
     machine::Outcome,
-    wire::{EnrollKey, ErrorBody, ErrorCode, KeyPair, PreviousRun, Server, signed_message},
+    wire::{
+        EnrollKey, ErrorBody, ErrorCode, KeyAlg, KeyPair, NEW_SIGNATURE_HEADER, PreviousRun,
+        PublicKey, SIGNATURE_HEADER, Server, signed_message,
+    },
 };
 
 const KEY: &str = "mse_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaasnb47oni";
@@ -32,6 +35,7 @@ struct Seen {
     body: Value,
     authorization: Option<String>,
     verified: bool,
+    new_verified: bool,
 }
 
 type Script = Arc<Mutex<Vec<(StatusCode, Value)>>>;
@@ -42,31 +46,57 @@ struct Fake {
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
-fn verify(
+fn verify_header(
     origin: &str,
     path: &str,
     headers: &HeaderMap,
+    header_name: &str,
     body: &[u8],
-    public_key: Option<&[u8]>,
+    public_key: &PublicKey,
 ) -> bool {
-    let Some(header) = headers
-        .get("microscope-signature")
-        .and_then(|v| v.to_str().ok())
-    else {
+    let Some(header) = headers.get(header_name).and_then(|v| v.to_str().ok()) else {
         return false;
     };
-    let Some(("ed25519", encoded)) = header.split_once(' ') else {
+    let Some((alg_name, encoded)) = header.split_once(' ') else {
         return false;
     };
-    let (Ok(signature), Some(key)) = (URL_SAFE_NO_PAD.decode(encoded), public_key) else {
+    let Some(alg) = KeyAlg::parse(alg_name) else {
         return false;
     };
-    UnparsedPublicKey::new(&ED25519, key)
-        .verify(&signed_message(origin, path, body), &signature)
-        .is_ok()
+    if alg != public_key.alg() {
+        return false;
+    }
+    let Ok(signature) = URL_SAFE_NO_PAD.decode(encoded) else {
+        return false;
+    };
+    let msg = signed_message(alg, origin, path, body);
+    match alg {
+        KeyAlg::Ed25519 => UnparsedPublicKey::new(&ED25519, public_key.bytes())
+            .verify(&msg, &signature)
+            .is_ok(),
+        KeyAlg::Ed25519MlDsa65 => {
+            if public_key.bytes().len() != 32 + 1952 || signature.len() != 64 + 3309 {
+                return false;
+            }
+            UnparsedPublicKey::new(&ED25519, &public_key.bytes()[..32])
+                .verify(&msg, &signature[..64])
+                .is_ok()
+                && UnparsedPublicKey::new(&ML_DSA_65, &public_key.bytes()[32..])
+                    .verify(&msg, &signature[64..])
+                    .is_ok()
+        }
+    }
 }
 
-fn fake(public_key: [u8; 32], script: Vec<(StatusCode, Value)>) -> Fake {
+fn fake(public_key: &PublicKey, script: Vec<(StatusCode, Value)>) -> Fake {
+    fake_with_new_key(public_key, None, script)
+}
+
+fn fake_with_new_key(
+    public_key: &PublicKey,
+    new_public_key: Option<&PublicKey>,
+    script: Vec<(StatusCode, Value)>,
+) -> Fake {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -80,12 +110,28 @@ fn fake(public_key: [u8; 32], script: Vec<(StatusCode, Value)>) -> Fake {
     let script: Script = Arc::new(Mutex::new(script));
 
     let handler = |path: &'static str| {
-        let (seen, script, origin) = (seen.clone(), script.clone(), origin.clone());
+        let (seen, script, origin, public_key, new_public_key) = (
+            seen.clone(),
+            script.clone(),
+            origin.clone(),
+            public_key.clone(),
+            new_public_key.cloned(),
+        );
         post(move |headers: HeaderMap, body: Bytes| async move {
             let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             seen.lock().unwrap().push(Seen {
                 path: path.to_owned(),
-                verified: verify(&origin, path, &headers, &body, Some(&public_key)),
+                verified: verify_header(
+                    &origin,
+                    path,
+                    &headers,
+                    SIGNATURE_HEADER,
+                    &body,
+                    &public_key,
+                ),
+                new_verified: new_public_key.as_ref().is_some_and(|key| {
+                    verify_header(&origin, path, &headers, NEW_SIGNATURE_HEADER, &body, key)
+                }),
                 body: parsed,
                 authorization: headers
                     .get("authorization")
@@ -114,6 +160,7 @@ fn fake(public_key: [u8; 32], script: Vec<(StatusCode, Value)>) -> Fake {
     let app = Router::new()
         .route("/api/agent/v1/enroll", handler("/api/agent/v1/enroll"))
         .route("/api/agent/v1/refresh", handler("/api/agent/v1/refresh"))
+        .route("/api/agent/v1/rekey", handler("/api/agent/v1/rekey"))
         .route("/api/agent/v1/goodbye", handler("/api/agent/v1/goodbye"));
     runtime.spawn(async move { axum::serve(listener, app).await });
     Fake {
@@ -160,21 +207,17 @@ fn sent_times(fake: &Fake) -> Vec<i64> {
 }
 
 fn pair() -> KeyPair {
-    KeyPair::from_seed([9; 32]).unwrap()
+    KeyPair::from_hybrid_seed([9; 64]).unwrap()
 }
 
-fn public(pair: &KeyPair) -> [u8; 32] {
-    let encoded = serde_json::to_value(pair.public_key()).unwrap()["key"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    URL_SAFE_NO_PAD.decode(encoded).unwrap().try_into().unwrap()
+fn public(pair: &KeyPair) -> PublicKey {
+    pair.public_key()
 }
 
 #[test]
 fn enrollment_is_signed_by_the_new_key_and_carries_the_enrollment_key() {
     let pair = pair();
-    let fake = fake(public(&pair), vec![token(7)]);
+    let fake = fake(&public(&pair), vec![token(7)]);
     let mut client = client(&fake);
     let inventory = br#"{"hostname":"h","agent_version":"0.1.0"}"#;
 
@@ -198,7 +241,7 @@ fn enrollment_is_signed_by_the_new_key_and_carries_the_enrollment_key() {
     );
     assert_eq!(seen.body["boot_id"], BOOT);
     assert_eq!(seen.body["inventory"]["hostname"], "h");
-    assert_eq!(seen.body["public_key"]["alg"], "ed25519");
+    assert_eq!(seen.body["public_key"]["alg"], "ed25519+ml-dsa-65");
     assert_eq!(
         seen.body["previous"],
         json!({ "agent_id": 3, "reason": "duplicate" })
@@ -214,7 +257,7 @@ fn enrollment_is_signed_by_the_new_key_and_carries_the_enrollment_key() {
 fn a_refresh_sends_the_inventory_only_when_asked() {
     let pair = pair();
     let fake = fake(
-        public(&pair),
+        &public(&pair),
         vec![refused(StatusCode::CONFLICT, "inventory"), token(7)],
     );
     let mut client = client(&fake);
@@ -244,7 +287,7 @@ fn a_clock_refusal_is_retried_once_with_the_servers_time_and_the_correction_is_k
     let pair = pair();
     let ahead = WALL + 3600;
     let fake = fake(
-        public(&pair),
+        &public(&pair),
         vec![clock(ahead), token(7), clock(ahead), token(7), token(7)],
     );
     let mut client = client(&fake);
@@ -267,7 +310,7 @@ fn a_clock_refusal_is_retried_once_with_the_servers_time_and_the_correction_is_k
 #[test]
 fn a_request_is_retried_for_the_clock_at_most_once() {
     let pair = pair();
-    let fake = fake(public(&pair), vec![clock(WALL + 3600), clock(WALL + 7200)]);
+    let fake = fake(&public(&pair), vec![clock(WALL + 3600), clock(WALL + 7200)]);
     let mut client = client(&fake);
 
     let reply = client.refresh(&pair, 7, BOOT, b"{}", None);
@@ -293,7 +336,7 @@ fn only_a_time_outside_the_servers_window_is_corrected() {
         } else {
             vec![clock(server_time)]
         };
-        let fake = fake(public(&pair), script);
+        let fake = fake(&public(&pair), script);
         let reply = client(&fake).refresh(&pair, 7, BOOT, b"{}", None);
 
         let expected: &[i64] = if retried {
@@ -318,7 +361,7 @@ fn a_clock_that_ticks_between_requests_does_not_retry_a_corrected_request_again(
     // The second refresh reads the clock a third time, so it sends ahead + 2,
     // and the server refuses that for a reason correcting cannot fix.
     let fake = fake(
-        public(&pair),
+        &public(&pair),
         vec![clock(ahead), token(7), clock(ahead + 2)],
     );
     let mut client = client(&fake);
@@ -339,7 +382,7 @@ fn a_clock_that_ticks_between_requests_does_not_retry_a_corrected_request_again(
 #[test]
 fn goodbye_carries_only_the_token() {
     let pair = pair();
-    let fake = fake(public(&pair), vec![(StatusCode::NO_CONTENT, Value::Null)]);
+    let fake = fake(&public(&pair), vec![(StatusCode::NO_CONTENT, Value::Null)]);
     assert!(matches!(client(&fake).goodbye("msa1.tok"), Reply::Done));
     let seen = fake.seen.lock().unwrap()[0].clone();
     assert_eq!(seen.path, "/api/agent/v1/goodbye");
@@ -351,7 +394,7 @@ fn goodbye_carries_only_the_token() {
 fn every_answer_maps_to_an_outcome() {
     let pair = pair();
     let fake = fake(
-        public(&pair),
+        &public(&pair),
         vec![
             refused(StatusCode::UNAUTHORIZED, "enroll_key"),
             refused(StatusCode::UNAUTHORIZED, "revoked"),
@@ -416,11 +459,47 @@ fn a_ca_file_must_hold_certificates() {
 }
 
 #[test]
-fn tls_prefers_hybrid_post_quantum_key_exchange() {
-    let provider = rustls::crypto::aws_lc_rs::default_provider();
+fn rekey_sends_dual_signed_request() {
+    let old = KeyPair::from_seed([5; 32]).unwrap();
+    let new = KeyPair::from_hybrid_seed([6; 64]).unwrap();
+    let fake = fake_with_new_key(&public(&old), Some(&public(&new)), vec![token(7)]);
+    let mut client = client(&fake);
+
+    let reply = client.rekey(&old, &new, 7);
+    assert!(
+        matches!(reply, Reply::Token(ref t) if t.agent_id == 7),
+        "{reply:?}"
+    );
+
+    let seen = fake.seen.lock().unwrap()[0].clone();
+    assert_eq!(seen.path, "/api/agent/v1/rekey");
+    assert!(seen.verified);
+    assert!(seen.new_verified);
+    assert_eq!(seen.body["agent_id"], 7);
+    assert_eq!(seen.body["new_key"]["alg"], "ed25519+ml-dsa-65");
+    assert_eq!(seen.body["time"], WALL);
+}
+
+#[test]
+fn tls_enforces_tls13_and_prefers_hybrid_post_quantum_key_exchange() {
+    let provider = tls13_crypto_provider();
     assert_eq!(
         provider.kx_groups.first().map(|group| group.name()),
         Some(rustls::NamedGroup::X25519MLKEM768)
+    );
+    assert!(!provider.cipher_suites.is_empty());
+    assert!(
+        provider
+            .cipher_suites
+            .iter()
+            .all(|suite| suite.version() == &rustls::version::TLS13),
+        "non-TLS-1.3 cipher suite present"
+    );
+    assert!(
+        rustls::ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(rustls::ALL_VERSIONS)
+            .is_ok(),
+        "ureq's ALL_VERSIONS builder must accept the TLS 1.3-only provider"
     );
     assert_eq!(
         ureq::tls::TlsConfig::default().provider(),

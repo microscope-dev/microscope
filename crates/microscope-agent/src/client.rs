@@ -1,5 +1,6 @@
 use std::{
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -11,12 +12,12 @@ use super::{
     machine::Outcome,
     wire::{
         CLOCK_WINDOW_SECS, ENROLL_PATH, EnrollKey, ErrorBody, ErrorCode, FLUSH_HEADER,
-        GOODBYE_PATH, INGEST_PATH, INGEST_SYMBOLS_PATH, IngestResponse, KeyPair, POLL_PATH,
-        PollRequest, PollResponse, PreviousRun, REFRESH_PATH, SIGNATURE_HEADER,
-        SYMBOL_BUILD_ID_HEADER, SYMBOL_ENCODING_HEADER, SYMBOL_PART_HEADER, SYMBOL_PROJECT_HEADER,
-        SYMBOL_PROJECT_ID_HEADER, SYMBOL_SERVICE_HEADER, SYMBOL_SHA256_HEADER,
-        SYMBOL_TOTAL_BYTES_HEADER, SYMBOL_TOTAL_PARTS_HEADER, SYMBOL_UPLOAD_ID_HEADER, Server,
-        SymbolUploadResponse, TokenResponse, inventory_hash,
+        GOODBYE_PATH, INGEST_PATH, INGEST_SYMBOLS_PATH, IngestResponse, KeyPair,
+        NEW_SIGNATURE_HEADER, POLL_PATH, PollRequest, PollResponse, PreviousRun, REFRESH_PATH,
+        REKEY_PATH, SIGNATURE_HEADER, SYMBOL_BUILD_ID_HEADER, SYMBOL_ENCODING_HEADER,
+        SYMBOL_PART_HEADER, SYMBOL_PROJECT_HEADER, SYMBOL_PROJECT_ID_HEADER, SYMBOL_SERVICE_HEADER,
+        SYMBOL_SHA256_HEADER, SYMBOL_TOTAL_BYTES_HEADER, SYMBOL_TOTAL_PARTS_HEADER,
+        SYMBOL_UPLOAD_ID_HEADER, Server, SymbolUploadResponse, TokenResponse, inventory_hash,
     },
 };
 
@@ -180,15 +181,24 @@ pub struct Client {
     wall: fn() -> i64,
 }
 
-fn agent(timeout: Duration, ca_file: Option<&Path>) -> Result<ureq::Agent> {
-    let mut config = ureq::Agent::config_builder()
-        .timeout_global(Some(timeout))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .user_agent(format!(
-            "microscope-agent/{}",
-            super::inventory::AGENT_VERSION
-        ));
+/// Returns the rustls `aws-lc-rs` crypto provider restricted to TLS 1.3 cipher
+/// suites while preserving the PQ-first key exchange order (`X25519MLKEM768`
+/// first).
+#[must_use]
+pub fn tls13_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+    provider
+        .cipher_suites
+        .retain(|suite| suite.version() == &rustls::version::TLS13);
+    Arc::new(provider)
+}
+
+/// Builds a `ureq` TLS configuration that enforces TLS 1.3 minimum (with
+/// `X25519MLKEM768` preferred) and optionally pins PEM root certificates.
+pub fn tls_config(ca_file: Option<&Path>) -> Result<ureq::tls::TlsConfig> {
+    let mut builder = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(tls13_crypto_provider());
     if let Some(path) = ca_file {
         let pem = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
         let certs = ureq::tls::parse_pem(&pem)
@@ -204,12 +214,21 @@ fn agent(timeout: Duration, ca_file: Option<&Path>) -> Result<ureq::Agent> {
             "{} holds no certificates",
             path.display()
         );
-        config = config.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::new_with_certs(&certs))
-                .build(),
-        );
+        builder = builder.root_certs(ureq::tls::RootCerts::new_with_certs(&certs));
     }
+    Ok(builder.build())
+}
+
+fn agent(timeout: Duration, ca_file: Option<&Path>) -> Result<ureq::Agent> {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .user_agent(format!(
+            "microscope-agent/{}",
+            super::inventory::AGENT_VERSION
+        ))
+        .tls_config(tls_config(ca_file)?);
     Ok(config.build().new_agent())
 }
 
@@ -481,16 +500,23 @@ impl Client {
         path: &str,
         body: &[u8],
         key: Option<&KeyPair>,
+        new_key: Option<&KeyPair>,
         authorization: Option<&str>,
     ) -> Reply {
         let mut request = agent
             .post(self.server.url(path))
             .header("content-type", "application/json");
         if let Some(key) = key {
-            request = request.header(
-                SIGNATURE_HEADER,
-                key.signature_header(self.server.origin(), path, body),
-            );
+            let Ok(header) = key.signature_header(self.server.origin(), path, body) else {
+                return Reply::Unreachable("failed to sign request".to_owned());
+            };
+            request = request.header(SIGNATURE_HEADER, header);
+        }
+        if let Some(new_key) = new_key {
+            let Ok(header) = new_key.signature_header(self.server.origin(), path, body) else {
+                return Reply::Unreachable("failed to sign rekey request".to_owned());
+            };
+            request = request.header(NEW_SIGNATURE_HEADER, header);
         }
         if let Some(authorization) = authorization {
             request = request.header("authorization", authorization);
@@ -580,6 +606,7 @@ impl Client {
                 ENROLL_PATH,
                 body.as_bytes(),
                 Some(key),
+                None,
                 Some(&authorization),
             );
             if !clock_retried && self.adjusted_clock(&reply, sent) {
@@ -615,12 +642,43 @@ impl Client {
                 json(boot_id),
                 json(&inventory_hash(inventory)),
             );
-            let reply = self.post(&self.agent, REFRESH_PATH, body.as_bytes(), Some(key), None);
+            let reply = self.post(
+                &self.agent,
+                REFRESH_PATH,
+                body.as_bytes(),
+                Some(key),
+                None,
+                None,
+            );
 
             if reply.code() == Some(ErrorCode::Inventory) && !with_inventory {
                 with_inventory = true;
                 continue;
             }
+            if !clock_retried && self.adjusted_clock(&reply, sent) {
+                clock_retried = true;
+                continue;
+            }
+            return reply;
+        }
+    }
+
+    pub fn rekey(&mut self, old_key: &KeyPair, new_key: &KeyPair, agent_id: i64) -> Reply {
+        let mut clock_retried = false;
+        loop {
+            let sent = self.now();
+            let body = format!(
+                r#"{{"agent_id":{agent_id},"time":{sent},"new_key":{}}}"#,
+                json(&new_key.public_key()),
+            );
+            let reply = self.post(
+                &self.agent,
+                REKEY_PATH,
+                body.as_bytes(),
+                Some(old_key),
+                Some(new_key),
+                None,
+            );
             if !clock_retried && self.adjusted_clock(&reply, sent) {
                 clock_retried = true;
                 continue;
@@ -635,6 +693,7 @@ impl Client {
             &self.goodbye,
             GOODBYE_PATH,
             b"",
+            None,
             None,
             Some(&format!("Bearer {token}")),
         )

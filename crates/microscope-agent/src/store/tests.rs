@@ -15,14 +15,29 @@ fn a_key_is_kept_private_and_reads_back() {
     assert_eq!(mode(&dir), 0o700);
     assert!(matches!(store.key().unwrap(), Stored::Missing));
 
-    let key = KeyPair::from_seed([7; 32]).unwrap();
+    let key = KeyPair::from_hybrid_seed([7; 64]).unwrap();
     store.save_key(&key).unwrap();
     assert_eq!(mode(&dir.join("key")), 0o600);
     let Stored::Found(read) = store.key().unwrap() else {
         panic!("the key did not read back");
     };
+    assert_eq!(read.alg(), key.alg());
     assert_eq!(read.seed(), key.seed());
     assert!(!dir.join(".key.new").exists());
+
+    let next = KeyPair::from_hybrid_seed([8; 64]).unwrap();
+    store.save_next_key(&next).unwrap();
+    assert_eq!(mode(&dir.join("key.next")), 0o600);
+    let Stored::Found(read_next) = store.next_key().unwrap() else {
+        panic!("the next key did not read back");
+    };
+    assert_eq!(read_next.seed(), next.seed());
+    store.promote_next_key().unwrap();
+    let Stored::Found(promoted) = store.key().unwrap() else {
+        panic!("the promoted key did not read back");
+    };
+    assert_eq!(promoted.seed(), next.seed());
+    assert!(matches!(store.next_key().unwrap(), Stored::Missing));
 
     let enrollment = Enrollment {
         agent_id: 81723,
@@ -31,8 +46,10 @@ fn a_key_is_kept_private_and_reads_back() {
     store.save_enrollment(&enrollment).unwrap();
     assert_eq!(store.enrollment().unwrap(), Stored::Found(enrollment));
 
+    store.save_next_key(&key).unwrap();
     store.forget().unwrap();
     assert!(matches!(store.key().unwrap(), Stored::Missing));
+    assert!(matches!(store.next_key().unwrap(), Stored::Missing));
     assert_eq!(store.enrollment().unwrap(), Stored::Missing);
     store.forget().unwrap();
 }

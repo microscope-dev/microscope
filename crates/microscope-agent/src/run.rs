@@ -31,7 +31,7 @@ use super::{
     machine::{Action, Effect, Instant, Machine, Outcome, State},
     recorder::{self, Pipeline, PipelineControl},
     store::{Enrollment, Status, Store, Stored},
-    wire::{KeyPair, PreviousRun},
+    wire::{ErrorBody, ErrorCode, KeyAlg, KeyPair, PreviousRun},
 };
 
 const CONFIG_CHECK: Duration = Duration::from_secs(30);
@@ -714,7 +714,7 @@ impl Agent {
     }
 
     fn refresh(&mut self, agent_id: i64) {
-        let Some(key) = self.key.take() else {
+        let Some(mut key) = self.key.take() else {
             self.apply(
                 &Reply::Refused {
                     status: 409,
@@ -726,11 +726,122 @@ impl Agent {
             return;
         };
         let inventory = self.inventory();
-        let reply =
+        let mut reply =
             self.client
                 .refresh(&key, agent_id, &self.boot_id, &inventory, self.previous_run);
+        // If a previous rekey succeeded server-side right before a crash or timeout,
+        // `key.next` holds the promoted key. Verify it before giving up on `key`.
+        if matches!(
+            reply,
+            Reply::Refused {
+                error: Some(ErrorBody {
+                    error: ErrorCode::Signature,
+                    ..
+                }),
+                ..
+            }
+        ) && let Ok(Stored::Found(next_key)) = self.store.next_key()
+        {
+            let retry = self.client.refresh(
+                &next_key,
+                agent_id,
+                &self.boot_id,
+                &inventory,
+                self.previous_run,
+            );
+            if matches!(retry, Reply::Token(_)) {
+                if let Err(error) = self.store.promote_next_key() {
+                    log(&format!("cannot promote rekeyed key: {error}"));
+                    let _ = self.store.save_key(&next_key);
+                    let _ = self.store.remove_next_key();
+                }
+                log(&format!(
+                    "recovered re-keyed agent {agent_id} to {} ({})",
+                    next_key.alg().as_str(),
+                    next_key.public_key().fingerprint()
+                ));
+                key = next_key;
+                reply = retry;
+            }
+        }
+        let rekey_target = match &reply {
+            Reply::Token(token) => token.rekey.as_deref().and_then(KeyAlg::parse),
+            _ => None,
+        };
         self.key = Some(key);
         self.apply(&reply, true);
+        if let Some(target) = rekey_target {
+            self.rekey(agent_id, target);
+        }
+    }
+
+    fn rekey(&mut self, agent_id: i64, target: KeyAlg) {
+        let Some(old_key) = self.key.take() else {
+            return;
+        };
+        if old_key.alg() == target {
+            let _ = self.store.remove_next_key();
+            self.key = Some(old_key);
+            return;
+        }
+        let new_key = match self.store.next_key() {
+            Ok(Stored::Found(existing)) if existing.alg() == target => existing,
+            _ => match KeyPair::generate_alg(target).and_then(|key| {
+                self.store.save_next_key(&key)?;
+                Ok(key)
+            }) {
+                Ok(key) => key,
+                Err(error) => {
+                    log(&format!(
+                        "cannot prepare {} re-key: {error}",
+                        target.as_str()
+                    ));
+                    self.key = Some(old_key);
+                    return;
+                }
+            },
+        };
+        let reply = self.client.rekey(&old_key, &new_key, agent_id);
+        match reply {
+            Reply::Token(token) => {
+                if let Err(error) = self.store.promote_next_key() {
+                    log(&format!("cannot promote rekeyed key: {error}"));
+                    let _ = self.store.save_key(&new_key);
+                    let _ = self.store.remove_next_key();
+                }
+                log(&format!(
+                    "re-keyed agent {agent_id} to {} ({})",
+                    target.as_str(),
+                    new_key.public_key().fingerprint()
+                ));
+                self.key = Some(new_key);
+                self.apply(&Reply::Token(token), true);
+            }
+            Reply::Refused {
+                error:
+                    Some(ErrorBody {
+                        error: ErrorCode::BadRequest,
+                        ..
+                    }),
+                ..
+            } => {
+                let _ = self.store.remove_next_key();
+                log(&format!(
+                    "re-key to {} was refused: {:?}",
+                    target.as_str(),
+                    client::outcome(&reply).1
+                ));
+                self.key = Some(old_key);
+            }
+            other => {
+                log(&format!(
+                    "re-key to {} did not finish: {:?}",
+                    target.as_str(),
+                    client::outcome(&other).1
+                ));
+                self.key = Some(old_key);
+            }
+        }
     }
 
     #[expect(

@@ -45,6 +45,7 @@ iced-x86 = { version = "1.21", default-features = false, features = ["decoder", 
 lzma-rs = "0.3"
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]

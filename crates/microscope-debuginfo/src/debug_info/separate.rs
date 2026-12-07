@@ -336,8 +336,17 @@ impl DebugFileSearch {
             return Some(file);
         }
 
+        let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+        provider
+            .cipher_suites
+            .retain(|suite| suite.version() == &rustls::version::TLS13);
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::Rustls)
+            .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
+            .build();
         let agent = ureq::Agent::config_builder()
             .timeout_global(self.timeout)
+            .tls_config(tls)
             .build()
             .new_agent();
 

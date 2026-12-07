@@ -92,13 +92,14 @@
 
 .codes {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(12em, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(25em, 100%), 1fr));
   gap: var(--space-1) var(--space-3);
   margin: 0;
   padding: var(--space-3);
   border-radius: var(--radius-sm);
   background: var(--bg-sunken);
   font-family: var(--font-mono);
+  overflow-wrap: anywhere;
   list-style: none;
 }
 

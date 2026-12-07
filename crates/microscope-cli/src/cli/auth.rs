@@ -107,32 +107,12 @@ pub fn run_whoami() -> ExitCode {
 }
 
 pub fn http_agent(timeout: Duration, ca_file: Option<&Path>) -> Result<ureq::Agent> {
-    let mut builder = ureq::Agent::config_builder()
+    let builder = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0)
-        .user_agent(format!("microscope-cli/{}", env!("CARGO_PKG_VERSION")));
-    if let Some(path) = ca_file {
-        let pem = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-        let certs = ureq::tls::parse_pem(&pem)
-            .filter_map(|item| match item {
-                Ok(ureq::tls::PemItem::Certificate(cert)) => Some(Ok(cert.to_owned())),
-                Ok(_) => None,
-                Err(error) => Some(Err(error)),
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .with_context(|| format!("{} is not PEM certificates", path.display()))?;
-        anyhow::ensure!(
-            !certs.is_empty(),
-            "{} holds no certificates",
-            path.display()
-        );
-        builder = builder.tls_config(
-            ureq::tls::TlsConfig::builder()
-                .root_certs(ureq::tls::RootCerts::new_with_certs(&certs))
-                .build(),
-        );
-    }
+        .user_agent(format!("microscope-cli/{}", env!("CARGO_PKG_VERSION")))
+        .tls_config(microscope_agent::client::tls_config(ca_file)?);
     Ok(builder.build().new_agent())
 }
 

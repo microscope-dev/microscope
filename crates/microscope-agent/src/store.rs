@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::wire::KeyPair;
 
 const KEY: &str = "key";
+const KEY_NEXT: &str = "key.next";
 const ENROLLMENT: &str = "agent.json";
 const STATUS: &str = "status.json";
 const MARKER: &str = "running";
@@ -110,8 +111,28 @@ impl Store {
         self.write(KEY, key.encode().as_bytes())
     }
 
+    pub fn next_key(&self) -> io::Result<Stored<KeyPair>> {
+        Ok(self.read(KEY_NEXT)?.map_or(Stored::Missing, |text| {
+            KeyPair::decode(&text).map_or(Stored::Damaged, Stored::Found)
+        }))
+    }
+
+    pub fn save_next_key(&self, key: &KeyPair) -> io::Result<()> {
+        self.write(KEY_NEXT, key.encode().as_bytes())
+    }
+
+    pub fn promote_next_key(&self) -> io::Result<()> {
+        fs::rename(self.dir.join(KEY_NEXT), self.dir.join(KEY))?;
+        File::open(&self.dir)?.sync_all()
+    }
+
+    pub fn remove_next_key(&self) -> io::Result<()> {
+        self.remove(KEY_NEXT)
+    }
+
     pub fn forget(&self) -> io::Result<()> {
         self.remove(ENROLLMENT)?;
+        self.remove(KEY_NEXT)?;
         self.remove(KEY)
     }
 

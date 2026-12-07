@@ -1,7 +1,9 @@
+use aws_lc_rs::signature::{ED25519, ML_DSA_65, UnparsedPublicKey};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use proptest::prelude::*;
 
 use super::{
-    EnrollKey, EnrollKeyError, KeyPair, PollResponse, Server, ServerError, signed_message,
+    EnrollKey, EnrollKeyError, KeyAlg, KeyPair, PollResponse, Server, ServerError, signed_message,
 };
 
 const RFC_8032_SEED: [u8; 32] = [
@@ -12,6 +14,7 @@ const RFC_8032_SEED: [u8; 32] = [
 #[test]
 fn requests_are_signed_exactly_as_services_checks_them() {
     let message = signed_message(
+        KeyAlg::Ed25519,
         "https://microscope.dev",
         "/api/agent/v1/refresh",
         b"{\"agent_id\":7}",
@@ -27,7 +30,8 @@ fn requests_are_signed_exactly_as_services_checks_them() {
             "https://microscope.dev",
             "/api/agent/v1/refresh",
             b"{\"agent_id\":7}"
-        ),
+        )
+        .unwrap(),
         "ed25519 1xIJHJa5encBZVch8wC_T17sIx6wE6B_3LIGNKYPyapvuwki6qrp8JEMdZ4RFhi7pYyF0KKWExG_b0PYUHS0Cg"
     );
     assert_eq!(
@@ -38,6 +42,49 @@ fn requests_are_signed_exactly_as_services_checks_them() {
         serde_json::to_value(pair.public_key()).unwrap(),
         serde_json::json!({ "alg": "ed25519", "key": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" })
     );
+}
+
+#[test]
+fn hybrid_ed25519_ml_dsa_65_keys_encode_sign_and_verify() {
+    let pair = KeyPair::generate().unwrap();
+    assert_eq!(pair.alg(), KeyAlg::Ed25519MlDsa65);
+    assert_eq!(pair.seed().len(), 64);
+
+    let pubkey = pair.public_key();
+    assert_eq!(pubkey.alg(), KeyAlg::Ed25519MlDsa65);
+    assert_eq!(pubkey.bytes().len(), 32 + 1952);
+    let wire = serde_json::to_value(&pubkey).unwrap();
+    assert_eq!(wire["alg"], "ed25519+ml-dsa-65");
+
+    let header = pair
+        .signature_header(
+            "https://microscope.dev",
+            "/api/agent/v1/enroll",
+            b"{\"agent_id\":7}",
+        )
+        .unwrap();
+    let (alg, encoded) = header.split_once(' ').unwrap();
+    assert_eq!(alg, "ed25519+ml-dsa-65");
+    let sig = URL_SAFE_NO_PAD.decode(encoded).unwrap();
+    assert_eq!(sig.len(), 64 + 3309);
+
+    let msg = signed_message(
+        KeyAlg::Ed25519MlDsa65,
+        "https://microscope.dev",
+        "/api/agent/v1/enroll",
+        b"{\"agent_id\":7}",
+    );
+    UnparsedPublicKey::new(&ED25519, &pubkey.bytes()[..32])
+        .verify(&msg, &sig[..64])
+        .unwrap();
+    UnparsedPublicKey::new(&ML_DSA_65, &pubkey.bytes()[32..])
+        .verify(&msg, &sig[64..])
+        .unwrap();
+
+    let decoded = KeyPair::decode(&pair.encode()).unwrap();
+    assert_eq!(decoded.alg(), KeyAlg::Ed25519MlDsa65);
+    assert_eq!(decoded.public_key(), pubkey);
+    assert_eq!(decoded.seed(), pair.seed());
 }
 
 #[test]
@@ -159,7 +206,7 @@ fn poll_response_decodes_services_sanitizer_pattern_and_concurrent_bursts() {
 
 impl PartialEq for super::KeyPair {
     fn eq(&self, other: &Self) -> bool {
-        self.seed() == other.seed()
+        self.alg() == other.alg() && self.seed() == other.seed()
     }
 }
 
@@ -167,6 +214,14 @@ proptest! {
     #[test]
     fn a_stored_key_reads_back_as_the_same_key(seed in any::<[u8; 32]>()) {
         let pair = KeyPair::from_seed(seed).unwrap();
+        let read = KeyPair::decode(&pair.encode()).unwrap();
+        prop_assert_eq!(read.public_key().fingerprint(), pair.public_key().fingerprint());
+        prop_assert!(read == pair);
+    }
+
+    #[test]
+    fn a_stored_hybrid_key_reads_back_as_the_same_key(seed in any::<[u8; 64]>()) {
+        let pair = KeyPair::from_hybrid_seed(seed).unwrap();
         let read = KeyPair::decode(&pair.encode()).unwrap();
         prop_assert_eq!(read.public_key().fingerprint(), pair.public_key().fingerprint());
         prop_assert!(read == pair);

@@ -30,7 +30,7 @@ pub struct Kubernetes {
 pub struct Inventory {
     pub hostname: String,
     pub agent_version: &'static str,
-    pub key_algs: [&'static str; 1],
+    pub key_algs: [&'static str; 2],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tags: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -88,7 +88,7 @@ pub fn gather(
             .filter(|name| valid_hostname(name))
             .unwrap_or_else(|| "localhost".to_owned()),
         agent_version: AGENT_VERSION,
-        key_algs: ["ed25519"],
+        key_algs: ["ed25519+ml-dsa-65", "ed25519"],
         tags: config.tags.clone(),
         host_ids: host::host_ids(root),
         cloud,

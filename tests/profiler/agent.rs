@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use aws_lc_rs::signature::{ED25519, ML_DSA_65, UnparsedPublicKey};
 use axum::{
     Router,
     body::Bytes,
@@ -19,7 +19,7 @@ use axum::{
     routing::post,
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use microscope::agent::wire::signed_message;
+use microscope::agent::wire::{KeyAlg, KeyPair, signed_message};
 use nix::{
     sys::signal::{Signal, kill},
     unistd::Pid,
@@ -40,7 +40,7 @@ struct Seen {
 
 #[derive(Default)]
 struct Books {
-    keys: BTreeMap<i64, Vec<u8>>,
+    keys: BTreeMap<i64, (KeyAlg, Vec<u8>)>,
     hashes: BTreeMap<i64, String>,
     overrides: VecDeque<(&'static str, StatusCode, Value)>,
     next_id: i64,
@@ -53,19 +53,63 @@ struct Fake {
     seen: Arc<Mutex<mpsc::Sender<Seen>>>,
 }
 
-fn verified(origin: &str, path: &str, headers: &HeaderMap, body: &[u8], key: &[u8]) -> bool {
-    let Some(("ed25519", encoded)) = headers
-        .get("microscope-signature")
+fn verified_header(
+    origin: &str,
+    path: &str,
+    headers: &HeaderMap,
+    header_name: &str,
+    body: &[u8],
+    alg: KeyAlg,
+    key: &[u8],
+) -> bool {
+    let Some((alg_name, encoded)) = headers
+        .get(header_name)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
     else {
         return false;
     };
-    URL_SAFE_NO_PAD.decode(encoded).is_ok_and(|signature| {
-        UnparsedPublicKey::new(&ED25519, key)
-            .verify(&signed_message(origin, path, body), &signature)
-            .is_ok()
-    })
+    if KeyAlg::parse(alg_name) != Some(alg) {
+        return false;
+    }
+    let Ok(signature) = URL_SAFE_NO_PAD.decode(encoded) else {
+        return false;
+    };
+    let msg = signed_message(alg, origin, path, body);
+    match alg {
+        KeyAlg::Ed25519 => UnparsedPublicKey::new(&ED25519, key)
+            .verify(&msg, &signature)
+            .is_ok(),
+        KeyAlg::Ed25519MlDsa65 => {
+            key.len() == 32 + 1952
+                && signature.len() == 64 + 3309
+                && UnparsedPublicKey::new(&ED25519, &key[..32])
+                    .verify(&msg, &signature[..64])
+                    .is_ok()
+                && UnparsedPublicKey::new(&ML_DSA_65, &key[32..])
+                    .verify(&msg, &signature[64..])
+                    .is_ok()
+        }
+    }
+}
+
+fn verified(
+    origin: &str,
+    path: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+    alg: KeyAlg,
+    key: &[u8],
+) -> bool {
+    verified_header(
+        origin,
+        path,
+        headers,
+        "microscope-signature",
+        body,
+        alg,
+        key,
+    )
 }
 
 fn token(agent_id: i64, status: StatusCode) -> Response {
@@ -97,16 +141,42 @@ fn handle(fake: &Fake, path: &'static str, headers: &HeaderMap, bytes: &Bytes) -
         .and_then(|id| fake.books.lock().unwrap().keys.get(&id).cloned());
     let public_key = body["public_key"]["key"].as_str().map(str::to_owned);
     let key = match path {
-        "/api/agent/v1/enroll" => public_key
-            .as_ref()
-            .and_then(|key| URL_SAFE_NO_PAD.decode(key).ok()),
+        "/api/agent/v1/enroll" => body["public_key"]["alg"]
+            .as_str()
+            .and_then(KeyAlg::parse)
+            .zip(
+                public_key
+                    .as_ref()
+                    .and_then(|key| URL_SAFE_NO_PAD.decode(key).ok()),
+            ),
         _ => known,
+    };
+    let new_key = (path == "/api/agent/v1/rekey").then(|| {
+        body["new_key"]["alg"].as_str().and_then(KeyAlg::parse).zip(
+            body["new_key"]["key"]
+                .as_str()
+                .and_then(|k| URL_SAFE_NO_PAD.decode(k).ok()),
+        )
+    });
+    let old_ok = key
+        .as_ref()
+        .is_some_and(|(alg, key)| verified(&fake.origin, path, headers, bytes, *alg, key));
+    let new_ok = match &new_key {
+        Some(Some((alg, key))) => verified_header(
+            &fake.origin,
+            path,
+            headers,
+            "microscope-new-signature",
+            bytes,
+            *alg,
+            key,
+        ),
+        Some(None) => false,
+        None => true,
     };
     let seen = Seen {
         path,
-        verified: key
-            .as_ref()
-            .is_some_and(|key| verified(&fake.origin, path, headers, bytes, key)),
+        verified: old_ok && new_ok,
         authorization: headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
@@ -115,7 +185,14 @@ fn handle(fake: &Fake, path: &'static str, headers: &HeaderMap, bytes: &Bytes) -
         public_key,
     };
     let _ = fake.seen.lock().unwrap().send(seen.clone());
-    decide(&mut fake.books.lock().unwrap(), path, &seen, &body, key)
+    decide(
+        &mut fake.books.lock().unwrap(),
+        path,
+        &seen,
+        &body,
+        key,
+        new_key.flatten(),
+    )
 }
 
 fn decide(
@@ -123,7 +200,8 @@ fn decide(
     path: &'static str,
     seen: &Seen,
     body: &Value,
-    key: Option<Vec<u8>>,
+    key: Option<(KeyAlg, Vec<u8>)>,
+    new_key: Option<(KeyAlg, Vec<u8>)>,
 ) -> Response {
     if let Some(at) = books.overrides.iter().position(|(on, ..)| *on == path) {
         let (_, status, reply) = books.overrides.remove(at).unwrap();
@@ -164,7 +242,12 @@ fn decide(
             books.hashes.insert(id, hash);
             token(id, StatusCode::OK)
         }
-        "/api/agent/v1/refresh" => answer(
+        "/api/agent/v1/rekey" if seen.verified => {
+            let id = body["agent_id"].as_i64().unwrap();
+            books.keys.insert(id, new_key.unwrap());
+            token(id, StatusCode::OK)
+        }
+        "/api/agent/v1/refresh" | "/api/agent/v1/rekey" => answer(
             StatusCode::UNAUTHORIZED,
             &json!({ "error": "signature", "message": "no" }),
         ),
@@ -204,6 +287,7 @@ impl Server {
         let app = Router::new()
             .route("/api/agent/v1/enroll", route("/api/agent/v1/enroll"))
             .route("/api/agent/v1/refresh", route("/api/agent/v1/refresh"))
+            .route("/api/agent/v1/rekey", route("/api/agent/v1/rekey"))
             .route("/api/agent/v1/goodbye", route("/api/agent/v1/goodbye"))
             .with_state(fake.clone());
         runtime.spawn(async move { axum::serve(listener, app).await });
@@ -338,7 +422,11 @@ fn an_agent_enrolls_refreshes_and_says_goodbye_on_sigterm() {
         enroll.body["inventory"]["tags"],
         json!({ "environment": "test" })
     );
-    assert_eq!(enroll.body["inventory"]["key_algs"], json!(["ed25519"]));
+    assert_eq!(
+        enroll.body["inventory"]["key_algs"],
+        json!(["ed25519+ml-dsa-65", "ed25519"])
+    );
+    assert_eq!(enroll.body["public_key"]["alg"], "ed25519+ml-dsa-65");
     assert_eq!(enroll.body.get("previous"), None);
 
     let refresh = server.next("/api/agent/v1/refresh");
@@ -510,6 +598,61 @@ fn a_host_clock_hours_off_is_corrected_from_the_server() {
     let refresh = server.next("/api/agent/v1/refresh");
     assert!((refresh.body["time"].as_i64().unwrap() - server_time).abs() <= 3);
     drop(agent);
+}
+
+#[test]
+fn an_ed25519_agent_upgrades_to_hybrid_pq_key_when_told_to_rekey() {
+    let server = Server::start();
+    let scratch = support::ScratchDir::new("agent-rekey");
+    let state = scratch.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let old_key = KeyPair::from_seed([11; 32]).unwrap();
+    std::fs::write(state.join("key"), old_key.encode()).unwrap();
+    std::fs::set_permissions(state.join("key"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::write(
+        state.join("agent.json"),
+        json!({ "agent_id": 1, "server": server.fake.origin }).to_string(),
+    )
+    .unwrap();
+    server
+        .fake
+        .books
+        .lock()
+        .unwrap()
+        .keys
+        .insert(1, (KeyAlg::Ed25519, old_key.public_key().bytes().to_vec()));
+    server.answer_next(
+        "/api/agent/v1/refresh",
+        StatusCode::OK,
+        json!({
+            "agent_id": 1,
+            "token": "msa1.1",
+            "expires_in": 900,
+            "refresh_after": 1,
+            "rekey": "ed25519+ml-dsa-65"
+        }),
+    );
+
+    let agent = start(&scratch, &server.enroll(KEY));
+    let first_refresh = server.next("/api/agent/v1/refresh");
+    assert!(first_refresh.verified, "{first_refresh:?}");
+
+    let rekey = server.next("/api/agent/v1/rekey");
+    assert!(rekey.verified, "{rekey:?}");
+    assert_eq!(rekey.body["agent_id"], 1);
+    assert_eq!(rekey.body["new_key"]["alg"], "ed25519+ml-dsa-65");
+
+    let next_refresh = server.next("/api/agent/v1/refresh");
+    assert!(next_refresh.verified, "{next_refresh:?}");
+    assert!(!state.join("key.next").exists());
+    let stored = std::fs::read_to_string(state.join("key")).unwrap();
+    assert!(stored.starts_with("ed25519+ml-dsa-65 "), "{stored}");
+
+    agent.signal(Signal::SIGTERM);
+    server.next("/api/agent/v1/goodbye");
+    assert!(agent.exit_within(Duration::from_secs(3)).0.success());
 }
 
 #[test]

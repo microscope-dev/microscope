@@ -21,6 +21,7 @@ nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "po
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 aws-lc-rs = "1.19"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
+rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "2.0"
@@ -34,7 +35,6 @@ zstd = "0.14"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 microscope-data = { path = "../microscope-data", features = ["testing"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "std"] }
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [lints]

@@ -52,7 +52,7 @@ export function ChallengeStep(props: {
       <Show
         when={kind() === "code"}
         fallback={
-          <Field label="Recovery code" name="code" autocomplete="off" autofocus maxLength={40} />
+          <Field label="Recovery code" name="code" autocomplete="off" autofocus maxLength={64} />
         }
       >
         <Field

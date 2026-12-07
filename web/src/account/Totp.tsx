@@ -269,7 +269,7 @@ function WhenOn(props: { onChanged: () => Promise<void> }) {
               label="Authenticator or recovery code"
               name="code"
               autocomplete="one-time-code"
-              maxLength={40}
+              maxLength={64}
             />
             <FormError error={act.error()} />
             <div class={styles.actions}>
