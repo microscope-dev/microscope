@@ -538,7 +538,7 @@ static __always_inline struct stat_value *stats_of(const struct config *settings
 
 #define RETURNED_BIT (1U << 30)
 
-__noinline void count(u32 slot_and_returned, u64 ids, u64 entered, u64 exited, s64 ret)
+__noinline int count(u32 slot_and_returned, u64 ids, u64 entered, u64 exited, s64 ret)
 {
 	u32 slot = slot_and_returned & ~RETURNED_BIT;
 	int returned = (slot_and_returned & RETURNED_BIT) != 0;
@@ -546,13 +546,13 @@ __noinline void count(u32 slot_and_returned, u64 ids, u64 entered, u64 exited, s
 	const struct config *settings = config();
 	const struct call_spec *spec = bpf_map_lookup_elem(&CALLS, &slot);
 	if (!settings || !spec)
-		return;
+		return 0;
 	u32 generation = (settings->flags & CONFIG_GENERATION) ? 1 : 0;
 	u32 stat_row = spec->stat;
 	u32 row = stat_row + generation * settings->rows;
 	struct stat_value *value = stats_of(settings, &tid, &tgid, generation, stat_row, row);
 	if (!value)
-		return;
+		return 0;
 	__sync_fetch_and_add(&value->calls, 1);
 	if (returned && failed(ret)) {
 		__sync_fetch_and_add(&value->errors, 1);
@@ -591,6 +591,7 @@ __noinline void count(u32 slot_and_returned, u64 ids, u64 entered, u64 exited, s
 	}
 	if (returned && spec->moves && ret > 0)
 		__sync_fetch_and_add(&value->bytes, (u64)ret);
+	return 0;
 }
 
 static __always_inline void unsent(const struct config *settings, u32 slot, u32 tid, u32 tgid,

@@ -126,21 +126,21 @@ static __always_inline void read_dwarf_regs(const struct pt_regs *regs, u64 *out
 	out[16] = BPF_CORE_READ(regs, ip);
 }
 
-__noinline void send_file(u32 tid, u32 tgid, s32 fd, u64 wake_mark)
+__noinline int send_file(u32 tid, u32 tgid, s32 fd, u64 wake_mark)
 {
 	struct task_struct *task = bpf_get_current_task_btf();
 	struct fdtable *table = BPF_CORE_READ(task, files, fdt);
 	if (!table || fd < 0 || (u32)fd >= BPF_CORE_READ(table, max_fds))
-		return;
+		return 0;
 	struct file **fds = BPF_CORE_READ(table, fd);
 	struct file *file = 0;
 	if (bpf_probe_read_kernel(&file, sizeof(file), &fds[fd]) || !file)
-		return;
+		return 0;
 	u32 which = claim();
 	struct scratch *buffer = scratch(which);
 	if (!buffer) {
 		lost();
-		return;
+		return 0;
 	}
 	struct file_record *record = &buffer->file;
 	struct inode *inode = BPF_CORE_READ(file, f_inode);
@@ -170,28 +170,30 @@ __noinline void send_file(u32 tid, u32 tgid, s32 fd, u64 wake_mark)
 	record->header.size = size;
 	output(buffer->data, size, wake_mark);
 	release(which);
+	return 0;
 }
 
-__noinline void send_files(u64 ids, u32 slot, s64 ret, u64 wake_mark)
+__noinline int send_files(u64 ids, u32 slot, s64 ret, u64 wake_mark)
 {
 	u32 tgid = ids >> 32, tid = (u32)ids;
 	struct call_spec *spec = bpf_map_lookup_elem(&CALLS, &slot);
 	if (!spec)
-		return;
+		return 0;
 	if (spec->makes == MAKES_RESULT && ret >= 0) {
 		send_file(tid, tgid, ret, wake_mark);
 	} else if (spec->makes == MAKES_PAIR && ret == 0 && spec->makes_arg < 6) {
 		struct entry *entry =
 			bpf_task_storage_get(&ENTRIES, bpf_get_current_task_btf(), 0, 0);
 		if (!entry)
-			return;
+			return 0;
 		s32 pair[2] = {};
 		u64 address = entry->args[spec->makes_arg & 7];
 		if (bpf_probe_read_user(pair, sizeof(pair), (const void *)address))
-			return;
+			return 0;
 		send_file(tid, tgid, pair[0], wake_mark);
 		send_file(tid, tgid, pair[1], wake_mark);
 	}
+	return 0;
 }
 
 // `allow_alloc` is cleared when called from `raw_tp/signal_deliver` (`sighand->siglock` held
