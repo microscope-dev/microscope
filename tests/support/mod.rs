@@ -41,6 +41,11 @@ const STOP_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 pub type StopCheck =
     fn(DebuggerHandle) -> Pin<Box<dyn Future<Output = std::result::Result<(), String>> + Send>>;
 
+pub fn manifest_dir() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
+
 pub struct ScratchDir(PathBuf);
 
 impl ScratchDir {
@@ -384,9 +389,7 @@ impl Scenario {
     }
 
     pub fn fixture(name: &str) -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("build/test-programs")
-            .join(name)
+        manifest_dir().join("build/test-programs").join(name)
     }
 
     pub const fn handle(&self) -> &DebuggerHandle {
@@ -1004,7 +1007,7 @@ pub fn position_of(frames: &[(String, Option<String>)], module: &str, function: 
 }
 
 pub fn source_line(path: &str, marker: &str) -> u64 {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(path))
+    let text = std::fs::read_to_string(manifest_dir().join(path))
         .unwrap_or_else(|error| panic!("read {path}: {error}"));
 
     let index = text

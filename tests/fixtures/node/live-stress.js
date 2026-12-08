@@ -41,9 +41,12 @@ const fs = require('node:fs');
 const threads = require('node:worker_threads');
 const truth = require('./truth.js');
 
-const [addonPath, fastPath, workers, seconds] = threads.isMainThread
+const [addonPath, fastPath, workers, seconds, stopPath] = threads.isMainThread
   ? process.argv.slice(2)
-  : threads.workerData;
+  : threads.workerData.paths;
+const stop = threads.isMainThread
+  ? new Int32Array(new SharedArrayBuffer(4))
+  : threads.workerData.stop;
 const addon = require(addonPath);
 const fast = require(fastPath);
 
@@ -166,12 +169,40 @@ function phase3(i) {
 
 const phases = [phase0, phase1, phase2, phase3];
 
-function loop(deadline) {
-  const start = Date.now();
+const HARD_DEADLINE_MS = 90000;
+
+function keepLooping(nowMs, deadline, hardDeadline, ready, i) {
+  if (!stopPath) {
+    return nowMs < deadline;
+  }
+  if (Atomics.load(stop, 0) !== 0) {
+    return false;
+  }
+  if (nowMs >= hardDeadline) {
+    Atomics.store(stop, 0, 1);
+    return false;
+  }
+  if (
+    threads.isMainThread &&
+    ready !== undefined &&
+    nowMs >= deadline &&
+    i % sites.length === 0 &&
+    fs.existsSync(stopPath)
+  ) {
+    Atomics.store(stop, 0, 1);
+    return false;
+  }
+  return true;
+}
+
+function loop(deadline, hardDeadline) {
+  let steadyStart = Date.now();
   let ready;
   const times = [[phase, process.hrtime.bigint()]];
-  for (let i = 0; Date.now() < deadline; i++) {
-    const now = Math.floor((Date.now() - start) / PHASE_MS) % PHASES;
+  for (let i = 0; keepLooping(Date.now(), deadline, hardDeadline, ready, i); i++) {
+    const now = ready === undefined
+      ? Math.floor(i / sites.length) % PHASES
+      : Math.floor((Date.now() - steadyStart) / PHASE_MS) % PHASES;
     if (now !== phase) {
       phase = now;
       times.push([phase, process.hrtime.bigint()]);
@@ -179,11 +210,12 @@ function loop(deadline) {
     phases[phase](i);
     if (ready === undefined && seen.size === sites.length * PHASES) {
       ready = process.hrtime.bigint();
+      steadyStart = Date.now();
+      truth.report('ready', tid, ready);
     }
   }
   const done = process.hrtime.bigint();
   for (const [phase, time] of times) truth.report('phase', tid, phase, time);
-  if (ready !== undefined) truth.report('ready', tid, ready);
   truth.report('done', tid, done);
 }
 
@@ -191,7 +223,10 @@ if (threads.isMainThread) {
   truth.report('waiting');
   fs.readSync(0, Buffer.alloc(1));
   for (let worker = 0; worker < Number(workers); worker++) {
-    new threads.Worker(__filename, {workerData: [addonPath, fastPath, '0', seconds]});
+    new threads.Worker(__filename, {
+      workerData: {paths: [addonPath, fastPath, '0', seconds, stopPath ?? ''], stop},
+    });
   }
 }
-loop(Date.now() + Number(seconds) * 1000);
+const loopStart = Date.now();
+loop(loopStart + Number(seconds) * 1000, loopStart + HARD_DEADLINE_MS);

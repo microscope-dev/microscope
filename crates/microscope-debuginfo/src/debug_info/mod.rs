@@ -630,10 +630,33 @@ pub fn load_profile_module_file(
     dwarf::load_profile_file(path, file, len, digest, id, search)
 }
 
+pub type PythonEarlyRuntime = (
+    crate::image::python::PythonRuntime,
+    Option<crate::ImageAddress>,
+);
+
 #[must_use]
 pub fn python_runtime(path: &Path) -> Option<crate::image::python::PythonRuntime> {
     let file = object::ReadCache::new(std::fs::File::open(path).ok()?);
     cpython::runtime(&object::File::parse(&file).ok()?)
+}
+
+#[must_use]
+pub fn python_early_runtime(path: &Path) -> Option<PythonEarlyRuntime> {
+    let file = object::ReadCache::new(std::fs::File::open(path).ok()?);
+    cpython::early_runtime(&object::File::parse(&file).ok()?)
+}
+
+pub type V8EarlyRuntime = (
+    crate::image::v8::V8Runtime,
+    Option<std::result::Result<crate::ThreadLocal, std::sync::Arc<str>>>,
+    Option<crate::AddressRange<crate::ImageAddress>>,
+);
+
+#[must_use]
+pub fn v8_early_runtime(path: &Path) -> Option<V8EarlyRuntime> {
+    let file = object::ReadCache::new(std::fs::File::open(path).ok()?);
+    v8::early_runtime(&object::File::parse(&file).ok()?)
 }
 
 pub fn load_transient_bytes(

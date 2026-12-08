@@ -151,6 +151,17 @@ static __always_inline u32 bounded(u32 value, u32 mask)
 	return value & mask;
 }
 
+// Clamps a syscall argument index to `0..5` in a 64-bit register right where an `args[6]`
+// array is indexed; Linux < 6.8 verifiers drop scalar bounds on 32-bit stack spills.
+static __always_inline u64 arg_slot(u64 index)
+{
+	asm volatile("" : "+r"(index));
+	if (index >= 6)
+		index = 0;
+	asm volatile("" : "+r"(index));
+	return index;
+}
+
 #define SPARE (SCRATCH - 8)
 
 // Spills through a volatile scratch slot so the verifier forgets stale register relations
@@ -495,9 +506,11 @@ __noinline int send_call(u64 ids, u32 source, u64 kind_phase, s64 ret, u64 exite
 static __always_inline void mark_stat_dirty(u32 generation, u32 stat_row)
 {
 	struct dirty_half *dirty = bpf_map_lookup_elem(&DIRTY_STATS, &generation);
-	u32 word_idx = stat_row / 64;
+	u64 word_idx = stat_row / 64;
+	asm volatile("" : "+r"(word_idx));
 	if (!dirty || word_idx >= DIRTY_WORDS)
 		return;
+	asm volatile("" : "+r"(word_idx));
 	u64 mask = 1ULL << (stat_row % 64);
 	if (!(dirty->words[word_idx] & mask))
 		__sync_fetch_and_or(&dirty->words[word_idx], mask);
@@ -584,9 +597,11 @@ __noinline int count(u32 slot_and_returned, u64 ids, u64 entered, u64 exited, s6
 			__sync_val_compare_and_swap(&value->max_ns, max_cur, duration);
 		__sync_fetch_and_add(&value->timed, 1);
 		__sync_fetch_and_add(&value->total_ns, duration);
-		u32 bucket = duration ? 64 - __builtin_clzll(duration) : 0;
+		u64 bucket = duration ? 64 - __builtin_clzll(duration) : 0;
+		asm volatile("" : "+r"(bucket));
 		if (bucket > 39)
 			bucket = 39;
+		asm volatile("" : "+r"(bucket));
 		__sync_fetch_and_add(&value->log2_ns[bucket], 1);
 	}
 	if (returned && spec->moves && ret > 0)
@@ -635,14 +650,14 @@ static __noinline int finish_fexit(void *ctx, u64 regs_ptr, u64 ids, s64 ret, u6
 	return 0;
 }
 
-static __always_inline void send_signal_record(u32 tid, u32 tgid, s32 signal, const void *info,
-					       u32 flags, u64 wake_mark)
+__noinline int send_signal_record(u64 ids, s32 signal, u64 info_ptr, u32 flags, u64 wake_mark)
 {
+	u32 tgid = ids >> 32, tid = (u32)ids;
 	u64 wake = 0;
 	struct signal_record *record = reserve(sizeof(*record), wake_mark, BPF_RB_NO_WAKEUP, &wake);
 	if (!record) {
 		lost();
-		return;
+		return 0;
 	}
 	record->header.kind = RECORD_SIGNAL;
 	record->header.size = sizeof(*record);
@@ -651,11 +666,12 @@ static __always_inline void send_signal_record(u32 tid, u32 tgid, s32 signal, co
 	record->time = bpf_ktime_get_ns();
 	record->signal = signal;
 	record->flags = flags;
-	if (bpf_probe_read_kernel(record->info, sizeof(record->info), info)) {
+	if (bpf_probe_read_kernel(record->info, sizeof(record->info), (const void *)info_ptr)) {
 		__builtin_memset(record->info, 0, sizeof(record->info));
 		record->flags |= SIGNAL_INFO_LOST;
 	}
 	bpf_ringbuf_submit(record, wake);
+	return 0;
 }
 
 static __always_inline int waits(const struct call_spec *spec, const u64 *args)
@@ -726,13 +742,12 @@ int walk_stack(struct bpf_raw_tracepoint_args *ctx)
 		return 0;
 	}
 	if (h->caller == CALLER_SIGNAL) {
-		u32 tid = h->tid, tgid = h->tgid;
+		u64 ids = ((u64)h->tgid << 32) | h->tid;
 		s32 signal = h->signal;
-		const void *info = (const void *)h->info;
+		u64 info = h->info;
 		u64 wake_mark = h->wake_mark;
 		release_handoff(h);
-		send_signal_record(tid, tgid, signal, info, unsent ? CALL_STACK_LOST : 0,
-				   wake_mark);
+		send_signal_record(ids, signal, info, unsent ? CALL_STACK_LOST : 0, wake_mark);
 		return 0;
 	}
 	if (unsent)
@@ -789,7 +804,8 @@ static __always_inline int on_enter(void *ctx, const struct pt_regs *regs, u64 i
 		return 0;
 	u32 first = 0;
 	u32 *unexeced = bpf_map_lookup_elem(&UNEXECED, &first);
-	if (unexeced && *unexeced == tgid && !spec->execs)
+	u8 launching = (unexeced && *unexeced == tgid) ? 1 : 0;
+	if (launching && !spec->execs)
 		return 0;
 
 	struct entry *held = bpf_task_storage_get(&ENTRIES, bpf_get_current_task_btf(), 0,
@@ -812,6 +828,7 @@ static __always_inline int on_enter(void *ctx, const struct pt_regs *regs, u64 i
 	held->tgid = tgid;
 	held->exec_tid = spec->execs ? tid : 0;
 	held->known = 1;
+	held->launching = launching;
 	held->session = settings->session;
 	u64 entered = bpf_ktime_get_ns();
 	held->entered = entered;
@@ -939,7 +956,9 @@ static __always_inline int on_exit(void *ctx, const struct pt_regs *regs, s64 re
 	int send = sent(settings, found->flags);
 	if ((settings->flags & CONFIG_COUNT) && !send) {
 		count(slot | RETURNED_BIT, ((u64)tgid << 32) | tid, found->entered, now, ret);
-		u8 kept = found->capped ? 0 : keep_exception(tgid, slot, found->entered, now, ret);
+		u8 kept = (found->capped || found->launching) ?
+			0 :
+			keep_exception(tgid, slot, found->entered, now, ret);
 		if (kept) {
 			found->flags |= kept;
 			send = 1;
@@ -1193,7 +1212,7 @@ static __always_inline void send_exit(u32 tid, u32 tgid, u64 now, s32 code, u32 
 }
 
 // Hook the exported `do_exit(long code)` rather than static `exit_notify`,
-// which Clang/LTO kernels (such as GKE COS) inline into `do_exit`.
+// which Clang/LTO and GCC kernels inline into `do_exit`.
 SEC("kprobe/do_exit")
 int process_exit(struct pt_regs *ctx)
 {
@@ -1258,6 +1277,7 @@ int signal_deliver(struct bpf_raw_tracepoint_args *ctx)
 	if (signal == 9 && !info)
 		return 0;
 	u64 wake_mark = settings->wake_mark;
+	u8 flags = 0;
 	if (settings->flags & CONFIG_STACKS) {
 		struct stack_handoff *h = claim_handoff(tid);
 		if (h) {
@@ -1272,10 +1292,9 @@ int signal_deliver(struct bpf_raw_tracepoint_args *ctx)
 			bpf_tail_call(ctx, &TAIL_CALLS, TAIL_WALK_STACK);
 			release_handoff(h);
 		}
-		send_signal_record(tid, tgid, signal, info, CALL_STACK_LOST, wake_mark);
-		return 0;
+		flags = CALL_STACK_LOST;
 	}
-	send_signal_record(tid, tgid, signal, info, 0, wake_mark);
+	send_signal_record(ids, signal, (u64)info, flags, wake_mark);
 	return 0;
 }
 

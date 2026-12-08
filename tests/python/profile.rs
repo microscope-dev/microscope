@@ -1176,7 +1176,7 @@ mod bpf {
                     .filter(|(path, _)| spins(path, &lines))
                     .map(|(_, weight)| weight)
                     .sum();
-                spinning >= 1000 && spinning * 2 > python.values().sum()
+                profile.stacks().len() >= 1000 && spinning * 2 > python.values().sum()
             };
             let profile = recorded_when(&program(interpreter, "profiled.py", &[]), spinning);
             let python = paths(&profile, Source::Samples, Look::Code);

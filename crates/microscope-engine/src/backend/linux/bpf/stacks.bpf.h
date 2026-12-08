@@ -187,7 +187,7 @@ __noinline int send_files(u64 ids, u32 slot, s64 ret, u64 wake_mark)
 		if (!entry)
 			return 0;
 		s32 pair[2] = {};
-		u64 address = entry->args[spec->makes_arg & 7];
+		u64 address = entry->args[arg_slot(spec->makes_arg)];
 		if (bpf_probe_read_user(pair, sizeof(pair), (const void *)address))
 			return 0;
 		send_file(tid, tgid, pair[0], wake_mark);

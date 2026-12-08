@@ -78,7 +78,7 @@ function flags(path, fn) {
     text += line(['frame', path, depth, site.getFunctionName() ?? '-',
       site.getFileName() ?? '-', site.getLineNumber() ?? '-']);
   });
-  fs.writeSync(HOLD ? 2 : 1, text);
+  fs.writeSync(1, text);
   return 'r';
 }
 

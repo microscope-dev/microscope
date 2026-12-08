@@ -227,9 +227,32 @@ static void *sleeper(void *unused) {
 
 
 
+static void cpu_relax(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __builtin_ia32_pause();
+#else
+    __asm__ volatile("" ::: "memory");
+#endif
+}
+
+static void spin_briefly(void) {
+    for (int spin = 0; spin < 50000; spin++) {
+        cpu_relax();
+    }
+    sched_yield();
+}
+
 static void wait_asleep(int count) {
     while (__atomic_load_n(&begun, __ATOMIC_SEQ_CST) < count) {
-        sched_yield();
+        for (int spin = 0; spin < 200000; spin++) {
+            if (__atomic_load_n(&begun, __ATOMIC_SEQ_CST) >= count) {
+                break;
+            }
+            cpu_relax();
+        }
+        if (__atomic_load_n(&begun, __ATOMIC_SEQ_CST) < count) {
+            sched_yield();
+        }
     }
     char path[64];
     snprintf(path, sizeof path, "/proc/self/task/%d/stat",
@@ -250,14 +273,10 @@ static void wait_asleep(int count) {
         if (name_end && name_end[1] == ' ' && name_end[2] == 'S') {
             break;
         }
-        sched_yield();
+        spin_briefly();
     }
     close(fd);
 }
-
-
-
-
 
 static void migrate(int rounds) {
     dprintf(1, "READY\n");
@@ -270,15 +289,22 @@ static void migrate(int rounds) {
         _exit(45);
     }
     first_cpu = -1;
+    second_cpu = -1;
+    int third_cpu = -1;
     for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
         if (CPU_ISSET(cpu, &allowed)) {
             if (first_cpu < 0) {
                 first_cpu = cpu;
-            } else {
+            } else if (second_cpu < 0) {
                 second_cpu = cpu;
+            } else {
+                third_cpu = cpu;
                 break;
             }
         }
+    }
+    if (pin(0, third_cpu >= 0 ? third_cpu : second_cpu) != 0) {
+        _exit(49);
     }
     if (pipe(wake) != 0) {
         _exit(46);
@@ -347,6 +373,8 @@ static void spin(void) {
     unsigned long asked = 0;
     char byte;
     while (read(0, &byte, 1) < 0 && errno == EAGAIN) {
+        for (volatile int busy = 0; busy < 2000; busy++) {
+        }
         syscall(SYS_getppid);
         asked++;
     }

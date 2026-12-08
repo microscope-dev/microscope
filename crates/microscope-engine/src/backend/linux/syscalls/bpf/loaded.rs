@@ -15,13 +15,13 @@ use zerocopy::{FromBytes as _, IntoBytes as _};
 use super::super::super::bpf::sampler::{self, PythonLayouts, V8Layouts};
 use super::super::ptrace::{TraceOptions, monotonic};
 use super::abi::{
-    BpfOptions, Bytes, CAPPED_BYTES, CAPPED_ELEMENTS, CONFIG_BYTES, CONFIG_GENERATION,
-    CONFIG_STACK_COPY, CONFIG_STACKS, CONFIG_STREAM, DEFAULT_RING, DIRTY_BYTES, ERRNO_KEY_BYTES,
-    RawCallSpec, RawConfig, RawDirtyHalf, RawErrnoKey, RawInFlightRecord, RawStatKey, RawStatValue,
-    SAMPLED_EVERY, SLOTS, SMALLEST_RING, SPEC_BYTES, STACK_COPY_RING, STAT_BYTES, STAT_KEY_BYTES,
-    Shed, abi_of, call_of, call_spec, per_call,
+    BpfOptions, Bytes, CALL_STACK_LOST, CAPPED_BYTES, CAPPED_ELEMENTS, CONFIG_BYTES,
+    CONFIG_GENERATION, CONFIG_STACK_COPY, CONFIG_STACKS, CONFIG_STREAM, DEFAULT_RING, DIRTY_BYTES,
+    ERRNO_KEY_BYTES, RawCallSpec, RawConfig, RawDirtyHalf, RawErrnoKey, RawInFlightRecord,
+    RawStatKey, RawStatValue, SAMPLED_EVERY, SLOTS, SMALLEST_RING, SPEC_BYTES, STACK_COPY_RING,
+    STAT_BYTES, STAT_KEY_BYTES, Shed, abi_of, call_of, call_spec, per_call,
 };
-use super::decode::fold;
+use super::decode::{CALL_EVENT_FLAGS, fold, lost_stack};
 use super::probe::{Attachment, BpfError, Probe, attachment, fdinfo, has_x32};
 use crate::syscalls::captures::Limits;
 use crate::syscalls::filter::CallSet;
@@ -640,11 +640,11 @@ impl Loaded {
     pub(super) fn in_flight(&mut self, after: u64) -> Vec<InFlight> {
         self.in_flight_stacked(after)
             .into_iter()
-            .map(|(call, _)| call)
+            .map(|(call, _, _)| call)
             .collect()
     }
 
-    fn in_flight_stacked(&mut self, after: u64) -> Vec<(InFlight, bool)> {
+    fn in_flight_stacked(&mut self, after: u64) -> Vec<(InFlight, bool, u8)> {
         let listed = match self.list_in_flight() {
             Ok(listed) => listed,
             #[cfg_attr(not(debug_assertions), expect(unused_variables))]
@@ -655,7 +655,7 @@ impl Loaded {
         };
 
         let now = monotonic();
-        let mut calls: Vec<(InFlight, bool)> = listed
+        let mut calls: Vec<(InFlight, bool, u8)> = listed
             .as_chunks::<{ size_of::<RawInFlightRecord>() }>()
             .0
             .iter()
@@ -672,10 +672,15 @@ impl Loaded {
                     args: entry.args,
                     entered: entry.entered,
                 };
-                (now.saturating_sub(entry.entered) >= after).then_some((call, entry.stacked != 0))
+                let pending_stack = entry.stacked != 0 && (entry.flags & CALL_STACK_LOST == 0);
+                (now.saturating_sub(entry.entered) >= after).then_some((
+                    call,
+                    pending_stack,
+                    entry.flags,
+                ))
             })
             .collect();
-        calls.sort_by_key(|(call, _)| (call.entered, call.thread));
+        calls.sort_by_key(|(call, _, _)| (call.entered, call.thread));
 
         calls
     }
@@ -700,7 +705,7 @@ impl Loaded {
     pub(super) fn unfinished(&mut self) -> Vec<(SyscallEvent, bool)> {
         self.in_flight_stacked(0)
             .into_iter()
-            .map(|(call, stacked)| {
+            .map(|(call, stacked, flags)| {
                 (
                     SyscallEvent {
                         thread: call.thread,
@@ -711,8 +716,8 @@ impl Loaded {
                         outcome: Outcome::Unfinished,
                         entered: Some(call.entered),
                         exited: None,
-                        stack: None,
-                        flags: EventFlags::default(),
+                        stack: (flags & CALL_STACK_LOST != 0).then(lost_stack),
+                        flags: EventFlags(flags & CALL_EVENT_FLAGS),
                     },
                     stacked,
                 )

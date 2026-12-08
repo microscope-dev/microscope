@@ -662,8 +662,8 @@ pub fn load_symbols_for_pcs<'data, R: object::ReadRef<'data>>(
 /// Prefers `R_X86_64_TPOFF64` GOT slots when present; otherwise computes the
 /// static negative TP offset (`offset - aligned_tls_block_size`) for executables
 /// or a dynamic module-relative offset for shared libraries.
-pub fn load_thread_locals(
-    object: &object::File<'_>,
+pub fn load_thread_locals<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
 ) -> BTreeMap<Arc<str>, Result<ThreadLocal, Arc<str>>> {
     let object::File::Elf64(elf) = object else {
         return BTreeMap::new();
@@ -778,8 +778,8 @@ pub fn load_thread_locals(
 
 /// Decodes a compiler-emitted x86-64 TLS accessor function (GD, LD, IE, or LE)
 /// into the `ThreadLocal` descriptor it reads.
-pub fn accessor_thread_local(
-    object: &object::File<'_>,
+pub fn accessor_thread_local<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     address: u64,
 ) -> Result<ThreadLocal, Arc<str>> {
     let relocations: BTreeMap<u64, object::Relocation> =
@@ -798,8 +798,8 @@ enum TlsAccess {
     Jump(u64),
 }
 
-fn tls_access(
-    object: &object::File<'_>,
+fn tls_access<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     relocations: &BTreeMap<u64, object::Relocation>,
     address: u64,
 ) -> Result<TlsAccess, Arc<str>> {
@@ -813,9 +813,8 @@ fn tls_access(
             if section.kind() != SectionKind::Text || !(start..end).contains(&address) {
                 return None;
             }
-            let data = section.data().ok()?;
-            let at = usize::try_from(address - start).ok()?;
-            data.get(at..data.len().min(at + 64))
+            let len = (end - address).min(64);
+            section.data_range(address, len).ok()?
         })
         .ok_or("the accessor's code is not in the image")?;
     let r_type = |slot: u64| match relocations.get(&slot).map(object::Relocation::flags) {
@@ -902,8 +901,8 @@ fn tls_access(
     Err("the accessor reads no thread-local variable the TLS ABI's way".into())
 }
 
-fn dynamic_pair_offset(
-    object: &object::File<'_>,
+fn dynamic_pair_offset<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     relocations: &BTreeMap<u64, object::Relocation>,
     slot: u64,
 ) -> Result<u64, Arc<str>> {
@@ -933,15 +932,15 @@ fn dynamic_pair_offset(
     object
         .sections()
         .find_map(|section| {
-            let start = section.address();
-            let at = usize::try_from(slot.checked_sub(start)?).ok()?;
-            let word = section.data().ok()?.get(at..at.checked_add(8)?)?;
+            let word = section.data_range(slot, 8).ok()??;
             Some(u64::from_le_bytes(word.try_into().ok()?))
         })
         .ok_or_else(|| "the pair's offset is not in the image".into())
 }
 
-fn is_executable(elf: &object::read::elf::ElfFile64<'_>) -> bool {
+fn is_executable<'data, R: object::ReadRef<'data>>(
+    elf: &object::read::elf::ElfFile64<'data, object::Endianness, R>,
+) -> bool {
     let endian = elf.endian();
     if elf.elf_header().e_type(endian) == elf::ET_EXEC
         || elf

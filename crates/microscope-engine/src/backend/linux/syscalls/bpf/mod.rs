@@ -261,6 +261,7 @@ fn run_with(
         return (Err(error), false);
     }
     sink.attached_by(&loaded.attachment);
+    let initial_lost = loaded.lost();
     let roots: Vec<u32> = match &start {
         Start::Attach(pids) => pids.clone(),
         Start::Held(pid) => vec![*pid],
@@ -269,6 +270,7 @@ fn run_with(
     let Begun {
         first,
         live,
+        attached,
         mappings,
     } = match begin(start, loaded, options, sink, &mut targeted) {
         Ok(begun) => begun,
@@ -284,11 +286,11 @@ fn run_with(
     let mut traced: BTreeSet<u32> = live.keys().map(|pid| pid.get()).collect();
     traced.extend(targeted);
     let mapping_pids: BTreeSet<Pid> = live.keys().copied().collect();
-    let initial_lost = loaded.lost();
     let mut reader = Reader {
         sink,
         follow: options.follow,
         live,
+        retiring: Vec::new(),
         traced,
         mapping_pids,
         first,
@@ -303,6 +305,7 @@ fn run_with(
         mappings,
         batch: Vec::new(),
         perf: Vec::new(),
+        perf_deferred: Vec::new(),
         lost: initial_lost,
         untrusted: 0,
         unwinder: options
@@ -315,7 +318,7 @@ fn run_with(
         next_job: 0,
     };
 
-    let result = reader.run(loaded, stop);
+    let result = reader.run(loaded, stop, &attached);
     let end = reader.end;
     let mut traced = reader.traced;
     let laid_out = reader.laid_out;
@@ -340,6 +343,7 @@ fn run_with(
 struct Begun {
     first: Pid,
     live: BTreeMap<Pid, Option<OwnedFd>>,
+    attached: Vec<u32>,
     mappings: Vec<perf::Events>,
 }
 
@@ -351,6 +355,7 @@ fn begin(
     targeted: &mut BTreeSet<u32>,
 ) -> Result<Begun, BpfError> {
     let mut live = BTreeMap::new();
+    let mut attached = Vec::new();
     let mut mappings = Vec::new();
     let per_process = loaded.base.flags & CONFIG_THREAD_STATS == 0;
     let first = match start {
@@ -364,7 +369,7 @@ fn begin(
 
             seed_descriptors(pid, sink);
             live.insert(Pid::new(pid), exits(pid));
-            sink.attached(pid);
+            attached.push(pid);
             Pid::new(pid)
         }
         Start::Attach(pids) => {
@@ -416,13 +421,13 @@ fn begin(
 
             for process in all_procs {
                 live.insert(Pid::new(process), exits(process));
-                sink.attached(process);
                 if let Some(stacks) = &options.stacks {
                     stacks
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .read_maps(Pid::new(process));
                 }
+                attached.push(process);
             }
 
             Pid::new(first_pid)
@@ -432,6 +437,7 @@ fn begin(
     Ok(Begun {
         first,
         live,
+        attached,
         mappings,
     })
 }
@@ -452,6 +458,7 @@ struct Reader<'a> {
     follow: bool,
 
     live: BTreeMap<Pid, Option<OwnedFd>>,
+    retiring: Vec<(Pid, u64)>,
     traced: BTreeSet<u32>,
     mapping_pids: BTreeSet<Pid>,
     first: Pid,
@@ -471,6 +478,7 @@ struct Reader<'a> {
     mappings: Vec<perf::Events>,
     batch: Vec<Record>,
     perf: Vec<u8>,
+    perf_deferred: Vec<u8>,
     lost: [u64; 5],
 
     untrusted: u64,
@@ -522,13 +530,21 @@ const STACK_SETTLE_NS: u64 = 100_000_000;
 const MOST_PENDING: usize = 2048;
 
 impl Reader<'_> {
-    fn run(&mut self, loaded: &mut Loaded, stop: &AtomicBool) -> Result<(), BpfError> {
+    fn run(
+        &mut self,
+        loaded: &mut Loaded,
+        stop: &AtomicBool,
+        attached: &[u32],
+    ) -> Result<(), BpfError> {
         let mut rings = std::mem::take(&mut loaded.rings);
         self.merge = Merge::new(rings.len());
 
         if self.stacks.is_some() {
             self.layouts = loaded.layouts.take();
             self.v8_layouts = loaded.v8_layouts.take();
+        }
+        for &pid in attached {
+            self.sink.attached(pid);
         }
         let outcome = self.run_loop(loaded, &mut rings, stop);
         loaded.rings = rings;
@@ -568,16 +584,38 @@ impl Reader<'_> {
                             || !std::path::Path::new(&format!("/proc/{}", pid.get())).exists())
                 })
                 .collect();
-            self.drain(rings, false);
-            self.release(Until::Waiting);
+            let seen_gone = monotonic();
             for pid in gone {
                 self.live.remove(&pid);
-                self.forget_process(pid);
+                if !self.retiring.iter().any(|&(queued, _)| queued == pid) {
+                    self.retiring.push((pid, seen_gone));
+                }
+            }
+            self.drain(rings, false);
+            self.release(Until::Waiting);
+            let settled_cut = monotonic().saturating_sub(SETTLED_NS);
+            if self.retiring.iter().any(|&(_, at)| at <= settled_cut) {
+                self.release(Until::None);
+                let mut ready = Vec::new();
+                self.retiring.retain(|&(pid, at)| {
+                    if at <= settled_cut {
+                        ready.push(pid);
+                        false
+                    } else {
+                        true
+                    }
+                });
+                for pid in ready {
+                    self.retire_process(pid);
+                }
             }
 
             if self.live.is_empty() {
                 self.drain(rings, true);
                 self.release(Until::None);
+                for (pid, _) in std::mem::take(&mut self.retiring) {
+                    self.retire_process(pid);
+                }
 
                 self.report_lost(loaded, monotonic());
                 break;
@@ -620,6 +658,11 @@ impl Reader<'_> {
             wait(rings, &mut self.live, tick)?;
         }
 
+        self.drain_unfinished(loaded, rings);
+        Ok(())
+    }
+
+    fn drain_unfinished(&mut self, loaded: &mut Loaded, rings: &mut [RingBuf<MapData>]) {
         self.release(Until::None);
         self.report_lost(loaded, monotonic());
 
@@ -638,18 +681,17 @@ impl Reader<'_> {
             }
             std::thread::yield_now();
         }
-        for (call, _) in unfinished {
+        for (mut call, _) in unfinished {
             let taken = self.pairs.waiting(call.thread, call.entered);
-            let unwound = self.unwind(taken, None);
+            let unwound = self.unwind(taken, call.stack.take());
             self.emit_unwound(TraceEvent::Call(call), unwound);
         }
         self.release(Until::None);
+        self.report_lost(loaded, monotonic());
 
         for (_, entry) in std::mem::take(&mut self.entries) {
             self.sink.event(TraceEvent::Call(entry));
         }
-
-        Ok(())
     }
 
     fn follow_budget(&mut self, loaded: &mut Loaded) -> Result<(), BpfError> {
@@ -683,40 +725,91 @@ impl Reader<'_> {
     }
 
     fn drain(&mut self, rings: &mut [RingBuf<MapData>], every: bool) {
-        let cut = (!every).then(|| monotonic().saturating_sub(SETTLED_NS));
-        for (index, ring) in rings.iter_mut().enumerate() {
-            let mut taken = 0;
-            while taken < MOST_DRAINED
-                && let Some(item) = ring.next()
-            {
-                taken += 1;
-                match decode(&item) {
-                    Ok(record) => self.merge.push(index, record),
-                    #[cfg_attr(not(debug_assertions), expect(unused_variables))]
-                    Err(error) => {
+        let live_cut = (!every).then(|| monotonic().saturating_sub(SETTLED_NS));
+        loop {
+            let mut step_cut = live_cut;
+            let mut any_capped = false;
+            let mut undecodable = 0_u64;
+            for (index, ring) in rings.iter_mut().enumerate() {
+                if let Some(bound) = pull_ring_chunk(
+                    &mut self.merge,
+                    index,
+                    MOST_DRAINED,
+                    || ring.next().map(|item| decode(&item)),
+                    |error| {
+                        let _ = error;
                         record!("syscalls bpf: undecodable record: {error}");
-                        self.emit(TraceEvent::Lost {
-                            time: monotonic(),
-                            count: 1,
-                            why: Loss::Dropped,
-                        });
+                        undecodable += 1;
+                    },
+                ) {
+                    step_cut = Some(step_cut.map_or(bound, |cut| cut.min(bound)));
+                    any_capped = true;
+                }
+            }
+            if undecodable > 0 {
+                self.emit(TraceEvent::Lost {
+                    time: monotonic(),
+                    count: undecodable,
+                    why: Loss::Dropped,
+                });
+            }
+
+            let mut batch = std::mem::take(&mut self.batch);
+            self.merge.release(step_cut, Record::time, &mut batch);
+            order_equal_timestamp_entries(&mut batch);
+            if self.follow {
+                for record in &batch {
+                    if let Record::Event(TraceEvent::Spawn {
+                        child,
+                        thread: false,
+                        ..
+                    }) = record
+                    {
+                        self.mapping_pids.insert(Pid::led_by(*child));
                     }
                 }
             }
-        }
+            let perf_records = self.collect_perf_records();
+            let mut perf_at = 0;
+            if perf_records.is_empty() {
+                self.lay_out();
+            }
+            for record in std::mem::take(&mut batch) {
+                if let Some(record_time) = record.time() {
+                    self.apply_perf_until(&perf_records, &mut perf_at, Some(record_time));
+                }
+                self.handle(record);
+                if self.pending.len() >= MOST_PENDING {
+                    self.release(Until::Fewer(MOST_PENDING / 2));
+                }
+            }
+            self.apply_perf_until(&perf_records, &mut perf_at, step_cut);
+            if let Some(rest) = perf_records.get(perf_at..)
+                && !rest.is_empty()
+            {
+                let constructive_prefix = if any_capped {
+                    0
+                } else {
+                    rest.iter()
+                        .position(|change| change.destructive)
+                        .unwrap_or(rest.len())
+                };
+                if constructive_prefix > 0 {
+                    self.apply_perf_range(&perf_records, perf_at, perf_at + constructive_prefix);
+                    perf_at += constructive_prefix;
+                }
+                for change in perf_records.get(perf_at..).unwrap_or_default() {
+                    if let Some(raw) = self.perf.get(change.offset..change.offset + change.length) {
+                        self.perf_deferred.extend_from_slice(raw);
+                    }
+                }
+            }
 
-        let mut batch = std::mem::take(&mut self.batch);
-        self.merge.release(cut, Record::time, &mut batch);
-        self.map();
-        self.lay_out();
-        for record in std::mem::take(&mut batch) {
-            self.handle(record);
-            if self.pending.len() >= MOST_PENDING {
-                self.release(Until::Fewer(MOST_PENDING / 2));
+            self.batch = batch;
+            if !every || !any_capped {
+                break;
             }
         }
-
-        self.batch = batch;
     }
 
     fn propagate_mapping_forks(&mut self) {
@@ -750,12 +843,13 @@ impl Reader<'_> {
         }
     }
 
-    fn map(&mut self) {
-        let Some(stacks) = self.stacks.clone() else {
-            return;
-        };
+    fn collect_perf_records(&mut self) -> Vec<PerfChange> {
+        if self.stacks.is_none() {
+            return Vec::new();
+        }
 
         self.perf.clear();
+        self.perf.append(&mut self.perf_deferred);
         for events in &mut self.mappings {
             events.drain(&mut self.perf);
         }
@@ -774,72 +868,99 @@ impl Reader<'_> {
 
         let mut records = Vec::new();
         let mut offset = 0;
+        let mut seq = 0;
         while let Some(Ok((record, length))) = self.perf.get(offset..).and_then(perf::decode::next)
         {
-            let changes = match record {
-                perf::decode::Record::Mmap(mmap) => {
-                    mmap.executable && self.mapping_pids.contains(&mmap.pid)
-                }
+            let (changes, destructive) = match record {
+                perf::decode::Record::Mmap(mmap) => (
+                    mmap.executable && self.mapping_pids.contains(&mmap.pid),
+                    false,
+                ),
                 perf::decode::Record::Comm { pid, exec, .. } => {
-                    exec && self.mapping_pids.contains(&pid)
+                    (exec && self.mapping_pids.contains(&pid), true)
                 }
-                perf::decode::Record::Fork { pid, ppid, .. } => {
-                    pid != ppid && self.follow && self.mapping_pids.contains(&ppid)
-                }
-                perf::decode::Record::Exit { pid, tid, .. } => {
-                    pid.get() == tid.get() && self.mapping_pids.contains(&pid)
-                }
-                _ => false,
+                perf::decode::Record::Fork { pid, ppid, .. } => (
+                    pid != ppid && self.follow && self.mapping_pids.contains(&ppid),
+                    false,
+                ),
+                _ => (false, false),
             };
             if changes {
-                records.push((record.time().unwrap_or(0), offset));
+                records.push(PerfChange {
+                    time: record.time().unwrap_or(0),
+                    seq,
+                    offset,
+                    length,
+                    destructive,
+                });
+                seq += 1;
             }
             offset += length;
         }
 
-        if records.is_empty() {
+        records.sort_unstable();
+        records
+    }
+
+    fn apply_perf_until(&mut self, records: &[PerfChange], at: &mut usize, up_to: Option<u64>) {
+        if self.stacks.is_none() {
+            *at = records.len();
+            return;
+        }
+        let end = records
+            .get(*at..)
+            .unwrap_or_default()
+            .partition_point(|change| up_to.is_none_or(|limit| change.time <= limit))
+            + *at;
+        if *at >= end {
+            return;
+        }
+        self.apply_perf_range(records, *at, end);
+        *at = end;
+    }
+
+    fn apply_perf_range(&mut self, records: &[PerfChange], start: usize, end: usize) {
+        let Some(stacks) = self.stacks.clone() else {
+            return;
+        };
+        let Some(slice) = records.get(start..end) else {
+            return;
+        };
+        if slice.is_empty() {
             return;
         }
 
-        records.sort_unstable();
         self.release(Until::None);
-        let mut stacks = stacks
+        let mut stacks_guard = stacks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut fresh = Vec::new();
         let mut mapped = Vec::new();
-        let mut exited = Vec::new();
-        for (_, offset) in records {
-            match self.perf.get(offset..).and_then(perf::decode::next) {
+        for change in slice {
+            match self.perf.get(change.offset..).and_then(perf::decode::next) {
                 Some(Ok((perf::decode::Record::Mmap(mmap), _))) if mmap.executable => {
-                    stacks.mapped(&mmap);
+                    stacks_guard.mapped(&mmap);
                     mapped.push(mmap.pid);
                 }
-
                 Some(Ok((
                     perf::decode::Record::Comm {
                         pid, exec: true, ..
                     },
                     _,
                 ))) => {
-                    stacks.forget(pid);
+                    stacks_guard.execed(pid);
                     fresh.push(pid);
                 }
                 Some(Ok((perf::decode::Record::Fork { pid, ppid, .. }, _))) if pid != ppid => {
-                    stacks.forked(ppid, pid);
+                    stacks_guard.forked(ppid, pid);
                     fresh.push(pid);
-                }
-                Some(Ok((perf::decode::Record::Exit { pid, tid, .. }, _)))
-                    if pid.get() == tid.get() =>
-                {
-                    stacks.forget(pid);
-                    exited.push(pid);
                 }
                 _ => {}
             }
         }
+        drop(stacks_guard);
 
-        drop(stacks);
+        let needs_layout = !mapped.is_empty() || !fresh.is_empty();
         for process in mapped {
             self.checked_layout.remove(&process);
         }
@@ -848,11 +969,8 @@ impl Reader<'_> {
             self.laid_out.remove(&process);
             self.checked_layout.remove(&process);
         }
-        for process in exited {
-            self.mapping_pids.remove(&process);
-            self.forget_layout(process);
-            self.laid_out.remove(&process);
-            self.checked_layout.remove(&process);
+        if needs_layout {
+            self.lay_out();
         }
     }
 
@@ -901,8 +1019,7 @@ impl Reader<'_> {
         drop(stacks);
     }
 
-    fn forget_process(&mut self, process: Pid) {
-        self.mapping_pids.remove(&process);
+    fn retire_process(&mut self, process: Pid) {
         self.forget_layout(process);
         self.laid_out.remove(&process);
         self.checked_layout.remove(&process);
@@ -910,7 +1027,7 @@ impl Reader<'_> {
             stacks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .forget(process);
+                .mark_exited(process);
         }
     }
 
@@ -1122,9 +1239,16 @@ impl Reader<'_> {
                 match &event {
                     TraceEvent::Spawn { child, thread, .. } if !*thread && self.follow => {
                         let process = Pid::led_by(*child);
+                        self.retiring.retain(|&(pid, _)| pid != process);
                         self.traced.insert(process.get());
                         self.mapping_pids.insert(process);
                         self.checked_layout.remove(&process);
+                        if let Some(stacks) = &self.stacks {
+                            stacks
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .revive(process);
+                        }
                         self.live.insert(process, exits(process.get()));
                     }
 
@@ -1133,8 +1257,13 @@ impl Reader<'_> {
                             self.end = Some(*end);
                         }
 
-                        self.live.remove(process);
-                        self.forget_process(*process);
+                        let exited = *process;
+                        self.live.remove(&exited);
+                        self.retiring.retain(|&(pid, _)| pid != exited);
+                        self.release(Until::None);
+                        self.emit(event);
+                        self.retire_process(exited);
+                        return;
                     }
                     _ => {}
                 }
@@ -1153,6 +1282,127 @@ fn set_stack(event: &mut TraceEvent, unwound: Option<CallStack>) {
         TraceEvent::Call(call) => call.stack = unwound,
         TraceEvent::Signal { stack, .. } => *stack = unwound,
         _ => {}
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PerfChange {
+    time: u64,
+    seq: usize,
+    offset: usize,
+    length: usize,
+    destructive: bool,
+}
+
+/// Pulls up to `cap` items from `next` into `merge` ring `index`.
+///
+/// When `next` hits `cap` without exhausting, keeps pulling until `merge` holds
+/// at least two distinct timestamps for `index` (bounded at `2 * cap`) and returns
+/// `Some(last.saturating_sub(1))` so `Merge::release` never lets a quieter CPU ring
+/// overtake unread records in `next`.
+fn pull_ring_chunk<E, I, F>(
+    merge: &mut Merge<Record>,
+    index: usize,
+    cap: usize,
+    mut next: I,
+    mut on_error: F,
+) -> Option<u64>
+where
+    I: FnMut() -> Option<Result<Record, E>>,
+    F: FnMut(E),
+{
+    let mut taken = 0;
+    loop {
+        if taken >= cap {
+            if let Some((first, last)) = merge.time_span(index, Record::time)
+                && first < last
+            {
+                return Some(last.saturating_sub(1));
+            }
+            if taken >= cap.saturating_mul(2) {
+                return Some(
+                    merge
+                        .time_span(index, Record::time)
+                        .map_or(0, |(_, last)| last.saturating_sub(1)),
+                );
+            }
+        }
+        let item = next()?;
+        taken += 1;
+        match item {
+            Ok(record) => merge.push(index, record),
+            Err(error) => on_error(error),
+        }
+    }
+}
+
+/// Reorders unreturned `Record::Call` entries after equal-timestamp entry records.
+///
+/// `Merge` breaks ties on equal timestamp by CPU index, so a `Record::Call`
+/// (`entered == Some(t)`, `time == t`) emitted after migrating to a lower-numbered
+/// CPU can precede its entry-time `Record::Stack` or `Record::Entry` (`time == t`).
+fn order_equal_timestamp_entries(batch: &mut [Record]) {
+    let mut i = 0;
+    while i < batch.len() {
+        let Some((tid, pid, entered)) = (match batch.get(i) {
+            Some(Record::Call(call)) if call.exited.is_none() => call
+                .entered
+                .filter(|&entered| call.time() == entered)
+                .map(|entered| (call.thread, call.process, entered)),
+            _ => None,
+        }) else {
+            i += 1;
+            continue;
+        };
+
+        let mut group_start = i;
+        while group_start > 0
+            && batch
+                .get(group_start - 1)
+                .is_some_and(|prev| prev.time().is_none())
+        {
+            group_start -= 1;
+        }
+        let former = batch.get(group_start..i).and_then(|lead| {
+            lead.iter().find_map(|record| match record {
+                Record::Handoff {
+                    former,
+                    thread,
+                    process,
+                    entered: handoff_entered,
+                } if *thread == tid && *process == pid && *handoff_entered == entered => {
+                    Some(*former)
+                }
+                _ => None,
+            })
+        });
+
+        let mut last = None;
+        let mut j = i + 1;
+        while let Some(record) = batch.get(j) {
+            if record.time().is_some_and(|time| time > entered) {
+                break;
+            }
+            let same_thread = |thread: Tid| thread == tid || Some(thread) == former;
+            let matches_entry = match record {
+                Record::Entry(entry) => same_thread(entry.thread) && entry.entered == Some(entered),
+                Record::Stack(stack) => same_thread(stack.thread) && stack.entered == Some(entered),
+                _ => false,
+            };
+            if matches_entry {
+                last = Some(j);
+            }
+            j += 1;
+        }
+
+        if let Some(last) = last
+            && let Some(slice) = batch.get_mut(group_start..=last)
+        {
+            slice.rotate_left(i + 1 - group_start);
+            i = group_start;
+        } else {
+            i += 1;
+        }
     }
 }
 
@@ -1321,8 +1571,8 @@ mod tests {
                 RawEntry,
                 "entry",
                 [
-                    entered, args, nr, tgid, exec_tid, abi, flags, stacked, known, capped, pad,
-                    session
+                    entered, args, nr, tgid, exec_tid, abi, flags, stacked, known, capped,
+                    launching, pad, session
                 ]
             ),
             (RawRecord, "record", [kind, size, tid, tgid]),
@@ -1725,5 +1975,196 @@ mod tests {
 
         assert!(old.check().expect_err("old").to_string().contains("5.15"));
         assert_eq!(version("7.2.5-200.fc44.x86_64"), Some((7, 2)));
+    }
+
+    #[test]
+    fn migrated_unreturned_call_pairs_with_entry_from_higher_cpu_ring() {
+        use super::abi::RECORD_ENTRY;
+        let call = decode(&call_bytes(RECORD_CALL, CALL_EXIT_SKIPPED, &[])).expect("call");
+        let (tid, pid, entered) = match &call {
+            Record::Call(call) => (call.thread, call.process, call.entered),
+            other => panic!("expected call, got {other:?}"),
+        };
+        let python = Record::Python {
+            thread: tid,
+            record: vec![1, 2, 3],
+        };
+        let stack = Record::Stack(SampledStack {
+            thread: tid,
+            process: pid,
+            entered,
+            interpreted: true,
+            registers: [(crate::unwind::DwarfRegister::new(0), 0); 17],
+            chain: Vec::new(),
+            copy: Vec::new(),
+        });
+        let entry = decode(&call_bytes(RECORD_ENTRY, 0, &[(1, 0, b"/etc/hosts")])).expect("entry");
+        let mut batch = vec![call, python, stack, entry];
+        order_equal_timestamp_entries(&mut batch);
+        assert!(matches!(&batch[0], Record::Python { .. }));
+        assert!(matches!(&batch[1], Record::Stack(_)));
+        assert!(matches!(&batch[2], Record::Entry(_)));
+        assert!(matches!(&batch[3], Record::Call(_)));
+    }
+
+    #[test]
+    fn capped_cpu_ring_clamps_merge_cut_so_migrated_call_never_overtakes_entry_stack() {
+        let tid = Tid::new(77);
+        let pid = Pid::new(77);
+        let call_at = |entered: u64, exited: u64| {
+            Record::Call(SyscallEvent {
+                thread: tid,
+                process: pid,
+                call: crate::syscalls::SyscallId::new(crate::syscalls::Abi::X86_64, 0),
+                args: [0; 6],
+                captured: Vec::new(),
+                outcome: crate::syscalls::Outcome::Returned(1),
+                entered: Some(entered),
+                exited: Some(exited),
+                stack: None,
+                flags: crate::syscalls::EventFlags::default(),
+            })
+        };
+        let mut ring0: std::collections::VecDeque<Result<Record, &'static str>> =
+            (1..=10).map(|t| Ok(call_at(t * 10, t * 10 + 1))).collect();
+        ring0.push_back(Ok(Record::Stack(SampledStack {
+            thread: tid,
+            process: pid,
+            entered: Some(200),
+            interpreted: false,
+            registers: [(crate::unwind::DwarfRegister::new(0), 0); 17],
+            chain: Vec::new(),
+            copy: Vec::new(),
+        })));
+        let mut ring1: std::collections::VecDeque<Result<Record, &'static str>> =
+            std::collections::VecDeque::from([Ok(call_at(200, 205))]);
+
+        let mut merge = Merge::new(2);
+        let mut released = Vec::new();
+
+        // First chunk caps ring 0 at 4 items (`t <= 41`), while ring 1 already holds `t = 205`.
+        let b0 = pull_ring_chunk(&mut merge, 0, 4, || ring0.pop_front(), |_| {});
+        let b1 = pull_ring_chunk(&mut merge, 1, 4, || ring1.pop_front(), |_| {});
+        assert_eq!(b0, Some(40));
+        assert_eq!(b1, None);
+        let step_cut = [b0, b1].into_iter().flatten().min().or(Some(1_000));
+        merge.release(step_cut, Record::time, &mut released);
+        assert!(
+            released.iter().all(|r| r.time().unwrap_or(0) <= 40),
+            "migrated call on ring 1 overtook capped ring 0: {released:?}"
+        );
+
+        // Final (`every = true`) drain loops until no ring is capped, releasing Stack(200) before Call(205).
+        loop {
+            let b0 = pull_ring_chunk(&mut merge, 0, 4, || ring0.pop_front(), |_| {});
+            let b1 = pull_ring_chunk(&mut merge, 1, 4, || ring1.pop_front(), |_| {});
+            let step_cut = [b0, b1].into_iter().flatten().min();
+            merge.release(step_cut, Record::time, &mut released);
+            if step_cut.is_none() {
+                break;
+            }
+        }
+
+        let stack_pos = released
+            .iter()
+            .position(|r| matches!(r, Record::Stack(s) if s.entered == Some(200)))
+            .expect("entry stack");
+        let call_pos = released
+            .iter()
+            .position(|r| matches!(r, Record::Call(c) if c.entered == Some(200)))
+            .expect("migrated exit call");
+        assert!(
+            stack_pos < call_pos,
+            "stack at {stack_pos}, call at {call_pos}"
+        );
+    }
+
+    #[test]
+    fn retiring_an_exited_process_preserves_its_deferred_perf_mappings() {
+        struct NullSink;
+        impl Sink for NullSink {
+            fn event(&mut self, _: TraceEvent) {}
+            fn in_flight(&mut self, _: &[crate::syscalls::InFlight]) {}
+            fn counted(&mut self, _: crate::syscalls::stats::Folded) {}
+        }
+
+        let own = std::process::id();
+        let pid = Pid::new(own);
+        let exe = std::fs::read_link("/proc/self/exe").expect("this process's file");
+        let mapped = perf::mappings(own)
+            .expect("this process's mappings")
+            .into_iter()
+            .find(|m| m.executable && m.path == exe.as_os_str().as_encoded_bytes())
+            .expect("executable mapping");
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&own.to_le_bytes());
+        body.extend_from_slice(&own.to_le_bytes());
+        body.extend_from_slice(&mapped.start.to_le_bytes());
+        body.extend_from_slice(&(mapped.end - mapped.start).to_le_bytes());
+        body.extend_from_slice(&mapped.file_offset.to_le_bytes());
+        let mut device = [0_u8; 24];
+        device[8..16].copy_from_slice(&mapped.inode.to_le_bytes());
+        body.extend_from_slice(&device);
+        body.extend_from_slice(&4_u32.to_le_bytes());
+        body.extend_from_slice(&0_u32.to_le_bytes());
+        body.extend_from_slice(&mapped.path);
+        body.push(0);
+        while body.len() % 8 != 0 {
+            body.push(0);
+        }
+        let mut sample_id = [0_u8; 32];
+        sample_id[8..16].copy_from_slice(&123_456_u64.to_le_bytes());
+        body.extend_from_slice(&sample_id);
+
+        let total_len = u16::try_from(8 + body.len()).expect("record length");
+        let mut raw = Vec::with_capacity(usize::from(total_len));
+        raw.extend_from_slice(&10_u32.to_le_bytes());
+        raw.extend_from_slice(&0_u16.to_le_bytes());
+        raw.extend_from_slice(&total_len.to_le_bytes());
+        raw.extend_from_slice(&body);
+
+        let stacks = super::super::stacks::SharedStacks::default();
+        let mut sink = NullSink;
+        let mut reader = Reader {
+            sink: &mut sink,
+            follow: true,
+            live: BTreeMap::new(),
+            retiring: Vec::new(),
+            traced: BTreeSet::from([own]),
+            mapping_pids: BTreeSet::from([pid]),
+            first: pid,
+            end: None,
+            entries: BTreeMap::new(),
+            stacks: Some(stacks.clone()),
+            pairs: Pairs::default(),
+            layouts: None,
+            v8_layouts: None,
+            laid_out: BTreeSet::new(),
+            checked_layout: BTreeSet::new(),
+            mappings: Vec::new(),
+            batch: Vec::new(),
+            perf: Vec::new(),
+            perf_deferred: raw,
+            lost: [0; 5],
+            untrusted: 0,
+            unwinder: None,
+            pending: std::collections::VecDeque::new(),
+            merge: Merge::new(0),
+            arrived: std::collections::VecDeque::new(),
+            next_job: 0,
+        };
+
+        reader.retire_process(pid);
+        let perf_records = reader.collect_perf_records();
+        assert_eq!(perf_records.len(), 1);
+        reader.apply_perf_range(&perf_records, 0, perf_records.len());
+
+        let tracked = stacks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .processes()
+            .contains(&pid);
+        assert!(tracked);
     }
 }

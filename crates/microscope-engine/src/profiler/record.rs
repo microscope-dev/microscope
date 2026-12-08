@@ -97,6 +97,96 @@ fn code_at(
     })
 }
 
+fn span_with(
+    prev: Option<std::ops::Range<u64>>,
+    added: &std::ops::Range<u64>,
+) -> std::ops::Range<u64> {
+    prev.map_or_else(|| added.clone(), |prev| prev.start..added.end)
+}
+
+type LoadedImageSource = (
+    Option<(DebugInfo, bool)>,
+    Option<(std::fs::File, u64)>,
+    std::time::Duration,
+);
+
+fn load_pending_source(
+    source: Option<PendingSource>,
+    load_path: &std::path::Path,
+    digest: [u8; 16],
+    id: ModuleImageId,
+    after_collection: bool,
+    search: &DebugFileSearch,
+) -> LoadedImageSource {
+    let cpu_began = thread_cpu();
+    let mut pinned_file: Option<(std::fs::File, u64)> = None;
+    let loaded = source.and_then(|source| match source {
+        PendingSource::Bytes(data) => {
+            if after_collection && load_path.is_absolute() {
+                crate::debug_info::load_profile_module_bytes(load_path, &data, id, search).ok()
+            } else {
+                crate::debug_info::load_module_bytes(load_path, &data, id, search)
+                    .ok()
+                    .map(|info| (info, false))
+            }
+        }
+        PendingSource::File(opened, len) => {
+            if after_collection && load_path.is_absolute() {
+                let res = crate::debug_info::load_profile_module_file(
+                    load_path, &opened, len, digest, id, search,
+                )
+                .ok();
+                if res.as_ref().is_some_and(|(_, deferred)| *deferred) {
+                    pinned_file = Some((opened, len));
+                }
+                res
+            } else {
+                let data = crate::debug_info::elf_file::read_all(&opened, len).ok()?;
+                crate::debug_info::load_module_bytes(load_path, &data, id, search)
+                    .ok()
+                    .map(|info| (info, false))
+            }
+        }
+    });
+    (loaded, pinned_file, thread_cpu().saturating_sub(cpu_began))
+}
+
+fn match_exited_v8_builtin_copy(
+    pid: Pid,
+    code: &std::ops::Range<u64>,
+    live_mapping: &std::io::Result<Option<perf::Mapped>>,
+    v8: &[(usize, &Mapped, &Image, &DebugInfo)],
+) -> Option<(Mapped, ImageAddress, u64)> {
+    // When a V8 process exits (or enters zombie state after `exit_mm` clears
+    // `/proc/<pid>/maps`) before deferred `Mmap` records are replayed, match
+    // each isolate's page-aligned builtin remap against a copy range already
+    // proven on this `Image` (or its static `Builtins_*` span).
+    let mapping_gone = live_mapping.as_ref().map_or(true, Option::is_none)
+        || perf::mapping_at(pid.get(), code.start).map_or(true, |mapping| mapping.is_none());
+    if !mapping_gone {
+        return None;
+    }
+    let page = crate::unwind::code_copies::PAGE;
+    let mapped_len = code.end.checked_sub(code.start)?;
+    v8.iter().find_map(|&(_, mapped, image, info)| {
+        let (start, end) = image.copied.or_else(|| v8_builtins_span(&info.image))?;
+        let length = end.get().checked_sub(start.get())?;
+        let aligned = (length.checked_add(page - 1)?) & !(page - 1);
+        (length > 0 && mapped_len == aligned).then_some((*mapped, start, length))
+    })
+}
+
+fn v8_builtins_span(image: &crate::ModuleImage) -> Option<(ImageAddress, ImageAddress)> {
+    use crate::runtime_model::RuntimeImage as _;
+    let symbols = image.functions_starting("Builtins_");
+    let start = symbols.iter().map(|symbol| symbol.address).min()?;
+    let end = symbols
+        .iter()
+        .filter_map(|symbol| symbol.address.checked_add(symbol.size?))
+        .max()?;
+    (start <= end).then_some((start, end))
+}
+
 type Unpaired = Vec<((Tid, u32), u64, usize)>;
 
 type NamedFrame = (u32, Option<Arc<str>>);
@@ -441,6 +531,7 @@ pub struct Processor {
     limit: usize,
 
     batches: Batches,
+    loading_blocks: Option<std::ops::Range<u64>>,
 
     held: Vec<RecordAt>,
 
@@ -542,6 +633,7 @@ impl Processor {
             next_module: 0,
             limit: limit.max(1),
             batches: Batches::default(),
+            loading_blocks: None,
             held: Vec::new(),
             records: Vec::new(),
             processed_to: 0,
@@ -904,7 +996,8 @@ impl Processor {
 
     pub fn ingest(&mut self, batch: &[u8], watermark: Option<u64>) {
         let mut batches = std::mem::take(&mut self.batches);
-        let blocks = batches.copy(batch);
+        let added = batches.copy(batch);
+        let blocks = span_with(self.loading_blocks.take(), &added);
         self.ingest_blocks(batches, blocks, watermark);
     }
 
@@ -914,8 +1007,72 @@ impl Processor {
         watermark: Option<u64>,
     ) {
         let mut batches = std::mem::take(&mut self.batches);
-        let blocks = batches.fill(drain);
+        let added = batches.fill(drain);
+        let blocks = span_with(self.loading_blocks.take(), &added);
         self.ingest_blocks(batches, blocks, watermark);
+    }
+
+    /// Drains perf ring blocks incrementally while a stopped image parses DWARF.
+    ///
+    /// Resolves new `Mmap` layouts and live Python/V8 heap frames in `O(new)` time
+    /// without re-scanning `self.held`.
+    pub fn drain_while_loading(&mut self, drain: impl FnOnce(&mut perf::Blocks)) {
+        let mut batches = std::mem::take(&mut self.batches);
+        let blocks = batches.fill(drain);
+        if blocks.is_empty() {
+            self.batches = batches;
+            return;
+        }
+        self.loading_blocks = Some(span_with(self.loading_blocks.take(), &blocks));
+        let Some(outputs) = self.interpreted.as_ref().map(|i| i.outputs.clone()) else {
+            self.batches = batches;
+            return;
+        };
+        for block in blocks.clone() {
+            let mut offset = 0;
+            while let Some(bytes) = batches.bytes(block).get(offset..)
+                && !bytes.is_empty()
+            {
+                let Some(Ok((record, length))) =
+                    decode::next_with_options(bytes, &outputs, &self.raw_ids, self.fixed_period)
+                else {
+                    break;
+                };
+                offset += length;
+                if let decode::Record::Mmap(mmap) = record {
+                    self.mapped_early(&mmap);
+                }
+            }
+        }
+        for block in blocks {
+            let mut offset = 0;
+            while let Some(bytes) = batches.bytes(block).get(offset..)
+                && !bytes.is_empty()
+            {
+                let Some(Ok((record, length))) =
+                    decode::next_with_options(bytes, &outputs, &self.raw_ids, self.fixed_period)
+                else {
+                    break;
+                };
+                offset += length;
+                let time = record.time().unwrap_or(self.latest);
+                if let decode::Record::Output {
+                    pid,
+                    tid,
+                    cpu,
+                    data,
+                    ..
+                } = record
+                {
+                    let (processes, images) = (&self.processes, &self.images);
+                    if let Some(interpreted) = self.interpreted.as_mut() {
+                        let code = |address| code_at(processes, images, pid, address);
+                        interpreted.drained(pid, (tid, cpu, time), data, &code);
+                    }
+                }
+            }
+        }
+        self.batches = batches;
     }
 
     pub fn ingest_drained_after_probes(
@@ -941,19 +1098,12 @@ impl Processor {
 
     fn process_blocks(
         &mut self,
-        mut batches: Batches,
+        batches: Batches,
         blocks: std::ops::Range<u64>,
         watermark: Option<u64>,
     ) {
         self.stopped = None;
-        let outputs = self
-            .interpreted
-            .as_mut()
-            .map(|interpreted| {
-                interpreted.batch();
-                interpreted.outputs.clone()
-            })
-            .unwrap_or_default();
+        let outputs = self.begin_batch_outputs();
 
         let mut records = std::mem::take(&mut self.records);
         records.clear();
@@ -964,7 +1114,9 @@ impl Processor {
 
         let mut unpaired: Unpaired = Vec::new();
         let mut pairs: Pairs = HashMap::default();
+        let mut paired_outputs = std::collections::BTreeSet::new();
         let mut mappings = Vec::new();
+        let mut deferred_outputs: Vec<(Pid, interpreted::RecordKey, usize)> = Vec::new();
         let (mut next_held, mut block, mut offset) = (0, blocks.start, 0);
 
         loop {
@@ -1005,7 +1157,14 @@ impl Processor {
                     data,
                     ..
                 } => {
+                    let had_runtime = self
+                        .interpreted
+                        .as_ref()
+                        .is_some_and(|interpreted| interpreted.has_runtime(pid));
                     self.output_drained(&mut unpaired, pid, (tid, cpu, time), data);
+                    if !had_runtime {
+                        deferred_outputs.push((pid, (tid, cpu, time), index));
+                    }
                     unpaired.push(((tid, cpu), time, index));
                     continue;
                 }
@@ -1013,6 +1172,7 @@ impl Processor {
                     let key = (sample.tid, sample.cpu);
                     if let Some(at) = unpaired.iter().position(|(of, ..)| *of == key) {
                         let (_, time, pair) = unpaired.swap_remove(at);
+                        paired_outputs.insert(pair);
                         pairs.insert(index, ((key.0, key.1, time), pair));
                     }
                 }
@@ -1027,6 +1187,15 @@ impl Processor {
             order.push((time, index));
         }
 
+        self.replay_deferred_outputs(
+            &deferred_outputs,
+            &paired_outputs,
+            &unpaired,
+            &records,
+            &batches,
+            &outputs,
+        );
+
         order.sort_unstable();
         if self.loads == Loads::AfterProbes {
             mappings.sort_unstable();
@@ -1034,8 +1203,28 @@ impl Processor {
         }
         let ordered = (order.as_slice(), records.as_slice(), &pairs);
         let watermark = self.process_ordered(ordered, &batches, &outputs, watermark);
-        self.processed_to = self.processed_to.max(watermark.unwrap_or(0));
+        self.finish_processed_blocks(batches, records, order, unpaired, watermark);
+    }
 
+    fn begin_batch_outputs(&mut self) -> Vec<u64> {
+        self.interpreted
+            .as_mut()
+            .map(|interpreted| {
+                interpreted.batch();
+                interpreted.outputs.clone()
+            })
+            .unwrap_or_default()
+    }
+
+    fn finish_processed_blocks(
+        &mut self,
+        mut batches: Batches,
+        records: Vec<RecordAt>,
+        order: Vec<(u64, usize)>,
+        unpaired: Unpaired,
+        watermark: Option<u64>,
+    ) {
+        self.processed_to = self.processed_to.max(watermark.unwrap_or(0));
         self.hold_unpaired(unpaired, &records, watermark);
         self.recycle_paired();
         batches.release(&mut self.held);
@@ -1045,6 +1234,36 @@ impl Processor {
         self.account_before(watermark.unwrap_or(u64::MAX));
         self.processed = watermark.unwrap_or(self.latest).max(self.processed);
         self.map_lost_before(watermark.unwrap_or(u64::MAX));
+    }
+
+    fn replay_deferred_outputs(
+        &mut self,
+        deferred_outputs: &[(Pid, interpreted::RecordKey, usize)],
+        paired_outputs: &std::collections::BTreeSet<usize>,
+        unpaired: &Unpaired,
+        records: &[RecordAt],
+        batches: &Batches,
+        outputs: &[u64],
+    ) {
+        // Cross-CPU first batch: an `Output` on CPU 0 can precede the executable's `Mmap`
+        // on CPU > 0 within the same drain; retry once all `mapped_early` records have run.
+        for &(pid, key, index) in deferred_outputs {
+            let still_live =
+                paired_outputs.contains(&index) || unpaired.iter().any(|&(_, _, at)| at == index);
+            if !still_live {
+                continue;
+            }
+            let at = record_at(records, index);
+            if let Some(Ok((decode::Record::Output { data, .. }, _))) =
+                decode::next_of(batches.record(at), outputs)
+            {
+                let (processes, images) = (&self.processes, &self.images);
+                if let Some(interpreted) = self.interpreted.as_mut() {
+                    let code = |address| code_at(processes, images, pid, address);
+                    interpreted.drained(pid, key, data, &code);
+                }
+            }
+        }
     }
 
     fn process_ordered(
@@ -1827,8 +2046,12 @@ impl Processor {
     }
 
     pub fn load_stopped(&mut self) {
+        self.load_stopped_while(|_| {});
+    }
+
+    pub fn load_stopped_while(&mut self, mut tick: impl FnMut(&mut Self)) {
         if let Some(image) = self.stopped {
-            self.complete_image(image);
+            self.complete_image_while(image, &mut tick);
         }
     }
 
@@ -1910,12 +2133,14 @@ impl Processor {
     }
 
     fn complete_image(&mut self, image: usize) {
-        let Some(Pending {
-            path,
-            source,
-            digest,
-            build_id,
-        }) = image_of_mut(&mut self.images, image).pending.take()
+        self.complete_image_while(image, &mut |_| {});
+    }
+
+    fn complete_image_while(&mut self, image: usize, tick: &mut dyn FnMut(&mut Self)) {
+        let Some((path, source, digest)) = image_of_mut(&mut self.images, image)
+            .pending
+            .as_mut()
+            .map(|pending| (pending.path.clone(), pending.source.take(), pending.digest))
         else {
             return;
         };
@@ -1924,41 +2149,52 @@ impl Processor {
         let id = image_of(&self.images, image).id;
         #[cfg(debug_assertions)]
         hold_load(&path);
-        let mut pinned_file: Option<(std::fs::File, u64)> = None;
-        let loaded = source.and_then(|source| match source {
-            PendingSource::Bytes(data) => {
-                if self.debug_loading == DebugLoading::AfterCollection && path.is_absolute() {
-                    crate::debug_info::load_profile_module_bytes(&path, &data, id, &self.search)
-                        .ok()
-                } else {
-                    crate::debug_info::load_module_bytes(&path, &data, id, &self.search)
-                        .ok()
-                        .map(|info| (info, false))
-                }
-            }
-            PendingSource::File(opened, len) => {
-                if self.debug_loading == DebugLoading::AfterCollection && path.is_absolute() {
-                    let res = crate::debug_info::load_profile_module_file(
-                        &path,
-                        &opened,
-                        len,
+        let setup_cpu = self.own_cpu().saturating_sub(began);
+        let pool_before = crate::pool::cpu();
+        let after_collection = self.debug_loading == DebugLoading::AfterCollection;
+        let search = self.search.clone();
+        let spawn_background = match &source {
+            Some(PendingSource::Bytes(data)) => data.len() > 4 * 1024 * 1024,
+            Some(PendingSource::File(_, len)) => *len > 4 * 1024 * 1024,
+            None => false,
+        };
+        // Keep `pending` present while large runtime DWARF (> 4 MiB) parses on a scoped
+        // thread so periodic `tick` drains resolve transient Python/V8 heap frames without
+        // paying thread-spawn overhead on small startup libraries (`ld-linux`, `libc`).
+        let (loaded, pinned_file, worker_cpu) = if spawn_background {
+            std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let load_path = &path;
+                let search = &search;
+                scope.spawn(move || {
+                    let _ = tx.send(load_pending_source(
+                        source,
+                        load_path,
                         digest,
                         id,
-                        &self.search,
-                    )
-                    .ok();
-                    if res.as_ref().is_some_and(|(_, deferred)| *deferred) {
-                        pinned_file = Some((opened, len));
+                        after_collection,
+                        search,
+                    ));
+                });
+                loop {
+                    match rx.recv_timeout(std::time::Duration::from_millis(5)) {
+                        Ok(done) => break done,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => tick(self),
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                            break (None, None, std::time::Duration::ZERO);
+                        }
                     }
-                    res
-                } else {
-                    let data = crate::debug_info::elf_file::read_all(&opened, len).ok()?;
-                    crate::debug_info::load_module_bytes(&path, &data, id, &self.search)
-                        .ok()
-                        .map(|info| (info, false))
                 }
-            }
-        });
+            })
+        } else {
+            load_pending_source(source, &path, digest, id, after_collection, &search)
+        };
+        let pool_spent = crate::pool::cpu().saturating_sub(pool_before);
+        let post_began = self.own_cpu();
+        let build_id = image_of_mut(&mut self.images, image)
+            .pending
+            .take()
+            .and_then(|pending| pending.build_id);
         let deferred = loaded.as_ref().is_some_and(|(_, deferred)| *deferred);
         let info = loaded.map(|(info, _)| info);
 
@@ -1990,7 +2226,7 @@ impl Processor {
             build_id,
             file: pinned_file,
         });
-        let spent = self.own_cpu().saturating_sub(began);
+        let spent = setup_cpu + worker_cpu + pool_spent + self.own_cpu().saturating_sub(post_began);
         self.loading += spent;
         record!(
             "record: loaded {} in {} ms of CPU",
@@ -2118,8 +2354,11 @@ impl Processor {
             return;
         }
 
-        let read_only = perf::mapping_at(pid.get(), code.start).is_ok_and(|mapping| {
-            mapping.is_some_and(|mapping| code.end <= mapping.end && !mapping.writable)
+        let live_mapping = perf::mapping_at(pid.get(), code.start);
+        let read_only = live_mapping.as_ref().is_ok_and(|mapping| {
+            mapping
+                .as_ref()
+                .is_some_and(|mapping| code.end <= mapping.end && !mapping.writable)
         });
         let copy = read_only
             .then(|| {
@@ -2149,7 +2388,8 @@ impl Processor {
             .and_then(|proven| {
                 let source = process.mapped.get(proven.source)?;
                 Some((*source, proven.image_start, proven.length))
-            });
+            })
+            .or_else(|| match_exited_v8_builtin_copy(pid, &code, &live_mapping, &v8));
         drop(v8);
 
         let Some((source, image_start, length)) = copy else {
@@ -5441,6 +5681,90 @@ mod tests {
             )
             .as_ref(),
             "operator()@inflate.cpp:42"
+        );
+    }
+
+    #[test]
+    fn exited_v8_process_maps_its_builtin_copy_instead_of_generated_code() {
+        let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        let id = ModuleImageId::new(0);
+        let bounds = crate::AddressRange {
+            start: ImageAddress::new(0),
+            end: ImageAddress::new(0x40_0000),
+        };
+        let info =
+            crate::debug_info::runtime_code::load(std::path::Path::new("/fake/node"), id, bounds)
+                .expect("synthetic image");
+        let module = processor
+            .builder
+            .module("/fake/node", None, [1; 16], 0x40_0000);
+        processor.images.push(Image {
+            v8: true,
+            info: Some(info),
+            id,
+            module,
+            probes: None,
+            copied: Some((ImageAddress::new(0x10_0000), ImageAddress::new(0x30_4d78))),
+            code_keepers: std::sync::OnceLock::new(),
+            anonymous: false,
+            deferred: None,
+            generated: false,
+            pending: None,
+        });
+
+        let pid = Pid::new(u32::MAX);
+        processor
+            .processes
+            .entry(pid)
+            .or_default()
+            .mapped
+            .edit()
+            .push(Mapped {
+                start: 0x5555_5555_4000,
+                end: 0x5555_5595_4000,
+                image: 0,
+                loaded: LoadedModule {
+                    id: ModuleId::new(1),
+                    image: id,
+                    load_bias: LoadBias::new(0x5555_5555_4000),
+                    window: None,
+                },
+            });
+
+        // Exact page-rounded length (`0x20_5000`) of `0x30_4d78 - 0x10_0000 == 0x20_4d78`
+        // resolves to the V8 image's builtin window even after `/proc/<pid>` is gone.
+        processor.v8_code(pid, 2_000, 0x7f00_0000_0000..0x7f00_0020_5000, true);
+        assert_eq!(
+            code_at(
+                &processor.processes,
+                &processor.images,
+                pid,
+                0x7f00_0000_1234
+            ),
+            Some(interpreted::CodeAt::Runtime(ImageAddress::new(0x10_1234)))
+        );
+
+        // Both the main isolate and a `worker_threads` worker isolate allocate their own
+        // `0x20_5000` builtin remap; distinct JIT code pages (`0x4_0000`) stay generated.
+        processor.v8_code(pid, 3_000, 0x7f00_1000_0000..0x7f00_1004_0000, true);
+        assert_eq!(
+            code_at(
+                &processor.processes,
+                &processor.images,
+                pid,
+                0x7f00_1000_0100
+            ),
+            Some(interpreted::CodeAt::Generated)
+        );
+        processor.v8_code(pid, 4_000, 0x7f00_2000_0000..0x7f00_2020_5000, true);
+        assert_eq!(
+            code_at(
+                &processor.processes,
+                &processor.images,
+                pid,
+                0x7f00_2000_1234
+            ),
+            Some(interpreted::CodeAt::Runtime(ImageAddress::new(0x10_1234)))
         );
     }
 }

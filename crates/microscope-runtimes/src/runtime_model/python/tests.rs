@@ -1475,3 +1475,36 @@ fn agent_reports_are_read_from_the_calling_threads_registers() {
             .is_err()
     );
 }
+
+#[test]
+fn exited_process_samples_resolve_from_cached_proven_code_objects() {
+    let mut process = Process::new(layout());
+    let work = process.code("work", 15, &[(4, 1)]);
+    let outer = process.entry(0);
+    let frame = process.frame(outer, work, process.instruction(work, 0));
+    let chain = vec![sampled(&process, frame), sampled(&process, outer)];
+
+    let mut code = CodeTable::default();
+    let (live, end) = Walk {
+        reader: process.reader(),
+        code: &mut code,
+        code_type: VirtualAddress::new(process.code_type),
+    }
+    .sampled(&chain);
+    assert_eq!(end, None);
+    assert_eq!(
+        found(&live),
+        [(Some("work"), Some((FILE, 16)), Some(15), true)]
+    );
+
+    // Simulate draining trailing ring-buffer samples after the target process has exited.
+    let dead = Process::new(layout());
+    let (post_exit, end) = Walk {
+        reader: dead.reader(),
+        code: &mut code,
+        code_type: VirtualAddress::new(process.code_type),
+    }
+    .sampled(&chain);
+    assert_eq!(end, None);
+    assert_eq!(found(&post_exit), found(&live));
+}

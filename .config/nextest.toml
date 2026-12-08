@@ -29,6 +29,8 @@ bpf-profiles = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = '(binary(profiler) & test(/^profiler_kernel::/)) | (test(/(^|::)bpf::/) & (binary(node) | (binary(python) & test(/^profile::/))))'
 test-group = 'bpf-profiles'
+threads-required = 'num-test-threads'
+priority = 95
 
 
 [test-groups.perf-heavy-rings]
@@ -64,11 +66,12 @@ priority = 90
 
 
 [test-groups.bpf-recordings]
-max-threads = 8
+max-threads = 1
 
 [[profile.default.overrides]]
-filter = 'binary(profiler) & test(/^syscalls::bpf::/)'
+filter = '(binary(profiler) | binary(python) | binary(node)) & test(/^syscalls::bpf::/)'
 test-group = 'bpf-recordings'
+priority = 95
 
 
 [test-groups.python-snapshots]

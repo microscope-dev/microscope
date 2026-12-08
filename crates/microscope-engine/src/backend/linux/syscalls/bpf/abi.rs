@@ -256,7 +256,8 @@ pub struct RawEntry {
     pub stacked: u8,
     pub known: u8,
     pub capped: u8,
-    pub pad: [u8; 3],
+    pub launching: u8,
+    pub pad: [u8; 2],
     pub session: u32,
 }
 

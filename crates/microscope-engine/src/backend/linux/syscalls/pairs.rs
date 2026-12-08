@@ -64,8 +64,19 @@ impl Pairs {
     }
 
     pub fn waiting(&mut self, thread: Tid, entered: Option<u64>) -> Option<Taken> {
+        let Some(entered) = entered else {
+            self.waiting.remove(&thread);
+            return None;
+        };
+        if self
+            .waiting
+            .get(&thread)
+            .is_some_and(|waiting| waiting.stack.entered > Some(entered))
+        {
+            return None;
+        }
         let waiting = self.waiting.remove(&thread)?;
-        (entered.is_some() && waiting.stack.entered == entered).then_some(waiting)
+        (waiting.stack.entered == Some(entered)).then_some(waiting)
     }
 }
 

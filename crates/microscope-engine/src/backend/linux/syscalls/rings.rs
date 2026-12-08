@@ -27,6 +27,14 @@ impl<T> Merge<T> {
         self.rings.iter().any(|ring| !ring.is_empty())
     }
 
+    /// Oldest and newest timestamps currently queued in `ring`, if any.
+    pub fn time_span(&self, ring: usize, time: impl Fn(&T) -> Option<u64>) -> Option<(u64, u64)> {
+        let held = self.rings.get(ring)?;
+        let first = held.iter().find_map(&time)?;
+        let last = held.iter().rev().find_map(&time).unwrap_or(first);
+        Some((first, last))
+    }
+
     pub fn release(
         &mut self,
         cut: Option<u64>,

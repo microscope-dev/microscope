@@ -1803,17 +1803,21 @@ impl Leased {
         let requested = options.ring_pages.next_power_of_two().max(fewest);
         let mut pages =
             mlock_budget_pages(cpus).map_or(requested, |cap| requested.min(cap).max(fewest));
+        let floor = match options.source {
+            Source::Mappings => fewest,
+            _ => (64 / cpus.max(1)).max(fewest).min(pages),
+        };
 
         loop {
             let bytes = (pages + 1) * sys::page_size() * cpus;
             let wanted = match options.source {
-                _ if pages != fewest => lease::Wanted::Try,
+                _ if pages > floor => lease::Wanted::Try,
                 Source::Mappings => lease::Wanted::Beside,
                 _ => lease::Wanted::Wait,
             };
             match lease::take(bytes, wanted) {
                 Some(lease) => return Self { pages, lease },
-                None => pages = (pages / 2).max(fewest),
+                None => pages = (pages / 2).max(floor),
             }
         }
     }

@@ -1029,19 +1029,35 @@ mod tests {
 
         let functions = described.len();
         let mut chains = Vec::new();
-        let mut work = vec![(from, Vec::new())];
-        while let Some((function, chain)) = work.pop() {
-            if function == to {
-                chains.push(chain.clone());
-            }
-
-            if chain.len() < 3 * functions && chains.len() < 2 {
-                for (site, enters) in calls_from(function) {
-                    let mut longer = chain.clone();
-                    longer.push(site);
-                    work.push((enters.expect("checked above"), longer));
+        let mut at: Vec<Vec<Vec<u32>>> = vec![Vec::new(); functions];
+        at[from as usize].push(Vec::new());
+        for step in 0..=3 * functions {
+            for chain in &at[to as usize] {
+                if chains.len() < 2 {
+                    chains.push(chain.clone());
                 }
             }
+            if chains.len() >= 2 || step == 3 * functions {
+                break;
+            }
+
+            let mut next = vec![Vec::new(); functions];
+            for (caller, prefixes) in at.iter().enumerate() {
+                if prefixes.is_empty() {
+                    continue;
+                }
+                for (site, enters) in calls_from(u32::try_from(caller).expect("small")) {
+                    let target = enters.expect("checked above") as usize;
+                    for prefix in prefixes {
+                        if next[target].len() < 2 {
+                            let mut longer = prefix.clone();
+                            longer.push(site);
+                            next[target].push(longer);
+                        }
+                    }
+                }
+            }
+            at = next;
         }
 
         match chains.as_slice() {
@@ -1096,5 +1112,25 @@ mod tests {
             let expected = expected_tail_path(&described, &tail_calls, from, to).map_err(Ok);
             proptest::prop_assert_eq!(path, expected);
         }
+    }
+
+    #[test]
+    fn high_degree_tail_call_cycles_resolve_without_exponential_search() {
+        let described = vec![true; 6];
+        let mut tail_calls = vec![(0, Some(5))];
+        tail_calls.extend(std::iter::repeat_n((0, Some(0)), 8));
+
+        let catalog = catalog(&described, &tail_calls);
+        let actual = tail_path(CallView::new(&catalog), 0, 5);
+        assert!(matches!(
+            actual,
+            Err(VariableRuntimeError::Unavailable(
+                VariableUnavailableReason::EntryValue(EntryValueUnavailableReason::TailCalls)
+            ))
+        ));
+        assert_eq!(
+            expected_tail_path(&described, &tail_calls, 0, 5),
+            Err(EntryValueUnavailableReason::TailCalls)
+        );
     }
 }

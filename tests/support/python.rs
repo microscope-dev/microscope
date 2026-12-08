@@ -12,7 +12,7 @@ pub fn debug_directory(name: &str) -> Option<PathBuf> {
 }
 
 pub fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    super::manifest_dir()
         .join("tests/fixtures/python")
         .join(name)
 }

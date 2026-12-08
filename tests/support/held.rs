@@ -54,11 +54,17 @@ pub fn recorded_until(
                 .filter_map(|(name, value)| Some((name, value?))),
         )
         .stdin(Stdio::piped())
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("run microscope");
 
+    let mut stdout = child.stdout.take().expect("its output");
+    let stdout_reader = std::thread::spawn(move || {
+        let mut out = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut out);
+        out
+    });
     let (said, heard) = std::sync::mpsc::channel();
     let stderr = std::io::BufReader::new(child.stderr.take().expect("its errors"));
     let reader = std::thread::spawn(move || {
@@ -113,8 +119,15 @@ pub fn recorded_until(
     drop(input);
 
     let status = child.wait().expect("microscope finishes");
-    let stderr = reader.join().expect("microscope's errors");
+    let mut stderr = reader.join().expect("microscope's errors");
+    let stdout = stdout_reader.join().expect("microscope's output");
     assert!(status.success(), "{stderr}");
+    if !stdout.is_empty() {
+        if !stderr.is_empty() && !stderr.ends_with('\n') {
+            stderr.push('\n');
+        }
+        stderr.push_str(&stdout);
+    }
     let profile = Profile::read(&output).expect("read the profile").profile;
     (profile, stderr)
 }

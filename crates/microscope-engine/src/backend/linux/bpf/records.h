@@ -159,7 +159,8 @@ struct entry {
 	u8 stacked;
 	u8 known;
 	u8 capped;
-	u8 pad[3];
+	u8 launching;
+	u8 pad[2];
 	u32 session;
 };
 

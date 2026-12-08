@@ -7,7 +7,5 @@ pub fn node(name: &str) -> PathBuf {
 }
 
 pub fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/node")
-        .join(name)
+    super::manifest_dir().join("tests/fixtures/node").join(name)
 }

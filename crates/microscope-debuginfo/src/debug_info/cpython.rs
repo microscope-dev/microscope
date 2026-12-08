@@ -173,6 +173,18 @@ fn runtime_section<'data, 'file, R: object::ReadRef<'data>>(
         .filter(|section| section.size() > 0)
 }
 
+pub(super) fn early_runtime<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> Option<(PythonRuntime, Option<ImageAddress>)> {
+    let runtime = runtime(object)?;
+    let code_type = object
+        .dynamic_symbols()
+        .chain(object.symbols())
+        .find(|symbol| symbol.is_definition() && symbol.name() == Ok("PyCode_Type"))
+        .map(|symbol| ImageAddress::new(symbol.address()));
+    Some((runtime, code_type))
+}
+
 pub(super) fn runtime<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
 ) -> Option<PythonRuntime> {

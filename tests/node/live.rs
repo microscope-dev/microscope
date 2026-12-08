@@ -837,26 +837,89 @@ fn stress_accuracy_counts_only_each_threads_measured_reads() {
     assert_eq!(tally.twice.len(), 1, "a read cannot be exact and changed");
 }
 
-pub fn stress(entry: &str, flags: &[&str]) {
+fn settled_stress_reads(report: &Report, profile: &Profile) -> Option<usize> {
+    let ready: BTreeMap<u64, i64> = report
+        .lines()
+        .filter(|fields| fields[0] == "ready")
+        .filter_map(|fields| Some((fields.get(1)?.parse().ok()?, fields.get(2)?.parse().ok()?)))
+        .collect();
+    (ready.len() == STRESS_WORKERS + 1).then(|| {
+        profile
+            .task_waits()
+            .iter()
+            .filter(|wait| {
+                wait.noun == "thread"
+                    && ready
+                        .get(&wait.task)
+                        .is_some_and(|&since| wait.time >= since)
+            })
+            .count()
+    })
+}
+
+fn stress_command(
+    entry: &str,
+    flags: &[&str],
+    output: &std::path::Path,
+    errors: &std::path::Path,
+    stop_file: &std::path::Path,
+) -> Command {
     let mut command = Command::new(node::node(entry));
     command
+        .env_clear()
+        .stdout(std::fs::File::create(output).expect("the fixture's output"))
+        .stderr(std::fs::File::create(errors).expect("the fixture's errors"))
         .arg("--allow-natives-syntax")
         .args(flags)
         .arg(node::fixture("live-stress.js"))
         .arg(Scenario::fixture("node-addon.node"))
         .arg(Scenario::fixture(&format!("node-fast-{entry}.node")))
         .arg(STRESS_WORKERS.to_string())
-        .arg(STRESS_SECONDS.to_string());
+        .arg(STRESS_SECONDS.to_string())
+        .arg(stop_file);
+    command
+}
+
+pub fn stress(entry: &str, flags: &[&str]) {
+    let scratch = ScratchDir::new("node-live-stress");
+    let output = scratch.path().join("output");
+    let errors = scratch.path().join("errors");
+    let stop_file = scratch.path().join("stop");
+    let command = stress_command(entry, flags, &output, &errors, &stop_file);
     let options = Snapshotting::Live(STRESS_EVERY).options();
-    let waiting = |text: &str| {
-        Report::parse(text)
-            .lines()
-            .any(|fields| fields[0] == "waiting")
-            .then_some(())
-    };
-    let (profile, _, text) = record_released(command, &options, waiting, |profile, ()| {
-        profile.live_snapshots().0 > 0
-    });
+    let mut released = false;
+    let mut stopped = false;
+    let recording =
+        crate::support::released::record_released(command, &options, |profile, waited| {
+            let text = std::fs::read_to_string(&output).unwrap_or_default();
+            let report = Report::parse(&text);
+            if !released {
+                let waiting = report.lines().any(|fields| fields[0] == "waiting");
+                if (waiting && !profile.task_waits().is_empty())
+                    || waited > crate::support::released::READY_DEADLINE
+                {
+                    released = true;
+                    return 1;
+                }
+                return 0;
+            }
+            if !stopped
+                && (settled_stress_reads(&report, profile).is_some_and(|exact| exact >= SETTLED)
+                    || waited > Duration::from_secs(60))
+            {
+                std::fs::write(&stop_file, b"").expect("signal live-stress stop");
+                stopped = true;
+            }
+            1
+        });
+    let text = std::fs::read_to_string(&output).unwrap_or_default();
+    assert!(
+        recording.status.success(),
+        "{}\n{}\n{text}",
+        recording.status,
+        std::fs::read_to_string(&errors).unwrap_or_default()
+    );
+    let profile = recording.profile;
     let looping = looping(&text).unwrap_or_else(|| panic!("{entry} {flags:?}: no report:\n{text}"));
     let tally = tally(&profile, &looping);
     let read = tally.reads();

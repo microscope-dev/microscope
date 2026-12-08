@@ -74,6 +74,8 @@ mkdir -p "$repo/target"
 extract_dir="$(mktemp -d "$repo/target/nextest-archive.XXXXXX")"
 trap 'rm -rf "$extract_dir"' EXIT
 
+status=0
+
 ./scripts/nextest.sh \
     "${profile_args[@]}" \
     --archive-file "$archive" \
@@ -84,11 +86,11 @@ trap 'rm -rf "$extract_dir"' EXIT
     --status-level fail \
     --final-status-level slow \
     --failure-output immediate \
-    "${extra_args[@]}"
+    "${extra_args[@]}" || status=$?
 
 if (( ${#extra_args[@]} == 0 )); then
     CARGO_TARGET_DIR="$repo/target/sdk-probes" \
-        cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
+        cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c || status=$?
 
     if [[ -x "$bpf_launcher" ]]; then
         MICROSCOPE_BPF_LAUNCHER="$bpf_launcher" \
@@ -102,9 +104,11 @@ if (( ${#extra_args[@]} == 0 )); then
             --status-level fail \
             --final-status-level slow \
             --failure-output immediate \
-            -E '((binary(profiler) | binary(python) | binary(node)) & test(/(^|::)bpf::/)) | (binary(profiler) & test(/^profiler_kernel::/))'
+            -E '((binary(profiler) | binary(python) | binary(node)) & test(/(^|::)bpf::/)) | (binary(profiler) & test(/^profiler_kernel::/))' || status=$?
     elif (( require_bpf )); then
         echo "error: BPF launcher $bpf_launcher is missing (required by --require-bpf)" >&2
         exit 1
     fi
 fi
+
+exit "$status"

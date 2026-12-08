@@ -55,6 +55,58 @@ pub(super) const fn handle(object: VirtualAddress) -> InterpretedHandle {
     InterpretedHandle::new(object.get())
 }
 
+/// Zero-DWARF CPython frame resolver built from `.PyRuntime` and `PyCode_Type` symbols.
+///
+/// Allows `output_drained` to read transient `PyCodeObject`s before GC frees them while
+/// `libpython` DWARF debuginfo is still loading.
+#[derive(Debug)]
+pub struct EarlyPythonNaming {
+    layout: PythonLayout,
+    code_type: ImageAddress,
+    code: Mutex<code::CodeTable>,
+}
+
+impl EarlyPythonNaming {
+    #[must_use]
+    pub fn new(
+        runtime: &crate::image::python::PythonRuntime,
+        code_type: Option<ImageAddress>,
+    ) -> Option<Self> {
+        Some(Self {
+            layout: runtime.layout.as_ref().ok()?.clone(),
+            code_type: code_type?,
+            code: Mutex::default(),
+        })
+    }
+
+    pub fn sampled_frames(
+        &self,
+        stop: &dyn RuntimeStop,
+        frames: &[SampledFrame],
+    ) -> (Vec<InterpretedFrame>, Option<Arc<str>>) {
+        let Some(code_type) = stop.load_bias().load(self.code_type) else {
+            return (
+                Vec::new(),
+                Some("CPython's code type lies outside the process".into()),
+            );
+        };
+        frames::Walk {
+            reader: objects::Reader {
+                stop,
+                layout: &self.layout,
+                charge: None,
+                blocks: None,
+            },
+            code: &mut self
+                .code
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            code_type,
+        }
+        .sampled(frames)
+    }
+}
+
 pub fn detect(
     image: &Arc<dyn RuntimeImage + Send + Sync>,
 ) -> Option<Result<Arc<dyn RuntimeModel>, Unbound>> {

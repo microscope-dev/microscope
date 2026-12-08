@@ -108,6 +108,7 @@ static int break_interpreter(int program) {
 
 
 static void *replace_image(void *argument) {
+    const char empty[] = "";
     char *const arguments[] = {"true", NULL};
     char *const environment[] = {NULL};
     struct timespec wait = {0, 1000000};
@@ -123,7 +124,7 @@ static void *replace_image(void *argument) {
         }
         nanosleep(&wait, NULL);
     }
-    fexecve(program, arguments, environment);
+    syscall(SYS_execveat, program, empty, arguments, environment, AT_EMPTY_PATH);
     _exit(90);
 }
 

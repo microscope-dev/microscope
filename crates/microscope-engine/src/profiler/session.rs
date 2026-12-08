@@ -734,12 +734,16 @@ impl Walker {
         })
     }
 
-    fn refresh(&mut self, processor: &mut record::Processor) {
+    fn refresh_early(&mut self, processor: &mut record::Processor) {
         for walked in processor.walked_early() {
             if !self.laid_out.contains_key(&walked.pid) {
                 self.lay_out(processor, &walked);
             }
         }
+    }
+
+    fn refresh(&mut self, processor: &mut record::Processor) {
+        self.refresh_early(processor);
 
         let now = std::time::Instant::now();
         let changes = processor.thread_changes();
@@ -1246,8 +1250,12 @@ fn drive(
 
         let watermark = monotonic().saturating_sub(WATERMARK_DELAY);
         if !finished {
-            let mut wait = if walker.is_some() && begun.elapsed() < EARLY_DRAINS {
-                Duration::from_millis(1)
+            let mut wait = if walker.is_some() {
+                if begun.elapsed() < EARLY_DRAINS {
+                    Duration::from_millis(1)
+                } else {
+                    WALK_REFRESH
+                }
             } else if !watched && options.budget.is_some() {
                 Duration::from_millis(250)
             } else {
@@ -1282,11 +1290,25 @@ fn drive(
         drained_at = std::time::Instant::now();
         {
             let _span = crate::span!("record drain");
-            let drain = |blocks: &mut perf::Blocks| drained = events.drain_blocks(blocks);
-            if probes.is_some() && !finished {
-                processor.ingest_drained_after_probes(drain, watermark);
+            if walker.is_some() && !finished {
+                // Push newly mapped Python/V8 BPF layouts and resolve live heap frames
+                // before `find_probes_ahead` streams multi-megabyte ELF digests.
+                processor.drain_while_loading(|blocks| drained = events.drain_blocks(blocks));
+                if let Some(walker) = &mut walker {
+                    walker.refresh_early(processor);
+                }
+                if probes.is_some() {
+                    processor.ingest_drained_after_probes(|_| {}, watermark);
+                } else {
+                    processor.ingest_drained(|_| {}, Some(watermark));
+                }
             } else {
-                processor.ingest_drained(drain, (!finished).then_some(watermark));
+                let drain = |blocks: &mut perf::Blocks| drained = events.drain_blocks(blocks);
+                if probes.is_some() && !finished {
+                    processor.ingest_drained_after_probes(drain, watermark);
+                } else {
+                    processor.ingest_drained(drain, (!finished).then_some(watermark));
+                }
             }
         }
         record!("record: drained {drained} bytes, finished {finished}");
@@ -1305,7 +1327,21 @@ fn drive(
                 probes.drain(processor);
             }
         }
-        processor.load_stopped();
+        if !finished && walker.is_some() {
+            processor.load_stopped_while(|processor| {
+                processor.drain_while_loading(|blocks| {
+                    let _ = events.drain_blocks(blocks);
+                });
+                for (start, end) in events.behind(None) {
+                    processor.gap(start, end, GapReason::Behind);
+                }
+                if let Some(walker) = &mut walker {
+                    walker.refresh_early(processor);
+                }
+            });
+        } else {
+            processor.load_stopped();
+        }
 
         if let Some(end) = disabled_at {
             break end;

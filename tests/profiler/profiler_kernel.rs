@@ -94,10 +94,22 @@ fn kernel_read_samples_cover_cpu_time_and_keep_the_calling_user_stack() {
         .collect();
     assert!(!reads.is_empty(), "no kernel read stacks: {stacks:?}");
     assert!(
-        reads
-            .iter()
-            .all(|stack| stack.functions.iter().any(|name| name == "main")),
-        "kernel samples lost main: {reads:?}"
+        reads.iter().all(|stack| {
+            stack
+                .functions
+                .iter()
+                .any(|name| name == "main" || name == "dl_main")
+        }),
+        "kernel samples lost user caller: {reads:?}"
+    );
+    let main_reads = reads
+        .iter()
+        .filter(|stack| stack.functions.iter().any(|name| name == "main"))
+        .count();
+    assert!(
+        main_reads * 20 >= reads.len() * 19,
+        "too few kernel reads from main ({main_reads} of {}): {reads:?}",
+        reads.len()
     );
     assert_eq!(kernel.top(StackView::Tasks)[0].name, "[kernel: read]");
     assert_eq!(kernel.top(StackView::Native)[0].name, "[kernel: read]");

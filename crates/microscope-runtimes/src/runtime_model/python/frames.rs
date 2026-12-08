@@ -311,17 +311,7 @@ impl Walk<'_, '_> {
 
         let located = self
             .code
-            .code(&self.reader, self.code_type, frame.code)
-            .and_then(|id| {
-                if self.code.proves(id, frame.proof) {
-                    Ok(id)
-                } else {
-                    Err(
-                        format!("the code object at {:#x} the frame ran is gone", frame.code)
-                            .into(),
-                    )
-                }
-            });
+            .sampled_code(&self.reader, self.code_type, frame.code, frame.proof);
 
         let id = match located {
             Ok(id) => id,

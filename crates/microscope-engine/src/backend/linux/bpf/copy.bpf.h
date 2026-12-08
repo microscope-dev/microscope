@@ -9,7 +9,7 @@
 
 static __always_inline u64 count_of(const struct arg_copy *copy, const u64 *args, s64 ret)
 {
-	u32 at = copy->count_arg < 6 ? copy->count_arg : 0;
+	u64 at = arg_slot(copy->count_arg);
 	u32 value = 0;
 	switch (copy->count) {
 	case COUNT_ARG:
@@ -173,13 +173,13 @@ __noinline int copy_arg(u32 slot, u32 index, u32 place, u32 phase, s64 ret)
 	struct config *settings = config();
 	if (!buffer || !spec || !settings || index >= 6)
 		return off;
-	const struct arg_copy *copy = &spec->args[index];
+	const struct arg_copy *copy = &spec->args[arg_slot(index)];
 	u8 kind = copy->kind;
 	if (kind == COPY_NONE || copy->when != phase)
 		return off;
 	struct call_record *record = (void *)buffer->data;
 	const u64 *args = record->args;
-	u64 address = args[index];
+	u64 address = args[arg_slot(index)];
 	u8 abi = record->abi;
 	if (!address)
 		return off;
@@ -188,9 +188,8 @@ __noinline int copy_arg(u32 slot, u32 index, u32 place, u32 phase, s64 ret)
 		return off;
 	if (off >= CAPTURES_END)
 		return off;
-	u32 at = bounded(off, CAPTURES_END - 1);
-	struct capture_header *header = (void *)buffer->data + at;
-	u32 data_off = at + sizeof(struct capture_header);
+	u64 at = bounded(off, CAPTURES_END - 1);
+	u32 data_off = (u32)at + sizeof(struct capture_header);
 	u8 *data = (void *)buffer->data + data_off;
 	u8 state = CAPTURE_COMPLETE;
 	u32 len = 0;
@@ -202,15 +201,17 @@ __noinline int copy_arg(u32 slot, u32 index, u32 place, u32 phase, s64 ret)
 		u32 size = limit + 2;
 		if (size > CHUNK)
 			size = CHUNK;
+		// Linux 6.12's `strncpy_from_user_nofault` returns `0` instead of `1` on an
+		// empty user string `""`; faults always return a negative errno.
 		long read = bpf_probe_read_user_str(data, size, (const void *)address);
-		if (read <= 0) {
+		if (read < 0) {
 			state = CAPTURE_UNREADABLE;
 		} else if (read >= size) {
 			len = limit < CHUNK ? limit : CHUNK;
 			state = CAPTURE_TRUNCATED;
 			wanted = 0xffffffff;
 		} else {
-			len = read - 1;
+			len = read > 0 ? read - 1 : 0;
 		}
 		break;
 	}
@@ -224,7 +225,9 @@ __noinline int copy_arg(u32 slot, u32 index, u32 place, u32 phase, s64 ret)
 			state = CAPTURE_UNREADABLE;
 			break;
 		}
-		__builtin_memcpy(data, &count, 4);
+		__builtin_memcpy(
+			buffer->data + bounded(off, CAPTURES_END - 1) + sizeof(struct capture_header),
+			&count, 4);
 		len = 4;
 		if (kind == COPY_STRINGS)
 			len = copy_strings(PLACE(which, data_off), address, abi, limit,
@@ -272,7 +275,9 @@ __noinline int copy_arg(u32 slot, u32 index, u32 place, u32 phase, s64 ret)
 		len = 0;
 	if (len > CHUNK)
 		len = CHUNK;
-	zero_tail(buffer, data_off, len);
+	u64 head_off = bounded(off, CAPTURES_END - 1);
+	zero_tail(buffer, (u32)head_off + sizeof(struct capture_header), len);
+	struct capture_header *header = (void *)(buffer->data + head_off);
 	header->arg = index;
 	header->when = phase;
 	header->state = state;

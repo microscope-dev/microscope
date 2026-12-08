@@ -116,6 +116,8 @@ pub struct Stacks {
     images: HashMap<(PathBuf, u64), Image>,
 
     processes: BTreeMap<Pid, Arc<Vec<Mapped>>>,
+    retired: HashMap<Pid, Vec<Mapped>>,
+    exited: std::collections::BTreeSet<Pid>,
     rules: FrameRules,
 
     names: HashMap<(ModuleImageId, u64), Names>,
@@ -221,6 +223,8 @@ impl Stacks {
             search: DebugFileSearch::new(options),
             images: HashMap::default(),
             processes: BTreeMap::new(),
+            retired: HashMap::default(),
+            exited: std::collections::BTreeSet::new(),
             rules: FrameRules::default(),
             names: HashMap::default(),
             next_module: 0,
@@ -235,6 +239,7 @@ impl Stacks {
 
     pub fn mapped(&mut self, mmap: &decode::Mmap<'_>) {
         let end = mmap.start.saturating_add(mmap.length);
+        self.exited.remove(&mmap.pid);
         self.uncovered.remove(&mmap.pid);
         self.process_interpreters.remove(&mmap.pid);
         if perf::jit::is_anonymous_code(mmap) {
@@ -328,11 +333,56 @@ impl Stacks {
 
     #[must_use]
     pub fn processes(&self) -> Vec<Pid> {
-        self.processes.keys().copied().collect()
+        self.processes
+            .keys()
+            .copied()
+            .filter(|pid| !self.exited.contains(pid))
+            .collect()
+    }
+
+    pub fn revive(&mut self, process: Pid) {
+        self.exited.remove(&process);
+    }
+
+    pub fn execed(&mut self, process: Pid) {
+        self.exited.remove(&process);
+        if let Some(previous) = self.processes.remove(&process) {
+            self.retired
+                .entry(process)
+                .or_default()
+                .extend(Arc::unwrap_or_clone(previous));
+        }
+        self.uncovered.remove(&process);
+        self.anonymous.remove(&process);
+        self.runtimes.retain(|&(of, _), _| of != process);
+        self.process_interpreters.remove(&process);
+    }
+
+    pub fn mark_exited(&mut self, process: Pid) {
+        self.exited.insert(process);
+    }
+
+    #[must_use]
+    pub fn has_exited(&self) -> bool {
+        !self.exited.is_empty()
+    }
+
+    /// Drops mappings for exited processes once no buffered trace events still reference them.
+    pub fn reap_exited(&mut self, retained: &std::collections::BTreeSet<Pid>) {
+        let exited = std::mem::take(&mut self.exited);
+        for process in exited {
+            if retained.contains(&process) {
+                self.exited.insert(process);
+            } else {
+                self.forget(process);
+            }
+        }
     }
 
     pub fn forget(&mut self, process: Pid) {
         self.processes.remove(&process);
+        self.retired.remove(&process);
+        self.exited.remove(&process);
         self.uncovered.remove(&process);
         self.anonymous.remove(&process);
         self.runtimes.retain(|&(of, _), _| of != process);
@@ -638,7 +688,9 @@ impl Stacks {
     }
 
     pub fn unwinding(&mut self, process: Pid, first: Option<u64>) -> Unwinding {
-        self.cover(process, first);
+        if !self.exited.contains(&process) {
+            self.cover(process, first);
+        }
         Unwinding {
             mapped: self.processes.get(&process).cloned().unwrap_or_default(),
         }
@@ -750,6 +802,9 @@ impl Stacks {
         end: StackEnd,
         chain: &[u64],
     ) -> bool {
+        if self.exited.contains(&process) {
+            return false;
+        }
         let Some(last) = frames.last() else {
             return false;
         };
@@ -779,7 +834,9 @@ impl Stacks {
     }
 
     pub fn frames(&mut self, process: Pid, stack: &[u64]) -> Vec<Frame> {
-        if let Some(&first) = stack.first() {
+        if !self.exited.contains(&process)
+            && let Some(&first) = stack.first()
+        {
             self.cover(process, Some(first));
         }
 
@@ -851,13 +908,24 @@ impl Stacks {
             .cloned()
     }
 
+    fn retired_mapping_at(&self, process: Pid, address: u64) -> Option<Mapped> {
+        self.retired
+            .get(&process)?
+            .iter()
+            .rev()
+            .find(|mapped| mapped.start <= address && address < mapped.end)
+            .cloned()
+    }
+
     pub(crate) fn capture(
         &mut self,
         process: Pid,
         stack: &CallStack,
         builder: &mut CaptureBuilder,
     ) -> u32 {
-        if let Some(&first) = stack.addresses.first() {
+        if !self.exited.contains(&process)
+            && let Some(&first) = stack.addresses.first()
+        {
             self.cover(process, Some(first));
         }
 
@@ -887,7 +955,10 @@ impl Stacks {
                 address.wrapping_sub(1)
             };
 
-            let Some(mapped) = self.mapping_at(process, code) else {
+            let Some(mapped) = self
+                .mapping_at(process, code)
+                .or_else(|| self.retired_mapping_at(process, code))
+            else {
                 frames.push(builder.frame(FrameKind::Native, NONE, code, 0));
                 continue;
             };
@@ -942,6 +1013,7 @@ impl Stacks {
     }
 
     pub fn forked(&mut self, parent: Pid, child: Pid) {
+        self.exited.remove(&child);
         self.process_interpreters.remove(&child);
         if let Some(mapped) = self.processes.get(&parent).cloned() {
             self.processes.insert(child, mapped);
@@ -954,6 +1026,7 @@ impl Stacks {
     }
 
     fn cover(&mut self, process: Pid, address: Option<u64>) {
+        self.exited.remove(&process);
         let known = self.processes.get(&process).is_some_and(|mapped| {
             address.is_none_or(|address| {
                 mapped
@@ -1445,5 +1518,69 @@ mod tests {
         let id = |image: &Image| image.info.as_ref().map(|info| info.image.id());
         assert!(id(&vdso).is_some() && id(&file).is_some());
         assert_ne!(id(&vdso), id(&file));
+    }
+
+    #[test]
+    fn exited_and_execed_processes_symbolize_until_their_buffered_events_are_reaped() {
+        let own = std::process::id();
+        let process = Pid::new(own);
+        let mut stacks = Stacks::default();
+        let executable = std::fs::read_link("/proc/self/exe").expect("this process's file");
+        let mapped = perf::mappings(own)
+            .expect("this process's mappings")
+            .into_iter()
+            .find(|mapped| {
+                mapped.executable && mapped.path == executable.as_os_str().as_encoded_bytes()
+            })
+            .expect("this process maps its file's code");
+        stacks.mapped(&decode::Mmap {
+            pid: process,
+            start: mapped.start,
+            length: mapped.end - mapped.start,
+            file_offset: mapped.file_offset,
+            inode: Some(mapped.inode),
+            executable: true,
+            path: &mapped.path,
+            time: 0,
+        });
+
+        let pc = mapped.start + 16;
+        let call_stack = CallStack {
+            addresses: vec![pc].into(),
+            interpreted: Vec::new().into(),
+            truncated: None,
+        };
+
+        // Pre-exec mappings remain available to capture() after execed(), while active unwinding
+        // sees a clean slate until post-exec mappings arrive.
+        stacks.execed(process);
+        assert!(stacks.mapping_at(process, pc).is_none());
+        let mut builder = CaptureBuilder::new();
+        stacks.capture(process, &call_stack, &mut builder);
+        assert_ne!(builder.frames()[0].module.get(), NONE);
+
+        // Post-exit mappings survive mark_exited() and are freed only once reap_exited() observes
+        // no retained events for the process.
+        stacks.mapped(&decode::Mmap {
+            pid: process,
+            start: mapped.start,
+            length: mapped.end - mapped.start,
+            file_offset: mapped.file_offset,
+            inode: Some(mapped.inode),
+            executable: true,
+            path: &mapped.path,
+            time: 1,
+        });
+        stacks.mark_exited(process);
+        stacks.reap_exited(&std::collections::BTreeSet::from([process]));
+        assert!(stacks.mapping_at(process, pc).is_some());
+
+        let mut after_exit = CaptureBuilder::new();
+        stacks.capture(process, &call_stack, &mut after_exit);
+        assert_ne!(after_exit.frames()[0].module.get(), NONE);
+
+        stacks.reap_exited(&std::collections::BTreeSet::new());
+        assert!(stacks.mapping_at(process, pc).is_none());
+        assert!(stacks.retired_mapping_at(process, pc).is_none());
     }
 }

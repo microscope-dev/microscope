@@ -99,6 +99,63 @@ const ON_STACK_REPLACEMENT: &[(&str, u8)] = &[
     ("Builtins_BaselineOnStackReplacement", 0),
 ];
 
+/// Zero-DWARF V8 frame resolver built from ELF symbols alone.
+///
+/// Allows `output_drained` to read live V8 heap strings and script locations while full
+/// C++ DWARF debuginfo is still loading.
+#[derive(Debug)]
+pub struct EarlyV8Naming {
+    version: V8Version,
+    layout: V8Layout,
+    builtins: Option<AddressRange<ImageAddress>>,
+    table: std::sync::Mutex<scripts::Table>,
+}
+
+impl EarlyV8Naming {
+    #[must_use]
+    pub fn new(
+        runtime: &crate::image::v8::V8Runtime,
+        builtins: Option<AddressRange<ImageAddress>>,
+    ) -> Option<Self> {
+        Some(Self {
+            version: runtime.version,
+            layout: runtime.layout.as_ref().ok()?.clone(),
+            builtins,
+            table: std::sync::Mutex::default(),
+        })
+    }
+
+    #[must_use]
+    pub fn owns_code(&self, address: ImageAddress) -> bool {
+        self.builtins
+            .is_some_and(|range| range.start <= address && address < range.end)
+    }
+
+    pub fn sampled_code_frame(
+        &self,
+        stop: &dyn RuntimeStop,
+        frame: &super::SampledCodeFrame,
+    ) -> Option<Vec<crate::RecordedFrame>> {
+        let reader = objects::Reader {
+            stop,
+            layout: &self.layout,
+            version: self.version,
+            charge: None,
+            blocks: stop.memory(),
+        };
+        let mut table = self
+            .table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sampled::describe(
+            &reader,
+            &mut table,
+            positions::Encoding::of(self.version),
+            frame,
+        )
+    }
+}
+
 pub fn detect(
     image: &Arc<dyn RuntimeImage + Send + Sync>,
 ) -> Option<Result<Arc<dyn RuntimeModel>, Unbound>> {

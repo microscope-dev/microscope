@@ -57,10 +57,11 @@ pub fn btf_structs(object: &[u8]) -> std::collections::BTreeMap<String, (u32, Ve
     structs
 }
 
-/// Static safety audit run against compiled `.bpf.o` ELF objects during `just test` (no
-/// `CAP_BPF` needed). Rejects return-stack probes, spinlock-prone `LRU_HASH` maps, bare
-/// CO-RE `BPF_PROBE_MEM` dereferences, call-chain stack frames exceeding 384/512 bytes, and
-/// runaway section sizes.
+/// Static safety audit run against compiled `.bpf.o` ELF objects during `just test`.
+///
+/// Rejects return-stack probes, spinlock-prone `LRU_HASH` maps, bare CO-RE `BPF_PROBE_MEM`
+/// dereferences, `void`-returning global subprograms (rejected by Linux < 6.13 verifiers),
+/// call-chain stack frames exceeding 384/512 bytes, and runaway section sizes.
 #[cfg(test)]
 #[expect(
     clippy::too_many_lines,
@@ -177,7 +178,26 @@ pub fn assert_object_safe(object_name: &str, bytes: &[u8]) {
         id
     };
 
-    for &(kind, ref sec_name, _, vlen, body) in &btf_types {
+    for &(kind, ref sec_name, sec_type, vlen, body) in &btf_types {
+        // BTF_KIND_FUNC == 12, BTF_FUNC_GLOBAL == 1: Linux < 6.13 rejects global BPF
+        // subprograms whose BTF prototype returns `void` ("Global function ...() doesn't
+        // return scalar. Only those are supported.").
+        if kind == 12 && vlen == 1 {
+            let proto_id = peel_type(sec_type);
+            let &(pkind, _, ret_type, _, _) = &btf_types[proto_id as usize];
+            assert_eq!(
+                pkind, 13,
+                "{object_name} global function {sec_name:?} lacks FUNC_PROTO"
+            );
+            let ret_id = peel_type(ret_type);
+            let ret_kind = btf_types.get(ret_id as usize).map_or(0, |t| t.0);
+            assert!(
+                ret_id != 0 && matches!(ret_kind, 1 | 6 | 19),
+                "{object_name} global function {sec_name:?} returns non-scalar BTF kind {ret_kind} \
+                 (type {ret_id}); Linux < 6.13 verifiers require global BPF functions to return a scalar"
+            );
+        }
+
         // BTF_KIND_DATASEC == 15
         if kind == 15 && sec_name == ".maps" {
             for idx in 0..vlen {
@@ -370,3 +390,73 @@ macro_rules! assert_mirrors {
 
 #[cfg(test)]
 pub(crate) use assert_mirrors;
+
+#[cfg(test)]
+mod tests {
+    use object::{Object as _, ObjectSection as _};
+
+    #[test]
+    fn static_audit_rejects_void_returning_global_subprograms() {
+        let mut mutated =
+            aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/syscalls.bpf.o")).to_vec();
+        let file = object::File::parse(mutated.as_slice()).expect("valid BPF ELF");
+        let section = file.section_by_name(".BTF").expect(".BTF section");
+        let (sec_off, sec_len) = section.file_range().expect(".BTF file range");
+        let btf_start = usize::try_from(sec_off).expect("offset");
+        let btf_end = btf_start + usize::try_from(sec_len).expect("len");
+        let btf = &mut mutated[btf_start..btf_end];
+
+        let u32_at =
+            |buf: &[u8], at: usize| u32::from_le_bytes(buf[at..at + 4].try_into().unwrap());
+        let hdr_len = u32_at(btf, 4) as usize;
+        let (type_off, type_len) = (u32_at(btf, 8) as usize, u32_at(btf, 12) as usize);
+        let str_off = u32_at(btf, 16) as usize;
+
+        let mut offsets = vec![0_usize];
+        let mut cursor = hdr_len + type_off;
+        let mut target_proto = None;
+        while cursor < hdr_len + type_off + type_len {
+            offsets.push(cursor);
+            let (name_off, info, size_or_type) = (
+                u32_at(btf, cursor),
+                u32_at(btf, cursor + 4),
+                u32_at(btf, cursor + 8),
+            );
+            let kind = (info >> 24) & 0x1f;
+            let vlen = (info & 0xffff) as usize;
+            if kind == 12 && vlen == 1 {
+                let start = hdr_len + str_off + name_off as usize;
+                let end = start + btf[start..].iter().position(|&b| b == 0).unwrap();
+                if &btf[start..end] == b"count" {
+                    target_proto = Some(size_or_type as usize);
+                }
+            }
+            let trailing = match kind {
+                1 | 14 | 17 => 4,
+                3 => 12,
+                4 | 5 | 15 | 19 => 12 * vlen,
+                6 | 13 => 8 * vlen,
+                _ => 0,
+            };
+            cursor += 12 + trailing;
+        }
+
+        let proto_off = offsets[target_proto.expect("global count() BTF entry")];
+        // Overwrite `BTF_KIND_FUNC_PROTO.type` (return type) with 0 (`void`).
+        btf[proto_off + 8..proto_off + 12].copy_from_slice(&0_u32.to_le_bytes());
+
+        let caught = std::panic::catch_unwind(|| {
+            super::assert_object_safe("mutated-syscalls.bpf.o", &mutated);
+        });
+        let err = caught.expect_err("void-returning global BPF subprogram must be rejected");
+        let msg = err
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| err.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            msg.contains("count") && msg.contains("Linux < 6.13"),
+            "unexpected panic message: {msg}"
+        );
+    }
+}

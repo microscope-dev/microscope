@@ -101,6 +101,48 @@ const MAX_ROWS: usize = 1 << 16;
 const _: () = assert!(MAX_ROWS <= u32::MAX as usize, "every row's id fits its u32");
 
 impl CodeTable {
+    pub(super) fn sampled_code(
+        &mut self,
+        reader: &Reader<'_>,
+        code_type: VirtualAddress,
+        address: VirtualAddress,
+        sampled: SampledCode,
+    ) -> Result<CodeId, Problem> {
+        let header = match reader.record(address, Field::CodeSize) {
+            Ok(header) => header,
+            Err(problem) => {
+                return self
+                    .index
+                    .get(&address)
+                    .copied()
+                    .filter(|&id| self.proves(id, sampled))
+                    .ok_or(problem);
+            }
+        };
+        let proof = proof(&header)?;
+        if proof.ty != code_type.get() {
+            return Err(malformed(address, "code object"));
+        }
+        let id = if let Some(&id) = self.index.get(&address)
+            && self.row(id).proof == proof
+        {
+            id
+        } else {
+            if self.rows.len() >= MAX_ROWS {
+                *self = Self::default();
+            }
+            let id = self.decode(reader, &header, proof)?;
+            self.index.insert(address, id);
+            self.check_row(id.index());
+            id
+        };
+        if self.proves(id, sampled) {
+            Ok(id)
+        } else {
+            Err(format!("the code object at {address:#x} the frame ran is gone").into())
+        }
+    }
+
     pub(super) fn code(
         &mut self,
         reader: &Reader<'_>,
@@ -255,7 +297,10 @@ impl CodeTable {
             return Ok(Arc::clone(self.name(name)));
         }
 
-        let name = self.intern(reader.string(qualname)?)?;
+        let Ok(qualname_str) = reader.string(qualname) else {
+            return Ok(Arc::clone(self.name(self.row(id).qualname)));
+        };
+        let name = self.intern(qualname_str)?;
         #[expect(
             clippy::indexing_slicing,
             reason = "a row id is one `code` returned: the table is cleared only inside `code`, \

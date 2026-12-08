@@ -84,8 +84,8 @@ const GET_CURRENT: &str = "_ZN2v87Isolate10GetCurrentEv";
 
 /// Recovers the current-isolate TLS location from `v8::Isolate::GetCurrent` when
 /// the internal TLS symbol is stripped or hidden.
-pub(super) fn add_thread_locals(
-    object: &object::File<'_>,
+pub(super) fn add_thread_locals<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
     thread_locals: &mut std::collections::BTreeMap<
         std::sync::Arc<str>,
         Result<crate::ThreadLocal, std::sync::Arc<str>>,
@@ -422,6 +422,47 @@ struct Exports {
     sandbox: bool,
 }
 
+fn builtin_bounds<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> Option<crate::AddressRange<crate::ImageAddress>> {
+    let mut start: Option<u64> = None;
+    let mut end: Option<u64> = None;
+    for symbol in object.symbols().chain(object.dynamic_symbols()) {
+        if symbol.kind() != SymbolKind::Text
+            || symbol.size() == 0
+            || !symbol.name().is_ok_and(|name| name.starts_with(BUILTIN))
+        {
+            continue;
+        }
+        let addr = symbol.address();
+        start = Some(start.map_or(addr, |cur| cur.min(addr)));
+        if let Some(symbol_end) = addr.checked_add(symbol.size()) {
+            end = Some(end.map_or(symbol_end, |cur| cur.max(symbol_end)));
+        }
+    }
+    let (start, end) = (start?, end?);
+    (start <= end).then(|| crate::AddressRange {
+        start: crate::ImageAddress::new(start),
+        end: crate::ImageAddress::new(end),
+    })
+}
+
+pub(super) fn early_runtime<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+) -> Option<super::V8EarlyRuntime> {
+    if !carries_runtime(object) {
+        return None;
+    }
+    let runtime = describe(&exports(object))?;
+    let mut thread_locals = super::elf::load_thread_locals(object);
+    add_thread_locals(object, &mut thread_locals);
+    Some((
+        runtime,
+        thread_locals.remove(CURRENT_ISOLATE),
+        builtin_bounds(object),
+    ))
+}
+
 pub(super) fn runtime(object: &object::File<'_>) -> Option<V8Runtime> {
     let exports = exports(object);
     let mut runtime = describe(&exports)?;
@@ -483,7 +524,7 @@ fn describe(exports: &Exports) -> Option<V8Runtime> {
     })
 }
 
-fn exports(object: &object::File<'_>) -> Exports {
+fn exports<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) -> Exports {
     let mut exports = Exports::default();
     let tables = object
         .symbols()
@@ -524,7 +565,10 @@ fn is_sandbox_api(name: &str) -> bool {
         || name.starts_with("_ZN2v88internal7Sandbox")
 }
 
-fn int_value(object: &object::File<'_>, symbol: &object::Symbol<'_, '_>) -> Option<i64> {
+fn int_value<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    symbol: &object::Symbol<'data, '_, R>,
+) -> Option<i64> {
     if !matches!(symbol.size(), 0 | 4) {
         return None;
     }

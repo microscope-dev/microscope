@@ -27,7 +27,7 @@ const S_IFMT: u32 = 0o170_000;
 const S_IFCHR: u32 = 0o020_000;
 const S_IFBLK: u32 = 0o060_000;
 
-const CALL_EVENT_FLAGS: u8 = EventFlags::ENTRY_UNSEEN.0
+pub(super) const CALL_EVENT_FLAGS: u8 = EventFlags::ENTRY_UNSEEN.0
     | EventFlags::ABI_UNCERTAIN.0
     | EventFlags::KEPT_FAILED.0
     | EventFlags::KEPT_SLOW.0;

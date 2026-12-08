@@ -106,7 +106,12 @@ fn normalized(trace: &str) -> String {
     let vars = Regex::new(r"/\* \d+ vars \*/").expect("regex");
     let random = Regex::new(r#"getrandom\("[^"]*""#).expect("regex");
     let pid = Regex::new(r"^\d+ +").expect("regex");
-    let pid_result = Regex::new(r"^((?:N )?get(?:pid|ppid|tid)\(\) += )[1-9]\d*\b").expect("regex");
+    let pid_result = Regex::new(
+        r"^((?:N )?(?:get(?:pid|ppid|tid)(?:@(?:32|x32))?\(\)|(?:set_tid_address|clone3?|v?fork|wait4|waitpid)\([^\n]*\)) += )[1-9]\d*\b",
+    )
+    .expect("regex");
+    let pid_arg = Regex::new(r"\b(kill|tkill|tgkill|wait4|waitpid)\([1-9]\d*,").expect("regex");
+    let sig_sender = Regex::new(r"\bsi_pid=[1-9]\d*\b").expect("regex");
     let padding = Regex::new(r"\) +=").expect("regex");
 
     trace
@@ -118,8 +123,12 @@ fn normalized(trace: &str) -> String {
             let varied = addresses.is_match(&line)
                 || ids.is_match(&line)
                 || line.starts_with("N ")
-                || pid_result.is_match(&line);
+                || pid_result.is_match(&line)
+                || pid_arg.is_match(&line)
+                || sig_sender.is_match(&line);
             let line = pid_result.replace(&line, "${1}N");
+            let line = pid_arg.replace_all(&line, "${1}(N,");
+            let line = sig_sender.replace_all(&line, "si_pid=N");
             let line = addresses.replace_all(&line, "0x?");
             let line = ids.replace_all(&line, "N");
             if varied {
@@ -171,6 +180,22 @@ fn low_pids_normalize_only_in_pid_contexts() {
         (
             "1     getpid()                          = 1",
             "12    getpid()                          = 12",
+        ),
+        (
+            "754   set_tid_address(0x7f12)           = 754",
+            "734   set_tid_address(0x7f34)           = 734",
+        ),
+        (
+            "754   clone3(0x7ffd, 88)                = 755",
+            "734   clone3(0x7ffd, 88)                = 735",
+        ),
+        (
+            "836   kill(836, SIGUSR1)                = 0",
+            "816   kill(816, SIGUSR1)                = 0",
+        ),
+        (
+            "836   --- SIGUSR1 {si_signo=SIGUSR1, si_code=SI_USER, si_pid=836, si_uid=0} ---",
+            "816   --- SIGUSR1 {si_signo=SIGUSR1, si_code=SI_USER, si_pid=816, si_uid=0} ---",
         ),
     ] {
         assert_eq!(normalized(ours), normalized(theirs), "{ours}\n{theirs}");

@@ -13,7 +13,7 @@ use crate::backend::perf::decode;
 use crate::capture::CaptureBuilder;
 use crate::capture::records::{NONE, Zone};
 use crate::debug_info::DebugInfo;
-use crate::image::python::{PythonLayout, PythonRuntime};
+use crate::image::python::PythonLayout;
 use crate::model::{Pid, Tid};
 use crate::runtime_model::thread_ids::ThreadIds;
 use crate::runtime_model::{
@@ -170,8 +170,17 @@ pub(super) struct Interpreted {
 
     memory: HashMap<Pid, crate::runtime_model::StopMemory>,
     early: BTreeMap<Pid, (u64, Walked)>,
+    early_python: BTreeMap<Pid, (LoadBias, Arc<runtime_model::EarlyPythonNaming>)>,
+    early_v8: BTreeMap<Pid, (LoadBias, Arc<runtime_model::EarlyV8Naming>)>,
     fresh: Vec<Walked>,
-    runtimes: HashMap<(std::path::PathBuf, u64), Option<Arc<PythonRuntime>>>,
+    runtimes: HashMap<(std::path::PathBuf, u64), EarlyRuntime>,
+}
+
+#[derive(Clone)]
+enum EarlyRuntime {
+    None,
+    Python(Arc<crate::debug_info::PythonEarlyRuntime>),
+    V8(Arc<crate::debug_info::V8EarlyRuntime>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -203,10 +212,24 @@ impl NamedFrame {
     }
 }
 
+enum V8CodeOwner {
+    Model(Arc<dyn RuntimeModel>),
+    Early(Arc<runtime_model::EarlyV8Naming>),
+}
+
+impl V8CodeOwner {
+    fn owns_code(&self, address: crate::ImageAddress) -> bool {
+        match self {
+            Self::Model(model) => model.owns_code(address),
+            Self::Early(early) => early.owns_code(address),
+        }
+    }
+}
+
 enum Drained {
     Read(Sampled),
 
-    V8(DrainedV8, Arc<dyn RuntimeModel>),
+    V8(DrainedV8, V8CodeOwner),
 }
 
 impl Interpreted {
@@ -220,6 +243,8 @@ impl Interpreted {
             named: HashMap::default(),
             memory: HashMap::default(),
             early: BTreeMap::new(),
+            early_python: BTreeMap::new(),
+            early_v8: BTreeMap::new(),
             fresh: Vec::new(),
             runtimes: HashMap::default(),
         }
@@ -236,23 +261,50 @@ impl Interpreted {
         let runtime = self
             .runtimes
             .entry((file, mmap.inode.unwrap_or(0)))
-            .or_insert_with_key(|(file, _)| crate::debug_info::python_runtime(file).map(Arc::new));
-        let Some(runtime) = runtime else {
-            return;
-        };
-
-        let layout = sampler::process_layout(
-            runtime.layout.as_ref().map_err(AsRef::as_ref),
-            bias.load(runtime.runtime.start),
-            mmap.pid.get(),
-        )
-        .map(Layout::Python);
-        let walked = Walked {
-            pid: mmap.pid.get(),
-            program,
-            layout,
-            threads: Vec::new(),
-            gaps: Vec::new(),
+            .or_insert_with_key(|(file, _)| {
+                crate::debug_info::python_early_runtime(file).map_or_else(
+                    || {
+                        crate::debug_info::v8_early_runtime(file)
+                            .map_or(EarlyRuntime::None, |v8| EarlyRuntime::V8(Arc::new(v8)))
+                    },
+                    |python| EarlyRuntime::Python(Arc::new(python)),
+                )
+            });
+        let walked = match runtime {
+            EarlyRuntime::None => return,
+            EarlyRuntime::Python(early) => {
+                let (runtime, code_type) = early.as_ref();
+                if let Some(naming) = runtime_model::EarlyPythonNaming::new(runtime, *code_type) {
+                    self.early_python.insert(mmap.pid, (bias, Arc::new(naming)));
+                }
+                let layout = sampler::process_layout(
+                    runtime.layout.as_ref().map_err(AsRef::as_ref),
+                    bias.load(runtime.runtime.start),
+                    mmap.pid.get(),
+                )
+                .map(Layout::Python);
+                Walked {
+                    pid: mmap.pid.get(),
+                    program,
+                    layout,
+                    threads: Vec::new(),
+                    gaps: Vec::new(),
+                }
+            }
+            EarlyRuntime::V8(early) => {
+                let (v8, isolate, builtins) = early.as_ref();
+                if let Some(naming) = runtime_model::EarlyV8Naming::new(v8, *builtins) {
+                    self.early_v8.insert(mmap.pid, (bias, Arc::new(naming)));
+                }
+                let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), Some(bias));
+                Walked {
+                    pid: mmap.pid.get(),
+                    program,
+                    layout: layout.map(Layout::V8),
+                    threads: Vec::new(),
+                    gaps: unplaced.into_iter().collect(),
+                }
+            }
         };
         self.fresh.push(walked.clone());
         self.early.insert(mmap.pid, (mmap.time, walked));
@@ -277,6 +329,8 @@ impl Interpreted {
             .is_some_and(|&(mapped, _)| mapped < time)
         {
             self.early.remove(&pid);
+            self.early_python.remove(&pid);
+            self.early_v8.remove(&pid);
         }
     }
 
@@ -320,7 +374,19 @@ impl Interpreted {
             })
         });
 
+        if runtime.is_some() {
+            self.early_python.remove(&pid);
+            self.early_v8.remove(&pid);
+        }
         self.found.insert(pid, Found { mappings, runtime });
+    }
+
+    pub(super) fn has_runtime(&self, pid: Pid) -> bool {
+        self.found
+            .get(&pid)
+            .is_some_and(|found| found.runtime.is_some())
+            || self.early_python.contains_key(&pid)
+            || self.early_v8.contains_key(&pid)
     }
 
     pub(super) fn activation(&self, pid: Pid, name: &str, inner: Option<&str>) -> bool {
@@ -332,6 +398,8 @@ impl Interpreted {
 
     pub(super) fn forget(&mut self, pid: Pid) {
         self.found.remove(&pid);
+        self.early_python.remove(&pid);
+        self.early_v8.remove(&pid);
         self.isolates.remove(&pid);
     }
 
@@ -353,38 +421,70 @@ impl Interpreted {
         }
 
         let aligned = record.to_vec();
-        let Some(runtime) = self
+        let drained = if let Some(runtime) = self
             .found
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
-        else {
-            return;
-        };
-        let stop = LiveStop::memory(pid.get(), runtime.bias);
-        let model = runtime.model.as_ref();
-        let drained = match runtime.kind {
-            Kind::Python { .. } => Drained::Read(read_record(model, &stop, Some(&aligned))),
-            Kind::V8 { .. } => {
-                let blocks = self
-                    .memory
-                    .entry(pid)
-                    .or_insert_with(|| crate::runtime_model::StopMemory::with_block(NAMING_BLOCK));
-                let stop = stop.through(blocks);
-                let named = &mut self.named;
-                let mut name = |frame: &SampledCodeFrame| {
-                    named
-                        .entry((pid, NamedFrame::of(frame)))
-                        .or_insert_with(|| model.sampled_code_frame(&stop, frame))
-                        .clone()
-                };
-                v8_record(Some(&aligned))
-                    .and_then(|stack| {
-                        drain_v8(&stack, &|address| owner(model, code, address), &mut name)
-                    })
-                    .map_or(Drained::Read(Sampled::Unknown), |drained| {
-                        Drained::V8(drained, Arc::clone(&runtime.model))
-                    })
+        {
+            let stop = LiveStop::memory(pid.get(), runtime.bias);
+            let model = runtime.model.as_ref();
+            match runtime.kind {
+                Kind::Python { .. } => Drained::Read(read_record(model, &stop, Some(&aligned))),
+                Kind::V8 { .. } => {
+                    let blocks = self.memory.entry(pid).or_insert_with(|| {
+                        crate::runtime_model::StopMemory::with_block(NAMING_BLOCK)
+                    });
+                    let stop = stop.through(blocks);
+                    let named = &mut self.named;
+                    let mut name = |frame: &SampledCodeFrame| {
+                        named
+                            .entry((pid, NamedFrame::of(frame)))
+                            .or_insert_with(|| model.sampled_code_frame(&stop, frame))
+                            .clone()
+                    };
+                    v8_record(Some(&aligned))
+                        .and_then(|stack| {
+                            drain_v8(&stack, &|address| owner(model, code, address), &mut name)
+                        })
+                        .map_or(Drained::Read(Sampled::Unknown), |drained| {
+                            Drained::V8(drained, V8CodeOwner::Model(Arc::clone(&runtime.model)))
+                        })
+                }
             }
+        } else if let Some((bias, early)) = self.early_python.get(&pid).cloned() {
+            let stop = LiveStop::memory(pid.get(), bias);
+            Drained::Read(read_record_with(
+                |stop, frames| early.sampled_frames(stop, frames),
+                &stop,
+                Some(&aligned),
+            ))
+        } else if let Some((bias, early)) = self.early_v8.get(&pid).cloned() {
+            let stop = LiveStop::memory(pid.get(), bias);
+            let blocks = self
+                .memory
+                .entry(pid)
+                .or_insert_with(|| crate::runtime_model::StopMemory::with_block(NAMING_BLOCK));
+            let stop = stop.through(blocks);
+            let named = &mut self.named;
+            let mut name = |frame: &SampledCodeFrame| {
+                named
+                    .entry((pid, NamedFrame::of(frame)))
+                    .or_insert_with(|| early.sampled_code_frame(&stop, frame))
+                    .clone()
+            };
+            v8_record(Some(&aligned))
+                .and_then(|stack| {
+                    drain_v8(
+                        &stack,
+                        &|address| owner_with(|img| early.owns_code(img), code, address),
+                        &mut name,
+                    )
+                })
+                .map_or(Drained::Read(Sampled::Unknown), |drained| {
+                    Drained::V8(drained, V8CodeOwner::Early(early))
+                })
+        } else {
+            return;
         };
         self.drained.insert(key, drained);
     }
@@ -402,7 +502,7 @@ impl Interpreted {
         match record.and_then(|(key, _)| self.drained.remove(&key)) {
             Some(Drained::Read(sampled)) => sampled,
             Some(Drained::V8(drained, model)) => {
-                drained.settle(&|address| owner(model.as_ref(), code, address))
+                drained.settle(&|address| owner_with(|img| model.owns_code(img), code, address))
             }
             None => self.sampled(pid, record.map(|(_, bytes)| bytes), code),
         }
@@ -585,8 +685,11 @@ fn record_span(builder: &mut CaptureBuilder, (thread, key): (u32, &'static str),
     );
 }
 
-pub fn read_record(
-    model: &dyn RuntimeModel,
+fn read_record_with(
+    sampled_frames_fn: impl FnOnce(
+        &LiveStop<'_>,
+        &[SampledFrame],
+    ) -> (Vec<InterpretedFrame>, Option<Arc<str>>),
     stop: &LiveStop<'_>,
     record: Option<&[u8]>,
 ) -> Sampled {
@@ -600,11 +703,23 @@ pub fn read_record(
         StackEnd::Bounded | StackEnd::Unreadable | StackEnd::BeforeBase => true,
     };
 
-    let (frames, end) = model.sampled_frames(stop, &sampled_frames(&stack));
+    let (frames, end) = sampled_frames_fn(stop, &sampled_frames(&stack));
     Sampled::Frames {
         frames,
         ended: ended || end.is_some(),
     }
+}
+
+pub fn read_record(
+    model: &dyn RuntimeModel,
+    stop: &LiveStop<'_>,
+    record: Option<&[u8]>,
+) -> Sampled {
+    read_record_with(
+        |stop, frames| model.sampled_frames(stop, frames),
+        stop,
+        record,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -616,28 +731,24 @@ enum Owner {
     Unknown,
 }
 
-fn v8_runtime(
-    image: &Arc<dyn RuntimeImage + Send + Sync>,
+fn bind_v8_layout(
+    v8_layout: &Result<crate::image::v8::V8Layout, Arc<str>>,
+    isolate: Option<&Result<crate::ThreadLocal, Arc<str>>>,
     bias: Option<LoadBias>,
-) -> Option<(Arc<dyn RuntimeModel>, Kind)> {
-    let v8 = image.v8()?;
-    let model = runtime_model::detect(image)
-        .into_iter()
-        .flatten()
-        .find(|model| model.owns_generated_code())?;
-    let mut layout = match v8.layout {
+) -> (Result<sampler::RawV8Layout, String>, Option<Arc<str>>) {
+    let mut layout = match v8_layout {
         Ok(layout) => {
-            sampler::v8_layout(&layout).map_err(|missing| format!("V8's layout has no {missing}"))
+            sampler::v8_layout(layout).map_err(|missing| format!("V8's layout has no {missing}"))
         }
         Err(why) => Err(why.to_string()),
     };
-    let placed: Result<(), Arc<str>> = match image.thread_local(crate::image::v8::CURRENT_ISOLATE) {
+    let placed: Result<(), Arc<str>> = match isolate {
         Some(Ok(crate::ThreadLocal::Slot(_))) if bias.is_none() => {
             Err("its slot of the current isolate is not yet mapped".into())
         }
         Some(Ok(place)) => layout.as_mut().map_or(Ok(()), |layout| {
             layout
-                .place_isolate(place, bias.unwrap_or_default())
+                .place_isolate(*place, bias.unwrap_or_default())
                 .map_err(Arc::from)
         }),
         Some(Err(why)) => {
@@ -648,6 +759,20 @@ fn v8_runtime(
     let unplaced = placed
         .err()
         .map(|why| format!("samples have no isolate labels: {why}").into());
+    (layout, unplaced)
+}
+
+fn v8_runtime(
+    image: &Arc<dyn RuntimeImage + Send + Sync>,
+    bias: Option<LoadBias>,
+) -> Option<(Arc<dyn RuntimeModel>, Kind)> {
+    let v8 = image.v8()?;
+    let model = runtime_model::detect(image)
+        .into_iter()
+        .flatten()
+        .find(|model| model.owns_generated_code())?;
+    let isolate = image.thread_local(crate::image::v8::CURRENT_ISOLATE);
+    let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), bias);
     Some((model, Kind::V8 { layout, unplaced }))
 }
 
@@ -659,17 +784,25 @@ pub(super) fn v8_layout_before(info: &DebugInfo) -> Option<sampler::RawV8Layout>
     }
 }
 
-fn owner(
-    model: &dyn RuntimeModel,
+fn owner_with(
+    owns_code: impl Fn(crate::ImageAddress) -> bool,
     code: &dyn Fn(u64) -> Option<CodeAt>,
     address: u64,
 ) -> Option<Owner> {
     match code(address) {
         Some(CodeAt::Generated) => Some(Owner::Generated),
-        Some(CodeAt::Runtime(image)) if model.owns_code(image) => Some(Owner::Builtins),
+        Some(CodeAt::Runtime(image)) if owns_code(image) => Some(Owner::Builtins),
         Some(CodeAt::Runtime(_)) => None,
         None => Some(Owner::Unknown),
     }
+}
+
+fn owner(
+    model: &dyn RuntimeModel,
+    code: &dyn Fn(u64) -> Option<CodeAt>,
+    address: u64,
+) -> Option<Owner> {
+    owner_with(|image| model.owns_code(image), code, address)
 }
 
 #[derive(Debug)]

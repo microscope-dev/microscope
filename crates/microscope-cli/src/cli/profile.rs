@@ -1046,11 +1046,11 @@ fn record(args: &RecordArgs) -> Result<i32> {
     let mut save = |profile: Profile| save_cut(&profile, continuous, &args.output, &mut saves);
 
     if let Cuts::Window(window) = options.cuts {
-        eprintln!(
+        status_line(format_args!(
             "microscope: keeping the last {:.3} s; `kill -USR2 {}` saves it",
             window.as_secs_f64(),
             std::process::id()
-        );
+        ));
     }
 
     let mut announce = attached;
@@ -1059,9 +1059,9 @@ fn record(args: &RecordArgs) -> Result<i32> {
         every: Duration::MAX,
         publish: &mut |_| {
             if let Some(pid) = announce.take() {
-                eprintln!(
+                status_line(format_args!(
                     "microscope: recording process {pid}; Ctrl-C ends the recording and leaves it running"
-                );
+                ));
             }
             if let Some(duration) = duration.take() {
                 let stop = Arc::clone(&stop);
@@ -1203,6 +1203,11 @@ fn record_launched(
     Ok((profile, code, run_count))
 }
 
+fn status_line(args: std::fmt::Arguments<'_>) {
+    let line = format!("{args}\n");
+    let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes());
+}
+
 fn save_cut(
     profile: &Profile,
     continuous: Option<(&std::path::Path, Duration)>,
@@ -1219,10 +1224,10 @@ fn save_cut(
                 eprintln!("microscope: {why}ended the segment {}", path.display());
             }
             Ok(_) => {}
-            Err(error) => eprintln!(
+            Err(error) => status_line(format_args!(
                 "microscope: writing a segment to {} failed: {error}",
                 directory.display()
-            ),
+            )),
         }
 
         return;
@@ -1231,12 +1236,15 @@ fn save_cut(
     *saves += 1;
     let path = numbered(output, *saves);
     match profile.write(&path) {
-        Ok(()) => eprintln!(
+        Ok(()) => status_line(format_args!(
             "microscope: {why}saved {} samples of the window to {}",
             profile.samples(),
             path.display()
-        ),
-        Err(error) => eprintln!("microscope: writing {} failed: {error}", path.display()),
+        )),
+        Err(error) => status_line(format_args!(
+            "microscope: writing {} failed: {error}",
+            path.display()
+        )),
     }
 }
 

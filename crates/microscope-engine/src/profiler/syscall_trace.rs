@@ -282,8 +282,8 @@ impl SyscallOptions {
 }
 
 pub(super) struct SyscallTrace {
-    stop: StopOnDrop,
-    thread: std::thread::JoinHandle<Result<(), String>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<Result<(), String>>>,
     ended: Mutex<std::sync::mpsc::Receiver<()>>,
     shared: Arc<Mutex<Shared>>,
     stacks: Option<SharedStacks>,
@@ -292,17 +292,12 @@ pub(super) struct SyscallTrace {
     budget: Arc<Budgeted>,
 }
 
-struct StopOnDrop(Arc<AtomicBool>);
-
-impl StopOnDrop {
-    fn stop(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-impl Drop for StopOnDrop {
+impl Drop for SyscallTrace {
     fn drop(&mut self) {
-        self.stop();
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 
@@ -458,10 +453,12 @@ impl SaveOn {
 
 struct Held {
     shared: Arc<Mutex<Shared>>,
+    stacks: Option<SharedStacks>,
     budget: Arc<Budgeted>,
     ready: Option<std::sync::mpsc::Sender<()>>,
     filter: Option<Filter>,
     fds: FdTable,
+    launching: Option<crate::model::Pid>,
 
     save_on: SaveOn,
     quiet: u64,
@@ -522,8 +519,19 @@ impl Sink for Held {
             (print.0)(&event);
         }
 
+        let is_launch_exec = match &event {
+            TraceEvent::Call(call) => {
+                self.launching == Some(call.process)
+                    && matches!(call.call.name(), Some("execve" | "execveat"))
+            }
+            _ => false,
+        };
+        if is_launch_exec {
+            self.launching = None;
+        }
+
         let reason = match &event {
-            TraceEvent::Call(call) => self.save_on.reason(call),
+            TraceEvent::Call(call) if !is_launch_exec => self.save_on.reason(call),
             _ => None,
         };
         #[cfg(debug_assertions)]
@@ -545,14 +553,19 @@ impl Sink for Held {
         }
 
         shared.events.push_back(event);
+        let mut evicted_any = false;
         if let Some(held_for) = shared.held_for {
             let oldest = time.saturating_sub(held_for);
             while let Some(stale) = shared.events.pop_front_if(|event| event.time() < oldest) {
+                evicted_any = true;
                 shared.dropped += match stale {
                     TraceEvent::Lost { count, .. } => count,
                     _ => 1,
                 };
             }
+        }
+        if evicted_any {
+            reap_exited_stacks(&shared, self.stacks.as_ref());
         }
         drop(shared);
     }
@@ -722,12 +735,18 @@ impl SyscallTrace {
         let (ready, seen) = std::sync::mpsc::channel();
         let (ending, ended) = std::sync::mpsc::channel::<()>();
         let stopped = Arc::clone(&stop);
+        let launching = match &traced {
+            Traced::Held(pid) => Some(crate::model::Pid::new(*pid)),
+            Traced::Running(_) | Traced::RunningMany { .. } => None,
+        };
         let mut sink = Held {
             shared: Arc::clone(&shared),
+            stacks: stacks.clone(),
             budget: Arc::clone(&budget),
             ready: Some(ready),
             filter: options.filter.as_ref().map(|(_, filter)| filter.clone()),
             fds: FdTable::default(),
+            launching,
             save_on: options.save_on.clone(),
             print: options.print.clone(),
             quiet: match recording.cuts {
@@ -758,8 +777,8 @@ impl SyscallTrace {
             .map_err(|error| error.to_string())?;
         if seen.recv().is_ok() {
             return Ok(Some(Self {
-                stop: StopOnDrop(stop),
-                thread,
+                stop,
+                thread: Some(thread),
                 ended: Mutex::new(ended),
                 shared,
                 stacks,
@@ -815,7 +834,7 @@ impl SyscallTrace {
     // Ends the trace and waits until its reader has handed over every call,
     // so a trigger the last calls set is seen before the recording's last save.
     pub(super) fn settle(&self) {
-        self.stop.stop();
+        self.stop.store(true, Ordering::Relaxed);
         let _ = self
             .ended
             .lock()
@@ -853,12 +872,14 @@ impl SyscallTrace {
         )
     }
 
-    pub(super) fn merge(self, samples: &Capture) -> Result<Capture, String> {
+    pub(super) fn merge(mut self, samples: &Capture) -> Result<Capture, String> {
         let _span = crate::span!("record syscalls merge");
-        self.stop.stop();
-        self.thread
-            .join()
-            .map_err(|_| "the system call trace panicked".to_owned())??;
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| "the system call trace panicked".to_owned())??;
+        }
         Ok(cut(
             &self.shared,
             self.stacks.as_ref(),
@@ -1122,12 +1143,45 @@ fn cut(
                 capture.event(&TraceEvent::Call(call.unfinished()));
             }
         }
+
+        if taken != Taken::Rest {
+            reap_exited_stacks(&shared, stacks);
+        }
     }
 
     let mut builder = CaptureBuilder::new();
     builder.absorb(samples);
     builder.absorb(&capture.finish().capture);
     builder.finish()
+}
+
+const fn event_process(event: &TraceEvent) -> Option<crate::model::Pid> {
+    match event {
+        TraceEvent::Call(call) => Some(call.process),
+        TraceEvent::Spawn { parent, .. } => Some(*parent),
+        TraceEvent::Exec { process, .. }
+        | TraceEvent::Exit { process, .. }
+        | TraceEvent::ThreadExit { process, .. }
+        | TraceEvent::Signal { process, .. }
+        | TraceEvent::Descriptor { process, .. } => Some(*process),
+        TraceEvent::Lost { .. } => None,
+    }
+}
+
+fn reap_exited_stacks(shared: &Shared, stacks: Option<&SharedStacks>) {
+    let Some(stacks) = stacks else {
+        return;
+    };
+    let mut stacks = stacks.lock().unwrap_or_else(PoisonError::into_inner);
+    if !stacks.has_exited() {
+        return;
+    }
+    let mut retained: std::collections::BTreeSet<crate::model::Pid> =
+        shared.events.iter().filter_map(event_process).collect();
+    for call in &shared.blocked {
+        retained.insert(call.process);
+    }
+    stacks.reap_exited(&retained);
 }
 
 #[cfg(test)]
@@ -1212,10 +1266,12 @@ mod tests {
         }));
         let mut sink = Held {
             shared: Arc::clone(&shared),
+            stacks: None,
             budget: Arc::default(),
             ready: None,
             filter: None,
             fds: FdTable::default(),
+            launching: None,
             save_on: SaveOn::default(),
             quiet: 0,
             print: None,
@@ -1336,5 +1392,120 @@ mod tests {
         }
 
         assert!("all".parse::<SyscallLevel>().is_err());
+    }
+
+    #[test]
+    fn launcher_exec_does_not_trigger_save_on_slow() {
+        let pid = crate::model::Pid::new(42);
+        let tid = crate::model::Tid::new(42);
+        let shared = Arc::new(Mutex::new(Shared {
+            events: VecDeque::new(),
+            counted: VecDeque::new(),
+            settings: Vec::new(),
+            window: Some(10_000_000_000),
+            held_for: None,
+            dropped: 0,
+            flushing: false,
+            flush_every: FLUSH_EVERY,
+            last_flush: 0,
+            trigger: None,
+            saving: None,
+            quiet_until: 0,
+            blocked: Vec::new(),
+            blocked_at: 0,
+        }));
+        let mut sink = Held {
+            shared: Arc::clone(&shared),
+            stacks: None,
+            budget: Arc::default(),
+            ready: None,
+            filter: None,
+            fds: FdTable::default(),
+            launching: Some(pid),
+            save_on: SaveOn {
+                slow: Some(Duration::from_millis(25)),
+                errnos: Vec::new(),
+            },
+            quiet: 10_000_000_000,
+            print: None,
+            watched: false,
+        };
+        let slow_call = |name: &str, entered_ms: u64, exited_ms: u64| {
+            TraceEvent::Call(SyscallEvent {
+                thread: tid,
+                process: pid,
+                call: SyscallId::named(crate::syscalls::Abi::X86_64, name).expect("syscall"),
+                args: [0; 6],
+                captured: Vec::new(),
+                outcome: Outcome::Returned(0),
+                entered: Some(entered_ms * 1_000_000),
+                exited: Some(exited_ms * 1_000_000),
+                stack: None,
+                flags: crate::syscalls::EventFlags::default(),
+            })
+        };
+
+        sink.event(slow_call("execve", 0, 200));
+        assert_eq!(lock(&shared).trigger, None);
+
+        sink.event(slow_call("clock_nanosleep", 210, 245));
+        assert_eq!(
+            lock(&shared).trigger.as_deref(),
+            Some("clock_nanosleep took 35.0 ms")
+        );
+    }
+
+    #[test]
+    fn dropping_a_trace_joins_its_reader_thread_before_returning() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let exited = Arc::new(AtomicBool::new(false));
+        let done = Arc::clone(&exited);
+        let (stop_seen_tx, stop_seen_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let helper = std::thread::spawn(move || {
+            stop_seen_rx.recv().expect("stop observed");
+            release_tx.send(()).expect("release reader");
+        });
+        let (_, ended) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            stop_seen_tx.send(()).expect("announce stop");
+            release_rx.recv().expect("wait for helper");
+            done.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+
+        let trace = SyscallTrace {
+            stop,
+            thread: Some(thread),
+            ended: Mutex::new(ended),
+            shared: Arc::new(Mutex::new(Shared {
+                events: VecDeque::new(),
+                counted: VecDeque::new(),
+                settings: Vec::new(),
+                window: None,
+                held_for: None,
+                dropped: 0,
+                flushing: false,
+                flush_every: FLUSH_EVERY,
+                last_flush: 0,
+                trigger: None,
+                saving: None,
+                quiet_until: 0,
+                blocked: Vec::new(),
+                blocked_at: 0,
+            })),
+            stacks: None,
+            level: SyscallLevel::Calls,
+            engine: SyscallEngine::Bpf,
+            budget: Arc::default(),
+        };
+
+        drop(trace);
+        assert!(exited.load(Ordering::SeqCst));
+        helper.join().expect("helper finishes");
     }
 }
