@@ -10,6 +10,7 @@ import {
   Show,
 } from "solid-js";
 
+import { savePreferences } from "../account/api";
 import { NotFound } from "../pages/Placeholder";
 import { DENSITIES, setDensity, setTheme, THEMES } from "../prefs";
 import { useProducts } from "../product";
@@ -17,10 +18,11 @@ import { useRuntime } from "../runtime";
 import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
 import { ErrorState, LoadingState } from "../ui/States";
-import { toast, ToastRegion } from "../ui/Toast";
-import { type Account, signOut } from "./account";
+import { ToastRegion } from "../ui/Toast";
+import type { Account } from "./account";
 import { pageCommands, workspaceMenus } from "./chrome";
 import { Drawer } from "./Drawer";
+import { SignOutDialog } from "./SignOutDialog";
 import { TopBar, useArea, useNavProducts } from "./TopBar";
 
 import styles from "./Shell.module.css";
@@ -87,21 +89,14 @@ export function Shell(props: ShellProps) {
   const nav = useNavProducts();
   const [palette, setPalette] = createSignal(false);
   const [drawer, setDrawer] = createSignal(false);
+  const [signingOut, setSigningOut] = createSignal(false);
 
   const area = useArea();
   // A real page that this mode hides, such as Machines under `microscope web`.
   const hidden = createMemo(() => products.hides(location.pathname, runtime.mode));
   const workspace = createMemo(() => !hidden() && products.isWorkspace(location.pathname));
 
-  const doSignOut = () => {
-    signOut().then(
-      () => {
-        props.onSignedOut();
-        return navigate("/app/login");
-      },
-      (error: unknown) => toast({ message: `Could not sign out: ${String(error)}`, tone: "err" }),
-    );
-  };
+  const requestSignOut = () => setSigningOut(true);
 
   const commands = createMemo((): Command[] => {
     const goTo: Command[] = [
@@ -137,14 +132,24 @@ export function Shell(props: ShellProps) {
         group: "Theme",
         title: `Use ${each} theme`,
         keywords: "appearance color dark light",
-        run: () => setTheme(each),
+        run: () => {
+          setTheme(each);
+          if (runtime.mode === "cloud" && props.account) {
+            void savePreferences({ theme: each }).catch(() => {});
+          }
+        },
       })),
       ...DENSITIES.map((each) => ({
         id: `density-${each}`,
         group: "Density",
         title: `Use ${each} density`,
         keywords: "spacing size",
-        run: () => setDensity(each),
+        run: () => {
+          setDensity(each);
+          if (runtime.mode === "cloud" && props.account) {
+            void savePreferences({ density: each }).catch(() => {});
+          }
+        },
       })),
     ];
     const account: Command[] =
@@ -162,7 +167,7 @@ export function Shell(props: ShellProps) {
               title: "Organizations",
               run: () => navigate("/app/orgs"),
             },
-            { id: "sign-out", group: "Account", title: "Sign out", run: doSignOut },
+            { id: "sign-out", group: "Account", title: "Sign out", run: requestSignOut },
           ]
         : [];
     return [...pageCommands(), ...fromMenus, ...goTo, ...account, ...prefs];
@@ -199,7 +204,7 @@ export function Shell(props: ShellProps) {
       </a>
       <TopBar
         account={props.account}
-        onSignOut={doSignOut}
+        onSignOut={requestSignOut}
         onOpenPalette={() => setPalette(true)}
         onOpenDrawer={() => setDrawer(true)}
       />
@@ -216,7 +221,12 @@ export function Shell(props: ShellProps) {
         open={drawer()}
         onClose={() => setDrawer(false)}
         account={props.account}
-        onSignOut={doSignOut}
+        onSignOut={requestSignOut}
+      />
+      <SignOutDialog
+        open={signingOut()}
+        onClose={() => setSigningOut(false)}
+        onSignedOut={props.onSignedOut}
       />
       <CommandPalette open={palette()} onClose={() => setPalette(false)} commands={commands()} />
       <ToastRegion />

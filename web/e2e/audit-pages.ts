@@ -118,8 +118,7 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   })),
   { route: "/app/account", mode: "cloud", path: "/app/account" },
   { route: "/app/account/security", mode: "cloud", path: "/app/account/security" },
-  { route: "/app/account/tokens", mode: "cloud", path: "/app/account/tokens" },
-  { route: "/app/account/preferences", mode: "cloud", path: "/app/account/preferences" },
+  { route: "/app/account/sessions", mode: "cloud", path: "/app/account/sessions" },
   ...DATA_TABS.map((tab) => ({
     route: "/app/account/data/:tab",
     mode: "cloud" as const,

@@ -308,6 +308,10 @@ test.describe("without email", () => {
     await expect(page).toHaveURL(`${cloud.origin}/app/machines`);
     await accountButton(page, who.username).click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await page
+      .getByRole("dialog", { name: "Sign out?" })
+      .getByRole("button", { name: "Sign out" })
+      .click();
     await expect(page).toHaveURL(`${cloud.origin}/app/login`);
 
     await fillPassword(page, who.username, "wrong password");

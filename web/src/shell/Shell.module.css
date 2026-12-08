@@ -9,6 +9,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
+  scrollbar-gutter: stable;
   padding: var(--space-6) var(--space-4);
 }
 

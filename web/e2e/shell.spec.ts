@@ -243,6 +243,10 @@ test.describe("cloud mode", () => {
 
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await page
+      .getByRole("dialog", { name: "Sign out?" })
+      .getByRole("button", { name: "Sign out" })
+      .click();
     await expect(page).toHaveURL(`${cloud.origin}/app/login`);
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
     expect((await page.request.get(`${cloud.origin}/api/users/me`)).status()).toBe(401);

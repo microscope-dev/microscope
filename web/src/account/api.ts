@@ -1,4 +1,12 @@
 import { getJson, isRecord, sendJson } from "../api";
+import {
+  DENSITIES,
+  type Density,
+  PROFILER_UNITS,
+  type ProfilerUnits,
+  THEMES,
+  type Theme,
+} from "../prefs";
 
 /** A passkey on the account. Times are Unix seconds. */
 export interface Passkey {
@@ -39,8 +47,19 @@ export interface CliToken {
 export interface BrowserSession {
   id: number;
   createdAt: number;
+  lastSeenAt: number;
   expiresAt: number;
   current: boolean;
+  browser: string | null;
+  os: string | null;
+  signInMethod: string | null;
+}
+
+/** Per-user UI preferences persisted on the server. */
+export interface UserPreferences {
+  theme: Theme;
+  density: Density;
+  profilerUnits: ProfilerUnits;
 }
 
 const shapeError = (what: string) => new Error(`${what} answered with an unexpected shape`);
@@ -158,6 +177,8 @@ export async function revokeToken(id: number): Promise<void> {
   await sendJson("DELETE", `/api/cli/tokens/${id}`);
 }
 
+const maybeStr = (value: unknown): value is string | null => value === null || str(value);
+
 export function parseSessions(body: unknown): BrowserSession[] {
   if (!Array.isArray(body)) {
     throw shapeError("GET /api/users/me/sessions");
@@ -167,16 +188,24 @@ export function parseSessions(body: unknown): BrowserSession[] {
       !isRecord(each) ||
       !num(each.id) ||
       !num(each.created_at) ||
+      !num(each.last_seen_at) ||
       !num(each.expires_at) ||
-      typeof each.current !== "boolean"
+      typeof each.current !== "boolean" ||
+      !maybeStr(each.browser ?? null) ||
+      !maybeStr(each.os ?? null) ||
+      !maybeStr(each.sign_in_method ?? null)
     ) {
       throw shapeError("GET /api/users/me/sessions");
     }
     return {
       id: each.id,
       createdAt: each.created_at,
+      lastSeenAt: each.last_seen_at,
       expiresAt: each.expires_at,
       current: each.current,
+      browser: (each.browser as string | null | undefined) ?? null,
+      os: (each.os as string | null | undefined) ?? null,
+      signInMethod: (each.sign_in_method as string | null | undefined) ?? null,
     };
   });
 }
@@ -187,6 +216,44 @@ export async function fetchSessions(): Promise<BrowserSession[]> {
 
 export async function revokeSession(id: number): Promise<void> {
   await sendJson("DELETE", `/api/users/me/sessions/${id}`);
+}
+
+const oneOf = <T extends string>(allowed: readonly T[], value: unknown): value is T =>
+  typeof value === "string" && (allowed as readonly string[]).includes(value);
+
+export function parsePreferences(body: unknown): UserPreferences {
+  const what = "GET /api/users/me/preferences";
+  if (
+    !isRecord(body) ||
+    !oneOf(THEMES, body.theme) ||
+    !oneOf(DENSITIES, body.density) ||
+    !oneOf(PROFILER_UNITS, body.profiler_units)
+  ) {
+    throw shapeError(what);
+  }
+  return {
+    theme: body.theme,
+    density: body.density,
+    profilerUnits: body.profiler_units,
+  };
+}
+
+export async function fetchPreferences(): Promise<UserPreferences> {
+  return parsePreferences(await getJson("/api/users/me/preferences"));
+}
+
+export async function savePreferences(patch: Partial<UserPreferences>): Promise<UserPreferences> {
+  const wire: Record<string, string> = {};
+  if (patch.theme !== undefined) {
+    wire.theme = patch.theme;
+  }
+  if (patch.density !== undefined) {
+    wire.density = patch.density;
+  }
+  if (patch.profilerUnits !== undefined) {
+    wire.profiler_units = patch.profilerUnits;
+  }
+  return parsePreferences(await sendJson("PATCH", "/api/users/me/preferences", wire));
 }
 
 const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });

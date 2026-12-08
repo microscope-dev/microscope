@@ -2,7 +2,6 @@ import { useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { Match, Show, Switch } from "solid-js";
 
-import { AccountFrame } from "../account/Frame";
 import { OrgFrame, SignedIn } from "../orgs/Frame";
 import { orgId } from "../orgs/Org";
 import { NotFound } from "../pages/Placeholder";
@@ -85,12 +84,6 @@ export function OrgDataPage() {
 /** /app/account/data/:tab, the same settings for a personal account. */
 export function AccountDataPage() {
   return (
-    <WithTab>
-      {(tab) => (
-        <AccountFrame title="Your data">
-          <DataTabs owner={null} tab={tab()} base="/app/account/data" />
-        </AccountFrame>
-      )}
-    </WithTab>
+    <WithTab>{(tab) => <DataTabs owner={null} tab={tab()} base="/app/account/data" />}</WithTab>
   );
 }

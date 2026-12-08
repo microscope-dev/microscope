@@ -74,7 +74,9 @@ test("a burst of 401s asks who is signed in once, and only a 401 from that signs
   });
   const history = memoryHistory("/app/account");
   render(() => <App history={history} />);
-  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
+  await expect
+    .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
+    .toBeVisible();
 
   // services has a bad moment: the check fails, and the person stays signed in.
   me = 503;
@@ -98,7 +100,9 @@ test("a burst of 401s asks who is signed in once, and only a 401 from that signs
       return asked;
     }, LOADS)
     .toBe(4);
-  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
+  await expect
+    .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
+    .toBeVisible();
   expect(history.get()).toBe("/app/account");
 
   // The session really ended.
@@ -124,6 +128,17 @@ function signedInAs(logout: number) {
     if (url.endsWith("/api/users/me") && signedIn) {
       return Promise.resolve(Response.json({ username: "ada", email: "ada@example.com" }));
     }
+    if (url.endsWith("/api/users/me/sessions") && signedIn) {
+      return Promise.resolve(Response.json([]));
+    }
+    if (url.endsWith("/api/users/me/preferences") && signedIn) {
+      return Promise.resolve(
+        Response.json({ theme: "system", density: "compact", profiler_units: "percent" }),
+      );
+    }
+    if (url.endsWith("/api/cli/tokens") && signedIn) {
+      return Promise.resolve(Response.json([]));
+    }
     if (url.includes("/api/logout")) {
       signedIn = false;
       return Promise.resolve(
@@ -147,7 +162,10 @@ function signedInAs(logout: number) {
 
 test("signing out everywhere lands on sign in without asking to come back", async () => {
   const { history, visited } = signedInAs(204);
-  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
+  await expect
+    .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
+    .toBeVisible();
+  await userEvent.click(page.getByRole("link", { name: "Sessions" }));
   await userEvent.click(page.getByRole("button", { name: "Sign out everywhere" }));
   const dialog = page.getByRole("dialog", { name: "Sign out everywhere?" });
   await userEvent.click(dialog.getByRole("button", { name: "Sign out everywhere" }));
@@ -158,9 +176,13 @@ test("signing out everywhere lands on sign in without asking to come back", asyn
 
 test("signing out of a session that already ended just goes to sign in", async () => {
   const { asked, history, visited } = signedInAs(401);
-  await expect.element(page.getByText("ada@example.com"), LOADS).toBeVisible();
+  await expect
+    .element(page.getByRole("region", { name: "Profile" }).getByText("ada@example.com"), LOADS)
+    .toBeVisible();
   await userEvent.click(page.getByRole("button", { name: /^Account:/u }));
   await userEvent.click(page.getByRole("menuitem", { name: "Sign out" }));
+  const dialog = page.getByRole("dialog", { name: "Sign out?" });
+  await userEvent.click(dialog.getByRole("button", { name: "Sign out" }));
   await expect.element(page.getByRole("heading", { name: "Sign in" }), LOADS).toBeVisible();
   expect(history.get()).toBe("/app/login");
   expect(visited.filter((each) => each.includes("next="))).toEqual([]);

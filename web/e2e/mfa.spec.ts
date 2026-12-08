@@ -234,7 +234,7 @@ test("signed out, account pages send you to sign in and back without asking for 
       asked.push(url.pathname);
     }
   });
-  for (const at of [SECURITY, "/app/account/tokens"]) {
+  for (const at of [SECURITY, "/app/account/sessions"]) {
     await page.goto(`${auth.origin}${at}`);
     await expect(page).toHaveURL(`${auth.origin}/app/login?next=${encodeURIComponent(at)}`);
   }

@@ -7,7 +7,7 @@ import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { EmptyState } from "../ui/States";
 import { day, fetchMethods, fetchTotpEnabled, type Methods, removePasskey, waysIn } from "./api";
-import { AccountFrame, Loaded, Section, useLoad } from "./Frame";
+import { Loaded, Section, useLoad } from "./Frame";
 import { LAST_WAY, SignInMethods } from "./Identities";
 import { TotpSection } from "./Totp";
 import { asVerified, VerifyDialog } from "./Verify";
@@ -117,9 +117,5 @@ function Totp() {
 
 /** /app/account/security: ways to sign in, passkeys, and two-factor authentication. */
 export function Security() {
-  return (
-    <AccountFrame title="Security">
-      <SecurityBody />
-    </AccountFrame>
-  );
+  return <SecurityBody />;
 }

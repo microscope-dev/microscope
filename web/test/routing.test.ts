@@ -32,7 +32,7 @@ describe("areas", () => {
   test.each([
     ["/app/machines/7", "missing"],
     ["/app/login", "missing"],
-    ["/app/account/tokens", "missing"],
+    ["/app/account/sessions", "missing"],
     ["/app/traces/x", "missing"],
     ["/app/profiler/sessions/9f2a", "missing"],
     ["/app/profiler/captures/", "missing"],

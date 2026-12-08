@@ -123,7 +123,7 @@ test("microscope login is approved in the browser, then revoked from account set
     const { token } = JSON.parse(await readFile(file, "utf8")) as { token: string };
     expect(await cliWhoami(auth, token)).toBe(200);
 
-    await page.goto(`${auth.origin}/app/account/tokens`);
+    await page.goto(`${auth.origin}/app/account/sessions`);
     const rows = page.getByRole("list", { name: "CLI tokens" }).getByRole("listitem");
     await expect(rows).toHaveCount(1);
     await expectAccessible(page);
@@ -173,7 +173,7 @@ test("a token list that fails to reload after a revoke says so", async ({ page, 
     data: { poll_token: started.poll_token },
   });
 
-  await page.goto(`${auth.origin}/app/account/tokens`);
+  await page.goto(`${auth.origin}/app/account/sessions`);
   const rows = page.getByRole("list", { name: "CLI tokens" }).getByRole("listitem");
   await expect(rows).toHaveCount(1);
   await page.route("**/api/cli/tokens", (route) =>
@@ -235,7 +235,8 @@ test("signing out everywhere ends other sessions and revokes CLI tokens", async 
   expect(await cliWhoami(auth, token)).toBe(200);
 
   await page.goto(`${auth.origin}/app/account`);
-  await expect(page.getByText(who.email)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Profile" }).getByText(who.email)).toBeVisible();
+  await page.goto(`${auth.origin}/app/account/sessions`);
   await page.getByRole("button", { name: "Sign out everywhere" }).click();
   const dialog = page.getByRole("dialog", { name: "Sign out everywhere?" });
   await expectAccessible(page);
@@ -253,23 +254,29 @@ test("preferences change the theme, density, and profiler units, and survive a r
   auth,
 }) => {
   await signedIn(page, auth);
-  await page.goto(`${auth.origin}/app/account/preferences`);
+  await page.goto(`${auth.origin}/app/account`);
   const html = page.locator("html");
 
-  await page.getByRole("radio", { name: "Dark" }).check();
+  const theme = page.getByRole("combobox", { name: "Theme" });
+  const density = page.getByRole("combobox", { name: "Density" });
+  const units = page.getByRole("combobox", { name: "Show weights as" });
+
+  await theme.selectOption("dark");
   await expect(html).toHaveAttribute("data-theme", "dark");
+  await expect(page.getByRole("status")).toContainText("Saved");
   await expectAccessible(page);
-  await page.getByRole("radio", { name: "Comfortable" }).check();
+  await density.selectOption("comfortable");
   await expect(html).toHaveAttribute("data-density", "comfortable");
-  await page.getByRole("radio", { name: "Sample counts" }).check();
+  await units.selectOption("samples");
+  await expect(page.getByRole("status")).toContainText("Saved");
 
   await page.reload();
   await expect(html).toHaveAttribute("data-theme", "dark");
   await expect(html).toHaveAttribute("data-density", "comfortable");
-  await expect(page.getByRole("radio", { name: "Dark" })).toBeChecked();
-  await expect(page.getByRole("radio", { name: "Sample counts" })).toBeChecked();
+  await expect(theme).toHaveValue("dark");
+  await expect(units).toHaveValue("samples");
 
-  await page.getByRole("radio", { name: "Match the system" }).check();
+  await theme.selectOption("system");
   await expect(html).not.toHaveAttribute("data-theme");
 });
 
@@ -279,8 +286,7 @@ for (const name of ["desktop", "phone"] as const) {
     await signedIn(page, auth);
     for (const at of [
       "/app/account",
-      "/app/account/tokens",
-      "/app/account/preferences",
+      "/app/account/sessions",
       "/app/cli-login?code=ABCD-2345",
       "/app/cli-login",
     ]) {
