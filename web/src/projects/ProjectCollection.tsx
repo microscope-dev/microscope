@@ -381,7 +381,7 @@ function ProjectBursts(props: {
   );
 }
 
-/** /app/projects/:id/collection — routing rules, recording policy, and bursts for this project. */
+/** /app/projects/:id/collection — recording policy, bursts, and routing rules for this project. */
 export function ProjectCollection() {
   const ctx = useProject();
   const load = useLoad(async () => {
@@ -410,7 +410,6 @@ export function ProjectCollection() {
     <Loaded load={load} what="collection settings">
       {(data) => (
         <>
-          <ProjectRules rules={data().rules} isOwner={data().isOwner} onChanged={load.reload} />
           <ProjectPolicies
             policies={data().policies}
             warnings={data().warnings}
@@ -422,6 +421,7 @@ export function ProjectCollection() {
             bursts={data().bursts}
             onStarted={load.reload}
           />
+          <ProjectRules rules={data().rules} isOwner={data().isOwner} onChanged={load.reload} />
         </>
       )}
     </Loaded>
