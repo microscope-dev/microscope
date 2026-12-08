@@ -1615,9 +1615,7 @@ impl ModuleImage {
         let function = function_id
             .and_then(|function_id| self.function(function_id))
             .map(Function::info);
-        let source = self
-            .line_entry_containing(address)
-            .map(|entry| entry.location);
+        let source = self.source_in(address, function.as_ref());
 
         ImageLocation {
             address,
@@ -1627,6 +1625,32 @@ impl ModuleImage {
             source,
             symbol: self.symbolize(address),
         }
+    }
+
+    /// Where rows at one address name several lines, the line table shows the
+    /// last statement. That can be the line of a call GCC inlined to no code
+    /// at all, in another file than the function that runs there; a later
+    /// row back in the function's own file then says where it stands.
+    fn source_in(
+        &self,
+        address: ImageAddress,
+        function: Option<&FunctionInfo>,
+    ) -> Option<SourceLocation> {
+        let shown = self.line_entry_containing(address)?.location;
+        let Some(home) = function.and_then(|function| function.declaration.as_ref()) else {
+            return Some(shown);
+        };
+
+        if shown.file == home.file {
+            return Some(shown);
+        }
+
+        let later = self
+            .lines()
+            .later_locations_at(address)
+            .filter(|location| location.file == home.file)
+            .last();
+        Some(later.unwrap_or(shown))
     }
 
     fn inline_frames(

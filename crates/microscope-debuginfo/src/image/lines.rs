@@ -1082,6 +1082,27 @@ impl<'a> LineView<'a> {
 
     #[must_use]
     pub fn line_entry_containing(self, address: ImageAddress) -> Option<crate::model::LineEntry> {
+        self.range_containing(address)
+            .and_then(|range| line_entry(self.addresses, self.rows, self.extras, range))
+    }
+
+    /// The locations of the rows at the start of the entry containing
+    /// `address` that come after the row the entry shows, in order. Those rows
+    /// share its address but are not statements.
+    pub fn later_locations_at(
+        self,
+        address: ImageAddress,
+    ) -> impl Iterator<Item = SourceLocation> + 'a {
+        let range = self.range_containing(address);
+        let first = range.map_or(self.rows.len(), |range| range.row.get() as usize + 1);
+        let start = range.map(|range| range.start.get());
+        (first..self.rows.len())
+            .map(move |index| decode_row(self.addresses, self.rows, self.extras, index))
+            .take_while(move |row| Some(row.address) == start && !row.end_sequence)
+            .filter_map(|row| row.location())
+    }
+
+    fn range_containing(self, address: ImageAddress) -> Option<&'a LineRange> {
         let address = address.get();
         let mut index = self
             .ranges
@@ -1104,7 +1125,7 @@ impl<'a> LineView<'a> {
             }
         }
 
-        first.and_then(|range| line_entry(self.addresses, self.rows, self.extras, range))
+        first
     }
 
     pub fn line_entries_starting_in(

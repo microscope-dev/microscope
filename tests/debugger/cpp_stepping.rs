@@ -268,20 +268,43 @@ async fn exceptions_stop_in_the_activation_that_catches_them() {
     }
 }
 
+const INLINE_FIXTURES: [&str; 2] = [
+    // GCC leaves zero-length inlined calls behind, with lines of their own.
+    "cpp-stepping/gcc-og/inline",
+    // Clang 20 and later starts the inlined lambda at an address with no line.
+    "cpp-stepping/clang-og/inline",
+];
+
+fn inline_line(marker: &str) -> u64 {
+    source_line(
+        "tests/fixtures/cpp/stepping/inline.cpp",
+        &format!("stepping: {marker}"),
+    )
+}
+
+#[tokio::test]
+async fn a_line_whose_inlined_calls_left_no_code_stops_on_that_line() {
+    for fixture in INLINE_FIXTURES {
+        let mut scenario = Scenario::launch(fixture);
+        stop_at(&mut scenario, "inline.cpp", inline_line("for_each")).await;
+
+        let location = scenario
+            .operation("location", scenario.handle().current_location())
+            .await;
+        assert_eq!(
+            (location_function(&location), location_line(&location)),
+            (Some("main"), Some(inline_line("for_each"))),
+            "{fixture}"
+        );
+
+        scenario.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn step_into_an_inlined_lambda_stops_only_at_lines() {
-    let line = |marker| {
-        source_line(
-            "tests/fixtures/cpp/stepping/inline.cpp",
-            &format!("stepping: {marker}"),
-        )
-    };
-
-    for fixture in [
-        "cpp-stepping/gcc-og/inline",
-        // Clang 20 and later starts the inlined lambda at an address with no line.
-        "cpp-stepping/clang-og/inline",
-    ] {
+    let line = inline_line;
+    for fixture in INLINE_FIXTURES {
         let mut scenario = Scenario::launch(fixture);
         stop_at(&mut scenario, "inline.cpp", line("for_each")).await;
 
