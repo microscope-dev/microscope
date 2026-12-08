@@ -7,9 +7,8 @@ import { orgId } from "../orgs/Org";
 import { NotFound } from "../pages/Placeholder";
 import { Tabs } from "../ui/Tabs";
 import { type DataTab, type Owner, TAB_LABEL, TABS } from "./api";
+import { CollectionTab } from "./CollectionTab";
 import { PrivacyTab } from "./PrivacyTab";
-import { RecordingTab } from "./RecordingTab";
-import { ServicesTab } from "./ServicesTab";
 import { StorageTab } from "./StorageTab";
 import { SymbolsTab } from "./SymbolsTab";
 
@@ -18,7 +17,27 @@ import styles from "../orgs/orgs.module.css";
 const isTab = (raw: string | undefined): raw is DataTab =>
   (TABS as readonly (string | undefined)[]).includes(raw);
 
-/** The five data policy tabs for one owner, each its own URL so a link opens the right one. */
+/** Renders one data policy section for either a personal account or an organization. */
+function DataPanel(props: { owner: Owner; tab: DataTab }) {
+  return (
+    <Switch>
+      <Match when={props.tab === "collection"}>
+        <CollectionTab owner={props.owner} />
+      </Match>
+      <Match when={props.tab === "privacy"}>
+        <PrivacyTab owner={props.owner} />
+      </Match>
+      <Match when={props.tab === "symbols"}>
+        <SymbolsTab owner={props.owner} />
+      </Match>
+      <Match when={props.tab === "storage"}>
+        <StorageTab owner={props.owner} />
+      </Match>
+    </Switch>
+  );
+}
+
+/** The four data policy tabs for an organization. */
 function DataTabs(props: { owner: Owner; tab: DataTab; base: string }) {
   const navigate = useNavigate();
   return (
@@ -29,23 +48,7 @@ function DataTabs(props: { owner: Owner; tab: DataTab; base: string }) {
       onSelect={(id) => navigate(`${props.base}/${id}`)}
     >
       <div class={styles.stack}>
-        <Switch>
-          <Match when={props.tab === "services"}>
-            <ServicesTab owner={props.owner} />
-          </Match>
-          <Match when={props.tab === "recording"}>
-            <RecordingTab owner={props.owner} />
-          </Match>
-          <Match when={props.tab === "privacy"}>
-            <PrivacyTab owner={props.owner} />
-          </Match>
-          <Match when={props.tab === "storage"}>
-            <StorageTab owner={props.owner} />
-          </Match>
-          <Match when={props.tab === "symbols"}>
-            <SymbolsTab owner={props.owner} />
-          </Match>
-        </Switch>
+        <DataPanel owner={props.owner} tab={props.tab} />
       </div>
     </Tabs>
   );
@@ -81,9 +84,7 @@ export function OrgDataPage() {
   );
 }
 
-/** /app/account/data/:tab, the same settings for a personal account. */
+/** /app/account/data/:tab — rendered directly inside AccountFrame without nested tabs. */
 export function AccountDataPage() {
-  return (
-    <WithTab>{(tab) => <DataTabs owner={null} tab={tab()} base="/app/account/data" />}</WithTab>
-  );
+  return <WithTab>{(tab) => <DataPanel owner={null} tab={tab()} />}</WithTab>;
 }

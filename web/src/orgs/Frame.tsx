@@ -119,7 +119,7 @@ function Tabs(props: { org: Org; current: OrgSection; owner: boolean }) {
           <a
             href={
               section === "data"
-                ? `/app/orgs/${props.org.id}/data/services`
+                ? `/app/orgs/${props.org.id}/data/collection`
                 : orgHref(props.org.id, section)
             }
             class={styles.tab}

@@ -35,7 +35,7 @@ export const REDIRECTS: readonly { route: string; mode: AuditMode; lands: string
   { route: "/app/debug", mode: "cloud", lands: "/app/debug/start" },
 ];
 
-const DATA_TABS = ["services", "recording", "privacy", "storage", "symbols"] as const;
+const DATA_TABS = ["collection", "privacy", "symbols", "storage"] as const;
 const ORG_SECTIONS = ["members", "teams", "projects", "sso", "settings"] as const;
 
 export const AUDIT_PAGES: readonly AuditPage[] = [

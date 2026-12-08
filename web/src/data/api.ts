@@ -18,15 +18,14 @@ import {
  */
 export type Owner = number | null;
 
-export const TABS = ["services", "recording", "privacy", "storage", "symbols"] as const;
+export const TABS = ["collection", "privacy", "symbols", "storage"] as const;
 export type DataTab = (typeof TABS)[number];
 
 export const TAB_LABEL: Record<DataTab, string> = {
-  services: "Services",
-  recording: "Recording",
+  collection: "Collection",
   privacy: "Privacy",
-  storage: "Storage",
   symbols: "Symbols",
+  storage: "Storage",
 };
 
 function query(owner: Owner, extra: Record<string, string> = {}): string {

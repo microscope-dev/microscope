@@ -1,10 +1,12 @@
 import type { JSX } from "@solidjs/web";
-import { For } from "solid-js";
+import { createSignal, For, onCleanup, Show } from "solid-js";
 
 import { errorMessage, isStatus } from "../auth/errors";
-import { useAction } from "../auth/forms";
+import { FormError, useAction } from "../auth/forms";
 import { useOrgIfAny } from "../orgs/Frame";
-import { uniqueId } from "../ui/focus";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { aria, uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
 
 import styles from "../orgs/orgs.module.css";
@@ -102,6 +104,82 @@ export function Checks(props: {
 /** Says why someone sees settings they cannot change. */
 export function ReadOnly(props: { children: JSX.Element }) {
   return <p class={styles.muted}>{props.children}</p>;
+}
+
+/** Green inline checkmark shown briefly after a setting persists to the server. */
+export function SavedBadge(props: { show: boolean; label?: string }) {
+  return (
+    <Show when={props.show}>
+      <span class={styles.saved} role="status" aria-live="polite">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path
+            d="M3.5 8.5L6.5 11.5L12.5 4.5"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+        {props.label ?? "Saved"}
+      </span>
+    </Show>
+  );
+}
+
+/** Tracks a brief "Saved" state (keyed or boolean) that clears after 2.5s. */
+export function useSavedFlash<T = true>() {
+  const [saved, setSaved] = createSignal<T | null>(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  });
+  const flash = (value: T) => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    setSaved(() => value);
+    timer = setTimeout(() => setSaved(null), 2500);
+  };
+  const clear = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    setSaved(null);
+  };
+  return { saved, flash, clear };
+}
+
+/** Confirmation dialog for destructive actions like deleting rules or revoking tokens. */
+export function ConfirmDialog(props: {
+  open: boolean;
+  title: string;
+  body?: string | null | undefined;
+  confirmLabel: string;
+  busy?: boolean;
+  error?: string | null;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog open={props.open} onClose={props.onClose} title={props.title}>
+      <Show when={props.body}>{(text) => <p class={styles.muted}>{text()}</p>}</Show>
+      <FormError error={props.error ?? null} />
+      <div class={styles.actions}>
+        <Button
+          variant="danger"
+          aria-disabled={aria(props.busy ?? false)}
+          onClick={() => props.onConfirm()}
+        >
+          {props.confirmLabel}
+        </Button>
+        <Button onClick={() => props.onClose()} data-autofocus>
+          Cancel
+        </Button>
+      </div>
+    </Dialog>
+  );
 }
 
 const BYTES = ["B", "KB", "MB", "GB", "TB"] as const;

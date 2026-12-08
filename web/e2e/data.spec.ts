@@ -83,10 +83,9 @@ async function startAgent(page: Page, app: AuthApp, org: number) {
 
 test("services: add a routing rule, see it, delete it", async ({ page, auth }) => {
   const { org, projectName } = await orgWithProject(page, auth);
-  await page.goto(dataPage(auth, org, "services"));
-  await expect(page.getByRole("tab", { name: "Services", selected: true })).toBeVisible();
+  await page.goto(dataPage(auth, org, "collection"));
+  await expect(page.getByRole("tab", { name: "Collection", selected: true })).toBeVisible();
   await expect(page.getByText("No rules. Agents record what they are told to.")).toBeVisible();
-  await expect(page.getByText("Nothing unassigned")).toBeVisible();
 
   const pattern = unique("api-");
   await page.getByLabel("Pattern").fill(`${pattern}*`);
@@ -109,6 +108,10 @@ test("services: add a routing rule, see it, delete it", async ({ page, auth }) =
   await page.reload();
   await expect(rules).toHaveCount(2);
   await page.getByRole("button", { name: `Delete rule ${pattern}*` }).click();
+  await page
+    .getByRole("dialog", { name: "Delete routing rule?" })
+    .getByRole("button", { name: "Delete" })
+    .click();
   await expect(rules).toHaveCount(1);
   await expect(rules).toContainText("bash");
 
@@ -129,7 +132,7 @@ test("services and privacy: a member reads but cannot change", async ({ page, au
   const other = await someoneElse(browser, auth);
   try {
     await join(page, other.page, auth, org, other.who.username);
-    await other.page.goto(dataPage(auth, org, "services"));
+    await other.page.goto(dataPage(auth, org, "collection"));
     await expect(
       other.page.getByRole("list", { name: "Routing rules" }).getByRole("listitem"),
     ).toContainText("worker");
@@ -174,7 +177,7 @@ test("recording: a new preset keeps the policy's machine cap", async ({ page, au
     data: { orgId: org, projectId: project, environment: "prod", preset: "dev", machines: 2 },
   });
   expect(capped.status(), await capped.text()).toBe(204);
-  await page.goto(dataPage(auth, org, "recording"));
+  await page.goto(dataPage(auth, org, "collection"));
   const saved = page.waitForResponse(
     (answer) => answer.request().method() === "PUT" && answer.url().endsWith("/recording/policy"),
   );
@@ -197,7 +200,7 @@ test("recording, storage, symbols: a reader sees no forms they cannot use", asyn
   try {
     // New orgs give members read access.
     await join(page, other.page, auth, org, other.who.username);
-    await other.page.goto(dataPage(auth, org, "recording"));
+    await other.page.goto(dataPage(auth, org, "collection"));
     await expect(other.page.getByLabel(`Detail for ${projectName} in prod`)).toHaveAttribute(
       "aria-disabled",
       "true",
@@ -229,7 +232,7 @@ test("a data tab catches up when an owner is made a member while it is open", as
   try {
     await join(page, other.page, auth, org, other.who.username);
     await roleByApi(page, auth, org, other.who.username, "owner");
-    await other.page.goto(dataPage(auth, org, "services"));
+    await other.page.goto(dataPage(auth, org, "collection"));
     await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Owner");
     await expect(other.page.getByRole("link", { name: "Single sign-on" })).toBeVisible();
 
@@ -261,7 +264,7 @@ test("a data tab catches up when an owner is made a member while it is open", as
 
 test("recording: change a policy, and start a burst on a live agent", async ({ page, auth }) => {
   const { org, projectName } = await orgWithProject(page, auth);
-  await page.goto(dataPage(auth, org, "recording"));
+  await page.goto(dataPage(auth, org, "collection"));
   const detail = page.getByLabel(`Detail for ${projectName} in prod`);
   await expect(detail).toHaveValue("prod");
   await detail.selectOption("dev");
@@ -354,6 +357,10 @@ test("privacy: the preview redacts live, a bad regex is explained, rules save", 
     .toBe(true);
 
   await page.getByRole("button", { name: "Delete rule customer IDs" }).click();
+  await page
+    .getByRole("dialog", { name: "Delete privacy rule?" })
+    .getByRole("button", { name: "Delete" })
+    .click();
   await expect(page.getByText("No rules of your own yet.")).toBeVisible();
   // The preview runs again without the deleted rule.
   await expect(page.getByText("No rule matched.")).toBeVisible();
@@ -420,6 +427,10 @@ test("symbols: make a CI upload token, see it once, revoke it", async ({ page, a
   await expect(page.locator("body")).not.toContainText(secret);
 
   await page.getByRole("button", { name: `Revoke ${name}` }).click();
+  await page
+    .getByRole("dialog", { name: "Revoke upload token?" })
+    .getByRole("button", { name: "Revoke" })
+    .click();
   await expect(page.getByText("No upload tokens.")).toBeVisible();
   const listed = (await (
     await page.request.get(`${auth.origin}/api/data/symbols?org=${org}`)
@@ -452,15 +463,18 @@ test("symbols: a project deleted under the page is dropped from the picker", asy
 
 test("your own account has the same data pages", async ({ page, auth }) => {
   await signedIn(page, auth);
-  await page.goto(`${auth.origin}/app/account/data/services`);
-  await expect(page.getByRole("link", { name: "Data" })).toHaveAttribute("aria-current", "page");
+  await page.goto(`${auth.origin}/app/account/data/collection`);
+  await expect(page.getByRole("link", { name: "Collection" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
   const pattern = unique("mine-");
   await page.getByLabel("Pattern").fill(pattern);
   await page.getByRole("button", { name: "Add rule" }).click();
   await expect(
     page.getByRole("list", { name: "Routing rules" }).getByRole("listitem"),
   ).toContainText(pattern);
-  await page.getByRole("tab", { name: "Storage" }).click();
+  await page.getByRole("link", { name: "Storage" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/account/data/storage`);
   await expect(page.getByLabel("Full detail (days)")).toBeVisible();
   await page.goto(`${auth.origin}/app/account/data/nonsense`);
@@ -481,15 +495,14 @@ for (const name of ["desktop", "phone"] as const) {
       },
     });
     for (const [tab, ready] of [
-      ["services", "Routing rules"],
-      ["recording", "Bursts"],
+      ["collection", "Routing rules"],
       ["privacy", "Your rules"],
+      ["symbols", "Build coverage"],
       ["storage", "Retention"],
-      ["symbols", "CI upload tokens"],
     ] as const) {
       await page.goto(dataPage(auth, org, tab));
       await expect(page.getByRole("region", { name: ready })).toBeVisible();
-      if (tab === "recording") {
+      if (tab === "collection") {
         expect(await linesOf(page, "payments")).toBe(1);
         await expect(page.getByText("No machines are running yet")).toBeVisible();
       }

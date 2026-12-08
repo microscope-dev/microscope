@@ -6,10 +6,10 @@ import { fetchSessions, keepSession, type Session, unpinSession } from "../fleet
 import { profilerSession } from "../links";
 import { Section } from "../orgs/Frame";
 import { Button } from "../ui/Button";
-import { aria } from "../ui/focus";
+import { aria, uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
 import { fetchStorage, type Owner, type Storage, updateStorage } from "./api";
-import { bytes, Input, ReadOnly, useDataAction } from "./parts";
+import { bytes, ReadOnly, SavedBadge, useDataAction, useSavedFlash } from "./parts";
 
 import styles from "../orgs/orgs.module.css";
 
@@ -22,6 +22,34 @@ function wholeIn(label: string, raw: string, min: number, max: number): number {
   return value;
 }
 
+function RetentionField(props: {
+  label: string;
+  min: number;
+  max: number;
+  value: string;
+  onInput: (value: string) => void;
+}) {
+  const id = uniqueId("retention");
+  return (
+    <div class={styles.fact}>
+      <dt>
+        <label for={id}>{props.label}</label>
+      </dt>
+      <dd>
+        <input
+          id={id}
+          class={styles.input}
+          type="number"
+          min={props.min}
+          max={props.max}
+          value={props.value}
+          onInput={(event) => props.onInput(event.currentTarget.value)}
+        />
+      </dd>
+    </div>
+  );
+}
+
 function Retention(props: {
   owner: Owner;
   data: Storage;
@@ -31,15 +59,18 @@ function Retention(props: {
   const [detail, setDetail] = createSignal(untrack(() => String(props.data.detailDays)));
   const [sums, setSums] = createSignal(untrack(() => String(props.data.sumsMonths)));
   const [sessions, setSessions] = createSignal(untrack(() => String(props.data.sessionDays)));
+  const saved = useSavedFlash();
   const save = useDataAction(props.onRefused, async () => {
+    saved.clear();
     const next = await updateStorage(props.owner, {
       detailDays: wholeIn("Detail retention", detail(), 1, 365),
       sumsMonths: wholeIn("Summary retention", sums(), 1, 60),
       sessionDays: wholeIn("Session retention", sessions(), 1, 365),
     });
     props.onSaved(next);
-    toast({ message: "Retention saved.", tone: "ok" });
+    saved.flash(true);
   });
+
   return (
     <Section title="Retention">
       <p class={styles.muted}>
@@ -50,79 +81,64 @@ function Retention(props: {
         when={props.data.isOwner}
         fallback={
           <>
-            <ul class={styles.list} aria-label="Retention">
-              <li class={styles.row}>Full detail: {props.data.detailDays} days</li>
-              <li class={styles.row}>Summaries: {props.data.sumsMonths} months</li>
-              <li class={styles.row}>Sessions: {props.data.sessionDays} days</li>
-            </ul>
+            <dl class={styles.facts} aria-label="Retention">
+              <div class={styles.fact}>
+                <dt>Full detail</dt>
+                <dd>{props.data.detailDays} days</dd>
+              </div>
+              <div class={styles.fact}>
+                <dt>Summaries</dt>
+                <dd>{props.data.sumsMonths} months</dd>
+              </div>
+              <div class={styles.fact}>
+                <dt>Sessions</dt>
+                <dd>{props.data.sessionDays} days</dd>
+              </div>
+            </dl>
             <ReadOnly>Only owners can change retention.</ReadOnly>
           </>
         }
       >
         <form
           novalidate
-          class={styles.actions}
+          class={styles.formStack}
           onSubmit={(event) => {
             event.preventDefault();
             void save.start();
           }}
         >
-          <Input
-            label="Full detail (days)"
-            type="number"
-            min={1}
-            max={365}
-            value={detail()}
-            onInput={setDetail}
-          />
-          <Input
-            label="Summaries (months)"
-            type="number"
-            min={1}
-            max={60}
-            value={sums()}
-            onInput={setSums}
-          />
-          <Input
-            label="Sessions (days)"
-            type="number"
-            min={1}
-            max={365}
-            value={sessions()}
-            onInput={setSessions}
-          />
-          <Button type="submit" variant="primary" aria-disabled={aria(save.busy())}>
-            Save retention
-          </Button>
+          <dl class={styles.facts}>
+            <RetentionField
+              label="Full detail (days)"
+              min={1}
+              max={365}
+              value={detail()}
+              onInput={setDetail}
+            />
+            <RetentionField
+              label="Summaries (months)"
+              min={1}
+              max={60}
+              value={sums()}
+              onInput={setSums}
+            />
+            <RetentionField
+              label="Sessions (days)"
+              min={1}
+              max={365}
+              value={sessions()}
+              onInput={setSessions}
+            />
+          </dl>
+          <div class={styles.formActions}>
+            <Button type="submit" variant="primary" aria-disabled={aria(save.busy())}>
+              Save retention
+            </Button>
+            <SavedBadge show={saved.saved() !== null} />
+          </div>
         </form>
         <FormError error={save.error()} />
       </Show>
-    </Section>
-  );
-}
-
-function Usage(props: { data: Storage }) {
-  const share = () =>
-    props.data.pinCapBytes === 0
-      ? 0
-      : Math.min(100, Math.round((props.data.pinnedBytes / props.data.pinCapBytes) * 100));
-  return (
-    <Section title="Pinned sessions">
-      <p class={styles.muted}>
-        {props.data.pinnedSessionCount === 1
-          ? "1 pinned session uses"
-          : `${props.data.pinnedSessionCount} pinned sessions use`}{" "}
-        {bytes(props.data.pinnedBytes)} of {bytes(props.data.pinCapBytes)}.
-      </p>
-      <meter
-        class={styles.meter}
-        aria-label="Pinned storage used"
-        min={0}
-        max={100}
-        value={share()}
-      >
-        {share()}%
-      </meter>
     </Section>
   );
 }
@@ -142,10 +158,9 @@ function standing(session: Session, nowMs: number): string {
 }
 
 /**
- * Investigation sessions with their keep and unpin controls. Services lets a session's owner and
- * the org's owners change it; everyone else sees it read only.
+ * Pinned storage usage and investigation sessions with keep/unpin controls.
  */
-function Sessions(props: { owner: Owner; isOwner: boolean; onChanged: () => Promise<void> }) {
+function Sessions(props: { owner: Owner; storage: Storage; onChanged: () => Promise<void> }) {
   const load = useLoad(async () => (await fetchSessions(props.owner ?? 0)).sessions);
   const changed = async () => {
     await Promise.all([load.reload(), props.onChanged()]);
@@ -155,12 +170,30 @@ function Sessions(props: { owner: Owner; isOwner: boolean; onChanged: () => Prom
     await changed();
     toast({ message: done, tone: "ok" });
   });
+  const share = () =>
+    props.storage.pinCapBytes === 0
+      ? 0
+      : Math.min(100, Math.round((props.storage.pinnedBytes / props.storage.pinCapBytes) * 100));
+
   return (
     <Section title="Investigation sessions">
-      <p class={styles.muted}>
-        A session expires after the retention above unless someone keeps it. Pinning holds its
-        recorded data too; open a session to see how much pinning would hold before you pin it.
-      </p>
+      <div class={styles.quota}>
+        <p class={styles.muted}>
+          {props.storage.pinnedSessionCount === 1
+            ? "1 pinned session uses"
+            : `${props.storage.pinnedSessionCount} pinned sessions use`}{" "}
+          {bytes(props.storage.pinnedBytes)} of {bytes(props.storage.pinCapBytes)}.
+        </p>
+        <meter
+          class={styles.meter}
+          aria-label="Pinned storage used"
+          min={0}
+          max={100}
+          value={share()}
+        >
+          {share()}%
+        </meter>
+      </div>
       <Loaded load={load} what="sessions">
         {(list) => (
           <Show
@@ -178,7 +211,7 @@ function Sessions(props: { owner: Owner; isOwner: boolean; onChanged: () => Prom
                       </span>
                     </span>
                     <Show
-                      when={each.isOwner || props.isOwner}
+                      when={each.isOwner || props.storage.isOwner}
                       fallback={<span class={styles.muted}>View only</span>}
                     >
                       <Show when={each.pinStatus === "pinned"}>
@@ -218,8 +251,6 @@ export function StorageTab(props: { owner: Owner }) {
   return (
     <Loaded load={load} what="storage settings">
       {(data) => {
-        // Saving answers with the new settings, so the page shows them without asking again.
-        // A reload replaces them with what services has.
         const [current, setCurrent] = createSignal(data);
         return (
           <>
@@ -229,10 +260,9 @@ export function StorageTab(props: { owner: Owner }) {
               onSaved={setCurrent}
               onRefused={load.reload}
             />
-            <Usage data={current()} />
             <Sessions
               owner={props.owner}
-              isOwner={current().isOwner}
+              storage={current()}
               onChanged={async () => {
                 setCurrent(await fetchStorage(props.owner));
               }}

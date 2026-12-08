@@ -25,7 +25,28 @@
 .nav {
   display: flex;
   flex-direction: column;
+  gap: var(--space-3);
+}
+
+.navGroup {
+  display: flex;
+  flex-direction: column;
   gap: 2px;
+}
+
+.navGroup + .navGroup {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.navGroupLabel {
+  padding: 0 var(--space-3) var(--space-1);
+  color: var(--ink-primary);
+  opacity: 0.8;
+  font-size: 0.8em;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 
 .navLink {
@@ -81,6 +102,14 @@
     flex-wrap: wrap;
     gap: var(--space-1);
     border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .navGroup {
+    display: contents;
+  }
+
+  .navGroupLabel {
+    display: none;
   }
 
   .navLink {

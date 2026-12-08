@@ -8,19 +8,35 @@ import { ErrorState, LoadingState } from "../ui/States";
 
 import styles from "./account.module.css";
 
-const PAGES = [
-  { href: "/app/account", label: "General" },
-  { href: "/app/account/security", label: "Security" },
-  { href: "/app/account/sessions", label: "Sessions" },
-  { href: "/app/account/data/services", label: "Personal data" },
+interface NavGroup {
+  readonly label: string;
+  readonly pages: readonly { readonly href: string; readonly label: string }[];
+}
+
+const GROUPS: readonly NavGroup[] = [
+  {
+    label: "Account",
+    pages: [
+      { href: "/app/account", label: "General" },
+      { href: "/app/account/security", label: "Security" },
+      { href: "/app/account/sessions", label: "Sessions" },
+    ],
+  },
+  {
+    label: "Data",
+    pages: [
+      { href: "/app/account/data/collection", label: "Collection" },
+      { href: "/app/account/data/privacy", label: "Privacy" },
+      { href: "/app/account/data/symbols", label: "Symbols" },
+      { href: "/app/account/data/storage", label: "Storage" },
+    ],
+  },
 ] as const;
 
-/** Data has a tab in its path, so any of its tabs marks its link current. */
-const current = (path: string, href: string) =>
-  path === href || (href.startsWith("/app/account/data/") && path.startsWith("/app/account/data/"));
+const ALL_PAGES = GROUPS.flatMap((group) => group.pages);
 
 /**
- * The frame of every account page: a vertical section sidebar, content column, and a guard that
+ * The frame of every account page: a grouped vertical sidebar, content column, and a guard that
  * sends a signed-out visitor to sign in and back. The page itself only renders once signed in.
  */
 export function AccountFrame(props: { children?: JSX.Element }) {
@@ -38,22 +54,29 @@ export function AccountFrame(props: { children?: JSX.Element }) {
   );
 
   const activeLabel = () =>
-    PAGES.find((page) => current(location.pathname, page.href))?.label ?? "Account";
+    ALL_PAGES.find((page) => location.pathname === page.href)?.label ?? "Account";
 
   return (
     <div class={styles.layout}>
       <h1 class={styles.pageTitle}>{activeLabel()}</h1>
       <aside class={styles.sidebar}>
         <nav class={styles.nav} aria-label="Account pages">
-          <For each={PAGES}>
-            {(page) => (
-              <a
-                href={page.href}
-                class={styles.navLink}
-                aria-current={current(location.pathname, page.href) ? "page" : undefined}
-              >
-                {page.label}
-              </a>
+          <For each={GROUPS}>
+            {(group) => (
+              <div class={styles.navGroup}>
+                <div class={styles.navGroupLabel}>{group.label}</div>
+                <For each={group.pages}>
+                  {(page) => (
+                    <a
+                      href={page.href}
+                      class={styles.navLink}
+                      aria-current={location.pathname === page.href ? "page" : undefined}
+                    >
+                      {page.label}
+                    </a>
+                  )}
+                </For>
+              </div>
             )}
           </For>
         </nav>

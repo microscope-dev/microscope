@@ -17,7 +17,7 @@ import {
   type Symbols,
   type SymbolToken,
 } from "./api";
-import { Input, useDataAction } from "./parts";
+import { ConfirmDialog, Input, useDataAction } from "./parts";
 
 import styles from "../orgs/orgs.module.css";
 
@@ -54,15 +54,21 @@ function Inventory(props: { data: Symbols }) {
         a.serviceName.localeCompare(b.serviceName),
     );
   return (
-    <Section title="Symbols">
-      <p class={styles.muted}>
-        Builds seen in the last day. {props.data.missingSummary.missingBuildCount} without symbols
-        account for {shareLabel(props.data.missingSummary.missingTimePercent)} of recorded time.
-      </p>
+    <Section title="Build coverage">
       <Show
         when={props.data.builds.length > 0}
-        fallback={<EmptyState title="No builds seen yet" />}
+        fallback={
+          <EmptyState title="No builds seen yet">
+            Builds appear here once agents start recording stack traces.
+          </EmptyState>
+        }
       >
+        <p class={styles.muted}>
+          Builds seen in the last day.{" "}
+          {props.data.missingSummary.missingBuildCount === 0
+            ? "All seen builds have symbols."
+            : `${props.data.missingSummary.missingBuildCount} without symbols account for ${shareLabel(props.data.missingSummary.missingTimePercent)} of recorded time.`}
+        </p>
         <ul class={styles.list} aria-label="Builds">
           <For each={sortedBuilds()}>
             {(build) => (
@@ -93,7 +99,6 @@ function Inventory(props: { data: Symbols }) {
 
 function NewToken(props: { token: Minted; server: string; onDone: () => void }) {
   const copy = () => {
-    // The clipboard is missing outside secure contexts, which a throw inside then() catches.
     Promise.resolve()
       .then(() => navigator.clipboard.writeText(props.token.token))
       .then(
@@ -124,13 +129,13 @@ function NewToken(props: { token: Minted; server: string; onDone: () => void }) 
 function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<void> }) {
   const writable = () => props.data.projects.filter((each) => each.canWrite);
   const [picked, setPicked] = createSignal("");
-  // The first project until one is picked, and again if a reload takes the picked one away.
   const project = () => {
     const ids = writable().map((each) => String(each.id));
     return ids.includes(picked()) ? picked() : (ids[0] ?? "");
   };
   const [name, setName] = createSignal("");
   const [minted, setMinted] = createSignal<Minted | null>(null);
+  const [revoking, setRevoking] = createSignal<SymbolToken | null>(null);
   const mint = useDataAction(props.onChanged, async () => {
     if (project() === "") {
       throw new Error("Choose a project.");
@@ -144,8 +149,10 @@ function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<v
     if (minted()?.id === token.id) {
       setMinted(null);
     }
+    setRevoking(null);
     await props.onChanged();
   });
+
   return (
     <Section title="CI upload tokens">
       <p class={styles.muted}>
@@ -157,22 +164,31 @@ function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<v
         fallback={<p class={styles.muted}>You cannot write to any project here.</p>}
       >
         <form
-          class={styles.inline}
+          class={styles.formStack}
           onSubmit={(event) => {
             event.preventDefault();
             void mint.start();
           }}
         >
-          <Input label="Token name" value={name()} onInput={setName} placeholder="GitHub Actions" />
-          <Select
-            label="Project"
-            value={project()}
-            options={writable().map((each) => ({ value: String(each.id), label: each.name }))}
-            onChange={setPicked}
-          />
-          <Button type="submit" variant="primary" aria-disabled={aria(mint.busy())}>
-            Make token
-          </Button>
+          <div class={styles.formGrid}>
+            <Input
+              label="Token name"
+              value={name()}
+              onInput={setName}
+              placeholder="GitHub Actions"
+            />
+            <Select
+              label="Project"
+              value={project()}
+              options={writable().map((each) => ({ value: String(each.id), label: each.name }))}
+              onChange={setPicked}
+            />
+          </div>
+          <div class={styles.formActions}>
+            <Button type="submit" variant="primary" aria-disabled={aria(mint.busy())}>
+              Make token
+            </Button>
+          </div>
           <FormError error={mint.error()} />
         </form>
       </Show>
@@ -203,8 +219,7 @@ function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<v
                 <Button
                   variant="danger"
                   aria-label={`Revoke ${token.name}`}
-                  aria-disabled={aria(revoke.busy())}
-                  onClick={() => void revoke.start(token)}
+                  onClick={() => setRevoking(token)}
                 >
                   Revoke
                 </Button>
@@ -213,7 +228,24 @@ function Tokens(props: { owner: Owner; data: Symbols; onChanged: () => Promise<v
           </For>
         </ul>
       </Show>
-      <FormError error={revoke.error()} />
+      <ConfirmDialog
+        open={revoking() !== null}
+        title="Revoke upload token?"
+        body={
+          revoking() &&
+          `CI jobs using "${revoking()?.name ?? ""}" will no longer be able to upload symbols.`
+        }
+        confirmLabel="Revoke"
+        busy={revoke.busy()}
+        error={revoke.error()}
+        onConfirm={() => {
+          const target = revoking();
+          if (target) {
+            void revoke.start(target);
+          }
+        }}
+        onClose={() => setRevoking(null)}
+      />
     </Section>
   );
 }
@@ -225,8 +257,8 @@ export function SymbolsTab(props: { owner: Owner }) {
     <Loaded load={load} what="symbols">
       {(data) => (
         <>
-          <Tokens owner={props.owner} data={data()} onChanged={load.reload} />
           <Inventory data={data()} />
+          <Tokens owner={props.owner} data={data()} onChanged={load.reload} />
         </>
       )}
     </Loaded>
