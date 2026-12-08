@@ -1192,8 +1192,10 @@ static __always_inline void send_exit(u32 tid, u32 tgid, u64 now, s32 code, u32 
 	bpf_ringbuf_submit(record, wake);
 }
 
-SEC("kprobe/exit_notify")
-int process_exit(void *ctx)
+// Hook the exported `do_exit(long code)` rather than static `exit_notify`,
+// which Clang/LTO kernels (such as GKE COS) inline into `do_exit`.
+SEC("kprobe/do_exit")
+int process_exit(struct pt_regs *ctx)
 {
 	struct config *settings = config();
 	if (!settings || !settings->active)
@@ -1211,7 +1213,7 @@ int process_exit(void *ctx)
 		send_unreturned(settings, tid, tgid, found);
 		found->entered = 0;
 	}
-	s32 code = BPF_CORE_READ(task, exit_code);
+	s32 code = (s32)BPF_CORE_READ(ctx, di);
 	if (tid != tgid && (settings->flags & CONFIG_STREAM))
 		send_exit(tid, tgid, now, code, 0, settings->wake_mark);
 	return 0;

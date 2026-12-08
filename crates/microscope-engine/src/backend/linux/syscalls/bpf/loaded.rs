@@ -52,8 +52,26 @@ const TAIL_EXIT_FINISH: u32 = 1;
 
 pub(super) const PID_LIMIT: u32 = 1 << 22;
 
-fn load_error(error: impl std::fmt::Display) -> BpfError {
-    BpfError::Load(error.to_string())
+fn format_error_chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let text = cause.to_string();
+        if !out.contains(&text) {
+            out.push_str(": ");
+            out.push_str(&text);
+        }
+        source = cause.source();
+    }
+    out
+}
+
+fn load_error(error: impl std::error::Error + 'static) -> BpfError {
+    BpfError::Load(format_error_chain(&error))
+}
+
+fn load_error_in(context: &str, error: impl std::error::Error + 'static) -> BpfError {
+    BpfError::Load(format!("{context}: {}", format_error_chain(&error)))
 }
 
 fn missing(name: &str) -> BpfError {
@@ -905,8 +923,12 @@ fn attach(
             .ok_or_else(|| missing(name))?
             .try_into()
             .map_err(load_error)?;
-        program.load().map_err(load_error)?;
-        program.attach(tracepoint).map_err(load_error)?;
+        program
+            .load()
+            .map_err(|error| load_error_in(&format!("loading raw_tp/{tracepoint}"), error))?;
+        program
+            .attach(tracepoint)
+            .map_err(|error| load_error_in(&format!("attaching raw_tp/{tracepoint}"), error))?;
     }
 
     for (name, tracepoint) in BTF_PROGRAMS {
@@ -915,8 +937,12 @@ fn attach(
             .ok_or_else(|| missing(name))?
             .try_into()
             .map_err(load_error)?;
-        program.load(tracepoint, btf).map_err(load_error)?;
-        program.attach().map_err(load_error)?;
+        program
+            .load(tracepoint, btf)
+            .map_err(|error| load_error_in(&format!("loading tp_btf/{tracepoint}"), error))?;
+        program
+            .attach()
+            .map_err(|error| load_error_in(&format!("attaching tp_btf/{tracepoint}"), error))?;
     }
 
     let exit: &mut KProbe = ebpf
@@ -924,8 +950,10 @@ fn attach(
         .ok_or_else(|| missing("process_exit"))?
         .try_into()
         .map_err(load_error)?;
-    exit.load().map_err(load_error)?;
-    exit.attach("exit_notify", 0).map_err(load_error)?;
+    exit.load()
+        .map_err(|error| load_error_in("loading kprobe/do_exit", error))?;
+    exit.attach("do_exit", 0)
+        .map_err(|error| load_error_in("attaching kprobe/do_exit", error))?;
 
     if !terminal.is_empty() {
         let enter: &mut KProbe = ebpf
@@ -933,9 +961,13 @@ fn attach(
             .ok_or_else(|| missing("terminal_enter"))?
             .try_into()
             .map_err(load_error)?;
-        enter.load().map_err(load_error)?;
+        enter
+            .load()
+            .map_err(|error| load_error_in("loading kprobe/terminal_enter", error))?;
         for function in terminal {
-            enter.attach(function, 0).map_err(load_error)?;
+            enter
+                .attach(function, 0)
+                .map_err(|error| load_error_in(&format!("attaching kprobe/{function}"), error))?;
         }
     }
 
@@ -944,8 +976,10 @@ fn attach(
         .ok_or_else(|| missing("process_end"))?
         .try_into()
         .map_err(load_error)?;
-    end.load("do_notify_parent", btf).map_err(load_error)?;
-    end.attach().map_err(load_error)?;
+    end.load("do_notify_parent", btf)
+        .map_err(|error| load_error_in("loading fentry/do_notify_parent", error))?;
+    end.attach()
+        .map_err(|error| load_error_in("attaching fentry/do_notify_parent", error))?;
 
     for (slot, function) in attachment.functions.iter().enumerate() {
         if terminal.contains(function) {
@@ -957,16 +991,24 @@ fn attach(
             .ok_or_else(|| missing(&enter))?
             .try_into()
             .map_err(load_error)?;
-        program.load(function, btf).map_err(load_error)?;
-        program.attach().map_err(load_error)?;
+        program
+            .load(function, btf)
+            .map_err(|error| load_error_in(&format!("loading fentry/{function}"), error))?;
+        program
+            .attach()
+            .map_err(|error| load_error_in(&format!("attaching fentry/{function}"), error))?;
         let exit = format!("exit_{slot}");
         let program: &mut FExit = ebpf
             .program_mut(&exit)
             .ok_or_else(|| missing(&exit))?
             .try_into()
             .map_err(load_error)?;
-        program.load(function, btf).map_err(load_error)?;
-        program.attach().map_err(load_error)?;
+        program
+            .load(function, btf)
+            .map_err(|error| load_error_in(&format!("loading fexit/{function}"), error))?;
+        program
+            .attach()
+            .map_err(|error| load_error_in(&format!("attaching fexit/{function}"), error))?;
     }
 
     let iterator: &mut Iter = ebpf
@@ -974,7 +1016,9 @@ fn attach(
         .ok_or_else(|| missing("in_flight"))?
         .try_into()
         .map_err(load_error)?;
-    iterator.load("task", btf).map_err(load_error)?;
+    iterator
+        .load("task", btf)
+        .map_err(|error| load_error_in("loading iter/task", error))?;
 
     Ok(tail_calls)
 }
