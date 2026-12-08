@@ -104,8 +104,13 @@ export const removeFromTeam = async (id: number, teamId: number, user: number) =
 
 /** Every project the signed-in person can see, in every org. */
 export const fetchProjects = () => get("/api/projects", list(project));
-export const createProject = (name: string, orgId: number) =>
-  send("POST", "/api/projects", { name, org_id: orgId }, project);
+export const createProject = (name: string, orgId?: number | null) =>
+  send(
+    "POST",
+    "/api/projects",
+    orgId === null || orgId === undefined ? { name } : { name, org_id: orgId },
+    project,
+  );
 export const renameProject = (id: number, name: string) =>
   send("PATCH", `/api/projects/${id}`, { name }, project);
 export const deleteProject = async (id: number) => {

@@ -4,6 +4,7 @@ import { Loaded, useLoad } from "../account/Frame";
 import { isStatus } from "../auth/errors";
 import { Field, FormError, formValues, useAction } from "../auth/forms";
 import { fetchServices } from "../data/api";
+import { ConfirmDialog } from "../data/parts";
 import { UnassignedInbox } from "../data/Unassigned";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
@@ -26,7 +27,7 @@ import {
   revokeTeam,
   type Team,
 } from "./api";
-import { OrgFrame, Section, Select, useOrg, useOrgAction } from "./Frame";
+import { OrgFrame, Section, Select, useOrg, useOrgIfAny } from "./Frame";
 
 import styles from "./orgs.module.css";
 
@@ -41,7 +42,7 @@ function useProjectAction<A extends unknown[]>(
   onChanged: () => Promise<void>,
   run: (...args: A) => Promise<void>,
 ) {
-  const view = useOrg();
+  const view = useOrgIfAny();
   return useAction(async (...args: A) => {
     try {
       await run(...args);
@@ -51,15 +52,20 @@ function useProjectAction<A extends unknown[]>(
         toast({ message: `Your access to ${project().name} has changed.`, tone: "err" });
         void onChanged();
         // They may have been an owner a moment ago.
-        void view.reload();
+        void view?.reload();
       }
       throw error;
     }
   });
 }
 
-function ProjectRow(props: { project: Project; onChanged: () => Promise<void> }) {
+function ProjectRow(props: {
+  project: Project;
+  showAccess: boolean;
+  onChanged: () => Promise<void>;
+}) {
   const [editing, setEditing] = createSignal(false);
+  const [deleting, setDeleting] = createSignal(false);
   const rename = useProjectAction(
     () => props.project,
     props.onChanged,
@@ -74,6 +80,7 @@ function ProjectRow(props: { project: Project; onChanged: () => Promise<void> })
     props.onChanged,
     async () => {
       await deleteProject(props.project.id);
+      setDeleting(false);
       await props.onChanged();
     },
   );
@@ -86,10 +93,12 @@ function ProjectRow(props: { project: Project; onChanged: () => Promise<void> })
         fallback={
           <>
             <span class={styles.grow}>
-              <span>{props.project.name}</span>
-              <span class={styles.muted}>
-                Your access: {PERMISSION_LABEL[props.project.permission]}
-              </span>
+              <a href={`/app/projects/${props.project.id}`}>{props.project.name}</a>
+              <Show when={props.showAccess}>
+                <span class={styles.muted}>
+                  Your access: {PERMISSION_LABEL[props.project.permission]}
+                </span>
+              </Show>
             </span>
             <Show when={admin()}>
               <div class={styles.actions}>
@@ -102,8 +111,7 @@ function ProjectRow(props: { project: Project; onChanged: () => Promise<void> })
                 <Button
                   variant="danger"
                   aria-label={`Delete ${props.project.name}`}
-                  aria-disabled={aria(remove.busy())}
-                  onClick={() => void remove.start()}
+                  onClick={() => setDeleting(true)}
                 >
                   Delete
                 </Button>
@@ -113,7 +121,7 @@ function ProjectRow(props: { project: Project; onChanged: () => Promise<void> })
         }
       >
         <form
-          class={[styles.inline, styles.grow]}
+          class={styles.inline}
           onSubmit={(event) => {
             const value = formValues(event);
             void rename.start(value("name"));
@@ -132,7 +140,17 @@ function ProjectRow(props: { project: Project; onChanged: () => Promise<void> })
           <Button onClick={() => setEditing(false)}>Cancel</Button>
         </form>
       </Show>
-      <FormError error={rename.error() ?? remove.error()} />
+      <FormError error={rename.error()} />
+      <ConfirmDialog
+        open={deleting()}
+        title="Delete project?"
+        body={`Delete "${props.project.name}"? This cannot be undone.`}
+        confirmLabel="Delete"
+        busy={remove.busy()}
+        error={remove.error()}
+        onConfirm={() => void remove.start()}
+        onClose={() => setDeleting(false)}
+      />
     </li>
   );
 }
@@ -228,11 +246,18 @@ function GrantMatrix(props: {
   );
 }
 
-function NewProject(props: { onMade: () => Promise<void> }) {
-  const view = useOrg();
+function NewProject(props: { orgId: number | null; onMade: () => Promise<void> }) {
+  const view = useOrgIfAny();
   let form: HTMLFormElement | undefined;
-  const create = useOrgAction(async (name: string) => {
-    await createProject(name, view.org().id);
+  const create = useAction(async (name: string) => {
+    try {
+      await createProject(name, props.orgId);
+    } catch (error) {
+      if (isStatus(error, 403) && view) {
+        void view.reload();
+      }
+      throw error;
+    }
     form?.reset();
     await props.onMade();
   });
@@ -307,7 +332,9 @@ function ProjectsBody() {
             >
               <ul class={styles.list} aria-label="Projects">
                 <For each={mine(found())} keyed={(each) => each.id}>
-                  {(project) => <ProjectRow project={project()} onChanged={all.reload} />}
+                  {(project) => (
+                    <ProjectRow project={project()} showAccess onChanged={all.reload} />
+                  )}
                 </For>
               </ul>
             </Show>
@@ -324,7 +351,7 @@ function ProjectsBody() {
             </Loaded>
           </Show>
           <Show when={view.owner()}>
-            <NewProject onMade={all.reload} />
+            <NewProject orgId={view.org().id} onMade={all.reload} />
             <Inbox />
           </Show>
         </>

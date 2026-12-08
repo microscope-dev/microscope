@@ -59,12 +59,16 @@ const presetOf = (raw: string): Preset =>
 
 function describe(rule: RoutingRule): string {
   if (rule.action === "exclude") {
-    return "Never recorded";
+    return "Never record";
   }
-  const into = rule.projectName === null ? "the project the agent names" : rule.projectName;
+  if (rule.projectName === null) {
+    return rule.serviceName === null
+      ? "Record into agent's default project"
+      : `Record as ${rule.serviceName} in agent's default project`;
+  }
   return rule.serviceName === null
-    ? `Recorded into ${into}`
-    : `Recorded into ${into} as ${rule.serviceName}`;
+    ? `Record into ${rule.projectName}`
+    : `Record into ${rule.projectName} as ${rule.serviceName}`;
 }
 
 function RuleList(props: { rules: RoutingRule[]; owner: boolean; onChanged: () => Promise<void> }) {
@@ -152,47 +156,61 @@ function RuleForm(props: { owner: Owner; projects: DataProject[]; onMade: () => 
 
   return (
     <form
-      class={styles.formStack}
+      class={styles.subpanel}
       onSubmit={(event) => {
         event.preventDefault();
         void add.start();
       }}
     >
-      <div class={styles.formGrid}>
-        <Input
-          label="Pattern"
-          value={pattern()}
-          onInput={setPattern}
-          required
-          placeholder="api-*"
-        />
-        <Select
-          label="Match on"
-          value={kind()}
-          options={RULE_KINDS.map((value) => ({ value, label: KIND_LABEL[value] }))}
-          onChange={setKind}
-        />
-        <Select
-          label="Then"
-          value={action()}
-          options={[
-            { value: "record", label: "Record it" },
-            { value: "exclude", label: "Never record it" },
-          ]}
-          onChange={setAction}
-        />
-        <Show when={action() === "record"}>
+      <h3 class={styles.subpanelTitle}>Add a rule</h3>
+      <div class={styles.clause}>
+        <span class={styles.clauseLabel}>When</span>
+        <div class={styles.formGrid}>
           <Select
-            label="Into project"
-            value={project()}
-            options={[
-              { value: ANY, label: "Whatever the agent says" },
-              ...targets().map((each) => ({ value: String(each.id), label: each.name })),
-            ]}
-            onChange={setProject}
+            label="Match on"
+            value={kind()}
+            options={RULE_KINDS.map((value) => ({ value, label: KIND_LABEL[value] }))}
+            onChange={setKind}
           />
-          <Input label="As service" value={service()} onInput={setService} placeholder="Optional" />
-        </Show>
+          <Input
+            label="Pattern"
+            value={pattern()}
+            onInput={setPattern}
+            required
+            placeholder="api-*"
+          />
+        </div>
+      </div>
+      <div class={styles.clause}>
+        <span class={styles.clauseLabel}>Then</span>
+        <div class={styles.formGrid}>
+          <Select
+            label="Action"
+            value={action()}
+            options={[
+              { value: "record", label: "Record it" },
+              { value: "exclude", label: "Never record it" },
+            ]}
+            onChange={setAction}
+          />
+          <Show when={action() === "record"}>
+            <Select
+              label="Into project"
+              value={project()}
+              options={[
+                { value: ANY, label: "Agent default" },
+                ...targets().map((each) => ({ value: String(each.id), label: each.name })),
+              ]}
+              onChange={setProject}
+            />
+            <Input
+              label="As service"
+              value={service()}
+              onInput={setService}
+              placeholder="Optional"
+            />
+          </Show>
+        </div>
       </div>
       <div class={styles.formActions}>
         <Button type="submit" variant="primary" aria-disabled={aria(add.busy())}>

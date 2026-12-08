@@ -1,9 +1,11 @@
 import { For, Show } from "solid-js";
 
+import { fetchServices } from "../data/api";
 import { dashboardHref, fetchDashboards } from "../fleet/saved";
 import { debugSession, profilerAt, profilerCapture, profilerSession } from "../links";
 import { ago, fetchOverview } from "../machines/api";
 import { OwnerSelect, ownerName, ownerOf, useOrgs } from "../machines/parts";
+import { fetchProjects } from "../orgs/api";
 import { SignedIn } from "../orgs/Frame";
 import { get, list, num, record, str } from "../orgs/shape";
 import { createLoad } from "../profiler/async";
@@ -32,6 +34,21 @@ function Launcher() {
   const orgs = useOrgs();
   const whose = useOwner(orgs);
   const org = () => whose.shown();
+  const projects = createLoad(
+    () => whose.org(),
+    async (owner) => {
+      const [allProjects, services] = await Promise.all([
+        fetchProjects(),
+        fetchServices(ownerOf(owner)),
+      ]);
+      const filtered = allProjects.filter((each) =>
+        owner === 0
+          ? each.org === null && each.is_unassigned !== true
+          : each.org?.id === owner && each.is_unassigned !== true,
+      );
+      return { projects: filtered, services: services.services };
+    },
+  );
   const debugging = createLoad(() => 0, fetchActive);
   const pulse = createLoad(
     () => whose.org(),
@@ -56,6 +73,44 @@ function Launcher() {
           onChange={(next) => whose.pick(next ?? 0)}
         />
       </div>
+
+      <Section title="Projects">
+        <Listed state={projects()} what="projects">
+          {(found) => (
+            <Show
+              when={found().projects.length > 0}
+              fallback={
+                <p class={styles.note}>
+                  No projects in {ownerName(orgs(), ownerOf(org()))}.{" "}
+                  <a href="/app/projects">Create one</a>.
+                </p>
+              }
+            >
+              <ul class={styles.captures} aria-label="Projects">
+                <For each={found().projects}>
+                  {(proj) => {
+                    const svcs = () =>
+                      found().services.filter((each) => each.projectName === proj.name);
+                    const live = () => svcs().reduce((sum, each) => sum + each.processesNow, 0);
+                    return (
+                      <li class={styles.capture}>
+                        <a href={`/app/projects/${proj.id}`}>{proj.name}</a>
+                        <span class={styles.meta}>
+                          {svcs().length} {svcs().length === 1 ? "service" : "services"}
+                          {live() > 0 ? ` · ${live()} live` : ""}
+                        </span>
+                      </li>
+                    );
+                  }}
+                </For>
+              </ul>
+              <p class={styles.note}>
+                <a href="/app/projects">Manage projects &amp; workspace settings</a>
+              </p>
+            </Show>
+          )}
+        </Listed>
+      </Section>
 
       <Section title="Debugging">
         <Listed state={debugging()} what="debug sessions">

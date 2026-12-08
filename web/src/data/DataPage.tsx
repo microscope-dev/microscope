@@ -83,8 +83,3 @@ export function OrgDataPage() {
     </Show>
   );
 }
-
-/** /app/account/data/:tab — rendered directly inside AccountFrame without nested tabs. */
-export function AccountDataPage() {
-  return <WithTab>{(tab) => <DataPanel owner={null} tab={tab()} />}</WithTab>;
-}

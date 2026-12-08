@@ -220,7 +220,12 @@ test.describe("cloud mode", () => {
 
   test("reads services' features, signs in, and signs out", async ({ page, cloud }) => {
     await page.goto(`${cloud.origin}/app`);
-    await expect(nav(page).getByRole("link")).toHaveText(["Debugger", "Profiler", "Machines"]);
+    await expect(nav(page).getByRole("link")).toHaveText([
+      "Projects",
+      "Debugger",
+      "Profiler",
+      "Machines",
+    ]);
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
 
     const username = await signUp(page, cloud.origin);

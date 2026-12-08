@@ -136,6 +136,9 @@ function signedInAs(logout: number) {
         Response.json({ theme: "system", density: "compact", profiler_units: "percent" }),
       );
     }
+    if (url.endsWith("/api/orgs") && signedIn) {
+      return Promise.resolve(Response.json([]));
+    }
     if (url.endsWith("/api/cli/tokens") && signedIn) {
       return Promise.resolve(Response.json([]));
     }

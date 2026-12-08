@@ -143,14 +143,14 @@ const test = authTest.extend<
     async ({ browser, auth }, use) => {
       const made = await world(browser, auth.origin, async (page) => {
         await signedIn(page, auth);
-        await createProject(page, auth.origin);
+        const project = await createProject(page, auth.origin);
         const org = await orgByApi(page, auth, unique("Audit "));
         const id = await uploadCapture(page, auth.origin, capture("shop-head.usprof"));
         const started = await page.request.post(`${auth.origin}/api/cli/login/start`, {
           data: { label: "audit" },
         });
         const { user_code: code } = (await started.json()) as { user_code: string };
-        return { org: String(org), capture: String(id), code };
+        return { org: String(org), project: String(project), capture: String(id), code };
       });
       await use(made);
     },

@@ -278,6 +278,10 @@ test("projects: create, a reserved name is refused, delete", async ({ page, auth
   await expect(projectRows(page)).toHaveText([`${name}Your access: AdminRenameDelete`]);
   await expect(page.getByText("Make a team on the")).toBeVisible();
   await page.getByRole("button", { name: `Delete ${name}` }).click();
+  await page
+    .getByRole("dialog", { name: "Delete project?" })
+    .getByRole("button", { name: "Delete" })
+    .click();
   await expect(page.getByText("No projects you can see")).toBeVisible();
 });
 

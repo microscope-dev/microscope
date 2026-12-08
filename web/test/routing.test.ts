@@ -56,9 +56,9 @@ describe("areas", () => {
     expect(products.isWorkspace("/app/machines/7")).toBe(false);
   });
 
-  test("the nav lists Machines only in the cloud and leaves Home to the brand link", () => {
+  test("the nav lists Projects and Machines only in the cloud and leaves Home to the brand link", () => {
     const labels = (mode: "local" | "cloud") => products.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Debugger", "Profiler", "Machines"]);
+    expect(labels("cloud")).toEqual(["Projects", "Debugger", "Profiler", "Machines"]);
     expect(labels("local")).toEqual(["Debugger", "Profiler"]);
   });
 });

@@ -95,14 +95,14 @@ test("services: add a routing rule, see it, delete it", async ({ page, auth }) =
   const rules = page.getByRole("list", { name: "Routing rules" }).getByRole("listitem");
   await expect(rules).toHaveCount(1);
   await expect(rules).toContainText(`Process name matches ${pattern}*`);
-  await expect(rules).toContainText(`Recorded into ${projectName} as api`);
+  await expect(rules).toContainText(`Record into ${projectName} as api`);
 
   await page.getByLabel("Pattern").fill("bash");
-  await page.getByLabel("Then").selectOption("exclude");
+  await page.getByLabel("Action").selectOption("exclude");
   await expect(page.getByLabel("Into project")).toBeHidden();
   await page.getByRole("button", { name: "Add rule" }).click();
   await expect(rules).toHaveCount(2);
-  await expect(rules.nth(1)).toContainText("Never recorded");
+  await expect(rules.nth(1)).toContainText("Never record");
 
   // It is what services has, not just what the page drew.
   await page.reload();
@@ -461,24 +461,27 @@ test("symbols: a project deleted under the page is dropped from the picker", asy
   await expect(page.getByRole("list", { name: "Upload tokens" })).toContainText(projectName);
 });
 
-test("your own account has the same data pages", async ({ page, auth }) => {
+test("personal workspace has projects master-detail and personal settings", async ({
+  page,
+  auth,
+}) => {
   await signedIn(page, auth);
-  await page.goto(`${auth.origin}/app/account/data/collection`);
-  await expect(page.getByRole("link", { name: "Collection" })).toHaveAttribute(
-    "aria-current",
-    "page",
-  );
+  await page.goto(`${auth.origin}/app/projects`);
+  await page.getByRole("button", { name: "+ New project" }).click();
+  const dialog = page.getByRole("dialog", { name: "New project" });
+  await dialog.getByLabel("Project name").fill("payments");
+  await dialog.getByRole("button", { name: "Create project" }).click();
+  await expect(page.getByRole("heading", { name: "payments", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Collection" }).click();
   const pattern = unique("mine-");
   await page.getByLabel("Pattern").fill(pattern);
   await page.getByRole("button", { name: "Add rule" }).click();
   await expect(
     page.getByRole("list", { name: "Routing rules" }).getByRole("listitem"),
   ).toContainText(pattern);
-  await page.getByRole("link", { name: "Storage" }).click();
-  await expect(page).toHaveURL(`${auth.origin}/app/account/data/storage`);
+  await page.goto(`${auth.origin}/app/projects/personal/settings`);
+  await page.getByRole("tab", { name: "Storage" }).click();
   await expect(page.getByLabel("Full detail (days)")).toBeVisible();
-  await page.goto(`${auth.origin}/app/account/data/nonsense`);
-  await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 });
 
 for (const name of ["desktop", "phone"] as const) {
