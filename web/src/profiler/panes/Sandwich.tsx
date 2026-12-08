@@ -6,7 +6,7 @@ import { FlameGraph } from "../../charts/flame/FlameGraph";
 import { Button } from "../../ui/Button";
 import { toast } from "../../ui/Toast";
 import { createLoad, type Loaded } from "../async";
-import { type CallTree, EMPTY_TREE, toFlame } from "../model";
+import { type CallTree, EMPTY_TREE, formatWeight, toFlame } from "../model";
 import type { Session } from "../session";
 import type { TransformOp } from "../state";
 import { Answered, loadTree } from "./common";
@@ -73,7 +73,12 @@ export function Sandwich(props: { session: Session; name: string }) {
   };
 
   return (
-    <SandwichView name={props.name} callers={callers()} callees={callees()}>
+    <SandwichView
+      name={props.name}
+      callers={callers()}
+      callees={callees()}
+      unit={session.shown().capture.summary.unit}
+    >
       <Button onClick={() => void showInFlamegraph()}>Show in flamegraph</Button>
       <Button onClick={() => filter("focus")}>Focus on it</Button>
       <Button onClick={() => filter("drop")}>Hide stacks through it</Button>
@@ -90,6 +95,7 @@ export function SandwichView(props: {
   name: string;
   callers: Loaded<CallTree>;
   callees: Loaded<CallTree>;
+  unit: string;
   /** The actions, as buttons. */
   children: JSX.Element;
 }) {
@@ -114,6 +120,7 @@ export function SandwichView(props: {
                 data={callerFlame() ?? EMPTY}
                 label={`Callers of ${props.name}`}
                 orientation="flame"
+                formatValue={(v) => formatWeight(v, props.unit)}
               />
             )}
           </Answered>
@@ -121,7 +128,13 @@ export function SandwichView(props: {
         <div class={styles.sandwichPart}>
           <h3 class={styles.partTitle}>Callees</h3>
           <Answered state={props.callees} label="the callees">
-            {() => <FlameGraph data={calleeFlame() ?? EMPTY} label={`Callees of ${props.name}`} />}
+            {() => (
+              <FlameGraph
+                data={calleeFlame() ?? EMPTY}
+                label={`Callees of ${props.name}`}
+                formatValue={(v) => formatWeight(v, props.unit)}
+              />
+            )}
           </Answered>
         </div>
       </div>

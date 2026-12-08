@@ -1,7 +1,7 @@
 import { createMemo, Show } from "solid-js";
 
 import { FlameGraph } from "../../charts/flame/FlameGraph";
-import { type CallTree, toFlame } from "../../profiler/model";
+import { type CallTree, formatWeight, toFlame } from "../../profiler/model";
 import { functionColumns, functionRows } from "../../profiler/panes/FunctionsPane";
 import { heaviestPath, SandwichView } from "../../profiler/panes/Sandwich";
 import { CallTreeView, TreeDirection } from "../../profiler/panes/TreePane";
@@ -33,6 +33,7 @@ export function FlamePane(props: { ws: Workspace }) {
             onFocus={(path) => ws.setView({ fg: path ?? "" })}
             query={ws.view().q}
             onQuery={(q) => ws.setView({ q }, { replace: true })}
+            formatValue={(v) => formatWeight(v, answer().unit)}
           />
         );
       }}
@@ -41,7 +42,7 @@ export function FlamePane(props: { ws: Workspace }) {
 }
 
 /** A function's callers and callees, with the actions that act on it. */
-function Sandwich(props: { ws: Workspace; tree: CallTree; name: string }) {
+function Sandwich(props: { ws: Workspace; tree: CallTree; name: string; unit: string }) {
   const ws = props.ws;
   const callers = createMemo(() => callersOf(props.tree, props.name));
   const callees = createMemo(() => calleesOf(props.tree, props.name));
@@ -59,6 +60,7 @@ function Sandwich(props: { ws: Workspace; tree: CallTree; name: string }) {
       name={props.name}
       callers={{ kind: "ready", value: callers() }}
       callees={{ kind: "ready", value: callees() }}
+      unit={props.unit}
     >
       <Button onClick={() => ws.setScope({ fn: filtered() ? "" : props.name })}>
         {filtered() ? "Clear stack filter" : "Filter stacks"}
@@ -95,7 +97,9 @@ export function FunctionsPane(props: { ws: Workspace }) {
               />
             </div>
             <Show when={ws.view().fx}>
-              {(name) => <Sandwich ws={ws} tree={answer().tree} name={name()} />}
+              {(name) => (
+                <Sandwich ws={ws} tree={answer().tree} name={name()} unit={answer().unit} />
+              )}
             </Show>
           </div>
         );

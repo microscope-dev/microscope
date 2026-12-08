@@ -2,7 +2,7 @@ import { createMemo } from "solid-js";
 
 import { FlameGraph } from "../../charts/flame/FlameGraph";
 import { createLoad } from "../async";
-import { EMPTY_TREE, toFlame } from "../model";
+import { EMPTY_TREE, formatWeight, toFlame } from "../model";
 import type { Session } from "../session";
 import { Answered, loadTree } from "./common";
 
@@ -37,6 +37,7 @@ export function FlamePane(props: { session: Session }) {
           onFocus={(path) => session.set({ fg: path ?? "" })}
           query={session.query().q}
           onQuery={(q) => session.set({ q }, { replace: true })}
+          formatValue={(v) => formatWeight(v, session.shown().capture.summary.unit)}
         />
       )}
     </Answered>

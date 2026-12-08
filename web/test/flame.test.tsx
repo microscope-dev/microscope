@@ -10,7 +10,7 @@ import { drawFlame, hitTest } from "../src/charts/flame/render";
 import { chartColors } from "../src/charts/theme";
 import { functionsOf } from "../src/fleet/tree";
 import { setTheme } from "../src/prefs";
-import type { CallTree } from "../src/profiler/model";
+import { type CallTree, formatWeight } from "../src/profiler/model";
 import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";
 
@@ -423,5 +423,35 @@ describe("flamegraph", () => {
     });
     expect(rows).toBeGreaterThan(19_000);
     expectBudget("Top Functions of a 200k-node tree", costs, "median", 8);
+  });
+
+  test("tooltip formats total and self with formatValue when provided", async () => {
+    const data = fromStacks(
+      [
+        { frames: ["main", "work"], weight: 17_700_000_000 },
+        { frames: ["main", "other"], weight: 8_400_000_000 },
+      ],
+      "all",
+    );
+    render(() => (
+      <div style={{ width: "600px", height: "240px" }}>
+        <FlameGraph
+          data={data}
+          label="CPU flamegraph"
+          formatValue={(v) => formatWeight(v, "nanoseconds")}
+        />
+      </div>
+    ));
+    await drawn();
+    const element = graph().element() as HTMLCanvasElement;
+    const box = element.getBoundingClientRect();
+    const work = frameAt(data, "main;work");
+    const scale = box.width / (data.total[0] ?? 1);
+    const x = ((data.start[work] ?? 0) + (data.total[work] ?? 0) / 2) * scale;
+    const y = (data.depth[work] ?? 0) * 18 + 9;
+    await userEvent.hover(graph(), { position: { x, y } });
+    flush();
+    await expect.element(page.getByText("total 17.7 s (67.8%)")).toBeVisible();
+    await expect.element(page.getByText("self 17.7 s (67.8%)")).toBeVisible();
   });
 });

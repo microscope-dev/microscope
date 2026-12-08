@@ -27,6 +27,7 @@ export interface FlameGraphProps {
   query?: string;
   onQuery?: (query: string) => void;
   rowHeight?: number;
+  formatValue?: (value: number) => string;
 }
 
 const percent = (part: number, whole: number) =>
@@ -151,10 +152,11 @@ export function FlameGraph(props: FlameGraphProps) {
     const name = data.names[data.name[frame] ?? 0] ?? "";
     const total = data.total[frame] ?? 0;
     const all = data.total[0] ?? 0;
+    const format = props.formatValue ?? formatNumber;
     const parts = [
       name,
-      `total ${formatNumber(total)} (${percent(total, all)})`,
-      `self ${formatNumber(data.self[frame] ?? 0)} (${percent(data.self[frame] ?? 0, all)})`,
+      `total ${format(total)} (${percent(total, all)})`,
+      `self ${format(data.self[frame] ?? 0)} (${percent(data.self[frame] ?? 0, all)})`,
     ];
     if (data.base) {
       const base = data.base[frame] ?? 0;
