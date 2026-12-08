@@ -18,10 +18,15 @@
   min-width: var(--control-h);
   min-height: var(--control-h);
   padding: 0 var(--space-2) 0 var(--space-1);
+  border-radius: var(--radius-sm);
   color: var(--ink-primary);
   font-weight: 700;
   text-decoration: none;
   white-space: nowrap;
+}
+
+.brand:hover {
+  background: var(--bg-hover);
 }
 
 .mark {
@@ -109,6 +114,23 @@
 .search:hover,
 .icon:hover {
   background: var(--bg-hover);
+}
+
+@media (width >= 640px) {
+  .search {
+    min-width: 160px;
+    justify-content: flex-start;
+  }
+}
+
+@media (width >= 1024px) {
+  .search {
+    min-width: 220px;
+  }
+
+  .search kbd {
+    margin-left: auto;
+  }
 }
 
 .avatar {

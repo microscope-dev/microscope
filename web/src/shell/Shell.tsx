@@ -104,12 +104,17 @@ export function Shell(props: ShellProps) {
   };
 
   const commands = createMemo((): Command[] => {
-    const goTo = nav().map((each): Command => ({
-      id: `go-${each.id}`,
-      group: "Go to",
-      title: each.label,
-      run: () => navigate(each.base),
-    }));
+    const goTo: Command[] = [
+      ...(runtime.mode === "cloud"
+        ? [{ id: "go-home", group: "Go to", title: "Home", run: () => navigate("/app") }]
+        : []),
+      ...nav().map((each): Command => ({
+        id: `go-${each.id}`,
+        group: "Go to",
+        title: each.label,
+        run: () => navigate(each.base),
+      })),
+    ];
     const fromMenus = workspaceMenus().flatMap((menu) =>
       menu.items.flatMap((entry): Command[] =>
         entry.kind === "separator"

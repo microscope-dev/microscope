@@ -11,13 +11,12 @@ function Home() {
   return runtime.mode === "local" ? <Redirect to="/app/debug/start" /> : <HomePage />;
 }
 
-/** The cloud launcher. Offline, /app only sends you to the Debugger, so the nav leaves it out. */
+/** The cloud launcher, reached from the top bar's Microscope brand link. */
 export const homeProduct: Product = {
   id: "home",
   label: "Home",
   base: "/app",
   exact: true,
-  nav: "cloud",
   cloudOnly: false,
   routes: [{ path: "/", component: Home }],
 };

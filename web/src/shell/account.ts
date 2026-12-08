@@ -6,6 +6,9 @@ import { ApiError, getJson, isRecord } from "../api";
 export interface Account {
   username: string;
   email: string;
+  emailConfirmed: boolean;
+  /** Unix seconds when the account was created, when provided by services. */
+  createdAt: number | null;
   superAdmin: boolean;
 }
 
@@ -14,6 +17,8 @@ export function parseAccount(body: unknown): Account {
     !isRecord(body) ||
     typeof body.username !== "string" ||
     typeof body.email !== "string" ||
+    (body.email_confirmed !== undefined && typeof body.email_confirmed !== "boolean") ||
+    (body.created_at !== undefined && typeof body.created_at !== "number") ||
     (body.super_admin !== undefined && typeof body.super_admin !== "boolean")
   ) {
     throw new Error("GET /api/users/me answered with an unexpected shape");
@@ -21,6 +26,8 @@ export function parseAccount(body: unknown): Account {
   return {
     username: body.username,
     email: body.email,
+    emailConfirmed: body.email_confirmed ?? false,
+    createdAt: body.created_at ?? null,
     superAdmin: body.super_admin ?? false,
   };
 }

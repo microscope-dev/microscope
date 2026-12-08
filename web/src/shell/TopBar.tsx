@@ -75,26 +75,24 @@ export function TopBar(props: TopBarProps) {
   const signInHref = useSignInHref();
 
   const accountItems = createMemo((): MenuEntry[] => {
-    const account: MenuEntry[] =
-      runtime.mode === "cloud" && props.account
-        ? [
-            { kind: "item", id: "account", label: "Account", run: () => go("/app/account") },
-            { kind: "item", id: "orgs", label: "Organizations", run: () => go("/app/orgs") },
-            ...(props.account.superAdmin
-              ? [
-                  {
-                    kind: "item" as const,
-                    id: "admin",
-                    label: "Admin",
-                    run: () => go("/app/admin"),
-                  },
-                ]
-              : []),
-            { kind: "item", id: "sign-out", label: "Sign out", run: props.onSignOut },
-            { kind: "separator", id: "account-separator" },
-          ]
-        : [];
-    return [...account, ...prefEntries()];
+    if (runtime.mode === "cloud" && props.account) {
+      return [
+        { kind: "item", id: "account", label: "Account", run: () => go("/app/account") },
+        { kind: "item", id: "orgs", label: "Organizations", run: () => go("/app/orgs") },
+        ...(props.account.superAdmin
+          ? [
+              {
+                kind: "item" as const,
+                id: "admin",
+                label: "Admin",
+                run: () => go("/app/admin"),
+              },
+            ]
+          : []),
+        { kind: "item", id: "sign-out", label: "Sign out", run: props.onSignOut },
+      ];
+    }
+    return prefEntries();
   });
 
   return (
@@ -108,7 +106,7 @@ export function TopBar(props: TopBarProps) {
         <MenuIcon />
       </button>
 
-      <a href="/app" class={styles.brand}>
+      <a href="/app" class={styles.brand} aria-current={area().id === "home" ? "page" : undefined}>
         <span class={styles.mark} aria-hidden="true">
           µ
         </span>

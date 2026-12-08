@@ -35,6 +35,14 @@ export interface CliToken {
   expiresAt: number;
 }
 
+/** An active browser session, from GET /api/users/me/sessions. Times are Unix seconds. */
+export interface BrowserSession {
+  id: number;
+  createdAt: number;
+  expiresAt: number;
+  current: boolean;
+}
+
 const shapeError = (what: string) => new Error(`${what} answered with an unexpected shape`);
 
 const num = (value: unknown): value is number => typeof value === "number";
@@ -148,6 +156,37 @@ export async function disconnect(id: number): Promise<void> {
 
 export async function revokeToken(id: number): Promise<void> {
   await sendJson("DELETE", `/api/cli/tokens/${id}`);
+}
+
+export function parseSessions(body: unknown): BrowserSession[] {
+  if (!Array.isArray(body)) {
+    throw shapeError("GET /api/users/me/sessions");
+  }
+  return body.map((each: unknown): BrowserSession => {
+    if (
+      !isRecord(each) ||
+      !num(each.id) ||
+      !num(each.created_at) ||
+      !num(each.expires_at) ||
+      typeof each.current !== "boolean"
+    ) {
+      throw shapeError("GET /api/users/me/sessions");
+    }
+    return {
+      id: each.id,
+      createdAt: each.created_at,
+      expiresAt: each.expires_at,
+      current: each.current,
+    };
+  });
+}
+
+export async function fetchSessions(): Promise<BrowserSession[]> {
+  return parseSessions(await getJson("/api/users/me/sessions"));
+}
+
+export async function revokeSession(id: number): Promise<void> {
+  await sendJson("DELETE", `/api/users/me/sessions/${id}`);
 }
 
 const DAY = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });

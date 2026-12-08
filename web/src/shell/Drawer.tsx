@@ -140,7 +140,9 @@ export function Drawer(props: DrawerProps) {
               </Show>
             </ul>
           </Show>
-          <Entries entries={prefEntries()} />
+          <Show when={runtime.mode === "local"}>
+            <Entries entries={prefEntries()} />
+          </Show>
         </section>
       </div>
     </Dialog>
