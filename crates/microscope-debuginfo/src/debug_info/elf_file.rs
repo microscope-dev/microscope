@@ -125,6 +125,103 @@ pub fn read_cache(file: &File, len: u64) -> object::ReadCache<PreadStream<'_>> {
     object::ReadCache::new(PreadStream::new(file, len))
 }
 
+/// A `ReadCache` that reads each ELF string table once, for scanning symbols.
+///
+/// `object` reads every symbol name on its own, and `ReadCache` answers each
+/// with a fresh seek, read and allocation. Scanning Node's 200k symbols that way
+/// took ~200 ms of syscalls, long enough to back up a recording's sample rings.
+#[derive(Debug)]
+pub struct SymbolReader<R: ReadCacheOps> {
+    cache: object::ReadCache<R>,
+    tables: Vec<(u64, Box<[u8]>)>,
+}
+
+impl<R: ReadCacheOps> SymbolReader<R> {
+    pub fn new(read: R) -> Self {
+        let cache = object::ReadCache::new(read);
+        let ranges = string_tables(&cache);
+        let mut read = cache.into_inner();
+        let tables = ranges
+            .into_iter()
+            .filter_map(|range| Some((range.start, read_range(&mut read, range)?)))
+            .collect();
+
+        Self {
+            cache: object::ReadCache::new(read),
+            tables,
+        }
+    }
+
+    /// The part of a string table that `range` lies in.
+    fn table(&self, range: std::ops::Range<u64>) -> Option<&[u8]> {
+        self.tables.iter().find_map(|(offset, bytes)| {
+            let start = usize::try_from(range.start.checked_sub(*offset)?).ok()?;
+            let end = usize::try_from(range.end.checked_sub(*offset)?).ok()?;
+            bytes.get(start..end)
+        })
+    }
+}
+
+fn read_range<R: ReadCacheOps>(read: &mut R, range: std::ops::Range<u64>) -> Option<Box<[u8]>> {
+    if range.end > read.len().ok()? {
+        return None;
+    }
+
+    let size = usize::try_from(range.end - range.start).ok()?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(size).ok()?;
+    bytes.resize(size, 0);
+    read.seek(range.start).ok()?;
+    read.read_exact(&mut bytes).ok()?;
+    Some(bytes.into_boxed_slice())
+}
+
+impl<'a, R: ReadCacheOps> object::ReadRef<'a> for &'a SymbolReader<R> {
+    fn len(self) -> Result<u64, ()> {
+        self.cache.len()
+    }
+
+    fn read_bytes_at(self, offset: u64, size: u64) -> Result<&'a [u8], ()> {
+        let end = offset.checked_add(size).ok_or(())?;
+        self.table(offset..end)
+            .map_or_else(|| self.cache.read_bytes_at(offset, size), Ok)
+    }
+
+    fn read_bytes_at_until(
+        self,
+        range: std::ops::Range<u64>,
+        delimiter: u8,
+    ) -> Result<&'a [u8], ()> {
+        let Some(bytes) = self.table(range.clone()) else {
+            return self.cache.read_bytes_at_until(range, delimiter);
+        };
+        let length = memchr::memchr(delimiter, bytes).ok_or(())?;
+        bytes.get(..length).ok_or(())
+    }
+}
+
+fn string_tables<'a, R: object::ReadRef<'a>>(data: R) -> Vec<std::ops::Range<u64>> {
+    use object::read::elf::{FileHeader, SectionHeader as _};
+
+    fn ranges<'a, Elf: FileHeader, R: object::ReadRef<'a>>(
+        elf: &object::read::elf::ElfFile<'a, Elf, R>,
+    ) -> Vec<std::ops::Range<u64>> {
+        let endian = elf.endian();
+        elf.elf_section_table()
+            .iter()
+            .filter(|section| section.sh_type(endian) == object::elf::SHT_STRTAB)
+            .filter_map(|section| section.file_range(endian))
+            .filter_map(|(offset, size)| Some(offset..offset.checked_add(size)?))
+            .collect()
+    }
+
+    match object::File::parse(data) {
+        Ok(object::File::Elf32(elf)) => ranges(&elf),
+        Ok(object::File::Elf64(elf)) => ranges(&elf),
+        _ => Vec::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,5 +250,57 @@ mod tests {
             object::Object::build_id(&parsed_file).ok(),
             object::Object::build_id(&parsed_bytes).ok()
         );
+    }
+
+    #[test]
+    fn a_symbol_scan_reads_each_string_table_once() {
+        struct Counting<'a>(PreadStream<'a>, &'a std::cell::Cell<usize>);
+
+        impl ReadCacheOps for Counting<'_> {
+            fn len(&mut self) -> Result<u64, ()> {
+                self.0.len()
+            }
+
+            fn seek(&mut self, pos: u64) -> Result<u64, ()> {
+                self.0.seek(pos)
+            }
+
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize, ()> {
+                self.1.set(self.1.get() + 1);
+                self.0.read(buf)
+            }
+
+            fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), ()> {
+                self.1.set(self.1.get() + 1);
+                self.0.read_exact(buf)
+            }
+        }
+
+        use object::{Object as _, ObjectSymbol as _};
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("build/test-programs/containers-rust-o2");
+        let bytes = std::fs::read(&path).expect("fixture");
+        let in_memory = object::File::parse(bytes.as_slice()).expect("bytes elf");
+        let expected: Vec<_> = in_memory
+            .symbols()
+            .chain(in_memory.dynamic_symbols())
+            .map(|symbol| symbol.name_bytes().ok())
+            .collect();
+        assert!(expected.len() > 1000, "{} symbols", expected.len());
+
+        let (file, len) = open_checked(&path).expect("open");
+        let reads = std::cell::Cell::new(0);
+        let reader = SymbolReader::new(Counting(PreadStream::new(&file, len), &reads));
+        let parsed = object::File::parse(&reader).expect("pread elf");
+        let names: Vec<_> = parsed
+            .symbols()
+            .chain(parsed.dynamic_symbols())
+            .map(|symbol| symbol.name_bytes().ok())
+            .collect();
+
+        assert_eq!(names, expected);
+        assert!(reads.get() < 32, "{} reads", reads.get());
     }
 }
