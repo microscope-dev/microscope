@@ -37,6 +37,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  box-sizing: border-box;
   width: 100%;
   min-height: var(--row-h);
   padding: 0 var(--space-2);
@@ -46,6 +47,7 @@
   color: inherit;
   font: inherit;
   text-align: start;
+  text-decoration: none;
   cursor: pointer;
 }
 

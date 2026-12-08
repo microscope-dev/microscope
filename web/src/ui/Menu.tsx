@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createContext, createSignal, For, onSettled, Show, useContext } from "solid-js";
+import {
+  createContext,
+  createSignal,
+  For,
+  Match,
+  onSettled,
+  Show,
+  Switch,
+  useContext,
+} from "solid-js";
 
 import { aria, place, type Placement, uniqueId } from "./focus";
 
@@ -13,6 +22,13 @@ export type MenuEntry =
       shortcut?: string;
       disabled?: boolean;
       run: () => void;
+    }
+  | {
+      kind: "link";
+      id: string;
+      label: string;
+      href: string;
+      shortcut?: string;
     }
   | { kind: "radio"; id: string; label: string; checked: boolean; run: () => void }
   | { kind: "separator"; id: string };
@@ -160,7 +176,11 @@ export function Menu(props: MenuProps) {
   };
 
   const activate = (entry: MenuEntry) => {
-    if (entry.kind === "separator" || (entry.kind === "item" && entry.disabled)) {
+    if (
+      entry.kind === "separator" ||
+      entry.kind === "link" ||
+      (entry.kind === "item" && entry.disabled)
+    ) {
       return;
     }
     hide(true);
@@ -214,27 +234,51 @@ export function Menu(props: MenuProps) {
       >
         <For each={props.items}>
           {(entry) => (
-            <Show when={entry.kind !== "separator"} fallback={<hr class={styles.separator} />}>
-              <button
-                type="button"
-                data-menu-item
-                data-label={"label" in entry ? entry.label : ""}
-                tabindex="-1"
-                role={entry.kind === "radio" ? "menuitemradio" : "menuitem"}
-                aria-checked={entry.kind === "radio" ? aria(entry.checked) : undefined}
-                aria-disabled={entry.kind === "item" && entry.disabled ? "true" : undefined}
-                class={styles.item}
-                onClick={() => activate(entry)}
-              >
-                <span class={styles.check} aria-hidden="true">
-                  {entry.kind === "radio" && entry.checked ? "✓" : ""}
-                </span>
-                <span class={styles.label}>{"label" in entry ? entry.label : ""}</span>
-                <Show when={entry.kind === "item" && entry.shortcut}>
-                  {(shortcut) => <kbd class={styles.shortcut}>{shortcut()}</kbd>}
-                </Show>
-              </button>
-            </Show>
+            <Switch>
+              <Match when={entry.kind === "separator"}>
+                <hr class={styles.separator} />
+              </Match>
+              <Match when={entry.kind === "link" ? entry : false}>
+                {(link) => (
+                  <a
+                    href={link().href}
+                    data-menu-item
+                    data-label={link().label}
+                    tabindex="-1"
+                    role="menuitem"
+                    class={styles.item}
+                    onClick={() => hide(false)}
+                  >
+                    <span class={styles.check} aria-hidden="true" />
+                    <span class={styles.label}>{link().label}</span>
+                    <Show when={link().shortcut}>
+                      {(shortcut) => <kbd class={styles.shortcut}>{shortcut()}</kbd>}
+                    </Show>
+                  </a>
+                )}
+              </Match>
+              <Match when={entry.kind === "item" || entry.kind === "radio"}>
+                <button
+                  type="button"
+                  data-menu-item
+                  data-label={"label" in entry ? entry.label : ""}
+                  tabindex="-1"
+                  role={entry.kind === "radio" ? "menuitemradio" : "menuitem"}
+                  aria-checked={entry.kind === "radio" ? aria(entry.checked) : undefined}
+                  aria-disabled={entry.kind === "item" && entry.disabled ? "true" : undefined}
+                  class={styles.item}
+                  onClick={() => activate(entry)}
+                >
+                  <span class={styles.check} aria-hidden="true">
+                    {entry.kind === "radio" && entry.checked ? "✓" : ""}
+                  </span>
+                  <span class={styles.label}>{"label" in entry ? entry.label : ""}</span>
+                  <Show when={entry.kind === "item" && entry.shortcut}>
+                    {(shortcut) => <kbd class={styles.shortcut}>{shortcut()}</kbd>}
+                  </Show>
+                </button>
+              </Match>
+            </Switch>
           )}
         </For>
       </div>

@@ -1,4 +1,4 @@
-import { useLocation, useNavigate } from "@solidjs/router";
+import { useLocation } from "@solidjs/router";
 import { createMemo, For, Show } from "solid-js";
 
 import { isSignInPage, nextFrom, withNext } from "../auth/next";
@@ -71,21 +71,20 @@ export function TopBar(props: TopBarProps) {
   const runtime = useRuntime();
   const area = useArea();
   const nav = useNavProducts();
-  const go = useNavigate();
   const signInHref = useSignInHref();
 
   const accountItems = createMemo((): MenuEntry[] => {
     if (runtime.mode === "cloud" && props.account) {
       return [
-        { kind: "item", id: "account", label: "Account", run: () => go("/app/account") },
-        { kind: "item", id: "orgs", label: "Organizations", run: () => go("/app/orgs") },
+        { kind: "link", id: "account", label: "Account", href: "/app/account" },
+        { kind: "link", id: "orgs", label: "Organizations", href: "/app/orgs" },
         ...(props.account.superAdmin
           ? [
               {
-                kind: "item" as const,
+                kind: "link" as const,
                 id: "admin",
                 label: "Admin",
-                run: () => go("/app/admin"),
+                href: "/app/admin",
               },
             ]
           : []),

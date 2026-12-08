@@ -123,6 +123,43 @@ describe("Menu", () => {
     expect(box.right).toBeLessThanOrEqual(document.documentElement.clientWidth);
     await page.viewport(1440, 900);
   });
+
+  test("renders link items as real anchors so middle-click and new-tab work", async () => {
+    render(() => (
+      <Menu
+        label="Account"
+        items={[
+          { kind: "link", id: "account", label: "Account", href: "/app/account" },
+          { kind: "link", id: "orgs", label: "Organizations", href: "/app/orgs" },
+          { kind: "item", id: "sign-out", label: "Sign out", run: () => {} },
+        ]}
+      />
+    ));
+    const trigger = page.getByRole("button", { name: "Account" }).element() as HTMLElement;
+    trigger.focus();
+
+    await press("{ArrowDown}");
+    const account = page.getByRole("menuitem", { name: "Account" }).element() as HTMLAnchorElement;
+    expect(account.tagName).toBe("A");
+    expect(account.getAttribute("href")).toBe("/app/account");
+    expect(focused()).toBe(account);
+
+    await press("{ArrowDown}");
+    const orgs = page
+      .getByRole("menuitem", { name: "Organizations" })
+      .element() as HTMLAnchorElement;
+    expect(orgs.tagName).toBe("A");
+    expect(orgs.getAttribute("href")).toBe("/app/orgs");
+    expect(focused()).toBe(orgs);
+
+    await expectAccessible();
+
+    // Prevent full navigation in the test iframe while still exercising the click handler.
+    account.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.click(account);
+    flush();
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  });
 });
 
 describe("Dialog", () => {

@@ -26,7 +26,11 @@ export function Drawer(props: DrawerProps) {
   const signInHref = useSignInHref();
 
   const runEntry = (entry: MenuEntry) => {
-    if (entry.kind === "separator" || (entry.kind === "item" && entry.disabled)) {
+    if (
+      entry.kind === "separator" ||
+      entry.kind === "link" ||
+      (entry.kind === "item" && entry.disabled)
+    ) {
       return;
     }
     props.onClose();
@@ -38,15 +42,26 @@ export function Drawer(props: DrawerProps) {
       <For each={each.entries.filter((entry) => entry.kind !== "separator")}>
         {(entry) => (
           <li>
-            <button
-              type="button"
-              class={styles.row}
-              aria-pressed={entry.kind === "radio" ? aria(entry.checked) : undefined}
-              aria-disabled={entry.kind === "item" && entry.disabled ? "true" : undefined}
-              onClick={() => runEntry(entry)}
+            <Show
+              when={entry.kind === "link" ? entry : false}
+              fallback={
+                <button
+                  type="button"
+                  class={styles.row}
+                  aria-pressed={entry.kind === "radio" ? aria(entry.checked) : undefined}
+                  aria-disabled={entry.kind === "item" && entry.disabled ? "true" : undefined}
+                  onClick={() => runEntry(entry)}
+                >
+                  {"label" in entry ? entry.label : ""}
+                </button>
+              }
             >
-              {"label" in entry ? entry.label : ""}
-            </button>
+              {(link) => (
+                <a href={link().href} class={styles.row}>
+                  {link().label}
+                </a>
+              )}
+            </Show>
           </li>
         )}
       </For>
