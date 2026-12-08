@@ -201,6 +201,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: var(--control-h);
   color: var(--status-ok);
   font-size: 0.85em;
   font-weight: 500;

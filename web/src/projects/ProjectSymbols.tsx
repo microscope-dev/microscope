@@ -28,13 +28,6 @@ const STATUS_LABEL: Record<string, string> = {
   symbolized_on_host: "Symbolized on the host",
 };
 
-function shareLabel(percent: number): string {
-  if (percent > 0 && percent < 0.5) {
-    return "<1%";
-  }
-  return `${Math.round(percent)}%`;
-}
-
 function copyText(text: string, ok: string) {
   Promise.resolve()
     .then(() => navigator.clipboard.writeText(text))
@@ -125,8 +118,7 @@ export function ProjectSymbols() {
                             {build.serviceName} <code>{build.buildId.slice(0, 12)}</code>
                           </span>
                           <span class={styles.muted}>
-                            {STATUS_LABEL[build.status] ?? build.status},{" "}
-                            {shareLabel(build.sharePercent)} of time
+                            {STATUS_LABEL[build.status] ?? build.status}
                           </span>
                           <Show when={build.status === "missing"}>
                             <div class={styles.actions}>
