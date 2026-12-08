@@ -329,7 +329,7 @@ version = "0.1.21"
 criteria = "safe-to-deploy"
 
 [[exemptions.iced-x86]]
-version = "1.21.0"
+version = "1.22.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.is_terminal_polyfill]]

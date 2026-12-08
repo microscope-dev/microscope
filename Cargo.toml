@@ -131,7 +131,7 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 zstd = "0.14"
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-iced-x86 = { version = "1.21", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
+iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 
