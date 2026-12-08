@@ -1,3 +1,5 @@
+#include <stdexcept>
+
 #include "stepping.h"
 
 namespace stepping {
@@ -14,6 +16,13 @@ int Gauge::size() const {
 int scaled(int value) {
     int product = value * 3; // stepping: scaled
     return product;
+}
+
+int checked(int value) {
+    if (value > 2) {
+        throw std::out_of_range("too big"); // stepping: library throw
+    }
+    return value;
 }
 
 }

@@ -901,6 +901,10 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         }
 
+        if self.go_on_from_landing_pad(pid, kind)? {
+            return self.go_on_without_plan(pid, address, Some(kind));
+        }
+
         match self.reach_loop(pid, address, kind)? {
             LoopReach::Elsewhere => {}
             LoopReach::Complete => {
@@ -1374,6 +1378,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     .map(|guard| {
                         let planned = start.plan_addresses.contains(&address)
                             || start.panic_guards.contains(&address)
+                            || start.landing_pads.contains(&address)
                             || start.targets.contains(&address)
                             || start.escape.contains(&address)
                             || start

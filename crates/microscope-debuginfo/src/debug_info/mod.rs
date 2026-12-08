@@ -33,6 +33,8 @@ pub mod gopclntab;
 pub mod jitdump;
 #[allow(dead_code, reason = "until frames and breakpoints read source maps")]
 pub mod js_source_map;
+
+pub mod lsda;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod perf_map;
 mod roles;
@@ -478,6 +480,12 @@ pub trait UnwindInfo: Send + Sync {
     }
 
     fn task_register(&self, _address: ImageAddress) -> Option<DwarfRegister> {
+        None
+    }
+
+    /// The exception table of the function covering `address`, if its unwind
+    /// information names one.
+    fn lsda(&self, _address: ImageAddress) -> Option<lsda::Lsda> {
         None
     }
 }

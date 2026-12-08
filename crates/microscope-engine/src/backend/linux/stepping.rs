@@ -63,10 +63,11 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub(super) fn retire_step_plan(&mut self, execution: ExecutionId) -> Result<()> {
-        let targets = self
-            .active_step_mut()
-            .map(|start| start.targets.clone())
-            .unwrap_or_default();
+        // Calls the user chose and landing pads stay planted whatever else
+        // the step stops watching.
+        let targets = self.active_step_mut().map_or_else(BTreeSet::new, |start| {
+            start.targets.union(&start.landing_pads).copied().collect()
+        });
         if targets.is_empty() {
             return self.cleanup_plan_breakpoints(execution);
         }
@@ -255,8 +256,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             },
         };
 
+        // Judge the call, not its return address: a call that never returns,
+        // such as one to `_Unwind_Resume`, can be the last instruction of its function.
+        let call = VirtualAddress::new(candidate.get().saturating_sub(1));
         let described = self
-            .located(candidate)
+            .located(call)
             .is_some_and(|located| located.location.physical_instance.is_some());
         if !described {
             return Ok(false);
@@ -338,8 +342,13 @@ impl<P: LinuxTraceOps> Controller<P> {
             .is_some_and(
                 |active| matches!(&active.kind, ActiveKind::Step { start, .. } if start.following),
             );
+        let landed = self
+            .active_step()
+            .is_some_and(|start| start.went_on_from_pad.is_some());
         if following {
             StepKind::IntoSource
+        } else if landed {
+            StepKind::OverSource
         } else {
             kind
         }
@@ -437,13 +446,21 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let execution = self.active_execution()?;
         self.cleanup_plan_breakpoints(execution)?;
+        let landing_pads = self
+            .active_step()
+            .map(|start| start.landing_pads.clone())
+            .unwrap_or_default();
         let guards = self.frame_return_guards(pid);
-        self.install_additional_plan_breakpoints(execution, &guards)?;
+        self.install_additional_plan_breakpoints(
+            execution,
+            &guards.union(&landing_pads).copied().collect(),
+        )?;
         let activation = self.top_activation(pid, &registers).ok();
         let start = self
             .active_step_mut()
             .ok_or_else(|| Error::internal("the step remained active while it began following"))?;
         *start = StepStart {
+            landing_pads,
             module: Some(module),
             source: location.source.clone(),
             code_instance: location.physical_instance,
@@ -1148,6 +1165,20 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(Completion::Incomplete);
         }
 
+        if self.landed_from_exception(pid, &registers, start, kind)
+            && self
+                .located(registers.program_counter())
+                .is_some_and(|located| located.location.source.is_some())
+        {
+            return Ok(Completion::Complete);
+        }
+
+        let kind = if start.went_on_from_pad.is_some() {
+            StepKind::OverSource
+        } else {
+            kind
+        };
+
         if kind == StepKind::OverInstruction {
             let position = self.stack_position(pid, &registers);
             return Ok(Completion::from(start.call_return.is_none_or(
@@ -1500,11 +1531,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             )?;
         }
 
-        let panic_guards = if matches!(kind, StepKind::OverSource | StepKind::Out) {
-            self.panic_entries(inferior)
-        } else {
-            BTreeSet::new()
-        };
+        let panic_guards = matches!(kind, StepKind::OverSource | StepKind::Out)
+            .then(|| self.panic_entries(inferior))
+            .unwrap_or_default();
 
         let in_main = |located: &Located<'_>| located.module.id == inferior.loaded_module.id;
         let loops = if matches!(kind, StepKind::OverSource | StepKind::Out) {
@@ -1537,6 +1566,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             plan_addresses,
             call_return,
             panic_guards,
+            landing_pads: self.step_landing_pads(inferior, pid, kind),
             enters_runtime: self.step_into_runtime
                 || self
                     .code_role(registers.program_counter())
@@ -1731,6 +1761,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             stack_pointer: Some(self.stack_position(pid, registers)),
             plan_addresses,
             panic_guards: self.panic_entries(inferior),
+            landing_pads: self.landing_pads(inferior, pid, resolved.activation),
             returning: return_address.map(|return_address| Returning {
                 activation,
                 return_address,
@@ -1948,7 +1979,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         Some(self.main.image.locate(image))
     }
 
-    fn located(&self, address: VirtualAddress) -> Option<Located<'_>> {
+    pub(super) fn located(&self, address: VirtualAddress) -> Option<Located<'_>> {
         let inferior = self.session.inferior()?;
         self.loaded_images(inferior).find_map(|(module, image)| {
             let at = module
@@ -2014,10 +2045,10 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 }
 
-struct Located<'a> {
-    module: LoadedModule,
-    image: &'a Arc<ModuleImage>,
-    location: ImageLocation,
+pub(super) struct Located<'a> {
+    pub(super) module: LoadedModule,
+    pub(super) image: &'a Arc<ModuleImage>,
+    pub(super) location: ImageLocation,
 }
 
 fn caller_statements(
@@ -2123,7 +2154,7 @@ fn find_activation(
     Ok(None)
 }
 
-fn statements_in(
+pub(super) fn statements_in(
     module: LoadedModule,
     image: &ModuleImage,
     instance_id: CodeInstanceId,

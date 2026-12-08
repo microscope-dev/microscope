@@ -21,4 +21,6 @@ struct Gauge : Named, Sized {
 
 int scaled(int value);
 
+int checked(int value);
+
 }

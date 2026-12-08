@@ -1793,6 +1793,8 @@ build_shapes_fixture g++ "$output_dir/dwz/gcc-o2" -O2
 build_shapes_fixture clang++ "$output_dir/dwz/clang-o2" -O2 -gdwarf-4
 build_cpp_stepping_fixture g++ "$output_dir/cpp-stepping/gcc-o0" -O0
 build_cpp_stepping_fixture clang++ "$output_dir/cpp-stepping/clang-o0" -O0
+build_cpp_stepping_fixture clang++-libc++ "$output_dir/cpp-stepping/libcxx-o0" -O0
+build_cpp_stepping_fixture clang++ "$output_dir/cpp-stepping/clang-cet" -O0 -fcf-protection=full
 for variant in gcc-o0 gcc-o2 clang-o2; do
     derive_dwz "$output_dir/dwz/$variant" whole
     derive_dwz "$output_dir/dwz/$variant" dwarf5

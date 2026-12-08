@@ -73,6 +73,7 @@ mod core_files;
 mod debug_registers;
 mod disassembly;
 mod evaluation;
+mod exceptions;
 mod follow;
 mod frames;
 mod holdings;
@@ -512,6 +513,13 @@ struct StepStart {
 
     panic_guards: BTreeSet<VirtualAddress>,
 
+    /// Where exceptions through the step's frame or its callers land.
+    landing_pads: BTreeSet<VirtualAddress>,
+
+    /// The landing pad with no line the step reached; it goes on from there
+    /// as a step over in the pad's frame.
+    went_on_from_pad: Option<VirtualAddress>,
+
     following: bool,
 
     escape: BTreeSet<VirtualAddress>,
@@ -541,6 +549,7 @@ impl StepStart {
         self.plan_addresses
             .iter()
             .chain(&self.panic_guards)
+            .chain(&self.landing_pads)
             .chain(&self.targets)
             .chain(&starters)
             .copied()
@@ -550,6 +559,7 @@ impl StepStart {
     fn owns_plan_site(&self, address: VirtualAddress) -> bool {
         self.plan_addresses.contains(&address)
             || self.panic_guards.contains(&address)
+            || self.landing_pads.contains(&address)
             || self.targets.contains(&address)
             || self.escape.contains(&address)
             || self
@@ -1300,6 +1310,8 @@ pub struct Controller<P: InspectionOps> {
     step_skips: crate::StepSkips,
 
     runtime_models: runtimes::RuntimeCache,
+
+    landing_pad_cache: exceptions::LandingPadCache,
     revision: u64,
 
     messages_served: u64,
@@ -1577,6 +1589,7 @@ impl<P: InspectionOps> Controller<P> {
             step_into_runtime: false,
             step_skips: crate::StepSkips::default(),
             runtime_models: RefCell::default(),
+            landing_pad_cache: RefCell::default(),
             revision: 0,
             messages_served: 0,
 

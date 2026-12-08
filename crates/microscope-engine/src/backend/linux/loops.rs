@@ -229,11 +229,20 @@ impl<P: LinuxTraceOps> Controller<P> {
         plan.extend(loops.resume);
 
         let guards = self.panic_entries(inferior);
+        let start_landing_pads = self
+            .active_step()
+            .map(|start| start.landing_pads.clone())
+            .unwrap_or_default();
         let execution = self.active_execution()?;
         self.cleanup_plan_breakpoints(execution)?;
         self.install_additional_plan_breakpoints(
             execution,
-            &plan.union(&guards).copied().collect(),
+            &plan
+                .iter()
+                .chain(&guards)
+                .chain(&start_landing_pads)
+                .copied()
+                .collect(),
         )?;
 
         let start = self.active_step_mut().ok_or_else(|| {
@@ -317,7 +326,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             execution,
             &restarted
                 .plan_addresses
-                .union(&restarted.panic_guards)
+                .iter()
+                .chain(&restarted.panic_guards)
+                .chain(&restarted.landing_pads)
                 .copied()
                 .collect(),
         )?;

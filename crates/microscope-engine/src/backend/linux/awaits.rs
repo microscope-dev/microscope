@@ -1026,7 +1026,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             execution,
             &start
                 .plan_addresses
-                .union(&start.panic_guards)
+                .iter()
+                .chain(&start.panic_guards)
+                .chain(&start.landing_pads)
                 .copied()
                 .collect(),
         )?;

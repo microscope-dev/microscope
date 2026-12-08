@@ -3109,6 +3109,28 @@ impl UnwindInfo for DwarfUnwindInfo {
             .is_some_and(|go| go.compiled(address))
             .then_some(R14)
     }
+
+    fn lsda(&self, address: ImageAddress) -> Option<super::lsda::Lsda> {
+        let view = self.view();
+        let sections = UnwindSections::in_image(view);
+        let offset = view.eh_frame_index().lookup(address.get()).ok()?;
+        let fde = sections
+            .eh_frame()
+            .fde_from_offset(
+                &sections.bases,
+                gimli::EhFrameOffset(offset),
+                EhFrame::cie_from_offset,
+            )
+            .ok()?;
+
+        match fde.lsda()? {
+            gimli::Pointer::Direct(lsda) => Some(super::lsda::Lsda {
+                address: ImageAddress::new(lsda),
+                function_start: ImageAddress::new(fde.initial_address()),
+            }),
+            gimli::Pointer::Indirect(_) => None,
+        }
+    }
 }
 
 fn proved_frame(
