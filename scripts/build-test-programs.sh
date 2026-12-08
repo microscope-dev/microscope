@@ -1795,6 +1795,11 @@ build_cpp_stepping_fixture g++ "$output_dir/cpp-stepping/gcc-o0" -O0
 build_cpp_stepping_fixture clang++ "$output_dir/cpp-stepping/clang-o0" -O0
 build_cpp_stepping_fixture clang++-libc++ "$output_dir/cpp-stepping/libcxx-o0" -O0
 build_cpp_stepping_fixture clang++ "$output_dir/cpp-stepping/clang-cet" -O0 -fcf-protection=full
+mkdir -p "$output_dir/cpp-stepping/gcc-og" "$output_dir/cpp-stepping/clang-og"
+for pair in g++:gcc-og clang++:clang-og; do
+    build_program "${pair%%:*}" "$cpp_fixtures_dir/stepping/inline.cpp" \
+        "$output_dir/cpp-stepping/${pair#*:}/inline" -std=c++20 -Wall -Wextra -Werror -g -Og
+done
 for variant in gcc-o0 gcc-o2 clang-o2; do
     derive_dwz "$output_dir/dwz/$variant" whole
     derive_dwz "$output_dir/dwz/$variant" dwarf5

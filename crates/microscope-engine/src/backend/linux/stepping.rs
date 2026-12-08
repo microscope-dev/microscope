@@ -144,6 +144,12 @@ impl<P: LinuxTraceOps> Controller<P> {
                 return Err(Error::AmbiguousInlineFrame);
             };
 
+            // An innermost frame that starts with no line, as Clang's inlined
+            // lambdas can, has nothing to show yet; a real step runs to its first line.
+            if current.hidden_inline_frames == 1 && location.source.is_none() {
+                return Ok(None);
+            }
+
             let visible = presentation_visible_count(&location, current)?;
             let presentation =
                 make_presentation(current.instruction, chain.instances.as_ref(), visible + 1)?;

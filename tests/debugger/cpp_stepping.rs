@@ -267,3 +267,35 @@ async fn exceptions_stop_in_the_activation_that_catches_them() {
         exits_cleanly(scenario, fixture).await;
     }
 }
+
+#[tokio::test]
+async fn step_into_an_inlined_lambda_stops_only_at_lines() {
+    let line = |marker| {
+        source_line(
+            "tests/fixtures/cpp/stepping/inline.cpp",
+            &format!("stepping: {marker}"),
+        )
+    };
+
+    for fixture in [
+        "cpp-stepping/gcc-og/inline",
+        // Clang 20 and later starts the inlined lambda at an address with no line.
+        "cpp-stepping/clang-og/inline",
+    ] {
+        let mut scenario = Scenario::launch(fixture);
+        stop_at(&mut scenario, "inline.cpp", line("for_each")).await;
+
+        let mut visited = Vec::new();
+        while visited.last() != Some(&("operator()".to_owned(), line("lambda"))) {
+            assert!(visited.len() < 8, "{fixture}: {visited:?}");
+            let stop = step_and_locate(&mut scenario, StepKind::IntoSource).await;
+            assert_ne!(
+                stop.1, 0,
+                "{fixture}: a step stopped with no line: {visited:?}"
+            );
+            visited.push(stop);
+        }
+
+        scenario.shutdown().await;
+    }
+}
