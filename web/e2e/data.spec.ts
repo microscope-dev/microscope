@@ -129,6 +129,16 @@ test("services and privacy: a member reads but cannot change", async ({ page, au
     data: { orgId: org, kind: "process", pattern: "worker", action: "exclude" },
   });
   expect(made.status(), await made.text()).toBe(201);
+  const rule = await page.request.post(`${auth.origin}/api/data/privacy/rules`, {
+    data: {
+      orgId: org,
+      name: "mine",
+      fields: ["process.name"],
+      pattern: "cust_[0-9]+",
+      action: "redact",
+    },
+  });
+  expect(rule.status(), await rule.text()).toBe(201);
   const other = await someoneElse(browser, auth);
   try {
     await join(page, other.page, auth, org, other.who.username);
@@ -149,15 +159,15 @@ test("services and privacy: a member reads but cannot change", async ({ page, au
     await expect(other.page).toHaveURL(dataPage(auth, org, "privacy"));
     await expect(other.page.getByText("Only owners can add rules")).toBeVisible();
     await expect(other.page.getByRole("button", { name: "Add rule" })).toBeHidden();
-    // They may try a rule on sample text; Enter there must not try to save it.
+    await expect(other.page.getByLabel("Rule name")).toBeHidden();
+    await expect(other.page.getByRole("button", { name: "Delete" })).toBeHidden();
+    // They may test the saved rules on sample text; Enter there must not try to save a rule.
     const saves: string[] = [];
     other.page.on("request", (request) => {
       if (request.method() === "POST" && request.url().endsWith("/api/data/privacy/rules")) {
         saves.push(request.url());
       }
     });
-    await other.page.getByLabel("Rule name").fill("mine");
-    await other.page.getByLabel("Regex").fill("cust_[0-9]+");
     await other.page.getByLabel("Sample text").fill("cust_1");
     await expect(other.page.getByText(/^Matched mine \(1\)\.$/u)).toBeVisible();
     await other.page.getByLabel("Sample text").press("Enter");
