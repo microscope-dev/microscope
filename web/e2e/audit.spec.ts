@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Page, Request } from "@playwright/test";
 
 import { type AuthApp, authApp, expect, signedIn, test as authTest } from "./accounts";
 import { fleetOfOne } from "./agents";
@@ -246,7 +246,30 @@ function worldOf(
   return entry.agent ? "fleet" : "owner";
 }
 
-async function settle(page: Page, entry: AuditPage) {
+/** The live stream stays open as long as a live workspace is, so it never counts as busy. */
+const LIVE_STREAM = "/api/query/stream";
+
+/**
+ * The page's API requests still waiting on an answer, other than the live stream. An answer
+ * can restyle the page, so the audit waits for them. Playwright's networkidle never comes on a
+ * live workspace, whose stream does not end. Only fetches count: in Chromium a Worker's own
+ * script never reports finishing.
+ */
+function inFlight(page: Page): () => string[] {
+  const open = new Set<Request>();
+  page.on("request", (request) => {
+    const api = request.resourceType() === "fetch" || request.resourceType() === "xhr";
+    if (api && !new URL(request.url()).pathname.startsWith(LIVE_STREAM)) {
+      open.add(request);
+    }
+  });
+  const done = (request: Request) => open.delete(request);
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  return () => [...open].map((request) => `${request.method()} ${request.url()}`);
+}
+
+async function settle(page: Page, entry: AuditPage, busy: () => string[]) {
   if (entry.ready) {
     // Attached, not visible: a phone shows one pane, but every pane renders.
     await expect(page.getByText(entry.ready).first()).toBeAttached({ timeout: 15_000 });
@@ -254,7 +277,7 @@ async function settle(page: Page, entry: AuditPage) {
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
   }
   await page.waitForFunction(() => !document.querySelector("[aria-busy=true]"));
-  await page.waitForLoadState("networkidle");
+  await expect.poll(busy).toEqual([]);
   await page.evaluate(
     () =>
       new Promise<void>((done) => {
@@ -273,6 +296,7 @@ const slug = (entry: AuditPage) =>
 async function audit(browser: Browser, made: World, entry: AuditPage, browserName: string) {
   const context = await browser.newContext(made.state ? { storageState: made.state } : {});
   const page = await context.newPage();
+  const busy = inFlight(page);
   const url = entry.path.replaceAll(/\{([a-z]+)\}/gu, (_, key: string) => {
     const value = made.values[key];
     if (value === undefined) {
@@ -287,7 +311,7 @@ async function audit(browser: Browser, made: World, entry: AuditPage, browserNam
       await page.setViewportSize(viewport);
       await page.emulateMedia({ colorScheme: "light" });
       await page.goto(`${made.origin}${url}`);
-      await settle(page, entry);
+      await settle(page, entry, busy);
       const found = await themedProblems(page, size !== "desktop", async (theme) => {
         if (shots) {
           await mkdir(shots, { recursive: true });
