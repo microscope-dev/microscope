@@ -34,7 +34,8 @@ async function addFilter(page: Page, dimension: string, value: string, offered =
   if (offered) {
     await expect(popover.locator(`datalist option[value="${value}"]`)).toBeAttached();
   }
-  await popover.getByLabel(dimension === "fn:" ? "Function" : "Value").fill(value);
+  // Exact, since "Suggested values" holds the picker's quick choices.
+  await popover.getByLabel(dimension === "fn:" ? "Function" : "Value", { exact: true }).fill(value);
   await popover.getByRole("button", { name: "Add" }).click();
   await expect(popover).toBeHidden();
 }
