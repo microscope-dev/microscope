@@ -378,7 +378,9 @@ test("storage: retention saves, and out-of-range values are refused", async ({ p
   await detail.fill("21");
   await page.getByLabel("Summaries (months)").fill("6");
   await page.getByRole("button", { name: "Save retention" }).click();
-  await expect(page.getByText("Retention saved.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Retention" }).getByRole("status")).toHaveText(
+    "Saved",
+  );
   await page.reload();
   await expect(detail).toHaveValue("21");
   await expect(page.getByLabel("Summaries (months)")).toHaveValue("6");
