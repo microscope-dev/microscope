@@ -27,8 +27,8 @@ Use the `justfile` for project tasks. Run `just --list` to see available recipes
 Every repo follows the same five-verb `just` contract (run `just --list` for the full list):
 
 - `just check` — Fast (<10s) edit loop: diff-scoped fmt, invariant checks, crate-aware deterministic unit/sim/property tests + workspace typecheck, and web lint+unit (in parallel). Run after every edit.
-- `just verify` — Pre-push / PR gate: full lint, supply chain (`deny`/`vet`), integration suite, `miri`, `loom`, web browser tests, and docs.
-- `just stress` — Deep / nightly gate: `verify` plus CPU-loaded + delay-injected stress, 10k proptests, fuzz replay, `miri 0..64`, `loom` bound 4 + mutants, web e2e, `sim` sweep, `bench-smoke`, `audit-bin`, and BPF tests.
+- `just verify` — Pre-push / PR gate: full lint, supply chain (`deny`/`vet`), integration suite, `miri`, `loom`, web browser and e2e tests, and docs. The e2e tests run services, so `just up` and `just build` in `../services` first.
+- `just stress` — Deep / nightly gate: `verify` plus CPU-loaded + delay-injected stress, 10k proptests, fuzz replay, `miri 0..64`, `loom` bound 4 + mutants, `sim` sweep, `bench-smoke`, `audit-bin`, and BPF tests.
 - `just fmt` — Format all Rust and TypeScript/JSON files in place.
 - `just dev` — Enter the hermetic Nix shell (set `MICROSCOPE_SHELL=core` on Amp hosted orbs for the lean shell, `web` for Chromium-only web work, or `compiler-matrix` for multi-version GCC/Clang testing).
 

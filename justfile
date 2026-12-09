@@ -101,7 +101,7 @@ check *args:
         exit 1
     fi
 
-# Full pre-push / PR verification: full lint, supply chain, integration suite, miri, loom, web browser, docs.
+# Full pre-push / PR verification: full lint, supply chain, integration suite, miri, loom, web browser and e2e, docs.
 [group('core')]
 [script]
 verify:
@@ -110,9 +110,10 @@ verify:
     {{just_executable()}} miri
     {{just_executable()}} loom
     {{just_executable()}} web-test
+    {{just_executable()}} web-e2e
     {{just_executable()}} docs
 
-# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 0..64, loom mutants, e2e, sim, bench-smoke, BPF.
+# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 0..64, loom mutants, sim, bench-smoke, BPF.
 [group('core')]
 [script]
 stress:
@@ -123,7 +124,6 @@ stress:
     {{just_executable()}} loom "4"
     {{just_executable()}} loom-mutants
     {{just_executable()}} web-props
-    {{just_executable()}} web-e2e
     {{just_executable()}} stress-load "3"
     {{just_executable()}} sim sweep "30"
     {{just_executable()}} bench-smoke
