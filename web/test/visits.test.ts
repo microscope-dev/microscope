@@ -1,0 +1,158 @@
+import * as fc from "fast-check";
+import { describe, expect, test } from "vitest";
+
+import type { Visited } from "../src/home/api";
+import { visitHref, visitName } from "../src/home/visited";
+import {
+  debugSession,
+  machinePage,
+  machinesAt,
+  profilerAt,
+  profilerCapture,
+  profilerDashboard,
+  profilerSession,
+  projectPage,
+} from "../src/links";
+import { createProducts } from "../src/product";
+import { PRODUCTS } from "../src/products";
+import { filters } from "../src/url";
+import type { Visit } from "../src/visits";
+
+const products = createProducts(PRODUCTS);
+
+/** The visit an in-app link counts as, the way the shell sees it. */
+const visitAt = (href: string): Visit | null => {
+  const url = new URL(href, "https://microscope.test");
+  return products.visit(url.pathname, url.search);
+};
+
+describe("which pages are visits", () => {
+  test.each<[string, Visit]>([
+    [profilerSession(12), { kind: "session", id: 12 }],
+    [profilerCapture(3), { kind: "capture", id: 3 }],
+    [machinePage(40), { kind: "machine", id: 40 }],
+    [projectPage(5), { kind: "project", id: 5 }],
+    ["/app/projects/5/collection", { kind: "project", id: 5 }],
+    ["/app/projects/5/settings/", { kind: "project", id: 5 }],
+    [profilerDashboard("9", 7), { kind: "dashboard", id: "9", org: null }],
+    [profilerDashboard("fleet-overview", 7), { kind: "dashboard", id: "fleet-overview", org: 7 }],
+    [
+      profilerDashboard("fleet-overview", null),
+      { kind: "dashboard", id: "fleet-overview", org: null },
+    ],
+    [profilerAt(), { kind: "live", org: null, filter: "" }],
+    [
+      profilerAt({
+        org: 7,
+        range: { kind: "relative", seconds: 300 },
+        filter: [{ key: "deployment.environment", value: "prod" }],
+        fn: "main",
+      }),
+      { kind: "live", org: 7, filter: "deployment.environment:prod" },
+    ],
+  ])("%s", (href, visit) => {
+    expect(visitAt(href)).toStrictEqual(visit);
+  });
+
+  test.each([
+    "/app",
+    "/app/profiler",
+    "/app/profiler/local",
+    "/app/profiler/sessions/abc",
+    "/app/profiler/sessions/1/2",
+    "/app/profiler/captures/1e3",
+    "/app/machines",
+    "/app/machines/add",
+    machinesAt(7, "prod"),
+    "/app/projects",
+    "/app/projects/personal/settings",
+    "/app/projects/5/collection/extra",
+    debugSession(4),
+    "/app/debug/start",
+    "/app/account",
+    "/app/orgs/3",
+    "/app/login",
+  ])("%s is not", (href) => {
+    expect(visitAt(href)).toBeNull();
+  });
+});
+
+const ORG = 7;
+const FILTERS = filters();
+
+const visited =
+  (visit: Omit<Visited, "org" | "org_name" | "personal" | "visited_at">) =>
+  (personal: boolean): Visited => ({
+    ...visit,
+    org: ORG,
+    org_name: personal ? "Personal" : "Acme",
+    personal,
+    visited_at: 0,
+  });
+
+/** What services sends back for a recorded visit. */
+function echo(visit: Visit, personal: boolean): Visited {
+  const base = { name: "x", filter: null };
+  switch (visit.kind) {
+    case "dashboard":
+      return visited({ ...base, kind: "dashboard", id: visit.id })(personal);
+    case "live":
+      return visited({ ...base, kind: "live", id: "", filter: visit.filter, name: "" })(personal);
+    default:
+      return visited({ ...base, kind: visit.kind, id: String(visit.id) })(personal);
+  }
+}
+
+describe("Home's links back", () => {
+  const id = fc.integer({ min: 1, max: 2 ** 40 });
+  const part = fc.string({ minLength: 1, maxLength: 12 });
+  const visit: fc.Arbitrary<Visit> = fc.oneof(
+    fc.record({
+      kind: fc.constantFrom(
+        "session" as const,
+        "capture" as const,
+        "machine" as const,
+        "project" as const,
+      ),
+      id,
+    }),
+    fc.record({
+      kind: fc.constant("dashboard" as const),
+      id: fc.oneof(id.map(String), fc.constantFrom("fleet-overview", "one-machine")),
+      org: fc.constant(ORG),
+    }),
+    fc.record({
+      kind: fc.constant("live" as const),
+      org: fc.constant(ORG),
+      filter: fc
+        .array(fc.record({ key: part, value: part }), { maxLength: 3 })
+        .map((each) => FILTERS.format(each)),
+    }),
+  );
+
+  test("open the page that was visited", () => {
+    fc.assert(
+      fc.property(visit, fc.boolean(), (each, personal) => {
+        const back = visitAt(visitHref(echo(each, personal)));
+        // A personal org is no org in a link, and a saved dashboard never names one.
+        const org = personal ? null : ORG;
+        const expected =
+          each.kind === "live"
+            ? { ...each, org }
+            : each.kind === "dashboard"
+              ? { ...each, org: /^\d+$/u.test(each.id) ? null : org }
+              : each;
+        // fast-check's records have no prototype, so compare by value.
+        expect(back).toEqual(expected);
+      }),
+    );
+  });
+
+  test("name a live fleet by its filters", () => {
+    const live = (filter: string) => echo({ kind: "live", org: ORG, filter }, false);
+    expect(visitName(live(""))).toBe("Whole fleet");
+    expect(visitName(live("deployment.environment:prod,service.name:api"))).toBe(
+      "deployment.environment = prod, service.name = api",
+    );
+  });
+});

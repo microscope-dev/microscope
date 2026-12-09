@@ -19,6 +19,7 @@ import { CommandPalette } from "../ui/CommandPalette";
 import type { Command } from "../ui/commands";
 import { ErrorState, LoadingState } from "../ui/States";
 import { ToastRegion } from "../ui/Toast";
+import { recordVisit, visitKey } from "../visits";
 import type { Account } from "./account";
 import { pageCommands, workspaceMenus } from "./chrome";
 import { Drawer } from "./Drawer";
@@ -77,6 +78,34 @@ function PageFailure(props: { error: unknown }) {
   );
 }
 
+/** How long a page has to stay open to count as a visit, so passing through it does not. */
+export const VISIT_DWELL_MS = 1000;
+
+/** Records the cloud pages someone stays on, for Home's Recently visited. */
+function useRecordVisits(signedIn: () => boolean) {
+  const runtime = useRuntime();
+  const location = useLocation();
+  const products = useProducts();
+  let last = "";
+  createEffect(
+    () =>
+      runtime.mode === "cloud" && signedIn()
+        ? products.visit(location.pathname, location.search)
+        : null,
+    (visit) => {
+      const key = visitKey(visit);
+      if (visit === null || key === last) {
+        return;
+      }
+      const timer = setTimeout(() => {
+        last = key;
+        recordVisit(visit);
+      }, VISIT_DWELL_MS);
+      return () => clearTimeout(timer);
+    },
+  );
+}
+
 const isPaletteKey = (event: KeyboardEvent) =>
   (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k";
 
@@ -97,6 +126,7 @@ export function Shell(props: ShellProps) {
   const workspace = createMemo(() => !hidden() && products.isWorkspace(location.pathname));
 
   const requestSignOut = () => setSigningOut(true);
+  useRecordVisits(() => props.account !== null);
 
   const commands = createMemo((): Command[] => {
     const goTo: Command[] = [

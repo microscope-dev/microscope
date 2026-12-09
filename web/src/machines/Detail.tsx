@@ -70,20 +70,23 @@ export function MachinePage(props: { id: number }) {
         when={!isStatus(failure(load())?.error, 404) && shown(load())}
         fallback={
           <Show when={failure(load())} fallback={<LoadingState label="Loading the machine…" />}>
-            {(failed) =>
-              isStatus(failed().error, 404) ? (
-                <EmptyState title="No such machine">
-                  It may belong to an organization you are not in.{" "}
-                  <a href="/app/machines">See your machines</a>.
-                </EmptyState>
-              ) : (
+            {(failed) => (
+              <Show
+                when={!isStatus(failed().error, 404)}
+                fallback={
+                  <EmptyState title="No such machine">
+                    It may belong to an organization you are not in.{" "}
+                    <a href="/app/machines">See your machines</a>.
+                  </EmptyState>
+                }
+              >
                 <ErrorState
                   title="Could not load the machine"
                   error={failed().error}
                   onRetry={() => setTick((count) => count + 1)}
                 />
-              )
-            }
+              </Show>
+            )}
           </Show>
         }
       >

@@ -62,6 +62,18 @@ const overview = record({
   role: oneOf("owner", "member"),
   agents_on: bool,
   total: record({ live: num, quiet: num, stopped: num, revoked: num }),
+  /** One per environment, where "" is machines without one. */
+  groups: list(
+    record({
+      environment: str,
+      live: num,
+      quiet: num,
+      stopped: num,
+      enrolled_24h: num,
+      went_quiet_24h: num,
+      stopped_24h: num,
+    }),
+  ),
   environments: list(str),
   tags: (value: unknown): value is Record<string, string[]> =>
     isRecord(value) && Object.values(value).every((each) => list(str)(each)),

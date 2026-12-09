@@ -108,6 +108,41 @@ test.describe("profiler hub", () => {
     );
   });
 
+  test("opens on the owner last shown, and never shows one owner's lists as another's", async ({
+    page,
+    cloud,
+  }) => {
+    await signUp(page, cloud.origin);
+    const name = `Owner ${Date.now()}`;
+    const made = await page.request.post(`${cloud.origin}/api/orgs`, { data: { name } });
+    expect(made.status(), await made.text()).toBe(201);
+    const org = ((await made.json()) as { id: number }).id;
+    await page.setViewportSize(VIEWPORTS.desktop);
+    await page.goto(`${cloud.origin}/app/profiler`);
+    await page.getByLabel("Owner").selectOption({ label: name });
+    await expect(page).toHaveURL(`${cloud.origin}/app/profiler?owner=${org}`);
+
+    // A bare link opens the owner last shown, until someone picks another.
+    await page.goto(`${cloud.origin}/app/profiler`);
+    await expect(page).toHaveURL(`${cloud.origin}/app/profiler?owner=${org}`);
+    await expect(page.getByLabel("Owner")).toHaveValue(String(org));
+    await page.getByLabel("Owner").selectOption("0");
+    await expect(page).toHaveURL(`${cloud.origin}/app/profiler`);
+    await page.goto(`${cloud.origin}/app/profiler`);
+    await expect(page).toHaveURL(`${cloud.origin}/app/profiler`);
+
+    // An org you are not in fails on its own; Back to it must not keep the last owner's lists.
+    await page.goto(`${cloud.origin}/app/profiler?owner=999999999`);
+    const failed = page.getByText("Could not load the dashboards");
+    await expect(failed).toBeVisible();
+    await page.getByLabel("Owner").selectOption({ label: name });
+    const dashboards = page.getByRole("list", { name: "Dashboards" });
+    await expect(dashboards).toBeVisible();
+    await page.goBack();
+    await expect(failed).toBeVisible();
+    await expect(dashboards).toBeHidden();
+  });
+
   test("someone signed out is sent to sign in", async ({ page, cloud }) => {
     await page.goto(`${cloud.origin}/app/profiler`);
     await expect(page).toHaveURL(/\/app\/login\?next=%2Fapp%2Fprofiler$/u);

@@ -4,14 +4,14 @@ import { Redirect } from "../pages/Placeholder";
 import type { Product } from "../product";
 import { useRuntime } from "../runtime";
 
-const HomePage = lazy(() => import("../pages/Home"), { export: "HomePage" });
+const HomePage = lazy(() => import("./Home"), { export: "HomePage" });
 
 function Home() {
   const runtime = useRuntime();
   return runtime.mode === "local" ? <Redirect to="/app/debug/start" /> : <HomePage />;
 }
 
-/** The cloud launcher, reached from the top bar's Microscope brand link. */
+/** Cloud mission control, reached from the top bar's Microscope brand link. */
 export const homeProduct: Product = {
   id: "home",
   label: "Home",

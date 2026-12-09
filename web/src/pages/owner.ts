@@ -25,8 +25,8 @@ function remember(owner: number) {
 }
 
 /**
- * Whose fleet Home and the Profiler hub show; 0 is Personal. A URL that names no owner opens
- * the one last shown on either page, while the person is still in that org.
+ * Whose fleet the Profiler hub shows; 0 is Personal. A URL that names no owner opens the one
+ * last shown, while the person is still in that org.
  */
 export function useOwner(orgs: () => readonly Org[] | null): {
   org: () => number | null;

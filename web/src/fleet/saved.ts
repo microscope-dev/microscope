@@ -6,6 +6,7 @@
  */
 import { isRecord, sendJson } from "../api";
 import { type Layout, type LayoutNode, parseLayout } from "../dock/layout";
+import { profilerDashboard } from "../links";
 import {
   bool,
   type Check,
@@ -106,7 +107,7 @@ export const fetchDashboard = (id: string, org: number) =>
   get(`/api/dashboards/${encodeURIComponent(id)}${orgQuery(org)}`, dashboard);
 /** A built-in dashboard is the same in every org, so its link names the org. */
 export const dashboardHref = (each: Dashboard, org: number) =>
-  `/app/profiler/dashboards/${encodeURIComponent(each.id)}${each.builtin && org !== 0 ? `?org=${org}` : ""}`;
+  profilerDashboard(each.id, org === 0 ? null : org);
 
 export const fetchSessions = (org: number) => get(`/api/sessions${orgQuery(org)}`, sessions);
 export const fetchSession = (id: number) => get(`/api/sessions/${id}`, session);

@@ -6,21 +6,25 @@ import type { Page } from "@playwright/test";
 import { expect, signedIn, test } from "./accounts";
 import { fleetOfOne } from "./agents";
 import { fixture } from "./drawings";
-import { orgByApi, projectByApi } from "./orgs";
+import { projectByApi } from "./orgs";
 import {
-  capture,
-  createProject,
   expectAccessible,
   expectNoHorizontalOverflow,
   skipServices,
   unique,
-  uploadCapture,
   VIEWPORTS,
 } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
-const section = (page: Page, name: string) => page.getByRole("region", { name });
+const panel = (page: Page, name: string) => page.getByRole("region", { name, exact: true });
+
+/** The shell recording a page as a visit, once someone has stayed on it a moment. */
+const visitRecorded = (page: Page) =>
+  page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/users/me/visits") && response.request().method() === "POST",
+  );
 
 test("a new account's Home says what is empty and every link goes where it says", async ({
   page,
@@ -31,39 +35,31 @@ test("a new account's Home says what is empty and every link goes where it says"
     await page.setViewportSize(viewport);
     await page.goto(`${auth.origin}/app`);
     await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
-    await expect(section(page, "Debugging")).toContainText("No debug session running.");
-    await expect(section(page, "Fleet")).toContainText("0 machines online");
-    await expect(section(page, "Recent sessions")).toContainText("No investigation sessions yet");
-    await expect(section(page, "Recent captures")).toContainText("No uploaded captures");
+    await expect(panel(page, "Fleet")).toContainText("No machines are reporting yet");
+    await expect(panel(page, "Profiling sessions")).toContainText("No saved sessions yet");
+    await expect(panel(page, "Debug sessions")).toContainText("You have not debugged anything");
+    await expect(panel(page, "Recently visited")).toContainText("show up here");
     await expectNoHorizontalOverflow(page);
     await expectAccessible(page);
   }
 
   await page.setViewportSize(VIEWPORTS.desktop);
-  const follow = async (where: string, link: string | RegExp, lands: RegExp) => {
+  const follow = async (where: string, link: string, lands: RegExp) => {
     await page.goto(`${auth.origin}/app`);
-    await section(page, where).getByRole("link", { name: link }).click();
+    await panel(page, where).getByRole("link", { name: link, exact: true }).click();
     await expect(page).toHaveURL(lands);
   };
-  await follow("Debugging", "Start one", /\/app\/debug\/start$/u);
-  await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
-  await follow("Fleet", /machines online/u, /\/app\/machines$/u);
+  await follow("Fleet", "Add a machine", /\/app\/machines\/add$/u);
+  await follow("Fleet", "All machines", /\/app\/machines$/u);
   await expect(page.getByRole("heading", { name: "Machines", level: 1 })).toBeVisible();
-  await follow("Fleet", "Explore the live fleet", /\/app\/profiler\/live$/u);
+  await follow("Profiling sessions", "Explore the live fleet", /\/app\/profiler\/live$/u);
   await expect(page.getByRole("group", { name: "Fleet scope" })).toBeVisible();
-  await follow("Dashboards", "Fleet overview", /\/app\/profiler\/dashboards\/fleet-overview\?/u);
-  await expect(page.locator("[data-saved=dashboard]")).toContainText("Fleet overview");
-  await page.goto(`${auth.origin}/app`);
-  await page.getByRole("link", { name: "Everything in the Profiler" }).click();
-  await expect(page).toHaveURL(/\/app\/profiler$/u);
-
-  await createProject(page, auth.origin);
-  const uploaded = await uploadCapture(page, auth.origin, capture("shop-head.usprof"));
-  await follow("Recent captures", "shop-head.usprof", /\/app\/profiler\/captures\/\d+$/u);
-  expect(page.url()).toBe(`${auth.origin}/app/profiler/captures/${uploaded}`);
+  await follow("Profiling sessions", "Open the Profiler", /\/app\/profiler$/u);
+  await follow("Debug sessions", "Start debugging", /\/app\/debug\/start$/u);
+  await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
 });
 
-test("Home links to the running debug session, the fleet, and recent sessions", async ({
+test("Home leads into the live fleet, a running debug session, saved sessions, and recent pages", async ({
   page,
   auth,
 }) => {
@@ -78,6 +74,11 @@ test("Home links to the running debug session, the fleet, and recent sessions", 
   });
   const { agent, machine, org } = await fleetOfOne(page, auth, { MICROSCOPE_DEBUG_ALLOW: "true" });
   try {
+    const orgName = (
+      (await (await page.request.get(`${auth.origin}/api/orgs/${org}`)).json()) as {
+        name: string;
+      }
+    ).name;
     const project = await projectByApi(page, auth, org, unique("p-"));
     const started = await page.request.post(`${auth.origin}/api/debug/sessions`, {
       data: { machine: machine.id, project, pid: program.pid },
@@ -89,32 +90,52 @@ test("Home links to the running debug session, the fleet, and recent sessions", 
     await tab.goto(`${auth.origin}/app/debug/s/${debug}`);
     await expect(tab.getByRole("region", { name: "Remote session" })).toBeVisible();
 
-    // A session in the org, started the way a person does.
+    // The live fleet, then a session started from it the way a person does. Staying on
+    // each records it as a visit.
+    let recorded = visitRecorded(page);
     await page.setViewportSize(VIEWPORTS.desktop);
-    await page.goto(`${auth.origin}/app/profiler/live?org=${org}`);
+    await page.goto(`${auth.origin}/app`);
+    const fleet = panel(page, "Fleet");
+    await expect(fleet.getByRole("region", { name: `${orgName} fleet` })).toContainText(
+      "1 of 1 machine live",
+    );
+    await fleet.getByRole("link", { name: `Live profile of prod in ${orgName}` }).click();
+    await expect(page).toHaveURL(
+      new RegExp(
+        `/app/profiler/live\\?(?=.*org=${org})(?=.*filter=deployment\\.environment%3Aprod)`,
+        "u",
+      ),
+    );
+    await expect(page.getByRole("group", { name: "Fleet scope" })).toContainText(
+      "deployment.environment",
+    );
+    expect((await recorded).status()).toBe(204);
+    recorded = visitRecorded(page);
     await page.getByRole("button", { name: "File", exact: true }).click();
     await page.getByRole("menuitem", { name: "Start an investigation session" }).click();
     await expect(page).toHaveURL(/\/app\/profiler\/sessions\/\d+\?/u);
     const session = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
-
-    await page.goto(`${auth.origin}/app?owner=${org}`);
-    await expect(section(page, "Fleet")).toContainText("1 machine online");
-    await expectAccessible(page);
-    await section(page, "Fleet").getByRole("link", { name: "1 machine online" }).click();
-    await expect(page).toHaveURL(`${auth.origin}/app/machines?owner=${org}`);
-    await expect(page.getByRole("link", { name: machine.hostname })).toBeVisible();
-
-    await page.goto(`${auth.origin}/app?owner=${org}`);
-    await section(page, "Recent sessions")
-      .getByRole("link", { name: `Session ${session}` })
-      .click();
-    await expect(page).toHaveURL(new RegExp(`/app/profiler/sessions/${session}\\?`, "u"));
-    await expect(page.locator("[data-saved=session]")).toContainText(`Session ${session}`);
+    expect((await recorded).status()).toBe(204);
 
     await page.goto(`${auth.origin}/app`);
-    const resume = section(page, "Debugging").getByRole("link", {
+    const recent = page.getByRole("list", { name: "Recently visited" });
+    await expect(recent.getByRole("listitem")).toHaveCount(2);
+    await expect(recent.getByRole("listitem").first()).toContainText(`Session ${session}`);
+    await expect(recent.getByRole("listitem").nth(1)).toContainText(
+      `deployment.environment = prod`,
+    );
+    await expect(recent.getByRole("listitem").nth(1)).toContainText(`Live fleet · ${orgName}`);
+
+    const sessions = page.getByRole("list", { name: "Profiling sessions" });
+    await expect(sessions).toContainText(`Session ${session}`);
+    await expectAccessible(page);
+
+    // The running debug session resumes from Home, on a phone too.
+    const debugging = panel(page, "Debug sessions");
+    const resume = debugging.getByRole("link", {
       name: `Resume ${machine.hostname} pid ${program.pid}`,
     });
+    await expect(resume).toBeVisible();
     await page.setViewportSize(VIEWPORTS.phone);
     await expectNoHorizontalOverflow(page);
     await expectAccessible(page);
@@ -123,53 +144,28 @@ test("Home links to the running debug session, the fleet, and recent sessions", 
     await expect(page.getByRole("region", { name: "Remote session" })).toContainText(
       String(program.pid),
     );
+
+    // Once it ends, Home still lists it and leads to the machine to debug again.
     const ended = await page.request.post(`${auth.origin}/api/debug/sessions/${debug}/end`);
     expect(ended.status()).toBe(204);
+    await page.setViewportSize(VIEWPORTS.desktop);
     await page.goto(`${auth.origin}/app`);
-    await expect(section(page, "Debugging")).toContainText("No debug session running.");
+    await expect(debugging).toContainText(`pid ${program.pid}`);
+    await expect(debugging).toContainText("ended");
+    await expect(debugging.getByText("Live", { exact: true })).toBeHidden();
+    recorded = visitRecorded(page);
+    await debugging.getByRole("link", { name: machine.hostname, exact: true }).click();
+    await expect(page).toHaveURL(`${auth.origin}/app/machines/${machine.id}`);
+
+    // Recent pages open what they name.
+    expect((await recorded).status()).toBe(204);
+    await page.goto(`${auth.origin}/app`);
+    await expect(recent.getByRole("listitem").first()).toContainText(machine.hostname);
+    await recent.getByRole("link", { name: `Session ${session}` }).click();
+    await expect(page).toHaveURL(new RegExp(`/app/profiler/sessions/${session}\\?`, "u"));
+    await expect(page.locator("[data-saved=session]")).toContainText(`Session ${session}`);
   } finally {
     program.kill("SIGKILL");
     await agent.stop();
-  }
-});
-
-test("Home and the hub open on the owner last shown, and never show one owner's lists as another's", async ({
-  page,
-  auth,
-}) => {
-  await signedIn(page, auth);
-  const name = unique("Owner ");
-  const org = await orgByApi(page, auth, name);
-  await page.setViewportSize(VIEWPORTS.desktop);
-  await page.goto(`${auth.origin}/app`);
-  await expect(section(page, "Fleet")).toContainText("in Personal.");
-  await page.getByLabel("Owner").selectOption({ label: name });
-  await expect(page).toHaveURL(`${auth.origin}/app?owner=${org}`);
-  await expect(section(page, "Fleet")).toContainText(`in ${name}.`);
-
-  // A bare link opens the owner last shown, on Home and the hub alike.
-  await page.goto(`${auth.origin}/app`);
-  await expect(page).toHaveURL(`${auth.origin}/app?owner=${org}`);
-  await expect(section(page, "Fleet")).toContainText(`in ${name}.`);
-  await page.goto(`${auth.origin}/app/profiler`);
-  await expect(page).toHaveURL(`${auth.origin}/app/profiler?owner=${org}`);
-  await expect(page.getByLabel("Owner")).toHaveValue(String(org));
-  await page.getByLabel("Owner").selectOption("0");
-  await expect(page).toHaveURL(`${auth.origin}/app/profiler`);
-  await page.goto(`${auth.origin}/app`);
-  await expect(section(page, "Fleet")).toContainText("in Personal.");
-  await expect(page).toHaveURL(`${auth.origin}/app`);
-
-  // An org you are not in fails on its own; Back to it must not keep the last owner's lists.
-  for (const where of ["/app", "/app/profiler"]) {
-    await page.goto(`${auth.origin}${where}?owner=999999999`);
-    const failed = page.getByText("Could not load the dashboards");
-    await expect(failed).toBeVisible();
-    await page.getByLabel("Owner").selectOption({ label: name });
-    const dashboards = page.getByRole("list", { name: "Dashboards" });
-    await expect(dashboards).toBeVisible();
-    await page.goBack();
-    await expect(failed).toBeVisible();
-    await expect(dashboards).toBeHidden();
   }
 });

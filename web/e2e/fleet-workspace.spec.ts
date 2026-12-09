@@ -271,8 +271,10 @@ test("Over Time spans the chosen window, a still window does not say Live, and a
       machines(page).getByRole("button", { name: new RegExp(fleet.hostname, "u") }),
     ).toBeVisible({ timeout: 30_000 });
     await expect(status).toHaveText("Not refreshing");
-    await page.goto(`${auth.origin}/app?owner=${fleet.org}`);
-    await expect(page.getByRole("region", { name: "Fleet" })).toContainText("1 machine online");
+    await page.goto(`${auth.origin}/app`);
+    await expect(page.getByRole("region", { name: "Fleet", exact: true })).toContainText(
+      "1 of 1 machine live",
+    );
     expect(failed).toStrictEqual([]);
   } finally {
     await fleet.stop();

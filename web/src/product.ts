@@ -1,6 +1,8 @@
 import type { RouteDefinition } from "@solidjs/router";
 import { createContext, useContext } from "solid-js";
 
+import type { Visit } from "./visits";
+
 /**
  * One product under /app, such as the Profiler or Metrics. The shell reads only this: it never
  * names a product, so adding one means writing a module and listing it in products.ts.
@@ -24,6 +26,11 @@ export interface Product {
    * its pages load only when someone opens the product.
    */
   routes: readonly RouteDefinition[] | (() => Promise<{ routes: readonly RouteDefinition[] }>);
+  /**
+   * Which of its cloud pages Home lists under Recently visited, from the full path and query.
+   * Keep it small: it loads with the shell.
+   */
+  visit?: (path: string, search: string) => Visit | null;
 }
 
 export type Mode = "local" | "cloud";
@@ -68,6 +75,8 @@ export interface Products {
   isWorkspace: (path: string) => boolean;
   /** The products in the nav, in list order. */
   nav: (mode: Mode) => readonly Product[];
+  /** The visit a cloud page counts as, if any. */
+  visit: (path: string, search: string) => Visit | null;
 }
 
 /** Checks a product list and answers path questions about it. Throws on a bad list. */
@@ -118,6 +127,10 @@ export function createProducts(list: readonly Product[]): Products {
     },
     nav: (mode) =>
       list.filter((product) => product.nav === "everywhere" || (product.nav && mode === "cloud")),
+    visit: (path, search) => {
+      const at = trim(path);
+      return of(at)?.visit?.(at, search) ?? null;
+    },
   };
 }
 
