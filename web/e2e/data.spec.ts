@@ -473,11 +473,14 @@ test("personal workspace has projects master-detail and personal settings", asyn
   await dialog.getByRole("button", { name: "Create project" }).click();
   await expect(page.getByRole("heading", { name: "payments", level: 1 })).toBeVisible();
   await page.getByRole("link", { name: "Collection" }).click();
+  // Overview has a Pattern field of its own, and stays up until Collection has loaded.
+  const rules = page.getByRole("region", { name: "Routing rules" });
+  await expect(rules).toBeVisible();
   const pattern = unique("mine-");
-  await page.getByLabel("Pattern").fill(pattern);
-  await page.getByRole("button", { name: "Add rule" }).click();
+  await rules.getByLabel("Pattern").fill(pattern);
+  await rules.getByRole("button", { name: "Add rule" }).click();
   await expect(
-    page.getByRole("list", { name: "Routing rules" }).getByRole("listitem"),
+    rules.getByRole("list", { name: "Routing rules" }).getByRole("listitem"),
   ).toContainText(pattern);
   await page.goto(`${auth.origin}/app/projects/personal/settings`);
   await page.getByRole("tab", { name: "Storage" }).click();
