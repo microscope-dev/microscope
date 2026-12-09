@@ -114,6 +114,16 @@ int main(void) {
     assert!(index.contains_function("outer_work"));
     assert!(index.contains_function("inner_work"));
 
+    let probes: Vec<u64> = index
+        .spans()
+        .iter()
+        .flat_map(|s| [s.start, s.end - 1, s.end])
+        .chain(index.line_spans().iter().flat_map(|s| [s.start, s.end - 1]))
+        .collect();
+    for target in [1, 3, 16] {
+        assert_shards_agree(&index, target, &probes);
+    }
+
     let mut saw_inline_chain = false;
     for span in index.spans() {
         let frames = index.lookup(span.start);
@@ -715,6 +725,172 @@ proptest! {
             tampered[offset] ^= 0x01;
             prop_assert!(SymbolIndex::decode(&tampered, &ParseBudget::SERVER).is_err());
         }
+    }
+}
+
+/// Checks every probe address resolves in its shard exactly as in the whole index, and that
+/// shards survive encoding.
+fn assert_shards_agree(index: &SymbolIndex, target_spans: usize, probes: &[u64]) {
+    let shards = index.shards(target_spans);
+    assert_eq!(shards.first().map(|(lo, _)| *lo), Some(0));
+    assert!(shards.windows(2).all(|w| w[0].0 < w[1].0));
+    let decoded: Vec<(u64, SymbolIndex)> = shards
+        .iter()
+        .map(|(lo, shard)| {
+            let bytes = shard.encode();
+            let back = SymbolIndex::decode(&bytes, &ParseBudget::SERVER).expect("shard decodes");
+            assert_eq!(&back, shard);
+            (*lo, back)
+        })
+        .collect();
+    for &address in probes {
+        let owner = decoded.partition_point(|(lo, _)| *lo <= address) - 1;
+        assert_eq!(
+            decoded[owner].1.lookup(address),
+            index.lookup(address),
+            "address {address:#x} in shard {owner} of {}",
+            decoded.len()
+        );
+    }
+}
+
+/// An index whose three span tables are laid out independently, with gaps, inline chains,
+/// call files, and spans that share an inline chain.
+#[expect(
+    clippy::too_many_lines,
+    reason = "lays out three independent span tables with their strings, files, and inlines"
+)]
+fn random_index(
+    seed_spans: &[(u64, u64, u8, u8, u32)],
+    names: &[String],
+) -> (SymbolIndex, Vec<u64>) {
+    use super::index::{InlineFrame, LineSpan, SymbolFunction, SymbolSpan, SymtabSpan};
+
+    let mut string_data = String::new();
+    let mut string_offsets = vec![0_u32];
+    for name in names {
+        string_data.push_str(name);
+        string_offsets.push(u32::try_from(string_data.len()).unwrap());
+    }
+    let n = u32::try_from(names.len()).unwrap();
+    let files: Vec<u32> = (0..n).rev().collect();
+    let functions: Vec<SymbolFunction> = (0..n)
+        .map(|i| SymbolFunction {
+            name: i,
+            file: if i % 3 == 0 {
+                super::index::NO_INDEX
+            } else {
+                (i * 7) % n
+            },
+            decl_line: i + 1,
+        })
+        .collect();
+
+    let mut inlines = Vec::new();
+    let mut spans: Vec<SymbolSpan> = Vec::new();
+    let mut line_spans = Vec::new();
+    let mut symtab_spans = Vec::new();
+    let mut probes = vec![0, u64::MAX];
+    let (mut dwarf_at, mut line_at, mut sym_at) = (0x1000_u64, 0x1000_u64, 0x1000_u64);
+    for (i, &(gap, len, depth, table, line)) in seed_spans.iter().enumerate() {
+        let i = u32::try_from(i).unwrap();
+        let start = dwarf_at.saturating_add(gap);
+        let end = start.saturating_add(len);
+        if table & 1 != 0 {
+            // Every fourth span reuses the previous span's chain.
+            let reuse = i % 4 == 3 && spans.last().is_some();
+            let (inline_start, inline_count) = if reuse {
+                let prev = spans.last().unwrap();
+                (prev.inline_start, prev.inline_count)
+            } else {
+                let at = u32::try_from(inlines.len()).unwrap();
+                for d in 0..u32::from(depth) {
+                    inlines.push(InlineFrame {
+                        function: (i + d) % n,
+                        call_file: if d % 2 == 0 {
+                            (i + d) % n
+                        } else {
+                            super::index::NO_INDEX
+                        },
+                        call_line: line + d,
+                    });
+                }
+                (at, u32::from(depth))
+            };
+            spans.push(SymbolSpan {
+                start,
+                end,
+                inline_start,
+                inline_count,
+            });
+            dwarf_at = end;
+        }
+        if table & 2 != 0 {
+            let l_start = line_at.max(start.saturating_sub(len / 2));
+            let l_end = l_start.saturating_add(len.max(1));
+            line_spans.push(LineSpan {
+                start: l_start,
+                end: l_end,
+                file: (i * 5) % n,
+                line,
+                column: i % 9,
+            });
+            line_at = l_end;
+            probes.extend([l_start, l_end - 1, l_end]);
+        }
+        if table & 4 != 0 || table == 0 {
+            let s_start = sym_at.max(start.saturating_add(len / 3));
+            let s_end = s_start.saturating_add(len.max(2));
+            symtab_spans.push(SymtabSpan {
+                start: s_start,
+                end: s_end,
+                function: (i * 3) % n,
+            });
+            sym_at = s_end;
+            probes.extend([s_start, s_end - 1, s_end]);
+        }
+        dwarf_at = dwarf_at.max(start.saturating_add(1));
+        probes.extend([
+            start.saturating_sub(1),
+            start,
+            end - 1,
+            end,
+            start + len / 2,
+        ]);
+    }
+
+    let index = SymbolIndex {
+        build_id: BuildId::parse("0123456789abcdef").unwrap(),
+        arch: "x86_64".to_owned(),
+        has_dwarf: !spans.is_empty(),
+        has_symtab: !symtab_spans.is_empty(),
+        has_gopclntab: false,
+        string_data,
+        string_offsets,
+        files,
+        functions,
+        inlines,
+        spans,
+        line_spans,
+        symtab_spans,
+    };
+    (index, probes)
+}
+
+proptest! {
+    #[test]
+    fn shards_resolve_every_address_as_the_whole_index(
+        seed_spans in proptest::collection::vec(
+            (0_u64..64, 1_u64..96, 1_u8..4, 0_u8..8, 1_u32..400),
+            0..160,
+        ),
+        names in proptest::collection::vec("[a-z_]{1,10}", 1..40),
+        target in 1_usize..40,
+    ) {
+        let (index, probes) = random_index(&seed_spans, &names);
+        assert_shards_agree(&index, target, &probes);
+        assert_shards_agree(&index, usize::MAX, &probes);
+        prop_assert_eq!(index.shards(usize::MAX).len(), 1);
     }
 }
 
