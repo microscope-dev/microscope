@@ -9,6 +9,9 @@ import { capture, localApp, root, skipServices, unique } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
+/** How many stops the debugger's Stop history keeps. */
+const MOST_STOPS = 200;
+
 /** Resolves on the next stopped event the page's debugger socket hears. */
 function nextStop(page: Page): () => Promise<void> {
   let waiting: (() => void) | null = null;
@@ -28,7 +31,7 @@ function nextStop(page: Page): () => Promise<void> {
 
 test.describe("soak", () => {
   test("100 debug steps keep memory and Workers flat", async ({ page }) => {
-    test.setTimeout(30_000);
+    test.setTimeout(45_000);
     const errors = await watchErrors(page);
     await watchWasm(page);
     const stopped = nextStop(page);
@@ -54,8 +57,12 @@ test.describe("soak", () => {
         await expect(status).toContainText("Stopped");
       };
 
-      // Warm up first: the first steps fill caches that then stay.
-      await step(10);
+      // Warm up until the stop history is full: it keeps the last 200 stops by design
+      // (MOST_STOPS in debugger/session.ts), so measuring while it fills counts its rows.
+      // By then V8 has also compiled the hot code.
+      await step(MOST_STOPS + 20);
+      // Its pane is a hidden tab, so count the rendered rows rather than what is on screen.
+      await expect(page.locator('ol[aria-label="Stop history"] > li')).toHaveCount(MOST_STOPS);
       const cdp = await cdpFor(page);
       const before = await usage(page, cdp);
       await step(100);
