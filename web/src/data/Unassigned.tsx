@@ -1,9 +1,9 @@
 import { For, Show } from "solid-js";
 
 import { FormError, formValues } from "../auth/forms";
-import { Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
+import { Select } from "../ui/Select";
 import { EmptyState } from "../ui/States";
 import {
   assignUnassigned,
@@ -14,7 +14,7 @@ import {
 } from "./api";
 import { useDataAction } from "./parts";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 /**
  * Programs agents found that no rule puts in a project. Only owners see them, because until

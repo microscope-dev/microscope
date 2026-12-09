@@ -1,12 +1,13 @@
-import { useNavigate } from "@solidjs/router";
 import { For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
+import { errorMessage, isStatus } from "../auth/errors";
 import { Field, FormError, formValues } from "../auth/forms";
 import { useSession } from "../shell/account";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
-import { EmptyState } from "../ui/States";
+import { Section } from "../ui/Section";
+import { Select } from "../ui/Select";
 import {
   cancelInvitation,
   fetchInvitations,
@@ -20,16 +21,17 @@ import {
   ROLES,
   setRole,
 } from "./api";
-import { OrgFrame, Section, Select, useOrg, useOrgAction } from "./Frame";
+import { useOrg, useOrgAction } from "./context";
 
-import styles from "./orgs.module.css";
+import styles from "../ui/page.module.css";
 
 const ROLE_OPTIONS = ROLES.map((value) => ({ value, label: ROLE_LABEL[value] }));
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 function MemberList(props: { members: () => Member[]; onChanged: () => Promise<void> }) {
   const view = useOrg();
   const session = useSession();
-  const navigate = useNavigate();
   const owners = () => props.members().filter((each) => each.role === "owner").length;
   const change = useOrgAction(async (member: Member, to: Role) => {
     await setRole(view.org().id, member.id, to);
@@ -40,10 +42,6 @@ function MemberList(props: { members: () => Member[]; onChanged: () => Promise<v
   });
   const remove = useOrgAction(async (member: Member) => {
     await removeMember(view.org().id, member.id);
-    if (member.username === session.account()?.username) {
-      navigate("/app/orgs");
-      return;
-    }
     await props.onChanged();
   });
   const busy = () => change.busy() || remove.busy();
@@ -64,37 +62,39 @@ function MemberList(props: { members: () => Member[]; onChanged: () => Promise<v
                     {member().username}
                     {me() ? " (you)" : ""}
                   </span>
-                  <Show when={!view.owner()}>
-                    <span class={styles.muted}>{ROLE_LABEL[member().role]}</span>
-                  </Show>
                   <Show when={view.owner() && lastOwner(member())}>
                     <span class={styles.muted}>The only owner</span>
                   </Show>
                 </span>
-                <Show when={view.owner()}>
-                  <Select
-                    label={`Role for ${member().username}`}
-                    hideLabel
-                    value={member().role}
-                    options={ROLE_OPTIONS}
-                    disabled={busy() || lastOwner(member())}
-                    onChange={(to) => void change.start(member(), to)}
-                  />
-                </Show>
-                <Show when={(view.owner() || me()) && !lastOwner(member())}>
-                  <Button
-                    variant="danger"
-                    aria-label={me() ? "Leave organization" : `Remove ${member().username}`}
-                    aria-disabled={aria(busy())}
-                    onClick={() => {
-                      // Never remove someone while their role is still changing.
-                      if (!busy()) {
-                        void remove.start(member());
-                      }
-                    }}
-                  >
-                    {me() ? "Leave" : "Remove"}
-                  </Button>
+                <Show
+                  when={view.owner()}
+                  fallback={<span class={styles.muted}>{ROLE_LABEL[member().role]}</span>}
+                >
+                  <div class={styles.actions}>
+                    <Select
+                      label={`Role for ${member().username}`}
+                      hideLabel
+                      value={member().role}
+                      options={ROLE_OPTIONS}
+                      disabled={busy() || lastOwner(member())}
+                      onChange={(to) => void change.start(member(), to)}
+                    />
+                    <Show when={!me()}>
+                      <Button
+                        variant="danger"
+                        aria-label={`Remove ${member().username}`}
+                        aria-disabled={aria(busy())}
+                        onClick={() => {
+                          // Never remove someone while their role is still changing.
+                          if (!busy()) {
+                            void remove.start(member());
+                          }
+                        }}
+                      >
+                        Remove
+                      </Button>
+                    </Show>
+                  </div>
                 </Show>
               </li>
             );
@@ -124,7 +124,7 @@ function Pending(props: { invitations: () => Invitation[]; onChanged: () => Prom
               <li class={styles.row}>
                 <span class={styles.grow}>
                   <span>{each.username}</span>
-                  <span class={styles.muted}>As {ROLE_LABEL[each.role].toLowerCase()}</span>
+                  <span class={styles.muted}>Invited as {ROLE_LABEL[each.role].toLowerCase()}</span>
                 </span>
                 <Button
                   aria-label={`Cancel invitation for ${each.username}`}
@@ -147,7 +147,14 @@ function InviteForm(props: { onSent: () => Promise<void> }) {
   const view = useOrg();
   let form: HTMLFormElement | undefined;
   const send = useOrgAction(async (username: string, as: Role) => {
-    await invite(view.org().id, username, as);
+    try {
+      await invite(view.org().id, username, as);
+    } catch (error) {
+      // An unknown username is a 404 about the form, not a sign the org is gone.
+      throw isStatus(error, 404) && error.detail === "no such user"
+        ? new Error(errorMessage(error))
+        : error;
+    }
     form?.reset();
     await props.onSent();
   });
@@ -162,7 +169,7 @@ function InviteForm(props: { onSent: () => Promise<void> }) {
         void send.start(value("username").trim(), value("role") === "owner" ? "owner" : "member");
       }}
     >
-      <Field label="Username" name="username" maxLength={64} />
+      <Field label="Username" name="username" maxLength={64} placeholder="ada" />
       <Select label="Role" name="role" value="member" options={ROLE_OPTIONS} />
       <Button type="submit" variant="primary" aria-disabled={aria(send.busy())}>
         Invite
@@ -172,14 +179,14 @@ function InviteForm(props: { onSent: () => Promise<void> }) {
   );
 }
 
-function OwnerInvitations() {
+function Invitations() {
   const view = useOrg();
   const invitations = useLoad(() => fetchInvitations(view.org().id));
   return (
     <Section title="Invitations">
       <p class={styles.muted}>
-        Invite someone by their Microscope username. They join once they accept from their
-        Organizations page; an invitation lasts a week.
+        Invite people by their Microscope username. They join once they accept, from Organizations
+        in their account menu. An invitation lasts a week.
       </p>
       <InviteForm onSent={invitations.reload} />
       <Loaded load={invitations} what="invitations">
@@ -189,35 +196,30 @@ function OwnerInvitations() {
   );
 }
 
-function MembersBody() {
+/** /app/orgs/:id: who is in the org and their roles, and for owners, who is invited. */
+export function OrgMembers() {
   const view = useOrg();
   const members = useLoad(() => fetchMembers(view.org().id));
   return (
     <>
       <Section title="Members">
-        <Show when={!view.owner()}>
-          <p class={styles.muted}>Only owners can invite people or change roles.</p>
-        </Show>
         <Loaded load={members} what="members">
           {(found) => (
-            <Show when={found().length > 0} fallback={<EmptyState title="No members" />}>
+            <>
+              <p class={styles.muted}>
+                {count(found().length, "member")}.{" "}
+                {view.owner()
+                  ? "Owners can do everything; members get the base permission and their teams' access."
+                  : "Only owners can invite people or change roles."}
+              </p>
               <MemberList members={found} onChanged={members.reload} />
-            </Show>
+            </>
           )}
         </Loaded>
       </Section>
       <Show when={view.owner()}>
-        <OwnerInvitations />
+        <Invitations />
       </Show>
     </>
-  );
-}
-
-/** /app/orgs/:id: who is in the org, their roles, and invitations. */
-export function MembersPage(props: { id: number }) {
-  return (
-    <OrgFrame id={props.id} section="members">
-      <MembersBody />
-    </OrgFrame>
   );
 }

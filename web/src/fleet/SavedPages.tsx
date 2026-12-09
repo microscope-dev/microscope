@@ -4,9 +4,9 @@ import { createSignal, onSettled, Show } from "solid-js";
 
 import { ApiError } from "../api";
 import { isStatus } from "../auth/errors";
+import { SignedIn } from "../auth/SignedIn";
 import { profilerCapture } from "../links";
 import { fetchOrgs, type Org } from "../orgs/api";
-import { SignedIn } from "../orgs/Frame";
 import { AppPage } from "../pages/Placeholder";
 import { createLoad, type Loaded } from "../profiler/async";
 import { EmptyState, ErrorState, LoadingState } from "../ui/States";

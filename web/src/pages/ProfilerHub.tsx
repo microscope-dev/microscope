@@ -2,11 +2,11 @@ import { useNavigate } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, Show } from "solid-js";
 
+import { SignedIn } from "../auth/SignedIn";
 import { dashboardHref, fetchDashboards, fetchSessions } from "../fleet/saved";
 import { SCOPE } from "../fleet/scope";
 import { ago } from "../machines/api";
 import { OwnerSelect, ownerName, ownerOf, useOrgs } from "../machines/parts";
-import { SignedIn } from "../orgs/Frame";
 import { get, list, nullable, num, record, str } from "../orgs/shape";
 import { createLoad, type Loaded } from "../profiler/async";
 import { handOff } from "../profiler/handoff";

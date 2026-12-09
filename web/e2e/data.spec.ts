@@ -233,7 +233,7 @@ test("a data tab catches up when an owner is made a member while it is open", as
     await join(page, other.page, auth, org, other.who.username);
     await roleByApi(page, auth, org, other.who.username, "owner");
     await other.page.goto(dataPage(auth, org, "collection"));
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Owner");
+    await expect(other.page.getByTitle("Your role")).toHaveText("Owner");
     await expect(other.page.getByRole("link", { name: "Single sign-on" })).toBeVisible();
 
     await roleByApi(page, auth, org, other.who.username, "member");
@@ -244,7 +244,7 @@ test("a data tab catches up when an owner is made a member while it is open", as
         .getByRole("region", { name: "Notifications" })
         .getByText("Your access may have changed."),
     ).toBeVisible();
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");
+    await expect(other.page.getByTitle("Your role")).toHaveText("Member");
     await expect(other.page.getByRole("link", { name: "Single sign-on" })).toBeHidden();
     await expect(other.page.getByText("Only owners can change routing rules.")).toBeVisible();
     await expect(other.page.getByRole("button", { name: "Add rule" })).toBeHidden();

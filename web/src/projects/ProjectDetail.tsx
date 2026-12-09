@@ -1,12 +1,13 @@
 import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
-import { createContext, createEffect, For, Loading, Show, useContext } from "solid-js";
+import { createContext, createEffect, Loading, Show, useContext } from "solid-js";
 
 import { profilerAt } from "../links";
 import type { Project } from "../orgs/api";
-import { Section } from "../orgs/Frame";
 import { NotFound } from "../pages/Placeholder";
 import { Button } from "../ui/Button";
+import { DetailHeader, RouteTabs } from "../ui/MasterDetail";
+import { Section } from "../ui/Section";
 import { EmptyState, LoadingState } from "../ui/States";
 import { useProjectsCatalog } from "./ProjectsShell";
 
@@ -54,11 +55,7 @@ export function ProjectsLanding() {
 
   return (
     <Show when={catalog.projects().length === 0}>
-      <div class={styles.header}>
-        <div class={styles.headerText}>
-          <h1 class={styles.pageTitle}>Projects</h1>
-        </div>
-      </div>
+      <DetailHeader title="Projects" />
       <Section title="Get started">
         <EmptyState title="No projects yet">
           A project groups related services together with their own recording policy, routing rules,
@@ -79,6 +76,11 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
   const params = useParams<{ id?: string }>();
   const location = useLocation();
   const catalog = useProjectsCatalog();
+  const tab = (href: string, label: string) => ({
+    href,
+    label,
+    current: location.pathname === href,
+  });
 
   const project = () => {
     const target = parseId(params.id);
@@ -95,10 +97,10 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
         const orgId = () => proj().org?.id ?? 0;
         const base = () => `/app/projects/${proj().id}`;
         const tabs = () => [
-          { href: base(), label: "Overview" },
-          { href: `${base()}/collection`, label: "Collection" },
-          { href: `${base()}/symbols`, label: "Symbols" },
-          { href: `${base()}/settings`, label: "Settings" },
+          tab(base(), "Overview"),
+          tab(`${base()}/collection`, "Collection"),
+          tab(`${base()}/symbols`, "Symbols"),
+          tab(`${base()}/settings`, "Settings"),
         ];
         const profilerHref = () =>
           profilerAt({
@@ -114,33 +116,21 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
 
         return (
           <ProjectContext value={view}>
-            <div class={styles.header}>
-              <div class={styles.headerText}>
-                <span class={styles.breadcrumb}>{proj().org?.name ?? "Personal"}</span>
-                <h1 class={styles.pageTitle}>{proj().name}</h1>
-              </div>
-              <div class={styles.headerActions}>
-                <a href={profilerHref()} class={styles.primaryLink}>
-                  Open in Profiler
-                </a>
-                <a href="/app/debug/start" class={styles.secondaryLink}>
-                  Debug
-                </a>
-              </div>
-            </div>
-            <nav class={styles.tabs} aria-label="Project sections">
-              <For each={tabs()}>
-                {(tab) => (
-                  <a
-                    href={tab.href}
-                    class={styles.tab}
-                    aria-current={location.pathname === tab.href ? "page" : undefined}
-                  >
-                    {tab.label}
+            <DetailHeader
+              breadcrumb={proj().org?.name ?? "Personal"}
+              title={proj().name}
+              actions={
+                <>
+                  <a href={profilerHref()} class={styles.primaryLink}>
+                    Open in Profiler
                   </a>
-                )}
-              </For>
-            </nav>
+                  <a href="/app/debug/start" class={styles.secondaryLink}>
+                    Debug
+                  </a>
+                </>
+              }
+            />
+            <RouteTabs label="Project sections" tabs={tabs()} />
             <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
           </ProjectContext>
         );

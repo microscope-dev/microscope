@@ -11,14 +11,14 @@ import {
   type SymbolToken,
 } from "../data/api";
 import { ConfirmDialog, Input, useDataAction } from "../data/parts";
-import { Section } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
+import { Section } from "../ui/Section";
 import { EmptyState } from "../ui/States";
 import { toast } from "../ui/Toast";
 import { useProject } from "./ProjectDetail";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 const STATUS_LABEL: Record<string, string> = {
   missing: "Missing",

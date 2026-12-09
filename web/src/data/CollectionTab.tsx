@@ -3,9 +3,10 @@ import { createSignal, For, Show } from "solid-js";
 import { Loaded, useLoad } from "../account/Frame";
 import { FormError, Message } from "../auth/forms";
 import { profilerAt, profilerSession } from "../links";
-import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
+import { Section } from "../ui/Section";
+import { Select } from "../ui/Select";
 import { EmptyState } from "../ui/States";
 import {
   type Burst,
@@ -36,7 +37,7 @@ import {
 } from "./parts";
 import { UnassignedInbox } from "./Unassigned";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 const KIND_LABEL: Record<RuleKind, string> = {
   process: "Process name",

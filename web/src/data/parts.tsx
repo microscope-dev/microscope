@@ -3,13 +3,13 @@ import { createSignal, For, onCleanup, Show } from "solid-js";
 
 import { errorMessage, isStatus } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
-import { useOrgIfAny } from "../orgs/Frame";
+import { useOrgIfAny } from "../orgs/context";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
 import { toast } from "../ui/Toast";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 /**
  * useAction for a data tab. A 403 or 404 means this person's role or access changed under the

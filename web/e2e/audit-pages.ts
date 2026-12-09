@@ -36,7 +36,7 @@ export const REDIRECTS: readonly { route: string; mode: AuditMode; lands: string
 ];
 
 const DATA_TABS = ["collection", "privacy", "symbols", "storage"] as const;
-const ORG_SECTIONS = ["members", "teams", "projects", "sso", "settings"] as const;
+const ORG_SECTIONS = ["teams", "projects", "sso", "settings"] as const;
 
 export const AUDIT_PAGES: readonly AuditPage[] = [
   // Local: `microscope web` with a program stopped at a breakpoint, or with two captures.
@@ -106,8 +106,10 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
   { route: "/app/machines/keys", mode: "cloud", path: "/app/machines/keys?org={org}" },
   { route: "/app/machines/:id", mode: "cloud", path: "/app/machines/{machine}", agent: true },
   { route: "/app/orgs", mode: "cloud", path: "/app/orgs" },
+  { route: "/app/orgs/invitations", mode: "cloud", path: "/app/orgs/invitations" },
+  { route: "/app/orgs/:id", mode: "cloud", path: "/app/orgs/{org}" },
   ...ORG_SECTIONS.map((section) => ({
-    route: "/app/orgs/:id/:section?",
+    route: `/app/orgs/:id/${section}`,
     mode: "cloud" as const,
     path: `/app/orgs/{org}/${section}`,
   })),

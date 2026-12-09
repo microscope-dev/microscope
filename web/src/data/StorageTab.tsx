@@ -4,14 +4,14 @@ import { Loaded, useLoad } from "../account/Frame";
 import { FormError } from "../auth/forms";
 import { fetchSessions, keepSession, type Session, unpinSession } from "../fleet/saved";
 import { profilerSession } from "../links";
-import { Section } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
+import { Section } from "../ui/Section";
 import { toast } from "../ui/Toast";
 import { fetchStorage, type Owner, type Storage, updateStorage } from "./api";
 import { bytes, ReadOnly, SavedBadge, useDataAction, useSavedFlash } from "./parts";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 /** A whole number in a range, or a sentence saying what is wrong. */
 function wholeIn(label: string, raw: string, min: number, max: number): number {

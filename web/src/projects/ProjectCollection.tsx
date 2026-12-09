@@ -27,13 +27,14 @@ import {
   useSavedFlash,
 } from "../data/parts";
 import { profilerSession } from "../links";
-import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
+import { Section } from "../ui/Section";
+import { Select } from "../ui/Select";
 import { EmptyState } from "../ui/States";
 import { useProject } from "./ProjectDetail";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 const KIND_LABEL: Record<RuleKind, string> = {
   process: "Process name",

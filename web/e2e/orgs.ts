@@ -16,13 +16,19 @@ export async function someoneElse(
 /** Makes an org through the UI and returns its ID from the URL. */
 export async function makeOrg(page: Page, app: AuthApp, name: string): Promise<number> {
   await page.goto(`${app.origin}/app/orgs`);
-  await page.getByLabel("Name", { exact: true }).fill(name);
-  await page.getByRole("button", { name: "Create organization" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toContainText(name);
+  await page.getByRole("button", { name: "+ New organization" }).click();
+  const dialog = page.getByRole("dialog", { name: "New organization" });
+  await dialog.getByLabel("Organization name").fill(name);
+  await dialog.getByRole("button", { name: "Create organization" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
   const id = Number(/\/app\/orgs\/(\d+)$/u.exec(page.url())?.[1]);
   expect(id).toBeGreaterThan(0);
   return id;
 }
+
+/** An org's entry in the Organizations sidebar, which shows your role in it. */
+export const orgLink = (page: Page, name: string) =>
+  page.getByRole("navigation", { name: "Organizations" }).getByRole("link", { name });
 
 export async function inviteByUi(page: Page, username: string, role: "Member" | "Owner") {
   const form = page.getByRole("region", { name: "Invitations" });

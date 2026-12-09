@@ -2,8 +2,11 @@ import { createSignal, For, Show, untrack } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { Field, FormError, formValues } from "../auth/forms";
+import { ConfirmDialog } from "../data/parts";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
+import { Section } from "../ui/Section";
+import { Select } from "../ui/Select";
 import { EmptyState } from "../ui/States";
 import {
   addToTeam,
@@ -17,9 +20,9 @@ import {
   renameTeam,
   type Team,
 } from "./api";
-import { OrgFrame, Section, Select, useOrg, useOrgAction } from "./Frame";
+import { useOrg, useOrgAction } from "./context";
 
-import styles from "./orgs.module.css";
+import styles from "../ui/page.module.css";
 
 function TeamMembers(props: { team: Team; members: () => Member[] }) {
   const view = useOrg();
@@ -101,6 +104,7 @@ function TeamMembers(props: { team: Team; members: () => Member[] }) {
 function TeamCard(props: { team: Team; members: () => Member[]; onChanged: () => Promise<void> }) {
   const view = useOrg();
   const [editing, setEditing] = createSignal(false);
+  const [deleting, setDeleting] = createSignal(false);
   const rename = useOrgAction(async (name: string) => {
     await renameTeam(view.org().id, props.team.id, name);
     setEditing(false);
@@ -108,6 +112,7 @@ function TeamCard(props: { team: Team; members: () => Member[]; onChanged: () =>
   });
   const remove = useOrgAction(async () => {
     await deleteTeam(view.org().id, props.team.id);
+    setDeleting(false);
     await props.onChanged();
   });
   return (
@@ -123,8 +128,7 @@ function TeamCard(props: { team: Team; members: () => Member[]; onChanged: () =>
               <Button
                 variant="danger"
                 aria-label={`Delete ${props.team.name}`}
-                aria-disabled={aria(remove.busy())}
-                onClick={() => void remove.start()}
+                onClick={() => setDeleting(true)}
               >
                 Delete
               </Button>
@@ -144,6 +148,7 @@ function TeamCard(props: { team: Team; members: () => Member[]; onChanged: () =>
               name="name"
               value={untrack(() => props.team.name)}
               maxLength={64}
+              autofocus
             />
             <Button type="submit" variant="primary" aria-disabled={aria(rename.busy())}>
               Save
@@ -151,7 +156,17 @@ function TeamCard(props: { team: Team; members: () => Member[]; onChanged: () =>
             <Button onClick={() => setEditing(false)}>Cancel</Button>
           </form>
         </Show>
-        <FormError error={rename.error() ?? remove.error()} />
+        <FormError error={rename.error()} />
+        <ConfirmDialog
+          open={deleting()}
+          title={`Delete ${props.team.name}?`}
+          body="Its members stay in the organization, but lose the project access the team gave them."
+          confirmLabel="Delete team"
+          busy={remove.busy()}
+          error={remove.error()}
+          onConfirm={() => void remove.start()}
+          onClose={() => setDeleting(false)}
+        />
       </Show>
       <TeamMembers team={props.team} members={props.members} />
     </Section>
@@ -178,7 +193,7 @@ function NewTeam(props: { onMade: () => Promise<void> }) {
           void create.start(value("name"));
         }}
       >
-        <Field label="Team name" name="name" maxLength={64} />
+        <Field label="Team name" name="name" maxLength={64} placeholder="backend" />
         <Button type="submit" variant="primary" aria-disabled={aria(create.busy())}>
           Create team
         </Button>
@@ -188,21 +203,32 @@ function NewTeam(props: { onMade: () => Promise<void> }) {
   );
 }
 
-function TeamsBody() {
+/** /app/orgs/:id/teams: teams and who is on them. */
+export function OrgTeams() {
   const view = useOrg();
   const teams = useLoad(() => fetchTeams(view.org().id));
   const members = useLoad(() => fetchMembers(view.org().id));
   return (
     <>
       <p class={styles.muted}>
-        Teams group members so projects can grant them access together. Give teams access on the
-        Projects page.
+        Teams group members so a project can grant them access together. Give a team access from the
+        project's Settings page.
       </p>
+      <Show when={view.owner()}>
+        <NewTeam onMade={teams.reload} />
+      </Show>
       <Loaded load={members} what="members">
         {(everyone) => (
           <Loaded load={teams} what="teams">
             {(found) => (
-              <Show when={found().length > 0} fallback={<EmptyState title="No teams yet" />}>
+              <Show
+                when={found().length > 0}
+                fallback={
+                  <EmptyState title="No teams yet">
+                    {view.owner() ? "Make one above." : "An owner can make one."}
+                  </EmptyState>
+                }
+              >
                 {/* Keyed by ID, so a reload keeps each card, its members, and any edit in it. */}
                 <For each={found()} keyed={(each) => each.id}>
                   {(team) => <TeamCard team={team()} members={everyone} onChanged={teams.reload} />}
@@ -212,18 +238,6 @@ function TeamsBody() {
           </Loaded>
         )}
       </Loaded>
-      <Show when={view.owner()}>
-        <NewTeam onMade={teams.reload} />
-      </Show>
     </>
-  );
-}
-
-/** /app/orgs/:id/teams: teams and who is on them. */
-export function TeamsPage(props: { id: number }) {
-  return (
-    <OrgFrame id={props.id} section="teams">
-      <TeamsBody />
-    </OrgFrame>
   );
 }

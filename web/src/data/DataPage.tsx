@@ -1,9 +1,7 @@
 import { useNavigate, useParams } from "@solidjs/router";
-import type { JSX } from "@solidjs/web";
 import { Match, Show, Switch } from "solid-js";
 
-import { OrgFrame, SignedIn } from "../orgs/Frame";
-import { orgId } from "../orgs/Org";
+import { useOrg } from "../orgs/context";
 import { NotFound } from "../pages/Placeholder";
 import { Tabs } from "../ui/Tabs";
 import { type DataTab, type Owner, TAB_LABEL, TABS } from "./api";
@@ -12,7 +10,7 @@ import { PrivacyTab } from "./PrivacyTab";
 import { StorageTab } from "./StorageTab";
 import { SymbolsTab } from "./SymbolsTab";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 const isTab = (raw: string | undefined): raw is DataTab =>
   (TABS as readonly (string | undefined)[]).includes(raw);
@@ -54,31 +52,14 @@ function DataTabs(props: { owner: Owner; tab: DataTab; base: string }) {
   );
 }
 
-/** The tab from the URL. Switching tabs keeps the frame; each tab loads afresh when shown. */
-function WithTab(props: { children: (tab: () => DataTab) => JSX.Element }) {
+/** /app/orgs/:id/data/:tab: the org's data policy. Each tab loads afresh when shown. */
+export function OrgData() {
   const params = useParams<{ tab?: string }>();
+  const view = useOrg();
   return (
     <Show when={isTab(params.tab) ? params.tab : null} fallback={<NotFound />}>
-      {(tab) => props.children(tab)}
-    </Show>
-  );
-}
-
-/** /app/orgs/:id/data/:tab */
-export function OrgDataPage() {
-  const params = useParams<{ id: string }>();
-  return (
-    <Show when={orgId(params.id)} keyed fallback={<NotFound />}>
-      {(id) => (
-        <WithTab>
-          {(tab) => (
-            <SignedIn>
-              <OrgFrame id={id} section="data">
-                <DataTabs owner={id} tab={tab()} base={`/app/orgs/${id}/data`} />
-              </OrgFrame>
-            </SignedIn>
-          )}
-        </WithTab>
+      {(tab) => (
+        <DataTabs owner={view.org().id} tab={tab()} base={`/app/orgs/${view.org().id}/data`} />
       )}
     </Show>
   );

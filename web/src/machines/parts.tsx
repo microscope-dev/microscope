@@ -2,8 +2,8 @@ import { useLocation } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { createSignal, For, onSettled, Show } from "solid-js";
 
+import { SignedIn } from "../auth/SignedIn";
 import { fetchOrgs, type Org } from "../orgs/api";
-import { SignedIn } from "../orgs/Frame";
 import { uniqueId } from "../ui/focus";
 import {
   CAPABILITIES,

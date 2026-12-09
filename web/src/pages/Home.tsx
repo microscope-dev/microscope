@@ -1,12 +1,12 @@
 import { For, Show } from "solid-js";
 
+import { SignedIn } from "../auth/SignedIn";
 import { fetchServices } from "../data/api";
 import { dashboardHref, fetchDashboards } from "../fleet/saved";
 import { debugSession, profilerAt, profilerCapture, profilerSession } from "../links";
 import { ago, fetchOverview } from "../machines/api";
 import { OwnerSelect, ownerName, ownerOf, useOrgs } from "../machines/parts";
 import { fetchProjects } from "../orgs/api";
-import { SignedIn } from "../orgs/Frame";
 import { get, list, num, record, str } from "../orgs/shape";
 import { createLoad } from "../profiler/async";
 import { EmptyState } from "../ui/States";

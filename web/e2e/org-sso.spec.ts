@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, linkIn, person, signedIn, test } from "./accounts";
-import { join, orgByApi, someoneElse } from "./orgs";
+import { join, orgByApi, orgLink, someoneElse } from "./orgs";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -77,7 +77,7 @@ test("configure SAML from metadata, then a new person signs in and joins the org
 
     // Signing in through the org's link made them a member.
     await visitor.goto(`${auth.origin}/app/orgs`);
-    await expect(visitor.getByRole("list", { name: "Your organizations" })).toContainText(name);
+    await expect(orgLink(visitor, name)).toContainText("Member");
     await page.goto(`${auth.origin}/app/orgs/${org}`);
     await expect(page.getByRole("list", { name: "Members" }).getByRole("listitem")).toHaveCount(2);
   } finally {

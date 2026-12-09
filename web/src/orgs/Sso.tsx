@@ -5,13 +5,14 @@ import { Field, FormError, formValues, Message } from "../auth/forms";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
+import { Section } from "../ui/Section";
 import { EmptyState } from "../ui/States";
 import { toast } from "../ui/Toast";
 import { configureSaml, fetchSaml, type SamlSettings, turnOffSaml, turnOnSaml } from "./api";
-import { OrgFrame, Section, useOrg, useOrgAction } from "./Frame";
+import { useOrg, useOrgAction } from "./context";
 import { readMetadata } from "./metadata";
 
-import styles from "./orgs.module.css";
+import styles from "../ui/page.module.css";
 
 function copy(label: string, value: string) {
   // The clipboard is missing outside secure contexts, which a throw inside then() catches.
@@ -278,18 +279,6 @@ function SsoSettings(props: { initial: SamlSettings | null }) {
   );
 }
 
-function SsoBody() {
-  const view = useOrg();
-  return (
-    <Show
-      when={view.owner()}
-      fallback={<EmptyState title="Only owners can set up single sign-on" />}
-    >
-      <SsoLoaded />
-    </Show>
-  );
-}
-
 function SsoLoaded() {
   const view = useOrg();
   const load = useLoad(() => fetchSaml(view.org().id));
@@ -300,11 +289,15 @@ function SsoLoaded() {
   );
 }
 
-/** /app/orgs/:id/sso: the org's SAML connection. */
-export function SsoPage(props: { id: number }) {
+/** /app/orgs/:id/sso: the org's SAML connection. Owners only. */
+export function OrgSso() {
+  const view = useOrg();
   return (
-    <OrgFrame id={props.id} section="sso">
-      <SsoBody />
-    </OrgFrame>
+    <Show
+      when={view.owner()}
+      fallback={<EmptyState title="Only owners can set up single sign-on" />}
+    >
+      <SsoLoaded />
+    </Show>
   );
 }

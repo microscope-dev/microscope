@@ -13,14 +13,15 @@ import {
 import { bytes, Input, useDataAction } from "../data/parts";
 import { profilerAt, profilerCapture } from "../links";
 import { ago, fetchOverview } from "../machines/api";
-import { Section, Select } from "../orgs/Frame";
 import { fetchCaptures } from "../pages/ProfilerHub";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
+import { Section } from "../ui/Section";
+import { Select } from "../ui/Select";
 import { EmptyState } from "../ui/States";
 import { useProject } from "./ProjectDetail";
 
-import orgStyles from "../orgs/orgs.module.css";
+import pageStyles from "../ui/page.module.css";
 import styles from "./projects.module.css";
 
 const KIND_LABEL: Record<RuleKind, string> = {
@@ -48,13 +49,13 @@ function QuickRuleForm(props: { onAdded: () => Promise<void> }) {
 
   return (
     <form
-      class={orgStyles.formStack}
+      class={pageStyles.formStack}
       onSubmit={(event) => {
         event.preventDefault();
         void add.start();
       }}
     >
-      <div class={orgStyles.formGrid}>
+      <div class={pageStyles.formGrid}>
         <Select
           label="Match on"
           value={kind()}
@@ -69,7 +70,7 @@ function QuickRuleForm(props: { onAdded: () => Promise<void> }) {
           placeholder="api-*"
         />
       </div>
-      <div class={orgStyles.formActions}>
+      <div class={pageStyles.formActions}>
         <Button type="submit" variant="primary" aria-disabled={aria(add.busy())}>
           Route into {ctx.project().name}
         </Button>
@@ -143,7 +144,7 @@ export function ProjectOverview() {
                           : "No agents online"}
                       </span>
                     </div>
-                    <p class={orgStyles.muted}>
+                    <p class={pageStyles.muted}>
                       {data().liveMachines > 0
                         ? "You already have an agent reporting in this workspace."
                         : "Install the Microscope agent on a host so it can discover and profile your services."}{" "}
@@ -161,7 +162,7 @@ export function ProjectOverview() {
                         </span>
                       </Show>
                     </div>
-                    <p class={orgStyles.muted}>
+                    <p class={pageStyles.muted}>
                       Tell agents which processes, containers, or systemd units belong to this
                       project.
                     </p>
@@ -173,7 +174,7 @@ export function ProjectOverview() {
                     <div class={styles.stepHeader}>
                       <span class={styles.stepTitle}>3. Debug symbols (optional)</span>
                     </div>
-                    <p class={orgStyles.muted}>
+                    <p class={pageStyles.muted}>
                       For stripped production binaries, mint a CI upload token under{" "}
                       <a href={`/app/projects/${ctx.project().id}/symbols`}>Symbols</a>.
                     </p>
@@ -209,11 +210,11 @@ export function ProjectOverview() {
               </div>
 
               <Section title="Services">
-                <ul class={orgStyles.list} aria-label="Project services">
+                <ul class={pageStyles.list} aria-label="Project services">
                   <For each={data().services}>
                     {(svc) => (
-                      <li class={orgStyles.row}>
-                        <span class={orgStyles.grow}>
+                      <li class={pageStyles.row}>
+                        <span class={pageStyles.grow}>
                           <a
                             href={profilerAt({
                               filter: [
@@ -225,7 +226,7 @@ export function ProjectOverview() {
                           >
                             {svc.name}
                           </a>
-                          <span class={orgStyles.muted}>
+                          <span class={pageStyles.muted}>
                             {svc.processesNow} {svc.processesNow === 1 ? "process" : "processes"} on{" "}
                             {svc.machines} {svc.machines === 1 ? "machine" : "machines"}
                           </span>
@@ -246,13 +247,13 @@ export function ProjectOverview() {
                   </EmptyState>
                 }
               >
-                <ul class={orgStyles.list} aria-label="Project captures">
+                <ul class={pageStyles.list} aria-label="Project captures">
                   <For each={data().captures.slice(0, 8)}>
                     {(cap) => (
-                      <li class={orgStyles.row}>
-                        <span class={orgStyles.grow}>
+                      <li class={pageStyles.row}>
+                        <span class={pageStyles.grow}>
                           <a href={profilerCapture(cap.id)}>{cap.name}</a>
-                          <span class={orgStyles.muted}>{ago(cap.createdAt, Date.now())}</span>
+                          <span class={pageStyles.muted}>{ago(cap.createdAt, Date.now())}</span>
                         </span>
                       </li>
                     )}

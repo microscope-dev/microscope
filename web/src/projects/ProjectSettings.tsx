@@ -18,12 +18,13 @@ import {
   revokeTeam,
   type Team,
 } from "../orgs/api";
-import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
+import { Section } from "../ui/Section";
+import { Select } from "../ui/Select";
 import { useProject } from "./ProjectDetail";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 const ACCESS_OPTIONS = PERMISSIONS.map((value) => ({ value, label: PERMISSION_LABEL[value] }));
 

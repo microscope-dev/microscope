@@ -4,16 +4,24 @@ import { createContext, createSignal, For, Loading, Show, useContext } from "sol
 
 import { Loaded, useLoad } from "../account/Frame";
 import { Field, FormError, formValues, useAction } from "../auth/forms";
+import { SignedIn } from "../auth/SignedIn";
 import { createProject, fetchOrgs, fetchProjects, type Org, type Project } from "../orgs/api";
-import { Select, SignedIn } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria } from "../ui/focus";
 import { SettingsIcon } from "../ui/icons";
+import {
+  isUnder,
+  MasterDetail,
+  NavEmpty,
+  NavGroup,
+  NavGroupAction,
+  NavLink,
+} from "../ui/MasterDetail";
+import { Select } from "../ui/Select";
 import { LoadingState } from "../ui/States";
 
-import orgStyles from "../orgs/orgs.module.css";
-import styles from "./projects.module.css";
+import pageStyles from "../ui/page.module.css";
 
 export interface ProjectsCatalog {
   projects: () => Project[];
@@ -32,9 +40,24 @@ export function useProjectsCatalog(): ProjectsCatalog {
   return ctx;
 }
 
-function isProjectActive(pathname: string, id: number): boolean {
-  const base = `/app/projects/${id}`;
-  return pathname === base || pathname.startsWith(`${base}/`);
+const PERSONAL_SETTINGS = "/app/projects/personal/settings";
+
+function ProjectLinks(props: { projects: Project[] }) {
+  const location = useLocation();
+  return (
+    <Show when={props.projects.length > 0} fallback={<NavEmpty>No projects</NavEmpty>}>
+      <For each={props.projects}>
+        {(proj) => (
+          <NavLink
+            href={`/app/projects/${proj.id}`}
+            current={isUnder(location.pathname, `/app/projects/${proj.id}`)}
+          >
+            {proj.name}
+          </NavLink>
+        )}
+      </For>
+    </Show>
+  );
 }
 
 function CreateProjectDialog(props: {
@@ -61,7 +84,7 @@ function CreateProjectDialog(props: {
         ref={(el) => {
           form = el;
         }}
-        class={orgStyles.formStack}
+        class={pageStyles.formStack}
         onSubmit={(event) => {
           const value = formValues(event);
           void create.start(value("name"));
@@ -80,7 +103,7 @@ function CreateProjectDialog(props: {
           />
         </Show>
         <FormError error={create.error()} />
-        <div class={orgStyles.actions}>
+        <div class={pageStyles.actions}>
           <Button type="submit" variant="primary" aria-disabled={aria(create.busy())}>
             Create project
           </Button>
@@ -139,93 +162,51 @@ export function ProjectsShell(props: { children?: JSX.Element }) {
 
           return (
             <CatalogContext value={catalog}>
-              <div class={styles.masterDetail}>
-                <aside class={styles.sidebar}>
-                  <div class={styles.sidebarTitle}>Projects</div>
-                  <nav class={styles.nav} aria-label="Projects">
-                    <div class={styles.navGroup}>
-                      <div class={styles.navGroupHeader}>
-                        <span class={styles.navGroupLabel}>Personal</span>
-                        <a
-                          href="/app/projects/personal/settings"
-                          class={styles.groupAction}
-                          aria-label="Personal settings"
+              <MasterDetail
+                title="Projects"
+                navLabel="Projects"
+                nav={
+                  <>
+                    <NavGroup
+                      label="Personal"
+                      action={
+                        <NavGroupAction
+                          href={PERSONAL_SETTINGS}
+                          label="Personal settings"
                           title="Personal privacy and storage settings"
-                          aria-current={
-                            location.pathname === "/app/projects/personal/settings"
-                              ? "page"
-                              : undefined
-                          }
+                          current={location.pathname === PERSONAL_SETTINGS}
                         >
                           <SettingsIcon />
-                        </a>
-                      </div>
-                      <Show
-                        when={personal().length > 0}
-                        fallback={<span class={styles.emptyGroup}>No projects</span>}
-                      >
-                        <For each={personal()}>
-                          {(proj) => (
-                            <a
-                              href={`/app/projects/${proj.id}`}
-                              class={styles.navLink}
-                              aria-current={
-                                isProjectActive(location.pathname, proj.id) ? "page" : undefined
-                              }
-                            >
-                              {proj.name}
-                            </a>
-                          )}
-                        </For>
-                      </Show>
-                    </div>
-
+                        </NavGroupAction>
+                      }
+                    >
+                      <ProjectLinks projects={personal()} />
+                    </NavGroup>
                     <For each={orgGroups()}>
                       {(group) => (
-                        <div class={styles.navGroup}>
-                          <div class={styles.navGroupHeader}>
-                            <span class={styles.navGroupLabel}>{group.name}</span>
-                            <a
+                        <NavGroup
+                          label={group.name}
+                          action={
+                            <NavGroupAction
                               href={`/app/orgs/${group.id}`}
-                              class={styles.groupAction}
-                              aria-label={`${group.name} settings`}
+                              label={`${group.name} settings`}
                               title={`${group.name} organization settings`}
+                              current={false}
                             >
                               <SettingsIcon />
-                            </a>
-                          </div>
-                          <Show
-                            when={group.projects.length > 0}
-                            fallback={<span class={styles.emptyGroup}>No projects</span>}
-                          >
-                            <For each={group.projects}>
-                              {(proj) => (
-                                <a
-                                  href={`/app/projects/${proj.id}`}
-                                  class={styles.navLink}
-                                  aria-current={
-                                    isProjectActive(location.pathname, proj.id) ? "page" : undefined
-                                  }
-                                >
-                                  {proj.name}
-                                </a>
-                              )}
-                            </For>
-                          </Show>
-                        </div>
+                            </NavGroupAction>
+                          }
+                        >
+                          <ProjectLinks projects={group.projects} />
+                        </NavGroup>
                       )}
                     </For>
-                  </nav>
-
-                  <div class={styles.sidebarFooter}>
-                    <Button onClick={() => setCreating(true)}>+ New project</Button>
-                  </div>
-                </aside>
-
-                <div class={styles.detailPane}>
-                  <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
-                </div>
-              </div>
+                  </>
+                }
+                footer={<Button onClick={() => setCreating(true)}>+ New project</Button>}
+              >
+                <Loading fallback={<LoadingState label="Loading…" />}>{props.children}</Loading>
+              </MasterDetail>
 
               <CreateProjectDialog
                 open={creating()}

@@ -3,9 +3,10 @@ import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 import { Loaded, useLoad } from "../account/Frame";
 import { errorMessage } from "../auth/errors";
 import { FormError } from "../auth/forms";
-import { Section, Select } from "../orgs/Frame";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
+import { Section } from "../ui/Section";
+import { Select } from "../ui/Select";
 import {
   type Action,
   ACTIONS,
@@ -30,7 +31,7 @@ import {
   useSavedFlash,
 } from "./parts";
 
-import styles from "../orgs/orgs.module.css";
+import styles from "../ui/page.module.css";
 
 const ACTION_LABEL: Record<Action, string> = {
   redact: "Replace with [redacted]",

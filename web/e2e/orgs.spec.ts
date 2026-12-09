@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 
 import { expect, signedIn, test } from "./accounts";
-import { inviteByUi, join, makeOrg, someoneElse } from "./orgs";
+import { inviteByUi, join, makeOrg, orgLink, someoneElse } from "./orgs";
 import {
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -15,6 +15,9 @@ test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run
 const memberRows = (page: Page) =>
   page.getByRole("list", { name: "Members" }).getByRole("listitem");
 
+const notified = (page: Page, text: string) =>
+  page.getByRole("region", { name: "Notifications" }).getByText(text);
+
 test("create an org, invite someone, they join, and roles change", async ({
   page,
   auth,
@@ -23,6 +26,7 @@ test("create an org, invite someone, they join, and roles change", async ({
   await signedIn(page, auth);
   const name = unique("Org ");
   const id = await makeOrg(page, auth, name);
+  await expect(orgLink(page, name)).toContainText("Owner");
   await expect(memberRows(page)).toHaveCount(1);
   await expect(memberRows(page)).toContainText("(you)");
 
@@ -30,12 +34,15 @@ test("create an org, invite someone, they join, and roles change", async ({
   try {
     await inviteByUi(page, other.who.username, "Member");
 
+    // Waiting invitations come first, with a count in the sidebar.
     await other.page.goto(`${auth.origin}/app/orgs`);
-    const inbox = other.page.getByRole("list", { name: "Invitations" });
-    await expect(inbox).toContainText(name);
+    await expect(other.page).toHaveURL(`${auth.origin}/app/orgs/invitations`);
+    await expect(orgLink(other.page, "Invitations")).toContainText("1");
+    await expect(other.page.getByRole("list", { name: "Invitations" })).toContainText(name);
     await other.page.getByRole("button", { name: `Join ${name}` }).click();
     await expect(other.page).toHaveURL(`${auth.origin}/app/orgs/${id}`);
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");
+    await expect(orgLink(other.page, name)).toContainText("Member");
+    await expect(orgLink(other.page, "Invitations")).toBeHidden();
 
     // The owner sees them join and the invitation go.
     await page.reload();
@@ -52,7 +59,7 @@ test("create an org, invite someone, they join, and roles change", async ({
       })
       .toBe("owner");
     await other.page.reload();
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Owner");
+    await expect(orgLink(other.page, name)).toContainText("Owner");
     await expect(other.page.getByRole("region", { name: "Invitations" })).toBeVisible();
 
     // And back to member.
@@ -62,7 +69,7 @@ test("create an org, invite someone, they join, and roles change", async ({
     await page.getByLabel(`Role for ${other.who.username}`).selectOption("member");
     expect((await demoted).status()).toBe(200);
     await other.page.reload();
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");
+    await expect(orgLink(other.page, name)).toContainText("Member");
     await expect(other.page.getByRole("region", { name: "Invitations" })).toBeHidden();
   } finally {
     await other.close();
@@ -106,11 +113,12 @@ test("someone removed while the org is open is told they are no longer in it", a
   browser,
 }) => {
   await signedIn(page, auth);
-  const id = await makeOrg(page, auth, unique("Org "));
+  const name = unique("Org ");
+  const id = await makeOrg(page, auth, name);
   const other = await someoneElse(browser, auth);
   try {
     await join(page, other.page, auth, id, other.who.username);
-    await other.page.goto(`${auth.origin}/app/orgs/${id}`);
+    await other.page.goto(`${auth.origin}/app/orgs/${id}/settings`);
     const leave = other.page.getByRole("button", { name: "Leave organization" });
     await expect(leave).toBeVisible();
 
@@ -123,7 +131,36 @@ test("someone removed while the org is open is told they are no longer in it", a
 
     // services answers 404 for an org they are not in, and the page catches up.
     await leave.click();
+    await other.page
+      .getByRole("dialog", { name: `Leave ${name}?` })
+      .getByRole("button", { name: "Leave" })
+      .click();
     await expect(other.page.getByText("You are not in this organization")).toBeVisible();
+    await expect(orgLink(other.page, name)).toBeHidden();
+  } finally {
+    await other.close();
+  }
+});
+
+test("a member leaves after confirming", async ({ page, auth, browser }) => {
+  await signedIn(page, auth);
+  const name = unique("Org ");
+  const id = await makeOrg(page, auth, name);
+  const other = await someoneElse(browser, auth);
+  try {
+    await join(page, other.page, auth, id, other.who.username);
+    await other.page.goto(`${auth.origin}/app/orgs/${id}/settings`);
+    await other.page.getByRole("button", { name: "Leave organization" }).click();
+    await other.page
+      .getByRole("dialog", { name: `Leave ${name}?` })
+      .getByRole("button", { name: "Leave" })
+      .click();
+    await expect(other.page).toHaveURL(`${auth.origin}/app/orgs`);
+    await expect(notified(other.page, `You left ${name}.`)).toBeVisible();
+    await expect(other.page.getByText("You are not in any organization")).toBeVisible();
+
+    await page.reload();
+    await expect(memberRows(page)).toHaveCount(1);
   } finally {
     await other.close();
   }
@@ -154,9 +191,9 @@ test("a declined invitation goes away for both sides", async ({ page, auth, brow
   const other = await someoneElse(browser, auth);
   try {
     await inviteByUi(page, other.who.username, "Owner");
-    await other.page.goto(`${auth.origin}/app/orgs`);
+    await other.page.goto(`${auth.origin}/app/orgs/invitations`);
     await other.page.getByRole("button", { name: `Decline ${name}` }).click();
-    await expect(other.page.getByRole("list", { name: "Invitations" })).toBeHidden();
+    await expect(other.page).toHaveURL(`${auth.origin}/app/orgs`);
     await expect(other.page.getByText("You are not in any organization")).toBeVisible();
     await page.reload();
     await expect(page.getByText("No invitations are waiting.")).toBeVisible();
@@ -173,7 +210,7 @@ test("declining while joining sends nothing more", async ({ page, auth, browser 
   const other = await someoneElse(browser, auth);
   try {
     await inviteByUi(page, other.who.username, "Member");
-    await other.page.goto(`${auth.origin}/app/orgs`);
+    await other.page.goto(`${auth.origin}/app/orgs/invitations`);
     // Holds the join so it is still in flight when Decline is pressed.
     let release: () => void = () => {
       throw new Error("the join was never sent");
@@ -194,7 +231,7 @@ test("declining while joining sends nothing more", async ({ page, auth, browser 
     // It is only marked disabled, so a click still lands; force it like a person would.
     await other.page.getByRole("button", { name: `Decline ${name}` }).click({ force: true });
     release();
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText(name);
+    await expect(other.page.getByRole("heading", { level: 1 })).toHaveText(name);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatch(/\/accept$/u);
   } finally {
@@ -202,20 +239,24 @@ test("declining while joining sends nothing more", async ({ page, auth, browser 
   }
 });
 
-test("inviting someone who does not exist says so", async ({ page, auth }) => {
+test("inviting someone who does not exist says so in the form", async ({ page, auth }) => {
   await signedIn(page, auth);
   await makeOrg(page, auth, unique("Org "));
   const form = page.getByRole("region", { name: "Invitations" });
   await form.getByLabel("Username").fill(unique("nobody_"));
   await form.getByRole("button", { name: "Invite" }).click();
   await expect(form.getByRole("alert").filter({ hasText: "No such user." })).toBeVisible();
+  // That is about the form, so nothing claims the page is out of date.
+  await expect(notified(page, "The page was out of date.")).toHaveCount(0);
 });
 
 test("the only owner cannot be demoted or leave", async ({ page, auth }) => {
   const me = await signedIn(page, auth);
-  await makeOrg(page, auth, unique("Org "));
+  const id = await makeOrg(page, auth, unique("Org "));
   await expect(page.getByLabel(`Role for ${me.username}`)).toHaveAttribute("aria-disabled", "true");
   await expect(page.getByText("The only owner")).toBeVisible();
+  await page.goto(`${auth.origin}/app/orgs/${id}/settings`);
+  await expect(page.getByText("You are the only owner.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Leave organization" })).toBeHidden();
 });
 
@@ -235,8 +276,8 @@ test("a member sees no owner controls, and a 403 from a stale page is handled", 
       (await other.page.request.post(`${auth.origin}/api/invitations/${id}/accept`)).ok(),
     ).toBe(true);
     await other.page.goto(`${auth.origin}/app/orgs/${id}/settings`);
-    const rename = other.page.getByRole("button", { name: "Rename" });
-    await expect(rename).toBeVisible();
+    const general = other.page.getByRole("region", { name: "General" });
+    await expect(general.getByRole("button", { name: "Save" })).toBeVisible();
 
     // Meanwhile they are made a member, so their page is now out of date.
     await page.reload();
@@ -247,18 +288,16 @@ test("a member sees no owner controls, and a 403 from a stale page is handled", 
         return ((await answer.json()) as { role: string }).role;
       })
       .toBe("member");
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Owner");
+    await expect(orgLink(other.page, name)).toContainText("Owner");
 
-    await other.page.getByLabel("Name", { exact: true }).fill("Taken over");
-    await rename.click();
+    await general.getByLabel("Organization name").fill("Taken over");
+    await general.getByRole("button", { name: "Save" }).click();
     // The form goes away with the reload, so the reason stays in a notification.
     await expect(
-      other.page
-        .getByRole("region", { name: "Notifications" })
-        .getByText("Only owners can do that. Your role may have changed."),
+      notified(other.page, "Only owners can do that. Your role may have changed."),
     ).toBeVisible();
     // The page reloads the org and hides what they can no longer do.
-    await expect(other.page.getByRole("heading", { level: 1 })).toContainText("Member");
+    await expect(orgLink(other.page, name)).toContainText("Member");
     await expect(other.page.getByText("Only owners can rename the organization.")).toBeVisible();
     await expect(other.page.getByRole("combobox", { name: "Base permission" })).toHaveAttribute(
       "aria-disabled",
@@ -266,7 +305,7 @@ test("a member sees no owner controls, and a 403 from a stale page is handled", 
     );
     await expect(other.page.getByRole("button", { name: "Delete organization" })).toBeHidden();
 
-    // The members page offers them nothing but leaving.
+    // The members page offers them no changes.
     await other.page.goto(`${auth.origin}/app/orgs/${id}`);
     await expect(other.page.getByText("Only owners can invite people")).toBeVisible();
     await expect(other.page.getByRole("region", { name: "Invitations" })).toBeHidden();
@@ -278,14 +317,6 @@ test("a member sees no owner controls, and a 403 from a stale page is handled", 
       data: { name: "Taken over" },
     });
     expect(denied.status()).toBe(403);
-
-    // They can still leave.
-    await other.page.getByRole("button", { name: "Leave organization" }).click();
-    await expect(other.page).toHaveURL(`${auth.origin}/app/orgs`);
-    await expect(other.page.getByText("You are not in any organization")).toBeVisible();
-    await page.reload();
-    await expect(page.getByRole("heading", { level: 1 })).toContainText(name);
-    await expect(memberRows(page)).toHaveCount(1);
   } finally {
     await other.close();
   }
@@ -298,10 +329,13 @@ test("an owner renames, changes the base permission, and deletes the org", async
   await signedIn(page, auth);
   const id = await makeOrg(page, auth, unique("Org "));
   await page.getByRole("link", { name: "Settings" }).click();
+  const general = page.getByRole("region", { name: "General" });
+  const name = general.getByLabel("Organization name");
   const renamed = unique("Renamed ");
-  await page.getByLabel("Name", { exact: true }).fill(renamed);
-  await page.getByRole("button", { name: "Rename" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toContainText(renamed);
+  await name.fill(renamed);
+  await general.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(renamed);
+  await expect(orgLink(page, renamed)).toBeVisible();
 
   await page.getByRole("combobox", { name: "Base permission" }).selectOption("write");
   await expect
@@ -315,14 +349,18 @@ test("an owner renames, changes the base permission, and deletes the org", async
   await page.reload();
   await expect(page.getByRole("combobox", { name: "Base permission" })).toHaveValue("write");
 
-  await page.getByLabel("Name", { exact: true }).fill("");
-  await page.getByLabel("Name", { exact: true }).fill("   ");
-  await page.getByRole("button", { name: "Rename" }).click();
-  await expect(page.getByRole("alert").filter({ hasText: "Name must be 1 to 64" })).toBeVisible();
+  await name.fill("   ");
+  await general.getByRole("button", { name: "Save" }).click();
+  await expect(
+    general.getByRole("alert").filter({ hasText: "Name must be 1 to 64" }),
+  ).toBeVisible();
 
   await page.getByRole("button", { name: "Delete organization" }).click();
-  await page.getByRole("button", { name: "Delete for good" }).click();
+  const dialog = page.getByRole("dialog", { name: `Delete ${renamed}?` });
+  await dialog.getByLabel(`Type ${renamed} to confirm`).fill(renamed);
+  await dialog.getByRole("button", { name: "Delete for good" }).click();
   await expect(page).toHaveURL(`${auth.origin}/app/orgs`);
+  await expect(notified(page, `Deleted ${renamed}.`)).toBeVisible();
   await page.goto(`${auth.origin}/app/orgs/${id}`);
   await expect(page.getByText("You are not in this organization")).toBeVisible();
 });
@@ -354,8 +392,8 @@ for (const name of ["desktop", "phone"] as const) {
       await expect(page.getByRole("combobox", { name: "Base permission" })).toBeVisible();
       await expectAccessible(page);
       await expectNoHorizontalOverflow(page);
-      await page.goto(`${auth.origin}/app/orgs`);
-      await expect(page.getByRole("list", { name: "Your organizations" })).toBeVisible();
+      await page.getByRole("button", { name: "Delete organization" }).click();
+      await expect(page.getByRole("dialog", { name: `Delete ${orgName}?` })).toBeVisible();
       await expectAccessible(page);
       await expectNoHorizontalOverflow(page);
     } finally {
