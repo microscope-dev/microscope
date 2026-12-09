@@ -316,10 +316,15 @@ test.describe("drawing any expression", () => {
       await page.goto(url.href);
       await page.getByRole("tab", { name: "Drawings" }).click();
       await expect(card(page, "m as nowhere").getByRole("alert")).toContainText("nowhere");
-      // A live renderer given the wrong inputs fails where it reads them.
+      // A live renderer given the wrong inputs fails where it reads them. It only runs on screen,
+      // and a picture landing above can push the card off and stop it, so scroll back each try.
       const misfit = card(page, "m.tick as mesh");
-      await misfit.scrollIntoViewIfNeeded();
-      await expect(misfit.getByRole("alert")).toContainText(/^mesh\.js:\d+:\d+: /u);
+      await expect(async () => {
+        await misfit.scrollIntoViewIfNeeded();
+        await expect(misfit.getByRole("alert")).toContainText(/^mesh\.js:\d+:\d+: /u, {
+          timeout: 1_000,
+        });
+      }).toPass();
       await expectAccessible(page);
     } finally {
       await app.stop();
