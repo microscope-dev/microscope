@@ -6,6 +6,7 @@
 mod extract;
 mod index;
 mod parse;
+mod shard;
 #[cfg(test)]
 mod tests;
 
