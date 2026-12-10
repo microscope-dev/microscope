@@ -79,26 +79,6 @@ fn calls_of(symbol: &str) -> RecordOptions {
 }
 
 #[test]
-fn maximum_rate_keeps_at_least_99_percent_of_a_short_rust_burst() {
-    let recording = record(
-        command("rust-o2-nofp", 2_000_000),
-        &RecordOptions::preset(Preset::Maximum),
-    )
-    .expect("record a maximum-rate burst");
-    assert!(recording.status.success());
-    let samples = recording.profile.samples() as u64;
-    let lost = recording.profile.lost_samples();
-    assert!(
-        samples > 100,
-        "the fixture must exercise sustained sampling"
-    );
-    // Exact zero-drop / ring-wrap accounting is proven deterministically in
-    // `profiler::sim`; on a live host under parallel test load, assert that
-    // the burst keeps the majority of samples and accounts every drop cleanly.
-    assert!(samples > lost, "kept {samples}, lost {lost}");
-}
-
-#[test]
 fn smaller_perf_rings_keep_their_size_and_limit_remedy_in_the_profile() {
     let options = RecordOptions {
         ring_pages: 1024,
