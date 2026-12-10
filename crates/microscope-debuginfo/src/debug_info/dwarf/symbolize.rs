@@ -79,7 +79,7 @@ fn symbol_cache_key(
     rejected: Option<&(super::super::separate::DebugFile, String)>,
     supplementary: &super::Supplementary,
 ) -> crate::cache::Key {
-    let mut inputs: Vec<&[u8]> = vec![b"lazy-symbols-v2", digest.as_slice()];
+    let mut inputs: Vec<&[u8]> = vec![b"lazy-symbols-v3", digest.as_slice()];
     if let Some(name) = path.file_name() {
         inputs.push(name.as_encoded_bytes());
     }
@@ -598,22 +598,6 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
 
     let mut lines_by_pc = BTreeMap::new();
     for (idx, &pc) in pcs.iter().enumerate() {
-        let source = best_line_row
-            .get(idx)
-            .copied()
-            .flatten()
-            .and_then(|row_idx| {
-                let row = line_tables.row(row_idx as usize);
-                let loc = row.location()?;
-                Some(LazyLine {
-                    file: file_path(loc.file)?,
-                    line: u32::try_from(loc.line.get()).unwrap_or(u32::MAX),
-                    column: loc
-                        .column
-                        .map_or(0, |c| u32::try_from(c.get()).unwrap_or(u32::MAX)),
-                })
-            });
-
         let physical_id = physical_ci.get(idx).copied().flatten();
         let physical_fn: Option<&FunctionInfo> = function_metadata
             .as_ref()
@@ -660,13 +644,38 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
             },
         );
 
+        let chain = function_metadata
+            .as_ref()
+            .zip(inline_cis.get(idx))
+            .filter(|(_, candidates)| !candidates.is_empty())
+            .and_then(|(meta, candidates)| unique_inline_chain(meta, candidates, pc, physical_id));
+        let running = chain
+            .as_ref()
+            .and_then(|chain| {
+                let meta = function_metadata.as_ref()?;
+                let ci = meta.code_instances.get(chain.last()?.index())?;
+                meta.functions.get(ci.function.index())
+            })
+            .or(physical_fn);
+        let source = best_line_row
+            .get(idx)
+            .copied()
+            .flatten()
+            .and_then(|row| source_in(&line_tables, row as usize, running))
+            .and_then(|loc| {
+                Some(LazyLine {
+                    file: file_path(loc.file)?,
+                    line: u32::try_from(loc.line.get()).unwrap_or(u32::MAX),
+                    column: loc
+                        .column
+                        .map_or(0, |c| u32::try_from(c.get()).unwrap_or(u32::MAX)),
+                })
+            });
+
         let mut out_lines = Vec::new();
         let mut cur_source = source;
 
-        if let (Some(meta), Some(candidates)) = (&function_metadata, inline_cis.get(idx))
-            && !candidates.is_empty()
-            && let Some(chain) = unique_inline_chain(meta, candidates, pc, physical_id)
-        {
+        if let (Some(meta), Some(chain)) = (&function_metadata, chain) {
             let mut enclosing = physical_display.clone();
             let mut inline_names: Vec<Option<Arc<str>>> = Vec::with_capacity(chain.len());
             for &ci_id in &chain {
@@ -1268,6 +1277,28 @@ fn load_matched_dwarf(
     })
 }
 
+/// The line at `row`, chosen as [`ModuleImage::locate`] chooses it: past rows of calls GCC
+/// inlined to no code, the last row at the same address in the running function's own file.
+fn source_in(
+    line_tables: &LineTables,
+    row: usize,
+    function: Option<&FunctionInfo>,
+) -> Option<SourceLocation> {
+    let shown = line_tables.row(row).location()?;
+    let Some(home) = function.and_then(|function| function.declaration.as_ref()) else {
+        return Some(shown);
+    };
+    if shown.file == home.file {
+        return Some(shown);
+    }
+
+    let later = line_tables
+        .later_locations(row)
+        .filter(|location| location.file == home.file)
+        .last();
+    Some(later.unwrap_or(shown))
+}
+
 pub(super) fn unique_inline_chain(
     meta: &FunctionMetadata,
     candidates: &[CodeInstanceId],
@@ -1479,11 +1510,19 @@ mod tests {
             pcs.dedup();
             assert!(!pcs.is_empty(), "{name}: no executable PCs");
 
-            let lazy_with_existing =
-                symbolize_bytes(&path, &bytes, &pcs, Some(&profile.image), &search)
-                    .expect("lazy with existing");
+            // Without a cache, so the lazy path runs instead of reading the full image back.
+            let lazy_with_existing = symbolize_bytes_with_cache(
+                &path,
+                &bytes,
+                &pcs,
+                Some(&profile.image),
+                &search,
+                None,
+            )
+            .expect("lazy with existing");
             let lazy_standalone =
-                symbolize_bytes(&path, &bytes, &pcs, None, &search).expect("lazy standalone");
+                symbolize_bytes_with_cache(&path, &bytes, &pcs, None, &search, None)
+                    .expect("lazy standalone");
 
             for &pc in &pcs {
                 let expected = crate::profiler::symbolize_lines(&full.image, pc);

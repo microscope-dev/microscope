@@ -469,6 +469,12 @@ impl LineTables {
         decode_row(&self.addresses, &self.rows, &self.extras, index)
     }
 
+    /// The locations of the rows after `row` at its address, in order.
+    pub fn later_locations(&self, row: usize) -> impl Iterator<Item = SourceLocation> + '_ {
+        let at = self.row(row).address;
+        later_locations(&self.addresses, &self.rows, &self.extras, Some((row, at)))
+    }
+
     #[cfg(test)]
     #[must_use]
     pub fn statement_rows(&self) -> Vec<StatementRow> {
@@ -651,6 +657,20 @@ pub(super) fn row_line(rows: &[LineRow], extras: &[LineExtra], index: usize) -> 
         .ok()
         .and_then(|found| extras.get(found));
     Some(extra.map_or_else(|| u64::from(WIDE_LINE), |extra| extra.line.get()))
+}
+
+fn later_locations<'a>(
+    addresses: &'a [RowAddress],
+    rows: &'a [LineRow],
+    extras: &'a [LineExtra],
+    after: Option<(usize, u64)>,
+) -> impl Iterator<Item = SourceLocation> + 'a {
+    let first = after.map_or(rows.len(), |(row, _)| row + 1);
+    let start = after.map(|(_, at)| at);
+    (first..rows.len())
+        .map(move |index| decode_row(addresses, rows, extras, index))
+        .take_while(move |row| Some(row.address) == start && !row.end_sequence)
+        .filter_map(|row| row.location())
 }
 
 #[expect(
@@ -1094,12 +1114,8 @@ impl<'a> LineView<'a> {
         address: ImageAddress,
     ) -> impl Iterator<Item = SourceLocation> + 'a {
         let range = self.range_containing(address);
-        let first = range.map_or(self.rows.len(), |range| range.row.get() as usize + 1);
-        let start = range.map(|range| range.start.get());
-        (first..self.rows.len())
-            .map(move |index| decode_row(self.addresses, self.rows, self.extras, index))
-            .take_while(move |row| Some(row.address) == start && !row.end_sequence)
-            .filter_map(|row| row.location())
+        let after = range.map(|range| (range.row.get() as usize, range.start.get()));
+        later_locations(self.addresses, self.rows, self.extras, after)
     }
 
     fn range_containing(self, address: ImageAddress) -> Option<&'a LineRange> {
