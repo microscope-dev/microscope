@@ -1821,6 +1821,10 @@ impl Leased {
 
         loop {
             let bytes = ((pages + 1) * cpus + (fewest + 1) * spare) * sys::page_size();
+            if let Some(lease) = lease::own(bytes) {
+                return Self { pages, lease };
+            }
+
             let wanted = match options.source {
                 _ if pages > floor => lease::Wanted::Try,
                 Source::Mappings => lease::Wanted::Beside,

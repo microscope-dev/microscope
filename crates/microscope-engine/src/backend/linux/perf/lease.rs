@@ -2,6 +2,7 @@
 //!
 //! Partitions `perf_event_mlock_kb` * online CPUs + `RLIMIT_MEMLOCK` across concurrent test
 //! processes so parallel perf tests do not fail with `EPERM` from exhausting the user's mlock limit.
+//! Rings that fit in a process's own `RLIMIT_MEMLOCK` need no share of that pool.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wanted {
@@ -24,12 +25,17 @@ mod imp {
     pub const fn take(_bytes: usize, _wanted: super::Wanted) -> Option<Lease> {
         Some(Lease)
     }
+
+    pub const fn own(_bytes: usize) -> Option<Lease> {
+        None
+    }
 }
 
 #[cfg(feature = "ring-lease")]
 mod imp {
     use std::fs::File;
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
 
@@ -48,6 +54,27 @@ mod imp {
     pub struct Lease {
         files: Option<Arc<Files>>,
         slots: Vec<usize>,
+        own: usize,
+    }
+
+    /// Bytes of this process's own `RLIMIT_MEMLOCK` that leases hold.
+    static OWN: AtomicUsize = AtomicUsize::new(0);
+
+    /// Takes `bytes` of this process's own locked-memory limit. The kernel charges rings past
+    /// the user's perf budget to that limit, so they map whatever other processes hold.
+    pub fn own(bytes: usize) -> Option<Lease> {
+        let (limit, _) =
+            nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_MEMLOCK).ok()?;
+        let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+        OWN.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+            held.checked_add(bytes).filter(|&total| total <= limit)
+        })
+        .ok()?;
+        Some(Lease {
+            files: None,
+            slots: Vec::new(),
+            own: bytes,
+        })
     }
 
     #[derive(Debug)]
@@ -88,6 +115,7 @@ mod imp {
         let nothing = || Lease {
             files: None,
             slots: Vec::new(),
+            own: 0,
         };
         let Some(pool) = pool else {
             return Some(nothing());
@@ -154,6 +182,7 @@ mod imp {
                     return Some(Lease {
                         files: Some(Arc::clone(&self.files)),
                         slots,
+                        own: 0,
                     });
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -222,6 +251,7 @@ mod imp {
 
     impl Drop for Lease {
         fn drop(&mut self) {
+            OWN.fetch_sub(self.own, Ordering::AcqRel);
             if let Some(files) = &self.files {
                 let_go(
                     &mut files.slots.lock().unwrap_or_else(PoisonError::into_inner),
@@ -296,6 +326,26 @@ mod imp {
         }
 
         const NONE: Duration = Duration::ZERO;
+
+        #[test]
+        fn a_process_holds_no_more_than_its_own_limit() {
+            let (limit, _) =
+                nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_MEMLOCK)
+                    .expect("the limit");
+            let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+            let half = own(limit / 2).expect("half the limit");
+            let rest = own(limit - limit / 2).expect("the other half");
+            assert!(own(1).is_none(), "the limit is held");
+
+            drop(rest);
+            assert!(
+                own(limit - limit / 2 + 1).is_none(),
+                "only the other half is free"
+            );
+            let again = own(limit - limit / 2).expect("the other half again");
+            drop((half, again));
+            assert!(own(limit).is_some(), "all of it");
+        }
 
         #[test]
         fn leases_never_hold_more_than_the_pool() {
@@ -448,4 +498,4 @@ mod imp {
     }
 }
 
-pub use imp::{Lease, take};
+pub use imp::{Lease, own, take};
