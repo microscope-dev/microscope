@@ -652,8 +652,8 @@ fn release_held_after_exit(
 fn a_program_that_exits_before_its_instrumentation_is_read_is_reported() {
     let scratch = support::ScratchDir::new("cli-probes-unread");
     let python = cpython("3.14");
-    let held = fs::canonicalize(&python).expect("the interpreter");
-    let held = held.file_name().expect("its name").to_string_lossy();
+    // Microscope reads a module's probes only once it lets this hold go.
+    let held = "libmicroscope_probes_c.so.read";
     let mut program = Command::new(&python);
     program
         .args([
@@ -666,13 +666,13 @@ fn a_program_that_exits_before_its_instrumentation_is_read_is_reported() {
             "MICROSCOPE_PROBES_LIBRARY",
             fixture("build/test-programs/libmicroscope_probes_c.so"),
         );
-    let (child, mut output) = record_held(&scratch, &held, &program);
+    let (child, mut output) = record_held(&scratch, held, &program);
     let pid: u32 = next_line(&mut output)
         .strip_prefix("PID ")
         .and_then(|pid| pid.parse().ok())
         .expect("the program's pid");
 
-    let (stderr, report) = release_held_after_exit(&scratch, &held, pid, child);
+    let (stderr, report) = release_held_after_exit(&scratch, held, pid, child);
     let said = format!("pid {pid} exited before microscope read its instrumentation");
     assert!(stderr.contains(&said), "{stderr}");
     assert!(report.contains(&said), "{report}");

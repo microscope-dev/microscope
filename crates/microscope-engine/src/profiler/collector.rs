@@ -218,6 +218,8 @@ impl Collector {
         }
 
         for found in found {
+            #[cfg(debug_assertions)]
+            super::record::test_hold(std::path::Path::new(&*found.path), ".read");
             self.adopt(processor, &found);
         }
 

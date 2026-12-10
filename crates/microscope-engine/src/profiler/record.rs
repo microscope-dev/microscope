@@ -2148,7 +2148,7 @@ impl Processor {
         let began = self.own_cpu();
         let id = image_of(&self.images, image).id;
         #[cfg(debug_assertions)]
-        hold_load(&path);
+        test_hold(&path, "");
         let setup_cpu = self.own_cpu().saturating_sub(began);
         let pool_before = crate::pool::cpu();
         let after_collection = self.debug_loading == DebugLoading::AfterCollection;
@@ -4087,21 +4087,22 @@ pub use crate::backend::perf::sys::{process_cpu, thread_cpu};
 #[cfg(debug_assertions)]
 const HOLD_LOADS: &str = "MICROSCOPE_TEST_HOLD_LOADS";
 
+/// Waits while a test's `{name}{step}.hold` file exists, after writing `{name}{step}.held`.
 #[cfg(debug_assertions)]
-fn hold_load(path: &std::path::Path) {
+pub(super) fn test_hold(path: &std::path::Path, step: &str) {
     let (Some(directory), Some(name)) = (std::env::var_os(HOLD_LOADS), path.file_name()) else {
         return;
     };
 
     let directory = std::path::Path::new(&directory);
     let name = name.to_string_lossy();
-    let hold = directory.join(format!("{name}.hold"));
+    let hold = directory.join(format!("{name}{step}.hold"));
     if !hold.exists() {
         return;
     }
 
-    record!("record: the test holds the load of {}", path.display());
-    let _ = std::fs::write(directory.join(format!("{name}.held")), b"");
+    record!("record: the test holds {}{step}", path.display());
+    let _ = std::fs::write(directory.join(format!("{name}{step}.held")), b"");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while hold.exists() && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(1));
