@@ -439,20 +439,28 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
     history: context.history,
   });
 
+  const ask = createMemo(() => {
+    const now = context.at();
+    const name = renderer();
+    return now !== null && name !== null
+      ? { now, name, path: props.card.path, theme: themeVersion() }
+      : null;
+  });
+  let asked: ReturnType<typeof ask> = null;
+
   // Asks the server for the inputs, then the sandbox for the drawing, whenever the stop, the
-  // renderer, the views, or the theme change while the card is on screen.
+  // renderer, the views, or the theme change while the card is on screen. A card that scrolls
+  // away keeps the drawing it already asked for.
   createEffect(
     () => {
-      const now = context.at();
-      const name = renderer();
-      return now !== null && name !== null && visible()
-        ? { now, name, path: props.card.path, theme: themeVersion() }
-        : null;
+      const wanted = ask();
+      return visible() || wanted === asked ? wanted : null;
     },
     (wanted) => {
       if (wanted === null) {
         return;
       }
+      asked = wanted;
       const { now, name, path } = wanted;
       let gone = false;
       const run = async () => {

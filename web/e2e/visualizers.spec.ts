@@ -245,15 +245,15 @@ test.describe("live drawings", () => {
     try {
       const board = card(page, "skeleton");
       const canvas = liveCanvas(board);
-      // Cards above may grow as they draw or fail and push this one off screen again.
+      // Cards above may grow as they draw or fail and push this one away, even mid-hover.
       await expect(async () => {
         await board.scrollIntoViewIfNeeded();
         await expect(board.getByText("7 bones · zoom 1.00")).toBeVisible({ timeout: 1_000 });
+        await expect(canvas).toHaveAttribute("data-stop", /\d+/u, { timeout: 1_000 });
+        const [x, y] = await centre(canvas);
+        await page.mouse.move(x, y);
+        await expect(board.getByRole("tooltip")).toHaveText("hips: (0, 0)", { timeout: 1_000 });
       }).toPass();
-      await expect(canvas).toHaveAttribute("data-stop", /\d+/u);
-      const [x, y] = await centre(canvas);
-      await page.mouse.move(x, y);
-      await expect(board.getByRole("tooltip")).toHaveText("hips: (0, 0)");
       await page.mouse.down();
       await page.mouse.up();
       await expect(board.getByRole("region", { name: "Part skeleton.bones[0]" })).toBeVisible();
