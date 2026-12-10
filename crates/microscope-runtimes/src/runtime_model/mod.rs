@@ -585,6 +585,9 @@ pub enum TaskContext {
         frames: Arc<[InterpretedFrame]>,
         end: Option<Arc<str>>,
     },
+
+    /// The task has finished, so it has no stack.
+    Ended(Arc<str>),
 }
 
 /// Directive returned by [`RuntimeModel::cross`] when the unwinder reaches a

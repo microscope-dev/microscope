@@ -1110,7 +1110,9 @@ impl<P: InspectionOps> Controller<P> {
                 reader,
             },
             Ok(None) => return Ok(None),
-            Err(reason) => return Err(Error::TaskUnavailable { task, reason }),
+            Ok(Some(TaskContext::Ended(reason))) | Err(reason) => {
+                return Err(Error::TaskUnavailable { task, reason });
+            }
         };
 
         Ok(Some(StackRoot {

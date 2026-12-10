@@ -643,10 +643,13 @@ impl RuntimeModel for TokioRuntime {
                 Err(format!("the thread running task {} is unknown", task.number).into())
             }
             (TaskState::Unknown(reason), _) => Err(reason),
-            _ => {
-                let (future, ty) = self.future(stop, VirtualAddress::new(found.locator))?;
-                Ok(Some(TaskContext::Suspended { future, ty }))
-            }
+            (TaskState::Exited, _) => Ok(Some(TaskContext::Ended("the task has finished".into()))),
+            _ => match self.stage(stop, VirtualAddress::new(found.locator))? {
+                future::Stage::Running { future, ty } => {
+                    Ok(Some(TaskContext::Suspended { future, ty }))
+                }
+                future::Stage::Ended(why) => Ok(Some(TaskContext::Ended(why.into()))),
+            },
         }
     }
 

@@ -94,12 +94,32 @@ pub(super) fn frame_path(frame: &crate::StackFrame) -> Option<String> {
     (own.starts_with("{closure#") && own.ends_with('}')).then(|| format!("{within}::{own}"))
 }
 
+pub(super) enum Stage {
+    Running {
+        future: VirtualAddress,
+        ty: TypeReference,
+    },
+
+    Ended(&'static str),
+}
+
 impl TokioRuntime {
     pub(super) fn future(
         &self,
         stop: &dyn RuntimeStop,
         header: VirtualAddress,
     ) -> Result<(VirtualAddress, TypeReference), Arc<str>> {
+        match self.stage(stop, header)? {
+            Stage::Running { future, ty } => Ok((future, ty)),
+            Stage::Ended(why) => Err(why.into()),
+        }
+    }
+
+    pub(super) fn stage(
+        &self,
+        stop: &dyn RuntimeStop,
+        header: VirtualAddress,
+    ) -> Result<Stage, Arc<str>> {
         let tasks = self.task_layout()?;
         let unreadable = || Arc::<str>::from(format!("the task at {header:#x} is unreadable"));
 
@@ -119,11 +139,14 @@ impl TokioRuntime {
 
         let stage = header.wrapping_add(layout.stage);
         let variant = layout.stages.active(stop, stage)?;
-        match &*variant.name {
-            "Running" => Ok((stage.wrapping_add(layout.future), layout.ty)),
-            "Finished" => Err("the task has finished, and holds its output".into()),
-            _ => Err("the task's output has been taken".into()),
-        }
+        Ok(match &*variant.name {
+            "Running" => Stage::Running {
+                future: stage.wrapping_add(layout.future),
+                ty: layout.ty,
+            },
+            "Finished" => Stage::Ended("the task has finished, and holds its output"),
+            _ => Stage::Ended("the task's output has been taken"),
+        })
     }
 
     pub(super) fn entry(

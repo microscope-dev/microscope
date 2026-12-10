@@ -707,6 +707,35 @@ fn a_thread_runs_the_task_its_context_names() {
 }
 
 #[test]
+fn a_task_that_has_completed_has_ended() {
+    let mut world = World::new(&[]);
+    let runtime = world.runtime(
+        Flavor::MultiThread,
+        3,
+        &[vec![(10, COMPLETE)], vec![(11, COMPLETE | CANCELLED)]],
+    );
+    world.thread(1, Some(&runtime), true, None);
+
+    for number in [10, 11] {
+        let context = world
+            .model
+            .task_context(
+                &world.memory,
+                TaskRef {
+                    number,
+                    locator: None,
+                },
+            )
+            .expect("read")
+            .expect("a task");
+        assert!(
+            matches!(context, super::TaskContext::Ended(_)),
+            "{context:?}"
+        );
+    }
+}
+
+#[test]
 fn a_threads_current_task_is_its_contexts_whatever_its_list_says() {
     let mut world = World::new(&[]);
     let runtime = world.runtime(

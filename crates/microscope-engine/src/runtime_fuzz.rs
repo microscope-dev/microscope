@@ -1119,7 +1119,10 @@ fn context_of(fixture: &Fixture, stop: &Stop<'_>, context: &TaskContext) {
             );
             debug_assert!(chosen.frames.len() <= futures::MAX_DEPTH);
         }
-        TaskContext::OnThread(_) | TaskContext::Saved { .. } | TaskContext::Interpreted { .. } => {}
+        TaskContext::OnThread(_)
+        | TaskContext::Saved { .. }
+        | TaskContext::Interpreted { .. }
+        | TaskContext::Ended(_) => {}
     }
 }
 

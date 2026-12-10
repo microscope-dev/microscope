@@ -1325,7 +1325,10 @@ impl LiveRuntime<'_> {
         let first = context().map_err(|error| error.to_string())?;
 
         let frames = match &first {
-            None | Some(runtime_model::TaskContext::OnThread(_)) => return Ok(None),
+            None
+            | Some(
+                runtime_model::TaskContext::OnThread(_) | runtime_model::TaskContext::Ended(_),
+            ) => return Ok(None),
             Some(runtime_model::TaskContext::Saved {
                 registers,
                 after_call,
