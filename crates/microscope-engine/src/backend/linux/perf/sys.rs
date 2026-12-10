@@ -503,6 +503,14 @@ impl Ring {
         &self.fd
     }
 
+    #[cfg(test)]
+    pub fn size(&self) -> usize {
+        self.memory
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .size
+    }
+
     pub fn drain(&self, out: &mut Vec<u8>) -> usize {
         self.memory
             .lock()

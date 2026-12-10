@@ -875,15 +875,18 @@ fn min_pages(stack_bytes: u32) -> usize {
 impl Events {
     pub fn open(pid: u32, options: &EventOptions) -> Result<Self, OpenError> {
         let cpus = affinity_cpus(pid).map_err(OpenError::Cpus)?;
-        let leased = Leased::take(options, cpus.len());
-        Self::open_leased(pid, options, leased, cpus)
+        let leased = Leased::take(options, cpus.len(), 0);
+        let full = cpus.len();
+        Self::open_leased(pid, options, leased, cpus, full)
     }
 
+    /// Opens a ring on each of `cpus`; only the first `full` get the leased pages.
     fn open_leased(
         pid: u32,
         options: &EventOptions,
         leased: Leased,
         cpus: Vec<u32>,
+        full: usize,
     ) -> Result<Self, OpenError> {
         let start = sys::flag::DISABLED | sys::flag::ENABLE_ON_EXEC;
         let pid = i32::try_from(pid).map_err(|_| OpenError::Cpus(std::io::Error::other("pid")))?;
@@ -894,7 +897,7 @@ impl Events {
             pages,
             lease,
             ..
-        } = open_rings_with_precision(base_attr, pid, &cpus, options, leased)?;
+        } = open_rings_with_precision(base_attr, pid, &cpus, full, options, leased)?;
         let sideband = match sideband_attr(options, start, true) {
             Some(attr) => into_rings(&attr, pid, &cpus, &rings)?,
             None => Vec::new(),
@@ -1072,8 +1075,15 @@ impl Events {
                 let thread = i32::try_from(tid).unwrap_or(i32::MAX);
 
                 let Some(events) = owner.as_mut() else {
-                    let leased = Leased::take(options, cpus.len());
-                    match open_rings_with_precision(base_attr, thread, cpus, options, leased) {
+                    let leased = Leased::take(options, cpus.len(), 0);
+                    match open_rings_with_precision(
+                        base_attr,
+                        thread,
+                        cpus,
+                        cpus.len(),
+                        options,
+                        leased,
+                    ) {
                         Ok(OpenedRings {
                             attr: negotiated,
                             precision: primary_precision,
@@ -1798,7 +1808,8 @@ struct Leased {
 }
 
 impl Leased {
-    fn take(options: &EventOptions, cpus: usize) -> Self {
+    /// Leases `pages` per CPU for `cpus` CPUs, and the fewest pages for `spare` more.
+    fn take(options: &EventOptions, cpus: usize, spare: usize) -> Self {
         let fewest = min_pages(options.stack_bytes);
         let requested = options.ring_pages.next_power_of_two().max(fewest);
         let mut pages =
@@ -1809,7 +1820,7 @@ impl Leased {
         };
 
         loop {
-            let bytes = (pages + 1) * sys::page_size() * cpus;
+            let bytes = ((pages + 1) * cpus + (fewest + 1) * spare) * sys::page_size();
             let wanted = match options.source {
                 _ if pages > floor => lease::Wanted::Try,
                 Source::Mappings => lease::Wanted::Beside,
@@ -1836,9 +1847,15 @@ fn open_rings_with_precision(
     base_attr: sys::Attr,
     pid: i32,
     cpus: &[u32],
+    full: usize,
     options: &EventOptions,
     leased: Leased,
 ) -> Result<OpenedRings, OpenError> {
+    assert!(
+        full >= 1 && full <= cpus.len(),
+        "{full} of {} CPUs",
+        cpus.len()
+    );
     let candidates = precision::probe_candidates(base_attr, pid, cpus.first().copied());
     let mut leased = Some(leased);
     let last_index = candidates.len().saturating_sub(1);
@@ -1849,8 +1866,8 @@ fn open_rings_with_precision(
         let Leased { mut pages, lease } = current_lease;
         let fewest = min_pages(options.stack_bytes);
         let mut attr = candidate;
-        attr.wakeup_watermark = u32::try_from(pages * sys::page_size() / 4).unwrap_or(u32::MAX);
-        let fds = match open_each(&attr, pid, cpus) {
+        attr.wakeup_watermark = watermark(pages);
+        let fds = match open_tiered(&attr, pid, cpus, full, fewest) {
             Ok(fds) => fds,
             Err(OpenError::Event { error, .. })
                 if idx < last_index && precision::is_fallback_error(&error) =>
@@ -1862,14 +1879,15 @@ fn open_rings_with_precision(
         };
         let mut current_fds = Some(fds);
         loop {
-            attr.wakeup_watermark = u32::try_from(pages * sys::page_size() / 4).unwrap_or(u32::MAX);
+            attr.wakeup_watermark = watermark(pages);
             let fds = match current_fds.take() {
                 Some(fds) => fds,
-                None => open_each(&attr, pid, cpus)?,
+                None => open_tiered(&attr, pid, cpus, full, fewest)?,
             };
             let mapped: std::io::Result<Vec<sys::Ring>> = fds
                 .into_iter()
-                .map(|fd| sys::Ring::map(fd, pages))
+                .enumerate()
+                .map(|(at, fd)| sys::Ring::map(fd, if at < full { pages } else { fewest }))
                 .collect();
             match mapped {
                 Ok(rings) => {
@@ -1980,6 +1998,28 @@ fn raise_descriptor_limit() {
     if let Ok((_, hard)) = getrlimit(Resource::RLIMIT_NOFILE) {
         let _ = setrlimit(Resource::RLIMIT_NOFILE, hard, hard);
     }
+}
+
+fn watermark(pages: usize) -> u32 {
+    u32::try_from(pages * sys::page_size() / 4).unwrap_or(u32::MAX)
+}
+
+/// Opens the first `full` of `cpus` with `attr`, and the rest to wake at `fewest` pages' watermark.
+fn open_tiered(
+    attr: &sys::Attr,
+    pid: i32,
+    cpus: &[u32],
+    full: usize,
+    fewest: usize,
+) -> Result<Vec<OwnedFd>, OpenError> {
+    let (wide, spare) = cpus.split_at(full);
+    let mut fds = open_each(attr, pid, wide)?;
+    if !spare.is_empty() {
+        let mut small = *attr;
+        small.wakeup_watermark = watermark(fewest);
+        fds.extend(open_each(&small, pid, spare)?);
+    }
+    Ok(fds)
 }
 
 fn open_each(attr: &sys::Attr, pid: i32, cpus: &[u32]) -> Result<Vec<OwnedFd>, OpenError> {
@@ -2384,9 +2424,17 @@ pub fn launch(
     }
     // Keep rings across all CPUs available to microscope so a target that widens
     // its own affinity later (e.g. a runtime or nested taskset) never silently
-    // loses samples.
-    let cpus = affinity_cpus(0).map_err(|error| LaunchError::Events(OpenError::Cpus(error)))?;
-    let leased = Leased::take(options, cpus.len());
+    // loses samples. Only the CPUs it is pinned to get full rings: the rest
+    // fit in the mlock budget, and what they drop is counted.
+    let mut cpus = affinity_cpus(0).map_err(|error| LaunchError::Events(OpenError::Cpus(error)))?;
+    let pinned = launch.cpus.as_ref().map_or(0, |pinned| {
+        cpus.sort_by_key(|cpu| !pinned.as_slice().contains(cpu));
+        cpus.iter()
+            .take_while(|cpu| pinned.as_slice().contains(cpu))
+            .count()
+    });
+    let full = if pinned == 0 { cpus.len() } else { pinned };
+    let leased = Leased::take(options, full, cpus.len() - full);
     let (pid_read, pid_write) = pipe()?;
     let (go_read, go_write) = pipe()?;
     gate(&mut command, [&pid_write, &go_read, &go_write], launch);
@@ -2447,7 +2495,7 @@ pub fn launch(
         }
     };
 
-    let events = match Events::open_leased(pid, options, leased, cpus) {
+    let events = match Events::open_leased(pid, options, leased, cpus, full) {
         Ok(events) => events,
         Err(error) => {
             record!("perf launch: closing {pid}'s gate unopened: {error}");
@@ -3414,6 +3462,41 @@ mod tests {
             assert!(status.success(), "{status}");
         });
         handle.join().expect("pinned thread");
+    }
+
+    #[test]
+    fn a_target_pinned_with_cpu_gets_full_rings_only_on_its_cpus() {
+        let online = online_cpus().expect("online CPUs");
+        let options = EventOptions {
+            source: Source::Clock {
+                period: Duration::from_millis(1),
+            },
+            extra_sources: Vec::new(),
+            stack_bytes: 512,
+            kernel: false,
+            ring_pages: 128,
+            switches: false,
+        };
+        let launch_options = LaunchOptions {
+            cpus: Some(CpuList::parse(&online[0].to_string()).expect("a CPU list")),
+            ..LaunchOptions::default()
+        };
+        let launched = launch(Command::new("true"), &options, &launch_options, |_, _| {
+            Ok(())
+        })
+        .expect("launch pinned target");
+
+        // The rest keep a ring for a target that widens its own affinity.
+        let fewest = min_pages(options.stack_bytes) * sys::page_size();
+        let sizes: Vec<usize> = launched.events.rings.iter().map(sys::Ring::size).collect();
+        assert_eq!(sizes.len(), online.len());
+        assert!(sizes[0] >= fewest, "{sizes:?}");
+        assert!(sizes[1..].iter().all(|&size| size == fewest), "{sizes:?}");
+        assert_eq!(launched.events.pages() * sys::page_size(), sizes[0]);
+
+        launched.gate.open().expect("open gate");
+        let status = launched.exit.join().expect("join").expect("wait");
+        assert!(status.success(), "{status}");
     }
 
     #[test]
