@@ -243,6 +243,17 @@ fn within(range: AddressRange<ImageAddress>, jitted: &[Jitted]) -> BTreeMap<u64,
     functions
 }
 
+/// The role of code a perf map names: V8's JavaScript, which `--perf-basic-prof` marks `JS:`,
+/// runs in the runtime.
+#[must_use]
+pub fn role(name: &str) -> CodeRole {
+    if name.starts_with("JS:") {
+        CodeRole::Interpreter
+    } else {
+        CodeRole::Ordinary
+    }
+}
+
 fn symbols(functions: &BTreeMap<u64, &Jitted>) -> Vec<SymbolInfo> {
     functions
         .values()
@@ -264,11 +275,7 @@ fn symbols(functions: &BTreeMap<u64, &Jitted>) -> Vec<SymbolInfo> {
                     provenance: SymbolExtentProvenance::Declared,
                 }),
                 storage: None,
-                role: if function.entry.name.starts_with("JS:") {
-                    CodeRole::Interpreter
-                } else {
-                    CodeRole::Ordinary
-                },
+                role: role(&function.entry.name),
             }
         })
         .collect()

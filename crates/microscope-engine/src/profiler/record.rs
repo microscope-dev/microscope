@@ -3951,6 +3951,7 @@ impl Processor {
                 None => (None, 0),
             };
             let function = function.to_owned();
+            let role = role_number(crate::debug_info::perf_map::role(&function));
             self.builder.symbolize(
                 frame,
                 NONE,
@@ -3960,7 +3961,7 @@ impl Processor {
                     line,
                     column: 0,
                     declared: None,
-                    role: 0,
+                    role,
                 }],
             );
         }
@@ -4770,27 +4771,7 @@ mod tests {
         std::fs::write(&path, format!("{start:x} 10 a\n")).expect("write the map");
         let _removed = Removed(path.clone());
 
-        let sample = |address: u64, time: u64| {
-            let mut body = Vec::new();
-            for word in [
-                1,
-                u64::from(own) | (u64::from(own) << 32),
-                time,
-                3,
-                1_000,
-                1,
-            ] {
-                body.extend_from_slice(&word.to_le_bytes());
-            }
-            for word in [address, 0, 0] {
-                body.extend_from_slice(&word.to_le_bytes());
-            }
-            let mut record = 9_u32.to_le_bytes().to_vec();
-            record.extend_from_slice(&0_u16.to_le_bytes());
-            record.extend_from_slice(&u16::try_from(8 + body.len()).expect("small").to_le_bytes());
-            record.extend_from_slice(&body);
-            record
-        };
+        let sample = |address: u64, time: u64| sample_record(own, address, time);
 
         let mut processor = Processor::new(DebugFileSearch::default(), 64);
         let now = super::super::session::monotonic();
@@ -4830,6 +4811,86 @@ mod tests {
             .map(|stack| stack.functions.first().cloned())
             .collect();
         assert_eq!(leaves, [Some("a".to_owned()), Some("b".to_owned())]);
+    }
+
+    #[test]
+    fn code_named_from_a_perf_map_after_the_run_keeps_its_role() {
+        #[repr(align(64))]
+        struct Code([u8; 128]);
+        static CODE: Code = Code([0xcc; 128]);
+        struct Removed(String);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+
+        let own = std::process::id();
+        let (pid, tid) = (Pid::new(own), Tid::new(own));
+        let start = CODE.0.as_ptr() as u64;
+        let path = format!("/tmp/perf-{own}.map");
+        let map = format!("{start:x} 10 a\n{:x} 40 JS:^spin busy.js:1:1\n", start + 64);
+        std::fs::write(&path, map).expect("write the map");
+        let _removed = Removed(path);
+
+        // Only the first half's mapping is recorded, as when V8 runs new code before its mmap
+        // is read, so the second half is named from the map only once the run is over.
+        let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        let now = super::super::session::monotonic();
+        processor.process(decode::Record::Fork {
+            pid,
+            ppid: Pid::new(1),
+            tid,
+            ptid: Tid::new(1),
+            time: now,
+        });
+        let anonymous = perf::Mapped {
+            start,
+            end: start + 64,
+            file_offset: 0,
+            inode: 0,
+            executable: true,
+            writable: false,
+            path: b"//anon".to_vec(),
+        };
+        let mut records = mmap_record(own, &anonymous, now + 1);
+        records.extend(sample_record(own, start + 8, now + 2));
+        records.extend(sample_record(own, start + 72, now + 3));
+        processor.ingest(&records, None);
+
+        let profile = super::super::Profile::from_capture(processor.finish());
+        let keys = profile.keys(super::super::Granularity::Function);
+        let roles: Vec<(String, CodeRole)> = (0..u32::try_from(keys.count()).expect("keys"))
+            .filter(|&key| keys.name(key).starts_with("JS:"))
+            .map(|key| (keys.name(key), keys.role(key)))
+            .collect();
+        assert_eq!(
+            roles,
+            [("JS:^spin busy.js:1:1".to_owned(), CodeRole::Interpreter)]
+        );
+    }
+
+    /// A perf sample record of one frame at `address`.
+    fn sample_record(pid: u32, address: u64, time: u64) -> Vec<u8> {
+        let mut body = Vec::new();
+        for word in [
+            1,
+            u64::from(pid) | (u64::from(pid) << 32),
+            time,
+            3,
+            1_000,
+            1,
+        ] {
+            body.extend_from_slice(&word.to_le_bytes());
+        }
+        for word in [address, 0, 0] {
+            body.extend_from_slice(&word.to_le_bytes());
+        }
+        let mut record = 9_u32.to_le_bytes().to_vec();
+        record.extend_from_slice(&0_u16.to_le_bytes());
+        record.extend_from_slice(&u16::try_from(8 + body.len()).expect("small").to_le_bytes());
+        record.extend_from_slice(&body);
+        record
     }
 
     fn mmap_record(pid: u32, mapped: &perf::Mapped, time: u64) -> Vec<u8> {
