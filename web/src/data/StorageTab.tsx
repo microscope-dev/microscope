@@ -50,21 +50,33 @@ function RetentionField(props: {
   );
 }
 
+/** Detail and summary retention, which are the same for every organization. */
+function FixedRetention(props: { data: Storage }) {
+  return (
+    <>
+      <div class={styles.fact}>
+        <dt>Full detail</dt>
+        <dd>{props.data.detailDays} days</dd>
+      </div>
+      <div class={styles.fact}>
+        <dt>Summaries</dt>
+        <dd>{props.data.sumsMonths} months</dd>
+      </div>
+    </>
+  );
+}
+
 function Retention(props: {
   owner: Owner;
   data: Storage;
   onSaved: (next: Storage) => void;
   onRefused: () => Promise<void>;
 }) {
-  const [detail, setDetail] = createSignal(untrack(() => String(props.data.detailDays)));
-  const [sums, setSums] = createSignal(untrack(() => String(props.data.sumsMonths)));
   const [sessions, setSessions] = createSignal(untrack(() => String(props.data.sessionDays)));
   const saved = useSavedFlash();
   const save = useDataAction(props.onRefused, async () => {
     saved.clear();
     const next = await updateStorage(props.owner, {
-      detailDays: wholeIn("Detail retention", detail(), 1, 365),
-      sumsMonths: wholeIn("Summary retention", sums(), 1, 60),
       sessionDays: wholeIn("Session retention", sessions(), 1, 365),
     });
     props.onSaved(next);
@@ -74,22 +86,16 @@ function Retention(props: {
   return (
     <Section title="Retention">
       <p class={styles.muted}>
-        Full detail is kept for a short time; per-minute summaries last much longer. Sessions keep
-        their data until they expire, unless someone pins them.
+        Full detail is kept for a short time; per-minute summaries last much longer. Both are the
+        same for every organization. Sessions keep their data until they expire, unless someone pins
+        them.
       </p>
       <Show
         when={props.data.isOwner}
         fallback={
           <>
             <dl class={styles.facts} aria-label="Retention">
-              <div class={styles.fact}>
-                <dt>Full detail</dt>
-                <dd>{props.data.detailDays} days</dd>
-              </div>
-              <div class={styles.fact}>
-                <dt>Summaries</dt>
-                <dd>{props.data.sumsMonths} months</dd>
-              </div>
+              <FixedRetention data={props.data} />
               <div class={styles.fact}>
                 <dt>Sessions</dt>
                 <dd>{props.data.sessionDays} days</dd>
@@ -107,21 +113,8 @@ function Retention(props: {
             void save.start();
           }}
         >
-          <dl class={styles.facts}>
-            <RetentionField
-              label="Full detail (days)"
-              min={1}
-              max={365}
-              value={detail()}
-              onInput={setDetail}
-            />
-            <RetentionField
-              label="Summaries (months)"
-              min={1}
-              max={60}
-              value={sums()}
-              onInput={setSums}
-            />
+          <dl class={styles.facts} aria-label="Retention">
+            <FixedRetention data={props.data} />
             <RetentionField
               label="Sessions (days)"
               min={1}

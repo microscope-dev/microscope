@@ -217,20 +217,18 @@ export async function cloudApp(
       "127.0.0.1:0",
       "--insecure-fast-password-hashing",
       // Each worker runs a few of these against one Postgres, which allows 100 connections.
-      // With one LISTEN and one compactor connection, an instance holds at most six.
+      // With its LISTEN connection, an instance holds at most five.
       "--database-min-connections",
       "0",
       "--database-max-connections",
       "4",
-      "--compactor-workers",
-      "1",
       "--public-url",
       `${origin}/app/`,
       "--agent-token-keys",
       `1:${randomBytes(32).toString("base64url")}`,
       ...roomyLimits(options.args ?? []),
       ...(options.args ?? []),
-      // The dev object store from services' compose.yaml, for uploaded captures.
+      // The dev object store from services' compose.yaml, for write-ahead batches and captures.
       "--storage-bucket",
       process.env.STORAGE_BUCKET ?? "dev",
       "--storage-endpoint",
@@ -240,6 +238,13 @@ export async function cloudApp(
       "--storage-secret-key",
       process.env.STORAGE_SECRET_KEY ?? "microscope-dev-secret",
       "--storage-allow-http",
+      // The dev ClickHouse from services' compose.yaml, which holds recorded data.
+      "--clickhouse-url",
+      process.env.CLICKHOUSE_URL ?? "http://127.0.0.1:8123",
+      "--clickhouse-writer-password",
+      process.env.CLICKHOUSE_WRITER_PASSWORD ?? "microscope-dev",
+      "--clickhouse-reader-password",
+      process.env.CLICKHOUSE_READER_PASSWORD ?? "microscope-dev",
     ],
     { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, RUST_LOG: "info" } },
   );

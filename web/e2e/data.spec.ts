@@ -377,38 +377,46 @@ test("privacy: the preview redacts live, a bad regex is explained, rules save", 
   await expect(sanitized).toHaveText("cust_1 and cust_2");
 });
 
-test("storage: retention saves, and out-of-range values are refused", async ({ page, auth }) => {
+test("storage: session retention saves, and detail and summaries are fixed", async ({
+  page,
+  auth,
+}) => {
   const { org } = await orgWithProject(page, auth);
   await page.goto(dataPage(auth, org, "storage"));
-  const detail = page.getByLabel("Full detail (days)");
-  // Not the default, so a save that changed nothing cannot pass.
-  await expect(detail).not.toHaveValue("21");
+  const retention = page.getByRole("region", { name: "Retention" });
+  await expect(retention.getByText("7 days")).toBeVisible();
+  await expect(retention.getByText("13 months")).toBeVisible();
+  await expect(page.getByLabel("Full detail (days)")).toHaveCount(0);
   await expect(page.getByRole("meter", { name: "Pinned storage used" })).toBeVisible();
 
-  await detail.fill("21");
-  await page.getByLabel("Summaries (months)").fill("6");
+  const sessions = page.getByLabel("Sessions (days)");
+  // Not the default, so a save that changed nothing cannot pass.
+  await expect(sessions).not.toHaveValue("21");
+  await sessions.fill("21");
   await page.getByRole("button", { name: "Save retention" }).click();
-  await expect(page.getByRole("region", { name: "Retention" }).getByRole("status")).toHaveText(
-    "Saved",
-  );
+  await expect(retention.getByRole("status")).toHaveText("Saved");
   await page.reload();
-  await expect(detail).toHaveValue("21");
-  await expect(page.getByLabel("Summaries (months)")).toHaveValue("6");
+  await expect(sessions).toHaveValue("21");
 
-  await detail.fill("400");
+  await sessions.fill("400");
   await page.getByRole("button", { name: "Save retention" }).click();
   await expect(
     page
       .getByRole("alert")
-      .filter({ hasText: "Detail retention must be a whole number from 1 to 365." }),
+      .filter({ hasText: "Session retention must be a whole number from 1 to 365." }),
   ).toBeVisible();
-  // services refuses it too, for anyone who skips the page.
-  const refused = await page.request.patch(`${auth.origin}/api/data/storage`, {
-    data: { orgId: org, detailDays: 400 },
-  });
-  expect(refused.status()).toBe(400);
+  // services refuses it too, and refuses any change to detail retention.
+  for (const data of [
+    { orgId: org, sessionDays: 400 },
+    { orgId: org, detailDays: 21 },
+  ]) {
+    const refused = await page.request.patch(`${auth.origin}/api/data/storage`, { data });
+    expect(refused.status(), JSON.stringify(data)).toBeGreaterThanOrEqual(400);
+    expect(refused.status(), JSON.stringify(data)).toBeLessThan(500);
+  }
   await page.reload();
-  await expect(detail).toHaveValue("21");
+  await expect(sessions).toHaveValue("21");
+  await expect(retention.getByText("7 days")).toBeVisible();
 });
 
 test("symbols: make a CI upload token, see it once, revoke it", async ({ page, auth }) => {
@@ -496,7 +504,7 @@ test("personal workspace has projects master-detail and personal settings", asyn
   ).toContainText(pattern);
   await page.goto(`${auth.origin}/app/projects/personal/settings`);
   await page.getByRole("tab", { name: "Storage" }).click();
-  await expect(page.getByLabel("Full detail (days)")).toBeVisible();
+  await expect(page.getByLabel("Sessions (days)")).toBeVisible();
 });
 
 for (const name of ["desktop", "phone"] as const) {

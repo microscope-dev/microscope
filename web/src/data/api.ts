@@ -259,10 +259,8 @@ const storage = record({
 export type Storage = Checked<typeof storage>;
 
 export const fetchStorage = (owner: Owner) => get(`/api/data/storage${query(owner)}`, storage);
-export const updateStorage = (
-  owner: Owner,
-  change: { detailDays: number; sumsMonths: number; sessionDays: number },
-) => send("PATCH", "/api/data/storage", { ...orgField(owner), ...change }, storage);
+export const updateStorage = (owner: Owner, change: { sessionDays: number }) =>
+  send("PATCH", "/api/data/storage", { ...orgField(owner), ...change }, storage);
 
 const symbolToken = record({
   id: num,

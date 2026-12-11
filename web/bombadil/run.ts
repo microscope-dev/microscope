@@ -259,8 +259,6 @@ async function startCloudApp(): Promise<RunningTarget> {
       "0",
       "--database-max-connections",
       "4",
-      "--compactor-workers",
-      "1",
       "--public-url",
       `${origin}/app/`,
       "--agent-token-keys",
@@ -280,6 +278,13 @@ async function startCloudApp(): Promise<RunningTarget> {
       "--storage-secret-key",
       process.env.STORAGE_SECRET_KEY ?? "microscope-dev-secret",
       "--storage-allow-http",
+      // The dev ClickHouse from services' compose.yaml, which holds recorded data.
+      "--clickhouse-url",
+      process.env.CLICKHOUSE_URL ?? "http://127.0.0.1:8123",
+      "--clickhouse-writer-password",
+      process.env.CLICKHOUSE_WRITER_PASSWORD ?? "microscope-dev",
+      "--clickhouse-reader-password",
+      process.env.CLICKHOUSE_READER_PASSWORD ?? "microscope-dev",
     ],
     {
       stdio: ["ignore", "pipe", "pipe"],
