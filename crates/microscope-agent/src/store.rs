@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::wire::KeyPair;
+use super::{telemetry::normalizer::TelemetryStatusSnapshot, wire::KeyPair};
 
 const KEY: &str = "key";
 const KEY_NEXT: &str = "key.next";
@@ -37,6 +37,8 @@ pub struct Status {
     pub last_error: Option<String>,
     pub pid: u32,
     pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<TelemetryStatusSnapshot>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

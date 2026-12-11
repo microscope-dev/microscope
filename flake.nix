@@ -1337,6 +1337,8 @@
           perf
           valgrind
           goStable
+          python3
+          jdk21_headless
           zig
           odin
           gfortran

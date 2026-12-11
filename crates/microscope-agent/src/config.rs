@@ -12,7 +12,8 @@ use microscope_data::{
 use serde::Deserialize;
 
 use super::{
-    select::{RuleAction, RuleKind, SelectionRule, default_runtime_dirs},
+    select::{RuleAction, RuleKind, SelectionRule, SignalSet, default_runtime_dirs},
+    telemetry::{TelemetryConfig, TelemetryToml, validate_memory_budget},
     wire::{AgentLimits, EnrollKey, EnrollKeyError, Server, ServerError},
 };
 use microscope_engine::profiler::Preset;
@@ -45,6 +46,8 @@ struct File {
     symbols: SymbolsFile,
     #[serde(default)]
     debug: DebugFile,
+    #[serde(default)]
+    telemetry: TelemetryToml,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -94,6 +97,7 @@ struct RuleFile {
     action: String,
     project: Option<String>,
     service: Option<String>,
+    signals: Option<Vec<String>>,
 }
 
 fn default_rule_action() -> String {
@@ -107,6 +111,7 @@ struct RecordFile {
     process: Option<String>,
     service: Option<String>,
     project: Option<String>,
+    default_project: Option<String>,
     preset: Option<String>,
     time_unit: Option<String>,
     chunk_ms: Option<u64>,
@@ -147,6 +152,7 @@ pub struct RecordConfig {
     pub process: String,
     pub service: String,
     pub project: String,
+    pub default_project: Option<String>,
     pub preset: Preset,
     pub time_unit: TimeUnit,
     pub chunk_ms: u64,
@@ -229,6 +235,7 @@ pub struct Config {
     /// Whether authorized people may attach a debugger here through the server. Off unless
     /// the operator turns it on; even then it needs ptrace rights (see `debug::readiness`).
     pub debug_allow: bool,
+    pub telemetry: TelemetryConfig,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -269,6 +276,8 @@ pub enum ConfigError {
     Record { name: &'static str, value: String },
     #[error("sanitize.{name} is invalid: {value:?}")]
     Sanitize { name: &'static str, value: String },
+    #[error("{0}")]
+    Telemetry(String),
 }
 
 pub trait Environment {
@@ -352,6 +361,7 @@ fn parse_time_unit_str(raw: &str, field: &'static str) -> Result<TimeUnit, Confi
     }
 }
 
+#[allow(clippy::too_many_lines)]
 pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, ConfigError> {
     let (path, file, fingerprint) = read(path)?;
 
@@ -420,6 +430,15 @@ pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, Config
 
     let record = load_record(file.record, env)?;
     let sanitize = load_sanitize(file.sanitize)?;
+    let mut telemetry = TelemetryConfig::default();
+    if let Some(rec) = &record {
+        telemetry.chunk_ms = rec.chunk_ms;
+    }
+    telemetry
+        .apply_toml(file.telemetry)
+        .map_err(ConfigError::Telemetry)?;
+    validate_memory_budget(record.is_some(), limits.memory_mib, &telemetry)
+        .map_err(ConfigError::Telemetry)?;
     let symbols = SymbolsConfig {
         upload: boolean(env, "MICROSCOPE_SYMBOLS_UPLOAD", file.symbols.upload)?,
         max_bytes_per_sec: parse_u64_range(
@@ -455,6 +474,7 @@ pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, Config
         sanitize,
         symbols,
         debug_allow: boolean_or(env, "MICROSCOPE_DEBUG_ALLOW", file.debug.allow, false)?,
+        telemetry,
     })
 }
 
@@ -528,6 +548,11 @@ fn load_record(
         "record.project",
         env.get("MICROSCOPE_RECORD_PROJECT").or(file.project),
     )?;
+    let default_project = name(
+        "record.default_project",
+        env.get("MICROSCOPE_DEFAULT_PROJECT")
+            .or(file.default_project),
+    )?;
 
     let mut rules = Vec::new();
     if let Some(proc_pat) = &process {
@@ -537,6 +562,7 @@ fn load_record(
             action: RuleAction::Record,
             project: Some(project.clone().unwrap_or_else(|| "default".to_owned())),
             service: Some(service.clone().unwrap_or_else(|| proc_pat.clone())),
+            signals: SignalSet::ALL,
         });
     }
     for rf in file.rules {
@@ -557,12 +583,20 @@ fn load_record(
         }
         let r_proj = name("record.rules.project", rf.project)?;
         let r_svc = name("record.rules.service", rf.service)?;
+        let r_signals = match rf.signals {
+            None => SignalSet::ALL,
+            Some(list) => SignalSet::parse_list(&list).ok_or_else(|| ConfigError::Record {
+                name: "rules.signals",
+                value: list.join(","),
+            })?,
+        };
         rules.push(SelectionRule {
             kind,
             pattern: pat,
             action,
             project: r_proj,
             service: r_svc,
+            signals: r_signals,
         });
     }
 
@@ -606,12 +640,13 @@ fn load_record(
 
     let default_process = process.unwrap_or_default();
     let default_service = service.unwrap_or_else(|| default_process.clone());
-    let default_project = project.unwrap_or_else(|| "default".to_owned());
+    let resolved_project = project.unwrap_or_else(|| "default".to_owned());
 
     Ok(Some(RecordConfig {
         process: default_process,
         service: default_service,
-        project: default_project,
+        project: resolved_project,
+        default_project,
         preset,
         time_unit,
         chunk_ms,

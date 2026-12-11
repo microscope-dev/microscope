@@ -214,3 +214,38 @@ path = "fuzz_targets/telemetry_object.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "otlp-proto"
+path = "fuzz_targets/otlp_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "otlp-json"
+path = "fuzz_targets/otlp_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prom-remote-write"
+path = "fuzz_targets/prom_remote_write.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prom-text"
+path = "fuzz_targets/prom_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "statsd"
+path = "fuzz_targets/statsd.rs"
+test = false
+doc = false
+bench = false

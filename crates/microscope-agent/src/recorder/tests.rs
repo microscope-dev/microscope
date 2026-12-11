@@ -67,6 +67,7 @@ fn planted_secrets_in_real_recording_never_leave_the_agent() {
         process: "sh".into(),
         service: "planted-svc".into(),
         project: "planted-proj".into(),
+        default_project: None,
         preset: Preset::Production,
         time_unit: TimeUnit::Us,
         chunk_ms: 5_000,

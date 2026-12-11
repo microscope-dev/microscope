@@ -206,12 +206,18 @@ pub fn remote_selection_rules(policy: Option<&PolicyDirective>) -> Vec<Selection
     pol.rules
         .iter()
         .filter_map(|r| {
+            let signals = r
+                .signals
+                .as_deref()
+                .and_then(crate::select::SignalSet::parse_list)
+                .unwrap_or_default();
             Some(SelectionRule {
                 kind: RuleKind::parse(&r.kind)?,
                 pattern: r.pattern.clone(),
                 action: RuleAction::parse(&r.action)?,
                 project: r.project.clone(),
                 service: r.service.clone(),
+                signals,
             })
         })
         .collect()

@@ -68,6 +68,47 @@ impl RuleAction {
     }
 }
 
+/// Signal allow-set bitmask for a recording rule (defaults to all four signals).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignalSet(u8);
+
+impl Default for SignalSet {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl SignalSet {
+    pub const PROFILES: u8 = 1 << 0;
+    pub const METRICS: u8 = 1 << 1;
+    pub const LOGS: u8 = 1 << 2;
+    pub const TRACES: u8 = 1 << 3;
+    pub const ALL: Self = Self(Self::PROFILES | Self::METRICS | Self::LOGS | Self::TRACES);
+
+    #[must_use]
+    pub const fn contains(self, bit: u8) -> bool {
+        (self.0 & bit) != 0
+    }
+
+    #[must_use]
+    pub fn parse_list(names: &[String]) -> Option<Self> {
+        if names.is_empty() {
+            return Some(Self::ALL);
+        }
+        let mut bits = 0_u8;
+        for raw in names {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "profile" | "profiles" => bits |= Self::PROFILES,
+                "metric" | "metrics" => bits |= Self::METRICS,
+                "log" | "logs" => bits |= Self::LOGS,
+                "trace" | "traces" | "span" | "spans" => bits |= Self::TRACES,
+                _ => return None,
+            }
+        }
+        Some(Self(bits))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SelectionRule {
     pub kind: RuleKind,
@@ -75,6 +116,7 @@ pub struct SelectionRule {
     pub action: RuleAction,
     pub project: Option<String>,
     pub service: Option<String>,
+    pub signals: SignalSet,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1032,6 +1074,7 @@ mod tests {
             action: RuleAction::Record,
             project: Some("ops".into()),
             service: Some("remote-svc".into()),
+            signals: SignalSet::ALL,
         }];
 
         let mut cache = BuildIdCache::default();
@@ -1063,6 +1106,7 @@ mod tests {
             action: RuleAction::Exclude,
             project: None,
             service: None,
+            signals: SignalSet::ALL,
         }];
         let after_exclude = scan_selected_processes(
             &root,

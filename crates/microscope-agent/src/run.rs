@@ -1178,10 +1178,30 @@ pub fn describe(status: &Status, alive: bool, now: i64) -> String {
                 .unwrap_or_else(|| "none".to_owned()),
         ),
     ];
-    rows.iter().fold(String::new(), |mut text, (name, value)| {
+    let mut text = rows.iter().fold(String::new(), |mut text, (name, value)| {
         let _ = writeln!(text, "{name:<13}{value}");
         text
-    })
+    });
+    if let Some(tel) = &status.telemetry {
+        if !tel.receivers.is_empty() {
+            let summary = tel
+                .receivers
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(text, "{:<13}{summary}", "receivers");
+        }
+        let total_drops: u64 = tel.drops.values().sum();
+        let total_trunc: u64 = tel.truncations.values().sum();
+        let total_redact: u64 = tel.redactions.values().sum();
+        let _ = writeln!(
+            text,
+            "{:<13}drops={total_drops}, truncations={total_trunc}, redactions={total_redact}, counters={}",
+            "telemetry", tel.counter_entries
+        );
+    }
+    text
 }
 
 #[expect(

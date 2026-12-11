@@ -90,6 +90,16 @@ pub struct EncodedPost {
 }
 
 impl EncodedPost {
+    /// Wraps an already-encoded `USCOPEOB v2` post (such as a multi-signal telemetry post).
+    #[must_use]
+    pub const fn from_raw(bytes: Vec<u8>, first_chunk: u64, last_chunk: u64) -> Self {
+        Self {
+            bytes,
+            first_chunk,
+            last_chunk,
+        }
+    }
+
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes

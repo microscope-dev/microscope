@@ -69,6 +69,7 @@ fn status_reads_like_a_person_wrote_it() {
         last_error: None,
         pid: 4242,
         running: true,
+        telemetry: None,
     };
     assert_eq!(
         describe(&status, true, 1_795_001_234),

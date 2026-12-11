@@ -1,0 +1,981 @@
+//! OTLP protobuf decoders, gRPC (`tonic`) server, and HTTP/remote-write (`axum`) server.
+//!
+//! Supports gzip/zstd compression, partial-success reporting, and `503`/`UNAVAILABLE` backpressure.
+
+use std::{collections::BTreeMap, io::Read as _, net::SocketAddr, sync::Arc};
+
+use axum::{
+    Router,
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use opentelemetry_proto::tonic::{
+    collector::{
+        logs::v1::{
+            ExportLogsPartialSuccess, ExportLogsServiceRequest, ExportLogsServiceResponse,
+            logs_service_server::{LogsService, LogsServiceServer},
+        },
+        metrics::v1::{
+            ExportMetricsPartialSuccess, ExportMetricsServiceRequest, ExportMetricsServiceResponse,
+            metrics_service_server::{MetricsService, MetricsServiceServer},
+        },
+        trace::v1::{
+            ExportTracePartialSuccess, ExportTraceServiceRequest, ExportTraceServiceResponse,
+            trace_service_server::{TraceService, TraceServiceServer},
+        },
+    },
+    common::v1::{AnyValue, KeyValue, any_value},
+    metrics::v1::{metric, number_data_point},
+    resource::v1::Resource,
+};
+use prost::Message as _;
+use tokio::{
+    net::TcpListener,
+    sync::{mpsc, watch},
+};
+use tonic::{Request, Response as TonicResponse, Status, codec::CompressionEncoding};
+
+use super::{
+    normalizer::{
+        MetricKindTag, RawHistogram, RawLog, RawMetric, RawSenderContext, RawSpan, RawSpanEvent,
+        RawSpanLink, TelemetryEvent, TelemetryStats, unix_now_ns,
+    },
+    otlp_json::{decode_otlp_logs_json, decode_otlp_metrics_json, decode_otlp_traces_json},
+    prometheus::decode_remote_write,
+};
+
+const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DECOMPRESSED_BYTES: usize = 32 * 1024 * 1024;
+
+// ---------------------------------------------------------------------------
+// OTLP Protobuf -> TelemetryEvent conversion
+// ---------------------------------------------------------------------------
+
+#[must_use]
+pub fn convert_otlp_logs(req: ExportLogsServiceRequest) -> Vec<TelemetryEvent> {
+    let mut out = Vec::new();
+    let now = unix_now_ns();
+    for rl in req.resource_logs {
+        let res_ctx = convert_resource(rl.resource.as_ref());
+        for sl in rl.scope_logs {
+            let scope = sl.scope.map(|s| s.name).unwrap_or_default();
+            for rec in sl.log_records {
+                let ts_ns = i64::try_from(rec.time_unix_nano).unwrap_or(0);
+                let obs_ns = i64::try_from(rec.observed_time_unix_nano).unwrap_or(now);
+                let effective_ts = if ts_ns != 0 { ts_ns } else { obs_ns };
+                let severity = u8::try_from(rec.severity_number.clamp(0, 24)).unwrap_or(0);
+                let body = rec.body.as_ref().map(any_value_to_str).unwrap_or_default();
+                let trace_id = bytes_to_trace_id(&rec.trace_id);
+                let span_id = bytes_to_span_id(&rec.span_id);
+                let attrs = convert_kvs(&rec.attributes);
+                let event = if rec.event_name.is_empty() {
+                    attrs.get("event.name").cloned().unwrap_or_default()
+                } else {
+                    rec.event_name
+                };
+                out.push(TelemetryEvent::Log(RawLog {
+                    ts_ns: effective_ts,
+                    observed_ts_ns: obs_ns,
+                    trace_id,
+                    span_id,
+                    severity,
+                    severity_text: rec.severity_text,
+                    event,
+                    body,
+                    scope: scope.clone(),
+                    attrs,
+                    sender: res_ctx.clone(),
+                }));
+            }
+        }
+    }
+    out
+}
+
+#[must_use]
+pub fn convert_otlp_traces(req: ExportTraceServiceRequest) -> Vec<TelemetryEvent> {
+    let mut out = Vec::new();
+    for rs in req.resource_spans {
+        let res_ctx = convert_resource(rs.resource.as_ref());
+        for ss in rs.scope_spans {
+            let scope = ss.scope.map(|s| s.name).unwrap_or_default();
+            for sp in ss.spans {
+                let start_ns = i64::try_from(sp.start_time_unix_nano).unwrap_or(0);
+                let end_ns = i64::try_from(sp.end_time_unix_nano).unwrap_or(start_ns);
+                let duration_ns = end_ns.saturating_sub(start_ns).max(0).cast_unsigned();
+                let kind = u8::try_from(sp.kind.clamp(0, 5)).unwrap_or(0);
+                let (status, status_message) = sp.status.map_or((0, String::new()), |s| {
+                    (u8::try_from(s.code.clamp(0, 2)).unwrap_or(0), s.message)
+                });
+                let events = sp
+                    .events
+                    .into_iter()
+                    .map(|ev| RawSpanEvent {
+                        ts_ns: i64::try_from(ev.time_unix_nano).unwrap_or(start_ns),
+                        name: ev.name,
+                        attrs: convert_kvs(&ev.attributes),
+                    })
+                    .collect();
+                let links = sp
+                    .links
+                    .into_iter()
+                    .map(|lk| RawSpanLink {
+                        trace_id: bytes_to_trace_id(&lk.trace_id),
+                        span_id: bytes_to_span_id(&lk.span_id),
+                        attrs: convert_kvs(&lk.attributes),
+                    })
+                    .collect();
+
+                out.push(TelemetryEvent::Span(RawSpan {
+                    ts_ns: start_ns,
+                    duration_ns,
+                    trace_id: bytes_to_trace_id(&sp.trace_id),
+                    span_id: bytes_to_span_id(&sp.span_id),
+                    parent_span_id: bytes_to_span_id(&sp.parent_span_id),
+                    name: sp.name,
+                    kind,
+                    status,
+                    status_message,
+                    scope: scope.clone(),
+                    attrs: convert_kvs(&sp.attributes),
+                    events,
+                    links,
+                    sender: res_ctx.clone(),
+                }));
+            }
+        }
+    }
+    out
+}
+
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn convert_otlp_metrics(req: ExportMetricsServiceRequest) -> Vec<TelemetryEvent> {
+    let mut out = Vec::new();
+    let now = unix_now_ns();
+    for rm in req.resource_metrics {
+        let res_ctx = convert_resource(rm.resource.as_ref());
+        for sm in rm.scope_metrics {
+            for m in sm.metrics {
+                if m.name.is_empty() {
+                    continue;
+                }
+                let Some(data) = m.data else { continue };
+                match data {
+                    metric::Data::Gauge(g) => {
+                        for dp in g.data_points {
+                            let ts_ns = i64::try_from(dp.time_unix_nano).unwrap_or(now);
+                            let start_ts_ns = i64::try_from(dp.start_time_unix_nano).unwrap_or(0);
+                            out.push(TelemetryEvent::Metric(RawMetric {
+                                ts_ns,
+                                start_ts_ns,
+                                name: m.name.clone(),
+                                kind: MetricKindTag::Gauge,
+                                unit: m.unit.clone(),
+                                is_delta: false,
+                                monotonic: false,
+                                value: dp_value(dp.value),
+                                labels: convert_kvs(&dp.attributes),
+                                sender: res_ctx.clone(),
+                            }));
+                        }
+                    }
+                    metric::Data::Sum(s) => {
+                        let is_delta = s.aggregation_temporality == 1;
+                        let kind = if s.is_monotonic {
+                            MetricKindTag::Counter
+                        } else {
+                            MetricKindTag::UpDownCounter
+                        };
+                        for dp in s.data_points {
+                            let ts_ns = i64::try_from(dp.time_unix_nano).unwrap_or(now);
+                            let start_ts_ns = i64::try_from(dp.start_time_unix_nano).unwrap_or(0);
+                            out.push(TelemetryEvent::Metric(RawMetric {
+                                ts_ns,
+                                start_ts_ns,
+                                name: m.name.clone(),
+                                kind,
+                                unit: m.unit.clone(),
+                                is_delta,
+                                monotonic: s.is_monotonic,
+                                value: dp_value(dp.value),
+                                labels: convert_kvs(&dp.attributes),
+                                sender: res_ctx.clone(),
+                            }));
+                        }
+                    }
+                    metric::Data::Histogram(h) => {
+                        let is_delta = h.aggregation_temporality == 1;
+                        for dp in h.data_points {
+                            let ts_ns = i64::try_from(dp.time_unix_nano).unwrap_or(now);
+                            let start_ts_ns = i64::try_from(dp.start_time_unix_nano).unwrap_or(0);
+                            out.push(TelemetryEvent::Histogram(RawHistogram {
+                                ts_ns,
+                                start_ts_ns,
+                                name: m.name.clone(),
+                                unit: m.unit.clone(),
+                                is_delta,
+                                count: dp.count,
+                                sum: dp.sum.unwrap_or(0.0),
+                                scale: i8::MIN,
+                                bounds: dp.explicit_bounds,
+                                counts: dp.bucket_counts,
+                                zero_count: 0,
+                                positive_offset: 0,
+                                negative_offset: 0,
+                                negative_counts: Vec::new(),
+                                labels: convert_kvs(&dp.attributes),
+                                sender: res_ctx.clone(),
+                            }));
+                        }
+                    }
+                    metric::Data::ExponentialHistogram(eh) => {
+                        let is_delta = eh.aggregation_temporality == 1;
+                        for dp in eh.data_points {
+                            let ts_ns = i64::try_from(dp.time_unix_nano).unwrap_or(now);
+                            let start_ts_ns = i64::try_from(dp.start_time_unix_nano).unwrap_or(0);
+                            let scale = i8::try_from(
+                                dp.scale.clamp(i32::from(i8::MIN + 1), i32::from(i8::MAX)),
+                            )
+                            .unwrap_or(0);
+                            let (pos_off, pos_counts) = dp
+                                .positive
+                                .map_or((0, Vec::new()), |b| (b.offset, b.bucket_counts));
+                            let (neg_off, neg_counts) = dp
+                                .negative
+                                .map_or((0, Vec::new()), |b| (b.offset, b.bucket_counts));
+                            out.push(TelemetryEvent::Histogram(RawHistogram {
+                                ts_ns,
+                                start_ts_ns,
+                                name: m.name.clone(),
+                                unit: m.unit.clone(),
+                                is_delta,
+                                count: dp.count,
+                                sum: dp.sum.unwrap_or(0.0),
+                                scale,
+                                bounds: Vec::new(),
+                                counts: pos_counts,
+                                zero_count: dp.zero_count,
+                                positive_offset: pos_off,
+                                negative_offset: neg_off,
+                                negative_counts: neg_counts,
+                                labels: convert_kvs(&dp.attributes),
+                                sender: res_ctx.clone(),
+                            }));
+                        }
+                    }
+                    metric::Data::Summary(sum) => {
+                        for dp in sum.data_points {
+                            let ts_ns = i64::try_from(dp.time_unix_nano).unwrap_or(now);
+                            let start_ts_ns = i64::try_from(dp.start_time_unix_nano).unwrap_or(0);
+                            let labels = convert_kvs(&dp.attributes);
+                            out.push(TelemetryEvent::Metric(RawMetric {
+                                ts_ns,
+                                start_ts_ns,
+                                name: format!("{}_sum", m.name),
+                                kind: MetricKindTag::Counter,
+                                unit: m.unit.clone(),
+                                is_delta: false,
+                                monotonic: true,
+                                value: dp.sum,
+                                labels: labels.clone(),
+                                sender: res_ctx.clone(),
+                            }));
+                            #[allow(clippy::cast_precision_loss)]
+                            let count_val = dp.count as f64;
+                            out.push(TelemetryEvent::Metric(RawMetric {
+                                ts_ns,
+                                start_ts_ns,
+                                name: format!("{}_count", m.name),
+                                kind: MetricKindTag::Counter,
+                                unit: String::new(),
+                                is_delta: false,
+                                monotonic: true,
+                                value: count_val,
+                                labels,
+                                sender: res_ctx.clone(),
+                            }));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn decode_otlp_logs_proto(bytes: &[u8]) -> anyhow::Result<Vec<TelemetryEvent>> {
+    let req = ExportLogsServiceRequest::decode(bytes)?;
+    Ok(convert_otlp_logs(req))
+}
+
+pub fn decode_otlp_traces_proto(bytes: &[u8]) -> anyhow::Result<Vec<TelemetryEvent>> {
+    let req = ExportTraceServiceRequest::decode(bytes)?;
+    Ok(convert_otlp_traces(req))
+}
+
+pub fn decode_otlp_metrics_proto(bytes: &[u8]) -> anyhow::Result<Vec<TelemetryEvent>> {
+    let req = ExportMetricsServiceRequest::decode(bytes)?;
+    Ok(convert_otlp_metrics(req))
+}
+
+fn convert_resource(res: Option<&Resource>) -> RawSenderContext {
+    let attrs = res.map_or_else(BTreeMap::new, |r| convert_kvs(&r.attributes));
+    RawSenderContext::from_otlp_resource(attrs)
+}
+
+fn convert_kvs(kvs: &[KeyValue]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for kv in kvs {
+        if !kv.key.is_empty() {
+            let val = kv.value.as_ref().map(any_value_to_str).unwrap_or_default();
+            map.insert(kv.key.clone(), val);
+        }
+    }
+    map
+}
+
+fn any_value_to_str(v: &AnyValue) -> String {
+    match v.value.as_ref() {
+        Some(any_value::Value::StringValue(s)) => s.clone(),
+        Some(any_value::Value::BoolValue(b)) => if *b { "true" } else { "false" }.to_owned(),
+        Some(any_value::Value::IntValue(i)) => i.to_string(),
+        Some(any_value::Value::DoubleValue(d)) => d.to_string(),
+        Some(any_value::Value::BytesValue(b)) => {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(b)
+        }
+        Some(any_value::Value::ArrayValue(arr)) => {
+            let items: Vec<String> = arr.values.iter().map(any_value_to_str).collect();
+            serde_json::to_string(&items).unwrap_or_default()
+        }
+        Some(any_value::Value::KvlistValue(kv)) => {
+            let map = convert_kvs(&kv.values);
+            serde_json::to_string(&map).unwrap_or_default()
+        }
+        Some(any_value::Value::StringValueStrindex(idx)) => idx.to_string(),
+        None => String::new(),
+    }
+}
+
+#[allow(clippy::cast_precision_loss)]
+const fn dp_value(v: Option<number_data_point::Value>) -> f64 {
+    match v {
+        Some(number_data_point::Value::AsDouble(d)) => d,
+        Some(number_data_point::Value::AsInt(i)) => i as f64,
+        None => 0.0,
+    }
+}
+
+const fn bytes_to_trace_id(b: &[u8]) -> [u8; 16] {
+    let mut out = [0_u8; 16];
+    if b.len() == 16 {
+        let mut i = 0;
+        while i < 16 {
+            out[i] = b[i];
+            i += 1;
+        }
+    }
+    out
+}
+
+const fn bytes_to_span_id(b: &[u8]) -> u64 {
+    if b.len() == 8 {
+        u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+    } else {
+        0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Backpressure push helper
+// ---------------------------------------------------------------------------
+
+struct PushOutcome {
+    accepted: usize,
+    rejected: usize,
+}
+
+fn try_push_events(
+    source: &str,
+    events: Vec<TelemetryEvent>,
+    tx: &mpsc::Sender<TelemetryEvent>,
+    stats: &TelemetryStats,
+) -> PushOutcome {
+    let mut accepted = 0_usize;
+    let mut rejected = 0_usize;
+    for ev in events {
+        if tx.try_send(ev).is_ok() {
+            accepted += 1;
+        } else {
+            rejected += 1;
+        }
+    }
+    if rejected > 0 {
+        stats.record_drop(source, "queue_full", rejected as u64);
+    }
+    PushOutcome { accepted, rejected }
+}
+
+// ---------------------------------------------------------------------------
+// OTLP gRPC server (tonic)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct OtlpGrpcSvc {
+    tx: mpsc::Sender<TelemetryEvent>,
+    stats: Arc<TelemetryStats>,
+}
+
+#[tonic::async_trait]
+impl LogsService for OtlpGrpcSvc {
+    async fn export(
+        &self,
+        request: Request<ExportLogsServiceRequest>,
+    ) -> Result<TonicResponse<ExportLogsServiceResponse>, Status> {
+        let events = convert_otlp_logs(request.into_inner());
+        let total = events.len();
+        let outcome = try_push_events("otlp_grpc", events, &self.tx, &self.stats);
+        if total > 0 && outcome.accepted == 0 {
+            return Err(Status::unavailable("telemetry queue full; retry shortly"));
+        }
+        let partial = (outcome.rejected > 0).then(|| ExportLogsPartialSuccess {
+            rejected_log_records: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
+            error_message: "partial drop due to agent queue pressure".into(),
+        });
+        Ok(TonicResponse::new(ExportLogsServiceResponse {
+            partial_success: partial,
+        }))
+    }
+}
+
+#[tonic::async_trait]
+impl TraceService for OtlpGrpcSvc {
+    async fn export(
+        &self,
+        request: Request<ExportTraceServiceRequest>,
+    ) -> Result<TonicResponse<ExportTraceServiceResponse>, Status> {
+        let events = convert_otlp_traces(request.into_inner());
+        let total = events.len();
+        let outcome = try_push_events("otlp_grpc", events, &self.tx, &self.stats);
+        if total > 0 && outcome.accepted == 0 {
+            return Err(Status::unavailable("telemetry queue full; retry shortly"));
+        }
+        let partial = (outcome.rejected > 0).then(|| ExportTracePartialSuccess {
+            rejected_spans: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
+            error_message: "partial drop due to agent queue pressure".into(),
+        });
+        Ok(TonicResponse::new(ExportTraceServiceResponse {
+            partial_success: partial,
+        }))
+    }
+}
+
+#[tonic::async_trait]
+impl MetricsService for OtlpGrpcSvc {
+    async fn export(
+        &self,
+        request: Request<ExportMetricsServiceRequest>,
+    ) -> Result<TonicResponse<ExportMetricsServiceResponse>, Status> {
+        let events = convert_otlp_metrics(request.into_inner());
+        let total = events.len();
+        let outcome = try_push_events("otlp_grpc", events, &self.tx, &self.stats);
+        if total > 0 && outcome.accepted == 0 {
+            return Err(Status::unavailable("telemetry queue full; retry shortly"));
+        }
+        let partial = (outcome.rejected > 0).then(|| ExportMetricsPartialSuccess {
+            rejected_data_points: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
+            error_message: "partial drop due to agent queue pressure".into(),
+        });
+        Ok(TonicResponse::new(ExportMetricsServiceResponse {
+            partial_success: partial,
+        }))
+    }
+}
+
+/// Starts the OTLP gRPC server on `bind_addr` and returns its bound `SocketAddr`.
+pub async fn spawn_otlp_grpc(
+    bind_addr: SocketAddr,
+    tx: mpsc::Sender<TelemetryEvent>,
+    stats: Arc<TelemetryStats>,
+    mut stop: watch::Receiver<bool>,
+) -> anyhow::Result<SocketAddr> {
+    let listener = TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    let incoming = tonic::transport::server::TcpIncoming::from(listener);
+    let svc = OtlpGrpcSvc { tx, stats };
+
+    let logs_svc = LogsServiceServer::new(svc.clone())
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
+    let traces_svc = TraceServiceServer::new(svc.clone())
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
+    let metrics_svc = MetricsServiceServer::new(svc)
+        .accept_compressed(CompressionEncoding::Gzip)
+        .accept_compressed(CompressionEncoding::Zstd)
+        .max_decoding_message_size(MAX_HTTP_BODY_BYTES);
+
+    tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder()
+            .add_service(logs_svc)
+            .add_service(traces_svc)
+            .add_service(metrics_svc)
+            .serve_with_incoming_shutdown(incoming, async move {
+                while !*stop.borrow() {
+                    if stop.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+    });
+    Ok(local_addr)
+}
+
+// ---------------------------------------------------------------------------
+// OTLP HTTP + Prometheus Remote Write server (axum)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct OtlpHttpState {
+    tx: mpsc::Sender<TelemetryEvent>,
+    stats: Arc<TelemetryStats>,
+    enable_remote_write: bool,
+}
+
+fn decompress_http_body(headers: &HeaderMap, raw: &[u8]) -> Result<Vec<u8>, (StatusCode, String)> {
+    if raw.len() > MAX_HTTP_BODY_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("body exceeds {MAX_HTTP_BODY_BYTES} bytes"),
+        ));
+    }
+    let encoding = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map_or("", str::trim)
+        .to_ascii_lowercase();
+    match encoding.as_str() {
+        "" | "identity" => Ok(raw.to_vec()),
+        "gzip" => {
+            let mut dec = flate2::read::GzDecoder::new(raw);
+            let mut out = Vec::new();
+            dec.by_ref()
+                .take((MAX_DECOMPRESSED_BYTES + 1) as u64)
+                .read_to_end(&mut out)
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid gzip body: {e}")))?;
+            if out.len() > MAX_DECOMPRESSED_BYTES {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "decompressed body too large".into(),
+                ));
+            }
+            Ok(out)
+        }
+        "zstd" => {
+            let mut dec = zstd::stream::read::Decoder::new(raw)
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid zstd body: {e}")))?;
+            let mut out = Vec::new();
+            dec.by_ref()
+                .take((MAX_DECOMPRESSED_BYTES + 1) as u64)
+                .read_to_end(&mut out)
+                .map_err(|e| (StatusCode::BAD_REQUEST, format!("zstd decode failed: {e}")))?;
+            if out.len() > MAX_DECOMPRESSED_BYTES {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "decompressed body too large".into(),
+                ));
+            }
+            Ok(out)
+        }
+        other => Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!("unsupported Content-Encoding: {other}"),
+        )),
+    }
+}
+
+fn is_json_content(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("application/json"))
+}
+
+fn backpressure_503() -> Response {
+    let mut resp = (
+        StatusCode::SERVICE_UNAVAILABLE,
+        "telemetry queue full; retry shortly",
+    )
+        .into_response();
+    resp.headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+    resp
+}
+
+async fn http_logs(State(st): State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
+    let raw = match decompress_http_body(&headers, &body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let json = is_json_content(&headers);
+    let events = match if json {
+        decode_otlp_logs_json(&raw)
+    } else {
+        decode_otlp_logs_proto(&raw)
+    } {
+        Ok(ev) => ev,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("bad OTLP logs payload: {e}"),
+            )
+                .into_response();
+        }
+    };
+    let total = events.len();
+    let outcome = try_push_events("otlp_http", events, &st.tx, &st.stats);
+    if total > 0 && outcome.accepted == 0 {
+        return backpressure_503();
+    }
+    if json {
+        let val = if outcome.rejected > 0 {
+            serde_json::json!({
+                "partialSuccess": {
+                    "rejectedLogRecords": outcome.rejected.to_string(),
+                    "errorMessage": "partial drop due to agent queue pressure"
+                }
+            })
+        } else {
+            serde_json::json!({})
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            val.to_string(),
+        )
+            .into_response()
+    } else {
+        let resp = ExportLogsServiceResponse {
+            partial_success: (outcome.rejected > 0).then(|| ExportLogsPartialSuccess {
+                rejected_log_records: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
+                error_message: "partial drop due to agent queue pressure".into(),
+            }),
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/x-protobuf")],
+            resp.encode_to_vec(),
+        )
+            .into_response()
+    }
+}
+
+async fn http_traces(State(st): State<OtlpHttpState>, headers: HeaderMap, body: Bytes) -> Response {
+    let raw = match decompress_http_body(&headers, &body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let json = is_json_content(&headers);
+    let events = match if json {
+        decode_otlp_traces_json(&raw)
+    } else {
+        decode_otlp_traces_proto(&raw)
+    } {
+        Ok(ev) => ev,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("bad OTLP traces payload: {e}"),
+            )
+                .into_response();
+        }
+    };
+    let total = events.len();
+    let outcome = try_push_events("otlp_http", events, &st.tx, &st.stats);
+    if total > 0 && outcome.accepted == 0 {
+        return backpressure_503();
+    }
+    if json {
+        let val = if outcome.rejected > 0 {
+            serde_json::json!({
+                "partialSuccess": {
+                    "rejectedSpans": outcome.rejected.to_string(),
+                    "errorMessage": "partial drop due to agent queue pressure"
+                }
+            })
+        } else {
+            serde_json::json!({})
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            val.to_string(),
+        )
+            .into_response()
+    } else {
+        let resp = ExportTraceServiceResponse {
+            partial_success: (outcome.rejected > 0).then(|| ExportTracePartialSuccess {
+                rejected_spans: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
+                error_message: "partial drop due to agent queue pressure".into(),
+            }),
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/x-protobuf")],
+            resp.encode_to_vec(),
+        )
+            .into_response()
+    }
+}
+
+async fn http_metrics(
+    State(st): State<OtlpHttpState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let raw = match decompress_http_body(&headers, &body) {
+        Ok(b) => b,
+        Err(e) => return e.into_response(),
+    };
+    let json = is_json_content(&headers);
+    let events = match if json {
+        decode_otlp_metrics_json(&raw)
+    } else {
+        decode_otlp_metrics_proto(&raw)
+    } {
+        Ok(ev) => ev,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("bad OTLP metrics payload: {e}"),
+            )
+                .into_response();
+        }
+    };
+    let total = events.len();
+    let outcome = try_push_events("otlp_http", events, &st.tx, &st.stats);
+    if total > 0 && outcome.accepted == 0 {
+        return backpressure_503();
+    }
+    if json {
+        let val = if outcome.rejected > 0 {
+            serde_json::json!({
+                "partialSuccess": {
+                    "rejectedDataPoints": outcome.rejected.to_string(),
+                    "errorMessage": "partial drop due to agent queue pressure"
+                }
+            })
+        } else {
+            serde_json::json!({})
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            val.to_string(),
+        )
+            .into_response()
+    } else {
+        let resp = ExportMetricsServiceResponse {
+            partial_success: (outcome.rejected > 0).then(|| ExportMetricsPartialSuccess {
+                rejected_data_points: i64::try_from(outcome.rejected).unwrap_or(i64::MAX),
+                error_message: "partial drop due to agent queue pressure".into(),
+            }),
+        };
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/x-protobuf")],
+            resp.encode_to_vec(),
+        )
+            .into_response()
+    }
+}
+
+async fn http_remote_write(State(st): State<OtlpHttpState>, body: Bytes) -> Response {
+    if !st.enable_remote_write {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if body.len() > MAX_HTTP_BODY_BYTES {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let events = match decode_remote_write(&body, &RawSenderContext::default()) {
+        Ok(ev) => ev,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("bad Prometheus remote write payload: {e}"),
+            )
+                .into_response();
+        }
+    };
+    let total = events.len();
+    let outcome = try_push_events("prometheus_remote_write", events, &st.tx, &st.stats);
+    if total > 0 && outcome.accepted == 0 {
+        return backpressure_503();
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// Starts the OTLP HTTP (+ optional Prometheus remote write) server on `bind_addr`.
+pub async fn spawn_otlp_http(
+    bind_addr: SocketAddr,
+    enable_remote_write: bool,
+    tx: mpsc::Sender<TelemetryEvent>,
+    stats: Arc<TelemetryStats>,
+    mut stop: watch::Receiver<bool>,
+) -> anyhow::Result<SocketAddr> {
+    let listener = TcpListener::bind(bind_addr).await?;
+    let local_addr = listener.local_addr()?;
+    let http_state = OtlpHttpState {
+        tx,
+        stats,
+        enable_remote_write,
+    };
+    let app = Router::new()
+        .route("/v1/logs", post(http_logs))
+        .route("/v1/traces", post(http_traces))
+        .route("/v1/metrics", post(http_metrics))
+        .route("/api/v1/write", post(http_remote_write))
+        .with_state(http_state);
+
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                while !*stop.borrow() {
+                    if stop.changed().await.is_err() {
+                        break;
+                    }
+                }
+            })
+            .await;
+    });
+    Ok(local_addr)
+}
+
+/// Fuzz entry point for OTLP protobuf decoders (logs, traces, metrics).
+pub fn fuzz_otlp_proto(data: &[u8]) {
+    let _ = decode_otlp_logs_proto(data);
+    let _ = decode_otlp_traces_proto(data);
+    let _ = decode_otlp_metrics_proto(data);
+}
+
+/// Fuzz entry point for OTLP JSON decoders (logs, traces, metrics).
+pub fn fuzz_otlp_json(data: &[u8]) {
+    let _ = decode_otlp_logs_json(data);
+    let _ = decode_otlp_traces_json(data);
+    let _ = decode_otlp_metrics_json(data);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn otlp_json_hex_ids_and_string_ints_decode_accurately() {
+        let traces_json = br#"{
+          "resourceSpans": [{
+            "resource": {
+              "attributes": [
+                {"key": "service.name", "value": {"stringValue": "checkout"}},
+                {"key": "deployment.environment.name", "value": {"stringValue": "prod"}}
+              ]
+            },
+            "scopeSpans": [{
+              "scope": {"name": "http"},
+              "spans": [{
+                "traceId": "4bf92f3577b34da6a3ce929d0e0e4736",
+                "spanId": "00f067aa0ba902b7",
+                "parentSpanId": "0000000000000001",
+                "name": "POST /orders",
+                "kind": "SPAN_KIND_SERVER",
+                "startTimeUnixNano": "1700000000000000000",
+                "endTimeUnixNano": "1700000000250000000",
+                "status": {"code": "STATUS_CODE_OK"},
+                "attributes": [{"key": "http.status_code", "value": {"intValue": "200"}}]
+              }]
+            }]
+          }]
+        }"#;
+        let spans = decode_otlp_traces_json(traces_json).unwrap();
+        assert_eq!(spans.len(), 1);
+        match &spans[0] {
+            TelemetryEvent::Span(s) => {
+                assert_eq!(
+                    s.trace_id,
+                    [
+                        0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d,
+                        0x0e, 0x0e, 0x47, 0x36
+                    ]
+                );
+                assert_eq!(s.span_id, 0x00f0_67aa_0ba9_02b7);
+                assert_eq!(s.parent_span_id, 1);
+                assert_eq!(s.duration_ns, 250_000_000);
+                assert_eq!(s.kind, 2);
+                assert_eq!(s.status, 1);
+                assert_eq!(s.sender.service, "checkout");
+                assert_eq!(s.sender.env, "prod");
+                assert_eq!(
+                    s.attrs.get("http.status_code").map(String::as_str),
+                    Some("200")
+                );
+            }
+            _ => panic!("expected span"),
+        }
+    }
+
+    #[test]
+    fn otlp_http_backpressure_returns_503_with_retry_after() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (tx, _rx) = mpsc::channel(1);
+            // Fill the channel to trigger backpressure.
+            tx.try_send(TelemetryEvent::Log(RawLog::default())).unwrap();
+            let stats = Arc::new(TelemetryStats::default());
+            let (stop_tx, stop_rx) = watch::channel(false);
+            let addr = spawn_otlp_http(
+                "127.0.0.1:0".parse().unwrap(),
+                true,
+                tx,
+                Arc::clone(&stats),
+                stop_rx,
+            )
+            .await
+            .unwrap();
+
+            let body = r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"hi"}}]}]}]}"#;
+            let status_and_retry = tokio::task::spawn_blocking(move || {
+                let agent = ureq::Agent::config_builder()
+                    .http_status_as_error(false)
+                    .build()
+                    .new_agent();
+                let resp = agent
+                    .post(&format!("http://{addr}/v1/logs"))
+                    .header("Content-Type", "application/json")
+                    .send(body)
+                    .unwrap();
+                let http_code = resp.status().as_u16();
+                let retry = resp
+                    .headers()
+                    .get("retry-after")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                (http_code, retry)
+            })
+            .await
+            .unwrap();
+            assert_eq!(status_and_retry.0, 503);
+            assert_eq!(status_and_retry.1.as_deref(), Some("2"));
+            assert_eq!(stats.drops_for("otlp_http", "queue_full"), 1);
+            let _ = stop_tx.send(true);
+        });
+    }
+}

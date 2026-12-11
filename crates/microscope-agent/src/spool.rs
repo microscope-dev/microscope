@@ -12,7 +12,8 @@ use std::{
 
 use microscope_data::{
     object::{
-        ChunkData, DEFAULT_ZSTD_LEVEL, ObjectReader, TimeUnit, decode_tables, shift_capture_times,
+        ChunkData, DEFAULT_ZSTD_LEVEL, ObjectReader, Signal, TimeUnit, decode_tables,
+        shift_capture_times,
     },
     sanitize::{EncodedPost, SanitizedChunk, Sanitizer, encode_post, sanitize_chunk},
 };
@@ -273,6 +274,34 @@ impl Spool {
         Ok(size)
     }
 
+    /// Writes an already-encoded `USCOPEOB v2` telemetry post (logs/traces/metrics)
+    /// into the crash-safe FIFO spool under the next chunk sequence number.
+    pub fn push_raw_post(&mut self, bytes: &[u8]) -> io::Result<u64> {
+        let number = self.next_chunk;
+        self.next_chunk = self.next_chunk.saturating_add(1);
+        write_atomic(
+            &self.dir,
+            NEXT_CHUNK_FILE,
+            format!("{}\n", self.next_chunk).as_bytes(),
+        )?;
+
+        if bytes.len() > MAX_POST_BYTES {
+            self.dropped_chunks = self.dropped_chunks.saturating_add(1);
+            self.highest_lost_chunk = self.highest_lost_chunk.max(number);
+            return Ok(0);
+        }
+        let name = chunk_file_name(number);
+        write_atomic(&self.dir, &name, bytes)?;
+
+        let size = bytes.len() as u64;
+        if let Some(old) = self.entries.insert(number, size) {
+            self.total_bytes = self.total_bytes.saturating_sub(old);
+        }
+        self.total_bytes = self.total_bytes.saturating_add(size);
+        self.evict()?;
+        Ok(size)
+    }
+
     #[must_use]
     pub fn snapshot_candidates(&self) -> SpoolSnapshot {
         SpoolSnapshot {
@@ -491,8 +520,38 @@ pub fn build_batch_from_snapshot<'a>(
             }
         };
 
-        let decoded = ObjectReader::open(&raw)
-            .and_then(|reader| reader.part_sections(0, None))
+        let Ok(reader) = ObjectReader::open(&raw) else {
+            if chunks.is_empty() {
+                drop_chunks.push(number);
+                break;
+            }
+            break;
+        };
+        let is_telemetry_post = reader.parts().iter().any(|p| p.signal != Signal::Profile);
+        if is_telemetry_post {
+            if !chunks.is_empty() {
+                break;
+            }
+            if raw.len() > limit {
+                drop_chunks.push(number);
+                break;
+            }
+            return Ok(BatchBuildResult {
+                batch: Some(Batch {
+                    owner_gen: snapshot.owner_gen,
+                    first_chunk: number,
+                    last_chunk: number,
+                    chunk_count: 1,
+                    numbers: vec![number],
+                    project: None,
+                    post: EncodedPost::from_raw(raw, number, number),
+                }),
+                missing_chunks,
+                drop_chunks,
+            });
+        }
+        let decoded = reader
+            .part_sections(0, None)
             .and_then(|sections| decode_tables(&sections));
         let mut data = match decoded {
             Ok(data) if data.chunks.iter().all(|row| row.agent == agent_id) => data,

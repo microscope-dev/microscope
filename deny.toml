@@ -64,6 +64,7 @@ skip = [
     { crate = "base64@0.22", reason = "axum 0.8 uses base64 0.22 and ureq 3 uses 0.23" },
     { crate = "foldhash@0.1", reason = "duckdb's hashbrown 0.15 uses foldhash 0.1 while workspace uses 0.2" },
     { crate = "getrandom@0.2", reason = "libduckdb-sys build-dependencies pull getrandom 0.2" },
+    { crate = "getrandom@0.3", reason = "tempfile 3.27 (dev-dependency) uses getrandom 0.4 while workspace and opentelemetry_sdk/rand_core 0.9 use 0.3" },
     { crate = "hashbrown@0.15", reason = "duckdb/hashlink uses hashbrown 0.15 while workspace uses 0.17" },
     { crate = "linux-raw-sys@0.4", reason = "libduckdb-sys build-dependency rustix 0.38 uses linux-raw-sys 0.4" },
     { crate = "rustix@0.38", reason = "libduckdb-sys build-dependency uses rustix 0.38" },
