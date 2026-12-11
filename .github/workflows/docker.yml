@@ -35,12 +35,14 @@ jobs:
           persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@main
-
-      - name: Configure Cachix
-        uses: cachix/cachix-action@v16
+        uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31
         with:
-          name: microscope
+          install_url: https://releases.nixos.org/nix/nix-2.34.9/install
+          enable_kvm: false
+          set_as_trusted_user: false
+          extra_nix_config: |
+            extra-substituters = https://microscope.cachix.org
+            extra-trusted-public-keys = microscope.cachix.org-1:Eex87yGVVAMybY6sK+7aEhfDmSSZ+e0rnJdVmEgAfx8=
 
       - name: Build static-PIE musl binary
         run: ./scripts/hermetic.sh just build-static release
