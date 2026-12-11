@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microscope.dev/schemas/trace-view.schema.json",
+  "title": "Microscope CLI Trace View Output",
+  "type": "object",
+  "required": ["schema_version", "trace_id", "span_count", "log_count", "spans", "logs", "profile_samples"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "trace_id": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+    "span_count": { "type": "integer", "minimum": 0 },
+    "log_count": { "type": "integer", "minimum": 0 },
+    "spans": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["span_id", "parent_id", "depth", "service", "name", "ts_ns", "duration_ns", "status", "status_message", "pid", "tid"],
+        "additionalProperties": false,
+        "properties": {
+          "span_id": { "type": "string" },
+          "parent_id": { "type": "string" },
+          "depth": { "type": "integer", "minimum": 0 },
+          "service": { "type": "string" },
+          "name": { "type": "string" },
+          "ts_ns": { "type": "integer" },
+          "duration_ns": { "type": "integer" },
+          "status": { "type": "string" },
+          "status_message": { "type": "string" },
+          "pid": { "type": "integer" },
+          "tid": { "type": "integer" }
+        }
+      }
+    },
+    "logs": {
+      "type": "array",
+      "items": { "type": "object" }
+    },
+    "profile_samples": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["function", "samples", "weight", "tid"],
+        "additionalProperties": false,
+        "properties": {
+          "function": { "type": "string" },
+          "samples": { "type": "integer", "minimum": 0 },
+          "weight": { "type": "integer", "minimum": 0 },
+          "tid": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

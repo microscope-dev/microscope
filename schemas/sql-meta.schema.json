@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microscope.dev/schemas/sql-meta.schema.json",
+  "title": "Microscope CLI NDJSON Header",
+  "type": "object",
+  "required": ["schema_version", "type", "engine", "table", "columns", "rows_read", "truncated"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "type": { "const": "header" },
+    "engine": { "type": "string", "enum": ["duckdb", "clickhouse"] },
+    "table": { "type": "string", "minLength": 1 },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string" },
+          "type": { "type": "string" }
+        }
+      }
+    },
+    "window": {
+      "type": ["object", "null"],
+      "required": ["from", "to", "from_ns", "to_ns"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "from_ns": { "type": "integer" },
+        "to_ns": { "type": "integer" }
+      }
+    },
+    "rows_read": { "type": "integer", "minimum": 0 },
+    "truncated": { "type": "boolean" }
+  }
+}

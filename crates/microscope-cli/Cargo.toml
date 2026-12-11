@@ -12,6 +12,7 @@ anstyle = "1.0"
 anstyle-query = "1.1"
 anyhow = "1.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
+http-body = "1"
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 duckdb = { version = "=1.10502.0", default-features = false }
@@ -37,6 +38,7 @@ toml = "1.1"
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
+jsonschema = { version = "0.58", default-features = false }
 microscope-data = { path = "../microscope-data", features = ["testing"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 rustc_apfloat = "=0.2.3"

@@ -299,6 +299,30 @@ pub enum Tool {
 
     /// Open the web UI to debug a program or explore captures.
     Web(crate::web::WebArgs),
+
+    /// Run a program (or collect from this host) with automatic OTLP, `StatsD`, Prometheus, and log capture.
+    Run(crate::telemetry_cli::run_local::RunArgs),
+
+    /// Run a Microscope SQL query against a local run or remote server.
+    Sql(crate::telemetry_cli::commands::SqlArgs),
+
+    /// Query or follow structured logs.
+    Logs(crate::telemetry_cli::commands::LogsArgs),
+
+    /// Query slow or failing trace spans.
+    Traces(crate::telemetry_cli::commands::TracesArgs),
+
+    /// Show a full distributed trace: span tree, logs, and correlated profile samples.
+    Trace(crate::telemetry_cli::commands::TraceArgs),
+
+    /// List metric series or inspect metric values and rates.
+    Metrics(crate::telemetry_cli::commands::MetricsArgs),
+
+    /// Query system, kernel, process-lifecycle, and Kubernetes events.
+    Events(crate::telemetry_cli::commands::EventsArgs),
+
+    /// Print Microscope SQL tables, columns, functions, catalog examples, and live attributes.
+    Schema(crate::telemetry_cli::commands::SchemaArgs),
 }
 
 pub fn parse_environment_variable(text: &str) -> std::result::Result<(OsString, OsString), String> {

@@ -16,6 +16,7 @@ mod cli;
 mod dap;
 pub mod local_store;
 mod present;
+pub mod telemetry_cli;
 mod termination;
 mod web;
 
@@ -128,6 +129,7 @@ async fn run_web(args: &web::WebArgs) -> ! {
     std::process::exit(code);
 }
 
+#[allow(clippy::too_many_lines)]
 async fn async_main() -> ExitCode {
     let args = parse_args();
     if let Err(error) = microscope_engine::cache::configure(
@@ -169,6 +171,16 @@ async fn async_main() -> ExitCode {
         Some(Tool::Logout(logout)) => return cli::auth::run_logout(logout),
         Some(Tool::Whoami) => return cli::auth::run_whoami(),
         Some(Tool::Web(web_args)) => run_web(web_args).await,
+        Some(Tool::Run(run_args)) => return telemetry_cli::run_local::run_local(run_args).await,
+        Some(Tool::Sql(sql_args)) => return telemetry_cli::commands::run_sql(sql_args),
+        Some(Tool::Logs(logs_args)) => return telemetry_cli::commands::run_logs(logs_args),
+        Some(Tool::Traces(traces_args)) => return telemetry_cli::commands::run_traces(traces_args),
+        Some(Tool::Trace(trace_args)) => return telemetry_cli::commands::run_trace(trace_args),
+        Some(Tool::Metrics(metrics_args)) => {
+            return telemetry_cli::commands::run_metrics(metrics_args);
+        }
+        Some(Tool::Events(events_args)) => return telemetry_cli::commands::run_events(events_args),
+        Some(Tool::Schema(schema_args)) => return telemetry_cli::commands::run_schema(schema_args),
         Some(Tool::Agent(_)) => {
             eprintln!("error: internal: the agent runs before the async runtime starts");
             return ExitCode::FAILURE;

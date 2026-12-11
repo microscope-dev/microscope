@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microscope.dev/schemas/sql-explain.schema.json",
+  "title": "Microscope CLI Explain Output",
+  "type": "object",
+  "required": ["schema_version", "type", "sql", "engine", "table", "translated_sql", "params", "estimated_rows"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "type": { "const": "explain" },
+    "sql": { "type": "string", "minLength": 1 },
+    "engine": { "type": "string", "enum": ["duckdb", "clickhouse"] },
+    "table": { "type": "string", "minLength": 1 },
+    "translated_sql": { "type": "string", "minLength": 1 },
+    "params": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "estimated_rows": { "type": "integer", "minimum": 0 },
+    "window": {
+      "type": ["object", "null"],
+      "required": ["from_ns", "to_ns"],
+      "additionalProperties": false,
+      "properties": {
+        "from_ns": { "type": "integer" },
+        "to_ns": { "type": "integer" }
+      }
+    }
+  }
+}

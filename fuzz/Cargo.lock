@@ -2241,6 +2241,7 @@ dependencies = [
  "flate2",
  "foldhash 0.2.0",
  "getrandom 0.3.4",
+ "http-body",
  "microscope-agent",
  "microscope-data",
  "microscope-engine",

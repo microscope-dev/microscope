@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://microscope.dev/schemas/sql-row.schema.json",
+  "title": "Microscope CLI NDJSON Row",
+  "type": "object",
+  "required": ["schema_version", "type", "row"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "type": { "const": "row" },
+    "row": { "type": "object" }
+  }
+}
