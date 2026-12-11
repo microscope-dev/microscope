@@ -1,8 +1,7 @@
 //! Self-describing, checksummed columnar object container (`USCOPEOB` v2) used
-//! for local capture files, upload posts, WAL batches, and rolled-up objects.
+//! for local capture files, upload posts, and WAL batches.
 
 pub mod codec;
-pub mod filter;
 pub mod tables;
 #[cfg(test)]
 mod tests;
@@ -15,10 +14,6 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 pub use codec::{
     Codec, Coding, DecodeBudget, GroupEntry, PageEntry, PageReader, SectionHeader, SectionReader,
     SectionWriter,
-};
-pub use filter::{
-    BinaryFuse8, BinaryFuse8Ref, filter_key_dimension, filter_key_frame_addr,
-    filter_key_function_name, filter_key_process_name,
 };
 pub use tables::{
     CheckedSymbols, ChunkData, ChunkMerger, ChunkRow, DimensionRow, FlameBundle, SanitizerCountRow,
@@ -110,8 +105,6 @@ pub enum ObjectError {
 pub enum ObjectKind {
     Post = 1,
     WriteAhead = 2,
-    Sums = 3,
-    Detail = 4,
     Capture = 5,
 }
 
@@ -121,8 +114,6 @@ impl ObjectKind {
         match value {
             1 => Some(Self::Post),
             2 => Some(Self::WriteAhead),
-            3 => Some(Self::Sums),
-            4 => Some(Self::Detail),
             5 => Some(Self::Capture),
             _ => None,
         }
@@ -133,11 +124,6 @@ impl ObjectKind {
 #[repr(u8)]
 pub enum ObjectLevel {
     None = 0,
-    Minute = 1,
-    TenMinutes = 2,
-    Hour = 3,
-    Day = 4,
-    Pin = 5,
 }
 
 impl ObjectLevel {
@@ -145,11 +131,6 @@ impl ObjectLevel {
     pub const fn from_number(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::None),
-            1 => Some(Self::Minute),
-            2 => Some(Self::TenMinutes),
-            3 => Some(Self::Hour),
-            4 => Some(Self::Day),
-            5 => Some(Self::Pin),
             _ => None,
         }
     }
@@ -175,8 +156,6 @@ impl Signal {
 #[repr(u8)]
 pub enum PartKind {
     Chunks = 1,
-    Sums = 2,
-    Detail = 3,
 }
 
 impl PartKind {
@@ -184,8 +163,6 @@ impl PartKind {
     pub const fn from_number(value: u8) -> Option<Self> {
         match value {
             1 => Some(Self::Chunks),
-            2 => Some(Self::Sums),
-            3 => Some(Self::Detail),
             _ => None,
         }
     }
@@ -293,18 +270,6 @@ pub enum SectionKind {
     Chunk = 30,
     Dimensions = 31,
     SanitizerCounts = 32,
-    Groups = 64,
-    Summary = 65,
-    GroupTree = 66,
-    FunctionIndex = 67,
-    CallSums = 68,
-    ZoneSums = 69,
-    SanitizerSums = 70,
-    MachineIndex = 80,
-    ProcessTree = 81,
-    ProcessDimensions = 82,
-    AgentDirectory = 83,
-    Filter = 90,
     WalBatch = 91,
 }
 
@@ -344,18 +309,6 @@ impl SectionKind {
             30 => Some(Self::Chunk),
             31 => Some(Self::Dimensions),
             32 => Some(Self::SanitizerCounts),
-            64 => Some(Self::Groups),
-            65 => Some(Self::Summary),
-            66 => Some(Self::GroupTree),
-            67 => Some(Self::FunctionIndex),
-            68 => Some(Self::CallSums),
-            69 => Some(Self::ZoneSums),
-            70 => Some(Self::SanitizerSums),
-            80 => Some(Self::MachineIndex),
-            81 => Some(Self::ProcessTree),
-            82 => Some(Self::ProcessDimensions),
-            83 => Some(Self::AgentDirectory),
-            90 => Some(Self::Filter),
             91 => Some(Self::WalBatch),
             _ => None,
         }

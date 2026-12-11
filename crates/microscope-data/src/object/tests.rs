@@ -18,10 +18,6 @@ use super::codec::{
     encode_dict_u64, encode_nonzero_u64, encode_sparse_histograms, encode_varints, encode_words,
     forest_to_dfs, relative_decode_i64, relative_encode_i64, zigzag_decode, zigzag_encode,
 };
-use super::filter::{
-    BinaryFuse8, filter_key_dimension, filter_key_frame_addr, filter_key_function_name,
-    filter_key_process_name,
-};
 use super::{
     ChunkData, ChunkRow, DEFAULT_PAGE_ROWS, DEFAULT_ZSTD_LEVEL, DimensionRow, OBJECT_HEADER_LEN,
     ObjectError, ObjectKind, ObjectLevel, ObjectReader, ObjectWriter, PartKind, PartSpec,
@@ -631,52 +627,6 @@ fn merge_chunks_shares_strings_and_stacks_and_preserves_chunk_numbers() {
 }
 
 #[test]
-fn binary_fuse8_zero_false_negatives_and_low_fpr() {
-    for &count in &[0_usize, 1, 2, 3, 17, 250, 4_096, 20_000] {
-        let keys: Vec<u64> = (0..count)
-            .map(|i| {
-                if i % 4 == 0 {
-                    filter_key_frame_addr("build-abc", i as u64 * 16)
-                } else if i % 4 == 1 {
-                    filter_key_function_name(&format!("fn_{i}"))
-                } else if i % 4 == 2 {
-                    filter_key_dimension("service.name", &format!("svc-{i}"))
-                } else {
-                    filter_key_process_name(&format!("proc-{i}"))
-                }
-            })
-            .collect();
-
-        let filter = BinaryFuse8::build(&keys);
-        assert_eq!(filter.is_empty(), count == 0);
-        for &k in &keys {
-            assert!(filter.contains(k), "false negative for count={count}");
-        }
-
-        let wire = filter.to_bytes();
-        let decoded = BinaryFuse8::from_bytes(&wire).expect("decode filter");
-        assert_eq!(decoded, filter);
-        for &k in &keys {
-            assert!(decoded.contains(k), "false negative after decode");
-        }
-
-        if count >= 250 {
-            let probes = 10_000_usize;
-            let false_positives = (0..probes)
-                .filter(|&p| decoded.contains(filter_key_function_name(&format!("absent_{p}"))))
-                .count();
-            assert!(
-                false_positives < probes * 12 / 1000,
-                "too many false positives for count={count}: {false_positives}/{probes}"
-            );
-        }
-    }
-
-    assert!(BinaryFuse8::from_bytes(&[]).is_err());
-    assert!(BinaryFuse8::from_bytes(&[99; 20]).is_err());
-}
-
-#[test]
 fn paged_off_cpu_and_syscalls_round_trip_beyond_single_page() {
     let mut b = CaptureBuilder::new();
     let module = b.module("/bin/app", Some("abcd"), [1; 16], 4096);
@@ -952,18 +902,6 @@ proptest! {
     }
 
     #[test]
-    fn binary_fuse8_proptest_no_false_negatives(
-        keys in prop::collection::vec(any::<u64>(), 0..500),
-    ) {
-        let filter = BinaryFuse8::build(&keys);
-        let wire = filter.to_bytes();
-        let decoded = BinaryFuse8::from_bytes(&wire).expect("decode");
-        for &k in &keys {
-            prop_assert!(decoded.contains(k));
-        }
-    }
-
-    #[test]
     fn section_index_round_trip(
         part_index in any::<u32>(),
         entries in prop::collection::vec(
@@ -1032,7 +970,6 @@ proptest! {
 
     #[test]
     fn arbitrary_bytes_never_panic_object_reader(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
-        let _ = BinaryFuse8::from_bytes(&bytes);
         let _ = decode_section_index(&bytes);
         if let Ok(reader) = ObjectReader::open(&bytes) {
             for idx in 0..reader.parts().len() {
@@ -1101,14 +1038,14 @@ fn event_bundle_round_trips_with_shared_tier_a_symbols() {
         ));
     }
 
-    let mut w = ObjectWriter::new(ObjectKind::Detail, ObjectLevel::Minute, 1, 1);
+    let mut w = ObjectWriter::new(ObjectKind::WriteAhead, ObjectLevel::None, 1, 1);
     w.add_part(&PartSpec {
         org_id: 1,
         project_id: 1,
         starts_at: 1_000_000_000,
         ends_at: 1_005_000_000,
         signal: Signal::Profile,
-        part: PartKind::Detail,
+        part: PartKind::Chunks,
         sections: bundle_secs,
     })
     .expect("add part");

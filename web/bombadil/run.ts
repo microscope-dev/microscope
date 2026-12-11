@@ -259,6 +259,14 @@ async function startCloudApp(): Promise<RunningTarget> {
       "0",
       "--database-max-connections",
       "4",
+      "--shutdown-delay-secs",
+      "0",
+      "--leader-lease-secs",
+      "3",
+      "--ingest-fold-ms",
+      "100",
+      "--loader-wait-ms",
+      "100",
       "--public-url",
       `${origin}/app/`,
       "--agent-token-keys",
@@ -322,8 +330,17 @@ async function startCloudApp(): Promise<RunningTarget> {
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) {
       await new Promise<void>((resolve) => {
-        child.on("exit", () => resolve());
-        child.kill("SIGTERM");
+        const killer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            child.kill("SIGKILL");
+          }
+        }, 3_000);
+        killer.unref();
+        child.on("exit", () => {
+          clearTimeout(killer);
+          resolve();
+        });
+        child.kill("SIGINT");
       });
     }
     await new Promise<void>((done) => {

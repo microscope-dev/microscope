@@ -134,7 +134,13 @@ function stopChild(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): Pro
     return Promise.resolve();
   }
   return new Promise((resolve) => {
-    child.on("exit", () => resolve());
+    const killer =
+      signal === "SIGKILL" ? undefined : setTimeout(() => child.kill("SIGKILL"), 3_000);
+    killer?.unref();
+    child.on("exit", () => {
+      if (killer) clearTimeout(killer);
+      resolve();
+    });
     child.kill(signal);
   });
 }
@@ -156,8 +162,18 @@ const ROOMY_LIMITS = [
   "--email-requests-per-client-per-hour",
 ];
 
+const FAST_E2E_DEFAULTS: readonly [string, string][] = [
+  ["--shutdown-delay-secs", "0"],
+  ["--leader-lease-secs", "3"],
+  ["--ingest-fold-ms", "100"],
+  ["--loader-wait-ms", "100"],
+];
+
 const roomyLimits = (args: readonly string[]) =>
   ROOMY_LIMITS.flatMap((flag) => (args.includes(flag) ? [] : [flag, "100000"]));
+
+const fastDefaults = (args: readonly string[]) =>
+  FAST_E2E_DEFAULTS.flatMap(([flag, value]) => (args.includes(flag) ? [] : [flag, value]));
 
 /** Runs the real services binary against the dev database, behind the production build. */
 export async function cloudApp(
@@ -227,6 +243,7 @@ export async function cloudApp(
       "--agent-token-keys",
       `1:${randomBytes(32).toString("base64url")}`,
       ...roomyLimits(options.args ?? []),
+      ...fastDefaults(options.args ?? []),
       ...(options.args ?? []),
       // The dev object store from services' compose.yaml, for write-ahead batches and captures.
       "--storage-bucket",
@@ -250,7 +267,9 @@ export async function cloudApp(
   );
   createInterface({ input: child.stderr }).on("line", (line) => log.push(`stderr: ${line}`));
   const stop = async () => {
-    await stopChild(child);
+    // SIGINT skips shutdown_delay_secs and immediately releases the leader lease in Postgres so
+    // sibling Playwright workers do not wait 20s to run the ClickHouse loader.
+    await stopChild(child, "SIGINT");
     await new Promise<void>((done) => {
       served.server.close(() => done());
       // close() waits for idle keep-alive sockets, which an open page may hold.

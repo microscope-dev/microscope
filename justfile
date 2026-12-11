@@ -543,6 +543,7 @@ agent-dev SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/microscope-
     export MICROSCOPE_RECORD_PROCESS="${MICROSCOPE_RECORD_PROCESS:-microscope-services}"
     export MICROSCOPE_RECORD_SERVICE="${MICROSCOPE_RECORD_SERVICE:-microscope-services}"
     export MICROSCOPE_RECORD_PROJECT="${MICROSCOPE_RECORD_PROJECT:-services}"
+    export MICROSCOPE_RECORD_POST_MS="${MICROSCOPE_RECORD_POST_MS:-5000}"
     launcher=()
     if [[ -x "$2" ]]; then
         launcher=("$2")
@@ -559,6 +560,7 @@ agent-dev-release SERVER="http://127.0.0.1:3000" LAUNCHER="/run/wrappers/bin/mic
     export MICROSCOPE_RECORD_PROCESS="${MICROSCOPE_RECORD_PROCESS:-microscope-services}"
     export MICROSCOPE_RECORD_SERVICE="${MICROSCOPE_RECORD_SERVICE:-microscope-services}"
     export MICROSCOPE_RECORD_PROJECT="${MICROSCOPE_RECORD_PROJECT:-services}"
+    export MICROSCOPE_RECORD_POST_MS="${MICROSCOPE_RECORD_POST_MS:-5000}"
     launcher=()
     if [[ -x "$2" ]]; then
         launcher=("$2")

@@ -29,6 +29,7 @@ done <<'LIST'
 poll     editors/vscode/test/run.sh                   sleep 0.1
 deadline editors/vscode/test/uat.js                   const timer = setTimeout(
 deadline editors/vscode/test/uat.js                   const timer = setTimeout(
+deadline web/e2e/support.ts                           signal === "SIGKILL" ? undefined : setTimeout(() => child.kill("SIGKILL"), 3_000);
 deadline web/e2e/support.ts                           const timer = setTimeout(() => reject(new Error(`services never listened: ${log}`)), 10_000);
 deadline editors/vscode/test/uat.js                   timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT);
 poll     editors/vscode/test/uat.js                   const poll = () => (predicate() ? resolve() : setTimeout(poll, 20));

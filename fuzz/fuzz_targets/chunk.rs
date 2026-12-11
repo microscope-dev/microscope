@@ -10,7 +10,7 @@ use microscope::object::codec::{
     relative_decode_u64,
 };
 use microscope::object::{
-    BinaryFuse8, DEFAULT_ZSTD_LEVEL, ObjectReader, SectionKind, decode_flame_tables_budgeted,
+    DEFAULT_ZSTD_LEVEL, ObjectReader, SectionKind, decode_flame_tables_budgeted,
     decode_section_index, decode_tables_budgeted,
 };
 use microscope::sanitize::{Builtin, HashKey, Sanitizer, re_sanitize_sections_verbatim};
@@ -129,8 +129,6 @@ fuzz_target!(|data: &[u8]| {
             let _ = delta_by_key_decode_u64(&vals, &keys);
         }
         4 => {
-            let _ = BinaryFuse8::from_bytes(payload);
-            let _ = BinaryFuse8::from_bytes(data);
             let _ = decode_section_index(payload);
             let _ = decode_section_index(data);
         }
