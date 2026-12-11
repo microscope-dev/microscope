@@ -14,6 +14,7 @@ anyhow = "1.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
+duckdb = { version = "=1.10502.0", default-features = false }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 foldhash = "0.2"
 getrandom = "0.3"
@@ -21,6 +22,7 @@ microscope-agent = { path = "../microscope-agent" }
 microscope-data = { path = "../microscope-data" }
 microscope-engine = { path = "../microscope-engine" }
 microscope-probes = { path = "../../sdk/rust-probes" }
+microscope-sql = { path = "../microscope-sql" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 regex = "1.13"
 aws-lc-rs = "1.19"

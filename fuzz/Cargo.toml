@@ -200,3 +200,10 @@ path = "fuzz_targets/chunk.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "sql-parse"
+path = "fuzz_targets/sql_parse.rs"
+test = false
+doc = false
+bench = false

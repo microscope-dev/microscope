@@ -1,0 +1,20 @@
+[package]
+name = "microscope-sql"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust Microscope SQL dialect parser, checker, planner, reference interpreter, and DuckDB translator"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[features]
+fuzzing = []
+
+[lints]
+workspace = true
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

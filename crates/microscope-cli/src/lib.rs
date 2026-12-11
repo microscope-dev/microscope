@@ -14,6 +14,7 @@
 mod args;
 mod cli;
 mod dap;
+pub mod local_store;
 mod present;
 mod termination;
 mod web;

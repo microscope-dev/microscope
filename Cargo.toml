@@ -11,6 +11,7 @@ members = [
     "crates/microscope-eval",
     "crates/microscope-runtimes",
     "crates/microscope-sim",
+    "crates/microscope-sql",
     "crates/microscope-test-strategies",
     "crates/microscope-tools",
     "crates/microscope-wasm",
@@ -26,6 +27,7 @@ default-members = [
     "crates/microscope-eval",
     "crates/microscope-runtimes",
     "crates/microscope-sim",
+    "crates/microscope-sql",
     "crates/microscope-test-strategies",
     "crates/microscope-tools",
     "crates/microscope-wasm",
@@ -69,7 +71,7 @@ keywords = ["debugger", "dwarf", "linux", "ptrace"]
 categories = ["command-line-utilities", "development-tools::debugging"]
 
 [features]
-fuzzing = ["microscope-engine/fuzzing", "microscope-agent/fuzzing", "microscope-data/fuzzing"]
+fuzzing = ["microscope-engine/fuzzing", "microscope-agent/fuzzing", "microscope-data/fuzzing", "microscope-sql/fuzzing"]
 sim = ["dep:microscope-sim", "microscope-engine/sim"]
 system-alloc = ["microscope-engine/system-alloc"]
 bpf-walk-timing = ["microscope-engine/bpf-walk-timing"]
@@ -100,6 +102,7 @@ microscope-data = { path = "crates/microscope-data" }
 microscope-engine = { path = "crates/microscope-engine" }
 microscope-probes = { path = "sdk/rust-probes" }
 microscope-sim = { path = "crates/microscope-sim", optional = true }
+microscope-sql = { path = "crates/microscope-sql" }
 microscope-tools = { path = "crates/microscope-tools", optional = true }
 aws-lc-rs = "1.19"
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -179,6 +182,10 @@ debug = 0
 codegen-units = 256
 
 [profile.test.package.microscope-sim]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-sql]
 opt-level = 1
 debug = 0
 

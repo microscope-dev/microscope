@@ -6,6 +6,9 @@ fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
     web_assets(&manifest, &out);
+    if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "musl") {
+        println!("cargo::rustc-link-lib=static=stdc++");
+    }
 }
 
 /// Builds without debug assertions embed `build/web`, the built web app; the

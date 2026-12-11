@@ -6,6 +6,7 @@ pub use microscope_engine::*;
 #[cfg(feature = "sim")]
 #[doc(hidden)]
 pub use microscope_sim::sim;
+pub use microscope_sql as sql;
 #[cfg(feature = "tools")]
 #[doc(hidden)]
 pub use microscope_tools as tools;
