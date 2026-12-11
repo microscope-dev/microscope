@@ -442,20 +442,22 @@ fn enforce_map_limits(map: &mut BTreeMap<String, String>, counts: &mut Truncatio
 // 1-based dense string interner (0 = empty / NONE)
 // ---------------------------------------------------------------------------
 
-struct StringTableBuilder {
-    index: HashMap<String, u32>,
-    strings: Vec<String>,
+struct StringTableBuilder<'a> {
+    index: HashMap<&'a str, u32>,
+    strings: Vec<&'a str>,
+    total_bytes: usize,
 }
 
-impl StringTableBuilder {
+impl<'a> StringTableBuilder<'a> {
     fn new() -> Self {
         Self {
             index: HashMap::default(),
             strings: Vec::new(),
+            total_bytes: 0,
         }
     }
 
-    fn intern(&mut self, s: &str) -> u32 {
+    fn intern(&mut self, s: &'a str) -> u32 {
         if s.is_empty() {
             return 0;
         }
@@ -463,8 +465,9 @@ impl StringTableBuilder {
             return id;
         }
         let id = u32::try_from(self.strings.len() + 1).unwrap_or(u32::MAX);
-        self.strings.push(s.to_owned());
-        self.index.insert(s.to_owned(), id);
+        self.strings.push(s);
+        self.index.insert(s, id);
+        self.total_bytes = self.total_bytes.saturating_add(s.len());
         id
     }
 
@@ -477,8 +480,8 @@ impl StringTableBuilder {
         let rows = count_u32(self.strings.len())?;
         let mut w = SectionWriter::new(kind, TABLE_VERSION, TimeUnit::Ns, rows, 0, zstd_level);
         let mut lengths = Vec::with_capacity(self.strings.len());
-        let mut bytes = Vec::new();
-        for s in &self.strings {
+        let mut bytes = Vec::with_capacity(self.total_bytes);
+        for &s in &self.strings {
             lengths.push(s.len() as u64);
             bytes.extend_from_slice(s.as_bytes());
         }
@@ -1907,7 +1910,11 @@ fn read_u64_slice(cur: &mut &[u8], budget: &DecodeBudget) -> Result<Vec<u64>, Ob
     Ok(out)
 }
 
-fn write_kv_map(map: &BTreeMap<String, String>, strs: &mut StringTableBuilder, out: &mut Vec<u8>) {
+fn write_kv_map<'a>(
+    map: &'a BTreeMap<String, String>,
+    strs: &mut StringTableBuilder<'a>,
+    out: &mut Vec<u8>,
+) {
     write_varint(map.len() as u64, out);
     for (k, v) in map {
         write_varint(u64::from(strs.intern(k)), out);

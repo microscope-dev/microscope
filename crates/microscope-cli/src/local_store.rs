@@ -377,119 +377,191 @@ impl LocalStore {
 
         self.conn.execute_batch("BEGIN TRANSACTION")?;
         let res = (|| -> Result<()> {
+            const BATCH_CHUNK: usize = 256;
+            fn build_multi_insert(table: &str, row_tpl: &str, n: usize) -> String {
+                let mut sql = String::with_capacity(24 + table.len() + n * (row_tpl.len() + 2));
+                sql.push_str("INSERT INTO ");
+                sql.push_str(table);
+                sql.push_str(" VALUES ");
+                for i in 0..n {
+                    if i > 0 {
+                        sql.push(',');
+                    }
+                    sql.push_str(row_tpl);
+                }
+                sql
+            }
+            fn map_to_json(map: &BTreeMap<String, String>) -> Result<String> {
+                if map.is_empty() {
+                    Ok("{}".to_owned())
+                } else {
+                    Ok(serde_json::to_string(map)?)
+                }
+            }
+
             if let Some(logs) = &batch.logs
                 && !logs.records.is_empty()
             {
-                let mut stmt = self.conn.prepare(
-                    "INSERT INTO logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                     CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), CAST(?::JSON AS MAP(VARCHAR, VARCHAR)))",
-                )?;
-                for r in &logs.records {
-                    let host = r
-                        .resource
-                        .get("host.name")
-                        .map_or(default_host, String::as_str);
-                    let pod = r.resource.get("k8s.pod.name").map_or("", String::as_str);
-                    let attrs_json = serde_json::to_string(&r.attrs)?;
-                    let resource_json = serde_json::to_string(&r.resource)?;
-                    stmt.execute(duckdb::params![
-                        project,
-                        r.service,
-                        r.env,
-                        r.version,
-                        host,
-                        r.process,
-                        r.container,
-                        r.namespace,
-                        pod,
-                        r.ts_ns,
-                        r.observed_ts_ns,
-                        r.severity,
-                        r.body,
-                        r.event,
-                        microscope_sql::interp::format_trace_id(r.trace_id),
-                        microscope_sql::interp::format_span_id(r.span_id),
-                        r.pid,
-                        r.tid,
-                        attrs_json,
-                        resource_json,
-                    ])?;
-                    record_attrs(
-                        &mut attr_acc,
-                        project,
-                        &r.service,
-                        "logs",
-                        "attrs",
-                        &r.attrs,
-                    );
-                    record_attrs(
-                        &mut attr_acc,
-                        project,
-                        &r.service,
-                        "logs",
-                        "resource",
-                        &r.resource,
-                    );
-                    counts.logs += 1;
+                const LOG_CHUNK: usize = 128;
+                const LOG_TPL_FULL: &str = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(?::JSON AS MAP(VARCHAR,VARCHAR)),CAST(?::JSON AS MAP(VARCHAR,VARCHAR)))";
+                const LOG_TPL_NOMAPS: &str = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,MAP{},MAP{})";
+
+                let any_maps_batch = logs
+                    .records
+                    .iter()
+                    .any(|r| !r.attrs.is_empty() || !r.resource.is_empty());
+                let tpl = if any_maps_batch {
+                    LOG_TPL_FULL
+                } else {
+                    LOG_TPL_NOMAPS
+                };
+                let full_sql = (logs.records.len() >= LOG_CHUNK)
+                    .then(|| build_multi_insert("logs", tpl, LOG_CHUNK));
+                let mut full_stmt = match &full_sql {
+                    Some(sql) => Some(self.conn.prepare(sql)?),
+                    None => None,
+                };
+                let mut params: Vec<duckdb::types::Value> = Vec::with_capacity(LOG_CHUNK * 20);
+                for chunk in logs.records.chunks(LOG_CHUNK) {
+                    params.clear();
+                    for r in chunk {
+                        let host = r
+                            .resource
+                            .get("host.name")
+                            .map_or(default_host, String::as_str);
+                        let pod = r.resource.get("k8s.pod.name").map_or("", String::as_str);
+                        params.push(duckdb::types::Value::Text(project.to_owned()));
+                        params.push(duckdb::types::Value::Text(r.service.clone()));
+                        params.push(duckdb::types::Value::Text(r.env.clone()));
+                        params.push(duckdb::types::Value::Text(r.version.clone()));
+                        params.push(duckdb::types::Value::Text(host.to_owned()));
+                        params.push(duckdb::types::Value::Text(r.process.clone()));
+                        params.push(duckdb::types::Value::Text(r.container.clone()));
+                        params.push(duckdb::types::Value::Text(r.namespace.clone()));
+                        params.push(duckdb::types::Value::Text(pod.to_owned()));
+                        params.push(duckdb::types::Value::BigInt(r.ts_ns));
+                        params.push(duckdb::types::Value::BigInt(r.observed_ts_ns));
+                        params.push(duckdb::types::Value::UTinyInt(r.severity));
+                        params.push(duckdb::types::Value::Text(r.body.clone()));
+                        params.push(duckdb::types::Value::Text(r.event.clone()));
+                        params.push(duckdb::types::Value::Text(
+                            microscope_sql::interp::format_trace_id(r.trace_id),
+                        ));
+                        params.push(duckdb::types::Value::Text(
+                            microscope_sql::interp::format_span_id(r.span_id),
+                        ));
+                        params.push(duckdb::types::Value::UInt(r.pid));
+                        params.push(duckdb::types::Value::UInt(r.tid));
+                        if any_maps_batch {
+                            params.push(duckdb::types::Value::Text(map_to_json(&r.attrs)?));
+                            params.push(duckdb::types::Value::Text(map_to_json(&r.resource)?));
+                            record_attrs(
+                                &mut attr_acc,
+                                project,
+                                &r.service,
+                                "logs",
+                                "attrs",
+                                &r.attrs,
+                            );
+                            record_attrs(
+                                &mut attr_acc,
+                                project,
+                                &r.service,
+                                "logs",
+                                "resource",
+                                &r.resource,
+                            );
+                        }
+                        counts.logs += 1;
+                    }
+                    if chunk.len() == LOG_CHUNK
+                        && let Some(stmt) = &mut full_stmt
+                    {
+                        stmt.execute(params_from_iter(params.iter()))?;
+                    } else {
+                        let sql = build_multi_insert("logs", tpl, chunk.len());
+                        let mut stmt = self.conn.prepare(&sql)?;
+                        stmt.execute(params_from_iter(params.iter()))?;
+                    }
                 }
             }
 
             if let Some(traces) = &batch.traces
                 && !traces.spans.is_empty()
             {
-                let mut stmt = self.conn.prepare(
-                    "INSERT INTO spans VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                     CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), CAST(?::JSON AS MAP(VARCHAR, VARCHAR)))",
-                )?;
-                for r in &traces.spans {
-                    let host = r
-                        .resource
-                        .get("host.name")
-                        .map_or(default_host, String::as_str);
-                    let pod = r.resource.get("k8s.pod.name").map_or("", String::as_str);
-                    let attrs_json = serde_json::to_string(&r.attrs)?;
-                    let resource_json = serde_json::to_string(&r.resource)?;
-                    stmt.execute(duckdb::params![
-                        project,
-                        r.service,
-                        r.env,
-                        r.version,
-                        host,
-                        r.process,
-                        r.container,
-                        r.namespace,
-                        pod,
-                        r.ts_ns,
-                        i64::try_from(r.duration_ns).unwrap_or(i64::MAX),
-                        r.name,
-                        r.kind,
-                        r.status,
-                        r.status_message,
-                        microscope_sql::interp::format_trace_id(r.trace_id),
-                        microscope_sql::interp::format_span_id(r.span_id),
-                        microscope_sql::interp::format_span_id(r.parent_span_id),
-                        r.pid,
-                        r.tid,
-                        attrs_json,
-                        resource_json,
-                    ])?;
-                    record_attrs(
-                        &mut attr_acc,
-                        project,
-                        &r.service,
-                        "spans",
-                        "attrs",
-                        &r.attrs,
-                    );
-                    record_attrs(
-                        &mut attr_acc,
-                        project,
-                        &r.service,
-                        "spans",
-                        "resource",
-                        &r.resource,
-                    );
-                    counts.spans += 1;
+                const SPAN_TPL: &str = "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(?::JSON AS MAP(VARCHAR,VARCHAR)),CAST(?::JSON AS MAP(VARCHAR,VARCHAR)))";
+                let full_sql = (traces.spans.len() >= BATCH_CHUNK)
+                    .then(|| build_multi_insert("spans", SPAN_TPL, BATCH_CHUNK));
+                let mut full_stmt = match &full_sql {
+                    Some(sql) => Some(self.conn.prepare(sql)?),
+                    None => None,
+                };
+                let mut params: Vec<duckdb::types::Value> = Vec::with_capacity(BATCH_CHUNK * 22);
+                for chunk in traces.spans.chunks(BATCH_CHUNK) {
+                    params.clear();
+                    for r in chunk {
+                        let host = r
+                            .resource
+                            .get("host.name")
+                            .map_or(default_host, String::as_str);
+                        let pod = r.resource.get("k8s.pod.name").map_or("", String::as_str);
+                        params.push(duckdb::types::Value::Text(project.to_owned()));
+                        params.push(duckdb::types::Value::Text(r.service.clone()));
+                        params.push(duckdb::types::Value::Text(r.env.clone()));
+                        params.push(duckdb::types::Value::Text(r.version.clone()));
+                        params.push(duckdb::types::Value::Text(host.to_owned()));
+                        params.push(duckdb::types::Value::Text(r.process.clone()));
+                        params.push(duckdb::types::Value::Text(r.container.clone()));
+                        params.push(duckdb::types::Value::Text(r.namespace.clone()));
+                        params.push(duckdb::types::Value::Text(pod.to_owned()));
+                        params.push(duckdb::types::Value::BigInt(r.ts_ns));
+                        params.push(duckdb::types::Value::BigInt(
+                            i64::try_from(r.duration_ns).unwrap_or(i64::MAX),
+                        ));
+                        params.push(duckdb::types::Value::Text(r.name.clone()));
+                        params.push(duckdb::types::Value::UTinyInt(r.kind));
+                        params.push(duckdb::types::Value::UTinyInt(r.status));
+                        params.push(duckdb::types::Value::Text(r.status_message.clone()));
+                        params.push(duckdb::types::Value::Text(
+                            microscope_sql::interp::format_trace_id(r.trace_id),
+                        ));
+                        params.push(duckdb::types::Value::Text(
+                            microscope_sql::interp::format_span_id(r.span_id),
+                        ));
+                        params.push(duckdb::types::Value::Text(
+                            microscope_sql::interp::format_span_id(r.parent_span_id),
+                        ));
+                        params.push(duckdb::types::Value::UInt(r.pid));
+                        params.push(duckdb::types::Value::UInt(r.tid));
+                        params.push(duckdb::types::Value::Text(map_to_json(&r.attrs)?));
+                        params.push(duckdb::types::Value::Text(map_to_json(&r.resource)?));
+                        record_attrs(
+                            &mut attr_acc,
+                            project,
+                            &r.service,
+                            "spans",
+                            "attrs",
+                            &r.attrs,
+                        );
+                        record_attrs(
+                            &mut attr_acc,
+                            project,
+                            &r.service,
+                            "spans",
+                            "resource",
+                            &r.resource,
+                        );
+                        counts.spans += 1;
+                    }
+                    if chunk.len() == BATCH_CHUNK
+                        && let Some(stmt) = &mut full_stmt
+                    {
+                        stmt.execute(params_from_iter(params.iter()))?;
+                    } else {
+                        let sql = build_multi_insert("spans", SPAN_TPL, chunk.len());
+                        let mut stmt = self.conn.prepare(&sql)?;
+                        stmt.execute(params_from_iter(params.iter()))?;
+                    }
                 }
             }
 
@@ -583,51 +655,67 @@ impl LocalStore {
                 }
 
                 if !metrics.points.is_empty() {
-                    let mut stmt = self.conn.prepare(
-                        "INSERT INTO metric_points VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-                         CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), ?, ?, ?)",
-                    )?;
-                    for p in &metrics.points {
-                        let s = series_by_id.get(&p.series).copied();
-                        let service = s.map_or("", |r| r.service.as_str());
-                        let env = s.map_or("", |r| r.env.as_str());
-                        let version = s.map_or("", |r| r.version.as_str());
-                        let host = s
-                            .and_then(|r| r.resource.get("host.name").map(String::as_str))
-                            .unwrap_or(default_host);
-                        let process = s.map_or("", |r| r.process.as_str());
-                        let container = s.map_or("", |r| r.container.as_str());
-                        let namespace = s.map_or("", |r| r.namespace.as_str());
-                        let pod = s
-                            .and_then(|r| r.resource.get("k8s.pod.name").map(String::as_str))
-                            .unwrap_or("");
-                        let kind = s.map_or("gauge", |r| r.kind.as_str());
-                        let unit = s.map_or("", |r| r.unit.as_str());
-                        let labels_json = match s {
-                            Some(r) => serde_json::to_string(&r.attrs)?,
-                            None => "{}".to_owned(),
-                        };
-                        let ts_ns = p.ts_ms.saturating_mul(1_000_000);
-                        stmt.execute(duckdb::params![
-                            p.series,
-                            project,
-                            service,
-                            env,
-                            version,
-                            host,
-                            process,
-                            container,
-                            namespace,
-                            pod,
-                            p.metric,
-                            kind,
-                            unit,
-                            labels_json,
-                            ts_ns,
-                            p.value,
-                            p.increase,
-                        ])?;
-                        counts.metric_points += 1;
+                    const PT_TPL: &str =
+                        "(?,?,?,?,?,?,?,?,?,?,?,?,?,CAST(?::JSON AS MAP(VARCHAR,VARCHAR)),?,?,?)";
+                    let full_sql = (metrics.points.len() >= BATCH_CHUNK)
+                        .then(|| build_multi_insert("metric_points", PT_TPL, BATCH_CHUNK));
+                    let mut full_stmt = match &full_sql {
+                        Some(sql) => Some(self.conn.prepare(sql)?),
+                        None => None,
+                    };
+                    let mut params: Vec<duckdb::types::Value> =
+                        Vec::with_capacity(BATCH_CHUNK * 17);
+                    for chunk in metrics.points.chunks(BATCH_CHUNK) {
+                        params.clear();
+                        for p in chunk {
+                            let s = series_by_id.get(&p.series).copied();
+                            let service = s.map_or("", |r| r.service.as_str());
+                            let env = s.map_or("", |r| r.env.as_str());
+                            let version = s.map_or("", |r| r.version.as_str());
+                            let host = s
+                                .and_then(|r| r.resource.get("host.name").map(String::as_str))
+                                .unwrap_or(default_host);
+                            let process = s.map_or("", |r| r.process.as_str());
+                            let container = s.map_or("", |r| r.container.as_str());
+                            let namespace = s.map_or("", |r| r.namespace.as_str());
+                            let pod = s
+                                .and_then(|r| r.resource.get("k8s.pod.name").map(String::as_str))
+                                .unwrap_or("");
+                            let kind = s.map_or("gauge", |r| r.kind.as_str());
+                            let unit = s.map_or("", |r| r.unit.as_str());
+                            let labels_json = match s {
+                                Some(r) => map_to_json(&r.attrs)?,
+                                None => "{}".to_owned(),
+                            };
+                            let ts_ns = p.ts_ms.saturating_mul(1_000_000);
+                            params.push(duckdb::types::Value::UBigInt(p.series));
+                            params.push(duckdb::types::Value::Text(project.to_owned()));
+                            params.push(duckdb::types::Value::Text(service.to_owned()));
+                            params.push(duckdb::types::Value::Text(env.to_owned()));
+                            params.push(duckdb::types::Value::Text(version.to_owned()));
+                            params.push(duckdb::types::Value::Text(host.to_owned()));
+                            params.push(duckdb::types::Value::Text(process.to_owned()));
+                            params.push(duckdb::types::Value::Text(container.to_owned()));
+                            params.push(duckdb::types::Value::Text(namespace.to_owned()));
+                            params.push(duckdb::types::Value::Text(pod.to_owned()));
+                            params.push(duckdb::types::Value::Text(p.metric.clone()));
+                            params.push(duckdb::types::Value::Text(kind.to_owned()));
+                            params.push(duckdb::types::Value::Text(unit.to_owned()));
+                            params.push(duckdb::types::Value::Text(labels_json));
+                            params.push(duckdb::types::Value::BigInt(ts_ns));
+                            params.push(duckdb::types::Value::Double(p.value));
+                            params.push(duckdb::types::Value::Double(p.increase));
+                            counts.metric_points += 1;
+                        }
+                        if chunk.len() == BATCH_CHUNK
+                            && let Some(stmt) = &mut full_stmt
+                        {
+                            stmt.execute(params_from_iter(params.iter()))?;
+                        } else {
+                            let sql = build_multi_insert("metric_points", PT_TPL, chunk.len());
+                            let mut stmt = self.conn.prepare(&sql)?;
+                            stmt.execute(params_from_iter(params.iter()))?;
+                        }
                     }
                 }
 

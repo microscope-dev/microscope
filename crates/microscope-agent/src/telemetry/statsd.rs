@@ -2,7 +2,8 @@
 //! UDP / Unix-domain-socket (with kernel `SCM_CREDENTIALS`) listeners.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    hash::{BuildHasherDefault, Hasher},
     io::IoSliceMut,
     net::{IpAddr, SocketAddr},
     os::fd::AsRawFd as _,
@@ -72,20 +73,41 @@ pub struct ParsedStatsdMetric<'a> {
     pub raw_value: &'a str,
 }
 
-/// Parses one StatsD/DogStatsD line (`name:value|type[|@rate][|#k:v,...]`).
-#[must_use]
-pub fn parse_statsd_line(line: &str) -> Option<ParsedStatsdMetric<'_>> {
-    let line = line.trim_matches(|c| c == '\r' || c == '\n' || c == ' ');
-    if line.is_empty() {
+#[inline]
+fn split_once_byte(s: &str, delim: u8) -> Option<(&str, &str)> {
+    let idx = s.as_bytes().iter().position(|&b| b == delim)?;
+    Some((&s[..idx], &s[idx + 1..]))
+}
+
+/// Parses one StatsD/DogStatsD line into a reusable tag slice buffer (zero heap
+/// allocations when `tags_out` already has capacity).
+fn parse_statsd_line_with_tags<'a>(
+    line: &'a str,
+    tags_out: &mut Vec<(&'a str, &'a str)>,
+) -> Option<(&'a str, f64, bool, StatsdKind, f64, &'a str)> {
+    tags_out.clear();
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    let mut end = bytes.len();
+    while start < end && matches!(bytes[start], b' ' | b'\r' | b'\n') {
+        start += 1;
+    }
+    while end > start && matches!(bytes[end - 1], b' ' | b'\r' | b'\n') {
+        end -= 1;
+    }
+    if start >= end {
         return None;
     }
-    let (name, rest) = line.split_once(':')?;
+    let line = &line[start..end];
+    let (name, rest) = split_once_byte(line, b':')?;
     if name.is_empty() || name.len() > 512 {
         return None;
     }
-    let mut parts = rest.split('|');
-    let raw_value = parts.next()?;
-    let raw_type = parts.next()?;
+    let (raw_value, after_val) = split_once_byte(rest, b'|')?;
+    let (raw_type, mut tail) = match split_once_byte(after_val, b'|') {
+        Some((t, r)) => (t, Some(r)),
+        None => (after_val, None),
+    };
     let kind = match raw_type {
         "c" => StatsdKind::Counter,
         "g" => StatsdKind::Gauge,
@@ -99,7 +121,8 @@ pub fn parse_statsd_line(line: &str) -> Option<ParsedStatsdMetric<'_>> {
     let (signed_delta, value) = if kind == StatsdKind::Set {
         (false, 0.0)
     } else {
-        let signed = raw_value.starts_with('+') || raw_value.starts_with('-');
+        let first_b = *raw_value.as_bytes().first()?;
+        let signed = first_b == b'+' || first_b == b'-';
         let v = raw_value.parse::<f64>().ok()?;
         if !v.is_finite() {
             return None;
@@ -108,33 +131,56 @@ pub fn parse_statsd_line(line: &str) -> Option<ParsedStatsdMetric<'_>> {
     };
 
     let mut sample_rate = 1.0_f64;
-    let mut tags = Vec::new();
-    for field in parts {
-        if let Some(rate_str) = field.strip_prefix('@') {
-            if let Ok(r) = rate_str.parse::<f64>()
+    while let Some(rem) = tail {
+        let (field, next_tail) = match split_once_byte(rem, b'|') {
+            Some((f, r)) => (f, Some(r)),
+            None => (rem, None),
+        };
+        tail = next_tail;
+        let fb = field.as_bytes();
+        if fb.first() == Some(&b'@') {
+            if let Ok(r) = field[1..].parse::<f64>()
                 && r.is_finite()
                 && r > 0.0
                 && r <= 1.0
             {
                 sample_rate = r;
             }
-        } else if let Some(tag_str) = field.strip_prefix('#') {
-            for tag in tag_str.split(',').take(MAX_TAGS_PER_METRIC) {
-                let tag = tag.trim();
-                if tag.is_empty() {
-                    continue;
-                }
-                if let Some((k, v)) = tag.split_once(':') {
-                    if !k.is_empty() {
-                        tags.push((k, v));
+        } else if fb.first() == Some(&b'#') {
+            let mut tag_rem = &field[1..];
+            let mut count = 0usize;
+            while count < MAX_TAGS_PER_METRIC {
+                let (raw_tag, next) = match split_once_byte(tag_rem, b',') {
+                    Some((t, r)) => (t, Some(r)),
+                    None => (tag_rem, None),
+                };
+                let tag = raw_tag.trim_ascii();
+                if !tag.is_empty() {
+                    if let Some((k, v)) = split_once_byte(tag, b':') {
+                        if !k.is_empty() {
+                            tags_out.push((k, v));
+                        }
+                    } else {
+                        tags_out.push((tag, "true"));
                     }
-                } else {
-                    tags.push((tag, "true"));
+                    count += 1;
+                }
+                match next {
+                    Some(n) => tag_rem = n,
+                    None => break,
                 }
             }
         }
     }
+    Some((name, value, signed_delta, kind, sample_rate, raw_value))
+}
 
+/// Parses one StatsD/DogStatsD line (`name:value|type[|@rate][|#k:v,...]`).
+#[must_use]
+pub fn parse_statsd_line(line: &str) -> Option<ParsedStatsdMetric<'_>> {
+    let mut tags = Vec::new();
+    let (name, value, signed_delta, kind, sample_rate, raw_value) =
+        parse_statsd_line_with_tags(line, &mut tags)?;
     Some(ParsedStatsdMetric {
         name,
         value,
@@ -158,13 +204,158 @@ pub fn parse_statsd_packet(packet: &[u8]) -> Vec<ParsedStatsdMetric<'_>> {
     text.lines().filter_map(parse_statsd_line).collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// Pass-through hasher for already-hashed `u64` series fingerprints.
+#[derive(Default)]
+struct IdentityU64Hasher(u64);
+
+impl Hasher for IdentityU64Hasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = self.0.wrapping_mul(0x0100_0000_01b3) ^ u64::from(b);
+        }
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.0 = i;
+    }
+}
+
+type FastU64Map<V> = HashMap<u64, V, BuildHasherDefault<IdentityU64Hasher>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AggBucketKind {
+    Counter = 1,
+    Gauge = 2,
+    Histogram = 3,
+    Set = 4,
+}
+
+impl AggBucketKind {
+    const fn from_statsd(kind: StatsdKind) -> Self {
+        match kind {
+            StatsdKind::Counter => Self::Counter,
+            StatsdKind::Gauge => Self::Gauge,
+            StatsdKind::Timer | StatsdKind::Histogram | StatsdKind::Distribution => Self::Histogram,
+            StatsdKind::Set => Self::Set,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct AggKey {
+    bucket: AggBucketKind,
     name: String,
-    labels: BTreeMap<String, String>,
+    /// Sorted, deduplicated `(key, value)` tag pairs.
+    labels: Vec<(String, String)>,
     pid: Option<u32>,
     pod: Option<String>,
     namespace: Option<String>,
+}
+
+impl AggKey {
+    fn matches_borrowed(
+        &self,
+        bucket: AggBucketKind,
+        name: &str,
+        sorted_tags: &[(&str, &str)],
+        pid: Option<u32>,
+        pod: Option<&str>,
+        namespace: Option<&str>,
+    ) -> bool {
+        if self.bucket != bucket
+            || self.pid != pid
+            || self.name != name
+            || self.pod.as_deref() != pod
+            || self.namespace.as_deref() != namespace
+            || self.labels.len() != sorted_tags.len()
+        {
+            return false;
+        }
+        self.labels
+            .iter()
+            .zip(sorted_tags.iter())
+            .all(|((lk, lv), &(tk, tv))| lk == tk && lv == tv)
+    }
+}
+
+fn canonicalize_tags<'a>(tags: &mut Vec<(&'a str, &'a str)>) {
+    let n = tags.len();
+    if n <= 1 {
+        return;
+    }
+    // Stable, zero-allocation insertion sort (tags per metric is tiny, <= 64).
+    for i in 1..n {
+        let cur = tags[i];
+        let mut j = i;
+        while j > 0 && tags[j - 1].0 > cur.0 {
+            tags[j] = tags[j - 1];
+            j -= 1;
+        }
+        tags[j] = cur;
+    }
+    // Deduplicate equal keys, keeping the last value (matching BTreeMap::insert).
+    let mut write = 0usize;
+    for read in 0..n {
+        let pair = tags[read];
+        if write > 0 && tags[write - 1].0 == pair.0 {
+            tags[write - 1].1 = pair.1;
+        } else {
+            tags[write] = pair;
+            write += 1;
+        }
+    }
+    tags.truncate(write);
+}
+
+#[inline]
+const fn mix_u64(mut h: u64, v: u64) -> u64 {
+    h ^= v;
+    h = h.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    h ^ (h >> 30)
+}
+
+#[inline]
+fn mix_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    let (chunks, rem) = bytes.as_chunks::<8>();
+    for &c in chunks {
+        h = mix_u64(h, u64::from_le_bytes(c));
+    }
+    if !rem.is_empty() {
+        let mut tail = 0u64;
+        for (i, &b) in rem.iter().enumerate() {
+            tail |= u64::from(b) << (i * 8);
+        }
+        h = mix_u64(h, tail ^ (rem.len() as u64));
+    }
+    mix_u64(h, bytes.len() as u64)
+}
+
+fn hash_agg_key(
+    bucket: AggBucketKind,
+    name: &str,
+    sorted_tags: &[(&str, &str)],
+    pid: Option<u32>,
+    pod: Option<&str>,
+    namespace: Option<&str>,
+) -> u64 {
+    let mut h = mix_u64(0x517c_c1b7_2722_0a95, bucket as u64);
+    h = mix_bytes(h, name.as_bytes());
+    if let Some(p) = pid {
+        h = mix_u64(h, u64::from(p));
+    }
+    if let Some(p) = pod {
+        h = mix_bytes(h, p.as_bytes());
+    }
+    if let Some(ns) = namespace {
+        h = mix_bytes(h, ns.as_bytes());
+    }
+    for &(k, v) in sorted_tags {
+        h = mix_bytes(h, k.as_bytes());
+        h = mix_bytes(h, v.as_bytes());
+    }
+    h
 }
 
 #[derive(Clone, Debug)]
@@ -198,14 +389,30 @@ impl HistAcc {
     }
 }
 
+#[derive(Clone, Debug)]
+enum AggValue {
+    Counter(f64),
+    Gauge(f64),
+    Histogram(HistAcc, &'static str),
+    Set(BTreeSet<String>),
+}
+
+#[derive(Clone, Debug)]
+struct AggEntry {
+    key: AggKey,
+    value: AggValue,
+}
+
 /// 10-second in-memory `StatsD` aggregator (counters summed, gauges last-value,
 /// timers/histograms/distributions bucketed into explicit histograms).
+///
+/// Uses an indexed `Vec` plus a zero-allocation borrowed hash lookup so hot
+/// packets matching existing series perform zero heap allocations, while
+/// `flush()` iterates deterministically over the `Vec`.
 #[derive(Debug, Default)]
 pub struct StatsdAggregator {
-    counters: BTreeMap<AggKey, f64>,
-    gauges: BTreeMap<AggKey, f64>,
-    histograms: BTreeMap<AggKey, (HistAcc, &'static str)>,
-    sets: BTreeMap<AggKey, BTreeSet<String>>,
+    entries: Vec<AggEntry>,
+    index: FastU64Map<Vec<usize>>,
     max_series: usize,
     dropped: u64,
 }
@@ -220,13 +427,42 @@ impl StatsdAggregator {
     }
 
     #[must_use]
-    pub fn total_series(&self) -> usize {
-        self.counters.len() + self.gauges.len() + self.histograms.len() + self.sets.len()
+    pub const fn total_series(&self) -> usize {
+        self.entries.len()
     }
 
     #[must_use]
     pub const fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// Parses and ingests an entire newline-delimited `StatsD` datagram using a
+    /// single reused tag scratch buffer (zero heap allocations for existing series).
+    pub fn ingest_packet(&mut self, packet: &[u8], pid: Option<u32>, pod: Option<&PodIdentity>) {
+        if packet.len() > MAX_PACKET_BYTES {
+            return;
+        }
+        let Ok(text) = std::str::from_utf8(packet) else {
+            return;
+        };
+        let mut tags_buf: Vec<(&str, &str)> = Vec::with_capacity(8);
+        for line in text.lines() {
+            if let Some((name, value, signed_delta, kind, sample_rate, raw_value)) =
+                parse_statsd_line_with_tags(line, &mut tags_buf)
+            {
+                self.ingest_parts(
+                    name,
+                    value,
+                    signed_delta,
+                    kind,
+                    sample_rate,
+                    raw_value,
+                    &mut tags_buf,
+                    pid,
+                    pod,
+                );
+            }
+        }
     }
 
     /// Ingests one parsed `StatsD` metric into the current aggregation window.
@@ -236,72 +472,108 @@ impl StatsdAggregator {
         pid: Option<u32>,
         pod: Option<&PodIdentity>,
     ) {
-        let mut labels = BTreeMap::new();
-        for &(k, v) in &m.tags {
-            labels.insert(k.to_owned(), v.to_owned());
-        }
-        let key = AggKey {
-            name: m.name.to_owned(),
-            labels,
+        let mut tags_buf = m.tags.clone();
+        self.ingest_parts(
+            m.name,
+            m.value,
+            m.signed_delta,
+            m.kind,
+            m.sample_rate,
+            m.raw_value,
+            &mut tags_buf,
             pid,
-            pod: pod.map(|p| p.pod.clone()),
-            namespace: pod.map(|p| p.namespace.clone()),
+            pod,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ingest_parts<'a>(
+        &mut self,
+        name: &'a str,
+        value: f64,
+        signed_delta: bool,
+        kind: StatsdKind,
+        sample_rate: f64,
+        raw_value: &'a str,
+        tags_buf: &mut Vec<(&'a str, &'a str)>,
+        pid: Option<u32>,
+        pod: Option<&PodIdentity>,
+    ) {
+        canonicalize_tags(tags_buf);
+        let bucket = AggBucketKind::from_statsd(kind);
+        let pod_name = pod.map(|p| p.pod.as_str());
+        let ns_name = pod.map(|p| p.namespace.as_str());
+        let hash = hash_agg_key(bucket, name, tags_buf, pid, pod_name, ns_name);
+
+        let existing_idx = self.index.get(&hash).and_then(|slots| {
+            slots.iter().copied().find(|&idx| {
+                self.entries[idx]
+                    .key
+                    .matches_borrowed(bucket, name, tags_buf, pid, pod_name, ns_name)
+            })
+        });
+
+        let idx = if let Some(idx) = existing_idx {
+            idx
+        } else {
+            if self.entries.len() >= self.max_series {
+                self.dropped = self.dropped.saturating_add(1);
+                return;
+            }
+            let key = AggKey {
+                bucket,
+                name: name.to_owned(),
+                labels: tags_buf
+                    .iter()
+                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect(),
+                pid,
+                pod: pod_name.map(str::to_owned),
+                namespace: ns_name.map(str::to_owned),
+            };
+            let initial = match kind {
+                StatsdKind::Counter => AggValue::Counter(0.0),
+                StatsdKind::Gauge => AggValue::Gauge(0.0),
+                StatsdKind::Timer => AggValue::Histogram(HistAcc::new(), "ms"),
+                StatsdKind::Histogram | StatsdKind::Distribution => {
+                    AggValue::Histogram(HistAcc::new(), "")
+                }
+                StatsdKind::Set => AggValue::Set(BTreeSet::new()),
+            };
+            let new_idx = self.entries.len();
+            self.entries.push(AggEntry {
+                key,
+                value: initial,
+            });
+            self.index.entry(hash).or_default().push(new_idx);
+            new_idx
         };
 
-        let at_cap = self.total_series() >= self.max_series;
-        match m.kind {
-            StatsdKind::Counter => {
-                if !self.counters.contains_key(&key) && at_cap {
-                    self.dropped = self.dropped.saturating_add(1);
-                    return;
-                }
-                let scaled = m.value / m.sample_rate;
-                *self.counters.entry(key).or_insert(0.0) += scaled;
+        match &mut self.entries[idx].value {
+            AggValue::Counter(acc) => {
+                *acc += value / sample_rate;
             }
-            StatsdKind::Gauge => {
-                if !self.gauges.contains_key(&key) && at_cap {
-                    self.dropped = self.dropped.saturating_add(1);
-                    return;
-                }
-                let entry = self.gauges.entry(key).or_insert(0.0);
-                if m.signed_delta {
-                    *entry += m.value;
+            AggValue::Gauge(acc) => {
+                if signed_delta {
+                    *acc += value;
                 } else {
-                    *entry = m.value;
+                    *acc = value;
                 }
             }
-            StatsdKind::Timer | StatsdKind::Histogram | StatsdKind::Distribution => {
-                if !self.histograms.contains_key(&key) && at_cap {
-                    self.dropped = self.dropped.saturating_add(1);
-                    return;
-                }
-                let unit = if m.kind == StatsdKind::Timer {
-                    "ms"
-                } else {
-                    ""
-                };
-                let weight = if m.sample_rate < 1.0 {
+            AggValue::Histogram(acc, _) => {
+                let weight = if sample_rate < 1.0 {
                     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                     {
-                        (1.0 / m.sample_rate).round().max(1.0) as u64
+                        (1.0 / sample_rate).round().max(1.0) as u64
                     }
                 } else {
                     1
                 };
-                self.histograms
-                    .entry(key)
-                    .or_insert_with(|| (HistAcc::new(), unit))
-                    .0
-                    .record(m.value, weight);
+                acc.record(value, weight);
             }
-            StatsdKind::Set => {
-                if !self.sets.contains_key(&key) && at_cap {
-                    self.dropped = self.dropped.saturating_add(1);
-                    return;
-                }
-                let set = self.sets.entry(key).or_default();
-                if set.len() < 4096 {
-                    set.insert(m.raw_value.to_owned());
+            AggValue::Set(set) => {
+                if set.len() < 4096 && !set.contains(raw_value) {
+                    set.insert(raw_value.to_owned());
                 }
             }
         }
@@ -309,75 +581,78 @@ impl StatsdAggregator {
 
     /// Flushes all accumulated metrics into `TelemetryEvent`s at timestamp `ts_ns`.
     pub fn flush(&mut self, ts_ns: i64) -> Vec<TelemetryEvent> {
-        let mut out = Vec::with_capacity(self.total_series());
+        let entries = std::mem::take(&mut self.entries);
+        self.index.clear();
+        let mut out = Vec::with_capacity(entries.len());
 
-        for (key, delta) in std::mem::take(&mut self.counters) {
-            let (sender, labels) = split_sender_context(key);
-            out.push(TelemetryEvent::Metric(RawMetric {
-                ts_ns,
-                start_ts_ns: 0,
-                name: sender.metric_name,
-                kind: MetricKindTag::Counter,
-                unit: String::new(),
-                is_delta: true,
-                monotonic: true,
-                value: delta,
-                labels,
-                sender: sender.ctx,
-            }));
-        }
-        for (key, value) in std::mem::take(&mut self.gauges) {
-            let (sender, labels) = split_sender_context(key);
-            out.push(TelemetryEvent::Metric(RawMetric {
-                ts_ns,
-                start_ts_ns: 0,
-                name: sender.metric_name,
-                kind: MetricKindTag::Gauge,
-                unit: String::new(),
-                is_delta: false,
-                monotonic: false,
-                value,
-                labels,
-                sender: sender.ctx,
-            }));
-        }
-        for (key, (acc, unit)) in std::mem::take(&mut self.histograms) {
-            let (sender, labels) = split_sender_context(key);
-            out.push(TelemetryEvent::Histogram(RawHistogram {
-                ts_ns,
-                start_ts_ns: 0,
-                name: sender.metric_name,
-                unit: unit.to_owned(),
-                is_delta: true,
-                count: acc.count,
-                sum: acc.sum,
-                scale: i8::MIN,
-                bounds: DEFAULT_STATSD_BOUNDS.to_vec(),
-                counts: acc.counts,
-                zero_count: 0,
-                positive_offset: 0,
-                negative_offset: 0,
-                negative_counts: Vec::new(),
-                labels,
-                sender: sender.ctx,
-            }));
-        }
-        for (key, distinct) in std::mem::take(&mut self.sets) {
-            let (sender, labels) = split_sender_context(key);
-            #[allow(clippy::cast_precision_loss)]
-            let distinct_len = distinct.len() as f64;
-            out.push(TelemetryEvent::Metric(RawMetric {
-                ts_ns,
-                start_ts_ns: 0,
-                name: sender.metric_name,
-                kind: MetricKindTag::Gauge,
-                unit: String::new(),
-                is_delta: false,
-                monotonic: false,
-                value: distinct_len,
-                labels,
-                sender: sender.ctx,
-            }));
+        for entry in entries {
+            let (sender, labels) = split_sender_context(entry.key);
+            match entry.value {
+                AggValue::Counter(delta) => {
+                    out.push(TelemetryEvent::Metric(RawMetric {
+                        ts_ns,
+                        start_ts_ns: 0,
+                        name: sender.metric_name,
+                        kind: MetricKindTag::Counter,
+                        unit: String::new(),
+                        is_delta: true,
+                        monotonic: true,
+                        value: delta,
+                        labels,
+                        sender: sender.ctx,
+                    }));
+                }
+                AggValue::Gauge(value) => {
+                    out.push(TelemetryEvent::Metric(RawMetric {
+                        ts_ns,
+                        start_ts_ns: 0,
+                        name: sender.metric_name,
+                        kind: MetricKindTag::Gauge,
+                        unit: String::new(),
+                        is_delta: false,
+                        monotonic: false,
+                        value,
+                        labels,
+                        sender: sender.ctx,
+                    }));
+                }
+                AggValue::Histogram(acc, unit) => {
+                    out.push(TelemetryEvent::Histogram(RawHistogram {
+                        ts_ns,
+                        start_ts_ns: 0,
+                        name: sender.metric_name,
+                        unit: unit.to_owned(),
+                        is_delta: true,
+                        count: acc.count,
+                        sum: acc.sum,
+                        scale: i8::MIN,
+                        bounds: DEFAULT_STATSD_BOUNDS.to_vec(),
+                        counts: acc.counts,
+                        zero_count: 0,
+                        positive_offset: 0,
+                        negative_offset: 0,
+                        negative_counts: Vec::new(),
+                        labels,
+                        sender: sender.ctx,
+                    }));
+                }
+                AggValue::Set(distinct) => {
+                    #[allow(clippy::cast_precision_loss)]
+                    let distinct_len = distinct.len() as f64;
+                    out.push(TelemetryEvent::Metric(RawMetric {
+                        ts_ns,
+                        start_ts_ns: 0,
+                        name: sender.metric_name,
+                        kind: MetricKindTag::Gauge,
+                        unit: String::new(),
+                        is_delta: false,
+                        monotonic: false,
+                        value: distinct_len,
+                        labels,
+                        sender: sender.ctx,
+                    }));
+                }
+            }
         }
         out
     }
@@ -388,14 +663,24 @@ struct SplitSender {
     ctx: RawSenderContext,
 }
 
-fn split_sender_context(mut key: AggKey) -> (SplitSender, BTreeMap<String, String>) {
-    let service = key.labels.remove("service").unwrap_or_default();
-    let env = key.labels.remove("env").unwrap_or_default();
-    let version = key.labels.remove("version").unwrap_or_default();
-    let project = key
-        .labels
-        .remove("microscope.project")
-        .or_else(|| key.labels.remove("project"));
+fn split_sender_context(key: AggKey) -> (SplitSender, BTreeMap<String, String>) {
+    let mut service = String::new();
+    let mut env = String::new();
+    let mut version = String::new();
+    let mut project: Option<String> = None;
+    let mut labels = BTreeMap::new();
+    for (k, v) in key.labels {
+        match k.as_str() {
+            "service" => service = v,
+            "env" => env = v,
+            "version" => version = v,
+            "microscope.project" => project = Some(v),
+            "project" if project.is_none() => project = Some(v),
+            _ => {
+                labels.insert(k, v);
+            }
+        }
+    }
     let mut resource = BTreeMap::new();
     if let Some(pod) = key.pod {
         resource.insert("k8s.pod.name".to_owned(), pod);
@@ -416,7 +701,7 @@ fn split_sender_context(mut key: AggKey) -> (SplitSender, BTreeMap<String, Strin
             metric_name: key.name,
             ctx,
         },
-        key.labels,
+        labels,
     )
 }
 
@@ -447,9 +732,7 @@ pub async fn run_udp_listener(
                 res = socket.recv_from(&mut buf) => {
                     if let Ok((len, peer)) = res {
                         let pod = pod_ips.read().ok().and_then(|m| m.get(&peer.ip()).cloned());
-                        for m in parse_statsd_packet(&buf[..len]) {
-                            agg.ingest(&m, None, pod.as_ref());
-                        }
+                        agg.ingest_packet(&buf[..len], None, pod.as_ref());
                     }
                 }
                 _ = tick.tick() => {
@@ -514,9 +797,7 @@ pub fn spawn_uds_listener(
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                 match recv_uds_with_cred(&sock, &mut buf) {
                     Ok((len, pid)) => {
-                        for m in parse_statsd_packet(&buf[..len]) {
-                            agg.ingest(&m, pid, None);
-                        }
+                        agg.ingest_packet(&buf[..len], pid, None);
                     }
                     Err(e)
                         if e.kind() == std::io::ErrorKind::WouldBlock
