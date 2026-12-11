@@ -2,6 +2,9 @@
 //! and `microscope run` (local mode).
 
 pub mod counters;
+pub mod journald;
+pub mod kmsg;
+pub mod logs_tail;
 pub mod normalizer;
 pub mod otlp;
 pub mod otlp_json;

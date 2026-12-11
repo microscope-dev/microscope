@@ -552,6 +552,14 @@ criteria = "safe-to-deploy"
 version = "1.2.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.inotify]]
+version = "0.11.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.inotify-sys]]
+version = "0.1.8"
+criteria = "safe-to-deploy"
+
 [[exemptions.ipnet]]
 version = "2.12.3"
 criteria = "safe-to-deploy"
@@ -587,6 +595,14 @@ criteria = "safe-to-run"
 [[exemptions.jsonschema-value]]
 version = "0.58.4"
 criteria = "safe-to-run"
+
+[[exemptions.kqueue]]
+version = "1.2.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.kqueue-sys]]
+version = "1.1.2"
+criteria = "safe-to-deploy"
 
 [[exemptions.lexical-core]]
 version = "1.0.6"
@@ -648,6 +664,10 @@ criteria = "safe-to-deploy"
 version = "0.4.35"
 criteria = "safe-to-deploy"
 
+[[exemptions.lz4_flex]]
+version = "0.12.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.lzma-rs]]
 version = "0.3.0"
 criteria = "safe-to-deploy"
@@ -694,6 +714,14 @@ criteria = "safe-to-run"
 
 [[exemptions.nix]]
 version = "0.31.3"
+criteria = "safe-to-deploy"
+
+[[exemptions.notify]]
+version = "8.2.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.notify-types]]
+version = "2.3.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.num]]
@@ -972,6 +1000,10 @@ criteria = "safe-to-deploy"
 version = "1.0.23"
 criteria = "safe-to-deploy"
 
+[[exemptions.same-file]]
+version = "1.0.6"
+criteria = "safe-to-deploy"
+
 [[exemptions.scopeguard]]
 version = "1.2.0"
 criteria = "safe-to-deploy"
@@ -1236,6 +1268,10 @@ criteria = "safe-to-deploy"
 version = "0.8.0"
 criteria = "safe-to-run"
 
+[[exemptions.walkdir]]
+version = "2.5.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.want]]
 version = "0.3.2"
 criteria = "safe-to-deploy"
@@ -1302,6 +1338,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.winapi-i686-pc-windows-gnu]]
 version = "0.4.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.winapi-util]]
+version = "0.1.11"
 criteria = "safe-to-deploy"
 
 [[exemptions.winapi-x86_64-pc-windows-gnu]]

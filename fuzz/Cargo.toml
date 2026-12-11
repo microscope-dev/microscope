@@ -249,3 +249,24 @@ path = "fuzz_targets/statsd.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cri-docker-logs"
+path = "fuzz_targets/cri_docker_logs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "journald"
+path = "fuzz_targets/journald.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "kmsg"
+path = "fuzz_targets/kmsg.rs"
+test = false
+doc = false
+bench = false

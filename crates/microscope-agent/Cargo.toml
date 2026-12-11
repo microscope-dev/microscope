@@ -17,12 +17,15 @@ base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 getrandom = "0.3"
+lz4_flex = { version = "0.12", default-features = false }
 microscope-data = { path = "../microscope-data" }
 microscope-engine = { path = "../microscope-engine" }
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "socket", "term", "time", "uio"] }
+notify = { version = "8.2", default-features = false }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
 prost = "0.14"
+regex = "1.13"
 aws-lc-rs = "1.19"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
