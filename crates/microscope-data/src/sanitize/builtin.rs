@@ -69,8 +69,8 @@ impl Builtin {
     #[must_use]
     pub fn fields(self) -> Fields {
         use FieldClass::{
-            MarkerText, ModulePath, ProcessArgs, SourcePath, SyscallPath, SyscallPayload,
-            SyscallString, ZoneText,
+            LogAttr, LogBody, MarkerText, MetricLabel, ModulePath, ProcessArgs, ProcessExecArgs,
+            SourcePath, SpanAttr, SpanName, SyscallPath, SyscallPayload, SyscallString, ZoneText,
         };
 
         let text = [
@@ -80,6 +80,12 @@ impl Builtin {
             SyscallPayload,
             ZoneText,
             MarkerText,
+            LogBody,
+            LogAttr,
+            SpanAttr,
+            SpanName,
+            MetricLabel,
+            ProcessExecArgs,
         ];
         match self {
             Self::SecretFlags
@@ -90,10 +96,14 @@ impl Builtin {
             | Self::IpAddresses => Fields::of(&text),
             Self::HomeDirectories => Fields::of(&[
                 ProcessArgs,
+                ProcessExecArgs,
                 ModulePath,
                 SourcePath,
                 SyscallPath,
                 SyscallString,
+                LogBody,
+                LogAttr,
+                SpanAttr,
             ]),
             Self::SqlLiterals => Fields::of(&[ZoneText, MarkerText]),
         }

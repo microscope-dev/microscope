@@ -207,3 +207,10 @@ path = "fuzz_targets/sql_parse.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "telemetry-object"
+path = "fuzz_targets/telemetry_object.rs"
+test = false
+doc = false
+bench = false

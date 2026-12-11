@@ -3,6 +3,7 @@
 
 mod builtin;
 pub mod chunk;
+pub mod telemetry;
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -18,6 +19,10 @@ pub use chunk::{
     decode_post_metadata, encode_post, re_sanitize_sections_verbatim, sanitize_capture,
     sanitize_chunk,
 };
+pub use telemetry::{
+    re_sanitize_telemetry_sections, sanitize_logs_chunk, sanitize_metrics_chunk,
+    sanitize_process_exec_args, sanitize_traces_chunk,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FieldClass {
@@ -31,10 +36,16 @@ pub enum FieldClass {
     SyscallPayload,
     ZoneText,
     MarkerText,
+    LogBody,
+    LogAttr,
+    SpanAttr,
+    SpanName,
+    MetricLabel,
+    ProcessExecArgs,
 }
 
 impl FieldClass {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 16] = [
         Self::ProcessName,
         Self::ProcessArgs,
         Self::ThreadName,
@@ -45,6 +56,12 @@ impl FieldClass {
         Self::SyscallPayload,
         Self::ZoneText,
         Self::MarkerText,
+        Self::LogBody,
+        Self::LogAttr,
+        Self::SpanAttr,
+        Self::SpanName,
+        Self::MetricLabel,
+        Self::ProcessExecArgs,
     ];
 
     #[must_use]
@@ -60,6 +77,12 @@ impl FieldClass {
             Self::SyscallPayload => "syscall.payload",
             Self::ZoneText => "zone.text",
             Self::MarkerText => "marker.text",
+            Self::LogBody => "log.body",
+            Self::LogAttr => "log.attr",
+            Self::SpanAttr => "span.attr",
+            Self::SpanName => "span.name",
+            Self::MetricLabel => "metric.label",
+            Self::ProcessExecArgs => "process.exec_args",
         }
     }
 
@@ -85,6 +108,12 @@ impl FieldClass {
             7 => Some(Self::SyscallPayload),
             8 => Some(Self::ZoneText),
             9 => Some(Self::MarkerText),
+            10 => Some(Self::LogBody),
+            11 => Some(Self::LogAttr),
+            12 => Some(Self::SpanAttr),
+            13 => Some(Self::SpanName),
+            14 => Some(Self::MetricLabel),
+            15 => Some(Self::ProcessExecArgs),
             _ => None,
         }
     }
@@ -111,7 +140,7 @@ impl FromStr for FieldClass {
 pub struct Fields(u16);
 
 impl Fields {
-    pub const ALL: Self = Self((1 << FieldClass::ALL.len()) - 1);
+    pub const ALL: Self = Self(u16::MAX);
 
     #[must_use]
     pub fn of(classes: &[FieldClass]) -> Self {

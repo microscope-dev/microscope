@@ -3,6 +3,7 @@
 
 pub mod codec;
 pub mod tables;
+pub mod telemetry;
 #[cfg(test)]
 mod tests;
 
@@ -23,6 +24,15 @@ pub use tables::{
     decode_flame_tables_budgeted, decode_tables, decode_tables_budgeted, encode_event_bundle,
     encode_event_bundle_with_index, encode_tables, merge_chunks, round_capture_times,
     shift_capture_times, verify_chunk_decode_budget,
+};
+pub use telemetry::{
+    LogRecord, LogsChunk, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_RECORD, MAX_LOG_BODY_BYTES,
+    MAX_POST_BYTES, MetricHistogramRecord, MetricPointRecord, MetricSeriesRecord, MetricsChunk,
+    MultipartPart, SpanEventRecord, SpanLinkRecord, SpanRecord, TelemetryMeta, TracesChunk,
+    TruncationCounts, compute_series_hash, decode_logs_sections, decode_logs_sections_budgeted,
+    decode_metrics_sections, decode_metrics_sections_budgeted, decode_traces_sections,
+    decode_traces_sections_budgeted, encode_logs_sections, encode_metrics_sections,
+    encode_multipart_post, encode_traces_sections,
 };
 
 pub const OBJECT_MAGIC: [u8; 8] = *b"USCOPEOB";
@@ -136,10 +146,13 @@ impl ObjectLevel {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum Signal {
     Profile = 1,
+    Metrics = 2,
+    Logs = 3,
+    Traces = 4,
 }
 
 impl Signal {
@@ -147,7 +160,20 @@ impl Signal {
     pub const fn from_number(value: u8) -> Option<Self> {
         match value {
             1 => Some(Self::Profile),
+            2 => Some(Self::Metrics),
+            3 => Some(Self::Logs),
+            4 => Some(Self::Traces),
             _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Profile => "profile",
+            Self::Metrics => "metrics",
+            Self::Logs => "logs",
+            Self::Traces => "traces",
         }
     }
 }
@@ -270,6 +296,21 @@ pub enum SectionKind {
     Chunk = 30,
     Dimensions = 31,
     SanitizerCounts = 32,
+    LogStrings = 40,
+    Logs = 41,
+    LogAttrs = 42,
+    LogChunkMeta = 43,
+    SpanStrings = 50,
+    Spans = 51,
+    SpanAttrs = 52,
+    SpanEvents = 53,
+    SpanLinks = 54,
+    SpanChunkMeta = 55,
+    MetricStrings = 60,
+    MetricSeries = 61,
+    MetricPoints = 62,
+    MetricHistograms = 63,
+    MetricChunkMeta = 64,
     WalBatch = 91,
 }
 
@@ -309,7 +350,33 @@ impl SectionKind {
             30 => Some(Self::Chunk),
             31 => Some(Self::Dimensions),
             32 => Some(Self::SanitizerCounts),
+            40 => Some(Self::LogStrings),
+            41 => Some(Self::Logs),
+            42 => Some(Self::LogAttrs),
+            43 => Some(Self::LogChunkMeta),
+            50 => Some(Self::SpanStrings),
+            51 => Some(Self::Spans),
+            52 => Some(Self::SpanAttrs),
+            53 => Some(Self::SpanEvents),
+            54 => Some(Self::SpanLinks),
+            55 => Some(Self::SpanChunkMeta),
+            60 => Some(Self::MetricStrings),
+            61 => Some(Self::MetricSeries),
+            62 => Some(Self::MetricPoints),
+            63 => Some(Self::MetricHistograms),
+            64 => Some(Self::MetricChunkMeta),
             91 => Some(Self::WalBatch),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn signal(self) -> Option<Signal> {
+        match self as u16 {
+            1..=32 => Some(Signal::Profile),
+            40..=43 => Some(Signal::Logs),
+            50..=55 => Some(Signal::Traces),
+            60..=64 => Some(Signal::Metrics),
             _ => None,
         }
     }

@@ -52,7 +52,7 @@ pub struct DimensionRow {
     pub value: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SanitizerCountRow {
     pub rule: String,
     pub field: u16,
