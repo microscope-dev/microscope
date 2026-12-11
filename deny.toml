@@ -20,6 +20,10 @@ yanked = "deny"
 ignore = [
 
     { id = "RUSTSEC-2026-0441", reason = "only the tests build it, through expectrl 0.9's nix 0.26, and expectrl has no later release" },
+    { id = "RUSTSEC-2026-0367", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
+    { id = "RUSTSEC-2026-0368", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
+    { id = "RUSTSEC-2026-0369", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
+    { id = "RUSTSEC-2026-0429", reason = "only in libduckdb-sys build-dependencies for unused DUCKDB_DOWNLOAD_LIB; Nix always sets DUCKDB_LIB_DIR" },
 ]
 
 [licenses]
@@ -54,10 +58,15 @@ ignore = true
 multiple-versions = "warn"
 wildcards = "deny"
 deny = [
-    { name = "ring", reason = "use aws-lc-rs for post-quantum TLS (X25519MLKEM768); ring has no PQ support and is deprecated in rustls 0.23.48+" },
+    { crate = "ring", wrappers = ["rustls", "rustls-webpki"], reason = "use aws-lc-rs for post-quantum TLS (X25519MLKEM768); only libduckdb-sys's unused reqwest 0.12 build-dependency pulls ring via rustls" },
 ]
 skip = [
     { crate = "base64@0.22", reason = "axum 0.8 uses base64 0.22 and ureq 3 uses 0.23" },
+    { crate = "foldhash@0.1", reason = "duckdb's hashbrown 0.15 uses foldhash 0.1 while workspace uses 0.2" },
+    { crate = "getrandom@0.2", reason = "libduckdb-sys build-dependencies pull getrandom 0.2" },
+    { crate = "hashbrown@0.15", reason = "duckdb/hashlink uses hashbrown 0.15 while workspace uses 0.17" },
+    { crate = "linux-raw-sys@0.4", reason = "libduckdb-sys build-dependency rustix 0.38 uses linux-raw-sys 0.4" },
+    { crate = "rustix@0.38", reason = "libduckdb-sys build-dependency uses rustix 0.38" },
     { crate = "syn@2", reason = "tokio-macros, zerocopy-derive, and strum_macros are still on syn 2" },
     { crate = "untrusted@0.7", reason = "aws-lc-rs 1.19 uses untrusted 0.7 and rustls-webpki 0.103 uses 0.9" },
 ]

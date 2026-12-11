@@ -79,6 +79,60 @@
 
 
       pkgsStatic = pkgs.pkgsStatic;
+      duckdbVersion = "1.5.2";
+      duckdbGlibc = assert pkgs.duckdb.version == duckdbVersion; pkgs.duckdb;
+      muslPicGccCc = pkgsStatic.stdenv.cc.cc.overrideAttrs (old: {
+        configureFlags = (old.configureFlags or [ ]) ++ [
+          "--enable-default-pie"
+          "--with-pic"
+        ];
+        preConfigure = (old.preConfigure or "") + ''
+          EXTRA_FLAGS_FOR_TARGET="''${EXTRA_FLAGS_FOR_TARGET:-} -fPIC"
+        '';
+      });
+      duckdbStaticExtConfig = pkgs.writeText "microscope-duckdb-extensions.cmake" ''
+        duckdb_extension_load(core_functions)
+        duckdb_extension_load(json)
+      '';
+      duckdbStaticMusl = assert pkgsStatic.duckdb.version == duckdbVersion; pkgsStatic.duckdb.overrideAttrs (old: {
+        pname = "duckdb-static-musl";
+        doInstallCheck = false;
+        buildInputs = [ ];
+        cmakeFlags = [
+          "-DBUILD_SHARED_LIBS=OFF"
+          "-DBUILD_SHELL=OFF"
+          "-DBUILD_UNITTESTS=OFF"
+          "-DBUILD_ODBC_DRIVER=FALSE"
+          "-DJDBC_DRIVER=FALSE"
+          "-DDISABLE_EXTENSION_LOAD=TRUE"
+          "-DDUCKDB_EXTENSION_CONFIGS=${duckdbStaticExtConfig}"
+          "-DSKIP_EXTENSIONS=jemalloc;parquet;icu;autocomplete;tpch;tpcds"
+          "-DCMAKE_POSITION_INDEPENDENT_CODE=ON"
+          "-DCMAKE_C_FLAGS=-fPIC"
+          "-DCMAKE_CXX_FLAGS=-fPIC"
+          "-DOVERRIDE_GIT_DESCRIBE=v${old.version}-0-g${old.rev}"
+        ];
+        ninjaFlags = [
+          "duckdb_static"
+          "core_functions_extension"
+          "json_extension"
+          "duckdb_generated_extension_loader"
+        ];
+        installPhase = ''
+          runHook preInstall
+          mkdir -p "$out" "$lib/lib" "$dev/include"
+          cp -r ../src/include/duckdb.h ../src/include/duckdb.hpp ../src/include/duckdb "$dev/include/"
+          mri=$(mktemp)
+          echo "CREATE $lib/lib/libduckdb_static.a" > "$mri"
+          find . -name 'lib*.a' ! -name 'libdummy_static_extension_loader.a' | sort | while read -r a; do
+            echo "ADDLIB $a" >> "$mri"
+          done
+          echo "SAVE" >> "$mri"
+          echo "END" >> "$mri"
+          "$AR" -M < "$mri"
+          runHook postInstall
+        '';
+      });
       muslGcc = pkgs.writeShellScriptBin "musl-gcc" ''
         exec ${musl64.stdenv.cc}/bin/x86_64-unknown-linux-musl-gcc "$@"
       '';
@@ -1094,7 +1148,9 @@
         NIX_HARDENING_ENABLE = "";
         SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
         NIX_SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-        RUSTFLAGS = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--dynamic-linker=${pkgs.glibc}/lib/ld-linux-x86-64.so.2";
+        DUCKDB_LIB_DIR = "${duckdbGlibc.lib}/lib";
+        DUCKDB_INCLUDE_DIR = "${duckdbGlibc.dev}/include";
+        RUSTFLAGS = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--dynamic-linker=${pkgs.glibc}/lib/ld-linux-x86-64.so.2 -C link-arg=-Wl,-rpath,${duckdbGlibc.lib}/lib";
         MICROSCOPE_BPF_CLANG = "${pkgs.llvmPackages.clang-unwrapped}/bin/clang";
         MICROSCOPE_BPF_INCLUDE = "${pkgs.libbpf}/include:${pkgs.linuxHeaders}/include";
         MICROSCOPE_SDK_CHECKS = "1";
@@ -1218,7 +1274,11 @@
 
         SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
         NIX_SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
-        RUSTFLAGS = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--dynamic-linker=${pkgs.glibc}/lib/ld-linux-x86-64.so.2";
+        DUCKDB_LIB_DIR = "${duckdbGlibc.lib}/lib";
+        DUCKDB_INCLUDE_DIR = "${duckdbGlibc.dev}/include";
+        MICROSCOPE_DUCKDB_STATIC_LIB_DIR = "${duckdbStaticMusl.lib}/lib";
+        MICROSCOPE_DUCKDB_STATIC_INCLUDE_DIR = "${duckdbStaticMusl.dev}/include";
+        RUSTFLAGS = "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--dynamic-linker=${pkgs.glibc}/lib/ld-linux-x86-64.so.2 -C link-arg=-Wl,-rpath,${duckdbGlibc.lib}/lib";
 
 
 
@@ -1227,7 +1287,7 @@
         CC_x86_64_unknown_linux_musl = "${pkgsStatic.stdenv.cc}/bin/x86_64-unknown-linux-musl-gcc";
         AR_x86_64_unknown_linux_musl = "${pkgsStatic.stdenv.cc.bintools}/bin/x86_64-unknown-linux-musl-ar";
         CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${pkgsStatic.stdenv.cc}/bin/x86_64-unknown-linux-musl-gcc";
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = "-C target-feature=+crt-static -C link-self-contained=no -C link-arg=-fuse-ld=mold -L ${pkgsStatic.llvmPackages.libunwind}/lib";
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = "-C target-feature=+crt-static -C link-self-contained=no -C link-arg=-fuse-ld=mold -L ${muslPicGccCc.lib}/x86_64-unknown-linux-musl/lib -L ${pkgsStatic.llvmPackages.libunwind}/lib";
         MICROSCOPE_MUSL_VERSION = pkgsStatic.musl.version;
 
 
@@ -1294,7 +1354,12 @@
         ];
       };
     in {
-      packages.${system}.bench-corpus = benchCorpus;
+      packages.${system} = {
+        bench-corpus = benchCorpus;
+        libduckdb-glibc = duckdbGlibc;
+        libduckdb-static-musl = duckdbStaticMusl;
+        musl-pic-libstdcxx = muslPicGccCc.lib;
+      };
 
       devShells.${system} = {
         inherit default core web;

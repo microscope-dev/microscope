@@ -309,18 +309,28 @@ build-debug *ARGS="":
 [script]
 build-static PROFILE="debug" *ARGS: web-build
     unset RUSTFLAGS
+    export DUCKDB_STATIC=1
+    export DUCKDB_LIB_DIR="$MICROSCOPE_DUCKDB_STATIC_LIB_DIR"
+    export DUCKDB_INCLUDE_DIR="$MICROSCOPE_DUCKDB_STATIC_INCLUDE_DIR"
     cargo auditable build --target x86_64-unknown-linux-musl --bin microscope \
         --profile "$([[ "$1" == debug ]] && echo dev || echo "$1")" "${@:2}"
     binary="target/x86_64-unknown-linux-musl/$1/microscope"
+    if ! readelf -h "$binary" | grep -q 'Type:[[:space:]]*DYN'; then
+        echo "error: $binary is not PIE (expected ET_DYN)" >&2
+        exit 1
+    fi
     if readelf -lW "$binary" | grep -q INTERP || readelf -dW "$binary" | grep -q NEEDED; then
         echo "error: $binary links dynamically" >&2
         exit 1
     fi
-    echo "$binary (static, musl $MICROSCOPE_MUSL_VERSION)"
+    echo "$binary (static-PIE, musl $MICROSCOPE_MUSL_VERSION)"
 
 [private]
 audit-bin PROFILE="release": (build-static PROFILE)
-    cargo audit --db "$(./scripts/advisory-db.sh)" --no-fetch --deny warnings bin "target/x86_64-unknown-linux-musl/$1/microscope"
+    # zip 6.0.0 is only in libduckdb-sys's unused DUCKDB_DOWNLOAD_LIB build-dependencies; Nix always sets DUCKDB_LIB_DIR.
+    cargo audit --db "$(./scripts/advisory-db.sh)" --no-fetch --deny warnings \
+        --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0429 \
+        bin "target/x86_64-unknown-linux-musl/$1/microscope"
 
 [private]
 run *ARGS: build
@@ -350,7 +360,7 @@ deny *ARGS:
     cargo deny --locked check --config deny.toml --disable-fetch -D warnings "$@"
     for manifest in fuzz/Cargo.toml loom/Cargo.toml sdk/rust/Cargo.toml sdk/rust-probes/Cargo.toml; do
         cargo deny --locked --manifest-path "$manifest" check --config deny.toml --disable-fetch -D warnings \
-            --allow advisory-not-detected --allow unmatched-skip --allow unnecessary-skip "$@"
+            --allow advisory-not-detected --allow unmatched-skip --allow unnecessary-skip --allow unused-wrapper "$@"
     done
 
 [private]
