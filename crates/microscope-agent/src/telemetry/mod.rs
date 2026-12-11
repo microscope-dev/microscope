@@ -2,7 +2,9 @@
 //! and `microscope run` (local mode).
 
 pub mod counters;
+pub mod host_metrics;
 pub mod journald;
+pub mod k8s;
 pub mod kmsg;
 pub mod logs_tail;
 pub mod normalizer;

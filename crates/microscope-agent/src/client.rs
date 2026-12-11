@@ -587,15 +587,38 @@ impl Client {
         inventory: &[u8],
         previous: Option<i64>,
     ) -> Reply {
+        self.enroll_with_kind(
+            key,
+            enroll_key,
+            boot_id,
+            inventory,
+            previous,
+            super::wire::AgentKind::Node,
+        )
+    }
+
+    pub fn enroll_with_kind(
+        &mut self,
+        key: &KeyPair,
+        enroll_key: &EnrollKey,
+        boot_id: &str,
+        inventory: &[u8],
+        previous: Option<i64>,
+        kind: super::wire::AgentKind,
+    ) -> Reply {
         let authorization = format!("Enroll {}", enroll_key.expose());
         let previous = previous.map_or_else(String::new, |agent_id| {
             format!(r#","previous":{{"agent_id":{agent_id},"reason":"duplicate"}}"#)
         });
+        let kind_field = match kind {
+            super::wire::AgentKind::Node => "",
+            super::wire::AgentKind::Cluster => r#","kind":"cluster""#,
+        };
         let mut clock_retried = false;
         loop {
             let sent = self.now();
             let body = format!(
-                r#"{{"public_key":{},"time":{sent},"boot_id":{},"inventory_hash":{},"inventory":{}{previous}}}"#,
+                r#"{{"public_key":{},"time":{sent},"boot_id":{},"inventory_hash":{},"inventory":{}{previous}{kind_field}}}"#,
                 json(&key.public_key()),
                 json(boot_id),
                 json(&inventory_hash(inventory)),

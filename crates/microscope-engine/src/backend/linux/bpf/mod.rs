@@ -1,3 +1,4 @@
+pub mod lifecycle;
 pub mod sampler;
 
 /// Returns `1` on kernels >= 5.17 where `bpf_loop` is available, letting BPF walkers avoid

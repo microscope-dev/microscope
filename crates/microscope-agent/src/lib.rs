@@ -40,6 +40,11 @@ pub enum AgentCommand {
         /// environment variables override it.
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
+
+        /// Run in cluster-agent mode: enroll with kind="cluster", watch cluster-wide
+        /// Kubernetes events and nodes, and send /api/agent/v1/goodbye on SIGTERM.
+        #[arg(long)]
+        cluster: bool,
     },
 
     /// Print the server, agent id, key fingerprint, state, last refresh,
@@ -61,7 +66,13 @@ pub enum AgentCommand {
 #[must_use]
 pub fn main(args: &AgentArgs, launcher: Option<debug::Launcher>) -> ExitCode {
     let result = match &args.command {
-        AgentCommand::Run { config } => run::run(config.as_deref(), launcher),
+        AgentCommand::Run { config, cluster } => {
+            if *cluster {
+                run::run_cluster(config.as_deref())
+            } else {
+                run::run(config.as_deref(), launcher)
+            }
+        }
         AgentCommand::Status { config, json } => run::status(config.as_deref(), *json),
     };
     result.unwrap_or_else(|error| {

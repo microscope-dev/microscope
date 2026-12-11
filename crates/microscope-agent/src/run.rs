@@ -31,7 +31,7 @@ use super::{
     machine::{Action, Effect, Instant, Machine, Outcome, State},
     recorder::{self, Pipeline, PipelineControl},
     store::{Enrollment, Status, Store, Stored},
-    wire::{ErrorBody, ErrorCode, KeyAlg, KeyPair, PreviousRun},
+    wire::{AgentKind, ErrorBody, ErrorCode, KeyAlg, KeyPair, PreviousRun},
 };
 
 const CONFIG_CHECK: Duration = Duration::from_secs(30);
@@ -421,6 +421,7 @@ struct Agent {
     pipeline: Option<Pipeline>,
     poll: Option<PollHandle>,
     debug: DebugParts,
+    kind: AgentKind,
 }
 
 fn log(message: &str) {
@@ -465,7 +466,7 @@ fn route_target(config: &Config) -> String {
 }
 
 impl Agent {
-    fn start(config: Config, launcher: Option<Launcher>) -> Result<Self> {
+    fn start(config: Config, launcher: Option<Launcher>, agent_kind: AgentKind) -> Result<Self> {
         let store = Store::open(&config.state_dir)?;
         let client = Client::new(config.server.clone(), config.ca_file.as_deref())?;
         let root = Root::system();
@@ -522,7 +523,9 @@ impl Agent {
             ..Status::default()
         };
 
-        let pipeline = if let Some(record) = config.record.as_ref() {
+        let pipeline = if agent_kind == AgentKind::Node
+            && let Some(record) = config.record.as_ref()
+        {
             let host_name = config
                 .node
                 .clone()
@@ -553,6 +556,7 @@ impl Agent {
         Ok(Self {
             machine: Machine::new(Instant(Duration::ZERO), enrolled, config.server.loopback()),
             config,
+            kind: agent_kind,
             store,
             client,
             root,
@@ -701,12 +705,13 @@ impl Agent {
             },
         };
         let inventory = self.inventory();
-        let reply = self.client.enroll(
+        let reply = self.client.enroll_with_kind(
             &key,
             &self.config.enroll_key,
             &self.boot_id,
             &inventory,
             previous,
+            self.kind,
         );
         self.key = Some(key);
         self.previous_run = None;
@@ -1073,9 +1078,64 @@ pub fn run(path: Option<&Path>, launcher: Option<Launcher>) -> Result<ExitCode> 
     #[cfg(debug_assertions)]
     die_with_test_parent()?;
     let config = config::load(path, &config::Process)?;
-    let mut agent = Agent::start(config, launcher)?;
+    let mut agent = Agent::start(config, launcher, AgentKind::Node)?;
     agent.save_status(None);
     agent.run(&signals, path);
+    agent.stop();
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Runs the one-replica cluster agent (`microscope agent run --cluster`).
+///
+/// Enrolls with `kind = "cluster"`, watches cluster-wide Kubernetes `v1/Event`,
+/// `events.k8s.io/v1/Event`, and `v1/Node` resources with persisted `resourceVersion`,
+/// and sends `/api/agent/v1/goodbye` cleanly on `SIGTERM`/`SIGINT`.
+pub fn run_cluster(path: Option<&Path>) -> Result<ExitCode> {
+    let signals = Signals::block()?;
+    #[cfg(debug_assertions)]
+    die_with_test_parent()?;
+    let mut config = config::load(path, &config::Process)?;
+    config.telemetry = super::telemetry::TelemetryConfig::disabled();
+    config.telemetry.k8s.enabled = true;
+    let rv_path = config.state_dir.join("k8s_resource_version");
+    let default_project = config
+        .record
+        .as_ref()
+        .and_then(|r| r.default_project.clone());
+    let mut agent = Agent::start(config, None, AgentKind::Cluster)?;
+    agent.save_status(None);
+
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+    let stats = Arc::new(super::telemetry::normalizer::TelemetryStats::default());
+    let (ev_tx, _ev_rx) = tokio::sync::mpsc::channel(4096);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("microscope-cluster-k8s")
+        .enable_all()
+        .build()?;
+    let stats_c = Arc::clone(&stats);
+    rt.spawn(async move {
+        match kube::Client::try_default().await {
+            Ok(client) => {
+                super::telemetry::k8s::spawn_cluster_watchers(
+                    client,
+                    default_project,
+                    Some(rv_path),
+                    ev_tx,
+                    stats_c,
+                    stop_rx,
+                );
+            }
+            Err(err) => {
+                stats_c.set_receiver_status("k8s_cluster_events", format!("disabled: {err}"));
+            }
+        }
+    });
+
+    agent.run(&signals, path);
+    let _ = stop_tx.send(true);
+    rt.shutdown_timeout(Duration::from_secs(2));
+    agent.status.telemetry = Some(stats.snapshot());
     agent.stop();
     Ok(ExitCode::SUCCESS)
 }
