@@ -39,7 +39,7 @@ pub fn format_query(q: &Query) -> String {
                 out.push_str(", ");
             }
             match item {
-                GroupItem::Expr(e) => write_expr(&mut out, e),
+                GroupItem::Expr(e) => write_nonordinal(&mut out, e),
                 GroupItem::Ordinal(ord, _) => {
                     let _ = write!(out, "{ord}");
                 }
@@ -59,7 +59,7 @@ pub fn format_query(q: &Query) -> String {
                 out.push_str(", ");
             }
             match &item.expr {
-                OrderExpr::Expr(e) => write_expr(&mut out, e),
+                OrderExpr::Expr(e) => write_nonordinal(&mut out, e),
                 OrderExpr::Ordinal(ord) => {
                     let _ = write!(out, "{ord}");
                 }
@@ -125,7 +125,19 @@ fn write_string(out: &mut String, s: &str) {
     out.push('\'');
 }
 
+fn write_nonordinal(out: &mut String, expr: &Expr) {
+    if let ExprKind::Literal(Literal::Int(n)) = expr.kind {
+        let _ = write!(out, "({n})");
+    } else {
+        write_expr(out, expr);
+    }
+}
+
 fn write_expr(out: &mut String, expr: &Expr) {
+    write_operand(out, expr, None);
+}
+
+fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
     match &expr.kind {
         ExprKind::Literal(lit) => match lit {
             Literal::Null => out.push_str("NULL"),
@@ -154,21 +166,40 @@ fn write_expr(out: &mut String, expr: &Expr) {
             write_string(out, key);
             out.push(']');
         }
-        ExprKind::Unary { op, expr } => match op {
-            UnaryOp::Not => {
-                out.push_str("NOT (");
+        ExprKind::Unary { op, expr } => {
+            out.push_str(match op {
+                UnaryOp::Not => "NOT ",
+                UnaryOp::Neg => "- ",
+            });
+            if matches!(
+                expr.kind,
+                ExprKind::Unary {
+                    op: UnaryOp::Not,
+                    ..
+                }
+            ) && *op == UnaryOp::Neg
+            {
+                out.push('(');
                 write_expr(out, expr);
                 out.push(')');
-            }
-            UnaryOp::Neg => {
-                out.push_str("-(");
+            } else {
                 write_expr(out, expr);
-                out.push(')');
             }
-        },
+        }
         ExprKind::Binary { left, op, right } => {
-            out.push('(');
-            write_expr(out, left);
+            // A flat left-associative chain must not turn into one nesting level per term.
+            use BinaryOp::{Add, And, Div, Mul, Or, Sub};
+            let flat = matches!(
+                (left_of, op),
+                (Some(And), And)
+                    | (Some(Or), Or)
+                    | (Some(Add | Sub), Add | Sub)
+                    | (Some(Mul | Div), Mul | Div)
+            );
+            if !flat {
+                out.push('(');
+            }
+            write_operand(out, left, Some(*op));
             out.push(' ');
             out.push_str(match op {
                 BinaryOp::Or => "OR",
@@ -188,7 +219,9 @@ fn write_expr(out: &mut String, expr: &Expr) {
             });
             out.push(' ');
             write_expr(out, right);
-            out.push(')');
+            if !flat {
+                out.push(')');
+            }
         }
         ExprKind::IsNull { expr, negated } => {
             out.push('(');

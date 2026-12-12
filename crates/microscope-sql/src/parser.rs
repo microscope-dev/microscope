@@ -529,7 +529,9 @@ impl Parser {
     fn parse_not(&mut self) -> Result<Expr, SqlError> {
         let tok = self.peek().clone();
         if self.eat_keyword("NOT") {
+            self.enter_depth(tok.span)?;
             let inner = self.parse_not()?;
+            self.leave_depth();
             self.bump_node(tok.span)?;
             return Ok(Expr::new(
                 ExprKind::Unary {
@@ -742,7 +744,9 @@ impl Parser {
         match tok.kind {
             TokenKind::Minus => {
                 self.advance();
+                self.enter_depth(tok.span)?;
                 let inner = self.parse_unary()?;
+                self.leave_depth();
                 self.bump_node(tok.span)?;
                 Ok(Expr::new(
                     ExprKind::Unary {
@@ -754,7 +758,10 @@ impl Parser {
             }
             TokenKind::Plus => {
                 self.advance();
-                self.parse_unary()
+                self.enter_depth(tok.span)?;
+                let inner = self.parse_unary()?;
+                self.leave_depth();
+                Ok(inner)
             }
             _ => self.parse_primary(),
         }

@@ -357,11 +357,25 @@ fn catalog_dataset() -> Dataset {
 fn canonical_sql_keeps_identifiers_distinct_from_prefix_keywords() {
     for sql in [
         "SELECT ts FROM logs WHERE ts > noT() - INTERVAL '1 day'",
+        "SELECT ts FROM logs GROUP BY (0) ORDER BY (0)",
         r#"SELECT "distinct", "null", "two words"("case"), "select" + 1 FROM logs"#,
     ] {
         let printed = format_query(&parse(sql).unwrap());
         assert_eq!(format_query(&parse(&printed).unwrap()), printed);
     }
+}
+
+#[test]
+fn canonical_sql_preserves_long_chains_and_right_hand_grouping() {
+    for prefix in ["NOT ", "- ", "+ "] {
+        let sql = format!("SELECT {}ts FROM logs", prefix.repeat(80));
+        assert!(parse(&sql).is_err());
+    }
+    let predicates = vec!["ts > 0"; 80].join(" AND ");
+    let sql = format!("SELECT 10 - 2 + 1 - (3 - 2) FROM logs WHERE {predicates}");
+    let printed = format_query(&parse(&sql).unwrap());
+    assert!(printed.contains("10 - 2 + 1 - (3 - 2)"));
+    assert_eq!(format_query(&parse(&printed).unwrap()), printed);
 }
 
 #[test]
