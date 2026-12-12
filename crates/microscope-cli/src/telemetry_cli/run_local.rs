@@ -25,7 +25,6 @@ use anyhow::{Context as _, Result, bail};
 use clap::Args;
 use microscope_agent::telemetry::{
     TelemetryConfig, TelemetryRuntime,
-    host_metrics::collect_host_and_cgroup_metrics,
     logs_tail::line_to_raw_log,
     normalizer::{
         NormalizedBatch, NormalizerConfig, RawSenderContext, TelemetryEvent, TelemetrySink,
@@ -286,6 +285,7 @@ fn build_telemetry_config(
     if machine_wide {
         cfg.host_metrics.enabled = collect.metrics;
         cfg.host_metrics.interval_secs = 5;
+        cfg.host_metrics.lifecycle_bpf = false;
         cfg.journald.enabled = collect.logs;
         cfg.kmsg.enabled = collect.logs;
     }
@@ -378,8 +378,15 @@ async fn run_local_inner(
         checkpoint_path: Some(run_dir.join("counters.bin")),
         ..NormalizerConfig::default()
     };
+    let state_dir = run_dir.clone();
+    let node = host.clone();
     let rt = tokio::task::spawn_blocking(move || {
-        TelemetryRuntime::start(&cfg, norm_cfg, sanitizer, None, false, Box::new(sink))
+        let runtime =
+            TelemetryRuntime::start(&cfg, norm_cfg, sanitizer, None, false, Box::new(sink))?;
+        if machine_wide {
+            runtime.start_sources(&cfg, &state_dir, &node, None, false);
+        }
+        Ok::<_, anyhow::Error>(runtime)
     })
     .await
     .context("telemetry runtime startup task panicked")??;
@@ -417,37 +424,6 @@ async fn run_local_inner(
     );
 
     let stop_bg = Arc::new(AtomicBool::new(false));
-    let host_thread = if machine_wide && collect.metrics {
-        let tx = rt.sender();
-        let stop_c = Arc::clone(&stop_bg);
-        Some(
-            thread::Builder::new()
-                .name("microscope-local-host".to_owned())
-                .spawn(move || {
-                    while !stop_c.load(Ordering::Relaxed) {
-                        let events = collect_host_and_cgroup_metrics(
-                            Path::new("/proc"),
-                            Path::new("/sys/fs/cgroup"),
-                            &[],
-                            Some("local"),
-                        );
-                        for ev in events {
-                            if tx.try_send(ev).is_err() {
-                                break;
-                            }
-                        }
-                        for _ in 0..50 {
-                            if stop_c.load(Ordering::Relaxed) {
-                                break;
-                            }
-                            thread::sleep(Duration::from_millis(100));
-                        }
-                    }
-                })?,
-        )
-    } else {
-        None
-    };
 
     let child_exit: Option<i32> = if let Some(program) = args.command.first() {
         let service_name = Path::new(program)
@@ -637,10 +613,6 @@ async fn run_local_inner(
         stop_bg.store(true, Ordering::Relaxed);
         None
     };
-
-    if let Some(h) = host_thread {
-        let _ = h.join();
-    }
 
     // Stop runtime first so final chunks flush to DuckDB, then stop UDS server.
     tokio::task::spawn_blocking(move || rt.stop()).await?;
