@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a7ee15f7eca001fc0efe6adb3f1336da538c283e5155c0a71457a92a19ebe4db # shrinks to n = 0, op = "="
+cc 7a2ff8e7bccdcb8fcc104214859847524665d1797a9183008cae7603d8e36566 # shrinks to expr = "(NOT (TRUE)) NOT IN (1, 2)"

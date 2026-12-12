@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use proptest::prelude::*;
 
-use crate::ast::{Expr, ExprKind, GroupItem, Interval, Query, Span};
+use crate::ast::{GroupItem, Interval};
 use crate::catalog::{AttrScope, CATALOG_QUERIES, SignalKind, SpanKind, SpanStatus};
 use crate::check::check;
 use crate::duckdb;
@@ -19,84 +19,6 @@ use crate::quantile::{
 };
 
 const NOW_NS: i64 = 1_796_990_400_000_000_000; // 2026-12-11T12:00:00Z
-
-fn strip_spans_query(mut q: Query) -> Query {
-    q.from_span = Span::default();
-    for s in &mut q.select {
-        s.span = Span::default();
-        strip_spans_expr(&mut s.expr);
-    }
-    if let Some(ref mut w) = q.where_clause {
-        strip_spans_expr(w);
-    }
-    for g in &mut q.group_by {
-        match g {
-            GroupItem::Expr(e) => strip_spans_expr(e),
-            GroupItem::Ordinal(_, sp) => *sp = Span::default(),
-        }
-    }
-    if let Some(ref mut h) = q.having {
-        strip_spans_expr(h);
-    }
-    for o in &mut q.order_by {
-        o.span = Span::default();
-        if let crate::ast::OrderExpr::Expr(ref mut e) = o.expr {
-            strip_spans_expr(e);
-        }
-    }
-    q
-}
-
-fn strip_spans_expr(e: &mut Expr) {
-    e.span = Span::default();
-    match &mut e.kind {
-        ExprKind::Unary { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::Cast { expr, .. } => strip_spans_expr(expr),
-        ExprKind::Binary { left, right, .. } => {
-            strip_spans_expr(left);
-            strip_spans_expr(right);
-        }
-        ExprKind::Between {
-            expr, low, high, ..
-        } => {
-            strip_spans_expr(expr);
-            strip_spans_expr(low);
-            strip_spans_expr(high);
-        }
-        ExprKind::InList { expr, list, .. } => {
-            strip_spans_expr(expr);
-            for item in list {
-                strip_spans_expr(item);
-            }
-        }
-        ExprKind::Case {
-            operand,
-            branches,
-            else_expr,
-        } => {
-            if let Some(op) = operand {
-                strip_spans_expr(op);
-            }
-            for b in branches {
-                strip_spans_expr(&mut b.when);
-                strip_spans_expr(&mut b.then);
-            }
-            if let Some(el) = else_expr {
-                strip_spans_expr(el);
-            }
-        }
-        ExprKind::Function { args, filter, .. } => {
-            for a in args {
-                strip_spans_expr(a);
-            }
-            if let Some(f) = filter {
-                strip_spans_expr(f);
-            }
-        }
-        ExprKind::Literal(_) | ExprKind::Column(_) | ExprKind::MapIndex { .. } => {}
-    }
-}
 
 fn id(service: &str, version: &str, host: &str, ns: &str, pod: &str) -> Identity {
     Identity {
@@ -360,8 +282,7 @@ fn canonical_sql_keeps_identifiers_distinct_from_prefix_keywords() {
         "SELECT ts FROM logs GROUP BY (0) ORDER BY (0)",
         r#"SELECT "distinct", "null", "two words"("case"), "select" + 1 FROM logs"#,
     ] {
-        let printed = format_query(&parse(sql).unwrap());
-        assert_eq!(format_query(&parse(&printed).unwrap()), printed);
+        crate::roundtrip::assert_roundtrip(&parse(sql).unwrap());
     }
 }
 
@@ -373,9 +294,25 @@ fn canonical_sql_preserves_long_chains_and_right_hand_grouping() {
     }
     let predicates = vec!["ts > 0"; 80].join(" AND ");
     let sql = format!("SELECT 10 - 2 + 1 - (3 - 2) FROM logs WHERE {predicates}");
-    let printed = format_query(&parse(&sql).unwrap());
+    let query = parse(&sql).unwrap();
+    let printed = format_query(&query);
     assert!(printed.contains("10 - 2 + 1 - (3 - 2)"));
-    assert_eq!(format_query(&parse(&printed).unwrap()), printed);
+    crate::roundtrip::assert_roundtrip(&query);
+}
+
+#[test]
+fn not_inside_is_null_keeps_its_meaning() {
+    let query = parse("SELECT (NOT TRUE) IS NULL, NOT TRUE IS NULL FROM logs LIMIT 1").unwrap();
+    let ctx = EvalContext {
+        now_ns: NOW_NS,
+        window: None,
+    };
+    let reparsed = parse(&format_query(&query)).unwrap();
+    let result = eval_query(&reparsed, &catalog_dataset(), ctx).unwrap();
+    assert_eq!(
+        result.rows,
+        vec![vec![Value::Bool(false), Value::Bool(true)]]
+    );
 }
 
 #[test]
@@ -390,16 +327,7 @@ fn all_twenty_catalog_queries_parse_roundtrip_check_plan_translate_and_evaluate(
     for cq in CATALOG_QUERIES {
         let ast = parse(cq.sql).unwrap_or_else(|e| panic!("Q{} parse failed: {e}", cq.id));
 
-        // Round-trip print -> parse equality (ignoring spans).
-        let printed = format_query(&ast);
-        let reparsed = parse(&printed)
-            .unwrap_or_else(|e| panic!("Q{} reparse failed ({printed}): {e}", cq.id));
-        assert_eq!(
-            strip_spans_query(ast.clone()),
-            strip_spans_query(reparsed),
-            "Q{} AST round-trip mismatch",
-            cq.id
-        );
+        crate::roundtrip::assert_roundtrip(&ast);
 
         let checked = check(ast.clone()).unwrap_or_else(|e| panic!("Q{} check failed: {e}", cq.id));
         let planned = plan(
@@ -674,7 +602,59 @@ fn quantile_math_explicit_exponential_and_log2() {
     assert!((1024.0..=1117.0).contains(&log2_q), "got {log2_q}");
 }
 
+fn sql_expression() -> impl Strategy<Value = String> {
+    let atom = prop_oneof![
+        prop::sample::select(vec![
+            "TRUE",
+            "NULL",
+            "pid",
+            "\"when\"",
+            "attrs['it''s']",
+            "INTERVAL '1h30m'",
+            "count(*)",
+        ])
+        .prop_map(str::to_owned),
+        (0..1000, -20..20).prop_map(|(n, exp)| format!("{n}e{exp}")),
+        "[a-z'λ水 ]{0,12}".prop_map(|s| format!("'{}'", s.replace('\'', "''"))),
+        (0_u8..100).prop_map(|n| n.to_string()),
+    ];
+    atom.prop_recursive(5, 32, 3, |expr| {
+        let op = prop::sample::select(vec!["+", "-", "*", "/", "=", "<>", "AND", "OR", "ILIKE"]);
+        prop_oneof![
+            4 => (expr.clone(), op, expr.clone()).prop_map(|(a, op, b)| format!("({a}) {op} ({b})")),
+            2 => expr.clone().prop_map(|a| format!("NOT ({a})")),
+            1 => expr.clone().prop_map(|a| format!("- ({a})")),
+            1 => expr.clone().prop_map(|a| format!("({a}) IS NOT NULL")),
+            1 => expr.clone().prop_map(|a| format!("({a}) NOT IN (1, 2)")),
+            1 => expr.clone().prop_map(|a| format!("1 BETWEEN ({a}) AND 3")),
+            1 => expr.clone().prop_map(|a| format!("CASE WHEN {a} THEN 1 ELSE 0 END")),
+            1 => expr.prop_map(|a| format!("count(*) FILTER (WHERE {a})")),
+        ]
+    })
+}
+
 proptest! {
+    #[test]
+    fn canonical_sql_preserves_expression_trees(expr in sql_expression()) {
+        let sql = format!("SELECT {expr} AS result FROM logs ORDER BY ({expr}) DESC");
+        crate::roundtrip::assert_roundtrip(&parse(&sql).unwrap());
+    }
+
+    #[test]
+    fn leading_integer_in_predicate_is_not_an_ordinal(
+        n in 0..=i64::MAX,
+        op in prop::sample::select(vec!["=", "<", ">=", "<>"]),
+    ) {
+        let pred = format!("{n} {op} pid");
+        let sql = format!("SELECT {pred}, count(*) FROM logs GROUP BY {pred} ORDER BY {pred}, 2 DESC");
+        let query = parse(&sql).unwrap();
+        prop_assert!(matches!(query.group_by[0], GroupItem::Expr(_)));
+        prop_assert!(matches!(query.order_by[0].expr, crate::OrderExpr::Expr(_)));
+        prop_assert!(matches!(query.order_by[1].expr, crate::OrderExpr::Ordinal(2)));
+        crate::roundtrip::assert_roundtrip(&query);
+        check(query).unwrap();
+    }
+
     #[test]
     fn metamorphic_three_valued_partition_holds(
         severities in prop::collection::vec(0_u8..=24, 1..40),
@@ -708,11 +688,9 @@ proptest! {
     }
 
     #[test]
-    fn arbitrary_bytes_never_panic_parser(input in ".*") {
+    fn arbitrary_text_roundtrips_when_accepted(input in ".*") {
         if let Ok(q) = parse(&input) {
-            let printed = format_query(&q);
-            let reparsed = parse(&printed);
-            prop_assert!(reparsed.is_ok());
+            crate::roundtrip::assert_roundtrip(&q);
         }
     }
 }

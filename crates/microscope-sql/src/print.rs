@@ -137,6 +137,24 @@ fn write_expr(out: &mut String, expr: &Expr) {
     write_operand(out, expr, None);
 }
 
+// NOT binds below comparisons, arithmetic and unary minus.
+fn write_tight(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
+    let wrap = matches!(
+        expr.kind,
+        ExprKind::Unary {
+            op: UnaryOp::Not,
+            ..
+        }
+    );
+    if wrap {
+        out.push('(');
+    }
+    write_operand(out, expr, left_of);
+    if wrap {
+        out.push(')');
+    }
+}
+
 fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
     match &expr.kind {
         ExprKind::Literal(lit) => match lit {
@@ -171,17 +189,8 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
                 UnaryOp::Not => "NOT ",
                 UnaryOp::Neg => "- ",
             });
-            if matches!(
-                expr.kind,
-                ExprKind::Unary {
-                    op: UnaryOp::Not,
-                    ..
-                }
-            ) && *op == UnaryOp::Neg
-            {
-                out.push('(');
-                write_expr(out, expr);
-                out.push(')');
+            if *op == UnaryOp::Neg {
+                write_tight(out, expr, None);
             } else {
                 write_expr(out, expr);
             }
@@ -199,7 +208,12 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
             if !flat {
                 out.push('(');
             }
-            write_operand(out, left, Some(*op));
+            let write_child = if matches!(op, And | Or) {
+                write_operand
+            } else {
+                write_tight
+            };
+            write_child(out, left, Some(*op));
             out.push(' ');
             out.push_str(match op {
                 BinaryOp::Or => "OR",
@@ -218,14 +232,14 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
                 BinaryOp::ILike => "ILIKE",
             });
             out.push(' ');
-            write_expr(out, right);
+            write_child(out, right, None);
             if !flat {
                 out.push(')');
             }
         }
         ExprKind::IsNull { expr, negated } => {
             out.push('(');
-            write_expr(out, expr);
+            write_tight(out, expr, None);
             out.push_str(if *negated {
                 " IS NOT NULL)"
             } else {
@@ -239,15 +253,15 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
             negated,
         } => {
             out.push('(');
-            write_expr(out, expr);
+            write_tight(out, expr, None);
             out.push_str(if *negated {
                 " NOT BETWEEN "
             } else {
                 " BETWEEN "
             });
-            write_expr(out, low);
+            write_tight(out, low, None);
             out.push_str(" AND ");
-            write_expr(out, high);
+            write_tight(out, high, None);
             out.push(')');
         }
         ExprKind::InList {
@@ -256,7 +270,7 @@ fn write_operand(out: &mut String, expr: &Expr, left_of: Option<BinaryOp>) {
             negated,
         } => {
             out.push('(');
-            write_expr(out, expr);
+            write_tight(out, expr, None);
             out.push_str(if *negated { " NOT IN (" } else { " IN (" });
             for (i, item) in list.iter().enumerate() {
                 if i > 0 {

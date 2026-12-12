@@ -39,6 +39,9 @@ pub mod print;
 pub mod quantile;
 pub mod querygen;
 
+#[cfg(any(test, feature = "fuzzing"))]
+mod roundtrip;
+
 #[cfg(test)]
 mod tests;
 
@@ -70,12 +73,7 @@ pub fn fuzz_input(data: &[u8]) {
     let Ok(q) = parse(s) else {
         return;
     };
-    let printed = format_query(&q);
-    let reparsed = parse(&printed);
-    assert!(
-        reparsed.is_ok(),
-        "round-trip failed for printed SQL: {printed}"
-    );
+    roundtrip::assert_roundtrip(&q);
     if let Ok(checked) = check(q)
         && let Ok(planned) = plan(
             checked,

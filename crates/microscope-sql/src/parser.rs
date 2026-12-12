@@ -378,30 +378,43 @@ impl Parser {
         Ok(items)
     }
 
+    // Only a bare integer denotes a select-list position, never (1) or 1 < pid.
+    fn take_ordinal(&mut self, clause: &str) -> Result<Option<u32>, SqlError> {
+        let TokenKind::Int(n) = self.peek().kind else {
+            return Ok(None);
+        };
+        let next = self.peek_n(1);
+        if !matches!(
+            next.kind,
+            TokenKind::Comma | TokenKind::Semicolon | TokenKind::Eof
+        ) && !["ASC", "DESC", "HAVING", "ORDER", "LIMIT", "OFFSET"]
+            .iter()
+            .any(|kw| next.is_keyword(kw))
+        {
+            return Ok(None);
+        }
+        let span = self.advance().span;
+        let ord = u32::try_from(n).map_err(|_| {
+            SqlError::new(
+                Some(span),
+                format!("{clause} ordinal must be a positive integer"),
+            )
+        })?;
+        if ord == 0 {
+            return Err(SqlError::new(
+                Some(span),
+                format!("{clause} ordinal is 1-based and must be >= 1"),
+            ));
+        }
+        Ok(Some(ord))
+    }
+
     fn parse_group_by(&mut self) -> Result<Vec<GroupItem>, SqlError> {
         let mut items = Vec::new();
         loop {
-            let tok = self.peek().clone();
-            if let TokenKind::Int(n) = tok.kind
-                && !matches!(
-                    self.peek_n(1).kind,
-                    TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash
-                )
-            {
-                self.advance();
-                let ord = u32::try_from(n).map_err(|_| {
-                    SqlError::new(
-                        Some(tok.span),
-                        "GROUP BY ordinal must be a positive integer",
-                    )
-                })?;
-                if ord == 0 {
-                    return Err(SqlError::new(
-                        Some(tok.span),
-                        "GROUP BY ordinal is 1-based and must be >= 1",
-                    ));
-                }
-                items.push(GroupItem::Ordinal(ord, tok.span));
+            let span = self.peek().span;
+            if let Some(ord) = self.take_ordinal("GROUP BY")? {
+                items.push(GroupItem::Ordinal(ord, span));
             } else {
                 items.push(GroupItem::Expr(self.parse_expr()?));
             }
@@ -418,24 +431,7 @@ impl Parser {
         let mut items = Vec::new();
         loop {
             let tok = self.peek().clone();
-            let expr = if let TokenKind::Int(n) = tok.kind
-                && !matches!(
-                    self.peek_n(1).kind,
-                    TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash
-                ) {
-                self.advance();
-                let ord = u32::try_from(n).map_err(|_| {
-                    SqlError::new(
-                        Some(tok.span),
-                        "ORDER BY ordinal must be a positive integer",
-                    )
-                })?;
-                if ord == 0 {
-                    return Err(SqlError::new(
-                        Some(tok.span),
-                        "ORDER BY ordinal is 1-based and must be >= 1",
-                    ));
-                }
+            let expr = if let Some(ord) = self.take_ordinal("ORDER BY")? {
                 OrderExpr::Ordinal(ord)
             } else {
                 OrderExpr::Expr(self.parse_expr()?)
