@@ -485,6 +485,75 @@ pub(super) mod tests {
 
     type SyntheticEntry<'a> = (u64, u64, Vec<(&'a str, u8)>);
 
+    #[test]
+    #[ignore = "requires a running systemd-journald and permission to read the user journal"]
+    fn live_journal_marker_is_read_once_across_cursor_reload() {
+        use std::{
+            os::unix::net::UnixDatagram,
+            time::{Duration, Instant, SystemTime},
+        };
+
+        let scratch = crate::scratch::Scratch::new();
+        let checkpoint = scratch.path().join("cursor");
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let marker = format!("microscope journal test {}", now.as_nanos());
+        let mut cursor = JournalCursor {
+            realtime_usec: now.as_micros().try_into().unwrap(),
+            seqnum: 0,
+        };
+        UnixDatagram::unbound()
+            .unwrap()
+            .send_to(
+                format!("MESSAGE={marker}\n").as_bytes(),
+                "/run/systemd/journal/socket",
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let dirs = [
+            PathBuf::from("/var/log/journal"),
+            PathBuf::from("/run/log/journal"),
+        ];
+        loop {
+            for path in discover_journal_files(&dirs) {
+                let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if name.contains('@') {
+                    continue;
+                }
+                let Ok(file) = File::open(path) else { continue };
+                let count = |cursor: &mut JournalCursor| {
+                    let mut matches = 0;
+                    scan(
+                        file.metadata().unwrap().len().try_into().unwrap(),
+                        |off, buf| file.read_exact_at(buf, off as u64).is_ok(),
+                        cursor,
+                        None,
+                        &mut 0,
+                        |entry| {
+                            matches += usize::from(entry.fields.get("MESSAGE") == Some(&marker));
+                            true
+                        },
+                    );
+                    matches
+                };
+                let mut next = cursor;
+                let matches = count(&mut next);
+                if matches != 0 {
+                    assert_eq!(matches, 1);
+                    next.save(&checkpoint).unwrap();
+                    cursor = JournalCursor::load(&checkpoint);
+                    assert_eq!(count(&mut cursor), 0);
+                    return;
+                }
+            }
+            assert!(Instant::now() < deadline, "journal marker missing");
+            std::thread::park_timeout(Duration::from_millis(100));
+        }
+    }
+
     /// Builds a valid synthetic systemd binary `.journal` buffer with selectable
     /// compression per data object (0=none, 1=xz, 2=lz4, 4=zstd).
     pub(in crate::telemetry) fn build_synthetic_journal(
