@@ -8,8 +8,9 @@
 use std::{
     collections::BTreeSet,
     ffi::OsString,
-    io::{BufRead as _, BufReader, Write as _},
+    io::{BufRead as _, BufReader, BufWriter, Write as _},
     net::SocketAddr,
+    os::unix::fs::OpenOptionsExt as _,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
     sync::{
@@ -33,6 +34,11 @@ use microscope_agent::telemetry::{
     prometheus::{DynamicScrapeTargets, ScrapeTarget, parse_prometheus_text},
 };
 use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
+use microscope_engine::profiler::{
+    Preset, ProbeSelection, RecordOptions, SyscallLevel, Watch, record_attached,
+};
+use nix::sys::time::TimeValLike as _;
+use nix::time::{ClockId, clock_gettime};
 use serde::Serialize;
 use tokio::sync::broadcast;
 
@@ -75,7 +81,7 @@ pub struct RunArgs {
     #[arg(long = "scrape", value_name = "URL")]
     pub scrape: Vec<String>,
 
-    /// Write run artifacts (`telemetry.duckdb`, `query.sock`, `meta.json`) to DIR instead of `$XDG_STATE_HOME/microscope/runs/<id>`.
+    /// Write run artifacts (`telemetry.duckdb`, `profile.usprof`, `query.sock`, `meta.json`) to DIR instead of `$XDG_STATE_HOME/microscope/runs/<id>`.
     #[arg(short = 'o', long = "output", value_name = "DIR")]
     pub output: Option<PathBuf>,
 
@@ -285,6 +291,36 @@ fn build_telemetry_config(
     }
 
     cfg
+}
+
+fn record_child(pid: u32, path: &Path) -> Result<()> {
+    let mut options = RecordOptions::preset(Preset::Production);
+    // Buffer startup samples while the recorder loads the child's debug info.
+    options.ring_pages = Preset::Development.ring_pages();
+    options.syscalls.level = SyscallLevel::Off;
+    options.probes = ProbeSelection::Off;
+    let mut watch = Watch {
+        every: Duration::MAX,
+        publish: &mut |_| {},
+        stop: &AtomicBool::new(false),
+        save: None,
+    };
+
+    // Perf timestamps are monotonic; trace spans use Unix nanoseconds.
+    let mono_ns = clock_gettime(ClockId::CLOCK_MONOTONIC)?.num_nanoseconds();
+    let offset_ns = unix_now_ns().saturating_sub(mono_ns);
+    let mut capture = record_attached(pid, &options, &mut watch)?
+        .profile
+        .into_capture();
+    microscope_data::object::shift_capture_times(&mut capture, offset_ns);
+
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    microscope_data::capture::file::write(&capture, BufWriter::new(file))?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -552,7 +588,19 @@ async fn run_local_inner(
         };
 
         // Wait for child exit OR Ctrl-C / SIGTERM (forwarding signal to child).
-        let mut wait_task = tokio::task::spawn_blocking(move || child.wait());
+        let profile_path = run_dir.join("profile.usprof");
+        let mut wait_task = tokio::task::spawn_blocking(move || {
+            // The recorder watches a pidfd. Reap only afterwards so the PID cannot be reused.
+            if collect.profile
+                && let Err(e) = record_child(child_pid, &profile_path)
+            {
+                eprintln!(
+                    "warning: could not record {}: {e:#}",
+                    profile_path.display()
+                );
+            }
+            child.wait()
+        });
         let status = tokio::select! {
             res = &mut wait_task => {
                 res.context("child wait task panicked")??

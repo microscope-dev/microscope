@@ -59,6 +59,74 @@ fn validate_schema(validator: &jsonschema::Validator, value: &Value, context: &s
 }
 
 #[test]
+fn default_run_correlates_child_cpu_samples_with_otlp_spans() {
+    let run = unique_temp_dir("profile");
+    let out = Command::new(microscope_bin())
+        .args(["run", "-o"])
+        .arg(&run)
+        .args(["--", "python3", "-B", "-c"])
+        .arg(
+            r"
+import os, time
+start = time.time_ns()
+import app
+print(os.getpid())
+end = time.process_time() + 0.3
+while time.process_time() < end:
+    sum(range(10000))
+span = dict(traceId=app.TRACE_ID, spanId=app.ROOT_SPAN, name='work',
+            startTimeUnixNano=str(start), endTimeUnixNano=str(time.time_ns()))
+app.post_otlp('/v1/traces', dict(resourceSpans=[dict(scopeSpans=[dict(spans=[span])])]))
+",
+        )
+        .env(
+            "PYTHONPATH",
+            repo_root().join("tests/fixtures/telemetry/python"),
+        )
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success() && run.join("profile.usprof").is_file(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let pid: u32 = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let trace = Command::new(microscope_bin())
+        .args([
+            "trace",
+            "11111111111111111111111111111111",
+            "--format",
+            "json",
+            "--run",
+        ])
+        .arg(&run)
+        .output()
+        .unwrap();
+    assert!(
+        trace.status.success(),
+        "{}",
+        String::from_utf8_lossy(&trace.stderr)
+    );
+    let view: Value = serde_json::from_slice(&trace.stdout).unwrap();
+    assert!(
+        view["profile_samples"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| { s["tid"] == pid && s["samples"].as_u64().unwrap() > 0 }),
+        "{view}"
+    );
+    std::fs::remove_dir_all(run).unwrap();
+}
+
+#[test]
 #[allow(clippy::too_many_lines)]
 fn all_five_language_fixtures_under_microscope_run_and_all_cli_commands_validate_schemas() {
     let root = repo_root().join("tests/fixtures/telemetry");
@@ -172,6 +240,7 @@ fn all_five_language_fixtures_under_microscope_run_and_all_cli_commands_validate
         );
         assert!(run_dir.join("telemetry.duckdb").exists());
         assert!(run_dir.join("meta.json").exists());
+        assert!(!run_dir.join("profile.usprof").exists());
         assert!(!run_dir.join("query.sock").exists());
 
         let run_arg = run_dir.display().to_string();

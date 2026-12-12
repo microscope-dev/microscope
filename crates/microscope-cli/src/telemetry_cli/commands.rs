@@ -708,56 +708,47 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
     };
     let cap = &read.capture;
 
-    // Collect trace time window and optional TIDs from spans.
-    let mut min_ts = i64::MAX;
-    let mut max_ts = i64::MIN;
-    let mut tids = BTreeSet::new();
-    for sp in spans {
-        min_ts = min_ts.min(sp.ts_ns);
-        max_ts = max_ts.max(sp.ts_ns.saturating_add(sp.duration_ns));
-        if sp.tid > 0
-            && let Ok(t) = u32::try_from(sp.tid)
-        {
-            tids.insert(t);
-        }
-    }
+    let mut ordered: Vec<_> = spans.iter().collect();
+    ordered.sort_unstable_by_key(|span| span.ts_ns);
 
     // Aggregate top leaf functions from matching samples.
     let mut agg: BTreeMap<(u32, String), (u64, u64)> = BTreeMap::new();
     for range in &cap.sample_ranges {
-        let t_idx = range.thread.get() as usize;
-        let tid = cap.threads.get(t_idx).map_or(0, |t| t.tid.get());
-        if !tids.is_empty() && !tids.contains(&tid) {
-            continue;
-        }
-        let start = range.start.get() as usize;
-        let count = range.count.get() as usize;
-        let Some(samples) = cap.samples.get(start..start.saturating_add(count)) else {
+        let Some(thread) = cap.threads.get(range.thread.get() as usize) else {
             continue;
         };
-        for sample in samples {
-            let st = sample.time.get();
-            if st < min_ts || st > max_ts {
+        let Some(process) = cap.processes.get(thread.process.get() as usize) else {
+            continue;
+        };
+        let tid = thread.tid.get();
+        let pid = process.pid.get();
+        let mut samples = cap.thread_samples(range);
+        for span in &ordered {
+            if (span.pid > 0 && span.pid != i64::from(pid))
+                || (span.tid > 0 && span.tid != i64::from(tid))
+            {
                 continue;
             }
-            let stack_idx = sample.stack.get() as usize;
-            let leaf_name = cap
-                .stacks
-                .get(stack_idx)
-                .and_then(|st_rec| {
-                    let frame_idx = st_rec.frame.get() as usize;
-                    cap.frame_symbols
-                        .get(frame_idx)
-                        .and_then(|range| cap.lines.get(range.start.get() as usize))
-                        .and_then(|line| cap.functions.get(line.function.get() as usize))
-                        .map(|f| cap.string(f.name.get()))
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or("<unknown>")
-                .to_owned();
-            let entry = agg.entry((tid, leaf_name)).or_insert((0, 0));
-            entry.0 = entry.0.saturating_add(1);
-            entry.1 = entry.1.saturating_add(sample.weight.get());
+            // Consume each time-ordered sample once, even for nested spans.
+            let end = span.ts_ns.saturating_add(span.duration_ns);
+            let first = samples.partition_point(|s| s.time.get() < span.ts_ns);
+            samples = &samples[first..];
+            let last = samples.partition_point(|s| s.time.get() < end);
+            for sample in &samples[..last] {
+                let leaf_name = cap
+                    .stacks
+                    .get(sample.stack.get() as usize)
+                    .and_then(|st| cap.frame_lines(st.frame.get()).first())
+                    .and_then(|line| cap.functions.get(line.function.get() as usize))
+                    .map(|f| cap.string(f.name.get()))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("<unknown>")
+                    .to_owned();
+                let entry = agg.entry((tid, leaf_name)).or_insert((0, 0));
+                entry.0 = entry.0.saturating_add(1);
+                entry.1 = entry.1.saturating_add(sample.weight.get());
+            }
+            samples = &samples[last..];
         }
     }
 
