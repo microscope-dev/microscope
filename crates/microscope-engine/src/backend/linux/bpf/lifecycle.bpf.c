@@ -15,10 +15,6 @@ struct oom_control {
 	struct task_struct *chosen;
 } __kernel_preserve;
 
-struct task_parent_ext {
-	struct task_struct *real_parent;
-} __kernel_preserve;
-
 struct lifecycle_event {
 	u64 ts_ns;
 	u32 kind;
@@ -38,9 +34,8 @@ struct {
 
 static __always_inline u32 read_ppid(struct task_struct *task)
 {
-	struct task_parent_ext *ext = (struct task_parent_ext *)task;
 	struct task_struct *parent = NULL;
-	if (bpf_core_read(&parent, sizeof(parent), &ext->real_parent) != 0 || !parent)
+	if (bpf_core_read(&parent, sizeof(parent), &task->real_parent) != 0 || !parent)
 		return 0;
 	int tgid = 0;
 	if (bpf_core_read(&tgid, sizeof(tgid), &parent->tgid) != 0)

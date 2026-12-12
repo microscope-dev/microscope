@@ -108,6 +108,7 @@ struct task_struct {
 	struct files_struct *files;
 	struct pid *thread_pid;
 	struct task_struct *group_leader;
+	struct task_struct *real_parent;
 } __kernel_preserve;
 
 struct linux_binprm {

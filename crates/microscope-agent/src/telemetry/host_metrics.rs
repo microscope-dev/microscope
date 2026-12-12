@@ -944,6 +944,36 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON via the microscope-bpf launcher"]
+    fn live_lifecycle_records_child_exec_and_exit_status() {
+        let mut bpf = LifecycleBpf::start().unwrap();
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 37"])
+            .spawn()
+            .unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(37));
+        let logs: Vec<_> = bpf
+            .drain()
+            .into_iter()
+            .filter(|ev| ev.pid == child.id())
+            .map(|ev| {
+                let TelemetryEvent::Log(log) = lifecycle_log(&ev, None, String::new()) else {
+                    unreachable!()
+                };
+                log
+            })
+            .collect();
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].event, "process_exec");
+        assert_eq!(
+            logs[0].attrs["process.ppid"],
+            std::process::id().to_string()
+        );
+        assert_eq!(logs[1].event, "process_exit");
+        assert_eq!(logs[1].attrs["process.exit_code"], "37");
+    }
+
+    #[test]
     fn collects_real_host_procfs_psi_and_self_process_metrics() {
         let self_pid = std::process::id();
         let events = collect_host_and_cgroup_metrics(
