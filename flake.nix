@@ -1338,7 +1338,13 @@
           valgrind
           goStable
           python3
+          (writeShellScriptBin "otel-fixture-python" ''
+            exec ${python3.withPackages (p: [ p.opentelemetry-sdk p.opentelemetry-exporter-otlp-proto-http ])}/bin/python3 "$@"
+          '')
           jdk21_headless
+          maven
+          kind
+          kubectl
           zig
           odin
           gfortran
