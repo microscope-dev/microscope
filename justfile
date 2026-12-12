@@ -119,6 +119,8 @@ verify:
 stress:
     {{just_executable()}} verify
     cargo test --locked -p microscope-cli --lib duckdb_matches_interpreter_on_100k_generated_queries -- --ignored
+    cargo test --locked -p microscope-agent --lib combined_receiver_load -- --ignored --nocapture
+    ./scripts/kind.sh
     {{just_executable()}} props
     {{just_executable()}} fuzz-replay
     {{just_executable()}} miri-seeds "0..64"

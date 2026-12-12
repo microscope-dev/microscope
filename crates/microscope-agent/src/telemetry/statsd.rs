@@ -715,8 +715,8 @@ pub async fn run_udp_listener(
     mut stop: watch::Receiver<bool>,
 ) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let socket = UdpSocket::bind(bind_addr).await?;
-    // Linux doubles SO_RCVBUF. Reserve room for a scheduling stall at 50k packets/s.
-    setsockopt(&socket, RcvBuf, &(2 * 1024 * 1024))?;
+    // Linux doubles SO_RCVBUF. At 960 bytes per datagram, 6 MiB covers 131 ms at 50k/s.
+    setsockopt(&socket, RcvBuf, &(3 * 1024 * 1024))?;
     setsockopt(&socket, RxqOvfl, &1)?;
     let local_addr = socket.local_addr()?;
     let task = tokio::spawn(async move {

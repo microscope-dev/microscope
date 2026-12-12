@@ -59,6 +59,7 @@ fn receiver_config(scratch: &Scratch) -> crate::config::Config {
 #[test]
 #[ignore = "run alone on an idle host to measure CPU and peak RSS"]
 fn combined_receiver_load_reaches_the_spool() {
+    const SECONDS: u32 = 60;
     use microscope_data::object::{Signal, decode_logs_sections, decode_metrics_sections};
     use nix::{
         sys::time::TimeValLike as _,
@@ -91,6 +92,7 @@ fn combined_receiver_load_reaches_the_spool() {
         .arg("../../tests/fixtures/telemetry/combined_load.py")
         .arg(rt.bound.otlp_http.unwrap().to_string())
         .arg(rt.bound.statsd_udp.unwrap().port().to_string())
+        .arg(SECONDS.to_string())
         .status()
         .unwrap();
     pipeline.stop();
@@ -133,9 +135,65 @@ fn combined_receiver_load_reaches_the_spool() {
         "spooled {logs} logs, {requests} requests; drops {:?}",
         counters.snapshot().drops
     );
-    assert_eq!(logs, 20_000);
-    assert!((requests - 100_000.0).abs() < f64::EPSILON);
+    assert_eq!(logs, SECONDS as usize * 10_000);
+    assert!((requests - f64::from(SECONDS * 50_000)).abs() < f64::EPSILON);
     assert!(counters.snapshot().drops.is_empty());
+}
+
+#[test]
+fn cumulative_increase_survives_agent_restart_and_resets_on_producer_restart() {
+    use microscope_data::object::{Signal, decode_metrics_sections};
+
+    let scratch = Scratch::new();
+    let cfg = receiver_config(&scratch);
+    let record = cfg.record.as_ref().unwrap();
+    let mut start = super::unix_now_ns() - 1_000_000_000;
+    for (value, expected) in [(10, 0.0), (25, 15.0), (30, 30.0)] {
+        let mut pipeline =
+            super::Pipeline::start(&cfg, record, crate::wire::AgentKind::Node, 93, false).unwrap();
+        let addr = pipeline
+            .telemetry
+            .as_ref()
+            .unwrap()
+            .bound
+            .otlp_http
+            .unwrap();
+        if value == 30 {
+            start = super::unix_now_ns();
+        }
+        let payload = serde_json::json!({"resourceMetrics":[{"scopeMetrics":[{"metrics":[{
+            "name":"requests", "sum":{"aggregationTemporality":2,"isMonotonic":true,
+                "dataPoints":[{"startTimeUnixNano":start.to_string(),
+                    "timeUnixNano":super::unix_now_ns().to_string(),"asInt":value.to_string()}]}
+        }]}]}]});
+        ureq::post(&format!("http://{addr}/v1/metrics"))
+            .header("Content-Type", "application/json")
+            .send(payload.to_string())
+            .unwrap();
+        pipeline.stop();
+        let mut state = pipeline.shared.0.lock().unwrap();
+        let san = Arc::clone(&state.sanitizer);
+        let batch = state
+            .spool
+            .peek_batch(MAX_POST_BYTES, 93, 0, &san)
+            .unwrap()
+            .unwrap();
+        let reader = ObjectReader::open(batch.post.as_bytes()).unwrap();
+        let index = reader
+            .parts()
+            .iter()
+            .position(|p| p.signal == Signal::Metrics)
+            .unwrap();
+        let metrics = decode_metrics_sections(&reader.part_sections(index, None).unwrap()).unwrap();
+        assert_eq!(metrics.points.len(), 1);
+        assert!(
+            (metrics.points[0].increase - expected).abs() < f64::EPSILON,
+            "{:?}",
+            metrics.points
+        );
+        state.spool.ack(batch.owner_gen, &batch.numbers).unwrap();
+        drop(state);
+    }
 }
 
 #[test]
