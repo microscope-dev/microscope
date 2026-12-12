@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
@@ -39,9 +39,26 @@ export async function runAgent(
   env: Record<string, string> = {},
 ): Promise<RunningAgent> {
   const state = await mkdtemp(path.join(tmpdir(), "microscope-e8-agent-"));
+  // Parallel profiling agents must not share receiver ports or read the runner's journal.
+  const config = path.join(state, "agent.toml");
+  await writeFile(
+    config,
+    `[telemetry]
+otlp_http.enabled = false
+otlp_grpc.enabled = false
+prometheus.remote_write_enabled = false
+prometheus.scrape_enabled = false
+statsd.enabled = false
+logs.enabled = false
+journald.enabled = false
+kmsg.enabled = false
+host_metrics.enabled = false
+k8s.enabled = false
+`,
+  );
   const log: string[] = [];
   const start = () => {
-    const child = spawn(microscopeBinary, ["agent", "run", "--config", "/dev/null"], {
+    const child = spawn(microscopeBinary, ["agent", "run", "--config", config], {
       env: {
         ...process.env,
         MICROSCOPE_ENROLL: enroll,

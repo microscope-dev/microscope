@@ -63,6 +63,8 @@ test("Home leads into the live fleet, a running debug session, saved sessions, a
   page,
   auth,
 }) => {
+  // This journey waits for three separate visit timers and audits both viewports.
+  test.setTimeout(30_000);
   const program = spawn(fixture("attach"), [], { stdio: ["pipe", "pipe", "ignore"] });
   await new Promise<void>((ready, failed) => {
     createInterface({ input: program.stdout }).on("line", (line) => {
