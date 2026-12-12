@@ -279,7 +279,7 @@ mod tests {
             &kernel_payload("../tree", "", module),
         ));
         let board =
-            "microscope.draw(() => microscope.picture({ width: 8, height: 8, shapes: [] }));";
+            "microscope.draw(() => microscope.visualization({ width: 8, height: 8, shapes: [] }));";
         bytes.extend(record(
             RENDERER,
             RENDERER_FORMAT,

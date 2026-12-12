@@ -18,6 +18,7 @@ pub mod local_store;
 mod present;
 pub mod telemetry_cli;
 mod termination;
+mod views;
 mod web;
 
 use std::process::ExitCode;

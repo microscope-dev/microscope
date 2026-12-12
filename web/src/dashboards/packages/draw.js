@@ -1,3 +1,4 @@
+// microscope: {"id":"team/line@1","projection":"line","options":{}}
 const compact = (n) => String(Number(n.toPrecision(4)));
 const fit = (s, n) => (s.length > n ? `${s.slice(0, Math.max(0, n - 1))}…` : s);
 const weight = (n, unit) =>
@@ -19,6 +20,7 @@ globalThis.microscope.draw((input, { width }) => {
   } = globalThis.microscope.theme;
   const shapes = [];
   const bands = [];
+  let axisDuration = mark === "timeline" || mark === "waterfall" ? extent : 0;
   const clock = (time, precision = 12) => {
     if (time === null) return "—";
     const ns = units.time === "ns" || units.time === "nanoseconds";
@@ -26,7 +28,7 @@ globalThis.microscope.draw((input, { width }) => {
     const date = new Date(ms);
     return Number.isFinite(date.getTime()) ? date.toISOString().slice(11, 11 + precision) : "—";
   };
-  let caption = rows.length > 0 ? `${rows.length} visible · ${mark}` : "No data";
+  let caption = rows.length > 0 ? mark : "No data";
   const text = (x, y, label, size = 12, fill = ink, anchor = "start", family = "sans") =>
     shapes.push({
       type: "text",
@@ -54,7 +56,7 @@ globalThis.microscope.draw((input, { width }) => {
     text(8, height / 2, caption, Math.min(38, Math.max(12, width / caption.length)));
     hit(0, height, 0, width, 0);
   } else if (mark === "flame" || mark === "differential") {
-    caption = `${rows.length} visible frames · inclusive ${units.value === "nanoseconds" ? "ms" : units.value}`;
+    caption = `Inclusive ${units.value === "nanoseconds" ? "ms" : units.value}`;
     const columns = Math.ceil(width);
     const dense = rows.length > 1000 && columns * Math.ceil(height) <= 16 * 1024 * 1024;
     const pixels = dense ? new Uint8ClampedArray(columns * Math.ceil(height) * 4) : null;
@@ -123,6 +125,7 @@ globalThis.microscope.draw((input, { width }) => {
     const levels = new Map(bins.map((bucket, i) => [bucket, i]));
     const times = [...new Set(rows.map((r) => r.x))];
     const stride = Math.min(...times.slice(1).map((t, i) => t - times[i]), extent || 1);
+    if (!histogram) axisDuration = extent + stride;
     const w = histogram ? width / rows.length : (width * stride) / (extent + stride);
     if (axes) {
       const ticks = Math.min(4, Math.floor((base - 12) / 30));
@@ -182,7 +185,7 @@ globalThis.microscope.draw((input, { width }) => {
           fill: accent,
           select: `rows[${i}]`,
         });
-      } else if (heat) rect(left, bottom, w, h, accent, 0.1 + (0.9 * value) / (max || 1));
+      } else if (heat) rect(left, bottom, w, h, accent, 0.1 + 0.9 * (value / (max || 1)));
       else
         rect(
           left,
@@ -200,9 +203,8 @@ globalThis.microscope.draw((input, { width }) => {
       ? "No values"
       : `${compact(min)} – ${compact(max)} ${units.value ?? units.count ?? ""}${axes ? " · UTC" : ""}`;
   } else {
-    if (mark === "logs") caption = `${rows.length} visible logs · UTC`;
-    if (mark === "waterfall")
-      caption = `${rows.length} visible spans · ${weight(extent, units.duration)} elapsed`;
+    if (mark === "logs") caption = "Logs · UTC";
+    if (mark === "waterfall") caption = `${weight(extent, units.duration)} elapsed`;
     for (const [i, r] of rows.entries()) {
       const y = top + i * step;
       let x = 4;
@@ -229,7 +231,9 @@ globalThis.microscope.draw((input, { width }) => {
       } else if (mark === "traces")
         label = `${r.time}  ${r.trace}  ${r.duration ?? "—"} ${units.duration}`;
       else if (mark === "table")
-        label = r.cells.map((c, j) => `${input.columns[j]}: ${c}`).join("   ");
+        label = r.cells
+          .map((c, j) => `${input.columns[j]}: ${String(c ?? "—").slice(0, 512)}`)
+          .join("   ");
       else if (mark === "waterfall" || mark === "timeline") {
         left = (width * r.x) / (extent || 1);
         right = Math.min(width, left + Math.max(1, (width * r.duration) / (extent || 1)));
@@ -260,5 +264,16 @@ globalThis.microscope.draw((input, { width }) => {
       hit(y, y + step, left, right, i);
     }
   }
-  return { type: "picture", width, height, caption, shapes, bands };
+  const visualization = { type: "visualization", width, height, caption, shapes, bands };
+  if (axisDuration > 0 && rows.length > 0) {
+    const scale = units.time === "ns" || units.time === "nanoseconds" ? 1 : 1e6;
+    const { time, x } = rows[0];
+    const start = /^-?\d{1,20}$/u.test(time)
+      ? BigInt(time) * BigInt(scale)
+      : BigInt(Math.round(Number(time) * scale));
+    const from = start - BigInt(Math.round(x * scale));
+    const to = from + BigInt(Math.round(axisDuration * scale));
+    if (to > from) visualization.timeAxis = { fromNs: String(from), toNs: String(to) };
+  }
+  return visualization;
 });

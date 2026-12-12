@@ -1,16 +1,14 @@
 (() => {
-  // Keep what this file needs before lockDown() removes everything not in KEEP.
+  globalThis.lockdown({ errorTrapping: "none", unhandledRejectionTrapping: "none" });
   const post = self.postMessage.bind(self);
   const listen = self.addEventListener.bind(self);
   const later = self.setTimeout.bind(self);
   const { addEventListener } = EventTarget.prototype;
-  const evaluate = self.eval;
   const { defineProperty, freeze, getOwnPropertyDescriptor, getPrototypeOf, keys } = Object;
-  const { apply, deleteProperty, ownKeys } = Reflect;
+  const { apply } = Reflect;
   const Failure = Error;
   const { isArray } = Array;
   const { isFinite: finite, isInteger: integer } = Number;
-  // A renderer can replace any prototype's methods, so the worker's own code calls these.
   const { then } = Promise.prototype;
   const { slice } = String.prototype;
   const Collection = Set;
@@ -28,150 +26,16 @@
     }
   }
 
-  const KEEP = new Set([
-    "AggregateError",
-    "Array",
-    "ArrayBuffer",
-    "AsyncDisposableStack",
-    "BigInt",
-    "BigInt64Array",
-    "BigUint64Array",
-    "Boolean",
-    "DataView",
-    "Date",
-    "DisposableStack",
-    "Error",
-    "EvalError",
-    "FinalizationRegistry",
-    "Float16Array",
-    "Float32Array",
-    "Float64Array",
-    "Function",
-    "Infinity",
-    "Int16Array",
-    "Int32Array",
-    "Int8Array",
-    "Intl",
-    "Iterator",
-    "JSON",
-    "Map",
-    "Math",
-    "NaN",
-    "Number",
-    "Object",
-    "Promise",
-    "Proxy",
-    "RangeError",
-    "ReferenceError",
-    "Reflect",
-    "RegExp",
-    "Set",
-    "String",
-    "SuppressedError",
-    "Symbol",
-    "SyntaxError",
-    "TypeError",
-    "URIError",
-    "Uint16Array",
-    "Uint32Array",
-    "Uint8Array",
-    "Uint8ClampedArray",
-    "WeakMap",
-    "WeakRef",
-    "WeakSet",
-    "decodeURI",
-    "decodeURIComponent",
-    "encodeURI",
-    "encodeURIComponent",
-    "escape",
-    "eval",
-    "globalThis",
-    "isFinite",
-    "isNaN",
-    "parseFloat",
-    "parseInt",
-    "undefined",
-    "unescape",
-    "clearInterval",
-    "clearTimeout",
-    "queueMicrotask",
-    "setInterval",
-    "setTimeout",
-    "structuredClone",
-    "console",
-    "TextDecoder",
-    "TextEncoder",
-    "CanvasGradient",
-    "CanvasPattern",
-    "DOMMatrix",
-    "DOMMatrixReadOnly",
-    "DOMPoint",
-    "DOMPointReadOnly",
-    "DOMQuad",
-    "DOMRect",
-    "DOMRectReadOnly",
-    "ImageBitmap",
-    "ImageBitmapRenderingContext",
-    "ImageData",
-    "OffscreenCanvas",
-    "OffscreenCanvasRenderingContext2D",
-    "Path2D",
-    "TextMetrics",
-    "WebGL2RenderingContext",
-    "WebGLActiveInfo",
-    "WebGLBuffer",
-    "WebGLContextEvent",
-    "WebGLFramebuffer",
-    "WebGLProgram",
-    "WebGLQuery",
-    "WebGLRenderbuffer",
-    "WebGLRenderingContext",
-    "WebGLSampler",
-    "WebGLShader",
-    "WebGLShaderPrecisionFormat",
-    "WebGLSync",
-    "WebGLTexture",
-    "WebGLTransformFeedback",
-    "WebGLUniformLocation",
-    "WebGLVertexArrayObject",
-    "microscope",
-  ]);
-
-  function lockDown() {
-    let holder = globalThis;
-    while (holder !== null && holder !== Object.prototype) {
-      for (const name of ownKeys(holder)) {
-        if (typeof name === "string" && KEEP.has(name)) {
-          continue;
-        }
-        if (name === "constructor" && holder !== globalThis) {
-          continue;
-        }
-        if (deleteProperty(holder, name)) {
-          continue;
-        }
-
-        const kept = getOwnPropertyDescriptor(holder, name);
-        if (kept === undefined || typeof kept.value === "number") {
-          continue;
-        }
-        throw new Error(`the sandbox cannot remove ${String(name)}`);
-      }
-      holder = getPrototypeOf(holder);
-    }
-  }
-
   function place(error, file) {
-    const stack = typeof error?.stack === "string" ? error.stack : "";
+    const stack = error instanceof Error ? globalThis.getStackString(error) : "";
     const escaped = file.replaceAll(/[.*+?^${}()|[\]\\]/gu, "\\$&");
     const found = new RegExp(`${escaped}:(\\d+):(\\d+)`, "u").exec(stack);
     if (found) {
       return { file, line: Number(found[1]), column: Number(found[2]) };
     }
-
-    if (typeof error?.lineNumber === "number") {
-      return { file, line: error.lineNumber, column: (error.columnNumber ?? 0) + 1 };
-    }
+    const line = error?.lineNumber;
+    const column = error?.columnNumber;
+    if (integer(line) && integer(column)) return { file, line, column: column + 1 };
     return { file, line: null, column: null };
   }
 
@@ -184,7 +48,13 @@
       message = "threw a value that cannot be shown";
     }
     // A renderer's message could be any length, and the page shows it whole.
-    return { message: apply(slice, message, [0, MOST_TEXT]), ...place(error, file) };
+    let location = { file, line: null, column: null };
+    try {
+      location = place(error, file);
+    } catch {
+      // A guest may throw an object that refuses inspection.
+    }
+    return { message: apply(slice, message, [0, MOST_TEXT]), ...location };
   }
 
   let drawer = null;
@@ -364,7 +234,7 @@
     select(path) {
       ask("select", { type: "select", path: text(path) });
     },
-    picture: shape("picture"),
+    visualization: shape("visualization"),
     rect: shape("rect"),
     circle: shape("circle"),
     line: shape("line"),
@@ -374,6 +244,12 @@
     text: shape("text"),
     group: shape("group"),
     image,
+    canvas: (width, height) => new OffscreenCanvas(width, height),
+    format: {
+      grouped: new Intl.NumberFormat("en-US").format,
+      compact: new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 })
+        .format,
+    },
     get theme() {
       return theme;
     },
@@ -386,7 +262,13 @@
   function load(source, name) {
     file = `${name}.js`;
     try {
-      evaluate(`${source}\n//# sourceURL=${file}`);
+      const compartment = new globalThis.Compartment({
+        microscope: globalThis.harden(microscope),
+        // Mesh vertices and chart points use private, non-shared buffers.
+        Float32Array,
+        Float64Array,
+      });
+      compartment.evaluate(`${source}\n//# sourceURL=${file.replaceAll(/[^\w./@-]/gu, "_")}`);
     } catch (error) {
       return failure(error, file);
     }
@@ -486,13 +368,13 @@
   const MOST_DASHES = 32;
   const MOST_BIGINT = 2n ** 64n;
 
-  // Every property a picture or a shape may have; the page names any other, so the copy keeps
+  // Every property a visualization or a shape may have; the page names any other, so the copy keeps
   // its name but not its value.
   const KNOWN = freeze({
     __proto__: null,
     ...Object.fromEntries(
       (
-        "type width height shapes caption bands x y radius r x1 y1 x2 y2 points d text size weight " +
+        "type width height shapes caption bands timeAxis x y radius r x1 y1 x2 y2 points d text size weight " +
         "family anchor baseline scale rotate pixels columns rows rendered smooth " +
         "fill stroke strokeWidth opacity dash title select"
       )
@@ -503,7 +385,7 @@
   const FLOATS = freeze({ __proto__: null, Float32Array, Float64Array });
   const BYTES = freeze({ __proto__: null, Uint8Array, Uint8ClampedArray });
 
-  // Thrown, never by a renderer, when a picture breaks a budget; the reason is in refusal.
+  // Thrown, never by a renderer, when a visualization breaks a budget; the reason is in refusal.
   const REFUSE = freeze({});
   let refusal = "";
 
@@ -535,8 +417,8 @@
   }
 
   /**
-   * Copies a picture into fresh plain objects and arrays, reading each property once, under the
-   * page's budgets. The page checks the copy again, but a picture this big would hold up its
+   * Copies a visualization into fresh plain objects and arrays, reading each property once, under the
+   * page's budgets. The page checks the copy again, but a visualization this big would hold up its
    * thread just to arrive, and a getter could hand structured clone something other than what
    * was checked. Only the copy leaves the worker; its images move rather than copy.
    */
@@ -548,19 +430,19 @@
     const characters = (count) => {
       totals.characters += count;
       if (totals.characters > MOST_CHARACTERS) {
-        refuse(`the picture holds more than ${MOST_CHARACTERS} characters of text`);
+        refuse(`the visualization holds more than ${MOST_CHARACTERS} characters of text`);
       }
     };
     const pixels = (count) => {
       totals.pixels += count;
       if (totals.pixels > MOST_PIXELS) {
-        refuse(`the picture's images hold more than ${MOST_PIXELS} pixels`);
+        refuse(`the visualization's images hold more than ${MOST_PIXELS} pixels`);
       }
     };
     const points = (count) => {
       totals.points += count;
       if (totals.points > MOST_POINTS) {
-        refuse(`the picture has more than ${MOST_POINTS / 2} points`);
+        refuse(`the visualization has more than ${MOST_POINTS / 2} points`);
       }
     };
 
@@ -710,7 +592,7 @@
       const length = sizeOf(item);
       totals.shapes += length;
       if (totals.shapes > MOST_SHAPES) {
-        refuse(`the picture has more than ${MOST_SHAPES} shapes`);
+        refuse(`the visualization has more than ${MOST_SHAPES} shapes`);
       }
       const copy = [];
       for (let index = 0; index < length; index++) {
@@ -746,9 +628,19 @@
           continue;
         }
         switch (name) {
+          case "timeAxis":
+            if (
+              depth !== 0 ||
+              !found ||
+              typeof found !== "object" ||
+              keys(found).some((key) => key !== "fromNs" && key !== "toNs")
+            )
+              refuse("invalid time axis");
+            copy[name] = { fromNs: scalar(found.fromNs), toNs: scalar(found.toNs) };
+            break;
           case "bands":
             if (depth !== 0) {
-              refuse("only a picture can have bands");
+              refuse("only a visualization can have bands");
             }
             copy[name] = bands(found, read.width, read.height);
             break;
@@ -774,7 +666,7 @@
       return copy;
     };
 
-    return { picture: object(value, "the picture", "", 0), images };
+    return { visualization: object(value, "the visualization", "", 0), images };
   }
 
   async function draw(id, input, context) {
@@ -784,31 +676,34 @@
       post({ type: "live", id });
       return;
     }
-    let picture;
+    let visualization;
     let rowCount;
     try {
       rowCount = isArray(input?.rows) ? input.rows.length : 0;
-      picture = await drawer(input, given(context));
+      visualization = await drawer(input, given(context));
     } catch (error) {
       post({ type: "error", id, error: failure(error, file) });
       return;
     }
     let sent;
     try {
-      sent = sanitize(picture, rowCount);
+      sent = sanitize(visualization, rowCount);
     } catch (error) {
       const message = error === REFUSE ? refusal : failure(error, file).message;
       post({ type: "error", id, error: { message, file, line: null, column: null } });
       return;
     }
     try {
-      post({ type: "picture", id, picture: sent.picture, images: sent.images }, sent.images);
+      post(
+        { type: "visualization", id, visualization: sent.visualization, images: sent.images },
+        sent.images,
+      );
     } catch (error) {
       post({
         type: "error",
         id,
         error: {
-          message: `the picture cannot be sent: ${error.message}`,
+          message: `the visualization cannot be sent: ${error.message}`,
           file,
           line: null,
           column: null,
@@ -861,12 +756,4 @@
       ]);
     }
   });
-
-  defineProperty(globalThis, "microscope", { value: microscope, enumerable: true });
-  try {
-    lockDown();
-  } catch (error) {
-    post({ type: "fatal", error: failure(error, "sandbox") });
-    loaded = true;
-  }
 })();

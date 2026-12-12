@@ -1,14 +1,4 @@
-import {
-  createEffect,
-  createMemo,
-  createSignal,
-  For,
-  Match,
-  onSettled,
-  Show,
-  Switch,
-  untrack,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 
 import { isRecord } from "../../api";
 import { themeVersion } from "../../charts/theme";
@@ -27,8 +17,7 @@ import {
   type RendererInfo,
   type Value,
 } from "../../visualize/decode";
-import { buildPicture } from "../../visualize/draw";
-import { closeImages, type Picture, PictureError, validate } from "../../visualize/picture";
+import { buildVisualization } from "../../visualize/draw";
 import { type Pin, pinKey, pins } from "../../visualize/pins";
 import {
   contextFor,
@@ -39,6 +28,12 @@ import {
   Sandbox,
 } from "../../visualize/sandbox";
 import { type InputRows, inputRows } from "../../visualize/table";
+import {
+  closeImages,
+  type Visualization,
+  VisualizationError,
+  validate,
+} from "../../visualize/visualization";
 import type { DebugSession } from "../session";
 import { LiveDrawing, type LiveJob } from "./LiveDrawing";
 
@@ -332,7 +327,13 @@ interface CardContext {
 }
 
 type Shown =
-  | { epoch: number; picture: Picture; renderer: RendererInfo; inputs: Inputs }
+  | {
+      epoch: number;
+      visualization: Visualization;
+      renderer: RendererInfo;
+      inputs: Inputs;
+      paths: Job["paths"];
+    }
   | { epoch: number; live: LiveJob; renderer: RendererInfo; inputs: Inputs }
   | { epoch: number; problem: string; inputs: Inputs | null };
 
@@ -356,7 +357,7 @@ function outcomeProblem(outcome: Outcome): string | null {
       return `The renderer took longer than ${DRAW_TIMEOUT / 1_000} s, so microscope stopped it.`;
     case "failed":
       return failureText(outcome.failure);
-    case "picture":
+    case "visualization":
     case "live":
       return null;
   }
@@ -376,7 +377,7 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
   const [tab, setTab] = createSignal<string | null>(null);
   const [selected, setSelected] = createSignal<{
     path: string;
-    frameId: number;
+    text: string;
     epoch: number;
   } | null>(null);
   const [table, setTable] = createSignal(false);
@@ -413,18 +414,18 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
       context.history.remember(job.key, epoch, inputs);
       return { epoch, live, renderer: job.renderer, inputs };
     }
-    assert(outcome.kind === "picture", `draw outcome ${outcome.kind} unhandled`);
+    assert(outcome.kind === "visualization", `draw outcome ${outcome.kind} unhandled`);
     try {
-      const picture = validate(outcome.picture);
+      const visualization = validate(outcome.visualization);
       context.history.remember(job.key, epoch, inputs);
-      return { epoch, picture, renderer: job.renderer, inputs };
+      return { epoch, visualization, renderer: job.renderer, inputs, paths: job.paths };
     } catch (error) {
-      closeImages(outcome.picture);
+      closeImages(outcome.visualization);
       return {
         epoch,
         problem:
-          error instanceof PictureError
-            ? `${job.renderer.name}.js returned a picture the page cannot show: ${error.message}`
+          error instanceof VisualizationError
+            ? `${job.renderer.name}.js returned a visualization the page cannot show: ${error.message}`
             : String(error),
         inputs,
       };
@@ -531,29 +532,27 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
     };
   });
 
-  const picture = createMemo(() => {
+  const visualization = createMemo(() => {
     const current = shown();
-    return current && "picture" in current ? current.picture : null;
+    return current && "visualization" in current ? current.visualization : null;
   });
 
-  createEffect(picture, (now) => {
+  createEffect(visualization, (now) => {
     const element = body;
     assert(element !== undefined, "a drawing card mounted without its body");
     element.replaceChildren();
     if (now) {
-      element.append(buildPicture(now, (path) => select(path)));
+      element.append(buildVisualization(now, (path) => select(path)));
     }
   });
 
   const select = (part: string) => {
-    const now = context.at();
-    if (now !== null) {
-      setSelected({
-        path: partPath(props.card.path, part),
-        frameId: now.frameId,
-        epoch: now.epoch,
-      });
-    }
+    const current = shown();
+    if (!current || "problem" in current || current.epoch !== context.at()?.epoch) return;
+    const paths = "live" in current ? current.live.paths : current.paths;
+    const text = selectedInput(current.inputs, paths, part);
+    if (text !== undefined)
+      setSelected({ path: partPath(props.card.path, part), text, epoch: current.epoch });
   };
   // A part belongs to the stop it was chosen at; at the next one its frame is gone.
   const part = createMemo(() => {
@@ -685,7 +684,7 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
           body = element;
         }}
         class={styles.body}
-        hidden={!picture()}
+        hidden={!visualization()}
       />
       <Show when={liveDigest()} keyed>
         {(_digest) => (
@@ -702,7 +701,7 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
           </Show>
         )}
       </Show>
-      <Show when={picture()?.caption}>
+      <Show when={visualization()?.caption}>
         {(caption) => <p class={styles.caption}>{caption()}</p>}
       </Show>
       <Show when={!shown()}>
@@ -715,12 +714,13 @@ function DrawingCard(props: { card: Card; context: CardContext }) {
       </Show>
       <Show when={part()}>
         {(chosen) => (
-          <SelectedPart
-            session={s}
-            path={chosen().path}
-            frameId={chosen().frameId}
-            onClose={() => setSelected(null)}
-          />
+          <div class={styles.selected} role="region" aria-label={`Part ${chosen().path}`}>
+            <span class={[panes.mono, styles.path]}>{chosen().path}</span>
+            <output class={panes.mono}>{chosen().text}</output>
+            <Button variant="ghost" aria-label="Close part" onClick={() => setSelected(null)}>
+              Close
+            </Button>
+          </div>
         )}
       </Show>
     </section>
@@ -769,63 +769,30 @@ export function InputTable(props: { rows: InputRows; path: string }) {
   );
 }
 
-/** The part of a value a renderer selected, read at the stop it was drawn at. */
-function SelectedPart(props: {
-  session: DebugSession;
-  path: string;
-  frameId: number;
-  onClose: () => void;
-}) {
-  const [value, setValue] = createSignal<{ text: string; error: boolean } | null>(null);
-  createEffect(
-    () => [props.path, props.frameId] as const,
-    ([path, frameId]) => {
-      setValue(null);
-      let gone = false;
-      const load = async () => {
-        try {
-          const reply = await props.session.request("evaluate", {
-            expression: path,
-            frameId,
-            context: "watch",
-          });
-          const result =
-            isRecord(reply.body) && typeof reply.body.result === "string" ? reply.body.result : "";
-          if (!gone) {
-            setValue({ text: result, error: false });
-          }
-        } catch (error) {
-          if (!gone) {
-            setValue({ text: message(error), error: true });
-          }
-        }
-      };
-      load().catch(() => {});
-      return () => {
-        gone = true;
-      };
-    },
-  );
-  return (
-    <div class={styles.selected} role="region" aria-label={`Part ${props.path}`}>
-      <span class={[panes.mono, styles.path]}>{props.path}</span>
-      <Switch fallback={<span class={panes.subtle}>Reading…</span>}>
-        <Match when={value()}>
-          {(read) => (
-            <output class={[panes.mono, read().error && panes.error]}>{read().text}</output>
-          )}
-        </Match>
-      </Switch>
-      <Button variant="ghost" aria-label="Close part" onClick={() => props.onClose()}>
-        Close
-      </Button>
-    </div>
-  );
+// A visualizer's selection must never become an outgoing debugger expression.
+function selectedInput(inputs: Inputs, paths: Job["paths"], part: string): string | undefined {
+  for (const [name, input] of Object.entries(inputs)) {
+    const base = paths[name] ?? name;
+    if (part !== base && !part.startsWith(`${base}.`) && !part.startsWith(`${base}[`)) continue;
+    let value: Value = input;
+    for (const key of part.slice(base.length).match(/\w+/gu) ?? []) {
+      if (typeof value !== "object" || value === null || !Object.hasOwn(value, key)) return;
+      value = (value as Inputs)[key] as Value;
+    }
+    if (typeof value !== "object" || value === null) return String(value);
+    const rows = inputRows({ [name]: value });
+    return (
+      Array.from({ length: Math.min(rows.count, 16) }, (_, i) => rows.row(i).join(": ")).join(
+        ", ",
+      ) + (rows.count > 16 ? "…" : "")
+    );
+  }
+  return undefined;
 }
 
 /**
  * Keeps at most one sandbox draw in flight per card and draws only the latest job, at most once
- * a frame. A result from an older stop than the one shown is dropped, and pictures no longer
+ * a frame. A result from an older stop than the one shown is dropped, and visualizations no longer
  * shown free their images.
  */
 function useDrawQueue(options: {
@@ -947,8 +914,8 @@ function useDrawQueue(options: {
 }
 
 function free(shown: Shown | null): void {
-  if (shown !== null && "picture" in shown) {
-    closeImages(shown.picture);
+  if (shown !== null && "visualization" in shown) {
+    closeImages(shown.visualization);
   }
 }
 

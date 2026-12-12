@@ -249,7 +249,12 @@ microscope.draw((input, { previous, width }) => {
   if (input.counts !== undefined) caption.push("quantiles interpolate within bins");
   if (before !== null) caption.push("outline = the stop before");
   if (log) caption.push("log counts");
-  return microscope.picture({ width: W, height: HEIGHT, shapes, caption: caption.join(" · ") });
+  return microscope.visualization({
+    width: W,
+    height: HEIGHT,
+    shapes,
+    caption: caption.join(" · "),
+  });
 });
 
 function quantile(values, p) {
@@ -373,7 +378,7 @@ function logTicks(most) {
 
 function label(v) {
   if (Math.abs(v) >= 1e4) {
-    return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
+    return microscope.format.compact(v);
   }
   return short(v);
 }

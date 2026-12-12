@@ -391,10 +391,13 @@ impl Cli {
 
     pub async fn load_view_sources(
         &self,
-        project_root: &std::path::Path,
+        directory: &crate::views::ViewsDir,
         paths: &[PathBuf],
     ) -> Vec<String> {
-        let (discovered, mut warnings) = microscope_engine::view_files::discover(project_root);
+        let (mut discovered, mut warnings) = directory.discover();
+        let (user, errors) = microscope_engine::view_files::discover_user();
+        discovered.extend(user);
+        warnings.extend(errors);
         let mut session = Vec::new();
 
         for path in paths {
@@ -427,8 +430,18 @@ impl Cli {
     }
 
     /// Reads the session's view files again, as they are on disk now.
-    pub async fn reload_view_files(&self, paths: &[PathBuf]) -> Vec<String> {
-        self.load_view_sources(&self.settings.root, paths).await
+    pub async fn reload_view_files(
+        &self,
+        directory: Option<&crate::views::ViewsDir>,
+        paths: &[PathBuf],
+    ) -> Vec<String> {
+        match directory {
+            Some(views) => self.load_view_sources(views, &[]).await,
+            None => {
+                self.load_view_sources(&crate::views::ViewsDir::project(&self.settings.root), paths)
+                    .await
+            }
+        }
     }
 
     pub async fn debug_information_warnings(&self) -> Vec<String> {
@@ -452,7 +465,9 @@ impl Cli {
     }
 
     pub async fn load_views(&self, project_root: &std::path::Path, paths: &[PathBuf]) -> bool {
-        let warnings = self.load_view_sources(project_root, paths).await;
+        let warnings = self
+            .load_view_sources(&crate::views::ViewsDir::project(project_root), paths)
+            .await;
         for warning in &warnings {
             self.warn(&format!("views: {warning}"));
         }

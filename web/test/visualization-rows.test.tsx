@@ -2,8 +2,8 @@ import axe from "axe-core";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { drawRows } from "../src/visualize/draw";
-import { validate } from "../src/visualize/picture";
 import { Sandbox } from "../src/visualize/sandbox";
+import { validate } from "../src/visualize/visualization";
 import { context, framed, renderer } from "./sandboxes";
 
 const mounted: HTMLElement[] = [];
@@ -18,7 +18,7 @@ const code = renderer(
   "rows",
   `microscope.draw(({rows, dense}, {width, theme}) => {
   if (typeof fetch !== 'undefined' || typeof WebSocket !== 'undefined') throw Error('network access');
-  return microscope.picture({width, height: 40, caption: theme + ' ' + width,
+  return microscope.visualization({width, height: 40, caption: theme + ' ' + width,
     shapes: Array(dense ? 2001 : 1).fill(microscope.rect({x:0,y:0,width,height:40,select:'rows[0]'})),
     bands: [
       {top:0,end:16,spans:[[0,width,0]]},
@@ -41,7 +41,7 @@ it("loads a worker in the opaque frame served by Vite", async () => {
   const sandbox = new Sandbox(url);
   try {
     expect((await sandbox.draw("rows", code, { rows: [0, 1, 2, 3] }, context)).kind).toBe(
-      "picture",
+      "visualization",
     );
   } finally {
     sandbox.dispose();
@@ -49,7 +49,7 @@ it("loads a worker in the opaque frame served by Vite", async () => {
 });
 
 it.each([false, true])(
-  "selects irregular intervals on a scaled picture (dense: %s)",
+  "selects irregular intervals on a scaled visualization (dense: %s)",
   async (dense) => {
     const box = framed();
     vi.stubGlobal("devicePixelRatio", 2);
@@ -112,7 +112,7 @@ it("resolves a shape selection against its original rows and restores by host ke
   const box = framed();
   const script = renderer(
     "events",
-    `microscope.draw(({rows}) => microscope.picture({width:100,height:60,
+    `microscope.draw(({rows}) => microscope.visualization({width:100,height:60,
     shapes:rows.map((_,i)=>microscope.rect({x:0,y:i*20,width:100,height:20,select:'rows['+i+']'}))}));`,
   );
   const host: { id: number | null } = { id: null };
@@ -149,7 +149,7 @@ it("rejects malformed bands on both sides, using the pre-draw row count", async 
     "invalid",
     `microscope.draw(({rows,bands}) => {
     rows.push(2);
-    return microscope.picture({width:10,height:10,shapes:[],bands});
+    return microscope.visualization({width:10,height:10,shapes:[],bands});
   });`,
   );
   const band = { top: 0, end: 10, spans: [[0, 10, 0]] };
@@ -174,7 +174,7 @@ it("rejects malformed bands on both sides, using the pre-draw row count", async 
     [{ ...band, spans: Array.from({ length: 100001 }) }],
   ]) {
     expect(() =>
-      validate({ type: "picture", width: 10, height: 10, shapes: [], bands }, 1),
+      validate({ type: "visualization", width: 10, height: 10, shapes: [], bands }, 1),
     ).toThrow();
     expect((await box.draw("invalid", script, { rows: [1], bands }, context)).kind).toBe("failed");
   }
@@ -182,7 +182,7 @@ it("rejects malformed bands on both sides, using the pre-draw row count", async 
     expect(() =>
       validate(
         {
-          type: "picture",
+          type: "visualization",
           width: 10,
           height: 10,
           shapes: [{ type: "circle", x: 1, y: 1, r: 1, select }],
@@ -207,5 +207,7 @@ it("discards superseded work both in flight and in the queue", async () => {
   await new Promise(requestAnimationFrame);
   controller.abort();
   expect(await Promise.all(pending)).toEqual(pending.map(() => null));
-  expect((await box.draw("fresh", code, { rows: [0, 1, 2, 3] }, context)).kind).toBe("picture");
+  expect((await box.draw("fresh", code, { rows: [0, 1, 2, 3] }, context)).kind).toBe(
+    "visualization",
+  );
 });

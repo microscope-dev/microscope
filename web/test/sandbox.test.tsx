@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { validate } from "../src/visualize/picture";
+import ses from "../node_modules/ses/dist/ses.umd.min.js?raw";
 import {
   DRAW_TIMEOUT,
   type Outcome,
@@ -8,6 +8,7 @@ import {
   READY_TIMEOUT,
   UNRESPONSIVE,
 } from "../src/visualize/sandbox";
+import { validate } from "../src/visualize/visualization";
 import workerSource from "../src/visualize/worker.js?raw";
 import {
   context,
@@ -21,11 +22,11 @@ import {
   Watched,
 } from "./sandboxes";
 
-/** A renderer whose picture is one text shape holding the JSON of what the body returns. */
+/** A renderer whose visualization is one text shape holding the JSON of what the body returns. */
 const reporting = (body: string) => `
 microscope.draw((input, context) => {
   const report = (() => { ${body} })();
-  return microscope.picture({ width: 1, height: 1, shapes: [
+  return microscope.visualization({ width: 1, height: 1, shapes: [
     microscope.text({ x: 0, y: 0, text: JSON.stringify(report, (_, v) => typeof v === "bigint" ? v + "n" : v) }),
   ] });
 });`;
@@ -37,7 +38,9 @@ class Probe {
   #wake: (() => void) | null = null;
 
   constructor(source: string, name = "probe") {
-    const url = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
+    const url = URL.createObjectURL(
+      new Blob([ses, "\n;", workerSource], { type: "text/javascript" }),
+    );
     this.worker = new Worker(url);
     this.worker.addEventListener("message", (event: MessageEvent<Record<string, unknown>>) => {
       this.#messages.push(event.data);
@@ -65,8 +68,8 @@ class Probe {
 
   async report(input: unknown = {}): Promise<unknown> {
     const answer = await this.draw(input);
-    expect(answer).toMatchObject({ type: "picture" });
-    const text = validate(answer.picture).shapes[0];
+    expect(answer).toMatchObject({ type: "visualization" });
+    const text = validate(answer.visualization).shapes[0];
     if (text?.type !== "text") {
       throw new Error("no report");
     }
@@ -124,6 +127,9 @@ const DANGEROUS = [
   "Atomics",
   "self",
   "reportError",
+  "setInterval",
+  "setTimeout",
+  "console",
 ];
 
 describe("the worker", () => {
@@ -144,7 +150,7 @@ describe("the worker", () => {
     expect(await probe.next()).toEqual({ type: "loaded", error: null });
     expect(await probe.report()).toEqual({
       reachable: [],
-      drawing: ["function", "function", "function", "function"],
+      drawing: ["undefined", "undefined", "undefined", "undefined"],
     });
   });
 
@@ -199,7 +205,7 @@ describe("the worker", () => {
     });
   });
 
-  it("keeps a picture too big to send in the worker, however the renderer hides it", async () => {
+  it("keeps a visualization too big to send in the worker, however the renderer hides it", async () => {
     const bomb = new Probe(`
       microscope.draw((input) => {
         const circle = microscope.circle({ x: 0, y: 0, r: 1 });
@@ -207,32 +213,32 @@ describe("the worker", () => {
           ? [microscope.group({ shapes: new Array(100_001).fill(circle) })]
           : new Array(100_001).fill(circle);
         // A renderer cannot blind the check by changing what it calls.
-        Array.isArray = () => false;
-        return microscope.picture({ width: 1, height: 1, shapes });
+        if (Reflect.set(Array, "isArray", () => false)) throw Error("mutable Array");
+        return microscope.visualization({ width: 1, height: 1, shapes });
       });`);
     await bomb.next();
     for (const nested of [false, true]) {
       expect(await bomb.draw({ nested })).toMatchObject({
         type: "error",
-        error: { message: "the picture has more than 100000 shapes" },
+        error: { message: "the visualization has more than 100000 shapes" },
       });
     }
     const points = new Probe(`
-      microscope.draw(() => microscope.picture({ width: 1, height: 1, shapes: [
+      microscope.draw(() => microscope.visualization({ width: 1, height: 1, shapes: [
         microscope.polyline({ points: new Float64Array(8_000_002) }),
       ] }));`);
     await points.next();
     expect(await points.draw({})).toMatchObject({
       type: "error",
-      error: { message: "the picture has more than 2000000 points" },
+      error: { message: "the visualization has more than 2000000 points" },
     });
   });
 
-  it("sends only a copy of the picture, read once and within the page's budgets", async () => {
+  it("sends only a copy of the visualization, read once and within the page's budgets", async () => {
     const probe = new Probe(`
       microscope.draw((input) => {
         const circle = microscope.circle({ x: 0, y: 0, r: 1 });
-        const picture = (shapes, extra) => microscope.picture({ width: 1, height: 1, shapes, ...extra });
+        const visualization = (shapes, extra) => microscope.visualization({ width: 1, height: 1, shapes, ...extra });
         switch (input.kind) {
           case "deep": {
             // Past the depth the page checks, a check that stopped there would miss these.
@@ -240,12 +246,12 @@ describe("the worker", () => {
             for (let depth = 0; depth < 40; depth++) {
               shapes = [microscope.group({ shapes })];
             }
-            return picture(shapes);
+            return visualization(shapes);
           }
           case "getter": {
             let reads = 0;
             return {
-              type: "picture",
+              type: "visualization",
               width: 1,
               height: 1,
               get shapes() {
@@ -255,18 +261,18 @@ describe("the worker", () => {
             };
           }
           case "extra":
-            return picture([], { bomb: new Uint8Array(64 * 1024 * 1024) });
+            return visualization([], { bomb: new Uint8Array(64 * 1024 * 1024) });
           case "pixels":
-            return picture([microscope.image({
+            return visualization([microscope.image({
               x: 0, y: 0, width: 1, height: 1, columns: 4096, rows: 4097,
               pixels: new Uint8ClampedArray(4096 * 4097 * 4),
             })]);
           case "text": {
             const title = "x".repeat(4096);
-            return picture(Array.from({ length: 2100 }, () => microscope.circle({ x: 0, y: 0, r: 1, title })));
+            return visualization(Array.from({ length: 2100 }, () => microscope.circle({ x: 0, y: 0, r: 1, title })));
           }
           case "sparse":
-            return picture(new Array(2));
+            return visualization(new Array(2));
         }
       });`);
     await probe.next();
@@ -277,41 +283,48 @@ describe("the worker", () => {
     };
     const sent = async (kind: string) => {
       const answer = await probe.draw({ kind });
-      expect(answer).toMatchObject({ type: "picture" });
-      return answer.picture as Record<string, unknown>;
+      expect(answer).toMatchObject({ type: "visualization" });
+      return answer.visualization as Record<string, unknown>;
     };
     expect(await refused("deep")).toMatch(/ › shape 0 \(group\): groups nest more than 32 deep$/u);
     expect((await sent("getter")).shapes).toEqual([]);
     const extra = await sent("extra");
     expect(extra.bomb).toBeNull();
-    expect(() => validate(extra)).toThrow("the picture: `bomb` is not one of its properties");
-    expect(await refused("pixels")).toBe("the picture's images hold more than 16777216 pixels");
-    expect(await refused("text")).toBe("the picture holds more than 8388608 characters of text");
+    expect(() => validate(extra)).toThrow("the visualization: `bomb` is not one of its properties");
+    expect(await refused("pixels")).toBe(
+      "the visualization's images hold more than 16777216 pixels",
+    );
+    expect(await refused("text")).toBe(
+      "the visualization holds more than 8388608 characters of text",
+    );
     const sparse = (await sent("sparse")).shapes as unknown[];
     expect([0 in sparse, 1 in sparse]).toEqual([true, true]);
   });
 
-  it("moves a picture's images to the page instead of copying them", async () => {
+  it("moves a visualization's images to the page instead of copying them", async () => {
     const probe = new Probe(`
       let kept = null;
       microscope.draw(() => {
         if (kept !== null) {
-          return microscope.picture({ width: 1, height: 1, shapes: [], caption: String(kept.width) });
+          return microscope.visualization({ width: 1, height: 1, shapes: [], caption: String(kept.width) });
         }
-        const canvas = new OffscreenCanvas(3, 2);
+        const canvas = microscope.canvas(3, 2);
         canvas.getContext("2d").fillRect(0, 0, 3, 2);
         const shape = microscope.image({ x: 0, y: 0, width: 1, height: 1, canvas });
         kept = shape.rendered;
         // The same image twice moves once.
-        return microscope.picture({ width: 1, height: 1, shapes: [shape, shape] });
+        return microscope.visualization({ width: 1, height: 1, shapes: [shape, shape] });
       });`);
     await probe.next();
     const first = await probe.draw({});
-    expect(first).toMatchObject({ type: "picture" });
-    const [shown] = validate(first.picture).shapes;
+    expect(first).toMatchObject({ type: "visualization" });
+    const [shown] = validate(first.visualization).shapes;
     expect(shown?.type === "image" && "rendered" in shown ? shown.rendered.width : null).toBe(3);
     // Moved, the worker's own handle is left empty.
-    expect(await probe.draw({})).toMatchObject({ type: "picture", picture: { caption: "0" } });
+    expect(await probe.draw({})).toMatchObject({
+      type: "visualization",
+      visualization: { caption: "0" },
+    });
   });
 
   it("compares inputs deeply and blends colors", async () => {
@@ -339,14 +352,14 @@ describe("the worker", () => {
 const counting = renderer(
   "count",
   `let draws = 0;
-   microscope.draw((input) => microscope.picture({ width: 1, height: 1, shapes: [
+   microscope.draw((input) => microscope.visualization({ width: 1, height: 1, shapes: [
      microscope.text({ x: 0, y: 0, text: input.label + " " + ++draws }),
    ] }));`,
 );
 
 const textOf = (outcome: Outcome) => {
-  expect(outcome).toMatchObject({ kind: "picture" });
-  const shape = validate((outcome as { picture: unknown }).picture).shapes[0];
+  expect(outcome).toMatchObject({ kind: "visualization" });
+  const shape = validate((outcome as { visualization: unknown }).visualization).shapes[0];
   return shape?.type === "text" ? shape.text : null;
 };
 
@@ -363,17 +376,16 @@ describe("the sandbox", () => {
     const leaving = renderer(
       "leaving",
       `microscope.draw((input) => {
-         setInterval(() => { for (;;) {} }, 1);
+         if (typeof setInterval !== "undefined") throw Error("exposed timer");
          if (input.fail) {
            throw new Error("failed");
          }
-         return microscope.picture({ width: 1, height: 1, shapes: [] });
+         return microscope.visualization({ width: 1, height: 1, shapes: [] });
        });`,
     );
-    // Were the worker kept, its timer would spin it, and the next draw would time out.
     for (const fail of [false, false, true, false]) {
       expect((await box.draw("a", leaving, { fail }, context)).kind).toBe(
-        fail ? "failed" : "picture",
+        fail ? "failed" : "visualization",
       );
     }
   });
@@ -445,7 +457,7 @@ describe("the sandbox", () => {
     const live = new Watched(
       box,
       "card",
-      `Set.prototype.has = () => false;
+      `if (Reflect.set(Set.prototype, "has", () => false)) throw Error("mutable Set");
        microscope.live(() => ({ frame() { microscope.caption("drew"); } }));`,
     );
     expect(await live.next()).toEqual({ type: "started" });
@@ -489,7 +501,7 @@ describe("the sandbox's deadlines", () => {
     expect(textOf(await box.draw("fine", counting, { label: "fine" }, context))).toBe("fine 1");
     const looping = renderer(
       "loop",
-      "microscope.draw((input) => { while (input.forever) {} return microscope.picture({ width: 1, height: 1, shapes: [] }); });",
+      "microscope.draw((input) => { while (input.forever) {} return microscope.visualization({ width: 1, height: 1, shapes: [] }); });",
     );
     const stuck = settled(box.draw("stuck", looping, { forever: true }, context));
     // Others draw meanwhile: the stuck one holds only its own worker.
@@ -499,7 +511,9 @@ describe("the sandbox's deadlines", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(stuck.value).toEqual({ kind: "timeout" });
     // The stuck worker was ended: a new one draws at once.
-    expect((await box.draw("stuck", looping, { forever: false }, context)).kind).toBe("picture");
+    expect((await box.draw("stuck", looping, { forever: false }, context)).kind).toBe(
+      "visualization",
+    );
   });
 
   it("ends a live renderer that stops answering", async () => {
@@ -522,13 +536,13 @@ describe("the sandbox's deadlines", () => {
       box,
       "card",
       `const then = Promise.prototype.then;
-       Promise.prototype.then = function (done, failed) {
+       if (Reflect.set(Promise.prototype, "then", function (done, failed) {
          if (String(done).includes("pong")) {
            done();
            return this;
          }
          return then.call(this, done, failed);
-       };
+       })) throw Error("mutable Promise");
        microscope.live(() => ({ frame: () => new Promise(() => {}) }));`,
     );
     expect(await live.next()).toEqual({ type: "started" });

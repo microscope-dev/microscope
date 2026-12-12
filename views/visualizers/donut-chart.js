@@ -149,7 +149,12 @@ microscope.draw((input, { previous, width, paths }) => {
   if (labels.length < all.filter((slice) => slice.value > 0).length)
     caption.push("slices under 4%: hover or the Table");
   if (shares.size > 0) caption.push("titles give each share's change");
-  return microscope.picture({ width: W, height: HEIGHT, shapes, caption: caption.join(" · ") });
+  return microscope.visualization({
+    width: W,
+    height: HEIGHT,
+    shapes,
+    caption: caption.join(" · "),
+  });
 });
 
 function slicesOf(input, paths) {

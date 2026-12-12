@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { buildPicture } from "../src/visualize/draw";
-import { closeImages, type Picture, validate } from "../src/visualize/picture";
+import { buildVisualization } from "../src/visualize/draw";
 import { buildSvg } from "../src/visualize/svg";
+import { closeImages, type Visualization, validate } from "../src/visualize/visualization";
 
 const shown: HTMLElement[] = [];
 
@@ -12,15 +12,17 @@ afterEach(() => {
   }
 });
 
-function show(picture: unknown, selected: string[] = []): HTMLElement {
-  const holder = buildPicture(validate(picture) as Picture, (path) => selected.push(path));
+function show(visualization: unknown, selected: string[] = []): HTMLElement {
+  const holder = buildVisualization(validate(visualization) as Visualization, (path) =>
+    selected.push(path),
+  );
   holder.style.width = "fit-content";
   document.body.append(holder);
   shown.push(holder);
   return holder;
 }
 
-/** Sends a mouse event at picture coordinates (x, y). */
+/** Sends a mouse event at visualization coordinates (x, y). */
 function point(target: Element, width: number, x: number, y: number, type = "mousemove"): void {
   const box = target.getBoundingClientRect();
   const scale = box.width / width;
@@ -35,7 +37,7 @@ function point(target: Element, width: number, x: number, y: number, type = "mou
 
 const tip = (holder: HTMLElement) => holder.querySelector<HTMLElement>("[role=tooltip]");
 const canvasOf = (holder: HTMLElement) =>
-  holder.querySelector<HTMLCanvasElement>("canvas[data-picture=canvas]");
+  holder.querySelector<HTMLCanvasElement>("canvas[data-visualization=canvas]");
 
 /** 2,500 cells: past the SVG limit, so it is drawn on a canvas. */
 function grid(extra: unknown[] = []) {
@@ -52,7 +54,7 @@ function grid(extra: unknown[] = []) {
       select: `[${index}]`,
     });
   }
-  return { type: "picture", width: 300, height: 200, shapes: [...shapes, ...extra] };
+  return { type: "visualization", width: 300, height: 200, shapes: [...shapes, ...extra] };
 }
 
 function pixel(canvas: HTMLCanvasElement, x: number, y: number): number[] {
@@ -63,10 +65,10 @@ function pixel(canvas: HTMLCanvasElement, x: number, y: number): number[] {
   return [...(data ?? [])];
 }
 
-describe("a picture", () => {
+describe("a visualization", () => {
   it("is SVG up to 2,000 shapes and a canvas past that", () => {
     const small = show({
-      type: "picture",
+      type: "visualization",
       width: 10,
       height: 10,
       shapes: Array.from({ length: 2_000 }, () => ({
@@ -77,7 +79,7 @@ describe("a picture", () => {
         height: 1,
       })),
     });
-    expect(small.querySelector("svg[data-picture=svg]")).not.toBeNull();
+    expect(small.querySelector("svg[data-visualization=svg]")).not.toBeNull();
     expect(canvasOf(small)).toBeNull();
     const large = show(grid());
     expect(large.querySelector("svg")).toBeNull();
@@ -154,8 +156,8 @@ describe("a picture", () => {
 
   it("draws text as text and selects SVG shapes by click, Enter, and Space", () => {
     const selected: string[] = [];
-    const picture = validate({
-      type: "picture",
+    const visualization = validate({
+      type: "visualization",
       width: 80,
       height: 40,
       caption: "Black to move",
@@ -173,7 +175,7 @@ describe("a picture", () => {
         { type: "text", x: 20, y: 20, text: "<img src=x onerror=alert(1)>" },
       ],
     });
-    const svg = buildSvg(picture, (path) => selected.push(path));
+    const svg = buildSvg(visualization, (path) => selected.push(path));
     document.body.append(svg);
     try {
       expect(svg.getAttribute("aria-label")).toBe("Black to move");
@@ -194,12 +196,12 @@ describe("a picture", () => {
     }
   });
 
-  it("frees the images of a picture it refused", async () => {
+  it("frees the images of a visualization it refused", async () => {
     const rendered = await createImageBitmap(new ImageData(1, 1));
     const image = { type: "image", x: 0, y: 0, width: 1, height: 1, rendered };
     const looping: unknown[] = [{ type: "group", shapes: [] }, image];
     (looping[0] as { shapes: unknown[] }).shapes = looping;
-    const refused = { type: "picture", width: 1, height: 1, shapes: looping };
+    const refused = { type: "visualization", width: 1, height: 1, shapes: looping };
     expect(() => validate(refused)).toThrow("groups nest more than 32 deep");
     closeImages(refused);
     expect(rendered.width).toBe(0);

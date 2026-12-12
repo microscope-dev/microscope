@@ -152,7 +152,7 @@ microscope.draw((input, { previous, width, paths }) => {
         `Other: ${other.count} more entries, total ${total}`,
       );
     }
-    return microscope.picture({ width: W, height: H, shapes, caption: captionOf() });
+    return microscope.visualization({ width: W, height: H, shapes, caption: captionOf() });
   }
 
   const left = 56;
@@ -253,7 +253,7 @@ microscope.draw((input, { previous, width, paths }) => {
       }),
     );
   }
-  return microscope.picture({ width: W, height: H, shapes, caption: captionOf() });
+  return microscope.visualization({ width: W, height: H, shapes, caption: captionOf() });
 
   function captionOf() {
     const parts = [
@@ -414,7 +414,7 @@ function nice(lo, hi, count = 5) {
 
 function label(v) {
   if (Math.abs(v) >= 1e4) {
-    return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
+    return microscope.format.compact(v);
   }
   return Number(v.toPrecision(4)).toString();
 }

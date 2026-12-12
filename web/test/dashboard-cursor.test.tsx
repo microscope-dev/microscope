@@ -1,0 +1,296 @@
+import { expect, test, vi } from "vitest";
+
+import type { Rows, Tree } from "../src/dashboards/model";
+import { bundled, prepare, refresh } from "../src/dashboards/packages";
+import { createTimeCursor, Visualization } from "../src/dashboards/Visualization";
+import { validate } from "../src/visualize/visualization";
+import { render } from "./render";
+import { context, framed } from "./sandboxes";
+
+import styles from "../src/dashboards/board.module.css";
+
+const epoch = 1764000000100000001n;
+const data: Rows = {
+  kind: "rows",
+  truncated: false,
+  columns: [
+    { name: "ts", type: "timestamp" },
+    { name: "value", type: "float" },
+  ],
+  rows: [
+    [String(epoch + 2n), 42],
+    [String(epoch), 15],
+  ],
+};
+
+test.for([
+  "flame",
+  "differential",
+  "tree",
+  "comparison",
+  "functions",
+  "logs",
+  "table",
+  "traces",
+  "timeline",
+  "waterfall",
+  "ranked",
+  "breakdown",
+  "team/events@1",
+])(
+  "%s scrolls natively and selects the right record across windows",
+  async (mark, { onTestFinished }) => {
+    if (mark === "team/events@1") {
+      const source = bundled.get("logs")?.source.replace("team/logs@1", mark);
+      if (!source) throw new Error("missing logs example");
+      expect(refresh([{ name: "events", source }])).toEqual([]);
+      onTestFinished(() => {
+        refresh([]);
+      });
+    }
+    const flame = mark === "flame" || mark === "differential";
+    const tree = flame || ["tree", "functions", "comparison"].includes(mark);
+    const ranked = mark === "ranked" || mark === "breakdown";
+    const view = ranked ? { mark, fields: { label: "label", value: "value" } } : mark;
+    const sandbox = framed();
+    const draw = vi.spyOn(sandbox, "draw");
+    const select = vi.fn();
+    const profile: Tree = {
+      kind: "tree",
+      unit: "samples",
+      truncated: false,
+      frames: Array.from({ length: 500 }, (_, depth) => ({
+        depth: flame ? depth : 0,
+        key: String(depth),
+        name: `frame ${depth}`,
+        parent: flame && depth ? depth - 1 : null,
+        self: flame ? (depth === 499 ? 501 : 1) : 1000 - depth,
+        inclusive: 1000 - depth,
+        baseline: 1000 - depth,
+      })),
+    };
+    const records: Rows = {
+      kind: "rows",
+      truncated: false,
+      columns: [
+        { name: "time", type: "timestamp" },
+        { name: "duration", type: "duration" },
+        { name: "label", type: "string" },
+        { name: "severity", type: "string" },
+        { name: "message", type: "string" },
+        { name: "trace", type: "string" },
+        { name: "value", type: "int" },
+      ],
+      rows: Array.from({ length: 10000 }, (_, i) => [
+        String(epoch),
+        1000,
+        `event ${i}`,
+        "info",
+        `event ${i}`,
+        String(i),
+        i,
+      ]),
+    };
+    const root = render(() => (
+      <div style={{ width: "400px" }}>
+        <Visualization
+          sandbox={sandbox}
+          data={tree ? profile : records}
+          view={view}
+          select={select}
+        />
+      </div>
+    ));
+    const viewport = root.querySelector<HTMLElement>(`.${styles.viewport}`);
+    if (!viewport) throw new Error("no viewport");
+    const plot = () => viewport.querySelector<HTMLElement>('[role="listbox"]');
+    await expect.poll(plot).toBeTruthy();
+    const first = plot();
+    if (!first) throw new Error("no graph");
+    const top = first.getBoundingClientRect().top;
+    const initial = draw.mock.calls.length;
+    for (const y of [12, 83, 244, 720]) {
+      viewport.scrollTop = y;
+      await new Promise(requestAnimationFrame);
+      expect(first.getBoundingClientRect().top).toBe(top - y);
+    }
+    await new Promise(requestAnimationFrame);
+    expect(draw).toHaveBeenCalledTimes(initial);
+    expect(first.clientHeight).toBeLessThan(viewport.scrollHeight);
+    viewport.scrollTop = viewport.scrollHeight;
+    await expect.poll(() => first.isConnected).toBe(false);
+    const box = viewport.getBoundingClientRect();
+    expect(plot()?.getBoundingClientRect().bottom).toBe(box.bottom);
+    const point = { clientX: box.left + 10, clientY: box.bottom - 8 };
+    plot()?.dispatchEvent(new MouseEvent("mousemove", point));
+    const tip = viewport.querySelector('[role="tooltip"]');
+    const last = tree ? 499 : ranked ? 0 : 9999;
+    expect(tip?.textContent).toContain(tree ? "frame 499 ·" : `event ${last} ·`);
+    expect(tip?.getBoundingClientRect().bottom).toBeLessThanOrEqual(box.bottom);
+    plot()?.dispatchEvent(new MouseEvent("click", point));
+    expect(select).toHaveBeenCalledWith(last);
+    if (flame) await expect.poll(() => viewport.scrollTop).toBe(0);
+    else expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
+  },
+);
+
+test("keyboard navigation and synchronized readouts follow the visible window", async () => {
+  const sandbox = framed();
+  const cursor = createTimeCursor();
+  const select = vi.fn();
+  const spans: Rows = {
+    ...data,
+    columns: [
+      { name: "ts", type: "timestamp" },
+      { name: "duration", type: "duration" },
+      { name: "label", type: "string" },
+    ],
+    rows: Array.from({ length: 400 }, (_, i) => [String(epoch), 4, `span ${i}`]),
+  };
+  const root = render(() => (
+    <div style={{ width: "400px" }}>
+      <Visualization sandbox={sandbox} data={data} view="bars" cursor={cursor} select={select} />
+      <Visualization
+        sandbox={sandbox}
+        data={spans}
+        view="timeline"
+        cursor={cursor}
+        select={select}
+      />
+    </div>
+  ));
+  const charts = () => root.querySelectorAll<HTMLElement>('[role="listbox"]');
+  await expect.poll(() => charts().length).toBe(2);
+  const [source, target] = charts();
+  const viewport = root.querySelectorAll<HTMLElement>(`.${styles.viewport}`)[1];
+  if (!source || !target || !viewport) throw new Error("missing chart");
+  source.dispatchEvent(
+    new PointerEvent("pointermove", { clientX: source.getBoundingClientRect().left + 100 }),
+  );
+  viewport.scrollTop = 240;
+  const readout = target.querySelector(`.${styles.readout}`);
+  await expect.poll(() => readout?.textContent).toContain("label: span 10");
+  expect(readout?.getBoundingClientRect().top).toBe(viewport.getBoundingClientRect().top);
+  target.focus({ preventScroll: true });
+  const press = (key: string) => charts()[1]?.dispatchEvent(new KeyboardEvent("keydown", { key }));
+  for (let i = 0; i < 110; i++) press("ArrowDown");
+  await expect.poll(() => target.isConnected).toBe(false);
+  expect(document.activeElement).toBe(charts()[1]);
+  press("ArrowDown");
+  press("Enter");
+  expect(select).toHaveBeenCalledWith(111);
+});
+
+test("a bundled chart sends exact epoch boundaries through the worker", async () => {
+  const { code, input } = prepare("bars", data, context.width, 0, 216);
+  const outcome = await framed().draw("bars", code, input, context);
+  if (outcome.kind !== "visualization") throw new Error(JSON.stringify(outcome));
+  expect(validate(outcome.visualization, 2).timeAxis).toEqual({
+    fromNs: String(epoch),
+    toNs: String(epoch + 4n),
+  });
+});
+
+test("time axes accept only bounded, increasing decimal timestamps on row plots", () => {
+  const plot = { type: "visualization", width: 10, height: 10, shapes: [] };
+  const valid = { fromNs: "-1", toNs: "0" };
+  expect(() => validate({ ...plot, timeAxis: valid })).toThrow();
+  for (const timeAxis of [
+    null,
+    { ...valid, sql: "select 1" },
+    { ...valid, fromNs: 0 },
+    { ...valid, fromNs: "0" },
+    { ...valid, toNs: "1".repeat(21) },
+  ]) {
+    expect(() => validate({ ...plot, timeAxis }, 2)).toThrow();
+  }
+});
+
+test("hover at the edges keeps the tooltip inside the chart without adding scrollbars", async () => {
+  const sandbox = framed();
+  const root = render(() => (
+    <div style={{ width: "200px" }}>
+      <Visualization
+        sandbox={sandbox}
+        data={data}
+        cursor={createTimeCursor()}
+        select={() => {}}
+        view="line"
+      />
+    </div>
+  ));
+  const viewport = root.querySelector<HTMLElement>(`.${styles.viewport}`);
+  if (!viewport) throw new Error("no viewport");
+  await expect.poll(() => viewport.querySelector('[role="listbox"]')).toBeTruthy();
+  const chart = viewport.querySelector('[role="listbox"]');
+  const tip = viewport.querySelector('[role="tooltip"]');
+  if (!chart || !tip) throw new Error("no chart or tooltip");
+  const box = chart.getBoundingClientRect();
+  for (const clientX of [box.right - 1, box.left + 1]) {
+    for (const clientY of [box.bottom - 1, box.top + 1]) {
+      chart.dispatchEvent(new PointerEvent("pointermove", { clientX, clientY }));
+      chart.dispatchEvent(new MouseEvent("mousemove", { clientX, clientY }));
+      expect(tip).toBeVisible();
+      const rect = tip.getBoundingClientRect();
+      expect(rect.left).toBeGreaterThanOrEqual(box.left);
+      expect(rect.top).toBeGreaterThanOrEqual(box.top);
+      expect(rect.right).toBeLessThanOrEqual(box.right);
+      expect(rect.bottom).toBeLessThanOrEqual(box.bottom);
+      expect(viewport.scrollHeight).toBe(viewport.clientHeight);
+      expect(viewport.scrollWidth).toBe(viewport.clientWidth);
+    }
+  }
+  chart.dispatchEvent(new MouseEvent("mouseleave"));
+  expect(tip).not.toBeVisible();
+});
+
+test("pointer movement synchronizes timestamps, not percentages, without drawing or selecting", async () => {
+  const sandbox = framed();
+  const cursor = createTimeCursor();
+  const select = vi.fn();
+  const draw = vi.spyOn(sandbox, "draw");
+  const shifted: Rows = {
+    ...data,
+    rows: [
+      [String(epoch + 4n), 42],
+      [String(epoch + 2n), 15],
+    ],
+  };
+  const root = render(() => (
+    <>
+      {[400, 200].map((width) => (
+        <div style={{ width: `${width}px` }}>
+          <Visualization
+            sandbox={sandbox}
+            data={width === 400 ? data : shifted}
+            cursor={cursor}
+            select={select}
+            view="bars"
+          />
+        </div>
+      ))}
+    </>
+  ));
+  await expect.poll(() => root.querySelectorAll(`.${styles.cursor}`).length).toBe(2);
+  const lines = root.querySelectorAll<HTMLElement>(`.${styles.cursor}`);
+  const source = root.querySelector('[role="listbox"]');
+  if (!source) throw new Error("no chart");
+  const move = (x: number) =>
+    source.dispatchEvent(
+      new PointerEvent("pointermove", { clientX: source.getBoundingClientRect().left + x }),
+    );
+  move(100);
+  expect(lines[1]).not.toBeVisible();
+  move(300);
+  expect(lines[0]?.style.left).toBe("75%");
+  expect(lines[1]?.style.left).toBe("25%");
+  const peer = root.querySelectorAll(`.${styles.readout}`)[1];
+  expect(peer).toBeVisible();
+  expect(peer).toHaveTextContent("ts: 2025-11-24T16:00:00.100000003Z · value: 15");
+  source.dispatchEvent(new PointerEvent("pointerleave"));
+  expect(peer).not.toBeVisible();
+  expect(lines[0]).not.toBeVisible();
+  await new Promise(requestAnimationFrame);
+  expect(draw).toHaveBeenCalledTimes(2);
+  expect(select).not.toHaveBeenCalled();
+});

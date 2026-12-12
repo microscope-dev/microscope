@@ -342,7 +342,7 @@ microscope.draw((input, { previous, width, paths, theme: mode }) => {
         ? "unchanged since the stop before"
         : `${changes} changed since the stop before`,
     );
-  return microscope.picture({
+  return microscope.visualization({
     width: W,
     height: Math.ceil(ly + 30),
     shapes,
@@ -464,7 +464,7 @@ function truncate(text, room) {
 
 function label(v) {
   if (Math.abs(v) >= 1e4) {
-    return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
+    return microscope.format.compact(v);
   }
   return Number(v.toPrecision(4)).toString();
 }

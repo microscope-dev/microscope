@@ -325,7 +325,12 @@ microscope.draw((input, { previous, width, paths }) => {
     );
   }
   if (log) caption.push("log scale");
-  return microscope.picture({ width: W, height: HEIGHT, shapes, caption: caption.join(" · ") });
+  return microscope.visualization({
+    width: W,
+    height: HEIGHT,
+    shapes,
+    caption: caption.join(" · "),
+  });
 });
 
 function seriesOf(input) {
@@ -564,7 +569,7 @@ function logTicks(lo, hi) {
 function label(v) {
   const a = Math.abs(v);
   if (a >= 1e4) {
-    return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
+    return microscope.format.compact(v);
   }
   return short(v);
 }

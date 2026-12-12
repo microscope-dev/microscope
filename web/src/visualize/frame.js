@@ -1,5 +1,5 @@
 (() => {
-  const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: "text/javascript" }));
+  let url;
 
   const cards = new Map();
   let port = null;
@@ -30,7 +30,7 @@
       port.postMessage({ ...data, card }, moving(data));
       // A draw's worker lives for that draw alone, so nothing it left behind runs on.
       if (
-        data?.type === "picture" ||
+        data?.type === "visualization" ||
         data?.type === "live" ||
         (data?.type === "error" && data.id !== null)
       ) {
@@ -111,6 +111,10 @@
       return;
     }
     window.removeEventListener("message", hello);
+    // Keep the SES distribution intact and out of the application's realm.
+    url = URL.createObjectURL(
+      new Blob([event.data.ses, "\n;", WORKER_SOURCE], { type: "text/javascript" }),
+    );
     port = event.ports[0];
     port.addEventListener("message", receive);
     port.start();

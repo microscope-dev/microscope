@@ -1,11 +1,10 @@
-import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 
 import { expect, test } from "vitest";
 
 import type { Result, Rows, Tree, View } from "../src/dashboards/model";
-import { approve, latencyBudget, marks, prepare } from "../src/dashboards/packages";
-import { validate } from "../src/visualize/picture";
+import { marks, parsePlugin, prepare } from "../src/dashboards/packages";
+import { validate } from "../src/visualize/visualization";
 
 function data(schema: string, rows: Rows["rows"]): Rows {
   const columns = schema.split(" ").map((key) => {
@@ -14,6 +13,15 @@ function data(schema: string, rows: Rows["rows"]): Rows {
   });
   return { kind: "rows", columns, rows, truncated: false };
 }
+
+test("table plugins receive typed cells in column order for the visible window", () => {
+  const result = data("a b c d", [
+    [0, true, "one", []],
+    [false, null, 2, ["x", "y"]],
+  ]);
+  const { input } = prepare("table", result, 300, 24, 24);
+  expect(input.rows).toEqual([{ cells: [false, null, 2, ["x", "y"]] }]);
+});
 
 const profile: Tree = {
   kind: "tree",
@@ -43,21 +51,24 @@ const spans = data("ts:timestamp duration:duration name span_id parent_id trace_
 // Execute only the scripts shipped with the test build. Clone across realms like postMessage.
 function draw(view: View, result: Result, width = 300, offset = 0, height = 90) {
   const frame = prepare(view, result, width, offset, height);
-  let picture: unknown;
+  let visualization: unknown;
   const theme = { ink: "black", bad: "red", good: "green", accent: "blue", series: ["orange"] };
   runInNewContext(frame.code.source, {
     microscope: {
       theme,
       draw(fn: (input: unknown, context: { width: number }) => unknown) {
-        picture = fn(frame.input, { width });
+        visualization = fn(frame.input, { width });
       },
     },
   });
   expect(frame.indices.length).toBe(frame.input.rows.length);
-  return { ...frame, picture: validate(structuredClone(picture), frame.indices.length) };
+  return {
+    ...frame,
+    visualization: validate(structuredClone(visualization), frame.indices.length),
+  };
 }
 
-test("every package emits a validated, selectable picture", () => {
+test("every package emits a validated, selectable visualization", () => {
   const bins = data("t:timestamp bucket:int count:int", [
     [1, 5, 0],
     [2, 5, 5],
@@ -87,13 +98,52 @@ test("every package emits a validated, selectable picture", () => {
     differential: profile,
     functions: profile,
   };
-  expect(Object.keys(fixtures).toSorted()).toEqual(marks.toSorted());
+  expect(Object.keys(fixtures).toSorted()).toEqual(marks().toSorted());
   for (const [mark, result] of Object.entries(fixtures)) {
-    const { picture } = draw(mark, result);
-    expect(picture.bands?.length, mark).toBeGreaterThan(0);
-    expect(picture.caption, mark).toBeTruthy();
+    const { visualization, code } = draw(mark, result);
+    expect(parsePlugin(code.source).projection).toBe(mark);
+    expect(visualization.bands?.length, mark).toBeGreaterThan(0);
+    expect(visualization.caption, mark).toBeTruthy();
   }
 });
+
+test("heatmap opacity stays in range when the maximum count is 99", () => {
+  const bins = data("t:timestamp bucket:int count:int", [
+    [1, 5, 0],
+    [2, 5, 99],
+  ]);
+  const { visualization } = draw("heatmap", bins);
+  expect(visualization.shapes.map((shape) => shape.opacity)).toEqual([0.1, 1]);
+});
+
+test.each(["ranked", "breakdown", "timeline", "waterfall"])(
+  "%s only reads the snapshot once per mapping",
+  (mark) => {
+    let reads = 0;
+    const result = data(
+      "t:timestamp duration:duration label value:int other:int",
+      Array.from({ length: 100 }, (_, i) => [i, 10, `row ${i}`, i, 100 - i]),
+    );
+    Object.defineProperty(result.rows[0], 2, {
+      get() {
+        reads++;
+        return "first";
+      },
+    });
+    const ranked = mark === "ranked" || mark === "breakdown";
+    const view = ranked ? { mark, fields: { value: "value" } } : mark;
+    prepare(view, result, 300, 0, 24);
+    const next = prepare(view, result, 500, 24, 24);
+    expect(next.indices).toEqual([ranked ? 98 : 1]);
+    expect(reads).toBe(1);
+    if (ranked)
+      expect(prepare({ mark, fields: { value: "other" } }, result, 300, 0, 24).indices).toEqual([
+        0,
+      ]);
+    prepare(view, { ...result }, 300, 0, 24);
+    expect(reads).toBe(ranked ? 3 : 2);
+  },
+);
 
 test("projections bind aliases exactly and never forward irrelevant values", () => {
   const input = data("other:int t:timestamp ms:float secret", [[777, 1, 15, "private"]]);
@@ -105,7 +155,7 @@ test("projections bind aliases exactly and never forward irrelevant values", () 
   expect(frame.input.rows).toEqual([{ time: 1, value: 15, x: 0 }]);
   expect(() => prepare("flame", input, 300, 0, 50)).toThrow(/tree/u);
   expect(() => prepare("latency", data("t:int bytes:int", []), 300, 0, 50)).toThrow(/ms/u);
-  expect(draw("stat", data("n:int", [[null]])).picture.caption).toBe("No value");
+  expect(draw("stat", data("n:int", [[null]])).visualization.caption).toBe("No value");
 });
 
 test("scroll windows include partial rows and clip hit tests", () => {
@@ -113,7 +163,7 @@ test("scroll windows include partial rows and clip hit tests", () => {
     const frame = draw(mark, logs, 200, 2404, 48);
     expect(frame.indices).toEqual([100, 101, 102]);
     expect(frame.height).toBe(24000);
-    expect(frame.picture.bands?.map((b) => [b.top, b.end])).toEqual([
+    expect(frame.visualization.bands?.map((b) => [b.top, b.end])).toEqual([
       [0, 20],
       [20, 44],
       [44, 48],
@@ -137,32 +187,32 @@ test("line envelopes retain single spikes, gaps, and original row references", (
   expect(input.rows).toEqual(
     indices.map((i) => ({ time: 9999 - i, x: 9999 - i, value: dense.rows[i]?.[1] })),
   );
-  const { picture } = draw("line", series);
-  expect(picture.shapes.some((s) => s.type === "line")).toBe(false);
-  expect(picture.bands?.[0]?.spans).toEqual([
+  const { visualization } = draw("line", series);
+  expect(visualization.shapes.some((s) => s.type === "line")).toBe(false);
+  expect(visualization.bands?.[0]?.spans).toEqual([
     [0, 100, 0],
     [200, 300, 2],
   ]);
 });
 
 test("waterfalls nest out-of-order children and preserve nanosecond overlap", () => {
-  const { indices, picture } = draw("waterfall", spans, 100);
+  const { indices, visualization } = draw("waterfall", spans, 100);
   expect(indices).toEqual([1, 0, 2]);
-  expect(picture.bands?.[1]?.spans).toEqual([[10, 40, 1]]);
-  expect(JSON.stringify(picture)).toContain("Missing parent");
+  expect(visualization.bands?.[1]?.spans).toEqual([[10, 40, 1]]);
+  expect(JSON.stringify(visualization)).toContain("Missing parent");
 });
 
 test("zoom and depth slicing preserve host frame indices without exposing keys", () => {
   const frame = draw("flame", profile, 100, 22, 22);
   expect(frame.indices).toEqual([1, 2]);
-  expect(frame.picture.bands?.[0]?.spans).toEqual([
+  expect(frame.visualization.bands?.[0]?.spans).toEqual([
     [0, 30, 0],
     [30, 90, 1],
   ]);
   expect(JSON.stringify(frame.input)).not.toContain("right");
   const zoom = draw({ mark: "flame", focus: "right" }, profile, 100);
   expect(zoom.indices).toEqual([2]);
-  expect(zoom.picture.bands?.[0]?.spans).toEqual([[0, 100, 0]]);
+  expect(zoom.visualization.bands?.[0]?.spans).toEqual([[0, 100, 0]]);
   const dense = Array.from({ length: 10000 }, (_, i) => ({
     key: String(i),
     name: "x",
@@ -173,7 +223,7 @@ test("zoom and depth slicing preserve host frame indices without exposing keys",
   }));
   const pixels = draw("flame", { ...profile, frames: dense }, 1200);
   expect(pixels.indices).toHaveLength(1200);
-  expect(pixels.picture.shapes[0]?.type).toBe("image");
+  expect(pixels.visualization.shapes[0]?.type).toBe("image");
 });
 
 test("functions merge matching identities across callers, not names or recursive inclusive costs", () => {
@@ -203,7 +253,7 @@ test("formats UTC, milliseconds and trace labels without exposing full IDs", () 
   ]);
   const frame = draw("logs", result, 600);
   expect(JSON.stringify(frame.input)).not.toContain(trace);
-  const labels = frame.picture.shapes.flatMap((s) => (s.type === "text" ? [s.text] : []));
+  const labels = frame.visualization.shapes.flatMap((s) => (s.type === "text" ? [s.text] : []));
   expect(labels).toContain("00:00:01.001");
   expect(labels.filter((s) => s.startsWith("Trace"))).toEqual(["Trace …abcdef"]);
   const chart = draw(
@@ -216,39 +266,32 @@ test("formats UTC, milliseconds and trace labels without exposing full IDs", () 
     0,
     216,
   );
-  expect(chart.picture.shapes).toContainEqual(expect.objectContaining({ text: "00:01" }));
-  expect(chart.picture.shapes).toContainEqual(expect.objectContaining({ text: "200 ms" }));
+  expect(chart.visualization.shapes).toContainEqual(expect.objectContaining({ text: "00:01" }));
+  expect(chart.visualization.shapes).toContainEqual(expect.objectContaining({ text: "200 ms" }));
   const requests = data("ts:timestamp duration:duration name service status", [
     [0, "200000000", "charge", "checkout", "error"],
     [240e6, 100e6, "charge retry", "checkout", "ok"],
   ]);
   const waterfall = draw("waterfall", requests, 700);
-  expect(waterfall.picture.shapes).toContainEqual(
+  expect(waterfall.visualization.shapes).toContainEqual(
     expect.objectContaining({ text: "ERROR · checkout · charge  200 ms", fill: "red" }),
   );
-  expect(waterfall.picture.shapes).toContainEqual(
+  expect(waterfall.visualization.shapes).toContainEqual(
     expect.objectContaining({ text: "checkout · charge retry  100 ms", fill: "green" }),
   );
 });
 
-test("only explicitly approved package bytes run, under their exact ID and digest", async () => {
-  const bytes = JSON.stringify(latencyBudget);
-  const hash = (s: string) => `sha256:${createHash("sha256").update(s).digest("hex")}`;
-  const view = { mark: latencyBudget.id, digest: hash(bytes), above: 250 };
-  expect(() => prepare(view, series, 300, 0, 90)).toThrow(/not approved/u);
-  await expect(approve(`${bytes} `, view.digest)).rejects.toThrow(/mismatch/u);
-  const incompatible = JSON.stringify({ ...latencyBudget, api: 2 });
-  await expect(approve(incompatible, hash(incompatible))).rejects.toThrow(/API/u);
-  const modified = JSON.stringify({ ...latencyBudget, source: latencyBudget.source + "\n" });
-  await expect(approve(modified, hash(modified))).rejects.toThrow(/vetted/u);
-  await approve(bytes, view.digest);
-  expect(draw(view, series).picture.caption).toBe("1 over 250 ms");
+test("the manifest must be the first line and declare valid options", () => {
+  const header = { id: "team/chart@1", projection: "line" };
+  expect(() => parsePlugin(`\n// microscope: ${JSON.stringify(header)}`)).toThrow();
   for (const changes of [
-    { above: -1 },
-    { source: "other" },
-    { mark: "team/another@1" },
-    { digest: hash(`${bytes} `) },
-  ]) {
-    expect(() => prepare({ ...view, ...changes }, series, 300, 0, 90)).toThrow();
-  }
+    { id: "line" },
+    { projection: "constructor" },
+    { options: { mark: 1 } },
+    { options: { bad: 0 } },
+    { options: { bad: [] } },
+  ])
+    expect(() =>
+      parsePlugin(`// microscope: ${JSON.stringify({ ...header, ...changes })}`),
+    ).toThrow();
 });

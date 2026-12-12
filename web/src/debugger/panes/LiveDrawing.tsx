@@ -3,7 +3,6 @@ import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from
 import { Button } from "../../ui/Button";
 import { assert } from "../../visualize/assert";
 import { Tip } from "../../visualize/draw";
-import { isSelect } from "../../visualize/picture";
 import {
   contextFor,
   failureText,
@@ -15,6 +14,7 @@ import {
   type Sandbox,
   UNRESPONSIVE,
 } from "../../visualize/sandbox";
+import { isSelect } from "../../visualize/visualization";
 
 import styles from "./Drawings.module.css";
 

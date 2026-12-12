@@ -41,6 +41,25 @@ declare namespace microscope {
 
   type Inputs = Record<string, any>;
 
+  type Cell = string | number | boolean | null | string[];
+  type Option = string | number | boolean;
+  interface Dashboard<Row, Options = Record<string, Option>> {
+    projection: string;
+    rows: Row[];
+    options: Options;
+    height: number;
+    units: Record<string, string>;
+    columns?: string[];
+    top: number;
+    step: number;
+    extent?: number;
+    range: { fromNs?: string; toNs?: string; resolution?: string; truncated: boolean };
+  }
+  type Table = Dashboard<{ cells: Cell[] }> & { columns: string[] };
+  type Series<Options = Record<string, Option>> = Dashboard<
+    { time: string | number; x: number; value: number | null }, Options
+  > & { extent: number };
+
   interface Context<I = Inputs> {
 
     previous: I | null;
@@ -144,8 +163,14 @@ declare namespace microscope {
     readonly type: string;
   }
 
-  interface Picture {
-    readonly type: "picture";
+  interface Visualization {
+    readonly type: "visualization";
+    width: number;
+    height: number;
+    shapes: Shape[];
+    caption?: string;
+    bands?: { top: number; end: number; spans: [number, number, number][] }[];
+    timeAxis?: { fromNs: string; toNs: string };
   }
 
 
@@ -165,9 +190,8 @@ declare namespace microscope {
   }
 
 
-  function draw<I = Inputs>(
-    render: (input: I, context: Context<I>) => Picture | Promise<Picture>,
-  ): void;
+  type Visualizer<I = Inputs> = (input: I, context: Context<I>) => Visualization | Promise<Visualization>;
+  function draw<I = Inputs>(render: Visualizer<I>): void;
 
 
   interface LiveContext<I = Inputs> {
@@ -241,12 +265,9 @@ declare namespace microscope {
 
   function select(path: string): void;
 
-  function picture(picture: {
-    width: number;
-    height: number;
-    shapes: Shape[];
-    caption?: string;
-  }): Picture;
+  function visualization(visualization: Omit<Visualization, "type">): Visualization;
+  function canvas(width: number, height: number): OffscreenCanvas;
+  const format: { compact(value: number): string; grouped(value: number): string };
   function rect(rect: Rect): Shape;
   function circle(circle: Circle): Shape;
   function line(line: Line): Shape;

@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { isPathData, MOST_SHAPES, type Picture, validate } from "../src/visualize/picture";
+import {
+  isPathData,
+  MOST_SHAPES,
+  type Visualization,
+  validate,
+} from "../src/visualize/visualization";
 
-const picture = (shapes: unknown[], extra: object = {}) => ({
-  type: "picture",
+const visualization = (shapes: unknown[], extra: object = {}) => ({
+  type: "visualization",
   width: 100,
   height: 50,
   shapes,
@@ -50,93 +55,97 @@ describe("validate", () => {
         smooth: true,
       },
     ];
-    const checked: Picture = validate(picture(shapes, { caption: "Black to move" }));
+    const checked: Visualization = validate(visualization(shapes, { caption: "Black to move" }));
     expect(checked.shapes).toHaveLength(shapes.length);
   });
 
   const refused: [string, unknown, RegExp][] = [
-    ["not a picture", { type: "rect" }, /did not return microscope\.picture/u],
-    ["an unknown property", picture([], { onload: "x" }), /`onload` is not one of its properties/u],
+    ["not a visualization", { type: "rect" }, /did not return microscope\.visualization/u],
+    [
+      "an unknown property",
+      visualization([], { onload: "x" }),
+      /`onload` is not one of its properties/u,
+    ],
     [
       "a url( color",
-      picture([{ type: "rect", x: 0, y: 0, width: 1, height: 1, fill: "url(#x)" }]),
+      visualization([{ type: "rect", x: 0, y: 0, width: 1, height: 1, fill: "url(#x)" }]),
       /shape 0 \(rect\): `fill` is not a color/u,
     ],
     [
       "a color with a function inside",
-      picture([{ type: "circle", x: 0, y: 0, r: 1, fill: "rgb(var(--x), 0, 0)" }]),
+      visualization([{ type: "circle", x: 0, y: 0, r: 1, fill: "rgb(var(--x), 0, 0)" }]),
       /`fill` is not a color/u,
     ],
     [
       "an unknown shape",
-      picture([{ type: "foreignObject", x: 0, y: 0 }]),
+      visualization([{ type: "foreignObject", x: 0, y: 0 }]),
       /shape 0: "foreignObject" is not a shape/u,
     ],
     [
       "a script in an unknown property",
-      picture([{ type: "text", x: 0, y: 0, text: "a", onclick: "alert(1)" }]),
+      visualization([{ type: "text", x: 0, y: 0, text: "a", onclick: "alert(1)" }]),
       /`onclick` is not one of its properties/u,
     ],
     [
       "NaN",
-      picture([{ type: "circle", x: Number.NaN, y: 0, r: 1 }]),
+      visualization([{ type: "circle", x: Number.NaN, y: 0, r: 1 }]),
       /shape 0 \(circle\): `x` must be a finite number, not NaN/u,
     ],
     [
       "Infinity in points",
-      picture([{ type: "polyline", points: [0, 0, 1, Number.POSITIVE_INFINITY] }]),
+      visualization([{ type: "polyline", points: [0, 0, 1, Number.POSITIVE_INFINITY] }]),
       /`points\[3\]` must be a finite number/u,
     ],
     [
       "an odd number of coordinates",
-      picture([{ type: "polygon", points: [0, 0, 1] }]),
+      visualization([{ type: "polygon", points: [0, 0, 1] }]),
       /x, y pairs/u,
     ],
     [
       "a negative size",
-      picture([{ type: "rect", x: 0, y: 0, width: -1, height: 1 }]),
+      visualization([{ type: "rect", x: 0, y: 0, width: -1, height: 1 }]),
       /`width` must not be negative/u,
     ],
     [
       "path data with junk",
-      picture([{ type: "path", d: "M0 0 L10 10 url(#x)" }]),
+      visualization([{ type: "path", d: "M0 0 L10 10 url(#x)" }]),
       /`d` is not SVG path data/u,
     ],
     [
       "a missing property",
-      picture([{ type: "line", x1: 0, y1: 0, x2: 1 }]),
+      visualization([{ type: "line", x1: 0, y1: 0, x2: 1 }]),
       /shape 0 \(line\): `y2` is missing/u,
     ],
     [
       "a __proto__ key",
-      picture([JSON.parse('{"type":"circle","x":0,"y":0,"r":1,"__proto__":{"fill":"red"}}')]),
+      visualization([JSON.parse('{"type":"circle","x":0,"y":0,"r":1,"__proto__":{"fill":"red"}}')]),
       /`__proto__` is not one of its properties/u,
     ],
     [
       "a select that is an expression",
-      picture([{ type: "rect", x: 0, y: 0, width: 1, height: 1, select: "f(x)" }]),
+      visualization([{ type: "rect", x: 0, y: 0, width: 1, height: 1, select: "f(x)" }]),
       /`select` must be member names and indices/u,
     ],
     [
       "a select that assigns",
-      picture([{ type: "rect", x: 0, y: 0, width: 1, height: 1, select: "a = 1" }]),
+      visualization([{ type: "rect", x: 0, y: 0, width: 1, height: 1, select: "a = 1" }]),
       /`select` must be member names and indices/u,
     ],
     [
       "too much text",
-      picture([{ type: "text", x: 0, y: 0, text: "x".repeat(4097) }]),
+      visualization([{ type: "text", x: 0, y: 0, text: "x".repeat(4097) }]),
       /longer than 4096 characters/u,
     ],
     [
       "too many shapes",
-      picture(
+      visualization(
         Array.from({ length: MOST_SHAPES + 1 }, () => ({ type: "circle", x: 0, y: 0, r: 1 })),
       ),
       /more than 100000 shapes/u,
     ],
     [
       "groups nested too deep",
-      picture([
+      visualization([
         Array.from({ length: 40 }).reduce<object>((inner) => ({ type: "group", shapes: [inner] }), {
           type: "circle",
           x: 0,
@@ -148,7 +157,7 @@ describe("validate", () => {
     ],
     [
       "pixels of the wrong size",
-      picture([
+      visualization([
         {
           type: "image",
           x: 0,
@@ -164,7 +173,7 @@ describe("validate", () => {
     ],
     [
       "pixels as an ordinary array",
-      picture([
+      visualization([
         {
           type: "image",
           x: 0,
@@ -178,37 +187,45 @@ describe("validate", () => {
       ]),
       /`pixels` must be a Uint8ClampedArray/u,
     ],
-    ["a shape that is not a plain object", picture([new Date()]), /shape 0 is not a plain object/u],
+    [
+      "a shape that is not a plain object",
+      visualization([new Date()]),
+      /shape 0 is not a plain object/u,
+    ],
     [
       "a nested shape's fault, named by its place",
-      picture([
+      visualization([
         { type: "circle", x: 0, y: 0, r: 1 },
         { type: "group", shapes: [{ type: "text", x: 0, y: 0, text: 5 }] },
       ]),
       /shape 1 \(group\) › shape 0 \(text\): `text` must be a string, not 5/u,
     ],
-    ["a width of 0", picture([], { width: 0 }), /the picture's width must be more than 0/u],
+    [
+      "a width of 0",
+      visualization([], { width: 0 }),
+      /the visualization's width must be more than 0/u,
+    ],
     [
       "a height too great to draw",
-      picture([], { height: 40_000 }),
-      /the picture's height must be at most 32768/u,
+      visualization([], { height: 40_000 }),
+      /the visualization's height must be at most 32768/u,
     ],
     // forEach skips holes, which then reach the builder as undefined.
     [
       "a sparse shapes array",
-      picture(Object.assign([], { length: 3 })),
+      visualization(Object.assign([], { length: 3 })),
       /shape 0 is not an object/u,
     ],
     [
       "a sparse dash",
-      picture([
+      visualization([
         { type: "line", x1: 0, y1: 0, x2: 1, y2: 1, dash: Object.assign([], { length: 2 }) },
       ]),
       /`dash\[0\]` must be a finite number, not undefined/u,
     ],
     [
       "an image wider than a canvas can be",
-      picture([
+      visualization([
         {
           type: "image",
           x: 0,
@@ -224,7 +241,7 @@ describe("validate", () => {
     ],
     [
       "more text in all than the page holds",
-      picture(
+      visualization(
         Array.from({ length: 2_100 }, () => ({
           type: "circle",
           x: 0,
@@ -237,7 +254,7 @@ describe("validate", () => {
     ],
     [
       "an opacity over one",
-      picture([{ type: "circle", x: 0, y: 0, r: 1, opacity: 2 }]),
+      visualization([{ type: "circle", x: 0, y: 0, r: 1, opacity: 2 }]),
       /`opacity` must be from 0 to 1/u,
     ],
   ];
@@ -249,7 +266,7 @@ describe("validate", () => {
 
   it("keeps text as text, which the builder never parses", () => {
     const text = "<img src=x onerror=alert(1)>";
-    const checked = validate(picture([{ type: "text", x: 0, y: 0, text }]));
+    const checked = validate(visualization([{ type: "text", x: 0, y: 0, text }]));
     expect(checked.shapes[0]).toMatchObject({ text });
   });
 });

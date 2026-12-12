@@ -2,9 +2,9 @@ import { chartColors } from "../charts/theme";
 import { assert } from "./assert";
 import type { OnSelect, Tip } from "./draw";
 import { pixelIndex, pixelName } from "./draw";
-import { isLine, type Picture, type Shape } from "./picture";
+import { isLine, type Visualization, type Shape } from "./visualization";
 
-import styles from "./picture.module.css";
+import styles from "./visualization.module.css";
 
 interface Inherited {
   fill: string;
@@ -55,35 +55,39 @@ const ALIGN: Record<NonNullable<Text["anchor"]>, CanvasTextAlign> = {
 };
 
 /**
- * Paints a picture on a HiDPI canvas (at most MOST_PIXELS backing pixels) and keeps each titled
+ * Paints a visualization on a HiDPI canvas (at most MOST_PIXELS backing pixels) and keeps each titled
  * or selectable shape with its transform and bounds, so the pointer finds the topmost shape
  * under it by testing them in reverse paint order.
  */
-export function buildCanvas(picture: Picture, tip: Tip, onSelect?: OnSelect): HTMLCanvasElement {
+export function buildCanvas(
+  visualization: Visualization,
+  tip: Tip,
+  onSelect?: OnSelect,
+): HTMLCanvasElement {
   const canvas = document.createElement("canvas");
-  canvas.className = styles.picture ?? "";
-  canvas.dataset.picture = "canvas";
+  canvas.className = styles.visualization ?? "";
+  canvas.dataset.visualization = "canvas";
   canvas.setAttribute("role", "img");
-  if (picture.caption !== undefined) {
-    canvas.setAttribute("aria-label", picture.caption);
+  if (visualization.caption !== undefined) {
+    canvas.setAttribute("aria-label", visualization.caption);
   }
   assert(
-    picture.width > 0 && Number.isFinite(picture.width),
-    `picture width ${picture.width} is positive and finite`,
+    visualization.width > 0 && Number.isFinite(visualization.width),
+    `visualization width ${visualization.width} is positive and finite`,
   );
   assert(
-    picture.height > 0 && Number.isFinite(picture.height),
-    `picture height ${picture.height} is positive and finite`,
+    visualization.height > 0 && Number.isFinite(visualization.height),
+    `visualization height ${visualization.height} is positive and finite`,
   );
-  const area = Math.max(1, picture.width * picture.height);
+  const area = Math.max(1, visualization.width * visualization.height);
   const ratio = Math.min(Math.max(1, window.devicePixelRatio || 1), Math.sqrt(MOST_PIXELS / area));
   assert(ratio > 0 && Number.isFinite(ratio), `canvas ratio ${ratio} is positive and finite`);
-  canvas.width = Math.max(1, Math.round(picture.width * ratio));
-  canvas.height = Math.max(1, Math.round(picture.height * ratio));
-  canvas.style.width = `${picture.width}px`;
+  canvas.width = Math.max(1, Math.round(visualization.width * ratio));
+  canvas.height = Math.max(1, Math.round(visualization.height * ratio));
+  canvas.style.width = `${visualization.width}px`;
   canvas.style.maxWidth = "100%";
   canvas.style.height = "auto";
-  canvas.style.aspectRatio = `${picture.width} / ${picture.height}`;
+  canvas.style.aspectRatio = `${visualization.width} / ${visualization.height}`;
   canvas.style.display = "block";
   const pen = canvas.getContext("2d");
   if (pen === null) {
@@ -91,8 +95,8 @@ export function buildCanvas(picture: Picture, tip: Tip, onSelect?: OnSelect): HT
   }
   const colors = chartColors();
   const page: Page = { ink: colors.ink, sans: colors.font, mono: colors.mono };
-  const hits: Hit[] | null = picture.bands ? null : [];
-  pen.scale(canvas.width / picture.width, canvas.height / picture.height);
+  const hits: Hit[] | null = visualization.bands ? null : [];
+  pen.scale(canvas.width / visualization.width, canvas.height / visualization.height);
   const root: Inherited = {
     fill: page.ink,
     stroke: undefined,
@@ -102,7 +106,7 @@ export function buildCanvas(picture: Picture, tip: Tip, onSelect?: OnSelect): HT
     title: undefined,
     select: undefined,
   };
-  for (const shape of picture.shapes) {
+  for (const shape of visualization.shapes) {
     paint(pen, shape, root, page, hits);
   }
 

@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};
 
-use super::{App, Target, file, json_response, text};
+use super::{App, Target, file, json_response};
 use crate::telemetry_cli::{
     FollowStreamEvent, QueryTarget, commands, consume_ndjson_stream, execute_query, explain_query,
     local_follow, target_for_run_dir, uds_server::ChannelBody,
@@ -102,11 +102,7 @@ async fn read(
     uri: Uri,
     body: Bytes,
 ) -> Response {
-    let origin = text(&headers, header::ORIGIN);
-    if app.role(&headers).is_none()
-        || ((method == Method::POST || headers.contains_key(header::ORIGIN))
-            && !app.origins.allows(text(&headers, header::HOST), origin))
-    {
+    if !app.can_read_dashboard(&method, &headers) {
         return error(
             StatusCode::FORBIDDEN,
             "open the link microscope web printed",

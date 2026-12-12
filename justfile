@@ -619,7 +619,7 @@ web-dev HOST="0.0.0.0": web-deps wasm-dev
 # Run a real checkout through the dev agent and open a hot-reloading dashboard. Start services' dependencies with `just up` first.
 [group('web')]
 [script("bash", "-euo", "pipefail")]
-checkout ADDRESS="127.0.0.1:7329": web-deps wasm-dev
+checkout-example ADDRESS="127.0.0.1:7329": web-deps wasm-dev
     scripts/hermetic.sh cargo build --quiet --profile test --bin microscope
     just --working-directory ../services --justfile ../services/justfile build
     exec scripts/hermetic.sh python3 -u scripts/checkout-hosted.py --serve "$1"

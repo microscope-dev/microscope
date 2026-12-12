@@ -66,5 +66,5 @@ microscope.draw(({ nodes, count, root }, { previous, paths, width }) => {
   const caption = [`${count} nodes`, `depth ${deepest + 1}`];
   if (unreached > 0) caption.push(`${unreached} not reached from the root`);
   if (added.size > 0) caption.push(`${added.size} added since the stop before`);
-  return microscope.picture({ width: W, height: 24 + (deepest + 1) * LEVEL, shapes, caption: caption.join(" · ") });
+  return microscope.visualization({ width: W, height: 24 + (deepest + 1) * LEVEL, shapes, caption: caption.join(" · ") });
 });

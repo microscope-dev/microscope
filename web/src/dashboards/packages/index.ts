@@ -1,65 +1,116 @@
+import { createSignal, untrack } from "solid-js";
+
+import { isRecord } from "../../api";
 import type { RendererCode } from "../../visualize/sandbox";
 import { markOf, type Result, type View } from "../model";
 import draw from "./draw.js?raw";
 import budget from "./latency-budget.js?raw";
-import { project, roles, type Projection } from "./project";
+import { isFlame, project, roles, type Projection } from "./project";
 
-export interface Package {
+export type Option = number | boolean | string;
+export interface Plugin {
   id: string;
-  api: 1;
   projection: Projection;
-  /** Positive numeric settings, with their defaults. */
-  options: Record<string, number>;
+  options: Record<string, Option>;
   source: string;
-}
-
-export const latencyBudget: Package = Object.freeze({
-  id: "team/latency-budget@1",
-  api: 1,
-  projection: "latency",
-  options: Object.freeze({ above: 200 }),
-  source: budget,
-});
-export const exampleJson = JSON.stringify(latencyBudget);
-
-const bundled = new Map<string, Package>();
-for (const id of Object.keys(roles) as Projection[]) {
-  bundled.set(id, {
-    api: 1,
-    id,
-    projection: id,
-    options: id === "latency" ? { above: 200 } : {},
-    source: id === "latency" ? budget : draw,
-  });
-}
-export const marks = [...bundled.keys()];
-const approved = new Map<string, Package>();
-
-export async function packageDigest(bytes: string): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(bytes));
-  const hex = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
-  return `sha256:${hex}`;
-}
-
-/** Worker timeouts don't bound allocation. Only the reviewed API 1 example can run. */
-export async function approve(bytes: string, digest: string): Promise<void> {
-  const actual = await packageDigest(bytes);
-  if (actual !== digest.toLowerCase()) throw new Error("Package digest mismatch");
-  if (bytes !== exampleJson)
-    throw new Error("Only the vetted latency budget package (API 1) is supported");
-  approved.set(actual, latencyBudget);
+  revision: number;
 }
 
 function positive(n: unknown): n is number {
   return typeof n === "number" && Number.isFinite(n) && n > 0;
 }
 
+export function validOption(value: unknown, fallback?: Option): value is Option {
+  return (
+    (fallback === undefined || typeof value === typeof fallback) &&
+    (positive(value) || typeof value === "boolean" || typeof value === "string")
+  );
+}
+
+let revision = 0;
+export function parsePlugin(source: string): Plugin {
+  const header = /^\/\/ microscope:(.+)/u.exec(source)?.[1];
+  if (!header) throw new Error("Expected // microscope: {…} on the first line");
+  const manifest: unknown = JSON.parse(header);
+  if (!isRecord(manifest)) throw new Error("Expected a manifest object");
+  const { id, projection, options = {} } = manifest;
+  if (typeof id !== "string" || !/^[\w-]+\/[\w-]+@\d+$/u.test(id))
+    throw new Error("Expected an id like team/chart@1");
+  if (typeof projection !== "string" || !Object.hasOwn(roles, projection))
+    throw new Error(`${id}: unknown projection`);
+  if (!isRecord(options)) throw new Error(`${id}: expected an options object`);
+  const defaults: Record<string, Option> = {};
+  for (const [key, value] of Object.entries(options)) {
+    if (
+      !key.trim() ||
+      ["mark", "fields", "digest", "focus"].includes(key) ||
+      Object.hasOwn(Object.prototype, key)
+    )
+      throw new Error(`${id}: invalid option name ${key}`);
+    if (!validOption(value))
+      throw new Error(`${id}: ${key} must be a positive number, boolean or string`);
+    defaults[key] = value;
+  }
+  return {
+    id,
+    projection: projection as Projection,
+    options: defaults,
+    source,
+    revision: ++revision,
+  };
+}
+
+// Keep the short IDs in existing dashboards. Downloaded copies already have distinct IDs.
+export const bundled = new Map<string, Plugin>();
+for (const projection of Object.keys(roles)) {
+  const manifest = { id: `team/${projection}@1`, projection, options: {} };
+  const source =
+    projection === "latency"
+      ? budget
+      : projection === "line"
+        ? draw
+        : `// microscope: ${JSON.stringify(manifest)}${draw.slice(draw.indexOf("\n"))}`;
+  bundled.set(projection, parsePlugin(source));
+}
+
+const [plugins, publish] = createSignal(new Map<string, Plugin>());
+export const plugin = (id: string) => bundled.get(id) ?? plugins().get(id);
+export const marks = () => [...bundled.keys(), ...plugins().keys()];
+
+export interface PluginFile {
+  name: string;
+  source: string;
+}
+
+export function refresh(files: PluginFile[]) {
+  const next = new Map<string, Plugin>();
+  const seen = new Set<string>();
+  const errors: string[] = [];
+  const previous = untrack(plugins);
+  for (const { name, source } of files) {
+    try {
+      const item = parsePlugin(source);
+      if (seen.has(item.id)) {
+        next.delete(item.id);
+        throw new Error(`Duplicate visualizer ${item.id}`);
+      }
+      seen.add(item.id);
+      const prior = previous.get(item.id);
+      next.set(item.id, prior?.source === source ? prior : item);
+    } catch (error) {
+      errors.push(`${name}.js: ${String(error)}`);
+    }
+  }
+  if (previous.size !== next.size || [...next].some(([id, item]) => previous.get(id) !== item))
+    publish(next);
+  return errors;
+}
+
 export function prepare(view: View, result: Result, width: number, offset: number, height: number) {
   const id = markOf(view);
   const settings = typeof view === "string" ? { mark: view } : view;
-  const digest = settings.digest?.toLowerCase();
-  const pkg = digest === undefined ? bundled.get(id) : approved.get(digest);
-  if (!pkg || pkg.id !== id) throw new Error(`${id}: package missing or digest not approved`);
+  const pkg = untrack(() => plugin(id));
+  if (!pkg) throw new Error(`${id}: visualizer missing`);
   if (
     !positive(width) ||
     !positive(height) ||
@@ -72,18 +123,18 @@ export function prepare(view: View, result: Result, width: number, offset: numbe
   const options = { ...pkg.options };
   let focus: string | undefined;
   for (const [key, value] of Object.entries(settings)) {
-    if (["fields", "digest", "mark"].includes(key)) continue;
-    if (key === "focus" && (id === "flame" || id === "differential") && typeof value === "string") {
+    if (key === "fields" || key === "mark" || key === "digest") continue;
+    if (key === "focus" && isFlame(pkg.projection) && typeof value === "string") {
       focus = value;
       continue;
     }
     if (!Object.hasOwn(options, key)) throw new Error(`${id}: unknown option ${key}`);
-    if (!positive(value)) throw new Error(`${id}: ${key} must be a positive number`);
+    if (!validOption(value, options[key])) throw new Error(`${id}: invalid option ${key}`);
     options[key] = value;
   }
   const code: RendererCode = {
     name: id,
-    digest: digest ?? `bundled:${id}@${pkg.api}`,
+    digest: `dashboard:${pkg.revision}`,
     source: pkg.source,
   };
   const { indices, total, ...slice } = project(

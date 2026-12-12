@@ -104,9 +104,9 @@ const duplicateIds = extract((state) => {
 export const noDuplicateIds = always(() => duplicateIds.current.length === 0);
 
 /** Redrawing a dashboard must not leave keyboard focus pointing at a missing row. */
-const validPictureFocus = extract((state) => {
+const validVisualizationFocus = extract((state) => {
   for (const box of state.document.querySelectorAll(
-    '[role="listbox"][aria-activedescendant^="picture-option-"]',
+    '[role="listbox"][aria-activedescendant^="visualization-option-"]',
   )) {
     const row = box.querySelector('[role="option"]');
     if (!row) return false;
@@ -122,7 +122,7 @@ const validPictureFocus = extract((state) => {
   return true;
 });
 
-export const pictureFocusInBounds = always(() => validPictureFocus.current);
+export const visualizationFocusInBounds = always(() => validVisualizationFocus.current);
 
 const busyCount = extract((state) => state.document.querySelectorAll('[aria-busy="true"]').length);
 

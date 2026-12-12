@@ -1,43 +1,43 @@
 import { assert } from "./assert";
 import { type OnSelect, pixelIndex, pixelName, type Tip } from "./draw";
-import { isLine, type Picture, type Shape, type Style } from "./picture";
+import { isLine, type Visualization, type Shape, type Style } from "./visualization";
 
-import styles from "./picture.module.css";
+import styles from "./visualization.module.css";
 
 const SVG = "http://www.w3.org/2000/svg";
 const HTML = "http://www.w3.org/1999/xhtml";
 
 export function buildSvg(
-  picture: Picture,
+  visualization: Visualization,
   onSelect?: OnSelect,
   tip?: Tip,
   singleFocus = false,
 ): SVGSVGElement {
   assert(
-    picture.width > 0 && Number.isFinite(picture.width),
-    `picture width ${picture.width} is positive and finite`,
+    visualization.width > 0 && Number.isFinite(visualization.width),
+    `visualization width ${visualization.width} is positive and finite`,
   );
   assert(
-    picture.height > 0 && Number.isFinite(picture.height),
-    `picture height ${picture.height} is positive and finite`,
+    visualization.height > 0 && Number.isFinite(visualization.height),
+    `visualization height ${visualization.height} is positive and finite`,
   );
   const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", `0 0 ${picture.width} ${picture.height}`);
-  svg.setAttribute("width", String(picture.width));
-  svg.setAttribute("height", String(picture.height));
+  svg.setAttribute("viewBox", `0 0 ${visualization.width} ${visualization.height}`);
+  svg.setAttribute("width", String(visualization.width));
+  svg.setAttribute("height", String(visualization.height));
   svg.setAttribute("role", "img");
-  if (picture.caption !== undefined) {
-    svg.setAttribute("aria-label", picture.caption);
+  if (visualization.caption !== undefined) {
+    svg.setAttribute("aria-label", visualization.caption);
   }
-  svg.setAttribute("class", styles.picture ?? "");
-  svg.dataset.picture = "svg";
+  svg.setAttribute("class", styles.visualization ?? "");
+  svg.dataset.visualization = "svg";
   svg.style.fill = "var(--ink-primary)";
   svg.style.stroke = "none";
   svg.style.fontSize = "12px";
-  for (const shape of picture.shapes) {
+  for (const shape of visualization.shapes) {
     svg.append(element(shape, { onSelect, tip, owned: false, singleFocus }));
   }
-  // An image holds nothing to press; a picture whose parts open is a group of buttons.
+  // An image holds nothing to press; a visualization whose parts open is a group of buttons.
   if (svg.querySelector("[role=button]") !== null) {
     svg.setAttribute("role", "group");
   }

@@ -5,6 +5,7 @@ import { page, userEvent } from "vitest/browser";
 import type { Source } from "../src/dashboards/Board";
 import { Editor } from "../src/dashboards/editor";
 import type { Dashboard } from "../src/dashboards/model";
+import { refresh } from "../src/dashboards/packages";
 import { act, render } from "./render";
 
 const board: Dashboard = {
@@ -18,7 +19,46 @@ const board: Dashboard = {
 const cloud: Source = { name: "Hosted", scope: { org: 1 }, inputs: [], kind: "cloud" };
 const button = (name: string) => page.getByRole("button", { name, exact: true });
 afterEach(() => {
+  refresh([]);
   vi.restoreAllMocks();
+});
+
+test("custom controls save typed settings and role mappings without embedding code", async () => {
+  const change = vi.fn();
+  const mark = "team/trend@1";
+  const manifest = {
+    id: mark,
+    projection: "line",
+    options: { scale: 1, grid: true, legend: "CPU" },
+  };
+  refresh([{ name: "trend", source: `// microscope: ${JSON.stringify(manifest)}` }]);
+  render(() => <Editor dashboard={board} source={cloud} change={change} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  await page.getByRole("combobox", { name: "View" }).selectOptions(mark);
+  await page.getByLabelText("time", { exact: true }).fill("ts");
+  await page.getByLabelText("scale").fill("0");
+  await button("Apply").click();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent("scale: expected a positive number");
+  await page.getByLabelText("scale").fill("0.5");
+  await page.getByLabelText("grid").click();
+  await page.getByLabelText("legend").fill("Total");
+  await button("Apply").click();
+  await button("Save").click();
+  const view = {
+    mark,
+    digest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u),
+    fields: { time: "ts" },
+    scale: 0.5,
+    grid: false,
+    legend: "Total",
+  };
+  expect(change).toHaveBeenCalledWith({
+    ...board,
+    panels: [{ ...board.panels[0], view }, board.panels[1]],
+  });
 });
 
 test("JSON and form share a draft; invalid edits, undo and keyboard reorder preserve other panels", async () => {

@@ -5,10 +5,10 @@ import { Button } from "../ui/Button";
 import { Sandbox } from "../visualize/sandbox";
 import { type Focus, narrow, pick, profileScope, sqlFocus } from "./focus";
 import { type Dashboard, type Frame, markOf, type Panel, type Result } from "./model";
-import { describe, Picture } from "./Picture";
 import { createProfiles, ProfileDetails } from "./profiles";
 import { type Answer, queryOf, refreshes } from "./refresh";
 import { type Scope, sqlReader } from "./sql";
+import { createTimeCursor, describe, Visualization } from "./Visualization";
 
 import styles from "./board.module.css";
 
@@ -27,6 +27,7 @@ function Card(props: {
   answer: Answer | undefined;
   focus: Focus;
   sandbox: Sandbox;
+  cursor: ReturnType<typeof createTimeCursor>;
   choose: (data: Result, index: number) => void;
 }) {
   const [raw, toggle] = createSignal(false);
@@ -68,8 +69,9 @@ function Card(props: {
       <Show when={data()}>
         {(result) => (
           <Show when={count()} fallback={<p>No data in this selection.</p>}>
-            <Picture
+            <Visualization
               sandbox={props.sandbox}
+              cursor={props.cursor}
               data={result()}
               view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
               select={(i) => props.choose(result(), i)}
@@ -90,6 +92,7 @@ function Card(props: {
 export function Board(props: { source: Source; dashboard: Dashboard }) {
   const { source } = props;
   const sandbox = new Sandbox("/visualizer-frame");
+  const cursor = createTimeCursor();
   const profiles = createProfiles();
   const sql = sqlReader();
   const [answers, publish] = createSignal(new Map<string, Answer>());
@@ -243,6 +246,7 @@ export function Board(props: { source: Source; dashboard: Dashboard }) {
               }
               focus={focus()}
               sandbox={sandbox}
+              cursor={cursor}
               choose={(data, index) => choose(panel, data, index)}
             />
           )}

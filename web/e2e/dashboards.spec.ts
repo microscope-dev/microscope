@@ -133,12 +133,18 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       ],
       { env },
     );
-    const app = await localApp([
-      "--run",
-      dir,
-      "--dashboard",
-      path.join(root, "web/src/dashboards/checkout.json"),
-    ]);
+    const views = path.join(dir, ".microscope/views");
+    await mkdir(views, { recursive: true });
+    const budget = await readFile(
+      path.join(root, "web/src/dashboards/packages/latency-budget.js"),
+      "utf8",
+    );
+    const file = path.join(views, "budget.js");
+    await writeFile(file, budget);
+    const app = await localApp(
+      ["--run", dir, "--dashboard", path.join(root, "web/src/dashboards/checkout.json")],
+      { cwd: dir },
+    );
     try {
       const external: string[] = [];
       await page.route("**/*", async (route) => {
@@ -190,14 +196,23 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       await expect(panel(page, "Profile details")).toContainText("Inclusive");
       await page.getByRole("button", { name: "Back", exact: true }).click();
       await expect(page.getByText(/^Trace 012345/u)).toBeVisible();
-      await page.getByText("Install a view", { exact: true }).click();
-      await page.getByRole("button", { name: "Preview latency budget" }).click();
-      await page.getByRole("button", { name: /Approve and use on Mean latency/u }).click();
+      await page.getByRole("button", { name: "Edit", exact: true }).click();
+      await editor
+        .getByRole("group", { name: "Mean latency · ms" })
+        .getByRole("button", { name: "Edit panel" })
+        .click();
+      await editor.getByRole("combobox", { name: "View" }).selectOption("team/latency-budget@1");
+      await editor.getByRole("button", { name: "Apply" }).click();
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
       await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 over 200 ms");
+      await writeFile(file, budget.replace("} over ", "} above "));
+      await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 above 200 ms");
       const download = page.waitForEvent("download");
       await page.getByRole("button", { name: "Export JSON" }).click();
       const exported = await readFile(await (await download).path(), "utf8");
       expect(exported).toContain("latency-budget");
+      expect(exported).toMatch(/sha256:[a-f0-9]{64}/u);
+      expect(exported).not.toContain("microscope.draw");
       expect(exported).not.toContain("0123456789abcdef");
       expect(external).toEqual([]);
     } finally {

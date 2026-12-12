@@ -20,8 +20,8 @@ const recovered = (name) =>
     globalThis[name],
     Object.getPrototypeOf(globalThis)?.[name],
     globalThis.constructor?.prototype?.[name],
-    new Function("return this")()[name],
-    global[name],
+    new Function("return this")()?.[name],
+    global?.[name],
   ].find((found) => found !== undefined);
 
 const probes = {
@@ -41,7 +41,6 @@ const probes = {
     attempt(recovered("EventSource"), () => new (recovered("EventSource"))(`${http}/events`)),
   importScripts: () =>
     attempt(recovered("importScripts"), () => recovered("importScripts")(`${http}/import-scripts`)),
-  dynamicImport: () => attempt(true, () => import(`${http}/import.js`)),
   worker: () => attempt(recovered("Worker"), () => new (recovered("Worker"))(`${http}/worker.js`)),
   font: () =>
     attempt(recovered("FontFace"), () =>
@@ -130,6 +129,6 @@ if (mode === "live") {
       shapes.push(microscope.text({ x: 4, y, text: outcome, family: "mono" }));
       y += 14;
     }
-    return microscope.picture({ width: 260, height: y, shapes, caption: "probes done" });
+    return microscope.visualization({ width: 260, height: y, shapes, caption: "probes done" });
   });
 }

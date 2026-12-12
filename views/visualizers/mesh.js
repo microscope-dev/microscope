@@ -415,7 +415,7 @@ function whole(value, name) {
 
 const short = (value) =>
   Number.isFinite(value) ? String(Number(value.toPrecision(5))) : String(value);
-const grouped = (value) => value.toLocaleString("en-US");
+const grouped = microscope.format.grouped;
 
 function rgb(color) {
   return [1, 3, 5].map((at) => Number.parseInt(color.slice(at, at + 2), 16) / 255);

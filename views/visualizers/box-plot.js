@@ -243,7 +243,12 @@ microscope.draw((input, { previous, width, paths }) => {
   const odd = groups.reduce((total, group) => total + group.stats.odd, 0);
   if (odd > 0) caption.push(`${odd} NaN or ±∞ left out`);
   if (before.size > 0) caption.push("tick = median at the stop before");
-  return microscope.picture({ width: W, height: HEIGHT, shapes, caption: caption.join(" · ") });
+  return microscope.visualization({
+    width: W,
+    height: HEIGHT,
+    shapes,
+    caption: caption.join(" · "),
+  });
 });
 
 function groupsOf(value, path, labels) {
@@ -506,7 +511,7 @@ function nice(lo, hi, count = 5) {
 
 function label(v) {
   if (Math.abs(v) >= 1e4) {
-    return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
+    return microscope.format.compact(v);
   }
   return short(v);
 }

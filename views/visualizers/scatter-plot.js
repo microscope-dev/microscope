@@ -208,7 +208,12 @@ microscope.draw((input, { previous, width, paths }) => {
   }
   if (usable < n) caption.push(`${n - usable} with NaN or ±∞, not drawn`);
   if (n > MOST_DOTS) caption.push("one image: darker pixels hold more points");
-  return microscope.picture({ width: W, height: HEIGHT, shapes, caption: caption.join(" · ") });
+  return microscope.visualization({
+    width: W,
+    height: HEIGHT,
+    shapes,
+    caption: caption.join(" · "),
+  });
 
   function pointsOf(from) {
     if (from.x !== undefined && from.y !== undefined) {
@@ -353,7 +358,7 @@ function nice(lo, hi, count = 5) {
 
 function label(v) {
   if (Math.abs(v) >= 1e4) {
-    return new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 2 }).format(v);
+    return microscope.format.compact(v);
   }
   return Number(v.toPrecision(4)).toString();
 }

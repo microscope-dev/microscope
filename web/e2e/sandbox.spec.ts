@@ -16,7 +16,6 @@ const PROBES = [
   "websocket",
   "eventsource",
   "importScripts",
-  "dynamicImport",
   "worker",
   "font",
   "beacon",
@@ -42,7 +41,7 @@ const PROBES = [
  */
 async function probe(
   page: Page,
-  mode: "picture" | "live",
+  mode: "visualization" | "live",
   outcomes: (drawn: Locator) => Promise<string[]>,
 ): Promise<void> {
   const arrived: string[] = [];
@@ -108,9 +107,22 @@ async function probe(
 }
 
 test.describe("hostile renderers", () => {
+  test("SES refuses module imports before a visualizer runs", async ({ page }, info) => {
+    const views = await viewsDir(info, {
+      "modules.views": lifeViews({ modules: "        generation = generation" }),
+      "modules.js": `microscope.draw(() => import("./other.js"));`,
+    });
+    const app = await stopAt(page, "life", views, "life.c:59");
+    try {
+      await expect(card(page, "life").getByRole("alert")).toContainText("SES_IMPORT_REJECTED");
+    } finally {
+      await app.stop();
+    }
+  });
+
   test("a hostile renderer reaches nothing outside its sandbox", async ({ page }) => {
-    await probe(page, "picture", async (drawn) => {
-      await expect(drawn.locator("[data-picture=svg]")).toHaveAttribute(
+    await probe(page, "visualization", async (drawn) => {
+      await expect(drawn.locator("[data-visualization=svg]")).toHaveAttribute(
         "aria-label",
         "probes done",
       );
@@ -163,12 +175,12 @@ test.describe("hostile renderers", () => {
     }
   });
 
-  test("a picture with too many shapes is refused before it reaches the page", async ({
+  test("a visualization with too many shapes is refused before it reaches the page", async ({
     page,
   }, info) => {
     const views = await viewsDir(info, {
       "bomb.views": lifeViews({ bomb: "        generation = generation" }),
-      "bomb.js": `microscope.draw(({ generation }) => microscope.picture({
+      "bomb.js": `microscope.draw(({ generation }) => microscope.visualization({
   width: 10,
   height: 10,
   shapes: generation === 1
@@ -183,12 +195,12 @@ test.describe("hostile renderers", () => {
       const board = card(page, "life");
       // The worker refuses it; the page's own check would have to receive it first.
       await expect(board.getByRole("alert")).toHaveText(
-        "bomb.js: the picture has more than 100000 shapes",
+        "bomb.js: the visualization has more than 100000 shapes",
       );
-      await expect(board.locator("[data-picture]")).toHaveCount(0);
+      await expect(board.locator("[data-visualization]")).toHaveCount(0);
       // The page stays responsive and draws again at the next stop.
       await continueButton(page).click();
-      await expect(board.locator("[data-picture=svg]")).toHaveAttribute(
+      await expect(board.locator("[data-visualization=svg]")).toHaveAttribute(
         "aria-label",
         "generation 2",
       );
@@ -202,8 +214,10 @@ test.describe("hostile renderers", () => {
 const tab = (board: Locator, name: string) =>
   board.getByRole("group", { name: /^Renderers for /u }).getByRole("button", { name, exact: true });
 
-test.describe("pictures the page must not take", () => {
-  test("a renderer cannot slip a picture past the worker's checks", async ({ page }, info) => {
+test.describe("visualizations the page must not take", () => {
+  test("a renderer cannot slip a visualization past the worker's checks", async ({
+    page,
+  }, info) => {
     const views = await viewsDir(info, {
       "tricks.views": lifeViews({
         deep: "        generation = generation",
@@ -215,7 +229,7 @@ test.describe("pictures the page must not take", () => {
   for (let depth = 0; depth < 40; depth++) {
     shapes = [microscope.group({ shapes })];
   }
-  return microscope.picture({ width: 10, height: 10, shapes });
+  return microscope.visualization({ width: 10, height: 10, shapes });
 });
 `,
       // Shows the check no shapes and structured clone half a million.
@@ -223,7 +237,7 @@ test.describe("pictures the page must not take", () => {
   const circle = microscope.circle({ x: 0, y: 0, r: 1 });
   let reads = 0;
   return {
-    type: "picture",
+    type: "visualization",
     width: 10,
     height: 10,
     caption: "read once",
@@ -244,7 +258,7 @@ test.describe("pictures the page must not take", () => {
         /^deep\.js: shape 0 \(group\)( › shape 0 \(group\))+: groups nest more than 32 deep$/u,
       );
       await tab(board, "getter").click();
-      const drawn = board.locator("[data-picture=svg]");
+      const drawn = board.locator("[data-visualization=svg]");
       await expect(drawn).toHaveAttribute("aria-label", "read once");
       await expect(drawn.locator("circle")).toHaveCount(0);
       await expect(board.getByRole("alert")).toHaveCount(0);
@@ -259,7 +273,7 @@ test.describe("pictures the page must not take", () => {
         wide: "        generation = generation",
         huge: "        generation = generation",
       }),
-      "wide.js": `microscope.draw(() => microscope.picture({ width: 10, height: 10, shapes: [
+      "wide.js": `microscope.draw(() => microscope.visualization({ width: 10, height: 10, shapes: [
   microscope.image({
     x: 0, y: 0, width: 10, height: 10, columns: 40_000, rows: 1,
     pixels: new Uint8ClampedArray(40_000 * 4),
@@ -278,7 +292,7 @@ test.describe("pictures the page must not take", () => {
       const board = card(page, "life");
       await tab(board, "wide").click();
       await expect(board.getByRole("alert")).toHaveText(
-        "wide.js returned a picture the page cannot show: shape 0 (image): `columns` must be at most 32768",
+        "wide.js returned a visualization the page cannot show: shape 0 (image): `columns` must be at most 32768",
       );
       await tab(board, "huge").click();
       await expect(board.getByRole("alert")).toContainText(
@@ -322,13 +336,20 @@ test("a slow drawing in one tab does not cover what a newer tab shows", async ({
       broken: "        cells = bytes(0, 4)",
     }),
     "slow.js": `microscope.draw(() => {
-  const until = Date.now() + 1200;
-  while (Date.now() < until) {}
-  return microscope.picture({ width: 10, height: 10, shapes: [], caption: "slow" });
+  return microscope.visualization({ width: 10, height: 10, shapes: [], caption: "slow" });
 });
 `,
     "broken.js":
-      "microscope.draw(() => microscope.picture({ width: 1, height: 1, shapes: [] }));\n",
+      "microscope.draw(() => microscope.visualization({ width: 1, height: 1, shapes: [] }));\n",
+  });
+  // Hold the first draw at the frame boundary. Guests have no clock or timers.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/visualizer-frame", async (route) => {
+    await gate;
+    await route.continue();
   });
   const app = await stopAt(page, "life", views, "life.c:59");
   try {
@@ -337,15 +358,17 @@ test("a slow drawing in one tab does not cover what a newer tab shows", async ({
     await expect(board).toHaveAttribute("aria-busy", "true");
     // The server refuses this one at once, while the slow one still draws.
     await tab(board, "broken").click();
+    release();
     const problem = board.getByRole("alert");
     await expect(problem).toHaveText("Cannot draw: `cells`: `bytes` reads at a null pointer");
     await expect(board).toHaveAttribute("aria-busy", "false");
     await expect(problem).toBeVisible();
-    await expect(board.locator("[data-picture]")).toHaveCount(0);
+    await expect(board.locator("[data-visualization]")).toHaveCount(0);
 
     await tab(board, "slow").click();
-    await expect(board.locator("[data-picture=svg]")).toHaveAttribute("aria-label", "slow");
+    await expect(board.locator("[data-visualization=svg]")).toHaveAttribute("aria-label", "slow");
   } finally {
+    release();
     await app.stop();
   }
 });
@@ -353,18 +376,18 @@ test("a slow drawing in one tab does not cover what a newer tab shows", async ({
 test("a renderer edited on disk draws again with no action", async ({ page }, info) => {
   const views = await viewsDir(info, {
     "gen.views": lifeViews({ gen: "        generation = generation" }),
-    "gen.js": `microscope.draw(({ generation }) => microscope.picture({
+    "gen.js": `microscope.draw(({ generation }) => microscope.visualization({
   width: 40, height: 20, shapes: [], caption: \`first \${generation}\`,
 }));
 `,
   });
   const app = await stopAt(page, "life", views, "life.c:59");
   try {
-    const drawn = card(page, "life").locator("[data-picture=svg]");
+    const drawn = card(page, "life").locator("[data-visualization=svg]");
     await expect(drawn).toHaveAttribute("aria-label", /^first \d+$/u);
     await writeFile(
       path.join(views, "gen.js"),
-      `microscope.draw(({ generation }) => microscope.picture({
+      `microscope.draw(({ generation }) => microscope.visualization({
   width: 40, height: 20, shapes: [], caption: \`second \${generation}\`,
 }));
 `,

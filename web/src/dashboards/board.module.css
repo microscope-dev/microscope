@@ -92,9 +92,34 @@ details.card > summary {
 .viewport {
   overflow: auto;
 }
-.picture {
-  position: sticky;
+.viewport > div {
+  position: relative;
+}
+.visualization {
+  position: absolute;
+  width: 100%;
+}
+.cursor,
+.readout {
+  position: absolute;
+  pointer-events: none;
   top: 0;
+}
+.cursor {
+  bottom: 0;
+  margin-left: -0.5px;
+  border-left: 1px dashed var(--ink-primary);
+}
+.readout {
+  right: 0;
+  max-width: 100%;
+  max-height: 4.5em;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 2px 4px;
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  font: var(--font-code) var(--font-mono);
 }
 .page [role="alert"] {
   color: var(--status-err);

@@ -12,7 +12,8 @@ export const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Run co
 export const drawings = (page: Page) => page.getByRole("tabpanel", { name: "Drawings" });
 export const card = (page: Page, label: string) =>
   page.getByRole("region", { name: `Drawing of ${label}`, exact: true });
-export const picture = (page: Page, label: string) => card(page, label).locator("[data-picture]");
+export const visualization = (page: Page, label: string) =>
+  card(page, label).locator("[data-visualization]");
 
 /**
  * Runs microscope web on a program with a views directory, stopped at `where`, Drawings open

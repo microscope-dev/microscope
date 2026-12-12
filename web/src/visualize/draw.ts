@@ -1,11 +1,18 @@
 import { assert } from "./assert";
 import { buildCanvas } from "./canvas";
-import { closeImages, MOST_SHAPES, type Picture, rowIndex, type Shape, validate } from "./picture";
 import { contextFor, failureText, type RendererCode, type Sandbox } from "./sandbox";
 import { interact, type RowSelection } from "./selection";
 import { buildSvg } from "./svg";
+import {
+  closeImages,
+  MOST_SHAPES,
+  type Visualization,
+  rowIndex,
+  type Shape,
+  validate,
+} from "./visualization";
 
-import styles from "./picture.module.css";
+import styles from "./visualization.module.css";
 
 export type OnSelect = (path: string) => void;
 
@@ -20,7 +27,11 @@ export async function drawRows<T extends { rows: readonly unknown[] }>(
   input: T,
   width: number,
   selection: RowSelection & { signal: AbortSignal },
-): Promise<{ element: HTMLElement; caption: string } | null> {
+): Promise<{
+  element: HTMLElement;
+  caption: string;
+  plot: Pick<Visualization, "timeAxis" | "bands" | "width">;
+} | null> {
   const { signal } = selection;
   const card = `rows:${++generation}`;
   const count = input.rows.length;
@@ -37,8 +48,8 @@ export async function drawRows<T extends { rows: readonly unknown[] }>(
       case "live":
         throw new Error("Expected microscope.draw, not microscope.live");
     }
-    const picture = validate(result.picture, count);
-    const element = buildPicture(picture, undefined, {
+    const visualization = validate(result.visualization, count);
+    const element = buildVisualization(visualization, undefined, {
       ...selection,
       onSelect: (row) => {
         if (!signal.aborted) {
@@ -46,10 +57,15 @@ export async function drawRows<T extends { rows: readonly unknown[] }>(
         }
       },
     });
-    return { element, caption: picture.caption ?? "" };
+    const { timeAxis, bands, width: plotWidth } = visualization;
+    return {
+      element,
+      caption: visualization.caption ?? "",
+      plot: { ...(timeAxis && { timeAxis }), ...(bands && { bands }), width: plotWidth },
+    };
   } finally {
-    if (result.kind === "picture") {
-      closeImages(result.picture);
+    if (result.kind === "visualization") {
+      closeImages(result.visualization);
     }
   }
 }
@@ -66,22 +82,25 @@ export function countShapes(shapes: Shape[]): number {
 }
 
 /**
- * Builds a validated picture: as SVG up to 2,000 shapes, where each shape is an element people
+ * Builds a validated visualization: as SVG up to 2,000 shapes, where each shape is an element people
  * can tab to, and past that on a canvas, which stays fast and hit-tests shapes itself.
  */
-export function buildPicture(
-  picture: Picture,
+export function buildVisualization(
+  visualization: Visualization,
   onSelect?: OnSelect,
   rows?: RowSelection,
 ): HTMLElement {
   const holder = document.createElement("div");
   holder.className = styles.holder ?? "";
-  const tip = new Tip(holder);
-  const count = countShapes(picture.shapes);
-  assert(count <= MOST_SHAPES, `picture holds ${count} shapes, past ${MOST_SHAPES}`);
+  const tip = new Tip(holder, rows?.scroll?.viewport);
+  rows?.scroll?.viewport.addEventListener("scroll", () => tip.hide(), {
+    signal: rows.scroll.signal,
+  });
+  const count = countShapes(visualization.shapes);
+  assert(count <= MOST_SHAPES, `visualization holds ${count} shapes, past ${MOST_SHAPES}`);
   const selection =
     rows ??
-    (picture.bands && onSelect
+    (visualization.bands && onSelect
       ? {
           label: (row: number) => `Row ${row + 1}`,
           onSelect: (row: number | null) => {
@@ -90,18 +109,23 @@ export function buildPicture(
         }
       : undefined);
   let choose = selection?.onSelect;
-  const select = picture.bands
+  const select = visualization.bands
     ? undefined
     : selection
       ? (path: string) => choose?.(rowIndex(path))
       : onSelect;
   const surface =
     count > MOST_SVG_SHAPES
-      ? buildCanvas(picture, tip, select)
-      : buildSvg(picture, select, picture.bands ? undefined : tip, selection !== undefined);
+      ? buildCanvas(visualization, tip, select)
+      : buildSvg(
+          visualization,
+          select,
+          visualization.bands ? undefined : tip,
+          selection !== undefined,
+        );
   holder.append(surface, tip.element);
   if (selection) {
-    choose = interact(holder, surface, tip, picture, selection);
+    choose = interact(holder, surface, tip, visualization, selection);
   }
   return holder;
 }
@@ -109,9 +133,11 @@ export function buildPicture(
 export class Tip {
   readonly element: HTMLDivElement;
   private readonly holder: HTMLElement;
+  private readonly viewport: HTMLElement | undefined;
 
-  constructor(holder: HTMLElement) {
+  constructor(holder: HTMLElement, viewport?: HTMLElement) {
     this.holder = holder;
+    this.viewport = viewport;
     this.element = document.createElement("div");
     this.element.className = styles.tip ?? "";
     this.element.setAttribute("role", "tooltip");
@@ -120,15 +146,26 @@ export class Tip {
 
   show(text: string, event: MouseEvent): void {
     const bounds = this.holder.getBoundingClientRect();
-    this.element.textContent = text;
-    this.element.style.left = `${event.clientX - bounds.left + 12}px`;
-    this.element.style.top = `${event.clientY - bounds.top + 12}px`;
+    const clip = this.viewport?.getBoundingClientRect() ?? bounds;
+    const top = Math.max(bounds.top, clip.top);
+    const height = Math.min(bounds.bottom, clip.bottom) - top;
+    if (this.element.textContent !== text) this.element.textContent = text;
+    this.element.style.maxHeight = `${height}px`;
     this.element.hidden = false;
+    const tip = this.element.getBoundingClientRect();
+    this.element.style.left = `${tipOffset(event.clientX - bounds.left, bounds.width, tip.width)}px`;
+    this.element.style.top = `${top - bounds.top + tipOffset(event.clientY - top, height, tip.height)}px`;
   }
 
   hide(): void {
     this.element.hidden = true;
   }
+}
+
+function tipOffset(pointer: number, size: number, extent: number): number {
+  const gap = 12;
+  if (pointer + gap + extent <= size) return pointer + gap;
+  return Math.max(0, Math.min(size - extent, pointer - gap - extent));
 }
 
 export function pixelIndex(offset: number, size: number, count: number): number {

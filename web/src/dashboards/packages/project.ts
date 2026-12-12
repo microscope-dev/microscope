@@ -1,6 +1,6 @@
 import { decimate } from "../../charts/decimate";
 import type { Cell, Column, Result, Rows } from "../model";
-import { treeSlice } from "./tree";
+import { levelHeight, maxFrames, treeSlice } from "./tree";
 
 export const rowHeight = 24;
 
@@ -25,6 +25,25 @@ export const roles = {
   comparison: null,
 };
 export type Projection = keyof typeof roles;
+
+export function isFlame(mark: Projection) {
+  return mark === "flame" || mark === "differential";
+}
+
+function scrollStep(mark: Projection) {
+  if (roles[mark] === null) return levelHeight;
+  return ["logs", "table", "traces", "waterfall", "timeline", "ranked", "breakdown"].includes(mark)
+    ? rowHeight
+    : 0;
+}
+
+// Keep a block on either side of the current one. A flame level can contain one frame per pixel.
+export function scrollBlock(mark: Projection, width: number, height: number) {
+  const step = scrollStep(mark);
+  if (!step) return 0;
+  const rows = isFlame(mark) ? Math.min(48, Math.floor(maxFrames / (3 * width))) : 48;
+  return step * Math.max(Math.ceil(height / step), rows);
+}
 
 const aliases: Record<string, string[]> = {
   time: ["ts", "timestamp", "t", "ts_ns", "start_ns", "start"],
@@ -195,7 +214,6 @@ function windowRows(result: Rows, indices: number[], bindings: Map<string, numbe
       if ((role === "duration" || role === "count") && Number(value) < 0)
         throw new Error(`Negative ${role}`);
     }
-    if (bindings.size === 0) row.cells = values.map((v) => String(v ?? "—").slice(0, 512));
     return row;
   });
 }
@@ -218,15 +236,7 @@ export function project(
   if (result.kind !== "rows") throw new Error(`${mark}: requires SQL rows`);
   const { bindings, units } = bind(mark, requested, fields, result.columns);
   const step = rowHeight;
-  const scroll = [
-    "logs",
-    "table",
-    "traces",
-    "waterfall",
-    "timeline",
-    "ranked",
-    "breakdown",
-  ].includes(mark);
+  const scroll = scrollStep(mark) !== 0;
   const total = scroll ? result.rows.length * step : height;
   const first = scroll ? Math.floor(offset / step) : 0;
   const end = scroll ? Math.ceil((offset + height) / step) : result.rows.length;
@@ -234,6 +244,10 @@ export function project(
   const columns = mark === "table" ? result.columns.map((c) => c.name) : [];
   if (["logs", "table", "traces"].includes(mark)) {
     const indices = result.rows.slice(first, end).map((_, i) => first + i);
+    if (mark === "table") {
+      const rows = indices.map((i) => ({ cells: result.rows[i] }));
+      return { indices, rows, columns, units, top, step, total };
+    }
     const rows = windowRows(result, indices, bindings);
     if (mark === "logs") {
       for (const row of rows) {
@@ -273,6 +287,36 @@ export function project(
     for (const [i, row] of rows.entries()) row.x = xs[kept[i] ?? 0] ?? 0;
     return { indices, rows, units, top, step, total, extent };
   }
+  const { order, rows, extent } = layout(mark, result, bindings, units, scroll);
+  const indices = scroll ? order.slice(first, end) : order;
+  if (indices.length > 32000)
+    throw new Error(`${mark}: too many marks; narrow the range or group the query`);
+  const visible = indices.map((i) => {
+    const row = rows[i];
+    if (!row) throw new Error(`${mark}: missing projected row`);
+    if (mark !== "waterfall") return row;
+    // Span identifiers are only needed to derive the hierarchy, not to draw it.
+    const { time, duration, label, x, depth, orphan, service, status } = row;
+    return { time, duration, label, x, depth, orphan, service, status };
+  });
+  return { indices, rows: visible, units, top, step, total, extent };
+}
+
+// A snapshot can back several panels with different column mappings.
+type Layout = { order: number[]; rows: Row[]; extent: number };
+const layouts = new WeakMap<Rows, Map<string, Layout>>();
+
+function layout(
+  mark: Projection,
+  result: Rows,
+  bindings: Map<string, number>,
+  units: Record<string, string>,
+  scroll: boolean,
+) {
+  const key = JSON.stringify([mark, ...bindings]);
+  const cache = layouts.get(result) ?? new Map<string, Layout>();
+  const cached = cache.get(key);
+  if (cached) return cached;
   let indices = result.rows.map((_, i) => i);
   const rows = windowRows(result, indices, bindings);
   let extent = 0;
@@ -300,16 +344,8 @@ export function project(
     for (const row of rows) extent = Math.max(extent, Math.abs(Number(row.value)));
   } else if (mark === "histogram")
     indices.sort((a, b) => Number(rows[a]?.bucket) - Number(rows[b]?.bucket));
-  if (scroll) indices = indices.slice(first, end);
-  if (indices.length > 32000)
-    throw new Error(`${mark}: too many marks; narrow the range or group the query`);
-  const visible = indices.map((i) => {
-    const row = rows[i];
-    if (!row) throw new Error(`${mark}: missing projected row`);
-    if (mark !== "waterfall") return row;
-    // Span identifiers are only needed to derive the hierarchy, not to draw it.
-    const { time, duration, label, x, depth, orphan, service, status } = row;
-    return { time, duration, label, x, depth, orphan, service, status };
-  });
-  return { indices, rows: visible, units, top, step, total, extent };
+  const resultLayout = { order: indices, rows, extent };
+  cache.set(key, resultLayout);
+  layouts.set(result, cache);
+  return resultLayout;
 }

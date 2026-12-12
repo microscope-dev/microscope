@@ -5,12 +5,12 @@ import { Button } from "../../ui/Button";
 import { Sandbox } from "../../visualize/sandbox";
 import type { Source } from "../Board";
 import { markOf, type Panel, type View, type Result, type Rows } from "../model";
-import { marks } from "../packages";
-import { roles, project, type Projection } from "../packages/project";
-import { Picture } from "../Picture";
+import { marks, plugin, type Option, validOption } from "../packages";
+import { roles, project } from "../packages/project";
 import { createProfiles } from "../profiles";
 import { sqlReader, sqlRequest } from "../sql";
 import { sqlCatalog } from "../validate";
+import { Visualization } from "../Visualization";
 import { command } from "./draft";
 
 import styles from "./editor.module.css";
@@ -207,15 +207,22 @@ export function PanelForm(props: {
       if (!signal.aborted) setBusy(false);
     }
   }
+  const selected = createMemo(() => plugin(mark()));
+  const options = createMemo(() => Object.entries(selected()?.options ?? {}));
   const choices = createMemo(() =>
-    marks.filter((id) => (roles[id as Projection] === null) === profile()),
+    marks().filter((id) => {
+      const item = plugin(id);
+      return item && (roles[item.projection] === null) === profile();
+    }),
   );
   const compatible = createMemo(() => {
     const rows = data();
     if (rows?.kind !== "rows") return [];
     return choices().filter((id) => {
       try {
-        project(id as Projection, {}, { ...rows, rows: [] }, 400, 0, 200);
+        const item = plugin(id);
+        if (!item) return false;
+        project(item.projection, {}, { ...rows, rows: [] }, 400, 0, 200);
         return true;
       } catch {
         return false;
@@ -223,11 +230,23 @@ export function PanelForm(props: {
     });
   });
   function select(id: string) {
-    const allowed = roles[id as Projection] ?? [];
+    const item = plugin(id);
+    if (!item) return;
+    const allowed = roles[item.projection] ?? [];
     const mappings = Object.entries(fields(view())).filter(
       ([name]) => allowed.includes(name) || allowed.includes(`${name}?`),
     );
-    setView(mappings.length > 0 ? { mark: id, fields: Object.fromEntries(mappings) } : id);
+    setView(
+      mappings.length > 0
+        ? { mark: id, fields: Object.fromEntries(mappings) }
+        : id.includes("/")
+          ? { mark: id }
+          : id,
+    );
+  }
+  function configure(key: string, value: Option) {
+    const current = view();
+    setView({ ...(typeof current === "string" ? { mark: current } : current), [key]: value });
   }
   function mapField(name: string, value: string) {
     const current = view();
@@ -236,8 +255,26 @@ export function PanelForm(props: {
     else delete next[name];
     setView({ ...(typeof current === "string" ? { mark: current } : current), fields: next });
   }
-  function apply() {
-    const base = { id: initial.id, title: title(), width: width(), view: view() };
+  async function apply() {
+    const current = view();
+    for (const [key, fallback] of options()) {
+      if (typeof current === "string" || !Object.hasOwn(current, key)) continue;
+      if (!validOption(current[key], fallback)) {
+        fail(
+          `${key}: expected a ${typeof fallback === "number" ? "positive number" : typeof fallback}`,
+        );
+        return;
+      }
+    }
+    const base = { id: initial.id, title: title(), width: width(), view: current };
+    const item = selected();
+    if (item && typeof current !== "string" && current.mark.includes("/")) {
+      // Record the source used for this edit, without pinning future redraws to it.
+      const bytes = new TextEncoder().encode(item.source);
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const hex = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+      base.view = { ...current, digest: `sha256:${hex}` };
+    }
     props.apply(profile() ? { ...base, profile: "cpu" } : { ...base, sql: sql() });
   }
   return (
@@ -316,7 +353,7 @@ export function PanelForm(props: {
             <For each={choices()}>{(id) => <option value={id}>{id}</option>}</For>
           </select>
         </label>
-        <For each={choices().includes(mark()) ? roles[mark() as Projection] : null}>
+        <For each={roles[selected()?.projection ?? "table"]}>
           {(role) => {
             const name = role.replace(/\?$/u, "");
             return (
@@ -332,6 +369,38 @@ export function PanelForm(props: {
             );
           }}
         </For>
+        <For each={options()}>
+          {([key, fallback]) => {
+            const value = () => {
+              const current = view();
+              return typeof current === "string" ? fallback : (current[key] ?? fallback);
+            };
+            return (
+              <label>
+                {key}{" "}
+                {typeof fallback === "boolean" ? (
+                  <input
+                    type="checkbox"
+                    checked={value() === true}
+                    onChange={(e) => configure(key, e.currentTarget.checked)}
+                  />
+                ) : typeof fallback === "number" ? (
+                  <input
+                    type="number"
+                    step="any"
+                    value={String(value())}
+                    onInput={(e) => configure(key, e.currentTarget.valueAsNumber)}
+                  />
+                ) : (
+                  <input
+                    value={String(value())}
+                    onInput={(e) => configure(key, e.currentTarget.value)}
+                  />
+                )}
+              </label>
+            );
+          }}
+        </For>
       </div>
       <Show when={compatible().length}>
         <small>Matching views without mappings: {compatible().join(", ")}</small>
@@ -339,7 +408,7 @@ export function PanelForm(props: {
       <Show when={data()} keyed>
         {(result) => (
           <>
-            <Picture data={result} sandbox={sandbox} view={view()} select={() => {}} />
+            <Visualization data={result} sandbox={sandbox} view={view()} select={() => {}} />
             {result.kind === "rows" ? (
               <Sample data={result} />
             ) : (

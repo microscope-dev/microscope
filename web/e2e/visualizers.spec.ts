@@ -9,7 +9,7 @@ import {
   drawings,
   fixtureViews,
   lifeViews,
-  picture,
+  visualization,
   stopAt,
   toolbar,
   viewsDir,
@@ -36,7 +36,7 @@ test.describe("built-in visualizers", () => {
     const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
     try {
       const board = card(page, "m");
-      const drawn = board.locator("[data-picture=svg]");
+      const drawn = board.locator("[data-visualization=svg]");
       // The line plot's band has a rect a column, so its count follows the card's width.
       const expected: [string, RegExp, Record<string, number>][] = [
         [
@@ -77,25 +77,25 @@ test.describe("built-in visualizers", () => {
   test("bar and donut charts draw Go maps and arrays", async ({ page }) => {
     const app = await stopAt(page, "charts", fixtureViews("go/charts"), "main.go:44");
     try {
-      await expect(picture(page, "hits")).toHaveAttribute(
+      await expect(visualization(page, "hits")).toHaveAttribute(
         "aria-label",
         /^56 entries · total 2150 · max 600 at \/api\/search/u,
       );
-      await expect(picture(page, "bytes")).toHaveAttribute(
+      await expect(visualization(page, "bytes")).toHaveAttribute(
         "aria-label",
         /^10 slices · total 385000/u,
       );
       await expect(card(page, "bytes")).toContainText("donut-chart");
-      await expect(picture(page, "hours")).toHaveAttribute(
+      await expect(visualization(page, "hours")).toHaveAttribute(
         "aria-label",
         /^24 entries · total \d+/u,
       );
-      await expectShapes(picture(page, "hits"), { rect: 41 });
-      await expectShapes(picture(page, "bytes"), { path: 8 });
-      await expectShapes(picture(page, "hours"), { rect: 24 });
+      await expectShapes(visualization(page, "hits"), { rect: 41 });
+      await expectShapes(visualization(page, "bytes"), { path: 8 });
+      await expectShapes(visualization(page, "hours"), { rect: 24 });
       // A slice names its value on hover, as SVG titles do.
       await expect(
-        picture(page, "bytes").locator("title", { hasText: "text/html" }).first(),
+        visualization(page, "bytes").locator("title", { hasText: "text/html" }).first(),
       ).toBeAttached();
     } finally {
       await app.stop();
@@ -106,13 +106,13 @@ test.describe("built-in visualizers", () => {
     const app = await stopAt(page, "profile", fixtureViews("rust/profile"), "main.rs:70");
     try {
       for (const name of ["profile", "folded"]) {
-        await expect(picture(page, name)).toHaveAttribute(
+        await expect(visualization(page, name)).toHaveAttribute(
           "aria-label",
           "12 frames · 105 in all · width = total",
         );
-        await expectShapes(picture(page, name), { rect: 12 });
+        await expectShapes(visualization(page, name), { rect: 12 });
       }
-      await expect(picture(page, "profile").getByText("main", { exact: true })).toBeVisible();
+      await expect(visualization(page, "profile").getByText("main", { exact: true })).toBeVisible();
     } finally {
       await app.stop();
     }
@@ -281,7 +281,10 @@ test.describe("drawing any expression", () => {
       const pinned = card(page, "m.cpu as line-plot");
       // It lands below the value's own card, and comes into view to draw.
       await expect(pinned).toBeInViewport();
-      await expect(pinned.locator("[data-picture=svg]")).toHaveAttribute("aria-label", /^n=600 /u);
+      await expect(pinned.locator("[data-visualization=svg]")).toHaveAttribute(
+        "aria-label",
+        /^n=600 /u,
+      );
 
       // A link someone shares opens the same drawing, also for a viewer.
       const link = new URL(page.url());
@@ -292,14 +295,14 @@ test.describe("drawing any expression", () => {
       await viewer.getByRole("tab", { name: "Drawings" }).click();
       await card(viewer, "m.cpu as line-plot").scrollIntoViewIfNeeded();
       await expect(
-        card(viewer, "m.cpu as line-plot").locator("[data-picture=svg]"),
+        card(viewer, "m.cpu as line-plot").locator("[data-visualization=svg]"),
       ).toHaveAttribute("aria-label", /^n=600 /u);
       await other.close();
 
       await page.reload();
       await page.getByRole("tab", { name: "Drawings" }).click();
       await pinned.scrollIntoViewIfNeeded();
-      await expect(pinned.locator("[data-picture=svg]")).toBeVisible();
+      await expect(pinned.locator("[data-visualization=svg]")).toBeVisible();
       await pinned.getByRole("button", { name: "Remove m.cpu" }).click();
       await expect(pinned).toBeHidden();
       await expect.poll(drawParam).toBeNull();
@@ -317,7 +320,7 @@ test.describe("drawing any expression", () => {
       await page.getByRole("tab", { name: "Drawings" }).click();
       await expect(card(page, "m as nowhere").getByRole("alert")).toContainText("nowhere");
       // A live renderer given the wrong inputs fails where it reads them. It only runs on screen,
-      // and a picture landing above can push the card off and stop it, so scroll back each try.
+      // and a visualization landing above can push the card off and stop it, so scroll back each try.
       const misfit = card(page, "m.tick as mesh");
       await expect(async () => {
         await misfit.scrollIntoViewIfNeeded();
@@ -365,7 +368,7 @@ test.describe("drawing any expression", () => {
       mode = "hold";
       await writeFile(
         path.join(views, "gen.js"),
-        "microscope.draw(() => microscope.picture({ width: 1, height: 1, shapes: [] }));\n",
+        "microscope.draw(() => microscope.visualization({ width: 1, height: 1, shapes: [] }));\n",
       );
       await writeFile(
         path.join(views, "gen.views"),
@@ -399,7 +402,10 @@ test.describe("drawing any expression", () => {
     try {
       const board = card(page, "m");
       await tab(board, "histogram").click();
-      await expect(board.locator("[data-picture=svg]")).toHaveAttribute("aria-label", /^n=5000/u);
+      await expect(board.locator("[data-visualization=svg]")).toHaveAttribute(
+        "aria-label",
+        /^n=5000/u,
+      );
       await board.getByRole("button", { name: "Inputs" }).click();
       const grid = board.getByRole("grid", { name: "Inputs of m" });
       await expect(grid).toHaveAttribute("aria-rowcount", "5001");
@@ -421,8 +427,8 @@ test.describe("drawing any expression", () => {
   });
 });
 
-/** 3,072 cells: past the SVG limit, so the picture is drawn on a canvas. */
-const CELLS = `microscope.draw(({ cells, columns }) => microscope.picture({
+/** 3,072 cells: past the SVG limit, so the visualization is drawn on a canvas. */
+const CELLS = `microscope.draw(({ cells, columns }) => microscope.visualization({
   width: columns * 6,
   height: (cells.length / columns) * 6,
   shapes: [
@@ -433,7 +439,7 @@ const CELLS = `microscope.draw(({ cells, columns }) => microscope.picture({
         x: column * 6, y: row * 6, width: 6, height: 6,
         fill: alive ? "#1a2230" : "#f4f6f9", stroke: "#c0c8d4", strokeWidth: 0.5,
         title: \`\${column},\${row}: \${alive ? "alive" : "dead"}\`,
-        select: \`cells[\${row}][\${column}]\`,
+        select: \`cells[\${index}]\`,
       });
     }),
     microscope.group({ x: 300, y: 40, rotate: 30, shapes: [
@@ -444,7 +450,7 @@ const CELLS = `microscope.draw(({ cells, columns }) => microscope.picture({
 }));
 `;
 
-test.describe("canvas pictures", () => {
+test.describe("canvas visualizations", () => {
   // Fixed size and pixel ratio, so the goldens are exact.
   test.use({ viewport: VIEWPORTS.desktop, deviceScaleFactor: 2, colorScheme: "light" });
 
@@ -460,9 +466,9 @@ test.describe("canvas pictures", () => {
     const app = await stopAt(page, "life", views, "life.c:59");
     try {
       const board = card(page, "life");
-      const canvas = board.locator("canvas[data-picture=canvas]");
+      const canvas = board.locator("canvas[data-visualization=canvas]");
       await expect(canvas).toBeVisible();
-      await expect(board.locator("svg[data-picture]")).toHaveCount(0);
+      await expect(board.locator("svg[data-visualization]")).toHaveCount(0);
       expect(await canvas.evaluate((element: HTMLCanvasElement) => element.width)).toBe(384 * 2);
       await expect(canvas).toHaveScreenshot("life-cells.png", { maxDiffPixelRatio: 0.002 });
 
@@ -481,7 +487,7 @@ test.describe("canvas pictures", () => {
       await page.mouse.move(box.x + 310 * scale, box.y + 52 * scale);
       await expect(board.getByRole("tooltip")).toHaveText("marker");
       await page.mouse.click(...cell(31, 20));
-      const part = board.getByRole("region", { name: "Part life.cells[20][31]" });
+      const part = board.getByRole("region", { name: "Part life.cells[1311]" });
       await expect(part.locator("output")).toHaveText("1");
       // The part was read at that stop; the next one has a new frame and new cells.
       await continueButton(page).click();
@@ -497,7 +503,7 @@ test.describe("canvas pictures", () => {
     try {
       const board = card(page, "m");
       await tab(board, "heatmap").click();
-      const drawn = board.locator("[data-picture=svg]");
+      const drawn = board.locator("[data-visualization=svg]");
       await expect(drawn).toHaveAttribute("aria-label", /^8 × 24 cells/u);
       await expect(drawn).toHaveScreenshot("metrics-heatmap.png", { maxDiffPixelRatio: 0.002 });
     } finally {
@@ -511,7 +517,7 @@ for (const [name, size] of Object.entries(VIEWPORTS)) {
     await page.setViewportSize(size);
     const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
     try {
-      await expect(picture(page, "m")).toBeVisible();
+      await expect(visualization(page, "m")).toBeVisible();
       await expectNoHorizontalOverflow(page);
       await expectAccessible(page);
     } finally {

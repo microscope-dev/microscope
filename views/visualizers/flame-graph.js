@@ -85,7 +85,7 @@ microscope.draw((input, { previous, width, paths }) => {
   if (hidden > 0) caption.push(`${hidden} frames under 1 px, counted not drawn`);
   if (cut > 0) caption.push(`${cut} frames deeper than ${MOST_DEPTH}, not drawn`);
   if (before.size > 0) caption.push(`${changed} outlined: total changed since the stop before`);
-  return microscope.picture({
+  return microscope.visualization({
     width: W,
     height: 8 + (deepest + 1) * ROW,
     shapes,

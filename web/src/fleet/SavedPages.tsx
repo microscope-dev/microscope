@@ -7,7 +7,7 @@ import { Board, type Source } from "../dashboards/Board";
 import capture from "../dashboards/capture.json";
 import { Editor } from "../dashboards/editor";
 import type { Dashboard } from "../dashboards/model";
-import { Install } from "../dashboards/packages/Install";
+import { Catalog } from "../dashboards/packages/Catalog";
 import { download } from "../dashboards/Page";
 import { previousHour, type Scope } from "../dashboards/sql";
 import { starters } from "../dashboards/starters";
@@ -215,7 +215,7 @@ function Workspace(props: { opened: Opened }) {
           <Button type="submit">Apply</Button>
         </form>
       </Show>
-      <Install dashboard={draft()} change={edit} local={false} />
+      <Catalog />
       <Show when={source()} keyed>
         {(bound) => <Board source={bound} dashboard={draft()} />}
       </Show>

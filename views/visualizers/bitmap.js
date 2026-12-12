@@ -81,7 +81,7 @@ microscope.draw((input, { previous, width, theme: mode }) => {
     );
   }
   if (W > room) caption.push("scaled down to fit");
-  return microscope.picture({ width: W, height: H, shapes, caption: caption.join(" · ") });
+  return microscope.visualization({ width: W, height: H, shapes, caption: caption.join(" · ") });
 });
 
 function imageOf(input) {

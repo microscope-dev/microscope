@@ -28,7 +28,7 @@
   padding: 4px;
 }
 
-.picture {
+.visualization {
   display: block;
   max-width: 100%;
   height: auto;
@@ -46,7 +46,13 @@
 .tip {
   position: absolute;
   z-index: 1;
-  max-width: 320px;
+  top: 0;
+  left: 0;
+  width: max-content;
+  max-width: min(320px, 100%);
+  max-height: 100%;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);

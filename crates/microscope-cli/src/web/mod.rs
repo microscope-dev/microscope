@@ -9,7 +9,6 @@ mod processes;
 pub mod remote;
 mod runs;
 mod target;
-mod views;
 
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -21,12 +20,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path as RoutePath, State, WebSocketUpgrade};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::views::ViewsDir;
 use auth::{Origins, Role, Tokens};
 use hub::{Frame, FromPage, Hub};
 use target::Target;
@@ -98,8 +98,7 @@ pub struct WebArgs {
     #[arg(long)]
     stop_at_entry: bool,
 
-    /// Present and draw values with the .views files in DIR and the
-    /// renderers beside them, read again whenever a file in DIR changes.
+    /// Load views and renderers from DIR instead of .microscope/views.
     #[arg(long, value_name = "DIR")]
     views: Option<PathBuf>,
 }
@@ -112,6 +111,7 @@ struct App {
     port: u16,
     target: Target,
     links: Value,
+    views: ViewsDir,
     /// Where a viewer may read source files from.
     root: PathBuf,
 }
@@ -130,6 +130,14 @@ impl App {
 
         let cookies = text(headers, header::COOKIE)?;
         self.tokens.role(auth::cookie(cookies, self.port)?)
+    }
+
+    fn can_read_dashboard(&self, method: &Method, headers: &HeaderMap) -> bool {
+        self.role(headers).is_some()
+            && ((method != Method::POST && !headers.contains_key(header::ORIGIN))
+                || self
+                    .origins
+                    .allows(text(headers, header::HOST), text(headers, header::ORIGIN)))
     }
 }
 
@@ -165,20 +173,20 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     };
     let (control, view) = (link(Role::Control), link(Role::View));
 
-    let views = args
-        .views
-        .as_deref()
-        .map(views::ViewsDir::open)
-        .transpose()?;
-    let hub = Hub::new(views.clone());
+    let root = std::env::current_dir().context("the working directory")?;
+    let views = match &args.views {
+        Some(path) => ViewsDir::open(path)?,
+        None => ViewsDir::project(&root),
+    };
+    let hub = Hub::new(Some(views.clone()));
+    let seen = views.fingerprint();
     if let Some((command, arguments)) = load_request(&target)? {
         hub.load(command, arguments).await?;
     }
-    if let Some(views) = views {
-        tokio::spawn(views::watch(views, hub.clone()));
+    if !matches!(target, Target::Run { .. } | Target::Captures(_)) {
+        tokio::spawn(watch_views(views.clone(), seen, hub.clone()));
     }
 
-    let root = std::env::current_dir().context("the working directory")?;
     let (stop, shutdown) = tokio::sync::watch::channel(());
     let app = Arc::new(App {
         shutdown,
@@ -188,6 +196,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         port: address.port(),
         target,
         links: json!({"control": control, "view": view}),
+        views,
         root,
     });
 
@@ -203,6 +212,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     };
     let router = router
         .route("/visualizer-frame", get(visualizer_frame))
+        .route("/api/visualizers", get(visualizers))
         .route("/api/local", get(local))
         .route("/api/features", get(local_features))
         .route("/api/users/me", get(local_account))
@@ -430,6 +440,40 @@ async fn serve_page(app: Arc<App>, role: Role, mut socket: WebSocket) {
     }
 
     app.hub.leave(client);
+}
+
+async fn watch_views(views: ViewsDir, mut seen: crate::views::Fingerprint, hub: Hub) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        let directory = views.clone();
+        let Ok(now) = tokio::task::spawn_blocking(move || directory.fingerprint()).await else {
+            return;
+        };
+        if now != seen {
+            seen = now;
+            hub.reload_views().await;
+        }
+    }
+}
+
+async fn visualizers(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    if !app.can_read_dashboard(&Method::GET, &headers) {
+        return plain(
+            StatusCode::FORBIDDEN,
+            "open the link microscope web printed",
+        );
+    }
+    let Ok(sources) = tokio::task::spawn_blocking(move || app.views.visualizers()).await else {
+        return plain(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "listing visualizers failed",
+        );
+    };
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        json_response(StatusCode::OK, &sources),
+    )
+        .into_response()
 }
 
 /// The sandbox page renderers run in. It holds nothing secret and needs no

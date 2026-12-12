@@ -10,7 +10,7 @@ import captureBoard from "./capture.json";
 import checkout from "./checkout.json";
 import { Editor } from "./editor";
 import type { Dashboard } from "./model";
-import { Install } from "./packages/Install";
+import { Catalog } from "./packages/Catalog";
 import comparison from "./profile-comparison.json";
 import { starters } from "./starters";
 import { parseDashboard } from "./validate";
@@ -169,7 +169,7 @@ export function LocalPage() {
               <Editor dashboard={dashboard()} change={edit} source={bound} />
               <Button onClick={() => download(dashboard())}>Export JSON</Button>
             </div>
-            <Install dashboard={dashboard()} change={edit} local={true} />
+            <Catalog local />
             <Board source={bound} dashboard={dashboard()} />
           </>
         )}

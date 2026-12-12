@@ -239,15 +239,17 @@ impl Embedded {
     pub fn start(
         shutdown: impl Future<Output = ()> + Send + 'static,
         console: Console,
+        views: Option<crate::views::ViewsDir>,
     ) -> (Self, mpsc::Receiver<Outgoing>) {
         let (outgoing, messages) = mpsc::channel(256);
         let client = Client::new(outgoing);
         let responses = client.responses();
         let (requests, inbox) = mpsc::channel(64);
         let cancelled = session::Cancelled::default();
-        let session = Session::new(client, cancelled.clone())
+        let mut session = Session::new(client, cancelled.clone())
             .serving(None, Log::default())
             .with_console(console);
+        session.views = views;
         tokio::spawn(async move {
             Box::pin(session.run(inbox, shutdown)).await;
         });

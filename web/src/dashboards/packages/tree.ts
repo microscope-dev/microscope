@@ -85,6 +85,10 @@ function layout(tree: Tree, diff: boolean): Layout {
   return result;
 }
 
+export const levelHeight = 22;
+export const maxFrames = 48000;
+const checkedBaselines = new WeakSet<Tree>();
+
 export function treeSlice(
   mark: string,
   tree: Tree,
@@ -94,13 +98,13 @@ export function treeSlice(
   focus?: string,
 ) {
   const { frames } = tree;
-  if (
-    (mark === "comparison" || mark === "differential") &&
-    frames.some((f) => f.baseline === undefined)
-  )
-    throw new Error(`${mark}: requires a baseline profile`);
+  if ((mark === "comparison" || mark === "differential") && !checkedBaselines.has(tree)) {
+    if (frames.some((f) => f.baseline === undefined))
+      throw new Error(`${mark}: requires a baseline profile`);
+    checkedBaselines.add(tree);
+  }
   const units = { value: tree.unit };
-  const step = 22;
+  const step = levelHeight;
   const first = Math.floor(offset / step);
   const last = Math.ceil((offset + height) / step);
   const top = first * step - offset;
@@ -153,7 +157,7 @@ export function treeSlice(
       if (x >= width) break;
       const end = Math.min(width, Math.round((from + (weight[i] ?? 0)) * scale));
       if (end <= x) continue;
-      if (rows.length >= 48000) throw new Error("Too many visible frames; zoom in");
+      if (rows.length >= maxFrames) throw new Error("Too many visible frames; zoom in");
       indices.push(i);
       rows.push({ ...row(i), x, end, y: (depth - base) * step - offset });
     }

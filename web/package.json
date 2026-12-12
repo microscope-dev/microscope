@@ -19,6 +19,7 @@
     "@lezer/highlight": "1.2.5",
     "@solidjs/router": "2.0.1",
     "@solidjs/web": "2.0.3",
+    "ses": "2.3.1",
     "solid-js": "2.0.3"
   },
   "devDependencies": {

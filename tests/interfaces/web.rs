@@ -27,7 +27,12 @@ struct Web {
 
 impl Web {
     fn start(arguments: &[&str]) -> Self {
+        Self::start_in(Path::new("."), arguments)
+    }
+
+    fn start_in(root: &Path, arguments: &[&str]) -> Self {
         let mut child = Command::new(crate::support::microscope_bin())
+            .current_dir(root)
             .args(["web", "--no-open", "--port", "0"])
             .args(arguments)
             .env("MICROSCOPE_CACHE_DIR", cache_dir())
@@ -1074,6 +1079,82 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
         stderr.contains(&format!("failed to listen on 127.0.0.1:{port}")),
         "{stderr}"
     );
+}
+
+#[test]
+fn repository_views_reload_and_only_dashboard_sources_are_listed() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let scratch = ScratchDir::new("web-repository-views");
+    let root = scratch.path();
+    let web = Web::start_in(root, &["--cwd", "/", &fixture("life")]);
+    let mut page = web.control();
+    let cookie = web.cookie(&web.view);
+    let list = || {
+        let response = get(web.host(), "/api/visualizers", &[("Cookie", &cookie)]);
+        assert!(response.starts_with("HTTP/1.1 200"));
+        serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert!(get(web.host(), "/api/visualizers", &[]).starts_with("HTTP/1.1 403"));
+    assert!(
+        get(
+            web.host(),
+            "/api/visualizers",
+            &[("Cookie", &cookie), ("Origin", "null")]
+        )
+        .starts_with("HTTP/1.1 403")
+    );
+    assert_eq!(list(), json!([]));
+
+    let staging = root.join("staging");
+    fs::create_dir(&staging).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/c/life");
+    for file in ["life.views", "life.js"] {
+        fs::copy(fixtures.join(file), staging.join(file)).unwrap();
+    }
+    let source = "// microscope: {\"name\":\"ignored\"}\nexport default 1;";
+    fs::write(staging.join("plot.js"), source).unwrap();
+    fs::write(staging.join("bad.js"), "// microscope: not JSON").unwrap();
+    fs::write(staging.join("big.js"), source.repeat(10_000)).unwrap();
+    fs::write(root.join("outside.js"), source).unwrap();
+    symlink(root.join("outside.js"), staging.join("escape.js")).unwrap();
+    let views = root.join(".microscope/views");
+    fs::create_dir(root.join(".microscope")).unwrap();
+    fs::rename(&staging, &views).unwrap();
+    // The editor reports header errors alongside working plugins.
+    assert_eq!(
+        list(),
+        json!([
+            {"name":"bad", "source":"// microscope: not JSON"},
+            {"name":"plot", "source":source}
+        ])
+    );
+    page.event("microscope/viewsChanged", |_| true);
+    let renderers = page.ok("microscope/renderers", json!({}));
+    assert!(
+        renderers["renderers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["name"] == "life")
+    );
+
+    symlink(root.join("outside.js"), root.join("link")).unwrap();
+    fs::rename(root.join("link"), views.join("life.js")).unwrap();
+    page.event("microscope/viewsChanged", |_| true);
+    let renderers = page.ok("microscope/renderers", json!({}));
+    assert!(
+        renderers["renderers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["name"] != "life")
+    );
+
+    fs::rename(&views, &staging).unwrap();
+    symlink(&staging, &views).unwrap();
+    assert_eq!(list(), json!([]));
 }
 
 #[test]

@@ -121,7 +121,7 @@ microscope.draw((input, { previous, width, paths }) => {
     );
   }
   const lines = Math.ceil(words.length / across);
-  return microscope.picture({
+  return microscope.visualization({
     width: W,
     height: 6 + lines * blockHeight,
     shapes,

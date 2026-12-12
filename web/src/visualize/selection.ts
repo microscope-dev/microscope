@@ -1,9 +1,12 @@
 import type { Tip } from "./draw";
-import { type Band, type Picture, rowIndex, type Shape } from "./picture";
+import { type Band, type Visualization, rowIndex, type Shape } from "./visualization";
 
-import styles from "./picture.module.css";
+import styles from "./visualization.module.css";
 
 export interface RowSelection {
+  scroll?: { viewport: HTMLElement; signal: AbortSignal };
+  active?: number | undefined;
+  onActive?(row: number): void;
   selected?: number | null;
   label(row: number): string;
   onSelect(row: number | null): void;
@@ -49,7 +52,7 @@ export function interact(
   holder: HTMLElement,
   surface: SVGSVGElement | HTMLCanvasElement,
   tip: Tip,
-  { bands, shapes, width, height, caption }: Picture,
+  { bands, shapes, width, height, caption }: Visualization,
   selection: RowSelection,
 ): RowSelection["onSelect"] {
   const offsets: number[] = [];
@@ -68,7 +71,7 @@ export function interact(
   holder.style.maxWidth = "100%";
   holder.tabIndex = 0;
   holder.setAttribute("role", "listbox");
-  holder.setAttribute("aria-label", caption || "Picture");
+  holder.setAttribute("aria-label", caption || "Visualization");
   holder.setAttribute(
     "aria-description",
     "Use arrow keys to move, Enter to select, Escape to clear.",
@@ -79,9 +82,9 @@ export function interact(
   option.setAttribute("role", "option");
   option.setAttribute("aria-setsize", String(rows.length));
   holder.append(option);
-  const id = `picture-option-${++nextId}`;
+  const id = `visualization-option-${++nextId}`;
   let selected = selection.selected;
-  let active = Math.max(0, rows.indexOf(selected ?? -1));
+  let active = Math.max(0, rows.indexOf(selection.active ?? selected ?? -1));
 
   function show(index: number): void {
     const row = rows[index];
@@ -140,6 +143,8 @@ export function interact(
     }
     event.preventDefault();
     event.stopPropagation();
+    const row = rows[active];
+    if (row !== undefined) selection.onActive?.(row);
     tip.hide();
     option.scrollIntoView({ block: "nearest", inline: "nearest" });
   });

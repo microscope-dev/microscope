@@ -1,6 +1,6 @@
 //! The page that runs renderers. Its CSP sandboxes it into an opaque origin
 //! with no network, cookies, or storage; each renderer then runs in a worker
-//! that strips its global scope down to plain JavaScript and canvases.
+//! with an SES compartment that receives only the visualization API and numeric arrays.
 
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse as _, Response};
@@ -9,8 +9,7 @@ const FRAME: &str = include_str!("../../../../web/src/visualize/frame.js");
 
 const WORKER: &str = include_str!("../../../../web/src/visualize/worker.js");
 
-/// The scripts never change while the server runs, so their hashes do not
-/// either; the frame only runs the one inline script it was built with.
+/// Only the isolated frame and its workers need dynamic evaluation for SES.
 const POLICY: &str = "sandbox allow-scripts; default-src 'none'; \
     script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:; \
     frame-ancestors 'self'; base-uri 'none'; form-action 'none'";

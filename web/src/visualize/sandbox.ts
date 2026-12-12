@@ -1,5 +1,6 @@
+import ses from "../../node_modules/ses/dist/ses.umd.min.js?raw";
 import { assert } from "./assert";
-import { closeImages } from "./picture";
+import { closeImages } from "./visualization";
 
 export interface RendererCode {
   name: string;
@@ -42,7 +43,7 @@ export interface LiveContext extends DrawContext {
 }
 
 export type Outcome =
-  | { kind: "picture"; picture: unknown }
+  | { kind: "visualization"; visualization: unknown }
   | { kind: "live" }
   | { kind: "failed"; failure: RendererFailure }
   | { kind: "timeout" };
@@ -150,10 +151,9 @@ interface Pending {
 type FrameMessage =
   | { type: "ready" }
   | { type: "loaded"; card: string; error: RendererFailure | null }
-  | { type: "picture"; card: string; id: number; picture: unknown }
+  | { type: "visualization"; card: string; id: number; visualization: unknown }
   | { type: "live"; card: string; id: number }
   | { type: "error"; card: string; id: number | null; error: RendererFailure }
-  | { type: "fatal"; card: string; error: RendererFailure }
   | { type: "frame"; card: string; bitmap: ImageBitmap | null }
   | { type: "redraw"; card: string }
   | { type: "animate"; card: string; on: boolean }
@@ -177,7 +177,7 @@ interface Live {
  * MessageChannel it hands over once; the frame runs each draw in a worker of its own, ended once
  * the draw settles or runs past DRAW_TIMEOUT, and each live drawing in one it keeps.
  *
- * A second load event means the frame navigated, so the sandbox is lost. Pictures and live
+ * A second load event means the frame navigated, so the sandbox is lost. Visualizations and live
  * drawings queue separately, at most PARALLEL and LIVE_PARALLEL at once, and a live drawing that
  * stops answering pings or floods the page with messages is ended.
  */
@@ -233,7 +233,7 @@ export class Sandbox {
       });
       channel.port1.start();
 
-      this.frame.contentWindow?.postMessage({ type: "hello" }, "*", [channel.port2]);
+      this.frame.contentWindow?.postMessage({ type: "hello", ses }, "*", [channel.port2]);
     });
     this.frame.src = url;
     document.body.append(this.frame);
@@ -514,12 +514,12 @@ export class Sandbox {
       return;
     }
     switch (message.type) {
-      case "picture":
+      case "visualization":
         if (this.pending.has(message.id)) {
-          this.finish(message.id, { kind: "picture", picture: message.picture });
+          this.finish(message.id, { kind: "visualization", visualization: message.visualization });
         } else {
           // Its draw was cancelled or timed out; nothing will show its images.
-          closeImages(message.picture);
+          closeImages(message.visualization);
         }
         break;
       case "frame":
@@ -548,10 +548,6 @@ export class Sandbox {
           this.fail(message.card, message.error);
           this.release(message.card);
         }
-        break;
-      case "fatal":
-        this.fail(message.card, message.error);
-        this.release(message.card);
         break;
       default:
         break;
@@ -594,7 +590,6 @@ export class Sandbox {
         }
         break;
       case "error":
-      case "fatal":
         live.end({ kind: "failed", failure: message.error });
         break;
       default:

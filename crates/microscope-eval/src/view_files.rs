@@ -27,21 +27,11 @@ pub struct KernelFile {
 }
 
 #[must_use]
-pub fn discover(project_root: &Path) -> (Vec<ViewFile>, Vec<String>) {
-    let mut files = Vec::new();
-    let mut errors = Vec::new();
-    let directories = [
-        Some(project_root.join(".microscope/views")),
-        user_directory(),
-    ];
-
-    for directory in directories.into_iter().flatten() {
-        let (found, failed) = read_directory(&directory);
-        files.extend(found);
-        errors.extend(failed);
-    }
-
-    (files, errors)
+pub fn discover_user() -> (Vec<ViewFile>, Vec<String>) {
+    user_directory()
+        .as_deref()
+        .map(read_directory)
+        .unwrap_or_default()
 }
 
 #[must_use]
@@ -54,8 +44,16 @@ pub fn user_directory() -> Option<PathBuf> {
 }
 
 pub fn read(path: &Path) -> Result<ViewFile, String> {
+    read_with(path, read_at_most)
+}
+
+/// Resolve the view and all its sidecars through the same directory policy.
+pub fn read_with(
+    path: &Path,
+    mut load: impl FnMut(&Path, usize) -> std::io::Result<Vec<u8>>,
+) -> Result<ViewFile, String> {
     let name = path.display().to_string();
-    let bytes = read_at_most(path, MAX_FILE_BYTES)?;
+    let bytes = load(path, MAX_FILE_BYTES).map_err(|error| format!("{name}: {error}"))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("{name}: the file is not UTF-8"))?;
     let file = crate::view::syntax::parse(&name, &text);
     let mut called = file
@@ -72,14 +70,16 @@ pub fn read(path: &Path) -> Result<ViewFile, String> {
 
     for kernel in called {
         let path = directory.join(format!("{kernel}.wasm"));
-        if !path.exists() {
-            continue;
-        }
+        let module = match load(&path, crate::view::kernel::MAX_MODULE_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
 
         kernels.push(KernelFile {
             name: kernel,
             path: path.display().to_string(),
-            module: read_at_most(&path, crate::view::kernel::MAX_MODULE_BYTES)?,
+            module,
         });
     }
 
@@ -95,11 +95,11 @@ pub fn read(path: &Path) -> Result<ViewFile, String> {
 
     for renderer in drawn {
         let path = directory.join(format!("{renderer}.js"));
-        if !path.exists() {
-            continue;
-        }
-
-        let source = read_at_most(&path, crate::view::MAX_RENDERER_BYTES)?;
+        let source = match load(&path, crate::view::MAX_RENDERER_BYTES) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
         let name = path.display().to_string();
         renderers.push(RendererFile {
             name: renderer,
@@ -117,13 +117,10 @@ pub fn read(path: &Path) -> Result<ViewFile, String> {
     })
 }
 
-fn read_at_most(path: &Path, limit: usize) -> Result<Vec<u8>, String> {
-    let name = path.display();
-    let file = fs::File::open(path).map_err(|error| format!("{name}: {error}"))?;
+fn read_at_most(path: &Path, limit: usize) -> std::io::Result<Vec<u8>> {
+    let file = fs::File::open(path)?;
     let mut bytes = Vec::new();
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| format!("{name}: {error}"))?;
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

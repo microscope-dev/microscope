@@ -384,6 +384,7 @@ impl Phase {
 
 pub struct Session {
     pub(super) client: Client,
+    pub(super) views: Option<crate::views::ViewsDir>,
     phase: Phase,
 
     support: ClientSupport,
@@ -433,6 +434,7 @@ impl Session {
         Self {
             cancelled,
             client,
+            views: None,
             phase: Phase::New,
             support: ClientSupport::UNDECLARED,
             route: None,
@@ -1127,16 +1129,16 @@ impl Session {
             return Ok(());
         };
 
-        let working_directory = working_directory
-            .or_else(|| std::env::current_dir().ok())
-            .unwrap_or_default();
-        let warnings = target
-            .console
-            .load_view_sources(
-                &crate::cli::config::project_root(&working_directory),
-                view_files,
-            )
-            .await;
+        let warnings = if let Some(views) = &self.views {
+            target.console.load_view_sources(views, &[]).await
+        } else {
+            let cwd = working_directory
+                .or_else(|| std::env::current_dir().ok())
+                .unwrap_or_default();
+            let root = crate::cli::config::project_root(&cwd);
+            let views = crate::views::ViewsDir::project(&root);
+            target.console.load_view_sources(&views, view_files).await
+        };
 
         for warning in warnings {
             self.client.important(format!("views: {warning}")).await?;
@@ -2884,7 +2886,7 @@ impl Session {
             .ok_or_else(|| ErrorBody::new("no program is loaded"))?;
         let warnings = target
             .console
-            .reload_view_files(&arguments.view_files)
+            .reload_view_files(self.views.as_ref(), &arguments.view_files)
             .await;
         for warning in &warnings {
             self.client.important(format!("views: {warning}")).await?;
