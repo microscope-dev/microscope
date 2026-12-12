@@ -732,9 +732,11 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
             // Consume each time-ordered sample once, even for nested spans.
             let end = span.ts_ns.saturating_add(span.duration_ns);
             let first = samples.partition_point(|s| s.time.get() < span.ts_ns);
-            samples = &samples[first..];
-            let last = samples.partition_point(|s| s.time.get() < end);
-            for sample in &samples[..last] {
+            let (_, candidates) = samples.split_at(first);
+            let last = candidates.partition_point(|s| s.time.get() < end);
+            let (overlap, remaining) = candidates.split_at(last);
+            samples = remaining;
+            for sample in overlap {
                 let leaf_name = cap
                     .stacks
                     .get(sample.stack.get() as usize)
@@ -748,7 +750,6 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
                 entry.0 = entry.0.saturating_add(1);
                 entry.1 = entry.1.saturating_add(sample.weight.get());
             }
-            samples = &samples[last..];
         }
     }
 
