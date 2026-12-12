@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "telemetry-fixture"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+opentelemetry = "=0.33.1"
+opentelemetry_sdk = "=0.33.1"
+opentelemetry-otlp = "=0.33.1"
