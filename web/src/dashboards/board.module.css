@@ -11,6 +11,9 @@
 .page h1 {
   font-size: 22px;
 }
+.page input::file-selector-button {
+  min-height: var(--control-h);
+}
 .page h2 {
   font-size: 15px;
   flex: 1;
