@@ -94,6 +94,66 @@ pub struct Query {
     pub offset: Option<u64>,
 }
 
+impl Query {
+    /// Bind source and investigation filters before checking, aggregation and LIMIT.
+    pub fn narrow(
+        &mut self,
+        service: Option<&str>,
+        environment: Option<&str>,
+        trace_id: Option<&str>,
+        from_ns: Option<i64>,
+        to_ns: Option<i64>,
+    ) {
+        let explicit = self
+            .where_clause
+            .as_ref()
+            .is_some_and(crate::interp::expr_mentions_ts);
+        let node = |kind| Expr::new(kind, self.from_span);
+        let binary = |left, op, right| {
+            node(ExprKind::Binary {
+                left: Box::new(left),
+                op,
+                right: Box::new(right),
+            })
+        };
+        let mut and = |column: &str, op, value| {
+            let predicate = binary(node(ExprKind::Column(column.to_owned())), op, node(value));
+            self.where_clause = Some(match self.where_clause.take() {
+                Some(existing) => binary(existing, BinaryOp::And, predicate),
+                None => predicate,
+            });
+        };
+        for (column, value) in [
+            ("service", service),
+            ("env", environment),
+            ("trace_id", trace_id),
+        ] {
+            if let Some(value) = value {
+                and(
+                    column,
+                    BinaryOp::Eq,
+                    ExprKind::Literal(Literal::String(value.to_owned())),
+                );
+            }
+        }
+        // An explicit timestamp predicate suppresses the planner's window filter.
+        if explicit {
+            for (bound, op) in [(from_ns, BinaryOp::Gte), (to_ns, BinaryOp::Lte)] {
+                if let Some(ns) = bound {
+                    and(
+                        "ts",
+                        op,
+                        ExprKind::Cast {
+                            expr: Box::new(node(ExprKind::Literal(Literal::Int(ns)))),
+                            target: TypeName::Timestamp,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// One projected expression in a `SELECT` list.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SelectItem {

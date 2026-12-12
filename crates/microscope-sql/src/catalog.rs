@@ -358,19 +358,29 @@ impl AttrScope {
     pub const NAMES: &'static [&'static str] = &["attrs", "resource"];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct ColumnSpec {
     pub name: &'static str,
+    #[serde(rename = "type", serialize_with = "serialize_type")]
     pub ty: ColumnType,
     pub raw_only: bool,
     pub description: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes fields by reference"
+)]
+fn serialize_type<S: serde::Serializer>(ty: &ColumnType, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(ty.as_str())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct TableSpec {
     pub name: TableName,
     pub summary: &'static str,
     pub has_ts: bool,
+    #[serde(skip)]
     pub raw_retention_days: Option<u16>,
     pub columns: &'static [ColumnSpec],
 }
@@ -851,11 +861,13 @@ pub const fn table_spec(name: TableName) -> &'static TableSpec {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FunctionSpec {
     pub name: &'static str,
     pub is_aggregate: bool,
+    #[serde(skip)]
     pub min_args: usize,
+    #[serde(skip)]
     pub max_args: usize,
     pub signature: &'static str,
     pub description: &'static str,
@@ -1056,12 +1068,40 @@ pub fn function_spec(name: &str) -> Option<&'static FunctionSpec> {
     FUNCTIONS.iter().find(|f| f.name.eq_ignore_ascii_case(name))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct CatalogQuery {
     pub id: u8,
+    #[serde(skip)]
     pub category: &'static str,
     pub title: &'static str,
     pub sql: &'static str,
+}
+
+/// `schemas/schema-output.schema.json`. Only a connected source can supply live attributes.
+#[derive(Debug, Serialize)]
+pub struct SchemaOutput<T> {
+    pub schema_version: u32,
+    pub tables: Vec<&'static TableSpec>,
+    pub functions: &'static [FunctionSpec],
+    pub examples: Vec<&'static CatalogQuery>,
+    pub live_attributes: Vec<T>,
+}
+
+#[must_use]
+pub fn schema_output<T>(table: Option<TableName>, live_attributes: Vec<T>) -> SchemaOutput<T> {
+    SchemaOutput {
+        schema_version: 1,
+        tables: TABLES
+            .iter()
+            .filter(|t| table.is_none_or(|name| t.name == name))
+            .collect(),
+        functions: FUNCTIONS,
+        examples: CATALOG_QUERIES
+            .iter()
+            .filter(|q| table.is_none_or(|name| q.sql.to_ascii_lowercase().contains(name.as_str())))
+            .collect(),
+        live_attributes,
+    }
 }
 
 /// The twenty canonical catalog queries covering logs, traces, metrics, and discovery.
