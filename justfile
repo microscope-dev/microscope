@@ -118,6 +118,7 @@ verify:
 [script]
 stress:
     {{just_executable()}} verify
+    cargo test --locked -p microscope-cli --lib duckdb_matches_interpreter_on_100k_generated_queries -- --ignored
     {{just_executable()}} props
     {{just_executable()}} fuzz-replay
     {{just_executable()}} miri-seeds "0..64"

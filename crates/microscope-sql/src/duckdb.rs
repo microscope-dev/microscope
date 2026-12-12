@@ -513,6 +513,8 @@ impl EmitCtx<'_> {
     fn emit_column(&self, lower: &str) -> String {
         match (self.table, lower) {
             (_, "ts") => "ts_ns".to_owned(),
+            // Group and sort by the named level, not the four OTel sublevels.
+            (TableName::Logs, "severity") => "CAST(CASE WHEN severity = 0 THEN 0 ELSE 1 + 4 * ((least(severity, 24) - 1) // 4) END AS UTINYINT)".to_owned(),
             (TableName::Logs, "observed_ts") => "observed_ts_ns".to_owned(),
             (TableName::Logs | TableName::Spans, "pod") => {
                 "COALESCE(element_at(resource, 'k8s.pod.name')[1], pod)".to_owned()
