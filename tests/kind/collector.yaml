@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: collector}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: collector}
+rules:
+  - apiGroups: [""]
+    resources: [pods, events, nodes]
+    verbs: [list, watch]
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: collector}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: collector}
+subjects:
+  - {kind: ServiceAccount, name: collector, namespace: default}
+---
+apiVersion: v1
+kind: Pod
+metadata: {name: collector}
+spec:
+  serviceAccountName: collector
+  restartPolicy: Never
+  containers:
+    - name: collector
+      image: registry.k8s.io/pause:3.10
+      imagePullPolicy: Never
+      command: [/test/lib/ld-linux-x86-64.so.2, --library-path, /test/lib, /test/collector, --ignored, --exact, collect, --nocapture]
+      securityContext: {privileged: true, runAsUser: 0}
+      env:
+        - name: KIND_TEST_NODE
+          valueFrom:
+            fieldRef: {fieldPath: spec.nodeName}
+      volumeMounts:
+        - {name: test, mountPath: /test, readOnly: true}
+        - {name: out, mountPath: /out}
+  volumes:
+    - name: test
+      hostPath: {path: /scenario/test}
+    - name: out
+      hostPath: {path: /scenario/out}
