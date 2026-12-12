@@ -354,6 +354,17 @@ fn catalog_dataset() -> Dataset {
 }
 
 #[test]
+fn canonical_sql_keeps_identifiers_distinct_from_prefix_keywords() {
+    for sql in [
+        "SELECT ts FROM logs WHERE ts > noT() - INTERVAL '1 day'",
+        r#"SELECT "distinct", "null", "two words"("case"), "select" + 1 FROM logs"#,
+    ] {
+        let printed = format_query(&parse(sql).unwrap());
+        assert_eq!(format_query(&parse(&printed).unwrap()), printed);
+    }
+}
+
+#[test]
 fn all_twenty_catalog_queries_parse_roundtrip_check_plan_translate_and_evaluate() {
     assert_eq!(CATALOG_QUERIES.len(), 20);
     let ds = catalog_dataset();

@@ -93,7 +93,12 @@ fn write_ident(out: &mut String, name: &str) {
             .next()
             .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    if simple {
+    let reserved = [
+        "NOT", "SELECT", "DISTINCT", "CASE", "WHEN", "CAST", "INTERVAL", "TRUE", "FALSE", "NULL",
+    ]
+    .iter()
+    .any(|word| name.eq_ignore_ascii_case(word));
+    if simple && !reserved {
         out.push_str(name);
     } else {
         out.push('"');
@@ -264,7 +269,7 @@ fn write_expr(out: &mut String, expr: &Expr) {
             args,
             filter,
         } => {
-            out.push_str(name);
+            write_ident(out, name);
             out.push('(');
             if *star {
                 out.push('*');
