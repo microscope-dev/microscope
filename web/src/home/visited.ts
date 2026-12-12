@@ -1,12 +1,13 @@
 import {
   machinePage,
-  profilerAt,
-  profilerCapture,
-  profilerDashboard,
-  profilerSession,
+  dashboardAt,
+  dashboardFilters,
+  capturePage,
+  dashboardPage,
+  sessionPage,
   projectPage,
 } from "../links";
-import { filters } from "../url";
+import { decode } from "../url";
 import type { Visited } from "./api";
 
 export const KIND_LABEL: Record<Visited["kind"], string> = {
@@ -18,24 +19,22 @@ export const KIND_LABEL: Record<Visited["kind"], string> = {
   live: "Live fleet",
 };
 
-const FILTERS = filters();
-
 /** Where a visit goes, from the parts services sent back. */
 export function visitHref(visit: Visited): string {
   const org = visit.personal ? null : visit.org;
   switch (visit.kind) {
     case "session":
-      return profilerSession(Number(visit.id));
+      return sessionPage(Number(visit.id));
     case "dashboard":
-      return profilerDashboard(visit.id, org);
+      return dashboardPage(visit.id, org);
     case "capture":
-      return profilerCapture(Number(visit.id));
+      return capturePage(Number(visit.id));
     case "machine":
       return machinePage(Number(visit.id));
     case "project":
       return projectPage(Number(visit.id));
     case "live":
-      return profilerAt({ org: org ?? 0, filter: FILTERS.parse(visit.filter ?? "") ?? [] });
+      return dashboardAt({ org: org ?? 0, ...decode(dashboardFilters, visit.filter ?? "") });
   }
 }
 
@@ -44,8 +43,11 @@ export function visitName(visit: Visited): string {
   if (visit.kind !== "live") {
     return visit.name;
   }
-  const filter = FILTERS.parse(visit.filter ?? "") ?? [];
-  return filter.length === 0
-    ? "Whole fleet"
-    : filter.map((each) => `${each.key} = ${each.value}`).join(", ");
+  const filter = Object.entries(decode(dashboardFilters, visit.filter ?? ""));
+  return (
+    filter
+      .filter(([, value]) => value)
+      .map(([key, value]) => `${key} = ${value}`)
+      .join(", ") || "Whole fleet"
+  );
 }

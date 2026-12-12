@@ -1,20 +1,3 @@
-.frame {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
-}
-
-.bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border-bottom: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-}
-
 .field {
   display: inline-flex;
   align-items: center;
@@ -23,7 +6,6 @@
   max-width: 100%;
 }
 
-/* A shared absolute window has a long label; it must shrink to fit a phone. */
 .field select {
   min-width: 0;
   text-overflow: ellipsis;
@@ -41,169 +23,12 @@
   font: inherit;
 }
 
-.scope {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-/* Last, so the stream status stays on the first row beside the scope. */
-.scope[aria-label="Baseline"] {
-  order: 1;
-  flex-basis: 100%;
-  padding-left: var(--space-3);
-  border-left: 2px solid var(--border-strong);
-}
-
-/* A phone's whole scope in one line; it opens the scope bar. */
-/* Wraps rather than cutting off a fixed window's end time. */
-.fold {
-  min-width: 0;
-  min-height: var(--control-h);
-  padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  font: inherit;
-  text-align: start;
-}
-
-.fold::after {
-  margin-left: var(--space-1);
-  content: "▾";
-}
-
-.fold[aria-expanded="true"]::after {
-  content: "▴";
-}
-
-.scope[hidden] {
-  display: none;
-}
-
-.either {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.or {
-  color: var(--ink-muted);
-}
-
-.form {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--space-2);
-  max-width: min(360px, 90vw);
-}
-
-.form select,
-.form input {
-  min-width: 0;
-  min-height: var(--control-h);
-  padding: 0 var(--space-2);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface);
-  color: var(--ink-primary);
-  font: inherit;
-}
-
-.form button[type="submit"] {
-  grid-column: 2;
-  justify-self: start;
-}
-
-.suggestions {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  max-height: 140px;
-  overflow-y: auto;
-}
-
-.suggestion {
-  padding: 2px var(--space-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-canvas);
-  color: var(--ink-primary);
-  font: inherit;
-  font-size: 0.85em;
-  cursor: pointer;
-}
-
-.suggestion:hover {
-  border-color: var(--accent);
-  background: var(--bg-subtle);
-}
-
-.hint {
-  color: var(--ink-muted);
-}
-
-.empty {
-  display: flex;
-  flex: 1;
-  align-items: center;
-  justify-content: center;
-  overflow: auto;
-}
-
 .actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: var(--space-2);
   margin-top: var(--space-2);
-}
-
-.status {
-  margin-left: auto;
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
-.live::before {
-  display: inline-block;
-  width: 0.6em;
-  height: 0.6em;
-  margin-right: var(--space-1);
-  border-radius: 50%;
-  background: var(--status-ok);
-  content: "";
-}
-
-.trouble {
-  color: var(--ink-primary);
-}
-
-.summary {
-  flex-basis: 100%;
-  margin: 0;
-  color: var(--ink-muted);
-}
-
-.pane {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  /* A dock pane is a plain box, so fill it outright. */
-  height: 100%;
-  min-height: 0;
-}
-
-.chart {
-  position: relative;
-  flex: 1;
-  min-height: 80px;
 }
 
 .note {

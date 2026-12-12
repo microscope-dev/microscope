@@ -1,21 +1,24 @@
-/**
- * Links from one product into another, such as from a metric spike to the Profiler at that
- * time. Products link through these rather than building another product's paths.
- */
-import { SCOPE, type Scope } from "./fleet/scope";
-import { encode } from "./url";
+/** Products link through these rather than building another product's paths. */
+import { type Decoded, encode, int, text } from "./url";
 
-/** The live fleet profile, sliced by org, time range, dimension filters, and function. */
-export const profilerAt = (scope: Partial<Pick<Scope, "org" | "range" | "filter" | "fn">> = {}) =>
-  `/app/profiler/live${encode(SCOPE, scope)}`;
+export const dashboardFilters = {
+  project: int(0),
+  service: text(""),
+  machine: int(0),
+  environment: text(""),
+};
+const scope = { org: int(0), ...dashboardFilters };
 
-export const profilerSession = (id: number) => `/app/profiler/sessions/${id}`;
+export const dashboardAt = (values: Partial<Decoded<typeof scope>> = {}) =>
+  `/app/dashboards/live${encode(scope, values)}`;
+
+export const sessionPage = (id: number) => `/app/dashboards/sessions/${id}`;
 
 /** A saved dashboard by number, or a built-in by name, which needs the org it should show. */
-export const profilerDashboard = (id: string, org: number | null) =>
-  `/app/profiler/dashboards/${encodeURIComponent(id)}${org === null || /^\d+$/u.test(id) ? "" : `?org=${org}`}`;
+export const dashboardPage = (id: string, org: number | null) =>
+  `/app/dashboards/${encodeURIComponent(id)}${!org || /^\d+$/u.test(id) ? "" : `?org=${org}`}`;
 
-export const profilerCapture = (id: number) => `/app/profiler/captures/${id}`;
+export const capturePage = (id: number) => `/app/dashboards/captures/${id}`;
 
 export const debugSession = (id: number | string) =>
   `/app/debug/s/${encodeURIComponent(String(id))}`;

@@ -107,11 +107,12 @@ test("a machine: its host, network, and capabilities, a crash event, and a link 
     await expect(page.locator(`#key-${key.id}`)).toBeVisible();
     await page.goBack();
 
-    await page.getByRole("link", { name: "View profiles" }).click();
-    await expect(page).toHaveURL(
-      `${auth.origin}/app/profiler/live?filter=${encodeURIComponent(`host.name:${machine.hostname}`)}&org=${org}`,
-    );
-    await expect(page.getByRole("heading", { name: "Live fleet" })).toBeAttached();
+    await page.getByRole("link", { name: "Open in Dashboards" }).click();
+    await expect(page).toHaveURL(/\/app\/dashboards\/live\?/u);
+    const params = new URL(page.url()).searchParams;
+    expect(params.get("machine")).toBe(String(machine.id));
+    expect(params.get("org")).toBe(String(org));
+    await expect(page.getByRole("heading", { name: "CPU profile" })).toBeAttached();
   } finally {
     await agent.stop();
   }
@@ -175,7 +176,7 @@ test("a member sees a machine but cannot revoke it, and loses it on leaving", as
     const role = overviewLoaded(other.page);
     await other.page.goto(`${auth.origin}/app/machines/${machine.id}`);
     await expect(other.page.getByRole("heading", { level: 1 })).toHaveText(machine.hostname);
-    await expect(other.page.getByRole("link", { name: "View profiles" })).toBeVisible();
+    await expect(other.page.getByRole("link", { name: "Open in Dashboards" })).toBeVisible();
     // Revoke shows only once the role is known, so wait for it before checking it is absent.
     await role;
     await expect(other.page.getByRole("button", { name: "Revoke", exact: true })).toBeHidden();

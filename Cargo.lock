@@ -2678,6 +2678,7 @@ dependencies = [
  "aws-lc-rs",
  "microscope-data",
  "microscope-probes",
+ "microscope-sql",
  "serde",
  "serde_json",
  "thiserror",

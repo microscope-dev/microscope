@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "title": "Request investigation",
+  "panels": [
+    {
+      "id": "requests",
+      "title": "Slow requests",
+      "width": 5,
+      "sql": "SELECT ts, duration, trace_id, service, name FROM spans WHERE kind = 'server' ORDER BY duration DESC LIMIT 100",
+      "view": "traces"
+    },
+    {
+      "id": "logs",
+      "title": "Recent logs",
+      "width": 7,
+      "sql": "SELECT ts, severity, body, service, trace_id, span_id FROM logs ORDER BY ts DESC LIMIT 200",
+      "view": "logs"
+    },
+    {
+      "id": "spans",
+      "title": "Spans",
+      "width": 7,
+      "sql": "SELECT ts, duration, name, service, status, trace_id, span_id, parent_id FROM spans ORDER BY ts DESC LIMIT 500",
+      "view": "waterfall"
+    },
+    { "id": "cost", "title": "Nearby CPU", "width": 5, "profile": "cpu", "view": "flame" }
+  ]
+}

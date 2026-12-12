@@ -8,29 +8,22 @@ import { App } from "../src/App";
 import { TimeSeries } from "../src/charts/TimeSeries";
 import { createDock, definePanes, DockView } from "../src/dock/Dock";
 import { group, split } from "../src/dock/layout";
-import { SCOPE } from "../src/fleet/scope";
-import { ScopeBar } from "../src/fleet/ScopeBar";
-import { profilerAt } from "../src/links";
+import { dashboardAt } from "../src/links";
 import { AppPage } from "../src/pages/Placeholder";
 import type { Product } from "../src/product";
 import { PRODUCTS } from "../src/products";
 import { useWorkspaceChrome } from "../src/shell/chrome";
-import { decode } from "../src/url";
 import { expectAccessible, render } from "./render";
 
 // A stand-in for Metrics: its own routes, nav entry, menus, and panes, plugged in from here
 // alone. Nothing in the shell or another product knows it exists.
 let pings = 0;
 
-const SPIKE = {
-  range: { kind: "absolute", startMs: 1_764_800_000_000, endMs: 1_764_800_060_000 },
-  filter: [{ key: "service", value: "checkout" }],
-} as const;
+const SPIKE = { service: "checkout" };
 
 function MockHome() {
   return (
     <AppPage title="Mock metrics">
-      <ScopeBar scope={decode(SCOPE, "")} dimensions={null} set={() => {}} />
       <a href="/app/mock/ws">Open the mock workspace</a>
     </AppPage>
   );
@@ -98,7 +91,7 @@ const MOCK_PANES = definePanes<{ times: number[]; values: number[] }>({ product:
   {
     id: "drill",
     title: "Drill down",
-    render: () => <a href={profilerAt(SPIKE)}>Profile this spike</a>,
+    render: () => <a href={dashboardAt(SPIKE)}>Profile this spike</a>,
   },
 ]);
 
@@ -137,20 +130,36 @@ afterEach(() => {
 });
 
 describe("a product module", () => {
+  test("the local dashboard library opens starters without hosted routes", async () => {
+    const history = mount("/app/dashboards");
+    const starters = page.getByRole("region", { name: "Start a dashboard" });
+    await expect.element(starters).toBeVisible();
+    expect(shell()?.dataset.layout).toBe("page");
+    expect(
+      starters
+        .getByRole("link")
+        .elements()
+        .map((link) => link.getAttribute("href")),
+    ).toEqual(
+      ["checkout", "service-health", "request", "profile-comparison", "blank"].map(
+        (id) => `/app/dashboards/local?starter=${id}`,
+      ),
+    );
+    await go(history, "/app/dashboards/live");
+    await expect.element(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
+  });
+
   test("adds its pages and a top-bar entry without touching the shell", async () => {
     await page.viewport(1440, 900);
     const history = mount("/app/mock");
     await expect.element(page.getByRole("heading", { name: "Mock metrics" })).toBeVisible();
-    expect(navLabels()).toEqual(["Debugger", "Profiler", "Mock"]);
+    expect(navLabels()).toEqual(["Debugger", "Dashboards", "Mock"]);
     const link = page.getByRole("navigation", { name: "Products" }).getByRole("link", {
       name: "Mock",
     });
     await expect.element(link).toHaveAttribute("aria-current", "page");
     expect(shell()?.dataset.area).toBe("mock");
     expect(shell()?.dataset.layout).toBe("page");
-    // The shared scope bar works outside the Profiler.
-    const scope = page.getByRole("group", { name: "Fleet scope" });
-    await expect.element(scope.getByLabelText("Time range")).toBeVisible();
     await expectAccessible();
 
     // A page under the base that the product does not have, and a cloud-only page offline.
@@ -170,7 +179,7 @@ describe("a product module", () => {
     expect(document.querySelector("[data-pane='spikes'] canvas")).not.toBeNull();
     await expect
       .element(page.getByRole("link", { name: "Profile this spike" }))
-      .toHaveAttribute("href", profilerAt(SPIKE));
+      .toHaveAttribute("href", dashboardAt(SPIKE));
 
     const menus = page.getByRole("group", { name: "Workspace menus" });
     await userEvent.click(menus.getByRole("button", { name: "Mock" }));

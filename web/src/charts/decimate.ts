@@ -12,6 +12,7 @@ export interface Decimated {
   /** Pixel column of each kept point, or the raw x when nothing was merged. */
   xs: Float64Array;
   ys: Float64Array;
+  indices: Uint32Array;
   length: number;
   /** True when points were merged into columns; xs then hold column indexes. */
   merged: boolean;
@@ -67,19 +68,22 @@ export function decimate(
   if (count * 2 <= width || x1 <= x0) {
     const outX = new Float64Array(Math.max(0, count));
     const outY = new Float64Array(Math.max(0, count));
+    const indices = new Uint32Array(outX.length);
     for (let at = 0; at < count; at += 1) {
+      indices[at] = start + at;
       outX[at] = xs[start + at] ?? 0;
       outY[at] = ys[start + at] ?? Number.NaN;
     }
-    return { xs: outX, ys: outY, length: Math.max(0, count), merged: false };
+    return { xs: outX, ys: outY, indices, length: Math.max(0, count), merged: false };
   }
 
   // Usually at most four points per column. Gaps can add more, so the buffers grow on demand
   // instead of dropping points past the end.
   let outX = new Float64Array(width * 6 + 8);
   let outY = new Float64Array(width * 6 + 8);
+  let indices = new Uint32Array(outX.length);
   let length = 0;
-  const push = (column: number, y: number) => {
+  const push = (column: number, index: number) => {
     if (length === outX.length) {
       const grownX = new Float64Array(outX.length * 2);
       const grownY = new Float64Array(outY.length * 2);
@@ -87,9 +91,13 @@ export function decimate(
       grownY.set(outY);
       outX = grownX;
       outY = grownY;
+      const grown = new Uint32Array(outX.length);
+      grown.set(indices);
+      indices = grown;
     }
     outX[length] = column;
-    outY[length] = y;
+    outY[length] = ys[index] ?? Number.NaN;
+    indices[length] = index;
     length += 1;
   };
 
@@ -99,8 +107,6 @@ export function decimate(
   let last = 0;
   let min = 0;
   let max = 0;
-  let firstY = 0;
-  let lastY = 0;
   let minY = 0;
   let maxY = 0;
   let open = false;
@@ -111,17 +117,17 @@ export function decimate(
     }
     // Emit the column's points in x order without repeats: first, then min and max in the
     // order they occurred, then last.
-    push(column, firstY);
-    const [early, earlyY, late, lateY] =
-      min < max ? [min, minY, max, maxY] : [max, maxY, min, minY];
+    push(column, first);
+    const early = Math.min(min, max);
+    const late = Math.max(min, max);
     if (early !== first) {
-      push(column, earlyY);
+      push(column, early);
     }
     if (late !== early && late !== first) {
-      push(column, lateY);
+      push(column, late);
     }
     if (last !== late && last !== early && last !== first) {
-      push(column, lastY);
+      push(column, last);
     }
     open = false;
   };
@@ -135,7 +141,7 @@ export function decimate(
       flush();
       // One marker per gap: a long run of missing samples breaks the line once.
       if (length === 0 || !Number.isNaN(outY[length - 1] ?? 0)) {
-        push(at, Number.NaN);
+        push(at, index);
       }
       column = Number.NaN;
       continue;
@@ -147,15 +153,12 @@ export function decimate(
       last = index;
       min = index;
       max = index;
-      firstY = y;
-      lastY = y;
       minY = y;
       maxY = y;
       open = true;
       continue;
     }
     last = index;
-    lastY = y;
     if (y < minY) {
       min = index;
       minY = y;
@@ -166,5 +169,5 @@ export function decimate(
     }
   }
   flush();
-  return { xs: outX, ys: outY, length, merged: true };
+  return { xs: outX, ys: outY, indices, length, merged: true };
 }

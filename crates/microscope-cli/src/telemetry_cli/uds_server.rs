@@ -55,6 +55,8 @@ pub struct SqlApiRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub org: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_ns: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to_ns: Option<i64>,
@@ -351,8 +353,8 @@ async fn handle_sql(State(state): State<UdsQueryState>, body: Bytes) -> Response
     resp
 }
 
-struct ChannelBody {
-    rx: mpsc::Receiver<Bytes>,
+pub(crate) struct ChannelBody {
+    pub(crate) rx: mpsc::Receiver<Bytes>,
 }
 
 impl axum::body::HttpBody for ChannelBody {
@@ -463,6 +465,7 @@ async fn handle_sql_follow(State(state): State<UdsQueryState>, body: Bytes) -> R
             if !run_once {
                 tokio::select! {
                     biased;
+                    () = tx.closed() => break,
                     _ = shutdown_rx.changed() => {
                         if *shutdown_rx.borrow() {
                             break;

@@ -3,10 +3,12 @@
  * over three buffers it owns (input, output, binary), so this glue only copies bytes in and
  * out of linear memory. It runs in the profiler's Worker, and in Node for the parity tests.
  */
+import wasmUrl from "../../../generated/microscope.wasm?url";
 
 interface Exports {
   memory: WebAssembly.Memory;
   ms_input(len: number): number;
+  ms_validate_dashboard(): number;
   ms_open(slot: number, metaLen: number): number;
   ms_query(slot: number): number;
   ms_close(slot: number): number;
@@ -48,6 +50,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export interface Engine {
+  validateDashboard(json: string): void;
   open(slot: number, meta: { id: string; name: string }, bytes: Uint8Array): FileInfo;
   query(slot: number, method: string, params: unknown): RawAnswer;
   close(slot: number): boolean;
@@ -57,9 +60,15 @@ export interface Engine {
 
 const isExports = (value: WebAssembly.Exports): value is WebAssembly.Exports & Exports =>
   value.memory instanceof WebAssembly.Memory &&
-  ["ms_input", "ms_open", "ms_query", "ms_close", "ms_output", "ms_output_len"].every(
-    (name) => typeof value[name] === "function",
-  );
+  [
+    "ms_input",
+    "ms_validate_dashboard",
+    "ms_open",
+    "ms_query",
+    "ms_close",
+    "ms_output",
+    "ms_output_len",
+  ].every((name) => typeof value[name] === "function");
 
 const checked = (exports: WebAssembly.Exports): Engine => {
   if (!isExports(exports)) {
@@ -67,6 +76,14 @@ const checked = (exports: WebAssembly.Exports): Engine => {
   }
   return wrap(exports);
 };
+
+export async function loadEngine(): Promise<Engine> {
+  const response = await fetch(wasmUrl);
+  if (!response.ok) {
+    throw new Error(`could not load the capture engine: ${response.status}`);
+  }
+  return createEngine(await response.arrayBuffer());
+}
 
 /**
  * Instantiates the engine from compiled module bytes or a compiled module.
@@ -96,6 +113,7 @@ export async function createEngine(source: BufferSource | WebAssembly.Module): P
     }
   };
   return {
+    validateDashboard: (json) => guard((engine) => engine.validateDashboard(json)),
     open: (slot, meta, bytes) => guard((engine) => engine.open(slot, meta, bytes)),
     query: (slot, method, params) => guard((engine) => engine.query(slot, method, params)),
     close: (slot) => guard((engine) => engine.close(slot)),
@@ -138,6 +156,10 @@ function wrap(wasm: Exports): Engine {
   };
 
   return {
+    validateDashboard(json) {
+      put([encoder.encode(json)]);
+      take(wasm.ms_validate_dashboard());
+    },
     open(slot, meta, bytes) {
       const head = encoder.encode(JSON.stringify(meta));
       put([head, bytes]);

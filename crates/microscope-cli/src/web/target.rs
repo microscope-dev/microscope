@@ -1,5 +1,5 @@
 //! Works out what `microscope web` was given: nothing, a program to launch,
-//! a process to attach to, a core dump, or one or two captures.
+//! a process to attach to, a core dump, a local run, or one or two captures.
 
 use std::ffi::OsString;
 use std::io::Read as _;
@@ -25,6 +25,10 @@ pub enum Target {
     },
     /// One capture, or a baseline and a capture to compare with it.
     Captures(Vec<PathBuf>),
+    Run {
+        directory: PathBuf,
+        dashboard: Option<serde_json::Value>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +43,8 @@ pub struct Launch {
 /// The parts of the command line that decide the target.
 #[derive(Debug, Default)]
 pub struct Given {
+    pub run: Option<PathBuf>,
+    pub dashboard: Option<PathBuf>,
     pub target: Vec<OsString>,
     pub pid: Option<u64>,
     pub cwd: Option<PathBuf>,
@@ -54,6 +60,28 @@ enum Kind {
 }
 
 impl Target {
+    fn run(run: &Path, dashboard: Option<PathBuf>) -> Result<Self, String> {
+        let directory = run
+            .canonicalize()
+            .map_err(|e| format!("{}: {e}", run.display()))?;
+        crate::telemetry_cli::target_for_run_dir(directory.clone()).map_err(|e| e.to_string())?;
+        let dashboard = dashboard
+            .map(|path| {
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let board: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                if !board.is_object() {
+                    return Err("--dashboard needs a JSON object".to_owned());
+                }
+                Ok(board)
+            })
+            .transpose()?;
+        Ok(Self::Run {
+            directory,
+            dashboard,
+        })
+    }
+
     pub fn detect(given: Given) -> Result<Self, String> {
         let launch_only = [
             (given.cwd.is_some(), "--cwd"),
@@ -67,6 +95,16 @@ impl Target {
             None => Ok(()),
         };
 
+        if let Some(run) = given.run {
+            refuse_launch_options("a run")?;
+            if given.pid.is_some() || !given.target.is_empty() {
+                return Err("--run cannot be combined with -p or a positional target".into());
+            }
+            return Self::run(&run, given.dashboard);
+        }
+        if given.dashboard.is_some() {
+            return Err("--dashboard requires --run DIR".into());
+        }
         let mut target = given.target.into_iter();
         let Some(first) = target.next() else {
             return match given.pid {
@@ -160,6 +198,7 @@ impl Target {
             Self::Attach(_) => "attach",
             Self::Core { .. } => "core",
             Self::Captures(_) => "captures",
+            Self::Run { .. } => "run",
         }
     }
 
@@ -168,7 +207,7 @@ impl Target {
         match self {
             Self::Launcher => "/app/debug/start",
             Self::Launch(_) | Self::Attach(_) | Self::Core { .. } => "/app/debug/s/local",
-            Self::Captures(_) => "/app/profiler/local",
+            Self::Captures(_) | Self::Run { .. } => "/app/dashboards/local",
         }
     }
 }
@@ -362,7 +401,7 @@ mod tests {
         let pages = [
             (Target::Launcher, "/app/debug/start"),
             (Target::Attach(1), "/app/debug/s/local"),
-            (Target::Captures(vec![capture]), "/app/profiler/local"),
+            (Target::Captures(vec![capture]), "/app/dashboards/local"),
         ];
         for (target, page) in pages {
             assert_eq!(target.page(), page);

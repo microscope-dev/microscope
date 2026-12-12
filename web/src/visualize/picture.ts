@@ -63,12 +63,19 @@ export type Shape =
 
 type Baseline = "auto" | "alphabetic" | "middle" | "central" | "hanging" | "ideographic";
 
+export interface Band {
+  top: number;
+  end: number;
+  spans: [left: number, right: number, row: number][];
+}
+
 export interface Picture {
   type: "picture";
   width: number;
   height: number;
   shapes: Shape[];
   caption?: string;
+  bands?: Band[];
 }
 
 export class PictureError extends Error {
@@ -201,6 +208,7 @@ export function isPathData(d: unknown): d is string {
 }
 
 interface Totals {
+  rowCount: number | undefined;
   shapes: number;
   pixels: number;
   points: number;
@@ -212,16 +220,22 @@ interface Totals {
  * Enforces plain objects, allowlisted properties, safe color and SVG path-data
  * grammars, and global shape/point/pixel/depth budgets to prevent injection or DoS.
  */
-export function validate(value: unknown): Picture {
+export function validate(value: unknown, rowCount?: number): Picture {
   const where = "the picture";
+  if (rowCount !== undefined && (!Number.isSafeInteger(rowCount) || rowCount < 0)) {
+    throw new PictureError("invalid input row count");
+  }
   const picture = object(value, where);
   if (picture.type !== "picture") {
     throw new PictureError("the renderer did not return microscope.picture(…)");
   }
-  only(picture, ["type", "width", "height", "shapes", "caption"], where);
+  only(picture, ["type", "width", "height", "shapes", "caption", "bands"], where);
   side(picture.width, `${where}'s width`);
   side(picture.height, `${where}'s height`);
-  const totals: Totals = { shapes: 0, pixels: 0, points: 0, characters: 0 };
+  if (picture.bands !== undefined) {
+    bands(picture.bands, picture.width as number, picture.height as number, rowCount);
+  }
+  const totals: Totals = { rowCount, shapes: 0, pixels: 0, points: 0, characters: 0 };
   if (picture.caption !== undefined) {
     text(picture.caption, `${where}'s caption`, totals);
   }
@@ -237,6 +251,58 @@ export function validate(value: unknown): Picture {
     `validated ${totals.characters} characters, past ${MOST_CHARACTERS}`,
   );
   return picture as unknown as Picture;
+}
+
+function bands(value: unknown, width: number, height: number, rowCount?: number): void {
+  if (!Array.isArray(value) || value.length > MOST_SHAPES || rowCount === undefined) {
+    throw new PictureError("bands require a bounded array and an input row count");
+  }
+  let bottom = 0;
+  let count = 0;
+  for (const item of value) {
+    const band = object(item, "band");
+    only(band, ["top", "end", "spans"], "band");
+    const top = finite(band.top, "band top");
+    const end = finite(band.end, "band end");
+    if (
+      top < bottom ||
+      top >= end ||
+      end > height ||
+      !Array.isArray(band.spans) ||
+      band.spans.length === 0
+    ) {
+      throw new PictureError("invalid band");
+    }
+    bottom = end;
+    count += band.spans.length;
+    if (count > MOST_SHAPES) {
+      throw new PictureError(`more than ${MOST_SHAPES} spans`);
+    }
+    let edge = 0;
+    for (const span of band.spans) {
+      if (!Array.isArray(span) || span.length !== 3) {
+        throw new PictureError("expected a span [left, right, row]");
+      }
+      const left = finite(span[0], "span left");
+      const right = finite(span[1], "span right");
+      const row = finite(span[2], "span row");
+      if (
+        left < edge ||
+        left >= right ||
+        right > width ||
+        !Number.isInteger(row) ||
+        row < 0 ||
+        row >= rowCount
+      ) {
+        throw new PictureError("invalid span");
+      }
+      edge = right;
+    }
+  }
+}
+
+export function rowIndex(path: string): number {
+  return Number(/^rows\[(0|[1-9]\d*)\]$/u.exec(path)?.[1]);
 }
 
 function shapes(value: unknown, within: string, depth: number, totals: Totals): void {
@@ -424,6 +490,9 @@ function style(item: Record<string, unknown>, where: string, totals: Totals): vo
     );
   }
   if (item.select !== undefined) {
+    if (totals.rowCount !== undefined && !(rowIndex(item.select as string) < totals.rowCount)) {
+      throw new PictureError(`${where}: select must name an input row`);
+    }
     characters((item.select as string).length, totals);
   }
 }

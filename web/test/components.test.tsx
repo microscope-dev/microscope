@@ -226,7 +226,7 @@ test("a tap inside a short drawer keeps it open; a tap on the backdrop closes it
 describe("CommandPalette", () => {
   test("filters as you type, moves with arrows, and runs on Enter", async () => {
     const ran: string[] = [];
-    const commands: Command[] = ["Debugger", "Profiler", "Machines"].map((title) => ({
+    const commands: Command[] = ["Debugger", "Dashboards", "Machines"].map((title) => ({
       id: title,
       title,
       group: "Go to",
@@ -241,17 +241,17 @@ describe("CommandPalette", () => {
     expect(focused()).toBe(input);
     await expectAccessible();
 
-    await userEvent.keyboard("er");
+    await userEvent.keyboard("d");
     flush();
     const options = () =>
       [...document.querySelectorAll('[role="option"]')].map((each) => each.textContent);
-    expect(options()).toEqual(["Go toDebugger", "Go toProfiler"]);
+    expect(options()).toEqual(["Go toDebugger", "Go toDashboards"]);
     await press("{ArrowDown}");
     expect(input.getAttribute("aria-activedescendant")).toBe(
       document.querySelectorAll('[role="option"]')[1]?.id,
     );
     await press("{Enter}");
-    await expect.poll(() => ran).toEqual(["Profiler"]);
+    await expect.poll(() => ran).toEqual(["Dashboards"]);
     expect(open()).toBe(false);
   });
 

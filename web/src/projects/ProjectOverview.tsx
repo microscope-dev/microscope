@@ -11,9 +11,9 @@ import {
   type RuleKind,
 } from "../data/api";
 import { bytes, Input, useDataAction } from "../data/parts";
-import { profilerAt, profilerCapture } from "../links";
+import { dashboardAt, capturePage } from "../links";
 import { ago, fetchOverview } from "../machines/api";
-import { fetchCaptures } from "../pages/ProfilerHub";
+import { fetchCaptures } from "../pages/DashboardLibrary";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
@@ -216,12 +216,10 @@ export function ProjectOverview() {
                       <li class={pageStyles.row}>
                         <span class={pageStyles.grow}>
                           <a
-                            href={profilerAt({
-                              filter: [
-                                { key: "microscope.project", value: ctx.project().name },
-                                { key: "service", value: svc.name },
-                              ],
-                              ...(ctx.orgId() === 0 ? {} : { org: ctx.orgId() }),
+                            href={dashboardAt({
+                              org: ctx.orgId(),
+                              project: ctx.project().id,
+                              service: svc.name,
                             })}
                           >
                             {svc.name}
@@ -252,7 +250,7 @@ export function ProjectOverview() {
                     {(cap) => (
                       <li class={pageStyles.row}>
                         <span class={pageStyles.grow}>
-                          <a href={profilerCapture(cap.id)}>{cap.name}</a>
+                          <a href={capturePage(cap.id)}>{cap.name}</a>
                           <span class={pageStyles.muted}>{ago(cap.createdAt, Date.now())}</span>
                         </span>
                       </li>

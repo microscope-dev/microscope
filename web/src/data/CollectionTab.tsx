@@ -2,7 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { FormError, Message } from "../auth/forms";
-import { profilerAt, profilerSession } from "../links";
+import { dashboardAt, sessionPage } from "../links";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
@@ -324,7 +324,7 @@ function BurstList(props: { bursts: Burst[] }) {
                 </span>
               </span>
               <Show when={each.sessionId}>
-                {(id) => <a href={profilerSession(id())}>Open session</a>}
+                {(id) => <a href={sessionPage(id())}>Open session</a>}
               </Show>
             </li>
           )}
@@ -459,9 +459,9 @@ export function CollectionTab(props: { owner: Owner }) {
                     <li class={styles.row}>
                       <span class={styles.grow}>
                         <a
-                          href={profilerAt({
-                            filter: [{ key: "service", value: each.name }],
-                            ...(props.owner === null ? {} : { org: props.owner }),
+                          href={dashboardAt({
+                            service: each.name,
+                            org: props.owner ?? 0,
                           })}
                         >
                           {each.name}

@@ -2,6 +2,32 @@
   position: relative;
 }
 
+.option {
+  position: absolute;
+  pointer-events: none;
+  color: transparent;
+  overflow: hidden;
+  inset: 0;
+}
+
+.option[style] {
+  font-size: 0;
+  line-height: 0;
+}
+
+.holder:focus-visible .option,
+.option[aria-selected="true"] {
+  outline: 2px solid var(--focus-ring, Highlight);
+  outline-offset: -2px;
+}
+
+.holder:focus-visible .option:not([style]) {
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  inset: auto 0 0;
+  padding: 4px;
+}
+
 .picture {
   display: block;
   max-width: 100%;

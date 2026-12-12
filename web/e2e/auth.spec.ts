@@ -35,7 +35,7 @@ test.describe("email and password", () => {
     auth,
   }) => {
     const who = person();
-    const next = "/app/profiler?range=15m";
+    const next = "/app/dashboards?owner=0";
     await page.goto(`${auth.origin}/app/signup?next=${encodeURIComponent(next)}`);
     await expectAccessible(page);
     await page.getByLabel("Username").fill(who.username);
@@ -351,9 +351,9 @@ test.describe("without email", () => {
   });
 
   test("the top bar's Sign in link comes back to the page", async ({ page, cloud }) => {
-    const back = `${cloud.origin}/app/login?next=${encodeURIComponent("/app/profiler?range=15m")}`;
-    // The Profiler hub sends a signed-out visitor to sign in itself.
-    await page.goto(`${cloud.origin}/app/profiler?range=15m`);
+    const back = `${cloud.origin}/app/login?next=${encodeURIComponent("/app/dashboards?owner=0")}`;
+    // The Dashboards hub sends a signed-out visitor to sign in itself.
+    await page.goto(`${cloud.origin}/app/dashboards?owner=0`);
     await expect(page).toHaveURL(back);
     // On the sign-in page, the link keeps where it was going.
     await page.getByRole("link", { name: "Sign in", exact: true }).click();

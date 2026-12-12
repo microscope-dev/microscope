@@ -13,42 +13,68 @@ import {
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
-// A rearranged layout: Over Time on top, Breakdown active beside By Machine, Call Tree first.
-const LAYOUT = "_c300.700-o-_r400.600-b*m-c*ft";
-const SAVED = ["org", "range", "filter", "layout", "tree", "bd"] as const;
-
-const saved = (page: Page) =>
-  Object.fromEntries(SAVED.map((name) => [name, new URL(page.url()).searchParams.get(name)]));
-
-async function fileMenu(page: Page, item: string) {
-  await page.getByRole("button", { name: "File", exact: true }).click();
-  await page.getByRole("menuitem", { name: item }).click();
-}
-
-/** Saves the open workspace as a dashboard through the UI and returns its id. */
 async function saveDashboard(page: Page, name: string, place?: string): Promise<string> {
-  await fileMenu(page, "Save as a new dashboard…");
+  await page.getByRole("button", { name: "Save as a copy…" }).click();
   const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
   await dialog.getByLabel("Name").fill(name);
   if (place) {
     await dialog.getByLabel("Who can see it").selectOption({ label: place });
   }
   await dialog.getByRole("button", { name: "Save dashboard" }).click();
-  await expect(page).toHaveURL(/\/app\/profiler\/dashboards\/\d+\?/u);
-  await expect(page.locator("[data-saved=dashboard]")).toContainText(name);
+  await expect(page).toHaveURL(/\/app\/dashboards\/\d+\?org=\d+$/u);
+  await expect(page.locator("h1")).toContainText(name);
   return /dashboards\/(\d+)/u.exec(page.url())?.[1] ?? "";
 }
 
 async function openLive(page: Page, app: AuthApp, org: number) {
   await page.setViewportSize(VIEWPORTS.desktop);
-  await page.goto(
-    `${app.origin}/app/profiler/live?org=${org}&range=15m&filter=service.name%3Acheckout&tree=bottom&bd=process.name&layout=${LAYOUT}`,
-  );
-  await expect(page.getByRole("tab", { name: "Breakdown" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await page.goto(`${app.origin}/app/dashboards/live?org=${org}`);
+  await expect(page.getByLabel("Service", { exact: true })).toBeVisible();
 }
+
+async function saveSession(page: Page) {
+  await page.getByRole("button", { name: "Save session…" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Save session" }).click();
+}
+
+async function changePanelTitle(page: Page, title: string) {
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "Edit dashboard" });
+  await editor
+    .getByRole("group", { name: "Inclusive CPU" })
+    .getByRole("button", { name: "Edit panel" })
+    .click();
+  await editor.getByLabel("Panel title").fill(title);
+  await editor.getByRole("button", { name: "Apply" }).click();
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+}
+
+test("two tabs can compare conflicting dashboard edits before reloading", async ({
+  page,
+  auth,
+}) => {
+  test.setTimeout(30_000);
+  await signedIn(page, auth);
+  await openLive(page, auth, await orgByApi(page, auth, unique("Concurrent ")));
+  const name = unique("Draft ");
+  await saveDashboard(page, name);
+  const second = await page.context().newPage();
+  await second.goto(page.url());
+  await changePanelTitle(second, "My draft");
+  await changePanelTitle(page, "First edit");
+  const changed = page.waitForResponse(
+    (r) => r.url().includes("/api/dashboards/") && r.request().method() === "PATCH",
+  );
+  await page.getByRole("button", { name: "Save dashboard" }).click();
+  expect((await changed).ok()).toBe(true);
+  await second.getByRole("button", { name: "Save dashboard" }).click();
+  const conflict = second.getByRole("dialog", { name: "Dashboard changed" });
+  await conflict.getByRole("button", { name: "Compare" }).click();
+  await expect(conflict.getByLabel("Your draft")).toHaveValue(/My draft/u);
+  await expect(conflict.getByLabel("Saved dashboard")).toHaveValue(/First edit/u);
+  await conflict.getByRole("button", { name: "Reload" }).click();
+  await expect(second.getByRole("region", { name: "First edit" })).toBeVisible();
+});
 
 test("a dashboard saves, reopens the same from the hub, and can be edited and deleted", async ({
   page,
@@ -57,66 +83,31 @@ test("a dashboard saves, reopens the same from the hub, and can be edited and de
   await signedIn(page, auth);
   const org = await orgByApi(page, auth, unique("Dash "));
   await openLive(page, auth, org);
-  const before = saved(page);
-  expect(before.layout).toBe(LAYOUT);
 
   const name = unique("Checkout ");
   const id = await saveDashboard(page, name);
 
-  // The hub's link is bare; the dashboard puts its own scope and layout into the URL.
-  await page.goto(`${auth.origin}/app/profiler?owner=${org}`);
+  await page.goto(`${auth.origin}/app/dashboards?owner=${org}`);
   await page.getByRole("list", { name: "Dashboards" }).getByRole("link", { name }).click();
-  await expect(page).toHaveURL(new RegExp(`/dashboards/${id}\\?`, "u"));
-  expect(saved(page)).toStrictEqual(before);
-  await expect(page.getByRole("tab", { name: "Breakdown" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
-  await expect(page.getByRole("tab", { name: "Call Tree" })).toHaveAttribute(
-    "aria-selected",
-    "true",
-  );
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards/${id}?org=${org}`);
+  await expect(page.locator("h1")).toHaveText(name);
   await expectAccessible(page);
-
-  // Edit: a wider window, saved, then opened bare again.
-  await page
-    .getByRole("group", { name: "Fleet scope" })
-    .getByLabel("Time range")
-    .selectOption({ label: "Last 6 hours" });
-  await expect(page).toHaveURL(/[?&]range=6h(&|$)/u);
-  await fileMenu(page, "Save dashboard");
+  await changePanelTitle(page, "Cost by stack");
+  await page.getByRole("button", { name: "Save dashboard" }).click();
   await expect(page.getByText(`Saved ${name}`)).toBeVisible();
-  await page.goto(`${auth.origin}/app/profiler/dashboards/${id}`);
-  await expect(page).toHaveURL(/[?&]range=6h(&|$)/u);
-  expect(saved(page)).toStrictEqual({ ...before, range: "6h" });
-
-  // A link that carries a scope but another org, or none, still opens the dashboard's org.
-  for (const search of ["?range=15m", "?org=999999999&range=15m"]) {
-    await page.goto(`${auth.origin}/app/profiler/dashboards/${id}${search}`);
-    await expect(page).toHaveURL(/[?&]range=15m(&|$)/u);
-    await expect.poll(() => saved(page).org).toBe(String(org));
-    await expect(page.locator("[data-saved=dashboard]")).toContainText(name);
-  }
-
-  const renamed = unique("Renamed ");
-  await fileMenu(page, "Rename dashboard…");
-  const rename = page.getByRole("dialog", { name: "Rename dashboard" });
-  await expect(rename.getByLabel("Name")).toHaveValue(name);
-  await rename.getByLabel("Name").fill(renamed);
-  await rename.getByRole("button", { name: "Rename" }).click();
-  await expect(page.locator("[data-saved=dashboard]")).toContainText(renamed);
-
-  await fileMenu(page, "Delete dashboard…");
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Cost by stack" })).toBeVisible();
+  await page.getByRole("button", { name: "Delete…" }).click();
   await page
     .getByRole("dialog", { name: "Delete dashboard" })
     .getByRole("button", { name: "Delete dashboard" })
     .click();
-  await expect(page).toHaveURL(`${auth.origin}/app/profiler?owner=${org}`);
+  await expect(page).toHaveURL(`${auth.origin}/app/dashboards?owner=${org}`);
   const list = page.getByRole("list", { name: "Dashboards" });
-  await expect(list.getByRole("link", { name: "Fleet overview" })).toBeVisible();
-  await expect(list.getByRole("link", { name: renamed })).toHaveCount(0);
-  await page.goto(`${auth.origin}/app/profiler/dashboards/${id}`);
-  await expect(page.getByText("No such dashboard")).toBeVisible();
+  await expect(list).toBeVisible();
+  await expect(list.getByRole("link", { name })).toHaveCount(0);
+  await page.goto(`${auth.origin}/app/dashboards/${id}`);
+  await expect(page.getByText("Cannot open dashboard")).toBeVisible();
 });
 
 /** Changes the URL the way Back and Forward do, without loading the page again. */
@@ -140,31 +131,14 @@ test("a new dashboard is offered the projects of the org on screen, after the or
   await openLive(page, auth, first);
   const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
   const places = dialog.getByLabel("Who can see it").locator("option");
-  await fileMenu(page, "Save as a new dashboard…");
+  await page.getByRole("button", { name: "Save as a copy…" }).click();
   await expect(places).toContainText(["Everyone", "People with access to alpha"]);
   await dialog.getByRole("button", { name: "Cancel" }).click();
 
   await moveTo(page, page.url().replace(`org=${first}`, `org=${second}`));
-  await fileMenu(page, "Save as a new dashboard…");
+  await page.getByRole("button", { name: "Save as a copy…" }).click();
   await expect(places).toContainText(["Everyone", "People with access to beta"]);
   await expect(places.filter({ hasText: "alpha" })).toHaveCount(0);
-});
-
-/** A built-in dashboard names its org in the link, so another org there is another fleet. */
-test("a built-in dashboard follows the org in its link", async ({ page, auth }) => {
-  await signedIn(page, auth);
-  const first = await orgByApi(page, auth, unique("First "));
-  const second = await orgByApi(page, auth, unique("Second "));
-  await page.setViewportSize(VIEWPORTS.desktop);
-  await page.goto(`${auth.origin}/app/profiler/dashboards/fleet-overview?org=${first}`);
-  await expect(page.locator("[data-saved=dashboard]")).toContainText("Fleet overview");
-  await expect.poll(() => saved(page).org).toBe(String(first));
-  const url = new URL(page.url());
-  url.searchParams.set("org", String(second));
-  await moveTo(page, url.toString());
-  await expect(page.locator("[data-saved=dashboard]")).toContainText("Fleet overview");
-  await expect(page.getByRole("group", { name: "Fleet scope" })).toBeVisible();
-  expect(saved(page).org).toBe(String(second));
 });
 
 test("a shared dashboard or session is refused outside the org and view only for readers", async ({
@@ -172,14 +146,15 @@ test("a shared dashboard or session is refused outside the org and view only for
   auth,
   browser,
 }) => {
+  test.setTimeout(30_000);
   await signedIn(page, auth);
   const org = await orgByApi(page, auth, unique("Shared "));
   const secret = await projectByApi(page, auth, org, "secret");
   await openLive(page, auth, org);
   const name = unique("Org wide ");
   const id = await saveDashboard(page, name);
-  await fileMenu(page, "Start an investigation session");
-  await expect(page).toHaveURL(/\/app\/profiler\/sessions\/\d+\?/u);
+  await saveSession(page);
+  await expect(page).toHaveURL(/\/app\/dashboards\/sessions\/\d+$/u);
   const session = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
 
   // A dashboard only people with access to the secret project may see.
@@ -189,12 +164,12 @@ test("a shared dashboard or session is refused outside the org and view only for
 
   const stranger = await someoneElse(browser, auth);
   try {
-    for (const path of [`dashboards/${id}`, `dashboards/${hiddenId}`]) {
-      await stranger.page.goto(`${auth.origin}/app/profiler/${path}`);
-      await expect(stranger.page.getByText("No such dashboard")).toBeVisible();
+    for (const path of [id, hiddenId]) {
+      await stranger.page.goto(`${auth.origin}/app/dashboards/${path}`);
+      await expect(stranger.page.getByText("Cannot open dashboard")).toBeVisible();
     }
-    await stranger.page.goto(`${auth.origin}/app/profiler/sessions/${session}`);
-    await expect(stranger.page.getByText("No such session")).toBeVisible();
+    await stranger.page.goto(`${auth.origin}/app/dashboards/sessions/${session}`);
+    await expect(stranger.page.getByText("Cannot open dashboard")).toBeVisible();
     await expectAccessible(stranger.page);
   } finally {
     await stranger.close();
@@ -208,20 +183,15 @@ test("a shared dashboard or session is refused outside the org and view only for
   const member = await someoneElse(browser, auth);
   try {
     await join(page, member.page, auth, org, member.who.username);
-    await member.page.setViewportSize(VIEWPORTS.desktop);
-    await member.page.goto(`${auth.origin}/app/profiler/dashboards/${id}`);
-    await expect(member.page.locator("[data-saved=dashboard]")).toContainText("View only");
-    await member.page.getByRole("button", { name: "File", exact: true }).click();
-    await expect(member.page.getByRole("menuitem")).toHaveText([
-      "Copy link",
-      "Save as a new dashboard…",
-      "Start an investigation session",
-    ]);
-    await member.page.keyboard.press("Escape");
+    await member.page.goto(`${auth.origin}/app/dashboards/${id}`);
+    await expect(member.page.locator("h1")).toHaveText(name);
+    await expect(
+      member.page.getByRole("button", { name: /^Save dashboard|^Delete…/u }),
+    ).toHaveCount(0);
 
-    await member.page.goto(`${auth.origin}/app/profiler/dashboards/${hiddenId}`);
-    await expect(member.page.getByText("No such dashboard")).toBeVisible();
-    await member.page.goto(`${auth.origin}/app/profiler?owner=${org}`);
+    await member.page.goto(`${auth.origin}/app/dashboards/${hiddenId}`);
+    await expect(member.page.getByText("Cannot open dashboard")).toBeVisible();
+    await member.page.goto(`${auth.origin}/app/dashboards?owner=${org}`);
     const list = member.page.getByRole("list", { name: "Dashboards" });
     await expect(list.getByRole("link", { name })).toBeVisible();
     await expect(list.getByRole("link", { name: hidden })).toHaveCount(0);
@@ -235,27 +205,15 @@ test("pinning a session shows its size first, and it unpins from the session and
   page,
   auth,
 }) => {
+  test.setTimeout(60_000);
   const fleet = await recordingFleet(page, auth);
   try {
-    await page.setViewportSize(VIEWPORTS.desktop);
-    await page.goto(`${auth.origin}/app/profiler/live?org=${fleet.org}&range=15m&refresh=5s`);
-    const machines = page.getByRole("list", { name: "Machines, furthest from the median first" });
-    await expect(
-      machines.getByRole("button", { name: new RegExp(fleet.hostname, "u") }),
-    ).toBeVisible({ timeout: 30_000 });
-    // The session's filter picker reads what the session holds, past retention too.
-    const asked = page.waitForRequest(
-      (request) =>
-        request.url().endsWith("/api/query/dimensions") &&
-        typeof (request.postDataJSON() as { session_id?: unknown }).session_id === "number",
-    );
-    await fileMenu(page, "Start an investigation session");
-    await expect(page).toHaveURL(/\/app\/profiler\/sessions\/\d+\?/u);
+    await openLive(page, auth, fleet.org);
+    await page.getByLabel(/Live ·/u).check();
+    await expect(page.getByRole("listbox").first()).toBeVisible({ timeout: 30000 });
+    await saveSession(page);
+    await expect(page).toHaveURL(/\/app\/dashboards\/sessions\/\d+$/u);
     const id = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
-    // The session freezes the window it was started on.
-    await expect(page).toHaveURL(/[?&]range=\d+-\d+(&|$)/u);
-
-    await asked;
 
     // Enter in the name field while the estimate loads must not pin.
     let release = () => {};
@@ -283,20 +241,16 @@ test("pinning a session shows its size first, and it unpins from the session and
     await expectAccessible(page);
     const name = unique("Incident ");
     await dialog.getByLabel("Name").fill(name);
-    await dialog.getByRole("button", { name: /^Pin session \([\d.]+ [KMG]?B\)$/u }).click();
+    await dialog.getByRole("button", { name: /^Pin session \(/u }).click();
     const badge = page.locator("[data-saved=session] [data-pinned]");
     await expect(badge).toHaveText(/^Pinned · [\d.]+ [KMG]?B$/u);
     await expect(page.locator("[data-saved=session]")).toContainText(name);
     expect(kept).toHaveLength(1);
-    // The File menu follows the pin.
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await expect(page.getByRole("menuitem", { name: "Unpin session" })).toBeVisible();
-    await page.keyboard.press("Escape");
 
-    await page.goto(`${auth.origin}/app/profiler?owner=${fleet.org}`);
+    await page.goto(`${auth.origin}/app/dashboards?owner=${fleet.org}`);
     const pinned = page.getByRole("list", { name: "Pinned sessions" });
     await pinned.getByRole("link", { name }).click();
-    await expect(page).toHaveURL(new RegExp(`/sessions/${id}\\?`, "u"));
+    await expect(page).toHaveURL(new RegExp(`/sessions/${id}$`, "u"));
     await page.locator("[data-saved=session]").getByRole("button", { name: "Unpin" }).click();
     await expect(badge).toHaveCount(0);
     await expect(
@@ -328,8 +282,8 @@ test("a session nobody kept can be kept from the storage tab", async ({ page, au
   await signedIn(page, auth);
   const org = await orgByApi(page, auth, unique("Keep "));
   await openLive(page, auth, org);
-  await fileMenu(page, "Start an investigation session");
-  await expect(page).toHaveURL(/\/app\/profiler\/sessions\/\d+\?/u);
+  await saveSession(page);
+  await expect(page).toHaveURL(/\/app\/dashboards\/sessions\/\d+$/u);
   const id = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
   await page.goto(`${auth.origin}/app/orgs/${org}/data/storage`);
   const row = page

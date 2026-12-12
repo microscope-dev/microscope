@@ -7,6 +7,7 @@ mod frame;
 mod hub;
 mod processes;
 pub mod remote;
+mod runs;
 mod target;
 mod views;
 
@@ -47,6 +48,7 @@ Common forms:
   microscope web -p PID                 attach to a running process
   microscope web CORE [PROGRAM]         inspect a core dump
   microscope web A.usprof [B.usprof]    explore a capture, or compare two
+  microscope web --run DIR [--dashboard BOARD.json]  explore local telemetry
 
 Put -- before PROGRAM when its name starts with a dash.")]
 pub struct WebArgs {
@@ -58,6 +60,14 @@ pub struct WebArgs {
         allow_hyphen_values = true
     )]
     target: Vec<OsString>,
+
+    /// Explore an active or completed local `microscope run` directory.
+    #[arg(long, value_name = "DIR", conflicts_with = "views")]
+    run: Option<PathBuf>,
+
+    /// Open this dashboard JSON with --run.
+    #[arg(long, value_name = "FILE")]
+    dashboard: Option<PathBuf>,
 
     /// Attach to the running process PID.
     #[arg(short = 'p', long = "pid", value_name = "PID")]
@@ -95,6 +105,7 @@ pub struct WebArgs {
 }
 
 struct App {
+    shutdown: tokio::sync::watch::Receiver<()>,
     hub: Hub,
     tokens: Tokens,
     origins: Origins,
@@ -129,6 +140,8 @@ fn text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 pub async fn run(args: &WebArgs) -> Result<()> {
     let terminated = crate::dap::termination()?;
     let target = Target::detect(target::Given {
+        run: args.run.clone(),
+        dashboard: args.dashboard.clone(),
         target: args.target.clone(),
         pid: args.pid,
         cwd: args.cwd.clone(),
@@ -166,7 +179,9 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     }
 
     let root = std::env::current_dir().context("the working directory")?;
+    let (stop, shutdown) = tokio::sync::watch::channel(());
     let app = Arc::new(App {
+        shutdown,
         hub: hub.clone(),
         tokens,
         origins,
@@ -176,16 +191,21 @@ pub async fn run(args: &WebArgs) -> Result<()> {
         root,
     });
 
-    let router = Router::new()
+    let router = if matches!(app.target, Target::Run { .. }) {
+        runs::routes()
+    } else {
+        Router::new()
+            .route("/api/ws", get(socket))
+            .route("/api/captures/{index}", get(capture))
+            .route("/api/captures/{index}/upload", post(upload))
+            .route("/api/source/{*path}", get(source))
+            .route("/api/processes", get(list_processes))
+    };
+    let router = router
+        .route("/visualizer-frame", get(visualizer_frame))
         .route("/api/local", get(local))
         .route("/api/features", get(local_features))
         .route("/api/users/me", get(local_account))
-        .route("/api/ws", get(socket))
-        .route("/api/captures/{index}", get(capture))
-        .route("/api/captures/{index}/upload", post(upload))
-        .route("/api/source/{*path}", get(source))
-        .route("/api/processes", get(list_processes))
-        .route("/visualizer-frame", get(visualizer_frame))
         .fallback(page)
         .with_state(app);
 
@@ -198,6 +218,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             terminated.await;
+            drop(stop);
             hub.shutdown().await;
         })
         .await
@@ -226,7 +247,7 @@ fn utf8(text: &std::ffi::OsStr, what: &str) -> Result<String> {
 /// The DAP request that loads the target, if it is something to debug.
 fn load_request(target: &Target) -> Result<Option<(&'static str, Value)>> {
     Ok(match target {
-        Target::Launcher | Target::Captures(_) => None,
+        Target::Launcher | Target::Captures(_) | Target::Run { .. } => None,
         Target::Launch(launch) => {
             let mut environment = serde_json::Map::new();
             for (name, value) in &launch.environment {

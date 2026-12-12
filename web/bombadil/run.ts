@@ -13,6 +13,7 @@ import * as path from "node:path";
 import { createInterface } from "node:readline";
 
 import { fromServices, toServices } from "../dev-cookies.ts";
+import { serveFrame } from "../e2e/frame.ts";
 import { seedCloud } from "./seed.ts";
 
 const webDir = path.join(import.meta.dirname, "..");
@@ -24,7 +25,7 @@ const servicesBinary =
   process.env.MICROSCOPE_SERVICES_BINARY ??
   path.join(root, "..", "services", "target", "debug", "microscope-services");
 
-type Target = "profiler" | "debugger" | "cloud";
+type Target = "dashboards" | "debugger" | "cloud";
 
 interface Options {
   target: Target;
@@ -37,7 +38,7 @@ interface Options {
 
 function parseArgs(argv: readonly string[]): Options {
   const opts: Options = {
-    target: "profiler",
+    target: "dashboards",
     timeLimit: "60s",
     outputPath: null,
     exitOnViolation: false,
@@ -48,8 +49,10 @@ function parseArgs(argv: readonly string[]): Options {
     const arg = argv[i];
     if (arg === "--target") {
       const val = argv[++i];
-      if (val !== "profiler" && val !== "debugger" && val !== "cloud") {
-        throw new Error(`--target must be "profiler", "debugger", or "cloud", got ${String(val)}`);
+      if (val !== "dashboards" && val !== "debugger" && val !== "cloud") {
+        throw new Error(
+          `--target must be "dashboards", "debugger", or "cloud", got ${String(val)}`,
+        );
       }
       opts.target = val;
     } else if (arg === "--time-limit") {
@@ -92,11 +95,11 @@ interface RunningTarget {
 }
 
 async function startLocalApp(
-  target: "profiler" | "debugger",
+  target: "dashboards" | "debugger",
   allRoutes: boolean,
 ): Promise<RunningTarget> {
   const args =
-    target === "profiler"
+    target === "dashboards"
       ? [path.join(webDir, "test", "fixtures", "captures", "shop-head.usprof")]
       : ["--stop-at-entry", path.join(root, "build", "test-programs", "spin")];
 
@@ -236,6 +239,12 @@ async function startCloudApp(): Promise<RunningTarget> {
     const isApp = url.pathname === "/app" || url.pathname.startsWith("/app/");
     const file = isApp ? "/index.html" : path.posix.normalize(url.pathname);
     try {
+      if (file === "/visualizer-frame.bin") {
+        res.writeHead(404);
+        res.end();
+        return;
+      }
+      if (file === "/visualizer-frame") return await serveFrame(res, builtWeb);
       const body = await readFile(path.join(builtWeb, file));
       res.writeHead(200, { "Content-Type": MIME[path.extname(file)] ?? "text/html" });
       res.end(body);

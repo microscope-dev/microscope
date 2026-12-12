@@ -29,7 +29,7 @@ check *args:
         if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
             (cd web && pnpm install --frozen-lockfile --silent)
         fi
-        if [[ ! -f web/generated/microscope.wasm ]] || [[ -n "$(find crates/microscope-data/src crates/microscope-wasm/src -newer web/generated/microscope.wasm -print -quit 2>/dev/null)" ]]; then
+        if [[ ! -f web/generated/microscope.wasm ]] || [[ -n "$(find crates/microscope-data/src crates/microscope-sql/src crates/microscope-wasm/src -newer web/generated/microscope.wasm -print -quit 2>/dev/null)" ]]; then
             {{just_executable()}} wasm-dev
         fi
         web/node_modules/.bin/oxlint {{ js_files }}
@@ -164,6 +164,8 @@ test *ARGS:
     if (( needs_fixtures )); then
         {{just_executable()}} cache-warm
     fi
+    # Free-threaded fixtures need their own ABI, not the shell Python's sysconfig.
+    unset _PYTHON_SYSCONFIGDATA_NAME
     ulimit -c 0
     test_threads="$(nproc)"
     if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
@@ -613,6 +615,14 @@ docs-dev: docs-deps
 [private]
 web-dev HOST="0.0.0.0": web-deps wasm-dev
     cd web && ./node_modules/.bin/vite --host "$1"
+
+# Run a real checkout through the dev agent and open a hot-reloading dashboard. Start services' dependencies with `just up` first.
+[group('web')]
+[script("bash", "-euo", "pipefail")]
+checkout ADDRESS="127.0.0.1:7329": web-deps wasm-dev
+    scripts/hermetic.sh cargo build --quiet --profile test --bin microscope
+    just --working-directory ../services --justfile ../services/justfile build
+    exec scripts/hermetic.sh python3 -u scripts/checkout-hosted.py --serve "$1"
 
 [private]
 web-preview HOST="0.0.0.0": web-build

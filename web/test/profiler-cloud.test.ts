@@ -48,8 +48,8 @@ describe("cloud captures", () => {
   });
 
   test("link an upload to its capture page", () => {
-    expect(captureLink({ url: "https://m.dev/app/profiler/sessions/3", captureId: 9 })).toBe(
-      "https://m.dev/app/profiler/captures/9",
+    expect(captureLink({ url: "https://m.dev/app/dashboards/sessions/3", captureId: 9 })).toBe(
+      "https://m.dev/app/dashboards/captures/9",
     );
   });
 

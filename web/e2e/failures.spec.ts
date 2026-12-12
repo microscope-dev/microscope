@@ -6,7 +6,6 @@ import type { Page } from "@playwright/test";
 import { watchErrors } from "./health";
 import {
   capture,
-  drop,
   expect,
   expectAccessible,
   expectNoHorizontalOverflow,
@@ -20,7 +19,7 @@ const fixture = (name: string) => path.join(root, "build", "test-programs", name
 const HEAD = capture("shop-head.usprof");
 
 const status = (page: Page) => page.locator("main output").first();
-const scope = (page: Page) => page.getByRole("group", { name: "Capture scope" });
+const profile = (page: Page) => page.getByRole("region", { name: "Inclusive CPU" });
 
 test.describe("failure modes", () => {
   test("a debugger socket the server drops mid-session reconnects and steps on", async ({
@@ -104,7 +103,7 @@ test.describe("failure modes", () => {
   test("captures damaged in different ways each say what is wrong", async ({ page, local }) => {
     const errors = await watchErrors(page);
     await page.goto(local.control);
-    await page.goto(`${local.origin}/app/profiler/local`);
+    await page.goto(`${local.origin}/app/dashboards/local`);
     const whole = await readFile(HEAD);
 
     const versioned = Buffer.from(whole);
@@ -122,20 +121,21 @@ test.describe("failure modes", () => {
       ["garbage.usprof", garbage, /the capture holds no complete chunk/u],
     ];
     for (const [name, bytes, why] of cases) {
-      await drop(page, [{ name, bytes }]);
-      const alert = page.getByRole("alert");
-      await expect(alert).toContainText(`Could not open ${name}`);
+      await page
+        .getByLabel("Open captures")
+        .setInputFiles({ name, mimeType: "application/octet-stream", buffer: Buffer.from(bytes) });
+      const alert = profile(page).getByRole("alert");
       await expect(alert).toContainText(why);
     }
     await expectAccessible(page);
 
-    await drop(page, [{ name: "shop-head.usprof", bytes: whole }]);
-    await expect(scope(page)).toContainText("shop-head.usprof");
+    await page.getByLabel("Open captures").setInputFiles(HEAD);
+    await expect(profile(page).getByRole("listbox")).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
     expect(errors()).toEqual([]);
   });
 
-  test("a slow network shows the capture opening, then the workspace, at any width", async ({
+  test("a slow network shows the capture opening, then the dashboard, at any width", async ({
     page,
   }) => {
     const errors = await watchErrors(page);
@@ -152,12 +152,12 @@ test.describe("failure modes", () => {
       for (const viewport of [VIEWPORTS.phone, VIEWPORTS.desktop]) {
         await page.setViewportSize(viewport);
         await page.goto(app.control);
-        await expect(page.getByText("Opening shop-head.usprof…")).toBeVisible();
+        await expect(profile(page).getByText("Reading…")).toBeVisible();
         await expectNoHorizontalOverflow(page);
       }
       await expectAccessible(page);
       release();
-      await expect(scope(page)).toContainText("shop-head.usprof");
+      await expect(profile(page).getByRole("listbox")).toBeVisible();
       await expectNoHorizontalOverflow(page);
       expect(errors()).toEqual([]);
     } finally {
@@ -175,9 +175,9 @@ test.describe("failure modes", () => {
     await expect(failed).toContainText("This page did not load");
     await expectAccessible(page);
     // Another page clears it.
-    await page.getByRole("link", { name: "Profiler" }).first().click();
+    await page.getByRole("link", { name: "Dashboards" }).first().click();
     await expect(failed).toHaveCount(0);
-    await expect(page).toHaveURL(/\/app\/profiler/u);
+    await expect(page).toHaveURL(/\/app\/dashboards/u);
     await page.goto(`${local.origin}/app/debug/s/local`);
     await expect(failed).toContainText("This page did not load");
 

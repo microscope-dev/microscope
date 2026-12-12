@@ -91,7 +91,7 @@ export function buildCanvas(picture: Picture, tip: Tip, onSelect?: OnSelect): HT
   }
   const colors = chartColors();
   const page: Page = { ink: colors.ink, sans: colors.font, mono: colors.mono };
-  const hits: Hit[] = [];
+  const hits: Hit[] | null = picture.bands ? null : [];
   pen.scale(canvas.width / picture.width, canvas.height / picture.height);
   const root: Inherited = {
     fill: page.ink,
@@ -104,6 +104,10 @@ export function buildCanvas(picture: Picture, tip: Tip, onSelect?: OnSelect): HT
   };
   for (const shape of picture.shapes) {
     paint(pen, shape, root, page, hits);
+  }
+
+  if (hits === null) {
+    return canvas;
   }
 
   const find = (event: MouseEvent): { hit: Hit; x: number; y: number } | null => {
@@ -200,7 +204,7 @@ function paint(
   shape: Shape,
   inherited: Inherited,
   page: Page,
-  hits: Hit[],
+  hits: Hit[] | null,
 ): void {
   const own: Inherited = {
     fill: shape.fill ?? inherited.fill,
@@ -232,7 +236,7 @@ function paint(
   const fill = lined || own.fill === "none" ? null : own.fill;
   const stroke = lined ? (shape.stroke ?? page.ink) : own.stroke;
   const stroked = stroke !== undefined && stroke !== "none" ? stroke : null;
-  const hittable = own.title !== undefined || own.select !== undefined;
+  const hittable = hits !== null && (own.title !== undefined || own.select !== undefined);
 
   let path: Path2D | null = null;
   let box: Hit["box"] = null;

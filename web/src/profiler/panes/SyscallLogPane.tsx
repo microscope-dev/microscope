@@ -73,8 +73,8 @@ export function SyscallLogPane(props: { session: Session }) {
     () => ({ ...session.syscalls(), offset: 0, limit: LIMIT }),
     (params) =>
       session
-        .shown()
-        .capture.source.query<LogAnswer>("syscallLog", params)
+        .captureFor(params)
+        .source.query<LogAnswer>("syscallLog", params)
         .then((answer) => answer.value),
   );
 
@@ -98,14 +98,13 @@ export function SyscallLogPane(props: { session: Session }) {
               rows={answer().lines}
               columns={COLUMNS}
               exportName="syscall-log"
-              onActivate={(row) => row.call && session.set({ ev: String(row.event) })}
+              onActivate={(row) => row.call && session.set({ event: row.event })}
             />
           </>
         )}
       </Answered>
-      {/* An object, since event 0 is falsy and would never show. */}
-      <Show when={/^\d+$/u.test(session.query().ev) ? { event: Number(session.query().ev) } : null}>
-        {(open) => <CallDetail session={session} event={open().event} />}
+      <Show when={session.query().event !== null}>
+        <CallDetail session={session} event={session.query().event ?? 0} />
       </Show>
     </div>
   );
@@ -117,15 +116,15 @@ function CallDetail(props: { session: Session; event: number }) {
     () => ({ profile: session.shown().capture.id, event: props.event }),
     (params) =>
       session
-        .shown()
-        .capture.source.query<CallAnswer>("syscallCall", params)
+        .captureFor(params)
+        .source.query<CallAnswer>("syscallCall", params)
         .then((answer) => answer.value),
   );
   return (
     <section class={styles.sandwich} aria-label={`Syscall ${props.event}`}>
       <header class={styles.sandwichHead}>
         <h2 class={styles.sandwichTitle}>Call {props.event}</h2>
-        <Button variant="ghost" onClick={() => session.set({ ev: "" })}>
+        <Button variant="ghost" onClick={() => session.set({ event: null })}>
           Close
         </Button>
       </header>
@@ -152,7 +151,7 @@ function CallDetail(props: { session: Session; event: number }) {
               </div>
             </dl>
             <h3 class={styles.partTitle}>Stack</h3>
-            <ol aria-label="Stack" class={styles.stack}>
+            <ol aria-label="Stack">
               <For each={call().stack}>{(frame) => <li>{frame}</li>}</For>
             </ol>
             <Show when={call().stackEnds}>{(why) => <p class={styles.hint}>{why()}</p>}</Show>

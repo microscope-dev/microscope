@@ -9,6 +9,7 @@
   const { apply, deleteProperty, ownKeys } = Reflect;
   const Failure = Error;
   const { isArray } = Array;
+  const { isFinite: finite, isInteger: integer } = Number;
   // A renderer can replace any prototype's methods, so the worker's own code calls these.
   const { then } = Promise.prototype;
   const { slice } = String.prototype;
@@ -491,7 +492,7 @@
     __proto__: null,
     ...Object.fromEntries(
       (
-        "type width height shapes caption x y radius r x1 y1 x2 y2 points d text size weight " +
+        "type width height shapes caption bands x y radius r x1 y1 x2 y2 points d text size weight " +
         "family anchor baseline scale rotate pixels columns rows rendered smooth " +
         "fill stroke strokeWidth opacity dash title select"
       )
@@ -539,7 +540,7 @@
    * thread just to arrive, and a getter could hand structured clone something other than what
    * was checked. Only the copy leaves the worker; its images move rather than copy.
    */
-  function sanitize(value) {
+  function sanitize(value, rowCount) {
     const totals = { __proto__: null, shapes: 0, points: 0, pixels: 0, characters: 0 };
     const images = [];
     const moved = new Collection();
@@ -631,6 +632,73 @@
       return item;
     };
 
+    const bands = (items, width, height) => {
+      const length = isArray(items) ? items.length : null;
+      if (
+        !integer(length) ||
+        length < 0 ||
+        length > MOST_SHAPES ||
+        !finite(width) ||
+        !finite(height)
+      ) {
+        refuse("invalid bands");
+      }
+      const copy = [];
+      let bottom = 0;
+      let count = 0;
+      for (let i = 0; i < length; i++) {
+        const band = items[i];
+        if (!band || typeof band !== "object" || isArray(band) || keys(band).length !== 3) {
+          refuse("invalid band");
+        }
+        const { top, end, spans } = band;
+        const size = isArray(spans) ? spans.length : null;
+        if (
+          !finite(top) ||
+          !finite(end) ||
+          top < bottom ||
+          top >= end ||
+          end > height ||
+          !integer(size) ||
+          size < 1
+        ) {
+          refuse("invalid band");
+        }
+        bottom = end;
+        count += size;
+        if (count > MOST_SHAPES) {
+          refuse(`more than ${MOST_SHAPES} spans`);
+        }
+        const line = [];
+        let edge = 0;
+        for (let j = 0; j < size; j++) {
+          const span = spans[j];
+          if (!isArray(span) || span.length !== 3) {
+            refuse("expected a span [left, right, row]");
+          }
+          const left = span[0];
+          const right = span[1];
+          const row = span[2];
+          if (
+            !finite(left) ||
+            !finite(right) ||
+            left < edge ||
+            left >= right ||
+            right > width ||
+            !integer(row) ||
+            row < 0 ||
+            row >= rowCount
+          ) {
+            refuse("invalid span");
+          }
+          edge = right;
+          put(line, j, [left, right, row]);
+        }
+        put(copy, i, { __proto__: null, top, end, spans: line });
+      }
+      return copy;
+    };
+
     let object = null;
     const list = (item, within, depth) => {
       if (!isArray(item)) {
@@ -678,6 +746,12 @@
           continue;
         }
         switch (name) {
+          case "bands":
+            if (depth !== 0) {
+              refuse("only a picture can have bands");
+            }
+            copy[name] = bands(found, read.width, read.height);
+            break;
           case "shapes":
             copy[name] = list(found, inner, depth + 1);
             break;
@@ -711,7 +785,9 @@
       return;
     }
     let picture;
+    let rowCount;
     try {
+      rowCount = isArray(input?.rows) ? input.rows.length : 0;
       picture = await drawer(input, given(context));
     } catch (error) {
       post({ type: "error", id, error: failure(error, file) });
@@ -719,7 +795,7 @@
     }
     let sent;
     try {
-      sent = sanitize(picture);
+      sent = sanitize(picture, rowCount);
     } catch (error) {
       const message = error === REFUSE ? refusal : failure(error, file).message;
       post({ type: "error", id, error: { message, file, line: null, column: null } });

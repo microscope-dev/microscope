@@ -4,6 +4,7 @@
  * again, so nothing is lost across a reconnect.
  */
 import { isRecord } from "../api";
+import { fleetBody } from "./body";
 import { answerOf, type Answers, type QueryKind } from "./model";
 import { SseParser } from "./sse";
 
@@ -205,7 +206,7 @@ async function connect(
     const response = await options.fetch("/api/query/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify(body),
+      body: fleetBody(body),
       credentials: "same-origin",
       signal: own.signal,
     });

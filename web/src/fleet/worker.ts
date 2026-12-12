@@ -4,6 +4,7 @@
  * live stream, so the page only ever receives typed arrays it can draw.
  */
 import { ApiError, failure, NO_ANSWER } from "../api";
+import { fleetBody } from "./body";
 import { COLUMNS_TYPE, decodeColumns } from "./columns";
 import { answerOf, buffersOf, COLUMNAR, QUERY_PATH, type QueryKind } from "./model";
 import type { Failure, FromWorker, ToWorker } from "./protocol";
@@ -32,7 +33,7 @@ async function post(path: string, body: unknown, accept: string, signal: AbortSi
     response = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: accept },
-      body: JSON.stringify(body),
+      body: fleetBody(body),
       credentials: "same-origin",
       signal,
     });

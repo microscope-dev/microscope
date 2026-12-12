@@ -11,10 +11,7 @@ use std::{
 use anyhow::Result;
 use clap::Args;
 use microscope_agent::telemetry::normalizer::unix_now_ns;
-use microscope_sql::{
-    CATALOG_QUERIES, Severity, TableName,
-    catalog::{FUNCTIONS, TABLES},
-};
+use microscope_sql::{Severity, TableName, catalog};
 use serde::Serialize;
 
 use super::uds_server::SCHEMA_VERSION;
@@ -77,6 +74,14 @@ pub struct SqlArgs {
     /// Microscope SQL query string, or `-` to read from stdin.
     #[arg(value_name = "QUERY|-")]
     pub query: String,
+
+    /// Restrict input rows before aggregation.
+    #[arg(long)]
+    pub service: Option<String>,
+
+    /// Restrict input rows to this environment.
+    #[arg(long)]
+    pub environment: Option<String>,
 
     #[command(flatten)]
     pub target: QueryTargetArgs,
@@ -222,6 +227,23 @@ pub fn run_sql(args: &SqlArgs) -> ExitCode {
     if sql.trim().is_empty() {
         eprintln!("error: SQL query is empty");
         return ExitCode::from(EXIT_USAGE);
+    }
+    if args.service.is_some() || args.environment.is_some() {
+        let mut query = match microscope_sql::parse(&sql) {
+            Ok(query) => query,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        };
+        query.narrow(
+            args.service.as_deref(),
+            args.environment.as_deref(),
+            None,
+            None,
+            None,
+        );
+        return run_single_sql(&microscope_sql::format_query(&query), &args.target);
     }
     run_single_sql(&sql, &args.target)
 }
@@ -832,52 +854,42 @@ fn render_trace_text<W: Write>(view: &TraceViewOutput, out: &mut W) -> Result<()
 }
 
 /// Structured output for `microscope schema` (`schemas/schema-output.schema.json`).
-#[derive(Debug, Serialize)]
-pub struct SchemaOutput {
-    pub schema_version: u32,
-    pub tables: Vec<SchemaTableJson>,
-    pub functions: Vec<SchemaFunctionJson>,
-    pub examples: Vec<SchemaExampleJson>,
-    pub live_attributes: Vec<BTreeMap<String, serde_json::Value>>,
+pub type SchemaOutput = catalog::SchemaOutput<BTreeMap<String, serde_json::Value>>;
+
+pub(crate) fn schema_output(
+    filter_table: Option<TableName>,
+    attributes: Option<&ExecutedQuery>,
+) -> SchemaOutput {
+    catalog::schema_output(
+        filter_table,
+        attributes
+            .map(|res| {
+                res.rows
+                    .iter()
+                    .map(|r| row_to_object(&res.columns, r))
+                    .collect()
+            })
+            .unwrap_or_default(),
+    )
 }
 
-#[derive(Debug, Serialize)]
-pub struct SchemaTableJson {
-    pub name: String,
-    pub summary: String,
-    pub has_ts: bool,
-    pub columns: Vec<SchemaColumnJson>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SchemaColumnJson {
-    pub name: String,
-    #[serde(rename = "type")]
-    pub ty: String,
-    pub raw_only: bool,
-    pub description: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SchemaFunctionJson {
-    pub name: String,
-    pub is_aggregate: bool,
-    pub signature: String,
-    pub description: String,
-}
-
-#[derive(Debug, Serialize)]
-pub struct SchemaExampleJson {
-    pub id: u8,
-    pub title: String,
-    pub sql: String,
+pub(crate) fn attributes_sql(filter_table: Option<TableName>) -> String {
+    match filter_table {
+        Some(TableName::Logs | TableName::Spans | TableName::Metrics | TableName::Histograms) => {
+            let sig = filter_table.map_or("logs", TableName::as_str);
+            format!(
+                "SELECT signal, scope, key, count, examples FROM attributes WHERE signal = {} ORDER BY count DESC LIMIT 30",
+                sql_quote(sig)
+            )
+        }
+        _ => "SELECT signal, scope, key, count, examples FROM attributes ORDER BY count DESC LIMIT 30".to_owned(),
+    }
 }
 
 /// Runs `microscope schema [TABLE]`.
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn run_schema(args: &SchemaArgs) -> ExitCode {
-    let filter_table: Option<TableName> = match &args.table {
+    let filter_table = match &args.table {
         Some(t) => {
             if let Some(tn) = TableName::parse(t) {
                 Some(tn)
@@ -890,58 +902,7 @@ pub fn run_schema(args: &SchemaArgs) -> ExitCode {
         }
         None => None,
     };
-
-    let tables: Vec<SchemaTableJson> = TABLES
-        .iter()
-        .filter(|t| filter_table.is_none_or(|ft| t.name == ft))
-        .map(|t| SchemaTableJson {
-            name: t.name.as_str().to_owned(),
-            summary: t.summary.to_owned(),
-            has_ts: t.has_ts,
-            columns: t
-                .columns
-                .iter()
-                .map(|c| SchemaColumnJson {
-                    name: c.name.to_owned(),
-                    ty: c.ty.as_str().to_owned(),
-                    raw_only: c.raw_only,
-                    description: c.description.to_owned(),
-                })
-                .collect(),
-        })
-        .collect();
-
-    let functions: Vec<SchemaFunctionJson> = FUNCTIONS
-        .iter()
-        .map(|f| SchemaFunctionJson {
-            name: f.name.to_owned(),
-            is_aggregate: f.is_aggregate,
-            signature: f.signature.to_owned(),
-            description: f.description.to_owned(),
-        })
-        .collect();
-
-    let examples: Vec<SchemaExampleJson> = CATALOG_QUERIES
-        .iter()
-        .filter(|q| filter_table.is_none_or(|ft| q.sql.to_ascii_lowercase().contains(ft.as_str())))
-        .map(|q| SchemaExampleJson {
-            id: q.id,
-            title: q.title.to_owned(),
-            sql: q.sql.to_owned(),
-        })
-        .collect();
-
-    // Best-effort live attribute discovery if a target is available.
-    let attr_sql = match filter_table {
-        Some(TableName::Logs | TableName::Spans | TableName::Metrics | TableName::Histograms) => {
-            let sig = filter_table.map_or("logs", TableName::as_str);
-            format!(
-                "SELECT signal, scope, key, count, examples FROM attributes WHERE signal = {} ORDER BY count DESC LIMIT 30",
-                sql_quote(sig)
-            )
-        }
-        _ => "SELECT signal, scope, key, count, examples FROM attributes ORDER BY count DESC LIMIT 30".to_owned(),
-    };
+    let attr_sql = attributes_sql(filter_table);
 
     if args.target.explain {
         let now_ns = unix_now_ns();
@@ -962,27 +923,11 @@ pub fn run_schema(args: &SchemaArgs) -> ExitCode {
         return ExitCode::from(EXIT_OK);
     }
 
-    let mut live_attributes = Vec::new();
-    if let Ok(target) = resolve_query_target(&args.target) {
-        let now_ns = unix_now_ns();
-        if let Ok((from_ns, to_ns)) = resolve_time_window(&args.target, now_ns)
-            && let Ok(res) = execute_query(&target, &attr_sql, from_ns, to_ns)
-        {
-            live_attributes = res
-                .rows
-                .iter()
-                .map(|r| row_to_object(&res.columns, r))
-                .collect();
-        }
-    }
-
-    let payload = SchemaOutput {
-        schema_version: SCHEMA_VERSION,
-        tables,
-        functions,
-        examples,
-        live_attributes,
-    };
+    let attributes = resolve_query_target(&args.target).ok().and_then(|target| {
+        let (from, to) = resolve_time_window(&args.target, unix_now_ns()).ok()?;
+        execute_query(&target, &attr_sql, from, to).ok()
+    });
+    let payload = schema_output(filter_table, attributes.as_ref());
 
     let fmt = OutputFormat::resolve(args.target.format);
     let mut stdout = std::io::stdout().lock();
@@ -1004,18 +949,21 @@ pub fn run_schema(args: &SchemaArgs) -> ExitCode {
 fn render_schema_text<W: Write>(schema: &SchemaOutput, out: &mut W) -> Result<()> {
     for t in &schema.tables {
         writeln!(out, "TABLE {} — {}", t.name, t.summary)?;
-        for c in &t.columns {
+        for c in t.columns {
             let note = if c.raw_only { " [raw only]" } else { "" };
             writeln!(
                 out,
                 "  {:<18} {:<20} {}{}",
-                c.name, c.ty, c.description, note
+                c.name,
+                c.ty.as_str(),
+                c.description,
+                note
             )?;
         }
         writeln!(out)?;
     }
     writeln!(out, "FUNCTIONS:")?;
-    for f in &schema.functions {
+    for f in schema.functions {
         let kind = if f.is_aggregate { "agg" } else { "fn " };
         writeln!(out, "  [{kind}] {:<32} {}", f.signature, f.description)?;
     }

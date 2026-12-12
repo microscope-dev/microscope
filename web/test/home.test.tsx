@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { type Locator, page } from "vitest/browser";
 
 import { App } from "../src/App";
-import { profilerAt } from "../src/links";
+import { dashboardAt } from "../src/links";
 import { VISIT_DWELL_MS } from "../src/shell/Shell";
 import { expectAccessible, render } from "./render";
 
@@ -187,16 +187,16 @@ test("Home shows every org's fleet by environment, sessions, debugging, and rece
           org_name: "Acme",
           personal: false,
           name: "",
-          filter: "deployment.environment:prod",
+          filter: "environment=prod",
           visited_at: NOW - 60,
         },
         {
           kind: "dashboard",
-          id: "fleet-overview",
+          id: "service-health",
           org: 7,
           org_name: "Acme",
           personal: false,
-          name: "Fleet overview",
+          name: "Service health",
           filter: null,
           visited_at: NOW - 600,
         },
@@ -223,15 +223,17 @@ test("Home shows every org's fleet by environment, sessions, debugging, and rece
   await expect.element(envs.getByRole("listitem")).toHaveLength(3);
   await expect.element(envs.getByText("Last 24 hours: 3 enrolled")).toBeVisible();
   await expect.element(envs.getByText("No environment")).toBeVisible();
-  const prod = [{ key: "deployment.environment", value: "prod" }];
-  expect(href("Live profile of prod in Acme", fleet)).toBe(profilerAt({ org: 7, filter: prod }));
+  const prod = dashboardAt({ org: 7, environment: "prod" });
+  expect(href("Live dashboard for prod in Acme", fleet)).toBe(prod);
   expect(href("Machines in prod in Acme", fleet)).toBe("/app/machines?owner=7&env=prod");
   // Machines without an environment have no tag to filter on.
-  expect(href("Live profile of No environment in Acme", fleet)).toBe("/app/profiler/live?org=7");
-  expect(href("Profile every environment in Acme", fleet)).toBe("/app/profiler/live?org=7");
+  expect(href("Live dashboard for No environment in Acme", fleet)).toBe(
+    "/app/dashboards/live?org=7",
+  );
+  expect(href("Explore every environment in Acme", fleet)).toBe("/app/dashboards/live?org=7");
 
   // Sessions from every org, most recently opened first.
-  const sessions = page.getByRole("list", { name: "Profiling sessions" });
+  const sessions = page.getByRole("list", { name: "Investigation sessions" });
   await expect.element(sessions.getByRole("listitem")).toHaveLength(3);
   const names = sessions
     .getByRole("listitem")
@@ -241,7 +243,7 @@ test("Home shows every org's fleet by environment, sessions, debugging, and rece
   await expect.element(sessions.getByText("Expires in 3 days")).toBeVisible();
   await expect.element(sessions.getByText("Pinned")).toBeVisible();
   await expect.element(sessions.getByText("grace · Acme · opened 2 hours ago")).toBeVisible();
-  expect(href("p99 regression", sessions)).toBe("/app/profiler/sessions/1");
+  expect(href("p99 regression", sessions)).toBe("/app/dashboards/sessions/1");
 
   // A live debug session resumes; an ended one leads to its machine.
   const debug = region("Debug sessions");
@@ -251,8 +253,8 @@ test("Home shows every org's fleet by environment, sessions, debugging, and rece
   await expect.element(debug.getByText("pid 77 · checkout · ended 2 hours ago")).toBeVisible();
 
   const recent = page.getByRole("list", { name: "Recently visited" });
-  expect(href("deployment.environment = prod", recent)).toBe(profilerAt({ org: 7, filter: prod }));
-  expect(href("Fleet overview", recent)).toBe("/app/profiler/dashboards/fleet-overview?org=7");
+  expect(href("environment = prod", recent)).toBe(prod);
+  expect(href("Service health", recent)).toBe("/app/dashboards/service-health?org=7");
   expect(href("services", recent)).toBe("/app/projects/2");
   await expect.element(recent.getByText("Project · Personal · 1 day ago")).toBeVisible();
 
@@ -269,9 +271,11 @@ test("a new account's Home says what is missing and where to start", async () =>
     .toBeVisible();
   expect(href("Add a machine", fleet)).toBe("/app/machines/add");
   await expect
-    .element(region("Profiling sessions").getByText("No saved sessions yet", { exact: false }))
+    .element(region("Investigation sessions").getByText("No saved sessions yet", { exact: false }))
     .toBeVisible();
-  expect(href("Explore the live fleet", region("Profiling sessions"))).toBe("/app/profiler/live");
+  expect(href("Explore the live fleet", region("Investigation sessions"))).toBe(
+    "/app/dashboards/live",
+  );
   await expect
     .element(region("Debug sessions").getByText("You have not debugged anything", { exact: false }))
     .toBeVisible();

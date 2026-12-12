@@ -297,7 +297,7 @@ pub enum Tool {
     /// Register this host with a Microscope server.
     Agent(microscope_agent::AgentArgs),
 
-    /// Open the web UI to debug a program or explore captures.
+    /// Open the web UI to debug a program, explore captures or query a local run.
     Web(crate::web::WebArgs),
 
     /// Run a program (or collect from this host) with automatic OTLP, `StatsD`, Prometheus, and log capture.

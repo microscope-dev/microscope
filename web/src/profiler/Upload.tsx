@@ -22,8 +22,8 @@ type State =
 /** The cloud page for an uploaded capture; services links its session, beside it. */
 export function captureLink(uploaded: Pick<Uploaded, "url" | "captureId">): string {
   return uploaded.url.replace(
-    /\/profiler\/sessions\/\d+$/u,
-    `/profiler/captures/${uploaded.captureId}`,
+    /\/dashboards\/sessions\/\d+$/u,
+    `/dashboards/captures/${uploaded.captureId}`,
   );
 }
 

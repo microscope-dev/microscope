@@ -4,11 +4,11 @@ import { createContext, useContext } from "solid-js";
 import type { Visit } from "./visits";
 
 /**
- * One product under /app, such as the Profiler or Metrics. The shell reads only this: it never
+ * One product under /app, such as Dashboards or Machines. The shell reads only this: it never
  * names a product, so adding one means writing a module and listing it in products.ts.
  */
 export interface Product {
-  /** Stable name, such as "profiler". Pane workspaces and palette ids are built from it. */
+  /** Stable name, such as "dashboards". Pane workspaces and palette ids are built from it. */
   id: string;
   label: string;
   /** The URL prefix the product owns, matched by whole segments. Its nav link goes here. */

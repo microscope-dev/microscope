@@ -55,7 +55,7 @@ describe("URL query codecs", () => {
       fc.property(anyValues, (values) => {
         const search = encode(SCHEMA, values);
         // The browser hands pages back whatever it parsed out of the full URL.
-        const url = new URL(`https://microscope.dev/app/profiler${search}`);
+        const url = new URL(`https://microscope.dev/app/dashboards${search}`);
         expect(decode(SCHEMA, url.search)).toEqual(values);
       }),
     );

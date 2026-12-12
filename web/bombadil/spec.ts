@@ -103,6 +103,27 @@ const duplicateIds = extract((state) => {
 /** Duplicate DOM ids break ARIA aria-controls/aria-labelledby and focus management. */
 export const noDuplicateIds = always(() => duplicateIds.current.length === 0);
 
+/** Redrawing a dashboard must not leave keyboard focus pointing at a missing row. */
+const validPictureFocus = extract((state) => {
+  for (const box of state.document.querySelectorAll(
+    '[role="listbox"][aria-activedescendant^="picture-option-"]',
+  )) {
+    const row = box.querySelector('[role="option"]');
+    if (!row) return false;
+    const position = Number(row.getAttribute("aria-posinset"));
+    const count = Number(row.getAttribute("aria-setsize"));
+    if (
+      box.getAttribute("aria-activedescendant") !== row.id ||
+      !(position >= 1 && position <= count)
+    ) {
+      return false;
+    }
+  }
+  return true;
+});
+
+export const pictureFocusInBounds = always(() => validPictureFocus.current);
+
 const busyCount = extract((state) => state.document.querySelectorAll('[aria-busy="true"]').length);
 
 /** Loading indicators and busy panes must settle within 5 seconds. */
@@ -270,8 +291,8 @@ const viewportResizes = actions(() => [
   { SetViewport: { width: 1440, height: 900 } },
 ]);
 
-/** Escape, Tab, Enter, arrow keys, and debugger F5/F10/F11. */
-const KEY_CODES = [27, 9, 13, 37, 38, 39, 40, 116, 121, 122] as const;
+/** Escape, Tab, Enter, End, Home, arrow keys, and debugger F5/F10/F11. */
+const KEY_CODES = [27, 9, 13, 35, 36, 37, 38, 39, 40, 116, 121, 122] as const;
 
 const keyboardActions = actions(() => KEY_CODES.map((code) => ({ PressKey: { code } })));
 

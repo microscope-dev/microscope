@@ -2,7 +2,7 @@ import { useLocation, useNavigate, useParams } from "@solidjs/router";
 import type { JSX } from "@solidjs/web";
 import { createContext, createEffect, Loading, Show, useContext } from "solid-js";
 
-import { profilerAt } from "../links";
+import { dashboardAt } from "../links";
 import type { Project } from "../orgs/api";
 import { NotFound } from "../pages/Placeholder";
 import { Button } from "../ui/Button";
@@ -102,11 +102,6 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
           tab(`${base()}/symbols`, "Symbols"),
           tab(`${base()}/settings`, "Settings"),
         ];
-        const profilerHref = () =>
-          profilerAt({
-            filter: [{ key: "microscope.project", value: proj().name }],
-            ...(orgId() === 0 ? {} : { org: orgId() }),
-          });
         const view: ProjectView = {
           project: proj,
           owner,
@@ -121,8 +116,11 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
               title={proj().name}
               actions={
                 <>
-                  <a href={profilerHref()} class={styles.primaryLink}>
-                    Open in Profiler
+                  <a
+                    href={dashboardAt({ org: orgId(), project: proj().id })}
+                    class={styles.primaryLink}
+                  >
+                    Open in Dashboards
                   </a>
                   <a href="/app/debug/start" class={styles.secondaryLink}>
                     Debug

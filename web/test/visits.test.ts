@@ -7,15 +7,14 @@ import {
   debugSession,
   machinePage,
   machinesAt,
-  profilerAt,
-  profilerCapture,
-  profilerDashboard,
-  profilerSession,
+  dashboardAt,
+  capturePage,
+  dashboardPage,
+  sessionPage,
   projectPage,
 } from "../src/links";
 import { createProducts } from "../src/product";
 import { PRODUCTS } from "../src/products";
-import { filters } from "../src/url";
 import type { Visit } from "../src/visits";
 
 const products = createProducts(PRODUCTS);
@@ -28,27 +27,19 @@ const visitAt = (href: string): Visit | null => {
 
 describe("which pages are visits", () => {
   test.each<[string, Visit]>([
-    [profilerSession(12), { kind: "session", id: 12 }],
-    [profilerCapture(3), { kind: "capture", id: 3 }],
+    [sessionPage(12), { kind: "session", id: 12 }],
+    [capturePage(3), { kind: "capture", id: 3 }],
     [machinePage(40), { kind: "machine", id: 40 }],
     [projectPage(5), { kind: "project", id: 5 }],
     ["/app/projects/5/collection", { kind: "project", id: 5 }],
     ["/app/projects/5/settings/", { kind: "project", id: 5 }],
-    [profilerDashboard("9", 7), { kind: "dashboard", id: "9", org: null }],
-    [profilerDashboard("fleet-overview", 7), { kind: "dashboard", id: "fleet-overview", org: 7 }],
+    [dashboardPage("9", 7), { kind: "dashboard", id: "9", org: null }],
+    [dashboardPage("service-health", 7), { kind: "dashboard", id: "service-health", org: 7 }],
+    [dashboardPage("service-health", null), { kind: "dashboard", id: "service-health", org: null }],
+    [dashboardAt(), { kind: "live", org: null, filter: "" }],
     [
-      profilerDashboard("fleet-overview", null),
-      { kind: "dashboard", id: "fleet-overview", org: null },
-    ],
-    [profilerAt(), { kind: "live", org: null, filter: "" }],
-    [
-      profilerAt({
-        org: 7,
-        range: { kind: "relative", seconds: 300 },
-        filter: [{ key: "deployment.environment", value: "prod" }],
-        fn: "main",
-      }),
-      { kind: "live", org: 7, filter: "deployment.environment:prod" },
+      `${dashboardAt({ org: 7, environment: "prod" })}&range=5m`,
+      { kind: "live", org: 7, filter: "environment=prod" },
     ],
   ])("%s", (href, visit) => {
     expect(visitAt(href)).toStrictEqual(visit);
@@ -56,11 +47,13 @@ describe("which pages are visits", () => {
 
   test.each([
     "/app",
-    "/app/profiler",
-    "/app/profiler/local",
-    "/app/profiler/sessions/abc",
-    "/app/profiler/sessions/1/2",
-    "/app/profiler/captures/1e3",
+    "/app/dashboards",
+    "/app/dashboards/local",
+    "/app/dashboards/sessions",
+    "/app/dashboards/captures",
+    "/app/dashboards/sessions/abc",
+    "/app/dashboards/sessions/1/2",
+    "/app/dashboards/captures/1e3",
     "/app/machines",
     "/app/machines/add",
     machinesAt(7, "prod"),
@@ -78,7 +71,6 @@ describe("which pages are visits", () => {
 });
 
 const ORG = 7;
-const FILTERS = filters();
 
 const visited =
   (visit: Omit<Visited, "org" | "org_name" | "personal" | "visited_at">) =>
@@ -118,15 +110,18 @@ describe("Home's links back", () => {
     }),
     fc.record({
       kind: fc.constant("dashboard" as const),
-      id: fc.oneof(id.map(String), fc.constantFrom("fleet-overview", "one-machine")),
+      id: fc.oneof(id.map(String), fc.constantFrom("service-health", "request")),
       org: fc.constant(ORG),
     }),
     fc.record({
       kind: fc.constant("live" as const),
       org: fc.constant(ORG),
       filter: fc
-        .array(fc.record({ key: part, value: part }), { maxLength: 3 })
-        .map((each) => FILTERS.format(each)),
+        .record(
+          { environment: part, machine: id.map(String), project: id.map(String), service: part },
+          { requiredKeys: [] },
+        )
+        .map((each) => new URLSearchParams(each).toString()),
     }),
   );
 
@@ -151,8 +146,8 @@ describe("Home's links back", () => {
   test("name a live fleet by its filters", () => {
     const live = (filter: string) => echo({ kind: "live", org: ORG, filter }, false);
     expect(visitName(live(""))).toBe("Whole fleet");
-    expect(visitName(live("deployment.environment:prod,service.name:api"))).toBe(
-      "deployment.environment = prod, service.name = api",
+    expect(visitName(live("environment=prod&service=api"))).toBe(
+      "service = api, environment = prod",
     );
   });
 });

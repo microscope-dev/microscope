@@ -195,10 +195,19 @@ impl Engine {
 
     /// Answers `{"method": .., "params": ..}` about the capture in `slot`, exactly as
     /// services answers POST /api/captures/:id/query. A diff's base names another open
-    /// capture by its id.
+    /// capture by its id. The static SQL catalog needs no capture.
     pub fn query(&self, slot: Slot, request: &[u8]) -> Result<Answer, EngineError> {
         let request: Request = serde_json::from_slice(request)
             .map_err(|error| EngineError::invalid(format!("bad query: {error}")))?;
+        if request.method == "sqlCatalog" {
+            let schema = microscope_sql::catalog::schema_output::<Value>(None, Vec::new());
+            let json = serde_json::to_vec(&schema)
+                .map_err(|error| EngineError::failed(format!("encode catalog: {error}")))?;
+            return Ok(Answer {
+                json,
+                binary: Vec::new(),
+            });
+        }
         let open = self.open.get(&slot).ok_or_else(|| {
             EngineError::invalid(format!("no capture is open in slot {}", slot.0))
         })?;

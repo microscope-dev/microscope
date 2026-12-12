@@ -58,6 +58,7 @@ export interface Summary {
   weight: number;
   syscalls: number;
   duration: number;
+  settings?: { name: string; value: string }[];
   threads: ThreadInfo[];
   zoneSites: { name: string; label: boolean; count: number; total: number }[];
 }

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "title": "Checkout",
+  "panels": [
+    {
+      "id": "latency",
+      "title": "Mean latency · ms",
+      "width": 5,
+      "sql": "SELECT time_bucket(ts, '1 minute') AS t, avg(value) AS ms FROM metrics WHERE name = 'checkout.latency_ms' GROUP BY t ORDER BY t",
+      "view": { "mark": "line", "fields": { "time": "t", "value": "ms" } }
+    },
+    {
+      "id": "events",
+      "title": "Recent logs",
+      "width": 7,
+      "sql": "SELECT ts, severity, body, service, trace_id, span_id FROM logs ORDER BY ts DESC LIMIT 200",
+      "view": "logs"
+    },
+    {
+      "id": "request",
+      "title": "Request waterfall",
+      "width": 7,
+      "sql": "SELECT ts, duration, name, service, status, trace_id, span_id, parent_id FROM spans ORDER BY ts LIMIT 500",
+      "view": "waterfall"
+    },
+    { "id": "cpu", "title": "Nearby CPU", "width": 5, "profile": "cpu", "view": "flame" }
+  ]
+}

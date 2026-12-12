@@ -3,7 +3,7 @@ import { createSignal, For, Show, untrack } from "solid-js";
 import { Loaded, useLoad } from "../account/Frame";
 import { FormError } from "../auth/forms";
 import { fetchSessions, keepSession, type Session, unpinSession } from "../fleet/saved";
-import { profilerSession } from "../links";
+import { sessionPage } from "../links";
 import { Button } from "../ui/Button";
 import { aria, uniqueId } from "../ui/focus";
 import { Section } from "../ui/Section";
@@ -198,7 +198,7 @@ function Sessions(props: { owner: Owner; storage: Storage; onChanged: () => Prom
                 {(each) => (
                   <li class={styles.row}>
                     <span class={styles.grow}>
-                      <a href={profilerSession(each.id)}>{each.name ?? `Session ${each.id}`}</a>
+                      <a href={sessionPage(each.id)}>{each.name ?? `Session ${each.id}`}</a>
                       <span class={styles.muted}>
                         {standing(each, Date.now())} · by {each.ownerUsername}
                       </span>

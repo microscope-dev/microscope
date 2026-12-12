@@ -1,16 +1,8 @@
 import { describe, expect, test } from "vitest";
 
-import { SCOPE } from "../src/fleet/scope";
-import {
-  debugSession,
-  machinePage,
-  profilerAt,
-  profilerCapture,
-  profilerSession,
-} from "../src/links";
+import { debugSession, machinePage, dashboardAt, capturePage, sessionPage } from "../src/links";
 import { createProducts, type Mode, type Product } from "../src/product";
 import { PRODUCTS } from "../src/products";
-import { decode } from "../src/url";
 
 const mock: Product = {
   id: "mock",
@@ -25,11 +17,11 @@ const mock: Product = {
 const PATHS = [
   "/app",
   "/app/debug/s/local",
-  "/app/profiler/live",
-  "/app/profiler/local",
+  "/app/dashboards/live",
+  "/app/dashboards/local",
   "/app/machines/7",
   "/app/login",
-  "/app/metrics/cpu",
+  "/app/dashboards/checkout",
   "/app/mocks",
   "/app/nope",
 ];
@@ -52,8 +44,8 @@ describe("a new product module", () => {
 
   test("shows its nav entry after the others, and hides cloud-only pages offline", () => {
     const labels = (mode: Mode) => after.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Projects", "Debugger", "Profiler", "Machines", "Mock"]);
-    expect(labels("local")).toEqual(["Debugger", "Profiler", "Mock"]);
+    expect(labels("cloud")).toEqual(["Projects", "Debugger", "Dashboards", "Machines", "Mock"]);
+    expect(labels("local")).toEqual(["Debugger", "Dashboards", "Mock"]);
     expect(after.area("/app/mock/fleet/3", "local").id).toBe("missing");
     expect(after.area("/app/mock/fleet/3", "cloud").id).toBe("mock");
     expect(after.area("/app/mock/fleets", "local").id).toBe("mock");
@@ -66,12 +58,12 @@ describe("a new product module", () => {
   });
 
   test.each([
-    ["a taken id", { id: "profiler", base: "/app/mock" }],
+    ["a taken id", { id: "dashboards", base: "/app/mock" }],
     ["a malformed id", { id: "Mock" }],
     ["the sign-in pages' id", { id: "auth" }],
     ["the not-found id", { id: "missing" }],
     ["another product's base", { base: "/app/debug" }],
-    ["a base inside another product", { base: "/app/profiler/mock" }],
+    ["a base inside another product", { base: "/app/dashboards/mock" }],
     ["a base around another product", { id: "app", base: "/app" }],
     ["a sign-in page", { base: "/app/login" }],
     ["a base outside /app", { base: "/mock" }],
@@ -85,32 +77,29 @@ describe("a new product module", () => {
 describe("cross-product links", () => {
   const products = createProducts(PRODUCTS);
 
-  test("a spike opens the Profiler at its time range, filters, and function", () => {
-    const spike = {
+  test("a live dashboard carries IDs and escaped service and environment names", () => {
+    const scope = {
       org: 4,
-      range: { kind: "absolute", startMs: 1_764_800_000_000, endMs: 1_764_800_060_000 },
-      filter: [
-        { key: "service", value: "checkout api" },
-        { key: "host.name", value: "web-1" },
-      ],
-      fn: "main.handle",
-    } as const;
-    const url = new URL(profilerAt(spike), "https://microscope.dev");
-    expect(url.pathname).toBe("/app/profiler/live");
-    const scope = decode(SCOPE, url.search);
-    expect(scope).toEqual({ ...decode(SCOPE, ""), ...spike });
-    expect(profilerAt()).toBe("/app/profiler/live");
+      project: 12,
+      machine: 31,
+      service: "checkout api",
+      environment: "test&dev",
+    };
+    expect(dashboardAt(scope)).toBe(
+      "/app/dashboards/live?environment=test%26dev&machine=31&org=4&project=12&service=checkout+api",
+    );
+    expect(dashboardAt()).toBe("/app/dashboards/live");
   });
 
   test.each([
-    [profilerAt({ org: 2 }), "profiler"],
-    [profilerSession(7), "profiler"],
-    [profilerCapture(9), "profiler"],
+    [dashboardAt({ org: 2 }), "dashboards"],
+    [sessionPage(7), "dashboards"],
+    [capturePage(9), "dashboards"],
     [debugSession(12), "debugger"],
     [machinePage(3), "machines"],
   ])("%s opens a %s workspace or page", (href, product) => {
     const path = new URL(href, "https://microscope.dev").pathname;
     expect(products.area(path, "cloud").id).toBe(product);
-    expect(products.isWorkspace(path)).toBe(product !== "machines");
+    expect(products.isWorkspace(path)).toBe(product === "debugger");
   });
 });

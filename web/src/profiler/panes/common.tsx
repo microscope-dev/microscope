@@ -13,7 +13,7 @@ export async function loadTree(
   session: Session,
   params: Record<string, unknown>,
 ): Promise<CallTree> {
-  const answer = await session.shown().capture.source.query<TreeAnswer>("profileTree", params);
+  const answer = await session.captureFor(params).source.query<TreeAnswer>("profileTree", params);
   return decodeTree(answer.value, answer.binary);
 }
 

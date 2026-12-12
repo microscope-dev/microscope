@@ -7,7 +7,6 @@ import { bool, type Check, type Checked, list, nullable, num, record, str } from
 import { type CallTree, formatWeight, type ProfileKey } from "../profiler/model";
 import type { TimeRange } from "../url";
 import type { Column, Columnar } from "./columns";
-import { LEAST_SECONDS } from "./scope";
 
 export type QueryKind = "flame" | "over_time" | "by_machine" | "breakdown" | "dimensions";
 
@@ -486,5 +485,6 @@ export function windowOf(range: TimeRange, answeredNs: number | null): { x0: num
     return { x0: range.startMs, x1: range.endMs };
   }
   const end = answeredNs === null ? Date.now() : answeredNs / NS_PER_MS;
-  return { x0: end - Math.max(range.seconds, LEAST_SECONDS) * 1000, x1: end };
+  // Services reads at least one minute, even for shorter relative ranges.
+  return { x0: end - Math.max(range.seconds, 60) * 1000, x1: end };
 }

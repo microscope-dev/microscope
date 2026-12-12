@@ -91,6 +91,23 @@ pub extern "C" fn ms_query(slot: u32) -> u32 {
     })
 }
 
+/// Validates the JSON dashboard in the input buffer without opening a capture.
+#[unsafe(no_mangle)]
+pub extern "C" fn ms_validate_dashboard() -> u32 {
+    STATE.with_borrow_mut(|state| {
+        let result = serde_json::from_slice(&state.input)
+            .map_err(|error| EngineError::invalid(error.to_string()))
+            .and_then(|file| {
+                microscope_data::view::validate_dashboard(&file).map_err(EngineError::invalid)
+            })
+            .map(|()| Answer {
+                json: Vec::new(),
+                binary: Vec::new(),
+            });
+        finish(state, result)
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn ms_close(slot: u32) -> u32 {
     STATE.with_borrow_mut(|state| u32::from(state.engine.close(Slot(slot))))

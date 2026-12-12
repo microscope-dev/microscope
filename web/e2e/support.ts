@@ -17,6 +17,7 @@ import type { Duplex } from "node:stream";
 import { test as base, expect, type Page } from "@playwright/test";
 
 import { fromServices, toServices } from "../dev-cookies";
+import { serveFrame } from "./frame";
 
 export { expect };
 
@@ -38,6 +39,7 @@ const TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
   ".woff": "font/woff",
   ".map": "application/json",
+  ".wasm": "application/wasm",
 };
 
 /**
@@ -54,6 +56,12 @@ async function serveBuild(api: Handler): Promise<{ origin: string; server: Serve
     const isApp = url.pathname === "/app" || url.pathname.startsWith("/app/");
     const file = isApp ? "/index.html" : path.posix.normalize(url.pathname);
     try {
+      if (file === "/visualizer-frame.bin") {
+        response.writeHead(404);
+        response.end();
+        return;
+      }
+      if (file === "/visualizer-frame") return await serveFrame(response, built);
       const body = await readFile(path.join(built, file));
       response.writeHead(200, {
         "Content-Type": TYPES[path.extname(file)] ?? "text/html",
@@ -472,7 +480,7 @@ interface Dropped {
   lastModified?: number;
 }
 
-/** Drops files on the workspace the way a person dragging them from a file manager does. */
+/** Drops files on the page the way a person dragging them from a file manager does. */
 export async function drop(page: Page, files: readonly Dropped[], target = "[data-engine]") {
   const transfer = await page.evaluateHandle(
     (list) => {

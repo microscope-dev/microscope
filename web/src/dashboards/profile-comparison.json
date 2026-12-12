@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "title": "Profile comparison",
+  "panels": [
+    {
+      "id": "difference",
+      "title": "Change by stack",
+      "width": 7,
+      "profile": "cpu",
+      "view": "differential"
+    },
+    {
+      "id": "cost",
+      "title": "Change by function",
+      "width": 5,
+      "profile": "cpu",
+      "view": "comparison"
+    }
+  ]
+}

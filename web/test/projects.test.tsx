@@ -187,6 +187,9 @@ test("master-detail projects shows personal and org projects, creates via modal,
   await expect
     .element(page.getByRole("heading", { name: "checkout", level: 1 }), LOADS)
     .toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: "Open in Dashboards" }))
+    .toHaveAttribute("href", "/app/dashboards/live?org=7&project=2");
 
   // Create a new project via the sidebar modal and land in its guided setup.
   await userEvent.click(page.getByRole("button", { name: "+ New project" }));

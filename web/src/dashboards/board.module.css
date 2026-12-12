@@ -1,0 +1,118 @@
+.page {
+  padding: 20px;
+  max-width: 1800px;
+  margin: auto;
+}
+.page h1,
+.page h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.page h1 {
+  font-size: 22px;
+}
+.page h2 {
+  font-size: 15px;
+  flex: 1;
+}
+.bar,
+.card header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.bar {
+  margin-bottom: 14px;
+}
+form.bar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-size: 13px;
+  max-width: 100%;
+}
+form.bar input,
+form.bar select {
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  font: inherit;
+}
+details.card {
+  margin-bottom: 12px;
+}
+details.card:not([open]) {
+  background: transparent;
+  border: none;
+  padding: 0;
+  width: fit-content;
+}
+details.card > summary {
+  margin: 0;
+}
+.bar > a,
+.card summary {
+  min-height: 28px;
+  line-height: 28px;
+}
+.space {
+  flex: 1;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 12px;
+}
+.card {
+  min-width: 0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px 14px;
+  overflow-wrap: anywhere;
+}
+.card header {
+  margin-bottom: 10px;
+  min-height: 32px;
+}
+.card small,
+.card summary {
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+.card summary {
+  cursor: pointer;
+  margin-top: 10px;
+}
+.viewport {
+  overflow: auto;
+}
+.picture {
+  position: sticky;
+  top: 0;
+}
+.page [role="alert"] {
+  color: var(--status-err);
+}
+.selection {
+  display: block;
+  padding: 10px;
+  background: var(--bg-selected);
+  margin-bottom: 12px;
+  font: var(--font-code) var(--font-mono);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 740px) {
+  .grid {
+    display: flex;
+    flex-direction: column;
+  }
+  .page {
+    padding: 10px;
+  }
+}

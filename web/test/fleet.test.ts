@@ -7,7 +7,6 @@ import { describe, expect, test, vi } from "vitest";
 import { onUnauthorized } from "../src/api";
 import { FleetClient, type WorkerLike } from "../src/fleet/client";
 import { decodeColumns } from "../src/fleet/columns";
-import { describeState, following } from "../src/fleet/live";
 import {
   answerOf,
   closeSteps,
@@ -460,20 +459,5 @@ describe("fleet client", () => {
     }
     stop();
     expect(heard).toHaveBeenCalledTimes(2);
-  });
-});
-
-describe("stream status", () => {
-  const live = { kind: "live", watchedMachines: 2, newestDataNs: null, serverTimeNs: 1 } as const;
-  const hour = { kind: "relative", seconds: 3_600 } as const;
-
-  test("only a relative window that refreshes says Live", () => {
-    expect(describeState(live, { range: hour, refresh: "1m" })).toBe("Live · 2 machines");
-    expect(following(live, { range: hour, refresh: "1m" })).toBe(true);
-    expect(describeState(live, { range: hour, refresh: "off" })).toBe("Not refreshing");
-    expect(following(live, { range: hour, refresh: "off" })).toBe(false);
-    const fixed = { kind: "absolute", startMs: 1, endMs: 2 } as const;
-    expect(describeState(live, { range: fixed, refresh: "1m" })).toBe("Fixed window");
-    expect(following(live, { range: fixed, refresh: "1m" })).toBe(false);
   });
 });

@@ -71,24 +71,20 @@ async function stopped(app: LocalApp, page: Page) {
   return {};
 }
 
-/** Saves the live workspace once it shows data, then starts a session from it. */
+/** Saves the live dashboard once it shows data, then starts a session from it. */
 async function savedViews(page: Page, app: AuthApp, org: number) {
-  await page.goto(`${app.origin}/app/profiler/live?org=${org}&range=15m`);
-  await expect(page.getByRole("application", { name: "Fleet flamegraph" })).toBeVisible({
-    timeout: 30_000,
-  });
-  const file = async (item: string) => {
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await page.getByRole("menuitem", { name: item }).click();
-  };
-  await file("Save as a new dashboard…");
+  await page.goto(`${app.origin}/app/dashboards/live?org=${org}`);
+  await page.getByLabel(/Live ·/u).check();
+  await expect(page.getByRole("listbox").first()).toBeVisible({ timeout: 30000 });
+  await page.getByRole("button", { name: "Save as a copy…" }).click();
   const dialog = page.getByRole("dialog", { name: "Save as a dashboard" });
   await dialog.getByLabel("Name").fill(unique("Audit "));
   await dialog.getByRole("button", { name: "Save dashboard" }).click();
-  await expect(page).toHaveURL(/\/dashboards\/\d+\?/u);
+  await expect(page).toHaveURL(/\/dashboards\/\d+\?org=\d+$/u);
   const dashboard = /dashboards\/(\d+)/u.exec(page.url())?.[1] ?? "";
-  await file("Start an investigation session");
-  await expect(page).toHaveURL(/\/sessions\/\d+\?/u);
+  await page.getByRole("button", { name: "Save session…" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Save session" }).click();
+  await expect(page).toHaveURL(/\/sessions\/\d+$/u);
   const session = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
   return { dashboard, session };
 }
@@ -238,7 +234,7 @@ function worldOf(
     return "remote";
   }
   if (entry.mode === "local") {
-    return entry.path.startsWith("/app/profiler/local") ? "profiling" : "debugging";
+    return entry.path.startsWith("/app/dashboards/local") ? "profiling" : "debugging";
   }
   if (entry.as === "signed-out") {
     return "signedOut";
@@ -246,20 +242,12 @@ function worldOf(
   return entry.agent ? "fleet" : "owner";
 }
 
-/** The live stream stays open as long as a live workspace is, so it never counts as busy. */
-const LIVE_STREAM = "/api/query/stream";
-
-/**
- * The page's API requests still waiting on an answer, other than the live stream. An answer
- * can restyle the page, so the audit waits for them. Playwright's networkidle never comes on a
- * live workspace, whose stream does not end. Only fetches count: in Chromium a Worker's own
- * script never reports finishing.
- */
+/** Only count API requests: Chromium never reports a Worker script finishing. */
 function inFlight(page: Page): () => string[] {
   const open = new Set<Request>();
   page.on("request", (request) => {
     const api = request.resourceType() === "fetch" || request.resourceType() === "xhr";
-    if (api && !new URL(request.url()).pathname.startsWith(LIVE_STREAM)) {
+    if (api) {
       open.add(request);
     }
   });

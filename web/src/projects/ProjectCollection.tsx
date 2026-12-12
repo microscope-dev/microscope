@@ -26,7 +26,7 @@ import {
   useDataAction,
   useSavedFlash,
 } from "../data/parts";
-import { profilerSession } from "../links";
+import { sessionPage } from "../links";
 import { Button } from "../ui/Button";
 import { aria } from "../ui/focus";
 import { Section } from "../ui/Section";
@@ -371,7 +371,7 @@ function ProjectBursts(props: {
                   </span>
                 </span>
                 <Show when={each.sessionId}>
-                  {(id) => <a href={profilerSession(id())}>Open session</a>}
+                  {(id) => <a href={sessionPage(id())}>Open session</a>}
                 </Show>
               </li>
             )}

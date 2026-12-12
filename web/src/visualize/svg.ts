@@ -7,7 +7,12 @@ import styles from "./picture.module.css";
 const SVG = "http://www.w3.org/2000/svg";
 const HTML = "http://www.w3.org/1999/xhtml";
 
-export function buildSvg(picture: Picture, onSelect?: OnSelect, tip?: Tip): SVGSVGElement {
+export function buildSvg(
+  picture: Picture,
+  onSelect?: OnSelect,
+  tip?: Tip,
+  singleFocus = false,
+): SVGSVGElement {
   assert(
     picture.width > 0 && Number.isFinite(picture.width),
     `picture width ${picture.width} is positive and finite`,
@@ -30,7 +35,7 @@ export function buildSvg(picture: Picture, onSelect?: OnSelect, tip?: Tip): SVGS
   svg.style.stroke = "none";
   svg.style.fontSize = "12px";
   for (const shape of picture.shapes) {
-    svg.append(element(shape, { onSelect, tip, owned: false }));
+    svg.append(element(shape, { onSelect, tip, owned: false, singleFocus }));
   }
   // An image holds nothing to press; a picture whose parts open is a group of buttons.
   if (svg.querySelector("[role=button]") !== null) {
@@ -40,6 +45,7 @@ export function buildSvg(picture: Picture, onSelect?: OnSelect, tip?: Tip): SVGS
 }
 
 interface Building {
+  singleFocus: boolean;
   onSelect: OnSelect | undefined;
   tip: Tip | undefined;
   owned: boolean;
@@ -122,10 +128,17 @@ function element(shape: Shape, building: Building): SVGElement {
   }
   if (shape.select !== undefined && onSelect !== undefined) {
     const path = shape.select;
+    node.setAttribute("class", styles.selectable ?? "");
+    if (building.singleFocus) {
+      node.addEventListener("click", (event) => {
+        event.stopPropagation();
+        onSelect(path);
+      });
+      return node;
+    }
+    node.addEventListener("click", () => onSelect(path));
     node.setAttribute("tabindex", "0");
     node.setAttribute("role", "button");
-    node.setAttribute("class", styles.selectable ?? "");
-    node.addEventListener("click", () => onSelect(path));
     node.addEventListener("keydown", (event) => {
       const { key } = event as KeyboardEvent;
       if (key === "Enter" || key === " ") {

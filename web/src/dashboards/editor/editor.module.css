@@ -1,0 +1,67 @@
+.editor {
+  --drawer-w: min(840px, 100vw);
+  overflow-wrap: anywhere;
+}
+.editor fieldset {
+  min-width: 0;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.panel {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.editor input,
+.editor select,
+.editor textarea {
+  max-width: 100%;
+  box-sizing: border-box;
+  color: var(--ink-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 6px;
+}
+.editor textarea,
+.editor pre {
+  display: block;
+  width: 100%;
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+}
+.editor [role="alert"] {
+  color: var(--status-err);
+}
+.editor small {
+  color: var(--ink-muted);
+}
+.editor summary {
+  cursor: pointer;
+}
+.editor table {
+  text-align: left;
+  white-space: nowrap;
+}
+.editor td,
+.editor th {
+  padding: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.scroll {
+  overflow: auto;
+  max-height: 240px;
+}
+.query {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
+}

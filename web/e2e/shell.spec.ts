@@ -37,7 +37,7 @@ test.describe("local mode", () => {
     await expect(page).toHaveURL(`${local.origin}/app/debug/start`);
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
 
-    await expect(nav(page).getByRole("link")).toHaveText(["Debugger", "Profiler"]);
+    await expect(nav(page).getByRole("link")).toHaveText(["Debugger", "Dashboards"]);
     await expect(nav(page).getByRole("link", { name: "Debugger" })).toHaveAttribute(
       "aria-current",
       "page",
@@ -45,12 +45,12 @@ test.describe("local mode", () => {
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toHaveCount(0);
 
     // Cloud-only pages do not exist offline: same answer as any unknown page, no mention of cloud.
-    for (const path of ["/app/machines", "/app/login", "/app/profiler/sessions/9f2a"]) {
+    for (const path of ["/app/machines", "/app/login", "/app/dashboards/sessions/9f2a"]) {
       await page.goto(`${local.origin}${path}`);
       await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
       await expect(page.locator("main")).not.toHaveClass(/workspace/u);
       await expect(page.getByRole("group", { name: "Workspace menus" })).toHaveCount(0);
-      await expect(page.getByRole("link", { name: "Profiler" })).not.toHaveAttribute(
+      await expect(page.getByRole("link", { name: "Dashboards" })).not.toHaveAttribute(
         "aria-current",
         "page",
       );
@@ -58,14 +58,14 @@ test.describe("local mode", () => {
     }
     await expectAccessible(page);
 
-    // The Profiler has no fleet offline: no scope bar, and its workspace cannot pin sessions.
-    await page.goto(`${local.origin}/app/profiler`);
-    await expect(page.getByRole("heading", { name: "Profiler" })).toBeVisible();
+    // Local boards never offer hosted actions.
+    await page.goto(`${local.origin}/app/dashboards`);
+    await expect(page.getByRole("heading", { name: "Dashboards" })).toBeVisible();
     await expect(page.getByRole("form", { name: "Scope" })).toHaveCount(0);
     await expect(page.getByText(/fleet/iu)).toHaveCount(0);
-    await page.goto(`${local.origin}/app/profiler/local`);
-    await page.getByRole("button", { name: "Profile", exact: true }).click();
-    await expect(page.getByRole("menuitem")).toHaveText(["Compare with…"]);
+    await page.goto(`${local.origin}/app/dashboards/local`);
+    await expect(page.getByLabel("Open captures")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save session…" })).toHaveCount(0);
   });
 
   test("Ctrl+K finds and runs a command from the keyboard", async ({ page, local }) => {
@@ -76,15 +76,15 @@ test.describe("local mode", () => {
     await expectAccessible(page);
     // Offline, the palette offers no cloud pages or account actions.
     const options = page.getByRole("option");
-    await expect(options.filter({ hasText: "Profiler" })).not.toHaveCount(0);
+    await expect(options.filter({ hasText: "Dashboards" })).not.toHaveCount(0);
     await expect(
       options.filter({ hasText: /Home|Machines|Account|Organizations|Sign/u }),
     ).toHaveCount(0);
 
-    await search.fill("prof");
-    await expect(page.getByRole("option").first()).toContainText("Profiler");
+    await search.fill("dash");
+    await expect(page.getByRole("option").first()).toContainText("Dashboards");
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(`${local.origin}/app/profiler`);
+    await expect(page).toHaveURL(`${local.origin}/app/dashboards`);
     await expect(search).toBeHidden();
   });
 
@@ -114,12 +114,13 @@ test.describe("local mode", () => {
     await page.keyboard.press("Escape");
     await expect(menus.getByRole("button", { name: "View" })).toBeFocused();
 
-    await nav(page).getByRole("link", { name: "Profiler" }).click();
-    await expect(page).toHaveURL(`${local.origin}/app/profiler`);
+    await nav(page).getByRole("link", { name: "Dashboards" }).click();
+    await expect(page).toHaveURL(`${local.origin}/app/dashboards`);
     await expect(menus).toHaveCount(0);
 
-    await page.goto(`${local.origin}/app/profiler/local`);
-    await expect(menus.getByRole("button")).toHaveText(["File", "View", "Profile"]);
+    await page.goto(`${local.origin}/app/dashboards/local`);
+    await expect(page.getByLabel("Open captures")).toBeVisible();
+    await expect(menus).toHaveCount(0);
   });
 
   test("unknown pages say so", async ({ page, local }) => {
@@ -148,9 +149,9 @@ test.describe("local mode", () => {
       await page.setViewportSize(viewport);
       await checkLayouts(page, local.origin, [
         "/app/debug/start",
-        "/app/profiler",
+        "/app/dashboards",
         "/app/debug/s/local",
-        "/app/profiler/local",
+        "/app/dashboards/local",
       ]);
     });
   }
@@ -176,7 +177,7 @@ test.describe("local mode", () => {
     const drawer = page.getByRole("dialog", { name: "Navigation" });
     await expect(drawer.getByRole("heading", { name: "Debug" })).toBeVisible();
     await expect(drawer.getByRole("region", { name: "Settings" })).toBeVisible();
-    await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Profiler"]);
+    await expect(drawer.getByRole("link")).toHaveText(["Debugger", "Dashboards"]);
     await expect(
       drawer.getByRole("button", { name: /^(Sign (in|up|out)|Account|Organizations)/u }),
     ).toHaveCount(0);
@@ -191,13 +192,13 @@ test.describe("local mode", () => {
       await expect(last).toBeInViewport({ ratio: 1, timeout: 200 });
     }).toPass();
 
-    await drawer.getByRole("link", { name: "Profiler" }).click();
-    await expect(page).toHaveURL(`${local.origin}/app/profiler`);
+    await drawer.getByRole("link", { name: "Dashboards" }).click();
+    await expect(page).toHaveURL(`${local.origin}/app/dashboards`);
     await expect(drawer).toBeHidden();
   });
 
   test("theme and density choices stick across reloads", async ({ page, local }) => {
-    await page.goto(`${local.origin}/app/profiler`);
+    await page.goto(`${local.origin}/app/dashboards`);
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("menuitemradio", { name: "Theme: Dark" }).click();
     await page.getByRole("button", { name: "Settings" }).click();
@@ -223,7 +224,7 @@ test.describe("cloud mode", () => {
     await expect(nav(page).getByRole("link")).toHaveText([
       "Projects",
       "Debugger",
-      "Profiler",
+      "Dashboards",
       "Machines",
     ]);
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
@@ -237,14 +238,9 @@ test.describe("cloud mode", () => {
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();
     await expectAccessible(page);
 
-    await page.goto(`${cloud.origin}/app/profiler/live`);
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await expect(page.getByRole("menuitem")).toHaveText([
-      "Copy link",
-      "Save as a new dashboard…",
-      "Start an investigation session",
-    ]);
-    await page.keyboard.press("Escape");
+    await page.goto(`${cloud.origin}/app/dashboards/live`);
+    await expect(page.getByRole("button", { name: "Save as a copy…" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Save session…" })).toBeVisible();
 
     await account.click();
     await page.getByRole("menuitem", { name: "Sign out" }).click();
@@ -257,7 +253,7 @@ test.describe("cloud mode", () => {
     expect((await page.request.get(`${cloud.origin}/api/users/me`)).status()).toBe(401);
   });
 
-  test("the Profiler hub keeps its owner in the URL and undoes it with Back", async ({
+  test("the Dashboards hub keeps its owner in the URL and undoes it with Back", async ({
     page,
     cloud,
   }) => {
@@ -267,17 +263,17 @@ test.describe("cloud mode", () => {
     expect(made.status(), await made.text()).toBe(201);
     const org = ((await made.json()) as { id: number }).id;
 
-    await page.goto(`${cloud.origin}/app/profiler`);
+    await page.goto(`${cloud.origin}/app/dashboards`);
     const live = page.getByRole("link", { name: "Explore the live fleet" });
-    await expect(live).toHaveAttribute("href", "/app/profiler/live");
+    await expect(live).toHaveAttribute("href", "/app/dashboards/live");
     await page.getByLabel("Owner").selectOption({ label: name });
-    await expect(page).toHaveURL(`${cloud.origin}/app/profiler?owner=${org}`);
-    await expect(live).toHaveAttribute("href", `/app/profiler/live?org=${org}`);
-    await expect(page.getByText(`Profiles from ${name}'s machines`)).toBeVisible();
+    await expect(page).toHaveURL(`${cloud.origin}/app/dashboards?owner=${org}`);
+    await expect(live).toHaveAttribute("href", `/app/dashboards/live?org=${org}`);
+    await expect(page.getByText(`Live data from ${name}'s machines`)).toBeVisible();
 
     await page.goBack();
     await expect(page.getByLabel("Owner")).toHaveValue("0");
-    await expect(live).toHaveAttribute("href", "/app/profiler/live");
+    await expect(live).toHaveAttribute("href", "/app/dashboards/live");
   });
 
   for (const [name, viewport] of Object.entries(VIEWPORTS)) {
@@ -288,9 +284,9 @@ test.describe("cloud mode", () => {
       await page.setViewportSize(viewport);
       await signUp(page, cloud.origin);
       await checkLayouts(page, cloud.origin, [
-        "/app/profiler",
+        "/app/dashboards",
         "/app/machines",
-        "/app/profiler/sessions/9f2a",
+        "/app/dashboards/live",
       ]);
     });
   }

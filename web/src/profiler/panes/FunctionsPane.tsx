@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, createSignal } from "solid-js";
 
 import type { Column } from "../../table/rows";
 import { Table } from "../../table/Table";
@@ -6,7 +6,6 @@ import { createLoad } from "../async";
 import { formatChange, formatWeight, type FunctionsAnswer, percent, shareChange } from "../model";
 import type { Session } from "../session";
 import { Answered } from "./common";
-import { Sandwich } from "./Sandwich";
 
 import styles from "../profiler.module.css";
 
@@ -109,14 +108,15 @@ export function functionColumns(
 }
 
 /** Top Functions: a sortable table; opening a row shows its callers and callees below it. */
-export function FunctionsPane(props: { session: Session }) {
+export function FunctionsPane(props: { session: Session; onSelect: (name: string) => void }) {
   const session = props.session;
+  const [search, setSearch] = createSignal("");
   const state = createLoad(
     () => session.params(),
     (params) =>
       session
-        .shown()
-        .capture.source.query<FunctionsAnswer>("profileFunctions", params)
+        .captureFor(params)
+        .source.query<FunctionsAnswer>("profileFunctions", params)
         .then((answer) => answer.value),
   );
   const unit = () => session.shown().capture.summary.unit;
@@ -128,6 +128,10 @@ export function FunctionsPane(props: { session: Session }) {
 
   return (
     <div class={styles.split}>
+      <label class={styles.field}>
+        Search functions
+        <input type="search" value={search()} onInput={(e) => setSearch(e.currentTarget.value)} />
+      </label>
       <Answered state={state()} label="the functions">
         {(answer) => (
           <>
@@ -136,17 +140,14 @@ export function FunctionsPane(props: { session: Session }) {
             </p>
             <Table
               label="Top functions"
-              rows={functionRows(answer(), session.query().q)}
+              rows={functionRows(answer(), search())}
               columns={columns()}
               exportName="functions"
-              onActivate={(row) => session.set({ fn: row.name })}
+              onActivate={(row) => props.onSelect(row.name)}
             />
           </>
         )}
       </Answered>
-      <Show when={session.query().fn !== ""}>
-        <Sandwich session={session} name={session.query().fn} />
-      </Show>
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { createSignal, For, onSettled, Show } from "solid-js";
 import { day } from "../account/api";
 import { isStatus } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
-import { profilerAt } from "../links";
+import { dashboardAt } from "../links";
 import { createLoad, type Loaded, shown } from "../profiler/async";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -42,10 +42,6 @@ const WARNING_LABEL: Record<string, string> = {
   cannot_record_syscalls: "Without BPF the agent cannot record syscalls or off-CPU time.",
   not_on_host_network: "The agent runs in its own network namespace, so it sees its own IPs.",
 };
-
-/** The live fleet workspace, sliced to one host of the machine's org. */
-const profilesHref = (org: number, hostname: string) =>
-  profilerAt({ org, filter: [{ key: "host.name", value: hostname }] });
 
 const memory = (mib: number | undefined) =>
   mib === undefined ? null : mib >= 1024 ? `${Math.round(mib / 102.4) / 10} GiB` : `${mib} MiB`;
@@ -122,9 +118,9 @@ function Machine(props: { detail: Detail; onChanged: () => void }) {
         </span>
         <a
           class={styles.actionLink}
-          href={profilesHref(props.detail.org_id, props.detail.hostname)}
+          href={dashboardAt({ org: props.detail.org_id, machine: props.detail.id })}
         >
-          View profiles
+          Open in Dashboards
         </a>
         <Show when={props.detail.state !== "revoked" && shown(owner()) === true}>
           <Revoke detail={props.detail} onRevoked={props.onChanged} />

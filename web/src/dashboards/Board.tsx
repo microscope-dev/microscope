@@ -1,0 +1,256 @@
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+
+import type { Capture, Input } from "../profiler/source";
+import { Button } from "../ui/Button";
+import { Sandbox } from "../visualize/sandbox";
+import { type Focus, narrow, pick, profileScope, sqlFocus } from "./focus";
+import { type Dashboard, type Frame, markOf, type Panel, type Result } from "./model";
+import { describe, Picture } from "./Picture";
+import { createProfiles, ProfileDetails } from "./profiles";
+import { type Answer, queryOf, refreshes } from "./refresh";
+import { type Scope, sqlReader } from "./sql";
+
+import styles from "./board.module.css";
+
+export interface Source {
+  name: string;
+  scope: Scope;
+  kind: "run" | "capture" | "cloud";
+  active?: boolean;
+  inputs: Input[];
+  server?: Capture;
+  captureId?: number;
+}
+
+function Card(props: {
+  panel: Panel;
+  answer: Answer | undefined;
+  focus: Focus;
+  sandbox: Sandbox;
+  choose: (data: Result, index: number) => void;
+}) {
+  const [raw, toggle] = createSignal(false);
+  const data = createMemo(() => {
+    const result = props.answer?.data;
+    return result?.kind === "rows" ? narrow(result, props.focus) : result;
+  });
+  const count = () => {
+    const result = data();
+    return result?.kind === "rows" ? result.rows.length : result?.frames.length;
+  };
+  return (
+    <section
+      class={styles.card}
+      style={{ "grid-column": `span ${props.panel.width}` }}
+      aria-label={props.panel.title}
+    >
+      <header>
+        <h2>{props.panel.title}</h2>
+        <Show when={data()}>
+          <small>
+            {count()} {props.panel.profile ? "frames" : "rows"}
+            {data()?.truncated ? " · truncated" : ""}
+          </small>
+          <Button variant="ghost" onClick={() => toggle((v) => !v)}>
+            {raw() ? "Chart" : "Data"}
+          </Button>
+        </Show>
+      </header>
+      <Show when={props.answer?.loading}>
+        <small role="status">Reading…</small>
+      </Show>
+      <Show when={props.answer?.error}>
+        <p role="alert">
+          {data() ? "Stale · " : ""}
+          {props.answer?.error}
+        </p>
+      </Show>
+      <Show when={data()}>
+        {(result) => (
+          <Show when={count()} fallback={<p>No data in this selection.</p>}>
+            <Picture
+              sandbox={props.sandbox}
+              data={result()}
+              view={raw() ? (props.panel.profile ? "tree" : "table") : props.panel.view}
+              select={(i) => props.choose(result(), i)}
+            />
+          </Show>
+        )}
+      </Show>
+      <details>
+        <summary>
+          {markOf(props.panel.view)} · {props.panel.profile ? "CPU by time overlap" : "SQL"}
+        </summary>
+        <code>{props.panel.sql ?? "Sampled CPU, not attributed to a request"}</code>
+      </details>
+    </section>
+  );
+}
+
+export function Board(props: { source: Source; dashboard: Dashboard }) {
+  const { source } = props;
+  const sandbox = new Sandbox("/visualizer-frame");
+  const profiles = createProfiles();
+  const sql = sqlReader();
+  const [answers, publish] = createSignal(new Map<string, Answer>());
+  const [focus, setFocus] = createSignal<Focus>({});
+  const [selection, inspect] = createSignal("");
+  const [frame, showFrame] = createSignal<Frame>();
+  const [live, follow] = createSignal(source.active ?? false);
+  let opening: Promise<void> | undefined;
+  const reads = refreshes(
+    async (query, signal) => {
+      if (query.profile) {
+        if (source.server) {
+          opening ??= Promise.resolve(profiles.openServer(source.server));
+          await opening;
+        } else if (source.kind !== "cloud" && source.inputs.length === 0)
+          throw new Error("No CPU capture for this run");
+        if (source.inputs.length > 0) {
+          opening ??= profiles.open(source.inputs);
+          await opening;
+        }
+        return profiles.read(profileScope(source.scope, focus()), signal);
+      }
+      if (source.kind === "capture")
+        throw new Error("SQL requires a telemetry run or a hosted project");
+      const scope = { ...source.scope, ...sqlFocus(query.sql, focus(), source.scope) };
+      return sql.read(source.kind === "run", scope, query.sql, signal);
+    },
+    (next) => {
+      if (![...next.values()].some((answer) => answer.data)) {
+        inspect("");
+        showFrame();
+      }
+      publish(next);
+    },
+  );
+  const readable = () =>
+    source.active
+      ? props.dashboard.panels.filter((panel) => !panel.profile)
+      : props.dashboard.panels;
+  const refresh = () => reads.update(readable(), true);
+  let previous: Focus = {};
+  createEffect(
+    () => [readable(), focus()] as const,
+    ([panels, next]) => {
+      const bucketChanged =
+        previous.bucket?.fromNs !== next.bucket?.fromNs ||
+        previous.bucket?.toNs !== next.bucket?.toNs;
+      reads.update(panels, (query) =>
+        query.profile
+          ? bucketChanged || previous.span !== next.span
+          : JSON.stringify(sqlFocus(query.sql, previous, source.scope)) !==
+            JSON.stringify(sqlFocus(query.sql, next, source.scope)),
+      );
+      previous = next;
+    },
+  );
+  function reset(next: Focus) {
+    setFocus(next);
+    inspect("");
+    showFrame();
+  }
+  const binding = crypto.getRandomValues(new Uint32Array(4)).join("-");
+  const back = (event: PopStateEvent) => {
+    reset(event.state?.binding === binding ? event.state.dashboardFocus : {});
+  };
+  const resume = () => {
+    if (!document.hidden && live()) refresh();
+  };
+  onSettled(() => {
+    window.addEventListener("popstate", back);
+    document.addEventListener("visibilitychange", resume);
+    const interval = setInterval(() => {
+      if (![...answers().values()].some((a) => a.loading)) resume();
+    }, 5000);
+    return () => {
+      window.removeEventListener("popstate", back);
+      document.removeEventListener("visibilitychange", resume);
+      clearInterval(interval);
+    };
+  });
+  onCleanup(() => {
+    reads.clear();
+    profiles.dispose();
+    sql.dispose();
+    sandbox.dispose();
+  });
+  function choose(panel: Panel, data: Result, index: number) {
+    const current = focus();
+    const next = data.kind === "rows" ? pick(current, data, index, panel.sql ?? "") : current;
+    if (next !== current) {
+      history.pushState({ ...history.state, binding, dashboardFocus: next }, "");
+      reset(next);
+    }
+    inspect(describe(data, index));
+    showFrame(data.kind === "tree" ? data.frames[index] : undefined);
+  }
+  return (
+    <>
+      <div class={styles.bar}>
+        <strong>{source.name}</strong>
+        <Show when={source.scope.machine}>Machine {source.scope.machine}</Show>
+        <Show when={source.scope.fromNs && source.scope.toNs}>
+          <small>
+            {[source.scope.fromNs, source.scope.toNs]
+              .map((ns) =>
+                new Date(Number(BigInt(ns ?? 0) / 1000000n))
+                  .toISOString()
+                  .replace("T", " ")
+                  .replace(".000Z", "Z"),
+              )
+              .join(" → ")}
+          </small>
+        </Show>
+        <Show when={focus().bucket}>
+          <span>Selected bucket</span>
+        </Show>
+        <Show when={focus().trace}>
+          <code>Trace {focus().trace}</code>
+        </Show>
+        <Show when={focus().span}>
+          <span>CPU near {focus().span?.service} · time overlap only</span>
+        </Show>
+        <Show when={focus().bucket || focus().trace || focus().span}>
+          <Button onClick={() => history.back()}>Back</Button>
+        </Show>
+        <span class={styles.space} />
+        <Show when={source.kind !== "capture"}>
+          <label>
+            <input
+              type="checkbox"
+              checked={live()}
+              onChange={(e) => follow(e.currentTarget.checked)}
+            />{" "}
+            Live · 5s
+          </label>
+        </Show>
+        <Button onClick={refresh}>Refresh</Button>
+      </div>
+      <Show when={selection()}>
+        <output class={styles.selection}>{selection()}</output>
+      </Show>
+      <div class={styles.grid}>
+        <For each={props.dashboard.panels}>
+          {(panel) => (
+            <Card
+              panel={panel}
+              answer={
+                source.active && panel.profile
+                  ? { loading: false, error: "CPU will be available when recording finishes." }
+                  : answers().get(JSON.stringify(queryOf(panel)))
+              }
+              focus={focus()}
+              sandbox={sandbox}
+              choose={(data, index) => choose(panel, data, index)}
+            />
+          )}
+        </For>
+      </div>
+      <Show when={frame()} keyed>
+        {(chosen) => <ProfileDetails profiles={profiles} frame={chosen} />}
+      </Show>
+    </>
+  );
+}

@@ -248,11 +248,12 @@ export class Sandbox {
     renderer: RendererCode,
     input: unknown,
     context: DrawContext,
+    signal?: AbortSignal,
   ): Promise<Outcome> {
     if (this.liveDigests.has(renderer.digest)) {
       return { kind: "live" };
     }
-    if (!(await this.turn())) {
+    if (signal?.aborted || !(await this.turn(signal))) {
       return { kind: "failed", failure: problem(CLOSED) };
     }
     assert(
@@ -260,13 +261,15 @@ export class Sandbox {
       `${this.running} draws run, not 1 to ${PARALLEL}`,
     );
     const state = await this.opened();
-    if (state.kind !== "ready") {
+    if (state.kind !== "ready" || signal?.aborted) {
       this.leave();
       return { kind: "failed", failure: this.failure(state) };
     }
     const { port } = state;
     const id = this.next++;
     assert(!this.pending.has(id), `draw ${id} is already pending`);
+    const cancel = () => this.release(card);
+    signal?.addEventListener("abort", cancel);
     return new Promise<Outcome>((resolve) => {
       const pending: Pending = {
         card,
@@ -282,8 +285,12 @@ export class Sandbox {
         }, DRAW_TIMEOUT),
       };
       this.pending.set(id, pending);
-      port.postMessage({ type: "draw", card, id, renderer, input, context });
-    });
+      try {
+        port.postMessage({ type: "draw", card, id, renderer, input, context });
+      } catch (error) {
+        this.finish(id, { kind: "failed", failure: problem(String(error)) });
+      }
+    }).finally(() => signal?.removeEventListener("abort", cancel));
   }
 
   live(
@@ -639,7 +646,7 @@ export class Sandbox {
     });
   }
 
-  private turn(): Promise<boolean> {
+  private turn(signal?: AbortSignal): Promise<boolean> {
     if (this.state.kind === "closed") {
       return Promise.resolve(false);
     }
@@ -648,12 +655,19 @@ export class Sandbox {
       return Promise.resolve(true);
     }
     return new Promise((resolve) => {
-      this.waiting.push((go) => {
+      const cancel = () => {
+        this.waiting.splice(this.waiting.indexOf(start), 1);
+        resolve(false);
+      };
+      const start = (go: boolean) => {
+        signal?.removeEventListener("abort", cancel);
         if (go) {
           this.running += 1;
         }
         resolve(go);
-      });
+      };
+      signal?.addEventListener("abort", cancel, { once: true });
+      this.waiting.push(start);
     });
   }
 }

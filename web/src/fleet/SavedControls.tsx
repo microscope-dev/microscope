@@ -1,40 +1,39 @@
 import { useNavigate } from "@solidjs/router";
-import type { JSX } from "@solidjs/web";
 import { createEffect, createSignal, For, Show, untrack } from "solid-js";
 
-import { errorMessage } from "../auth/errors";
+import { errorMessage, isStatus } from "../auth/errors";
 import { FormError, useAction } from "../auth/forms";
+import type { Source } from "../dashboards/Board";
+import type { Dashboard } from "../dashboards/model";
 import { bytes } from "../data/parts";
+import { sessionPage } from "../links";
 import { fetchOrgs, fetchProjects } from "../orgs/api";
 import { createLoad, type Loaded } from "../profiler/async";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { aria, uniqueId } from "../ui/focus";
-import type { MenuEntry } from "../ui/Menu";
 import { toast } from "../ui/Toast";
 import {
   createDashboard,
   createSession,
-  type Dashboard,
+  dashboardHref,
   deleteDashboard,
+  fetchDashboard,
   fetchPinEstimate,
   keepSession,
   type PinEstimate,
-  type SavedForm,
   type Session,
+  sessionName,
   unpinSession,
   updateDashboard,
 } from "./saved";
 
 import styles from "./fleet.module.css";
 
-/** What the workspace shows: the live fleet, or a saved dashboard or session. */
-export type Saved =
-  | { kind: "live" }
-  | { kind: "dashboard"; dashboard: Dashboard }
-  | { kind: "session"; session: Session; canUnpin: boolean };
+export { sessionName };
 
-export const sessionName = (session: Session) => session.name ?? `Session ${session.id}`;
+const retention =
+  "Pinning keeps profile samples, syscalls, zones, plots and markers in the main window, not logs, traces, metrics or comparison data.";
 
 const failed = (state: Loaded<unknown>) =>
   state.kind === "error" ? errorMessage(state.error) : null;
@@ -46,17 +45,20 @@ interface Place {
 }
 
 /** Org-wide dashboards need an org owner; a project's need write access to it. */
-async function placesFor(org: number): Promise<Place[]> {
+async function placesFor({ org, project }: Source["scope"]): Promise<Place[]> {
   const [orgs, projects] = await Promise.all([fetchOrgs(), fetchProjects()]);
   const mine = org === 0 ? null : orgs.find((each) => each.id === org);
-  const owner = org === 0 || mine?.role === "owner";
+  const owner = !mine || mine.role === "owner";
   const inOrg = projects.filter(
     (each) =>
-      (org === 0 ? each.org === null : each.org?.id === org) &&
+      (project === undefined || each.id === project) &&
+      (mine ? each.org?.id === org : each.org === null) &&
       (each.permission === "write" || each.permission === "admin"),
   );
   return [
-    ...(owner ? [{ project: null, label: "Everyone who can see this fleet" }] : []),
+    ...(owner && project === undefined
+      ? [{ project: null, label: "Everyone who can see this fleet" }]
+      : []),
     ...inOrg.map((each) => ({ project: each.id, label: `People with access to ${each.name}` })),
   ];
 }
@@ -82,18 +84,15 @@ function NameField(props: { label: string; value: string; onInput: (value: strin
 function NewDashboard(props: {
   open: boolean;
   onClose: () => void;
-  org: number;
-  form: () => SavedForm;
+  source: Source;
+  dashboard: Dashboard;
 }) {
   const navigate = useNavigate();
   const [name, setName] = createSignal("");
   const [place, setPlace] = createSignal(0);
   const placeId = uniqueId("place");
   // Loaded each time the dialog opens, for the org the workspace shows then.
-  const loaded = createLoad(
-    () => (props.open ? props.org : null),
-    (org) => placesFor(org),
-  );
+  const loaded = createLoad(() => (props.open ? props.source.scope : null), placesFor);
   const places = () => {
     const state = loaded();
     return state.kind === "ready" ? state.value : null;
@@ -102,6 +101,7 @@ function NewDashboard(props: {
     () => props.open,
     (open) => {
       if (open) {
+        setName(untrack(() => props.dashboard.title));
         setPlace(0);
       }
     },
@@ -114,10 +114,14 @@ function NewDashboard(props: {
     if (name().trim() === "") {
       throw new Error("Give the dashboard a name.");
     }
-    const made = await createDashboard(props.org, chosen.project, name().trim(), props.form());
-    toast({ message: `Saved ${made.name}`, tone: "ok" });
+    const scope = props.source.scope;
+    const made = await createDashboard(scope, chosen.project, {
+      ...props.dashboard,
+      title: name().trim(),
+    });
+    toast({ message: `Saved ${name().trim()}`, tone: "ok" });
     props.onClose();
-    navigate(`/app/profiler/dashboards/${made.id}${window.location.search}`);
+    navigate(dashboardHref(made, scope.org));
   });
   return (
     <Dialog open={props.open} onClose={props.onClose} title="Save as a dashboard">
@@ -130,7 +134,7 @@ function NewDashboard(props: {
           }
         }}
       >
-        <p class={styles.note}>The dashboard keeps this scope and these panes.</p>
+        <p class={styles.note}>The copy keeps this scope and these panels.</p>
         <NameField label="Name" value={name()} onInput={setName} />
         <Show when={places()} fallback={<FormError error={failed(loaded())} />}>
           {(found) => (
@@ -176,84 +180,6 @@ function NewDashboard(props: {
         </div>
       </form>
     </Dialog>
-  );
-}
-
-/** Renames or deletes a dashboard someone may edit. */
-function EditDashboard(props: {
-  open: "rename" | "delete" | null;
-  onClose: () => void;
-  dashboard: () => Dashboard;
-  onRenamed: (next: Dashboard) => void;
-}) {
-  const navigate = useNavigate();
-  const [name, setName] = createSignal("");
-  createEffect(
-    () => (props.open === "rename" ? props.dashboard().name : null),
-    (current) => {
-      if (current !== null) {
-        setName(current);
-      }
-    },
-  );
-  const rename = useAction(async () => {
-    if (name().trim() === "") {
-      throw new Error("Give the dashboard a name.");
-    }
-    props.onRenamed(await updateDashboard(props.dashboard().id, { name: name().trim() }));
-    props.onClose();
-  });
-  const remove = useAction(async () => {
-    const gone = props.dashboard();
-    await deleteDashboard(gone.id);
-    toast({ message: `Deleted ${gone.name}`, tone: "ok" });
-    props.onClose();
-    navigate(`/app/profiler${gone.orgId === 0 ? "" : `?owner=${gone.orgId}`}`);
-  });
-  return (
-    <>
-      <Dialog open={props.open === "rename"} onClose={props.onClose} title="Rename dashboard">
-        <form
-          class={styles.dialogForm}
-          onSubmit={(event) => {
-            event.preventDefault();
-            void rename.start();
-          }}
-        >
-          <NameField label="Name" value={name()} onInput={setName} />
-          <FormError error={rename.error()} />
-          <div class={styles.actions}>
-            <Button type="button" onClick={props.onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" aria-disabled={aria(rename.busy())}>
-              Rename
-            </Button>
-          </div>
-        </form>
-      </Dialog>
-      <Dialog open={props.open === "delete"} onClose={props.onClose} title="Delete dashboard">
-        <div class={styles.dialogForm}>
-          <p>
-            Delete <strong>{props.dashboard().name}</strong> for everyone who can see it? Links to
-            it stop working.
-          </p>
-          <FormError error={remove.error()} />
-          <div class={styles.actions}>
-            <Button type="button" onClick={props.onClose}>
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              aria-disabled={aria(remove.busy())}
-              onClick={() => void remove.start()}
-            >
-              Delete dashboard
-            </Button>
-          </div>
-        </div>
-      </Dialog>
-    </>
   );
 }
 
@@ -317,6 +243,9 @@ function PinDialog(props: {
         }}
       >
         <NameField label="Name" value={name()} onInput={setName} />
+        <p class={styles.note}>
+          {props.session().captureId ? "Pinning keeps the capture file." : retention}
+        </p>
         <p class={styles.note} data-estimate aria-live="polite">
           {estimate()
             ? describeEstimate(estimate() as PinEstimate)
@@ -347,115 +276,156 @@ function PinDialog(props: {
   );
 }
 
-const item = (id: string, label: string, run: () => void): MenuEntry => ({
-  kind: "item",
-  id,
-  label,
-  run,
-});
-
-/**
- * The saved-view part of the workspace: File menu entries and a title in the scope bar, with
- * the dialogs they open. Live and saved workspaces share everything else.
- */
-export function useSavedControls(props: {
-  saved: Saved;
-  org: () => number;
-  form: () => SavedForm;
-}): { items: MenuEntry[]; bar: () => JSX.Element } {
+export function SavedControls(props: {
+  dashboard: Dashboard;
+  change: (board: Dashboard) => void;
+  source: Source;
+  id?: string;
+  revision?: string;
+  session?: Session;
+}) {
   const navigate = useNavigate();
-  const [dialog, setDialog] = createSignal<"new" | "rename" | "delete" | "pin" | null>(null);
+  const [dialog, setDialog] = createSignal<
+    "new" | "conflict" | "delete" | "session" | "pin" | null
+  >(null);
   const close = () => setDialog(null);
-  const [dashboard, setDashboard] = createSignal(
-    props.saved.kind === "dashboard" ? props.saved.dashboard : null,
+  const [revision, setRevision] = createSignal(props.revision);
+  const [session, setSession] = createSignal(props.session);
+  const [latest, setLatest] = createSignal<Awaited<ReturnType<typeof fetchDashboard>>>();
+  const owner = createLoad(
+    () => (props.session && !props.session.isOwner ? props.session.orgId : null),
+    async (org) => (await fetchOrgs()).some((each) => each.id === org && each.role === "owner"),
   );
-  const [session, setSession] = createSignal(
-    props.saved.kind === "session" ? props.saved.session : null,
-  );
-  const canUnpin = props.saved.kind === "session" && props.saved.canUnpin;
-
-  const investigate = async () => {
-    try {
-      const made = await createSession(props.org(), props.form());
-      navigate(`/app/profiler/sessions/${made.id}`);
-    } catch (error) {
-      toast({ message: `Could not start a session: ${errorMessage(error)}`, tone: "err" });
-    }
+  const canPin = () => {
+    const state = owner();
+    return session()?.isOwner || (state.kind === "ready" && state.value);
   };
-  const saveDashboard = async () => {
-    const current = dashboard();
-    if (!current) {
-      return;
-    }
+  const investigate = useAction(async () => {
+    const made = await createSession(props.source.scope, props.dashboard, props.id);
+    navigate(sessionPage(made.id));
+  });
+  const save = useAction(async () => {
+    const tag = revision();
+    if (!props.id || !tag) return;
+    const draft = props.dashboard;
     try {
-      setDashboard(await updateDashboard(current.id, props.form()));
-      toast({ message: `Saved ${current.name}`, tone: "ok" });
+      setRevision(await updateDashboard(props.id, tag, draft));
+      toast({ message: `Saved ${draft.title}`, tone: "ok" });
     } catch (error) {
-      toast({ message: `Could not save: ${errorMessage(error)}`, tone: "err" });
+      if (!isStatus(error, 412)) throw error;
+      setLatest();
+      compare.setError(null);
+      setDialog("conflict");
     }
-  };
-  const unpin = async () => {
+  });
+  const compare = useAction(async (reload: boolean) => {
+    if (!props.id) return;
+    const next = await fetchDashboard(props.id, props.source.scope.org);
+    if (dialog() !== "conflict") return;
+    if (reload) {
+      props.change(next.definition);
+      setRevision(next.canEdit ? next.revision : undefined);
+      close();
+    } else setLatest(next);
+  });
+  const remove = useAction(async () => {
+    if (!props.id) return;
+    await deleteDashboard(props.id);
+    navigate(`/app/dashboards${props.source.scope.org ? `?owner=${props.source.scope.org}` : ""}`);
+  });
+  const unpin = useAction(async () => {
     const current = session();
-    if (!current) {
-      return;
-    }
-    try {
-      await unpinSession(current.id);
-      setSession({ ...current, pinStatus: "none", pinnedBytes: 0 });
-      toast({ message: "Unpinned. The data now follows retention.", tone: "ok" });
-    } catch (error) {
-      toast({ message: `Could not unpin: ${errorMessage(error)}`, tone: "err" });
-    }
-  };
-
-  const editable = props.saved.kind === "dashboard" && props.saved.dashboard.canEdit;
-  const items: MenuEntry[] = [
-    ...(editable
-      ? [
-          item("save-dashboard", "Save dashboard", () => void saveDashboard()),
-          item("rename-dashboard", "Rename dashboard…", () => setDialog("rename")),
-          item("delete-dashboard", "Delete dashboard…", () => setDialog("delete")),
-        ]
-      : []),
-    ...(props.saved.kind === "session"
-      ? []
-      : [
-          item("new-dashboard", "Save as a new dashboard…", () => setDialog("new")),
-          item("investigate", "Start an investigation session", () => void investigate()),
-        ]),
-    ...(props.saved.kind === "session" && (props.saved.session.isOwner || canUnpin)
-      ? [
-          {
-            kind: "item" as const,
-            id: "pin-session",
-            // The menu is built once; the label follows the session as it is pinned.
-            get label() {
-              return session()?.pinStatus === "pinned" ? "Unpin session" : "Pin session…";
-            },
-            run: () => {
-              if (session()?.pinStatus === "pinned") {
-                void unpin();
-              } else {
-                setDialog("pin");
-              }
-            },
-          },
-        ]
-      : []),
-  ];
-
-  const bar = () => (
+    if (!current) return;
+    await unpinSession(current.id);
+    setSession({ ...current, pinStatus: "none", pinnedBytes: 0 });
+    toast({ message: "Unpinned. The data now follows retention.", tone: "ok" });
+  });
+  return (
     <>
-      <Show when={dashboard()}>
-        {(shown) => (
-          <span class={styles.title} data-saved="dashboard">
-            {shown().name}
-            <Show when={!shown().canEdit}>
-              <span class={styles.badge}>View only</span>
-            </Show>
-          </span>
-        )}
+      <Show when={props.id}>
+        <span class={styles.title} data-saved="dashboard">
+          <Show
+            when={revision() && /^\d+$/u.test(props.id ?? "")}
+            fallback={<span class={styles.badge}>View only</span>}
+          >
+            <Button disabled={save.busy()} onClick={() => void save.start()}>
+              Save dashboard
+            </Button>
+            <Button disabled={save.busy()} onClick={() => setDialog("delete")}>
+              Delete…
+            </Button>
+          </Show>
+        </span>
       </Show>
+      <FormError error={save.error() ?? unpin.error()} />
+      <Show when={!session() && props.source.kind === "cloud"}>
+        <Button onClick={() => setDialog("new")}>Save as a copy…</Button>
+        <Button onClick={() => setDialog("session")}>Save session…</Button>
+      </Show>
+      <NewDashboard
+        open={dialog() === "new"}
+        onClose={close}
+        source={props.source}
+        dashboard={props.dashboard}
+      />
+      <Dialog open={dialog() === "session"} onClose={close} title="Save session">
+        <div class={styles.dialogForm}>
+          <p>
+            Save a separate copy of this dashboard with a fixed time window. Pin it afterwards to
+            keep data past retention.
+          </p>
+          <p class={styles.note}>{retention}</p>
+          <FormError error={investigate.error()} />
+          <div class={styles.actions}>
+            <Button onClick={close}>Cancel</Button>
+            <Button
+              variant="primary"
+              disabled={investigate.busy()}
+              onClick={() => void investigate.start()}
+            >
+              Save session
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+      <Dialog open={dialog() === "delete"} onClose={close} title="Delete dashboard">
+        <p>Delete this dashboard for everyone? Links to it will stop working.</p>
+        <FormError error={remove.error()} />
+        <div class={styles.actions}>
+          <Button onClick={close}>Cancel</Button>
+          <Button variant="danger" disabled={remove.busy()} onClick={() => void remove.start()}>
+            Delete dashboard
+          </Button>
+        </div>
+      </Dialog>
+      <Dialog open={dialog() === "conflict"} onClose={close} title="Dashboard changed">
+        <p>Someone else saved first. Your draft is still here. Reloading discards it.</p>
+        <Show when={latest()}>
+          {(saved) => (
+            <div class={styles.actions}>
+              <label>
+                Your draft
+                <textarea readonly rows={16} value={JSON.stringify(props.dashboard, null, 2)} />
+              </label>
+              <label>
+                Saved dashboard
+                <textarea readonly rows={16} value={JSON.stringify(saved().definition, null, 2)} />
+              </label>
+            </div>
+          )}
+        </Show>
+        <FormError error={compare.error()} />
+        <div class={styles.actions}>
+          <Button onClick={close}>Keep editing</Button>
+          <Button disabled={compare.busy()} onClick={() => void compare.start(false)}>
+            Compare
+          </Button>
+          <Button disabled={compare.busy()} onClick={() => void compare.start(true)}>
+            Reload
+          </Button>
+          <Button onClick={() => setDialog("new")}>Save as a copy…</Button>
+        </div>
+      </Dialog>
       <Show when={session()}>
         {(shown) => (
           <span class={styles.title} data-saved="session">
@@ -463,7 +433,7 @@ export function useSavedControls(props: {
             <Show
               when={shown().pinStatus === "pinned"}
               fallback={
-                <Show when={shown().isOwner || canUnpin}>
+                <Show when={canPin()}>
                   <Button onClick={() => setDialog("pin")}>Pin…</Button>
                 </Show>
               }
@@ -471,26 +441,13 @@ export function useSavedControls(props: {
               <span class={styles.badge} data-pinned>
                 Pinned · {bytes(shown().pinnedBytes)}
               </span>
-              <Show when={shown().isOwner || canUnpin}>
-                <Button onClick={() => void unpin()}>Unpin</Button>
+              <Show when={canPin()}>
+                <Button disabled={unpin.busy()} onClick={() => void unpin.start()}>
+                  Unpin
+                </Button>
               </Show>
             </Show>
           </span>
-        )}
-      </Show>
-      <NewDashboard open={dialog() === "new"} onClose={close} org={props.org()} form={props.form} />
-      <Show when={dashboard()}>
-        {(shown) => (
-          <EditDashboard
-            open={
-              dialog() === "rename" || dialog() === "delete"
-                ? (dialog() as "rename" | "delete")
-                : null
-            }
-            onClose={close}
-            dashboard={shown}
-            onRenamed={setDashboard}
-          />
         )}
       </Show>
       <Show when={session()}>
@@ -505,5 +462,4 @@ export function useSavedControls(props: {
       </Show>
     </>
   );
-  return { items, bar };
 }

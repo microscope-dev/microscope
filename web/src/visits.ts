@@ -4,7 +4,8 @@
  * newest per person. Services resolves names and drops what the person can no longer see.
  */
 import { sendJson } from "./api";
-import { decode, filters, int } from "./url";
+import { dashboardFilters } from "./links";
+import { decode, encode, int } from "./url";
 
 /** One visited page, as services stores it. A null org is the person's own. */
 export type Visit =
@@ -18,11 +19,7 @@ const ID = /^\d{1,15}$/u;
 export const idIn = (segment: string | undefined): number | null =>
   segment !== undefined && ID.test(segment) ? Number(segment) : null;
 
-/**
- * The two parameters of the fleet scope (fleet/scope.ts) a visit keeps. Importing the whole
- * scope would put it in the shell's first load.
- */
-const WHERE = { org: int(0), filter: filters() };
+const WHERE = { org: int(0) };
 
 /** The org a cloud page names with ?org=, where 0 or none is the person's own. */
 export const orgIn = (search: string): number | null => {
@@ -32,11 +29,10 @@ export const orgIn = (search: string): number | null => {
 
 /** The live fleet at an org and filter, ignoring the time range and anything else in the URL. */
 export function liveVisit(search: string): Visit {
-  const where = decode(WHERE, search);
   return {
     kind: "live",
-    org: where.org === 0 ? null : where.org,
-    filter: WHERE.filter.format(where.filter),
+    org: orgIn(search),
+    filter: encode(dashboardFilters, decode(dashboardFilters, search)).slice(1),
   };
 }
 

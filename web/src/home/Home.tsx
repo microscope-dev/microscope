@@ -2,7 +2,7 @@ import { For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { SignedIn } from "../auth/SignedIn";
-import { debugSession, machinePage, profilerAt, profilerSession } from "../links";
+import { debugSession, machinePage, dashboardAt, sessionPage } from "../links";
 import { ago } from "../machines/api";
 import {
   type DebugSession,
@@ -66,7 +66,7 @@ function SessionRow(props: { each: OwnedSession; manyOwners: boolean }) {
     <li class={styles.row}>
       <span class={styles.main}>
         <span class={styles.name}>
-          <a href={profilerSession(session().id)}>{session().name ?? `Session ${session().id}`}</a>
+          <a href={sessionPage(session().id)}>{session().name ?? `Session ${session().id}`}</a>
           <Show when={session().captureId !== undefined && session().captureId !== null}>
             <span class={styles.badge}>Capture</span>
           </Show>
@@ -91,19 +91,22 @@ function SessionRow(props: { each: OwnedSession; manyOwners: boolean }) {
 function SessionsPanel(props: { owners: () => Promise<Owner[]> }) {
   const load = useLoad(async () => fetchAllSessions(await props.owners()));
   return (
-    <Panel title="Profiling sessions" more={{ href: "/app/profiler", label: "Open the Profiler" }}>
-      <Loaded load={load} what="profiling sessions">
+    <Panel
+      title="Investigation sessions"
+      more={{ href: "/app/dashboards", label: "Open Dashboards" }}
+    >
+      <Loaded load={load} what="investigation sessions">
         {(found) => (
           <Show
             when={found().length > 0}
             fallback={
-              <Empty action={{ href: profilerAt(), label: "Explore the live fleet" }}>
-                No saved sessions yet. In the live fleet, choose Start an investigation session from
-                the File menu to keep what you are looking at.
+              <Empty action={{ href: dashboardAt(), label: "Explore the live fleet" }}>
+                No saved sessions yet. Start a session from a dashboard to keep what you are looking
+                at.
               </Empty>
             }
           >
-            <ul class={styles.list} aria-label="Profiling sessions">
+            <ul class={styles.list} aria-label="Investigation sessions">
               <For each={found().slice(0, SESSIONS_SHOWN)}>
                 {(each) => <SessionRow each={each} manyOwners={manyOwners(found())} />}
               </For>
@@ -231,7 +234,7 @@ export function HomePage() {
           <a class={styles.action} href="/app/debug/start">
             Start debugging
           </a>
-          <a class={styles.action} href="/app/profiler">
+          <a class={styles.action} href="/app/dashboards">
             Open a capture
           </a>
           <a class={styles.action} href="/app/machines/add">

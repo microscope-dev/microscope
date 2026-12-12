@@ -119,7 +119,9 @@ test("the router stand-in picks routes as @solidjs/router does", async () => {
   expect(routeFor(routes, "/app/orgs/invitations")).toBe("/app/orgs/invitations");
   expect(routeFor(routes, "/app/orgs/7/teams")).toBe("/app/orgs/:id/teams");
   expect(routeFor(routes, "/app/orgs/7/data/privacy")).toBe("/app/orgs/:id/data/:tab");
-  expect(routeFor(routes, "/app/metrics")).toBe("/app/metrics/*rest");
+  expect(routeFor(routes, "/app/dashboards/local")).toBe("/app/dashboards/local");
+  expect(routeFor(routes, "/app/dashboards/live")).toBe("/app/dashboards/live");
+  expect(routeFor(routes, "/app/dashboards/checkout")).toBe("/app/dashboards/:id");
   expect(routeFor(routes, "/app/nowhere/at/all")).toBe("*rest");
   expect(routeFor(routes, "/")).toBe("/");
 });

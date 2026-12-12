@@ -1,11 +1,11 @@
-import { createReadStream, statSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream";
 import { createGzip } from "node:zlib";
 
 import solid from "@solidjs/vite-plugin";
 import { playwright } from "@vitest/browser-playwright";
-import type { Plugin, ProxyOptions } from "vite";
+import type { Connect, Plugin, ProxyOptions } from "vite";
 import { defineConfig } from "vitest/config";
 
 import { fromServices, toServices } from "./dev-cookies.ts";
@@ -49,6 +49,50 @@ const MIME_BY_EXT: Record<string, string> = {
   ".txt": "text/plain; charset=utf-8",
   ".wasm": "application/wasm",
 };
+
+// The standalone CLI embeds the same two scripts in web/frame.rs. Never serve this
+// document as ordinary application HTML: its worker needs a separate CSP.
+function frameSource() {
+  const dir = path.join(import.meta.dirname, "src/visualize");
+  const read = (name: string) => readFileSync(path.join(dir, name), "utf8");
+  const worker = JSON.stringify(read("worker.js")).replaceAll("<", "\\u003c");
+  return `<!doctype html><meta charset="utf-8"><title>microscope renderers</title><script>const WORKER_SOURCE = ${worker};\n${read("frame.js")}</script>`;
+}
+
+const serveFrame =
+  (page: () => string): Connect.NextHandleFunction =>
+  (req, res, next) => {
+    if (req.url?.split("?")[0] !== "/visualizer-frame") {
+      next();
+      return;
+    }
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader(
+      "Content-Security-Policy",
+      "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; worker-src blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'",
+    );
+    res.end(page());
+  };
+
+function visualizerFrame(): Plugin {
+  const fileName = "visualizer-frame.bin";
+  return {
+    name: "microscope-visualizer-frame",
+    configureServer(server) {
+      server.middlewares.use(serveFrame(frameSource));
+    },
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName, source: frameSource() });
+    },
+    configurePreviewServer(server) {
+      const file = path.resolve(server.config.root, server.config.build.outDir, fileName);
+      server.middlewares.use(serveFrame(() => readFileSync(file, "utf8")));
+    },
+  };
+}
 
 /** Adds immutable caching for hashed assets and gzip compression to static files in `vite preview`. */
 function previewTransport(): Plugin {
@@ -116,7 +160,7 @@ function previewTransport(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [solid(), previewTransport()],
+  plugins: [solid(), visualizerFrame(), previewTransport()],
 
   // Assets load from /assets/ on every /app route, and fragment links stay on the page.
   base: "/",

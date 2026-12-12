@@ -569,7 +569,7 @@ fn the_app_and_its_routes_are_served_and_the_token_leaves_the_address_bar() {
         "/",
         "/app",
         "/app/debug/start",
-        "/app/profiler/local",
+        "/app/dashboards/local",
         "/app/no/such/page",
     ] {
         let page = raw_get(&host, &host, route);
@@ -775,7 +775,7 @@ fn captures_are_served_by_number_to_pages_with_a_link() {
 
     let web = Web::start(&[&capture.display().to_string()]);
     assert!(
-        web.control.contains("/app/profiler/local?token="),
+        web.control.contains("/app/dashboards/local?token="),
         "{}",
         web.control
     );
@@ -787,6 +787,153 @@ fn captures_are_served_by_number_to_pages_with_a_link() {
     assert!(served.as_bytes().ends_with(&bytes));
     assert!(get(&host, "/api/captures/0", &[]).starts_with("HTTP/1.1 403"));
     assert!(get(&host, "/api/captures/1", &[("Cookie", &cookie)]).starts_with("HTTP/1.1 404"));
+}
+
+fn recording_checkout(run: &Path) -> Child {
+    let mut recorder = Command::new(support::microscope_bin())
+        .args(["run", "--collect", "metrics,logs,traces", "-o"])
+        .arg(run)
+        .args([
+            "--",
+            "python3",
+            "-B",
+            "-c",
+            "import checkout; checkout.checkout(); print('ready', flush=True); input()",
+        ])
+        .env("PYTHONPATH", "tests/fixtures/telemetry/python")
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(recorder.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "ready");
+    recorder
+}
+
+#[test]
+fn dashboard_reads_the_same_run_live_and_after_recording() {
+    use std::io::Write as _;
+
+    let scratch = ScratchDir::new("web-run");
+    let run = scratch.path().join("run");
+    let mut recorder = recording_checkout(&run);
+    let board = scratch.path().join("board.json");
+    std::fs::write(&board, r#"{"title":"Checkout"}"#).unwrap();
+    let web = Web::start(&[
+        "--run",
+        run.to_str().unwrap(),
+        "--dashboard",
+        board.to_str().unwrap(),
+    ]);
+    std::fs::remove_file(board).unwrap();
+    assert!(web.control.contains("/app/dashboards/local?token="));
+    let cookie = web.cookie(&web.view);
+    let read = |path| {
+        let response = get(web.host(), path, &[("Cookie", &cookie)]);
+        serde_json::from_str::<Value>(response.split_once("\r\n\r\n").unwrap().1).unwrap()
+    };
+    assert_eq!(read("/api/local")["target"], "run");
+    let info = read("/api/run");
+    assert_eq!(info["active"], true);
+    assert_eq!(info["dashboard"]["title"], "Checkout");
+    assert!(info["capture"].is_null());
+    assert!(!info.to_string().contains(".sock"));
+    assert!(get(web.host(), "/api/run", &[]).starts_with("HTTP/1.1 403"));
+    assert!(
+        get(
+            web.host(),
+            "/api/source/README.md",
+            &[("Cookie", &web.cookie(&web.control))]
+        )
+        .starts_with("HTTP/1.1 404")
+    );
+    assert!(read("/api/run/schema")["tables"].is_array());
+    assert!(get(web.host(), "/visualizer-frame", &[]).starts_with("HTTP/1.1 200"));
+
+    let client = ureq::Agent::config_builder()
+        .timeout_global(Some(DEADLINE))
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let post = |op: &str, origin: &str, request: &Value| {
+        client
+            .post(format!("{}/api/run/{op}", web.origin))
+            .header("Cookie", &cookie)
+            .header("Origin", origin)
+            .header("Content-Type", "application/json")
+            .send(request.to_string().as_bytes())
+            .unwrap()
+    };
+    let query = |op, request: &Value| {
+        let mut response = post(op, &web.origin, request);
+        let body = response.body_mut().read_to_string().unwrap();
+        assert_eq!(response.status(), 200, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()
+    };
+    let sql = "SELECT ts, value FROM metrics WHERE name = 'checkout.latency_ms' ORDER BY ts";
+    let req = json!({"sql": sql, "service":"checkout", "environment":"staging"});
+    assert_eq!(post("query", "http://elsewhere", &req).status(), 403);
+    for invalid in [
+        json!({"sql":sql,"path":"/tmp"}),
+        json!({"sql":sql,"from_ns":1}),
+        json!({"sql":sql,"from_ns":"2","to_ns":"1"}),
+        json!({"sql":"DROP TABLE logs"}),
+    ] {
+        assert_eq!(post("query", &web.origin, &invalid).status(), 400);
+    }
+    let mut stream =
+        BufReader::new(post("follow", &web.origin, &req).into_body().into_reader()).lines();
+    let mut next = || serde_json::from_str::<Value>(&stream.next().unwrap().unwrap()).unwrap();
+    assert_eq!(next()["type"], "meta");
+    let first = next()["values"].clone();
+    assert!(first[0].is_string());
+    let live = query("query", &req);
+    assert_eq!(live["rows"][0], first);
+    assert_eq!(live["rows"].as_array().unwrap().len(), 3);
+    let window = json!({"sql": sql, "from_ns":live["rows"][2][0]});
+    assert_eq!(query("query", &window)["rows"].as_array().unwrap().len(), 1);
+    let bounded = json!({"sql":"SELECT value FROM metrics WHERE ts < now() AND name = 'checkout.latency_ms'", "to_ns":first[0]});
+    assert_eq!(query("query", &bounded)["rows"], json!([[0.0]]));
+    assert_eq!(
+        query("explain", &window)["window"]["from_ns"],
+        window["from_ns"]
+    );
+    let count = json!({"sql":"SELECT count(*) AS n FROM spans WHERE service = 'checkout' OR service = 'inventory'", "service":"checkout"});
+    assert_eq!(query("query", &count)["rows"], json!([["3"]]));
+    let linked = json!({"sql":"SELECT count(*) AS n FROM logs", "trace_id":"0123456789abcdef0123456789abcdef"});
+    assert_eq!(query("query", &linked)["rows"], json!([["2"]]));
+
+    recorder.stdin.take().unwrap().write_all(b"\n").unwrap();
+    assert!(recorder.wait().unwrap().success());
+    assert_eq!(read("/api/run")["active"], false);
+    assert_eq!(query("query", &linked)["rows"], json!([["2"]]));
+    assert_eq!(query("query", &req), live);
+    assert_eq!(post("follow", &web.origin, &req).status(), 409);
+    assert_run_matches_cli(&run, sql, &live["rows"]);
+}
+
+fn assert_run_matches_cli(run: &Path, sql: &str, expected: &Value) {
+    let cli = Command::new(support::microscope_bin())
+        .args(["sql", sql, "--format", "json", "--run"])
+        .arg(run)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let result = serde_json::from_slice::<Value>(&cli.stdout).unwrap();
+    let rows = result["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.as_array().unwrap().len());
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row["ts"].to_string(), expected[index][0]);
+        assert_eq!(row["value"], expected[index][1]);
+    }
 }
 
 #[test]
@@ -865,6 +1012,27 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
     let missing = scratch.path().join("missing");
 
     for (arguments, says) in [
+        (
+            vec!["--dashboard".into(), text.display().to_string()],
+            "requires --run",
+        ),
+        (
+            vec![
+                "--run".into(),
+                text.display().to_string(),
+                "-p".into(),
+                "1".into(),
+            ],
+            "cannot be combined",
+        ),
+        (
+            vec![
+                "--run".into(),
+                text.display().to_string(),
+                text.display().to_string(),
+            ],
+            "cannot be combined",
+        ),
         (
             vec![missing.display().to_string()],
             "missing does not exist",

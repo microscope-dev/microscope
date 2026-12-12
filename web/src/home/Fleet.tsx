@@ -1,7 +1,7 @@
 import { For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
-import { machinesAt, profilerAt } from "../links";
+import { machinesAt, dashboardAt } from "../links";
 import type { Overview } from "../machines/api";
 import { ErrorState } from "../ui/States";
 import { type Fleet, fetchFleets, type Owner } from "./api";
@@ -11,19 +11,10 @@ import styles from "./home.module.css";
 
 type Group = Overview["groups"][number];
 
-const ENVIRONMENT = "deployment.environment";
-
 const machines = (count: number) => `${count} machine${count === 1 ? "" : "s"}`;
 
 const enrolled = (group: Pick<Group, "live" | "quiet" | "stopped">) =>
   group.live + group.quiet + group.stopped;
-
-/** The live fleet in the Profiler, at one environment or all of them. */
-const profile = (owner: Owner, environment: string | null) =>
-  profilerAt({
-    org: owner.org ?? 0,
-    filter: environment === null ? [] : [{ key: ENVIRONMENT, value: environment }],
-  });
 
 /** What changed in the last day, in words. */
 function changes(group: Group): string {
@@ -65,13 +56,10 @@ function Environment(props: { owner: Owner; group: Group }) {
       <span class={styles.envLinks}>
         {/* An environment of "" has no tag to filter on, so it opens the whole fleet. */}
         <a
-          href={profile(
-            props.owner,
-            props.group.environment === "" ? null : props.group.environment,
-          )}
-          aria-label={`Live profile of ${label()} in ${props.owner.name}`}
+          href={dashboardAt({ org: props.owner.org ?? 0, environment: props.group.environment })}
+          aria-label={`Live dashboard for ${label()} in ${props.owner.name}`}
         >
-          Live profile
+          Live dashboard
         </a>
         <a
           href={machinesAt(props.owner.org, props.group.environment)}
@@ -100,10 +88,10 @@ function OwnerFleet(props: { fleet: Fleet & { overview: Overview } }) {
         </span>
         <a
           class={styles.more}
-          href={profile(owner(), null)}
-          aria-label={`Profile every environment in ${owner().name}`}
+          href={dashboardAt({ org: owner().org ?? 0 })}
+          aria-label={`Explore every environment in ${owner().name}`}
         >
-          Profile every environment
+          Explore every environment
         </a>
       </div>
       <ul class={styles.envs} aria-label={`${owner().name} environments`}>
@@ -120,7 +108,7 @@ const hasMachines = (fleet: Fleet): fleet is Fleet & { overview: Overview } =>
 
 /**
  * Every fleet the person can see, by owner and environment, each a click from its live
- * profile. Owners without machines stay out of the way.
+ * dashboard. Owners without machines stay out of the way.
  */
 export function FleetPanel(props: { owners: () => Promise<Owner[]> }) {
   const load = useLoad(async () => fetchFleets(await props.owners()));

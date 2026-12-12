@@ -147,8 +147,8 @@ export function SourcePane(props: { session: Session }) {
     },
     (params) =>
       session
-        .shown()
-        .capture.source.query<LinesAnswer>("profileLines", params)
+        .captureFor(params)
+        .source.query<LinesAnswer>("profileLines", params)
         .then((answer) => answer.value),
   );
   const unit = () => session.shown().capture.summary.unit;
@@ -156,9 +156,7 @@ export function SourcePane(props: { session: Session }) {
   return (
     <Show
       when={session.query().fn !== ""}
-      fallback={
-        <p class={styles.hint}>Open a function in Top Functions to see its cost line by line.</p>
-      }
+      fallback={<p class={styles.hint}>Select a frame to see its cost line by line.</p>}
     >
       <Answered state={state()} label="the source">
         {(answer) => (

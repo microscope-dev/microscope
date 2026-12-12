@@ -3,8 +3,7 @@
  * The profiler's engine Worker: it owns the wasm engine and every open capture, so decoding
  * and queries never block the page. JSON is parsed here too, off the main thread.
  */
-import wasmUrl from "../../../generated/microscope.wasm?url";
-import { createEngine, type Engine, EngineError } from "./engine";
+import { EngineError, loadEngine } from "./engine";
 import type { FromWorker, ToWorker } from "./protocol";
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -12,13 +11,7 @@ declare const self: DedicatedWorkerGlobalScope;
 const decoder = new TextDecoder();
 
 // Not awaited at the top: messages arriving while the module loads must find the listener.
-// oxlint-disable-next-line unicorn/prefer-top-level-await
-const engine: Promise<Engine> = fetch(wasmUrl).then(async (response) => {
-  if (!response.ok) {
-    throw new Error(`could not load the capture engine: ${response.status}`);
-  }
-  return createEngine(await response.arrayBuffer());
-});
+const engine = loadEngine();
 
 function reply(message: FromWorker, transfer: Transferable[] = []) {
   self.postMessage(message, transfer);

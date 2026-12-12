@@ -1,0 +1,130 @@
+import { expect, test } from "vitest";
+
+import { ApiError } from "../src/api";
+import { narrow, pick, profileScope, sqlFocus } from "../src/dashboards/focus";
+import type { Panel, Rows } from "../src/dashboards/model";
+import { type Answer, refreshes } from "../src/dashboards/refresh";
+import { decodeRows } from "../src/dashboards/sql";
+
+const panel: Panel = {
+  id: "logs",
+  title: "Logs",
+  sql: "select * from logs",
+  width: 6,
+  view: "logs",
+};
+const result: Rows = { kind: "rows", columns: [], rows: [], truncated: false };
+
+test("CPU overlap stays inside the board, bucket and service even for partial spans", () => {
+  const scope = { org: 1, service: "checkout", fromNs: "130", toNs: "250" };
+  const bucket = { fromNs: "100", toNs: "200" };
+  const span = { fromNs: "120", toNs: "260", service: "" };
+  expect(profileScope(scope, { bucket, span })).toEqual({ ...scope, toNs: "200" });
+  expect(() => profileScope(scope, { span: { ...span, service: "inventory" } })).toThrow(
+    /service/u,
+  );
+});
+
+test("trace reads intersect partial buckets without including the next nanosecond", () => {
+  const trace = "0123456789abcdef0123456789abcdef";
+  const focus = { trace, bucket: { fromNs: "100", toNs: "200" } };
+  const scope = { org: 1, fromNs: "130", toNs: "250" };
+  expect(sqlFocus("SELECT count(*) FROM logs", focus, scope)).toEqual({
+    trace,
+    fromNs: "130",
+    toNs: "199",
+  });
+  expect(sqlFocus("SELECT * FROM spans LIMIT 1", focus, { ...scope, toNs: "170" })).toEqual({
+    trace,
+    fromNs: "130",
+    toNs: "170",
+  });
+  expect(sqlFocus("SELECT time_bucket(ts, '1 minute') FROM metrics", focus, scope)).toEqual({});
+});
+
+test("identical queries share a read until the last consumer leaves; cancelled replies cannot win", async () => {
+  const requests: { signal: AbortSignal; resolve: (rows: Rows) => void }[] = [];
+  let answers: Answer[] = [];
+  const reads = refreshes(
+    (_, signal) =>
+      new Promise((resolve) => {
+        requests.push({ signal, resolve });
+      }),
+    (next) => {
+      answers = [...next.values()];
+    },
+  );
+  const second = { ...panel, id: "other", title: "Other" };
+  reads.update([panel, second]);
+  reads.update([second]);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.signal.aborted).toBe(false);
+  reads.update([second], true);
+  expect(requests[0]?.signal.aborted).toBe(true);
+  requests[1]?.resolve(result);
+  await Promise.resolve();
+  requests[0]?.resolve({ ...result, truncated: true });
+  await Promise.resolve();
+  expect(answers).toEqual([{ loading: false, data: result }]);
+  reads.update([]);
+  expect(requests[1]?.signal.aborted).toBe(true);
+  expect(answers).toEqual([]);
+});
+
+test("transient errors keep stale data but a denial clears every panel", async () => {
+  let status = 200;
+  let answers: Answer[] = [];
+  const reads = refreshes(
+    () =>
+      status === 200
+        ? Promise.resolve(result)
+        : Promise.reject(new ApiError(status, "unavailable")),
+    (next) => {
+      answers = [...next.values()];
+    },
+  );
+  const panels = [panel, { ...panel, sql: "select * from metrics", id: "other" }];
+  for (status of [200, 503, 403]) {
+    reads.update(panels, true);
+    await Promise.resolve();
+    expect(answers).toHaveLength(2);
+    for (const answer of answers) {
+      expect(answer.data).toBe(status === 403 ? undefined : result);
+      expect(answer.error).toBe(
+        status === 200 ? undefined : status === 403 ? "Source no longer available" : "unavailable",
+      );
+    }
+  }
+});
+
+test("adjacent nanoseconds and integer IDs survive both transports and half-open trace selection", () => {
+  const trace = "0123456789abcdef0123456789abcdef";
+  const columns = [
+    { name: "ts", type: "timestamp" },
+    { name: "trace_id", type: "string" },
+    { name: "id", type: "uint64" },
+  ];
+  const values = [
+    `[1797074000000000000,"${trace}",9007199254740992]`,
+    `[1797074000000000001,"${trace}",9007199254740993]`,
+    "[1797074000000000000,null,1]",
+  ];
+  const local = decodeRows(
+    `{"columns":${JSON.stringify(columns)},"rows":[${values.join(",")}]}`,
+    true,
+  );
+  const hosted = decodeRows(
+    [
+      JSON.stringify({ type: "meta", schema_version: 1, columns }),
+      ...values.map((row) => `{"type":"row","values":${row}}`),
+    ].join("\n"),
+    false,
+  );
+  expect(hosted).toEqual(local);
+  expect(local.rows[1]).toEqual(["1797074000000000001", trace, "9007199254740993"]);
+  const focus = { bucket: { fromNs: "1797074000000000000", toNs: "1797074000000000001" } };
+  expect(pick(focus, local, 2, "")).toBe(focus);
+  expect(narrow(local, pick(focus, local, 0, "")).rows).toEqual([
+    [focus.bucket.fromNs, trace, "9007199254740992"],
+  ]);
+});

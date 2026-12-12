@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "title": "Service health",
+  "panels": [
+    {
+      "id": "requests",
+      "title": "Requests per minute",
+      "width": 6,
+      "sql": "SELECT time_bucket(ts, '1 minute') AS t, count(*) AS value FROM spans WHERE kind = 'server' GROUP BY t ORDER BY t",
+      "view": "bars"
+    },
+    {
+      "id": "errors",
+      "title": "Errors per minute",
+      "width": 6,
+      "sql": "SELECT time_bucket(ts, '1 minute') AS t, count(*) AS value FROM spans WHERE status = 'error' GROUP BY t ORDER BY t",
+      "view": "bars"
+    },
+    {
+      "id": "duration",
+      "title": "95th percentile duration",
+      "width": 6,
+      "sql": "SELECT time_bucket(ts, '1 minute') AS t, quantile(0.95, duration) AS value FROM spans GROUP BY t ORDER BY t",
+      "view": "line"
+    },
+    {
+      "id": "failures",
+      "title": "Recent failures",
+      "width": 6,
+      "sql": "SELECT ts, severity, body, trace_id FROM logs WHERE severity >= 'error' ORDER BY ts DESC LIMIT 100",
+      "view": "logs"
+    }
+  ]
+}

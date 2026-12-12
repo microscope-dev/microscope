@@ -110,16 +110,16 @@ test("a session that expires mid-use sends to sign in, and back to the same page
   expect(errors()).toEqual([]);
 });
 
-test("a session that expires on the live profiler sends to sign in once its queries fail", async ({
+test("a session that expires on the live dashboard sends to sign in once its queries fail", async ({
   page,
   auth,
 }) => {
   const errors = await watchErrors(page);
   await signedIn(page, auth);
   const org = await orgByApi(page, auth, unique("Expiring "));
-  await page.goto(`${auth.origin}/app/profiler/live?org=${org}`);
-  const range = page.getByRole("group", { name: "Fleet scope" }).getByLabel("Time range");
-  await expect(range).toBeVisible();
+  await page.goto(`${auth.origin}/app/dashboards/live?org=${org}`);
+  const refresh = page.getByRole("button", { name: "Refresh" });
+  await expect(refresh).toBeVisible();
   let checks = 0;
   page.on("request", (request) => {
     if (new URL(request.url()).pathname === "/api/users/me") {
@@ -127,9 +127,7 @@ test("a session that expires on the live profiler sends to sign in once its quer
     }
   });
 
-  // The fleet Worker's queries get the 401s, not the page's own requests. Hold the ones a new
-  // window sends while still signed in, end the session, then let them go without it, so the
-  // live stream cannot see the 401 first and leave the page before the test changes window.
+  // Hold the refresh requests until the session expires.
   const held: Route[] = [];
   let holding = true;
   await page.context().route("**/api/query/**", async (route) => {
@@ -139,7 +137,7 @@ test("a session that expires on the live profiler sends to sign in once its quer
       await route.continue();
     }
   });
-  await range.selectOption({ label: "Last 6 hours" });
+  await refresh.click();
   await expect.poll(() => held.length).toBeGreaterThan(0);
   holding = false;
   await page.context().clearCookies();
@@ -149,7 +147,7 @@ test("a session that expires on the live profiler sends to sign in once its quer
     delete headers.cookie;
     await route.fulfill({ response: await route.fetch({ headers }) });
   }
-  await expect(page).toHaveURL(/\/app\/login\?next=%2Fapp%2Fprofiler%2Flive/u);
+  await expect(page).toHaveURL(/\/app\/login\?next=%2Fapp%2Fdashboards%2Flive/u);
   // Every 401 at once shares one check of who is signed in.
   expect(checks).toBe(1);
   expect(errors()).toEqual([]);

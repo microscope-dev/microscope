@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "title": "CPU profile",
+  "panels": [
+    { "id": "stacks", "title": "Inclusive CPU", "width": 7, "profile": "cpu", "view": "flame" },
+    { "id": "cost", "title": "Self CPU", "width": 5, "profile": "cpu", "view": "functions" }
+  ]
+}

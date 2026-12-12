@@ -1,0 +1,190 @@
+import { createEffect, createSignal, onSettled, Show } from "solid-js";
+
+import { getJson, isRecord } from "../api";
+import { takeHandedOff } from "../profiler/handoff";
+import { UploadDialog } from "../profiler/Upload";
+import { useRuntime } from "../runtime";
+import { Button } from "../ui/Button";
+import { Board, type Source } from "./Board";
+import captureBoard from "./capture.json";
+import checkout from "./checkout.json";
+import { Editor } from "./editor";
+import type { Dashboard } from "./model";
+import { Install } from "./packages/Install";
+import comparison from "./profile-comparison.json";
+import { starters } from "./starters";
+import { parseDashboard } from "./validate";
+
+import styles from "./board.module.css";
+
+export function download(board: Dashboard) {
+  const anchor = document.createElement("a");
+  anchor.href = URL.createObjectURL(
+    new Blob([JSON.stringify(board, null, 2) + "\n"], { type: "application/json" }),
+  );
+  anchor.download = `${board.title}.json`;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(anchor.href), 0);
+}
+
+function capture(name: string, index: number) {
+  return {
+    name,
+    bytes: async () => {
+      const response = await fetch(`/api/captures/${index}`);
+      if (!response.ok) throw new Error(`Could not read ${name}: ${response.status}`);
+      return response.arrayBuffer();
+    },
+  };
+}
+
+function runSource(run: Record<string, unknown>): Source {
+  return {
+    kind: "run",
+    active: run.active === true,
+    scope: {
+      org: 0,
+      ...(typeof run.started_at_ns === "string" ? { runStartNs: run.started_at_ns } : {}),
+    },
+    name: `${run.active ? "Active" : "Recorded"} · ${run.run_id}`,
+    inputs: run.capture && !run.active ? [capture("profile.usprof", 0)] : [],
+  };
+}
+
+export function LocalPage() {
+  const runtime = useRuntime();
+  const starter = starters.get(new URLSearchParams(location.search).get("starter") ?? "");
+  const [uploadable, allowUpload] = createSignal(false);
+  const [source, bind] = createSignal<Source>();
+  const [upload, setUpload] = createSignal(false);
+  const [dashboard, edit] = createSignal<Dashboard>(checkout as Dashboard);
+  const [error, fail] = createSignal("");
+  function files(selected: readonly File[]) {
+    if (selected.length === 0 || selected.length > 2) {
+      fail("Choose one capture or two to compare.");
+      return;
+    }
+    allowUpload(false);
+    openCaptures(
+      selected
+        .toSorted((a, b) => a.lastModified - b.lastModified)
+        .map((file) => ({ name: file.name, bytes: () => file.arrayBuffer() })),
+    );
+  }
+  function openCaptures(inputs: Source["inputs"]) {
+    fail("");
+    edit(starter ?? ((inputs.length === 2 ? comparison : captureBoard) as Dashboard));
+    bind({
+      kind: "capture",
+      inputs,
+      name: inputs.map((input) => input.name).join(" → "),
+      scope: { org: 0 },
+    });
+  }
+  async function open() {
+    const selected = takeHandedOff();
+    if (selected.length > 0) {
+      files(selected);
+      return;
+    }
+    if (runtime.mode !== "local") return;
+    if (runtime.local.captures.length > 0) {
+      allowUpload(runtime.local.role === "control");
+      openCaptures(runtime.local.captures.map(capture));
+      return;
+    }
+    const info = await getJson("/api/local");
+    if (!isRecord(info) || info.target !== "run") return;
+    const run = await getJson("/api/run");
+    if (!isRecord(run)) throw new Error("Missing run metadata");
+    const initial =
+      starter ?? (run.dashboard ? await parseDashboard(JSON.stringify(run.dashboard)) : undefined);
+    if (source()) return;
+    if (initial) edit(initial);
+    bind(runSource(run));
+  }
+  // A run's profile becomes readable when the recorder closes it.
+  createEffect(source, (bound) => {
+    if (!bound?.active) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    async function check() {
+      if (!document.hidden) {
+        try {
+          const run = await getJson("/api/run", { signal });
+          if (signal.aborted) return;
+          fail("");
+          if (isRecord(run) && run.active === false) {
+            bind(runSource(run));
+            return;
+          }
+        } catch (reason) {
+          if (signal.aborted) return;
+          fail(String(reason));
+        }
+      }
+      timer = window.setTimeout(check, 5000);
+    }
+    timer = window.setTimeout(check, 5000);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  });
+  onSettled(() => {
+    open().catch((reason: unknown) => fail(String(reason)));
+  });
+  return (
+    <div class={styles.page}>
+      <Show when={error()}>
+        <p role="alert">{error()}</p>
+      </Show>
+      <Show
+        when={source()}
+        keyed
+        fallback={
+          <>
+            <h1>Open a recording</h1>
+            <p>
+              Run <code>microscope web --run DIR</code> or choose one or two .usprof files.
+            </p>
+          </>
+        }
+      >
+        {(bound) => (
+          <>
+            <div class={styles.bar}>
+              <h1>{dashboard().title}</h1>
+              <span class={styles.space} />
+              <Show when={uploadable()}>
+                <Button onClick={() => setUpload(true)}>Upload</Button>
+                <UploadDialog
+                  open={upload()}
+                  onClose={() => setUpload(false)}
+                  index={bound.inputs.length - 1}
+                  name={bound.inputs.at(-1)?.name ?? bound.name}
+                />
+              </Show>
+              <Editor dashboard={dashboard()} change={edit} source={bound} />
+              <Button onClick={() => download(dashboard())}>Export JSON</Button>
+            </div>
+            <Install dashboard={dashboard()} change={edit} local={true} />
+            <Board source={bound} dashboard={dashboard()} />
+          </>
+        )}
+      </Show>
+      <p>
+        <label>
+          Open captures{" "}
+          <input
+            type="file"
+            multiple
+            accept=".usprof"
+            onChange={(e) => files(Array.from(e.currentTarget.files ?? []))}
+          />
+        </label>
+      </p>
+    </div>
+  );
+}

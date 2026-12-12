@@ -1,20 +1,20 @@
 # Adding a product
 
-Each product under `/app` (Debugger, Profiler, Machines, and later Metrics, Logs, Traces) is a
+Each product under `/app` (Debugger, Dashboards, Machines, etc.) is a
 module. The shell never names a product, so a new one needs no edits to the shell or to other
 products.
 
-1. Make a folder, such as `metrics/`, with a `product.ts` that exports a `Product`
+1. Make a folder, such as `mock/`, with a `product.ts` that exports a `Product`
    (see `product.ts`):
 
    ```ts
-   export const metricsProduct: Product = {
-     id: "metrics",
-     label: "Metrics",
-     base: "/app/metrics",
+   export const mockProduct: Product = {
+     id: "mock",
+     label: "Mock",
+     base: "/app/mock",
      nav: "cloud", // or "everywhere" to show it under `microscope web` too
      cloudOnly: true, // or a pattern for just the pages that need services
-     workspaces: [/^\/app\/metrics\/explore$/u],
+     workspaces: [/^\/app\/mock\/explore$/u],
      routes: () => import("./routes"),
    };
    ```
@@ -25,7 +25,7 @@ products.
 2. Write `routes.tsx` exporting `routes`, with paths relative to `base` and pages through
    `lazy()`. Unknown paths under `base` show Page not found.
 
-3. Add the module to `products.ts`, replacing its placeholder in `pages/upcoming.tsx`. The list
+3. Add the module to `products.ts`. The list
    is checked at start: ids and bases must be unique and must not overlap.
 
 4. List each page in `e2e/audit-pages.ts`, so the viewport audit (`e2e/audit.spec.ts`) checks
@@ -36,7 +36,7 @@ The top bar, phone drawer, and Ctrl+K "Go to" come from `label` and `nav`.
 
 ## Workspaces
 
-Declare panes once with `definePanes({ product: metricsProduct }, [...])` from `dock/Dock.tsx`,
+Declare panes once with `definePanes({ product: mockProduct }, [...])` from `dock/Dock.tsx`,
 and pass that registry to `createDock` with a `context` the panes render with. A dock can only
 show panes from its registry, its presets may only use them, and its layout is stored under the
 product's id. Give the workspace its menus with `useWorkspaceChrome` from `shell/chrome.ts`;
@@ -44,11 +44,28 @@ they show in the top bar, the drawer, and Ctrl+K.
 
 ## Shared parts
 
-Use the fleet scope (`fleet/scope.ts`, `fleet/ScopeBar.tsx`) for org, time range, and filters,
-the charts in `charts/`, and the page frame `AppPage`. Link into other products with `links.ts`,
-such as `profilerAt({ range, filter, fn })` to open the Profiler at a spike.
+Use the charts in `charts/` and the page frame `AppPage`. Dashboards are ordinary pages, not dock
+workspaces. Use `links.ts` to open a live dashboard with `dashboardAt({ org, project, service,
+machine, environment })`. The org, project and machine are numeric IDs; service and environment
+are names. Omit the org for a personal fleet. Use `dashboardPage(id, org)` for a starter or saved
+board, `sessionPage(id)` for an investigation and `capturePage(id)` for an uploaded capture.
 
 `test/product.test.tsx` plugs a mock product into the real app and is a working example.
+
+## Iterate on dashboards
+
+Run `just up` in the sibling `services` checkout, then `just checkout` in `microscope`.
+Open the printed checkout link and sign in with the development seed. Each invocation makes a
+fresh organization and records the Python workload through a real agent. Vite reloads UI changes.
+After editing services, run `just build` there and send `kill -HUP PID` to the printed supervisor
+PID to keep the same recording. Use loopback or a trusted tailnet address; package approval
+requires loopback or HTTPS.
+
+For a quick check, run `just web test dashboard` or `just web e2e dashboards.spec.ts`.
+To compare the two readers, run `target/debug/microscope run -o /tmp/checkout -- python3 -B
+tests/fixtures/telemetry/python/checkout.py`, then `target/debug/microscope web --run /tmp/checkout`.
+Expect 0, 25 and 400 ms, four logs (two linked), and four spans over 400 ms. CPU samples overlap
+the request; the trace ID does not identify their cause.
 
 ## Chart goldens
 

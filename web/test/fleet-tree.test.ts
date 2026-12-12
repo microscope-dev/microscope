@@ -1,8 +1,6 @@
 import * as fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
-import { group, type Layout, split, validate } from "../src/dock/layout";
-import { layoutParam } from "../src/dock/param";
 import { callersOf, calleesOf, functionsOf, invertTree } from "../src/fleet/tree";
 import type { CallTree } from "../src/profiler/model";
 
@@ -179,70 +177,3 @@ function validTree(tree: CallTree): boolean {
   }
   return true;
 }
-
-describe("dock layout in the URL", () => {
-  const CODES = { a: "a", b: "b", c: "c", d: "d", e: "e" };
-  const fallback = group(["a"]);
-  const codec = layoutParam(CODES, fallback);
-  const ids = Object.keys(CODES);
-
-  const layouts: fc.Arbitrary<Layout> = fc
-    .tuple(
-      fc.shuffledSubarray(ids, { minLength: 1 }),
-      fc.array(fc.integer({ min: 1, max: 999 }), { minLength: 5, maxLength: 5 }),
-      fc.array(fc.boolean(), { minLength: 5, maxLength: 5 }),
-      fc.nat(),
-    )
-    .map(([panes, sizes, cuts, active]) => {
-      // Cut the panes into tab groups, then nest the groups in alternating splits.
-      const groups: string[][] = [[]];
-      for (const [at, pane] of panes.entries()) {
-        if (at > 0 && cuts[at]) {
-          groups.push([]);
-        }
-        groups.at(-1)?.push(pane);
-      }
-      const nodes = groups.map((each) => group(each, each[active % each.length]));
-      const build = (from: number, dir: "row" | "column"): Layout => {
-        const rest = nodes.slice(from);
-        if (rest.length === 1) {
-          return rest[0] ?? null;
-        }
-        const tail = build(from + 1, dir === "row" ? "column" : "row");
-        const head = nodes[from];
-        return head && tail ? split(dir, [head, tail], [sizes[from] ?? 1, 1000]) : null;
-      };
-      return build(0, "row");
-    });
-
-  test("a layout survives the URL, tabs and all, with sizes to a thousandth", () => {
-    fc.assert(
-      fc.property(layouts, (layout) => {
-        const raw = codec.format(layout);
-        expect(raw).toMatch(/^[\w.*-]+$/u);
-        const back = codec.parse(raw);
-        expect(back).not.toBeNull();
-        expect(validate(back ?? null)).toStrictEqual([]);
-        expect(codec.format(back ?? null)).toBe(raw);
-        expect(new URLSearchParams({ layout: raw }).toString()).toBe(`layout=${raw}`);
-      }),
-    );
-    expect(codec.format(split("row", [group(["a", "b"], "b"), group(["c"])], [0.25, 0.75]))).toBe(
-      "_r250.750-ab*-c",
-    );
-  });
-
-  test("a damaged or foreign layout is rejected rather than half read", () => {
-    for (const raw of [
-      "",
-      "x",
-      "ab*c*",
-      "_r500.500-a",
-      "_r500.500-a-b-c",
-      "_q500.500-a-b",
-      "a-b",
-    ]) {
-      expect(codec.parse(raw), raw).toBeNull();
-    }
-  });
-});

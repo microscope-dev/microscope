@@ -1,10 +1,8 @@
-/** The capture workspace's URL state, and the CaptureView query it asks for. */
+/** Capture filters and the corresponding CaptureView query. */
 import { type Codec, type Filter, filters, oneOf, text } from "../url";
 
 export const GRANULARITIES = ["function", "line", "address", "physical"] as const;
 export type Granularity = (typeof GRANULARITIES)[number];
-
-export const SYSCALL_GROUPS = ["syscall", "class", "process", "thread", "path", "site"] as const;
 
 /** A window of the capture, in nanoseconds from its start. */
 export interface Window {
@@ -31,27 +29,14 @@ export function window(): Codec<Window | null> {
 }
 
 export const SCHEMA = {
-  /** Highlights matching frames and narrows the tables. */
-  q: text(),
   g: oneOf(GRANULARITIES, "function"),
-  tree: oneOf(["top", "bottom"] as const, "top"),
   /** The function whose callers and callees are open. */
   fn: text(),
-  /** The flamegraph's zoomed frame, as a stack path. */
-  fg: text(),
   /** Stack filters in order, as op:name. */
   tf: filters(),
   /** With two captures: their difference, or one of them alone. */
   show: oneOf(["diff", "head", "base"] as const, "diff"),
   range: window(),
-  /** How the syscall summary groups calls. */
-  sg: oneOf(SYSCALL_GROUPS, "syscall"),
-  /** An strace-style syscall filter, such as trace=read,write. */
-  sf: text(),
-  /** The syscall log event whose arguments and stack are open. */
-  ev: text(),
-  /** server: a cloud capture stays on services, which answers its queries, however small. */
-  engine: oneOf(["auto", "server"] as const, "auto"),
 };
 
 export type TransformOp = "focus" | "drop" | "merge";
@@ -69,17 +54,6 @@ export function transformsOf(tf: readonly Filter[]): Transform[] {
     const op = OPS.find((known) => known === each.key);
     return op && each.value !== "" ? [{ op, name: each.value }] : [];
   });
-}
-
-export function describeTransform(transform: Transform): string {
-  switch (transform.op) {
-    case "focus":
-      return "focus on";
-    case "drop":
-      return "hide stacks through";
-    case "merge":
-      return "merge away";
-  }
 }
 
 export interface QueryInput {

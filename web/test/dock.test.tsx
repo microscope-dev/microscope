@@ -5,7 +5,6 @@ import { page, userEvent } from "vitest/browser";
 import { nextFrame } from "../src/charts/canvas";
 import { createDock, definePanes, type Dock, DockView } from "../src/dock/Dock";
 import { group, panesOf, split } from "../src/dock/layout";
-import { profilerProduct } from "../src/profiler/product";
 import { expectBudget, measure, PERF } from "./perf";
 import { act, expectAccessible, render } from "./render";
 
@@ -283,7 +282,7 @@ describe("pane registries", () => {
     text("spikes", "Spikes"),
     text("flamegraph", "Mock flame"),
   ]);
-  const CAPTURE = definePanes({ product: profilerProduct, workspace: "capture" }, [
+  const CAPTURE = definePanes({ product: { id: "other" }, workspace: "capture" }, [
     text("flamegraph", "Flamegraph"),
     text("functions", "Top Functions"),
   ]);
@@ -298,11 +297,11 @@ describe("pane registries", () => {
     });
     act(() => mock?.show("spikes"));
     expect(stored("mock")).toContain("spikes");
-    expect(stored("profiler-capture")).toBeNull();
+    expect(stored("other-capture")).toBeNull();
 
     // Even a capture layout that names the mock's panes, such as one saved by a bad build.
     localStorage.setItem(
-      "microscope-dock:profiler-capture",
+      "microscope-dock:other-capture",
       JSON.stringify({ v: 1, layout: group(["functions", "spikes"]) }),
     );
     let capture: Dock | undefined;
@@ -333,7 +332,7 @@ describe("pane registries", () => {
     expect(() =>
       definePanes({ product: { id: "mock" } }, [text("a", "A"), text("a", "Again")]),
     ).toThrow(/twice/u);
-    expect(CAPTURE.key).toBe("profiler-capture");
+    expect(CAPTURE.key).toBe("other-capture");
     expect(MOCK.key).toBe("mock");
   });
 });

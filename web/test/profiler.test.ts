@@ -4,16 +4,14 @@ import { describe, expect, test, vi } from "vitest";
 import { frameAt, pathOf } from "../src/charts/flame/data";
 import type { EngineClient } from "../src/profiler/engine/client";
 import {
-  type CallTree,
   decodeTree,
   formatChange,
   formatWeight,
+  shareChange,
   subtreeEnds,
   toFlame,
   type TreeAnswer,
 } from "../src/profiler/model";
-import { functionRows } from "../src/profiler/panes/FunctionsPane";
-import { visibleRows } from "../src/profiler/panes/TreePane";
 import { openInEngine } from "../src/profiler/source";
 import { profileQuery, SCHEMA, transformsOf, window } from "../src/profiler/state";
 import { decode, encode } from "../src/url";
@@ -108,52 +106,14 @@ describe("call trees", () => {
       }),
     );
   });
-
-  test("show only children of expanded nodes", () => {
-    const tree: CallTree = decodeTree(columns(false).answer, columns(false).payload);
-    const ends = subtreeEnds(tree.depth);
-    const paths = (open: string[]) => visibleRows(tree, new Set(open), ends).map((row) => row.path);
-    expect(paths([])).toEqual(["main"]);
-    expect(paths(["main"])).toEqual(["main", "main;parse", "main;render"]);
-    expect(paths(["main", "main;parse"])).toEqual([
-      "main",
-      "main;parse",
-      "main;parse;decode",
-      "main;render",
-    ]);
-    // An expanded node under a closed one stays hidden.
-    expect(paths(["main;parse"])).toEqual(["main"]);
-  });
 });
 
-describe("top functions", () => {
-  const answer = {
-    weight: 10,
-    keys: [key("main"), key("parse_json"), key("render")],
-    rows: [
-      { key: 0, own: 0, total: 10, baseOwn: 0, baseTotal: 10 },
-      { key: 1, own: 6, total: 6, baseOwn: 1, baseTotal: 1 },
-      { key: 2, own: 4, total: 4, baseOwn: 9, baseTotal: 9 },
-    ],
-    base: { weight: 10, samples: 10 },
-  };
-
-  test("sort by self time and filter by name", () => {
-    expect(functionRows(answer, "").map((row) => row.name)).toEqual([
-      "parse_json",
-      "render",
-      "main",
-    ]);
-    expect(functionRows(answer, " PARSE ").map((row) => row.name)).toEqual(["parse_json"]);
-  });
-
+describe("profile weights", () => {
   test("give a diff's change in share, in points", () => {
-    const [parse, render] = functionRows(answer, "");
-    expect(parse?.change).toBeCloseTo(50);
-    expect(render?.change).toBeCloseTo(-50);
+    expect(shareChange(6, 10, 1, 10)).toBeCloseTo(50);
+    expect(shareChange(4, 10, 9, 10)).toBeCloseTo(-50);
     expect(formatChange(50)).toBe("+50.0 pts");
     expect(formatChange(-0.01)).toBe("0");
-    expect(functionRows({ ...answer, base: null }, "")[0]?.change).toBeNull();
   });
 
   test("format weights by unit", () => {
@@ -163,7 +123,7 @@ describe("top functions", () => {
   });
 });
 
-describe("the workspace URL", () => {
+describe("profile query parameters", () => {
   test("round-trips windows and refuses bad ones", () => {
     const codec = window();
     expect(codec.parse("100-200")).toEqual({ start: 100, end: 200 });

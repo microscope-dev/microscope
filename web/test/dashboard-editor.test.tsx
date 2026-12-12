@@ -1,0 +1,164 @@
+import { createSignal } from "solid-js";
+import { afterEach, expect, test, vi } from "vitest";
+import { page, userEvent } from "vitest/browser";
+
+import type { Source } from "../src/dashboards/Board";
+import { Editor } from "../src/dashboards/editor";
+import type { Dashboard } from "../src/dashboards/model";
+import { act, render } from "./render";
+
+const board: Dashboard = {
+  version: 1,
+  title: "Original",
+  panels: [
+    { id: "a", title: "Events", width: 7, view: "logs", sql: "SELECT * FROM logs" },
+    { id: "b", title: "Other", width: 5, profile: "cpu", view: { mark: "unknown", setting: 42 } },
+  ],
+};
+const cloud: Source = { name: "Hosted", scope: { org: 1 }, inputs: [], kind: "cloud" };
+const button = (name: string) => page.getByRole("button", { name, exact: true });
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+test("JSON and form share a draft; invalid edits, undo and keyboard reorder preserve other panels", async () => {
+  const change = vi.fn();
+  render(() => <Editor dashboard={board} source={cloud} change={change} />);
+  await button("Edit").click();
+  await button("Edit JSON").click();
+  const sql = "SELECT ts FROM logs";
+  await page
+    .getByLabelText("Dashboard JSON")
+    .fill(JSON.stringify(board).replace("SELECT * FROM logs", sql));
+  await button("Apply").click();
+  await button("Edit panel").first().click();
+  await expect.element(page.getByLabelText("SQL", { exact: true })).toHaveValue(sql);
+  const view = page.getByRole("combobox", { name: "View" });
+  await expect.element(view).toHaveValue("logs");
+  await view.selectOptions("table");
+  await page.getByLabelText("Width").fill("13");
+  await button("Apply").click();
+  await expect
+    .poll(() => document.querySelector('[role="alert"]')?.textContent)
+    .toContain("/panels/0/width: expected an integer from 1 to 12");
+  await page.getByLabelText("Width").fill("8");
+  await button("Apply").click();
+  await button("Remove").first().click();
+  await button("Undo").click();
+  button("Down").first().element().focus();
+  await userEvent.keyboard("{Enter}");
+  expect(change).not.toHaveBeenCalled();
+  await button("Save").click();
+  expect(change).toHaveBeenCalledWith({
+    ...board,
+    panels: [board.panels[1], { ...board.panels[0], sql, width: 8, view: "table" }],
+  });
+});
+
+test("source changes cancel a slow plan and preserve the query", async () => {
+  const [source, bind] = createSignal(cloud);
+  let resolve!: (response: Response) => void;
+  const slow = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  let signal: AbortSignal | null | undefined;
+  const fetch = window.fetch;
+  vi.spyOn(window, "fetch").mockImplementation((url, init) => {
+    if (url !== "/api/query/sql") return fetch(url, init);
+    signal = init?.signal;
+    return slow;
+  });
+  render(() => <Editor dashboard={board} source={source()} change={vi.fn()} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  await button("Explain").click();
+  await expect.element(button("Stop")).toBeVisible();
+  act(() => bind({ ...cloud, name: "Offline", kind: "capture" }));
+  expect(signal?.aborted).toBe(true);
+  resolve(new Response("stale plan"));
+  await button("Run").click();
+  await expect
+    .poll(() => document.querySelector('[role="alert"]')?.textContent)
+    .toContain("SQL requires a telemetry run or hosted project.");
+  await expect
+    .element(page.getByLabelText("SQL", { exact: true }))
+    .toHaveValue("SELECT * FROM logs");
+  expect(document.body.textContent).not.toContain("stale plan");
+});
+
+test("hosted uses the WASM catalog and switches to the run schema without changing SQL", async () => {
+  const [source, bind] = createSignal(cloud);
+  const fetch = window.fetch;
+  const local = vi.fn(() =>
+    Response.json({
+      tables: [
+        {
+          name: "spans",
+          columns: [{ name: "duration", type: "duration", description: "Local span duration" }],
+        },
+      ],
+      examples: [{ title: "Local spans", sql: "SELECT duration FROM spans" }],
+    }),
+  );
+  vi.spyOn(window, "fetch").mockImplementation((url, init) =>
+    url === "/api/run/schema" ? Promise.resolve(local()) : fetch(url, init),
+  );
+  const root = render(() => <Editor dashboard={board} source={source()} change={vi.fn()} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  const titles = () => Array.from(root.querySelectorAll("aside summary"), (el) => el.textContent);
+  await expect.poll(titles).toHaveLength(26);
+  expect(titles().slice(0, 6)).toEqual([
+    "logs",
+    "spans",
+    "metrics",
+    "histograms",
+    "series",
+    "attributes",
+  ]);
+  expect(local).not.toHaveBeenCalled();
+  expect(root.textContent).toContain("timestamp (ns)");
+  expect(root.textContent).toContain("duration (ns)");
+  expect(root.textContent).toContain("float (see unit column)");
+  await page.getByText("What errors did checkout log in the last 15 minutes?").click();
+  await button("Use SQL").click();
+  const sql = page.getByLabelText("SQL", { exact: true }).element() as HTMLTextAreaElement;
+  expect(sql.value).toContain("FROM logs WHERE service = 'checkout'");
+  const selected = sql.value;
+  act(() => bind({ ...cloud, kind: "run" }));
+  await expect.poll(titles).toEqual(["spans", "Local spans"]);
+  expect(sql.value).toBe(selected);
+  expect(root.textContent).toContain("duration (ns) Local span duration");
+  await page.getByText("Local spans").click();
+  await button("Use SQL").click();
+  expect(sql.value).toBe("SELECT duration FROM spans");
+});
+
+test("a missing column leaves raw rows available to repair the view", async () => {
+  const fetch = window.fetch;
+  vi.spyOn(window, "fetch").mockImplementation((url, init) => {
+    if (url === "/api/run/schema")
+      return Promise.resolve(Response.json({ tables: [], examples: [] }));
+    if (url === "/api/run/query")
+      return Promise.resolve(
+        Response.json({
+          columns: [
+            { name: "ts", type: "timestamp" },
+            { name: "ms", type: "float" },
+          ],
+          rows: [[1, 253]],
+        }),
+      );
+    return fetch(url, init);
+  });
+  render(() => <Editor dashboard={board} source={{ ...cloud, kind: "run" }} change={vi.fn()} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  await button("Run").click();
+  await expect.element(page.getByRole("cell", { name: "253" })).toBeVisible();
+  await expect.poll(() => document.body.textContent).toContain("missing severity");
+  expect(document.body.textContent).toContain("line, bars");
+  await page.getByRole("combobox", { name: "View" }).selectOptions("table");
+  await expect.poll(() => document.body.textContent).not.toContain("missing severity");
+  await expect.element(page.getByRole("cell", { name: "253" })).toBeVisible();
+});

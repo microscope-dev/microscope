@@ -306,7 +306,7 @@ test("recording: change a policy, and start a burst on a live agent", async ({ p
     await expect(bursts).toContainText("Running until");
     await expect(bursts.getByRole("link", { name: "Open session" })).toHaveAttribute(
       "href",
-      /^\/app\/profiler\/sessions\/\d+$/u,
+      /^\/app\/dashboards\/sessions\/\d+$/u,
     );
   } finally {
     await agent.stop();

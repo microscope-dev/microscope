@@ -21,7 +21,7 @@ const BUCKETS = 600;
 
 /**
  * Each thread over the whole capture: on-CPU, off-CPU, syscalls, and zones. Dragging brushes a
- * time window that filters every other pane; Escape or the scope bar's chip clears it.
+ * time window for the capture drill-downs.
  */
 export function TimelinePane(props: { session: Session }) {
   const session = props.session;
@@ -35,12 +35,12 @@ export function TimelinePane(props: { session: Session }) {
       range: null,
     });
   const state = createLoad(whole, async (params) => {
-    const source = session.shown().capture.source;
+    const { source, summary } = session.captureFor(params);
     const [timeline, zones] = await Promise.all([
       source.query<TimelineAnswer>("profileTimeline", { ...params, buckets: BUCKETS }),
       source.query<ZonesAnswer>("profileZones", { profile: params.profile, width: BUCKETS * 2 }),
     ]);
-    const threads = session.shown().capture.summary.threads;
+    const { threads } = summary;
     return [
       ...threadLanes(timeline.value, threads),
       ...zoneLanes(zones.value, zones.binary, threads),
@@ -53,7 +53,7 @@ export function TimelinePane(props: { session: Session }) {
 
   return (
     <div class={styles.split}>
-      <p class={styles.hint}>Drag across the lanes to filter the other panes to that time.</p>
+      <p class={styles.hint}>Drag across the lanes to filter the capture details to that time.</p>
       <Answered state={state()} label="the timeline">
         {(lanes) => (
           <div class={styles.chartBox}>

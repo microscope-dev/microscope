@@ -1,234 +1,285 @@
-import { useLocation, useNavigate, useParams } from "@solidjs/router";
-import type { JSX } from "@solidjs/web";
-import { createSignal, onSettled, Show } from "solid-js";
+import { useLocation, useParams } from "@solidjs/router";
+import { createSignal, For, Show } from "solid-js";
 
-import { ApiError } from "../api";
-import { isStatus } from "../auth/errors";
+import { isRecord } from "../api";
 import { SignedIn } from "../auth/SignedIn";
-import { profilerCapture } from "../links";
-import { fetchOrgs, type Org } from "../orgs/api";
-import { AppPage } from "../pages/Placeholder";
-import { createLoad, type Loaded } from "../profiler/async";
-import { EmptyState, ErrorState, LoadingState } from "../ui/States";
-import { decode, encode } from "../url";
-import { FleetWorkspace } from "./FleetWorkspace";
-import {
-  type Dashboard,
-  fetchDashboard,
-  fetchSession,
-  lookOf,
-  scopeOf,
-  type Session,
-} from "./saved";
-import type { Saved } from "./SavedControls";
-import { SCOPE } from "./scope";
-import { VIEW } from "./view";
+import { Board, type Source } from "../dashboards/Board";
+import capture from "../dashboards/capture.json";
+import { Editor } from "../dashboards/editor";
+import type { Dashboard } from "../dashboards/model";
+import { Install } from "../dashboards/packages/Install";
+import { download } from "../dashboards/Page";
+import { previousHour, type Scope } from "../dashboards/sql";
+import { starters } from "../dashboards/starters";
+import { parseDashboard } from "../dashboards/validate";
+import { dashboardFilters } from "../links";
+import { fetchOrgs, fetchProjects, type Project } from "../orgs/api";
+import { createLoad } from "../profiler/async";
+import { openCloud } from "../profiler/cloud";
+import { Button } from "../ui/Button";
+import { ErrorState, LoadingState } from "../ui/States";
+import { decode, int, timeRange } from "../url";
+import { fetchDashboard, fetchSession, type Session } from "./saved";
+import { SavedControls } from "./SavedControls";
 
-import styles from "../pages/pages.module.css";
+import styles from "../dashboards/board.module.css";
 
-const ALL = { ...SCOPE, ...VIEW };
+interface Opened {
+  definition: Dashboard;
+  source: Source;
+  projects: Project[];
+  saved: { id?: string; revision?: string; session?: Session };
+  fixed: boolean;
+}
 
-/** Personal orgs are not in the org list; the URL calls them 0. */
-const urlOrg = (orgs: readonly Org[], org: number) =>
-  orgs.some((each) => each.id === org) ? org : 0;
-
-/**
- * Opens a saved view. A bare link takes the saved scope and layout into the URL; a link that
- * already carries a scope, such as one copied after changing it, keeps what it carries. The
- * org is always the saved view's own, so a link never streams another fleet under its name.
- */
-function Opened(props: {
-  scope: unknown;
-  layout: unknown;
-  org: number;
-  saved: Saved;
-}): JSX.Element {
-  const location = useLocation();
-  const navigate = useNavigate();
-  const [settled, setSettled] = createSignal(false);
-  onSettled(() => {
-    const params = new URLSearchParams(location.search);
-    params.delete("org");
-    if ([...params.keys()].length === 0) {
-      const look = lookOf(props.layout);
-      const search = encode(ALL, {
-        ...scopeOf(props.scope, props.org),
-        layout: look.layout,
-        tree: look.tree,
-        bd: look.bd,
-      });
-      navigate(`${location.pathname}${search}`, { replace: true, scroll: false });
-    } else if (decode(SCOPE, location.search).org !== props.org) {
-      const search = encode(SCOPE, { org: props.org }, location.search);
-      navigate(`${location.pathname}${search}`, { replace: true, scroll: false });
+function savedScope(org: number, project: number | null, raw: Record<string, unknown>): Scope {
+  const scope: Scope = { org };
+  const ids = raw.project_ids;
+  if (Array.isArray(ids) && ids.length > 0) {
+    if (ids.length !== 1 || typeof ids[0] !== "number" || (project && project !== ids[0]))
+      throw new Error("Select one project for this dashboard.");
+    scope.project = ids[0];
+  } else if (project) scope.project = project;
+  if (Array.isArray(raw.filters))
+    for (const filter of raw.filters) {
+      if (!isRecord(filter) || typeof filter.value !== "string")
+        throw new Error("Invalid source filter");
+      if (filter.dimension === "service.name") scope.service = filter.value;
+      else if (filter.dimension === "deployment.environment") scope.environment = filter.value;
+      else if (filter.dimension === "host.id") scope.machine = Number(filter.value);
+      else throw new Error(`Unsupported source filter ${filter.dimension}`);
     }
-    setSettled(true);
-  });
-  // Waits for the URL to name the view's org, so the workspace never streams another one.
-  const ready = () => settled() && decode(SCOPE, location.search).org === props.org;
-  return (
-    <Show when={ready()}>
-      <FleetWorkspace saved={props.saved} />
-    </Show>
-  );
+  if (isRecord(raw.time_range) && raw.time_range.kind === "absolute") {
+    scope.fromNs = String(raw.time_range.start_time);
+    scope.toNs = String(raw.time_range.end_time);
+  }
+  if (isRecord(raw.time_range) && raw.time_range.kind === "relative")
+    scope.seconds = Number(raw.time_range.duration_secs);
+  if (isRecord(raw.compare)) {
+    const { kind, offset_secs } = raw.compare;
+    if (kind === "previous_version" || kind === "rest_of_group") scope.compare = { kind };
+    else if (kind === "shift" && typeof offset_secs === "number")
+      scope.compare = { kind, offset_secs };
+    else throw new Error("This comparison cannot be opened here.");
+  }
+  return scope;
 }
 
-/** Says why a saved view cannot open, without saying whether it exists. */
-function Refused(props: { what: string; state: Loaded<unknown> }) {
-  return (
-    <AppPage title={`This ${props.what} is not available`}>
-      <Show
-        when={props.state.kind === "error" ? props.state.error : null}
-        fallback={<LoadingState label={`Opening the ${props.what}…`} />}
-      >
-        {(error) => (
-          <Show
-            when={isStatus(error(), 404)}
-            fallback={<ErrorState title={`Could not open the ${props.what}`} error={error()} />}
-          >
-            <EmptyState title={`No such ${props.what}`}>
-              <p class={styles.note}>
-                It may have been deleted, or it belongs to an organization you are not in.{" "}
-                <a href="/app/profiler">Back to the Profiler</a>.
-              </p>
-            </EmptyState>
-          </Show>
-        )}
-      </Show>
-    </AppPage>
+type Kind = "board" | "session" | "capture";
+async function load(kind: Kind, id: string, search: string, signal: AbortSignal): Promise<Opened> {
+  const query = decode(
+    { ...dashboardFilters, org: int(0), range: timeRange({ kind: "relative", seconds: 3600 }) },
+    search,
   );
+  const saved: Opened["saved"] = {};
+  let definition: Dashboard;
+  let scope: Scope = { org: query.org };
+  let fixed = false;
+  let captureId = kind === "capture" ? Number(id) : null;
+  if (kind === "session") {
+    const session = await fetchSession(Number(id));
+    if (session.locked) throw new Error("You no longer have access to this session's sources.");
+    saved.session = session;
+    fixed = true;
+    definition = await parseDashboard(JSON.stringify(session.layout));
+    scope = savedScope(session.orgId, session.projectId, session.scope);
+    captureId = session.captureId;
+  } else if (captureId || starters.has(id)) {
+    definition = await parseDashboard(JSON.stringify(captureId ? capture : starters.get(id)));
+    if (id === "profile-comparison") scope.compare = previousHour;
+  } else {
+    const board = await fetchDashboard(id, query.org);
+    if (board.locked) throw new Error("You no longer have access to this dashboard's sources.");
+    definition = board.definition;
+    scope = savedScope(board.orgId, board.projectId, board.scope);
+    fixed = scope.project !== undefined;
+    saved.id = id;
+    if (board.canEdit && !board.builtin) saved.revision = board.revision;
+  }
+  if (captureId) {
+    const opened = await openCloud(String(captureId), false, signal);
+    const data =
+      opened.where === "browser"
+        ? { name: opened.input.name, inputs: [opened.input] }
+        : { name: opened.capture.name, inputs: [], server: opened.capture };
+    return {
+      definition,
+      source: { kind: "capture", scope, captureId, ...data },
+      projects: [],
+      saved,
+      fixed: true,
+    };
+  }
+  if (!saved.session) {
+    if (!fixed && query.project) scope.project = query.project;
+    if (query.machine) scope.machine = query.machine;
+    if (query.service) scope.service = query.service;
+    if (query.environment) scope.environment = query.environment;
+    if (query.range.kind === "absolute") {
+      scope.fromNs = String(BigInt(query.range.startMs) * 1000000n);
+      scope.toNs = String(BigInt(query.range.endMs) * 1000000n);
+    } else if (!scope.fromNs && (!scope.seconds || new URLSearchParams(search).has("range")))
+      scope.seconds = query.range.seconds;
+  }
+  const [all, orgs] = await Promise.all([fetchProjects(), fetchOrgs()]);
+  const org = orgs.find((o) => o.id === scope.org);
+  if (scope.org && !org && !saved.session && !saved.id)
+    throw new Error("This organization is unavailable.");
+  const projects = all.filter((p) => (org ? p.org?.id === org.id : p.org === null));
+  if (scope.project && !projects.some((p) => p.id === scope.project))
+    throw new Error("This project is unavailable.");
+  const name = org?.name ?? "Personal";
+  return { definition, source: { name, scope, inputs: [], kind: "cloud" }, projects, saved, fixed };
 }
 
-function Locked(props: { what: string }) {
+function Workspace(props: { opened: Opened }) {
+  const { definition, source: initial, projects, saved, fixed } = props.opened;
+  const [draft, edit] = createSignal(definition);
+  const [source, bind] = createSignal(initial);
+  function apply(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const scope = { ...initial.scope };
+    if (!fixed) {
+      delete scope.project;
+      if (form.get("project")) scope.project = Number(form.get("project"));
+    }
+    delete scope.service;
+    delete scope.environment;
+    const service = String(form.get("service") ?? "").trim();
+    const environment = String(form.get("environment") ?? "").trim();
+    if (service) scope.service = service;
+    if (environment) scope.environment = environment;
+    if (form.get("window")) {
+      delete scope.fromNs;
+      delete scope.toNs;
+      scope.seconds = Number(form.get("window"));
+    }
+    bind({ ...initial, scope });
+  }
   return (
-    <AppPage title={`This ${props.what} is restricted`}>
-      <EmptyState title="You cannot see this data">
-        <p class={styles.note}>
-          It covers a project you do not have access to. Ask an owner of the organization for
-          access. <a href="/app/profiler">Back to the Profiler</a>.
+    <div class={styles.page}>
+      <div class={styles.bar}>
+        <a href="/app/dashboards">Dashboards</a>
+        <h1>{draft().title}</h1>
+        <span class={styles.space} />
+        <Editor dashboard={draft()} change={edit} source={source()} />
+        <Button onClick={() => download(draft())}>Export JSON</Button>
+        <SavedControls dashboard={draft()} change={edit} source={source()} {...saved} />
+      </div>
+      <Show when={saved.session && initial.kind === "cloud"}>
+        <p>
+          {[
+            projects.find((p) => p.id === initial.scope.project)?.name ?? "All readable projects",
+            initial.scope.service,
+            initial.scope.environment,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
-      </EmptyState>
-    </AppPage>
+      </Show>
+      <Show when={!saved.session && initial.kind === "cloud"}>
+        <form class={styles.bar} onSubmit={apply}>
+          <label>
+            Project{" "}
+            <select name="project" disabled={fixed} value={String(initial.scope.project ?? "")}>
+              <option value="">All readable projects</option>
+              <For each={projects}>{(p) => <option value={String(p.id)}>{p.name}</option>}</For>
+            </select>
+          </label>
+          <label>
+            Service{" "}
+            <input name="service" placeholder="All services" value={initial.scope.service ?? ""} />
+          </label>
+          <label>
+            Environment{" "}
+            <input
+              name="environment"
+              placeholder="All environments"
+              value={initial.scope.environment ?? ""}
+            />
+          </label>
+          <label>
+            Window{" "}
+            <select name="window">
+              <option value="">
+                {initial.scope.fromNs
+                  ? "Recorded range"
+                  : `Last ${(initial.scope.seconds ?? 3600) / 60} min`}
+              </option>
+              <option value="900">Last 15 minutes</option>
+              <option value="3600">Last hour</option>
+              <option value="86400">Last day</option>
+            </select>
+          </label>
+          <Button type="submit">Apply</Button>
+        </form>
+      </Show>
+      <Install dashboard={draft()} change={edit} local={false} />
+      <Show when={source()} keyed>
+        {(bound) => <Board source={bound} dashboard={draft()} />}
+      </Show>
+    </div>
   );
 }
 
-const ready = <T,>(state: Loaded<T>) => (state.kind === "ready" ? state.value : null);
-
-function DashboardView(props: { id: string }) {
+function Open(props: { kind: Kind; id: string }) {
   const location = useLocation();
-  // A built-in dashboard is the same in every org, so the link names the org, and another
-  // org in the URL is another dashboard.
   const state = createLoad(
-    () => ({ id: props.id, org: decode(SCOPE, location.search).org }),
-    async (key) => {
-      const [dashboard, orgs] = await Promise.all([fetchDashboard(key.id, key.org), fetchOrgs()]);
-      return { dashboard, orgs };
-    },
+    () => ({ kind: props.kind, id: props.id, search: location.search }),
+    ({ kind, id, search }, signal) => load(kind, id, search, signal),
   );
+  const result = () => {
+    const current = state();
+    return current.kind === "ready" ? current.value : null;
+  };
+  const error = () => {
+    const current = state();
+    return current.kind === "error" ? current.error : null;
+  };
   return (
-    <Show when={ready(state())} fallback={<Refused what="dashboard" state={state()} />}>
-      {(found) => (
-        <Show when={!found().dashboard.locked} fallback={<Locked what="dashboard" />}>
-          <Opened
-            scope={found().dashboard.scope}
-            layout={found().dashboard.layout}
-            org={urlOrg(found().orgs, found().dashboard.orgId)}
-            saved={{ kind: "dashboard", dashboard: found().dashboard as Dashboard }}
-          />
+    <Show
+      when={result()}
+      keyed
+      fallback={
+        <Show when={error()} fallback={<LoadingState label="Opening dashboard…" />}>
+          {(reason) => <ErrorState title="Cannot open dashboard" error={reason()} />}
         </Show>
-      )}
+      }
+    >
+      {(opened) => <Workspace opened={opened} />}
     </Show>
   );
 }
 
-// Services lets the session's owner and the org's owners unpin it.
-const canUnpin = (session: Session, orgs: readonly Org[]) =>
-  session.isOwner ||
-  orgs.some((each) => each.id === session.orgId && each.role === "owner") ||
-  urlOrg(orgs, session.orgId) === 0;
-
-function CaptureRedirect(props: { id: number }) {
-  const navigate = useNavigate();
-  onSettled(() => {
-    navigate(profilerCapture(props.id), { replace: true });
-  });
-  return <LoadingState label="Opening capture…" />;
-}
-
-function SessionView(props: { id: number }) {
-  const state = createLoad(
-    () => props.id,
-    async (id) => {
-      const [session, orgs] = await Promise.all([fetchSession(id), fetchOrgs()]);
-      return { session, orgs };
-    },
-  );
-  return (
-    <Show when={ready(state())} fallback={<Refused what="session" state={state()} />}>
-      {(found) => (
-        <Show when={!found().session.locked} fallback={<Locked what="session" />}>
-          <Show
-            when={found().session.captureId ?? null}
-            fallback={
-              <Opened
-                scope={found().session.scope}
-                layout={found().session.layout}
-                org={urlOrg(found().orgs, found().session.orgId)}
-                saved={{
-                  kind: "session",
-                  session: found().session,
-                  canUnpin: canUnpin(found().session, found().orgs),
-                }}
-              />
-            }
-          >
-            {(captureId) => <CaptureRedirect id={captureId()} />}
-          </Show>
-        </Show>
-      )}
-    </Show>
-  );
-}
-
-/** /app/profiler/live */
-export function LivePage() {
-  return (
-    <SignedIn>
-      <FleetWorkspace />
-    </SignedIn>
-  );
-}
-
-/** /app/profiler/dashboards/:id */
 export function DashboardPage() {
   const params = useParams<{ id: string }>();
   return (
     <SignedIn>
-      <Show when={params.id} keyed>
-        {(id) => <DashboardView id={id} />}
-      </Show>
+      <Open kind="board" id={params.id} />
     </SignedIn>
   );
 }
-
-/** /app/profiler/sessions/:id */
 export function SessionPage() {
   const params = useParams<{ id: string }>();
-  const id = () => (/^\d{1,15}$/u.test(params.id) ? Number(params.id) : null);
   return (
     <SignedIn>
-      <Show
-        when={id()}
-        keyed
-        fallback={
-          <Refused
-            what="session"
-            state={{ kind: "error", error: new ApiError(404, "no such session"), last: null }}
-          />
-        }
-      >
-        {(each) => <SessionView id={each} />}
-      </Show>
+      <Open kind="session" id={params.id} />
+    </SignedIn>
+  );
+}
+export function CloudCapturePage() {
+  const params = useParams<{ id: string }>();
+  return (
+    <SignedIn>
+      <Open kind="capture" id={params.id} />
+    </SignedIn>
+  );
+}
+export function LivePage() {
+  return (
+    <SignedIn>
+      <Open kind="board" id="live" />
     </SignedIn>
   );
 }

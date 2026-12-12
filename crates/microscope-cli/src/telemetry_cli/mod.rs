@@ -74,7 +74,7 @@ pub struct QueryTargetArgs {
     #[arg(long, value_name = "RUN_ID", num_args = 0..=1, default_missing_value = "")]
     pub run: Option<String>,
 
-    /// Relative lookback window (e.g. 15m, 1h, 1d12h; default 1h).
+    /// Relative lookback window (e.g. 15m, 1h, 1d12h; default 1h, all data with --run).
     #[arg(long, value_name = "DURATION", conflicts_with_all = ["from", "to"])]
     pub since: Option<String>,
 
@@ -113,6 +113,10 @@ pub struct QueryTargetArgs {
     /// Organization slug or numeric ID (remote server queries).
     #[arg(long, value_name = "ORG")]
     pub org: Option<String>,
+
+    /// Restrict remote queries to this project ID.
+    #[arg(long, conflicts_with = "run")]
+    pub project: Option<i64>,
 }
 
 /// Resolved execution target for telemetry queries.
@@ -136,6 +140,7 @@ pub enum QueryTarget {
         token: String,
         ca_file: Option<PathBuf>,
         org: Option<String>,
+        project: Option<i64>,
     },
 }
 
@@ -186,7 +191,7 @@ pub fn find_latest_run(runs_dir: &Path) -> Option<PathBuf> {
     best.map(|(_, _, p)| p)
 }
 
-fn target_for_run_dir(run_dir: PathBuf) -> Result<QueryTarget> {
+pub(crate) fn target_for_run_dir(run_dir: PathBuf) -> Result<QueryTarget> {
     let run_id = run_dir
         .file_name()
         .map_or_else(|| "local".to_owned(), |n| n.to_string_lossy().into_owned());
@@ -199,7 +204,7 @@ fn target_for_run_dir(run_dir: PathBuf) -> Result<QueryTarget> {
         });
     }
     let db_path = run_dir.join("telemetry.duckdb");
-    if db_path.exists() {
+    if db_path.is_file() {
         return Ok(QueryTarget::LocalDuckDb {
             run_dir,
             db_path,
@@ -250,9 +255,13 @@ pub fn resolve_query_target(args: &QueryTargetArgs) -> Result<QueryTarget> {
             token,
             ca_file: args.ca_file.clone(),
             org: args.org.clone(),
+            project: args.project,
         });
     }
 
+    if args.project.is_some() || args.org.is_some() {
+        bail!("organization and project queries require a logged-in server");
+    }
     if let Ok(root) = runs_root_dir()
         && let Some(latest) = find_latest_run(&root)
     {
@@ -519,6 +528,8 @@ pub fn resolve_time_window(args: &QueryTargetArgs, now_ns: i64) -> Result<(i64, 
     }
     let dur_ns = match &args.since {
         Some(s) => parse_compound_duration_ns(s)?,
+        // Recorded samples can predate the recorder, and a run can be reopened days later.
+        None if args.run.is_some() => return Ok((0, now_ns)),
         None => 3600 * 1_000_000_000, // default 1h
     };
     Ok((now_ns.saturating_sub(dur_ns), now_ns))
@@ -598,6 +609,7 @@ pub fn execute_query(
             let req = SqlApiRequest {
                 sql: sql.to_owned(),
                 org: None,
+                project_id: None,
                 from_ns: Some(from_ns),
                 to_ns: Some(to_ns),
                 explain: false,
@@ -609,10 +621,12 @@ pub fn execute_query(
             token,
             ca_file,
             org,
+            project,
         } => {
             let req = SqlApiRequest {
                 sql: sql.to_owned(),
                 org: org.clone(),
+                project_id: *project,
                 from_ns: Some(from_ns),
                 to_ns: Some(to_ns),
                 explain: false,
@@ -661,6 +675,7 @@ pub fn explain_query(
             let req = SqlApiRequest {
                 sql: sql.to_owned(),
                 org: None,
+                project_id: None,
                 from_ns: Some(from_ns),
                 to_ns: Some(to_ns),
                 explain: true,
@@ -683,10 +698,12 @@ pub fn explain_query(
             token,
             ca_file,
             org,
+            project,
         } => {
             let req = SqlApiRequest {
                 sql: sql.to_owned(),
                 org: org.clone(),
+                project_id: *project,
                 from_ns: Some(from_ns),
                 to_ns: Some(to_ns),
                 explain: true,
@@ -717,24 +734,20 @@ where
             bail!("cannot follow a finished local run (no live query.sock); omit -f to query it");
         }
         QueryTarget::LocalUds { sock_path, .. } => {
-            let req = SqlApiRequest {
-                sql: sql.to_owned(),
-                org: None,
-                from_ns: Some(from_ns),
-                to_ns: None,
-                explain: false,
-            };
-            uds_stream_ndjson(sock_path, "/api/query/sql/follow", &req, &mut on_event)
+            let (reader, _) = local_follow(sock_path, sql, from_ns)?;
+            consume_ndjson_stream(reader, &mut on_event)
         }
         QueryTarget::Remote {
             server,
             token,
             ca_file,
             org,
+            project,
         } => {
             let req = SqlApiRequest {
                 sql: sql.to_owned(),
                 org: org.clone(),
+                project_id: *project,
                 from_ns: Some(from_ns),
                 to_ns: None,
                 explain: false,
@@ -767,7 +780,7 @@ pub enum FollowStreamEvent {
     Row(Vec<serde_json::Value>),
 }
 
-fn consume_ndjson_stream<R: BufRead, F>(mut reader: R, on_event: &mut F) -> Result<()>
+pub(crate) fn consume_ndjson_stream<R: BufRead, F>(mut reader: R, on_event: &mut F) -> Result<()>
 where
     F: FnMut(FollowStreamEvent) -> Result<bool>,
 {
@@ -970,17 +983,23 @@ fn uds_post_ndjson(sock_path: &Path, path: &str, req: &SqlApiRequest) -> Result<
     collect_ndjson(body_reader)
 }
 
-fn uds_stream_ndjson<F>(
+/// The second handle lets a disconnected web client interrupt an idle read.
+pub(crate) fn local_follow(
     sock_path: &Path,
-    path: &str,
-    req: &SqlApiRequest,
-    on_event: &mut F,
-) -> Result<()>
-where
-    F: FnMut(FollowStreamEvent) -> Result<bool>,
-{
-    let body = serde_json::to_vec(req)?;
-    let (status, chunked, reader) = uds_send_request(sock_path, path, &body, None)?;
+    sql: &str,
+    from_ns: i64,
+) -> Result<(impl BufRead + use<>, UnixStream)> {
+    let body = serde_json::to_vec(&SqlApiRequest {
+        sql: sql.to_owned(),
+        org: None,
+        project_id: None,
+        from_ns: Some(from_ns),
+        to_ns: None,
+        explain: false,
+    })?;
+    let (status, chunked, reader) =
+        uds_send_request(sock_path, "/api/query/sql/follow", &body, None)?;
+    let cancel = reader.get_ref().try_clone()?;
     let body_reader = BufReader::new(HttpChunkedReader::new(reader, chunked));
     if status >= 400 {
         let mut text = String::new();
@@ -989,7 +1008,7 @@ where
         let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
         bail!("query follow error (HTTP {status}): {msg}");
     }
-    consume_ndjson_stream(body_reader, on_event)
+    Ok((body_reader, cancel))
 }
 
 fn remote_post_json<T: for<'de> Deserialize<'de>>(

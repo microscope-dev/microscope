@@ -36,7 +36,7 @@ test("a new account's Home says what is empty and every link goes where it says"
     await page.goto(`${auth.origin}/app`);
     await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
     await expect(panel(page, "Fleet")).toContainText("No machines are reporting yet");
-    await expect(panel(page, "Profiling sessions")).toContainText("No saved sessions yet");
+    await expect(panel(page, "Investigation sessions")).toContainText("No saved sessions yet");
     await expect(panel(page, "Debug sessions")).toContainText("You have not debugged anything");
     await expect(panel(page, "Recently visited")).toContainText("show up here");
     await expectNoHorizontalOverflow(page);
@@ -52,9 +52,9 @@ test("a new account's Home says what is empty and every link goes where it says"
   await follow("Fleet", "Add a machine", /\/app\/machines\/add$/u);
   await follow("Fleet", "All machines", /\/app\/machines$/u);
   await expect(page.getByRole("heading", { name: "Machines", level: 1 })).toBeVisible();
-  await follow("Profiling sessions", "Explore the live fleet", /\/app\/profiler\/live$/u);
-  await expect(page.getByRole("group", { name: "Fleet scope" })).toBeVisible();
-  await follow("Profiling sessions", "Open the Profiler", /\/app\/profiler$/u);
+  await follow("Investigation sessions", "Explore the live fleet", /\/app\/dashboards\/live$/u);
+  await expect(page.getByRole("heading", { name: "CPU profile" })).toBeVisible();
+  await follow("Investigation sessions", "Open Dashboards", /\/app\/dashboards$/u);
   await follow("Debug sessions", "Start debugging", /\/app\/debug\/start$/u);
   await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
 });
@@ -101,21 +101,16 @@ test("Home leads into the live fleet, a running debug session, saved sessions, a
     await expect(fleet.getByRole("region", { name: `${orgName} fleet` })).toContainText(
       "1 of 1 machine live",
     );
-    await fleet.getByRole("link", { name: `Live profile of prod in ${orgName}` }).click();
+    await fleet.getByRole("link", { name: `Live dashboard for prod in ${orgName}` }).click();
     await expect(page).toHaveURL(
-      new RegExp(
-        `/app/profiler/live\\?(?=.*org=${org})(?=.*filter=deployment\\.environment%3Aprod)`,
-        "u",
-      ),
+      new RegExp(`/app/dashboards/live\\?(?=.*org=${org})(?=.*environment=prod)`, "u"),
     );
-    await expect(page.getByRole("group", { name: "Fleet scope" })).toContainText(
-      "deployment.environment",
-    );
+    await expect(page.getByLabel("Environment")).toHaveValue("prod");
     expect((await recorded).status()).toBe(204);
     recorded = visitRecorded(page);
-    await page.getByRole("button", { name: "File", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Start an investigation session" }).click();
-    await expect(page).toHaveURL(/\/app\/profiler\/sessions\/\d+\?/u);
+    await page.getByRole("button", { name: "Save session…" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Save session" }).click();
+    await expect(page).toHaveURL(/\/app\/dashboards\/sessions\/\d+$/u);
     const session = /sessions\/(\d+)/u.exec(page.url())?.[1] ?? "";
     expect((await recorded).status()).toBe(204);
 
@@ -123,12 +118,10 @@ test("Home leads into the live fleet, a running debug session, saved sessions, a
     const recent = page.getByRole("list", { name: "Recently visited" });
     await expect(recent.getByRole("listitem")).toHaveCount(2);
     await expect(recent.getByRole("listitem").first()).toContainText(`Session ${session}`);
-    await expect(recent.getByRole("listitem").nth(1)).toContainText(
-      `deployment.environment = prod`,
-    );
+    await expect(recent.getByRole("listitem").nth(1)).toContainText(`environment = prod`);
     await expect(recent.getByRole("listitem").nth(1)).toContainText(`Live fleet · ${orgName}`);
 
-    const sessions = page.getByRole("list", { name: "Profiling sessions" });
+    const sessions = page.getByRole("list", { name: "Investigation sessions" });
     await expect(sessions).toContainText(`Session ${session}`);
     await expectAccessible(page);
 
@@ -164,7 +157,7 @@ test("Home leads into the live fleet, a running debug session, saved sessions, a
     await page.goto(`${auth.origin}/app`);
     await expect(recent.getByRole("listitem").first()).toContainText(machine.hostname);
     await recent.getByRole("link", { name: `Session ${session}` }).click();
-    await expect(page).toHaveURL(new RegExp(`/app/profiler/sessions/${session}\\?`, "u"));
+    await expect(page).toHaveURL(new RegExp(`/app/dashboards/sessions/${session}$`, "u"));
     await expect(page.locator("[data-saved=session]")).toContainText(`Session ${session}`);
   } finally {
     program.kill("SIGKILL");

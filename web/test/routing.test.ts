@@ -13,13 +13,13 @@ describe("areas", () => {
     ["/app/", "home"],
     ["/app/debug", "debugger"],
     ["/app/debug/s/local", "debugger"],
-    ["/app/profiler/sessions/9f2a", "profiler"],
+    ["/app/dashboards/sessions/9f2a", "dashboards"],
     ["/app/machines/add", "machines"],
     ["/app/orgs/3/data/privacy", "orgs"],
     ["/app/account/security", "account"],
     ["/app/login", "auth"],
     ["/app/cli-login", "auth"],
-    ["/app/metrics/cpu", "metrics"],
+    ["/app/dashboards/checkout", "dashboards"],
     ["/app/debugger", "missing"],
     ["/app/machinesx", "missing"],
     ["/app/login/extra", "missing"],
@@ -33,33 +33,34 @@ describe("areas", () => {
     ["/app/machines/7", "missing"],
     ["/app/login", "missing"],
     ["/app/account/sessions", "missing"],
-    ["/app/traces/x", "missing"],
-    ["/app/profiler/sessions/9f2a", "missing"],
-    ["/app/profiler/captures/", "missing"],
-    ["/app/profiler/dashboards", "missing"],
-    ["/app/profiler/local", "profiler"],
-    ["/app/profiler", "profiler"],
+    ["/app/dashboards/live", "missing"],
+    ["/app/dashboards/sessions/9", "missing"],
+    ["/app/dashboards/captures/3", "missing"],
+    ["/app/dashboards/7", "missing"],
+    ["/app/dashboards/checkout", "missing"],
+    ["/app/dashboards/local", "dashboards"],
+    ["/app/dashboards", "dashboards"],
     ["/app/debug/s/local", "debugger"],
     ["/app", "home"],
   ] as const)("local mode shows %s as %s", (path, area) => {
     expect(products.area(path, "local").id).toBe(area);
   });
 
-  test("only active sessions are workspaces", () => {
+  test("only debugger sessions are workspaces", () => {
     expect(products.isWorkspace("/app/debug/s/local")).toBe(true);
-    expect(products.isWorkspace("/app/profiler/dashboards/7/")).toBe(true);
-    expect(products.isWorkspace("/app/profiler/local")).toBe(true);
+    expect(products.isWorkspace("/app/dashboards/7/")).toBe(false);
+    expect(products.isWorkspace("/app/dashboards/local")).toBe(false);
     expect(products.isWorkspace("/app/debug/start")).toBe(false);
     expect(products.isWorkspace("/app/debug/s")).toBe(false);
     expect(products.isWorkspace("/app/debug/s/a/b")).toBe(false);
-    expect(products.isWorkspace("/app/profiler")).toBe(false);
+    expect(products.isWorkspace("/app/dashboards")).toBe(false);
     expect(products.isWorkspace("/app/machines/7")).toBe(false);
   });
 
   test("the nav lists Projects and Machines only in the cloud and leaves Home to the brand link", () => {
     const labels = (mode: "local" | "cloud") => products.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Projects", "Debugger", "Profiler", "Machines"]);
-    expect(labels("local")).toEqual(["Debugger", "Profiler"]);
+    expect(labels("cloud")).toEqual(["Projects", "Debugger", "Dashboards", "Machines"]);
+    expect(labels("local")).toEqual(["Debugger", "Dashboards"]);
   });
 });
 

@@ -6,8 +6,7 @@ import { Table } from "../../table/Table";
 import { createLoad } from "../async";
 import { columnWindow, type HeatmapAnswer, latencyGrid } from "../lanes";
 import { formatWeight } from "../model";
-import type { Session } from "../session";
-import { SYSCALL_GROUPS } from "../state";
+import { type Session, SYSCALL_GROUPS } from "../session";
 import { Answered } from "./common";
 
 import styles from "../profiler.module.css";
@@ -88,22 +87,22 @@ export function lostCalls(lost: SyscallSummaryAnswer["lost"]): string | null {
  * The capture's syscalls: a latency heatmap over the whole capture, and a table grouped by
  * call, class, process, thread, path, or site, under the scope's time window and filters.
  */
-export function SyscallsPane(props: { session: Session }) {
+export function SyscallsPane(props: { session: Session; onLog: () => void }) {
   const session = props.session;
   const summary = createLoad(
-    () => ({ ...session.syscalls(), group: session.query().sg }),
+    () => ({ ...session.syscalls(), group: session.query().group }),
     (params) =>
       session
-        .shown()
-        .capture.source.query<SyscallSummaryAnswer>("syscallSummary", params)
+        .captureFor(params)
+        .source.query<SyscallSummaryAnswer>("syscallSummary", params)
         .then((answer) => answer.value),
   );
   const heat = createLoad(
     () => ({ ...session.syscalls(true), buckets: 120 }),
     (params) =>
       session
-        .shown()
-        .capture.source.query<HeatmapAnswer>("syscallHeatmap", params)
+        .captureFor(params)
+        .source.query<HeatmapAnswer>("syscallHeatmap", params)
         .then((answer) => answer.value),
   );
   const grid = createMemo(() => {
@@ -124,24 +123,15 @@ export function SyscallsPane(props: { session: Session }) {
         <label class={styles.field}>
           Group by
           <select
-            value={session.query().sg}
+            value={session.query().group}
             onChange={(event) =>
-              session.set({ sg: event.currentTarget.value as (typeof SYSCALL_GROUPS)[number] })
+              session.set({ group: event.currentTarget.value as (typeof SYSCALL_GROUPS)[number] })
             }
           >
             <For each={SYSCALL_GROUPS}>
               {(group) => <option value={group}>{GROUP_LABELS[group]}</option>}
             </For>
           </select>
-        </label>
-        <label class={styles.field}>
-          <span class="visually-hidden">Syscall filter</span>
-          <input
-            type="search"
-            placeholder="Filter, such as trace=read,write"
-            value={session.query().sf}
-            onChange={(event) => session.set({ sf: event.currentTarget.value.trim() })}
-          />
         </label>
       </div>
       <Show when={grid()}>
@@ -179,9 +169,9 @@ export function SyscallsPane(props: { session: Session }) {
               columns={SYSCALL_COLUMNS}
               exportName="syscalls"
               onActivate={(row) => {
-                if (session.query().sg === "syscall") {
-                  session.set({ sf: `trace=${row.name}` });
-                  session.reveal("syscall-log");
+                if (session.query().group === "syscall") {
+                  session.set({ filter: `trace=${row.name}` });
+                  props.onLog();
                 }
               }}
             />

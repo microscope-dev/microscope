@@ -1,121 +1,126 @@
-import type { Page, Route } from "@playwright/test";
-
 import { expect, signedIn, test } from "./accounts";
 import { recordingFleet } from "./fleet";
-import { orgByApi, someoneElse } from "./orgs";
-import { expectAccessible, skipServices, unique } from "./support";
+import { orgByApi, projectByApi, someoneElse } from "./orgs";
+import {
+  expectAccessible,
+  expectNoHorizontalOverflow,
+  VIEWPORTS,
+  skipServices,
+  unique,
+} from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
 // A real agent needs a few seconds to record, post, and be ingested.
 test.describe.configure({ timeout: 60_000 });
 
-const STREAM = "**/api/query/stream";
-
-const status = (page: Page) => page.locator("output[data-stream]");
-
-/** Waits until the flamegraph holds the recorded program's hot function. */
-async function seesHotFunction(page: Page) {
-  const flame = page.getByRole("application", { name: "Fleet flamegraph" });
-  await expect(flame).toBeVisible({ timeout: 30_000 });
-  await page.getByLabel("Search frames").fill("hot_function");
-  await expect(page.getByText(/^[1-9][\d.]*% of samples match$/u)).toBeVisible();
-}
-
-test("samples from a recording agent stream into the workspace within seconds", async ({
+test("a live dashboard recovers from a failed read, drills into CPU and compares windows", async ({
   page,
   auth,
 }) => {
   const fleet = await recordingFleet(page, auth);
   try {
-    // Long tasks on the page while it streams; the first answer's work counts too.
-    await page.addInitScript(() => {
-      const seen: number[] = [];
-      (window as unknown as { longTasks: number[] }).longTasks = seen;
-      new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) {
-          seen.push(entry.duration);
-        }
-      }).observe({ type: "longtask", buffered: false });
-    });
-    const started = Date.now();
-    await page.goto(`${auth.origin}/app/profiler/live?org=${fleet.org}&range=15m&refresh=5s`);
-    await expect(status(page)).toHaveText(/^Live/u);
-    await seesHotFunction(page);
-    const seconds = (Date.now() - started) / 1000;
-
-    // Even one bucket shows as a minute, not an instant.
-    const overTime = page.getByRole("application", { name: "Fleet over time" });
-    await expect(overTime).toBeVisible();
-    const summary = await overTime.evaluate(
-      (canvas) =>
-        document.querySelector(`[id="${canvas.getAttribute("aria-describedby")}"]`)?.textContent ??
-        "",
+    let fail = true;
+    await page
+      .context()
+      .route("**/api/query/flame", (route) =>
+        fail
+          ? route.fulfill({ status: 500, json: { error: "temporarily unavailable" } })
+          : route.continue(),
+      );
+    await page.goto(`${auth.origin}/app/dashboards/live?org=${fleet.org}`);
+    const functions = page.getByRole("region", { name: "Self CPU" });
+    await expect(functions.getByRole("alert")).toBeVisible();
+    fail = false;
+    const live = page.getByLabel(/Live ·/u);
+    await live.check();
+    const box = functions.getByRole("listbox");
+    await expect(box).toBeVisible({ timeout: 30000 });
+    await live.uncheck();
+    await expect(functions.getByRole("alert")).toHaveCount(0);
+    await box.press("Home");
+    await expect(box.getByRole("option")).toContainText("hot_function");
+    await box.press("Enter");
+    const detail = page.getByRole("region", { name: "Profile details" });
+    await expect(detail.getByRole("list", { name: "Selected stack" })).toContainText(
+      "hot_function",
     );
-    // A window of a millisecond prints milliseconds; a bucket of a minute does not.
-    expect(summary).toMatch(/ from \S+ to \S+\./u);
-    expect(summary).not.toMatch(/\d\.\d{3}\b/u);
-    const longTasks = await page.evaluate(
-      () => (window as unknown as { longTasks?: number[] }).longTasks ?? [],
+    const compare = page.waitForRequest(
+      (r) => r.url().endsWith("/api/query/flame") && !!r.postData()?.includes("offset_secs"),
     );
-    test.info().annotations.push({
-      type: "live",
-      description: `data in ${seconds.toFixed(1)}s; long tasks ${JSON.stringify(longTasks.map((each) => Math.round(each)))}`,
-    });
+    await detail.getByLabel("Compare with one hour earlier").check();
+    expect((await compare).postData()).toContain("3600");
+    await page.setViewportSize(VIEWPORTS.phone);
+    await expectNoHorizontalOverflow(page);
     await expectAccessible(page);
   } finally {
     await fleet.stop();
   }
 });
 
-test("a dropped stream reconnects and the data comes back", async ({ page, auth }) => {
+test("service, environment and project scope restrict a real profile and can be cleared", async ({
+  page,
+  auth,
+}) => {
   const fleet = await recordingFleet(page, auth);
   try {
-    let calls = 0;
-    // The first stream ends after its status event, as a proxy cutting the connection would.
-    await page.context().route(STREAM, async (route: Route) => {
-      calls += 1;
-      if (calls === 1) {
-        await route.fulfill({
-          status: 200,
-          contentType: "text/event-stream",
-          body: 'event: status\ndata: {"serverTimeNs":1,"watchedMachines":0,"newestDataNs":null}\n\n',
-        });
-      } else {
-        await route.continue();
-      }
-    });
-    await page.goto(`${auth.origin}/app/profiler/live?org=${fleet.org}&range=15m&refresh=5s`);
-    await expect(status(page)).toHaveText(/^Reconnecting/u);
-    await seesHotFunction(page);
-    await expect(status(page)).toHaveText(/^Live/u);
-    expect(calls).toBeGreaterThanOrEqual(2);
+    await page.goto(
+      `${auth.origin}/app/dashboards/live?org=${fleet.org}&service=hot-calls&environment=prod`,
+    );
+    const service = page.getByLabel("Service", { exact: true });
+    const environment = page.getByLabel("Environment", { exact: true });
+    await expect(service).toHaveValue("hot-calls");
+    await expect(environment).toHaveValue("prod");
+    await page
+      .getByRole("combobox", { name: "Project", exact: true })
+      .selectOption({ label: "services" });
+    await environment.press("Enter");
+    const cpu = page.getByRole("region", { name: "Inclusive CPU" });
+    await page.getByLabel(/Live ·/u).check();
+    await expect(cpu.getByRole("listbox")).toBeVisible({ timeout: 30000 });
+    await service.fill("missing");
+    await service.press("Enter");
+    await expect(cpu).toContainText("No data in this selection");
+    await service.clear();
+    await service.press("Enter");
+    await expect(cpu.getByRole("listbox")).toBeVisible();
   } finally {
     await fleet.stop();
   }
 });
 
-test("a stream that answers 500 recovers once services does", async ({ page, auth }) => {
-  const fleet = await recordingFleet(page, auth);
-  try {
-    let failing = true;
-    await page.context().route(STREAM, async (route: Route) => {
-      await (failing
-        ? route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"boom"}' })
-        : route.continue());
-    });
-    await page.goto(`${auth.origin}/app/profiler/live?org=${fleet.org}&range=15m&refresh=5s`);
-    await expect(status(page)).toHaveText(/^Reconnecting/u);
-    await expect(page.getByText("Waiting for the fleet…").first()).toBeVisible();
-    failing = false;
-    await seesHotFunction(page);
-    await expect(status(page)).toHaveText(/^Live/u);
-  } finally {
-    await fleet.stop();
-  }
+test("the service health starter applies the selected project to its SQL panels", async ({
+  page,
+  auth,
+}) => {
+  await signedIn(page, auth);
+  const org = await orgByApi(page, auth, unique("Health "));
+  const project = await projectByApi(page, auth, org, "checkout");
+  await page.goto(`${auth.origin}/app/dashboards/service-health?org=${org}`);
+  await page
+    .getByRole("combobox", { name: "Project", exact: true })
+    .selectOption({ label: "checkout" });
+  await page.getByLabel("Service", { exact: true }).fill("shop");
+  await page.getByLabel("Environment", { exact: true }).fill("prod");
+  const sql = page.waitForResponse(
+    (r) =>
+      r.url().endsWith("/api/query/sql") && !!r.request().postData()?.includes('"service":"shop"'),
+  );
+  await page.getByRole("button", { name: "Apply" }).click();
+  const result = await sql;
+  expect(result.request().postDataJSON()).toMatchObject({
+    org: String(org),
+    project,
+    service: "shop",
+    environment: "prod",
+  });
+  expect(result.ok(), await result.text()).toBe(true);
+  await expect(page.getByRole("region", { name: "Requests per minute" })).toContainText(
+    "No data in this selection",
+  );
 });
 
-test("someone outside the org is told so in every pane, and someone signed out signs in", async ({
+test("someone outside the org cannot open its dashboard, and someone signed out signs in", async ({
   page,
   auth,
   browser,
@@ -124,19 +129,17 @@ test("someone outside the org is told so in every pane, and someone signed out s
   const org = await orgByApi(page, auth, unique("Closed "));
   const stranger = await someoneElse(browser, auth);
   try {
-    await stranger.page.goto(`${auth.origin}/app/profiler/live?org=${org}`);
-    await expect(status(stranger.page)).toHaveText("Stopped");
-    const why = stranger.page.getByText(
-      "There is no such fleet, or you are not in its organization.",
+    await stranger.page.goto(`${auth.origin}/app/dashboards/live?org=${org}`);
+    await expect(stranger.page.getByRole("alert")).toContainText(
+      "This organization is unavailable.",
     );
-    await expect(why.first()).toBeVisible();
-    await expect(stranger.page.getByText("Waiting for the fleet…")).toHaveCount(0);
+    await expect(stranger.page.getByRole("listbox")).toHaveCount(0);
     await expectAccessible(stranger.page);
   } finally {
     await stranger.close();
   }
 
   await page.context().clearCookies();
-  await page.goto(`${auth.origin}/app/profiler/live?org=${org}`);
-  await expect(page).toHaveURL(/\/app\/login\?next=%2Fapp%2Fprofiler%2Flive/u);
+  await page.goto(`${auth.origin}/app/dashboards/live?org=${org}`);
+  await expect(page).toHaveURL(/\/app\/login\?next=%2Fapp%2Fdashboards%2Flive/u);
 });

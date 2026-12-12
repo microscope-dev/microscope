@@ -7,7 +7,7 @@ describe("next after sign-in", () => {
   test.each([
     ["/app", "/app"],
     ["/app/machines", "/app/machines"],
-    ["/app/profiler?range=15m#x", "/app/profiler?range=15m#x"],
+    ["/app/dashboards?range=15m#x", "/app/dashboards?range=15m#x"],
     ["/app/account/", "/app/account/"],
   ])("%s is kept", (raw, kept) => {
     expect(safeNext(raw)).toBe(kept);
