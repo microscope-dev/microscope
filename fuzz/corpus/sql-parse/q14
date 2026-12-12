@@ -1,0 +1,1 @@
+SELECT time_bucket(ts, '1 minute') AS t, labels['code'] AS code, rate(value) AS per_sec FROM metrics WHERE name = 'http_requests_total' AND service = 'api' GROUP BY t, code ORDER BY t

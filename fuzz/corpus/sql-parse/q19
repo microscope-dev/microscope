@@ -1,0 +1,1 @@
+SELECT name, kind, unit, count(*) AS series FROM series WHERE service = 'postgres' GROUP BY name, kind, unit ORDER BY name

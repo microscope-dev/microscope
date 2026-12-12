@@ -1,0 +1,1 @@
+SELECT service, host, count(*) AS hits, max(ts) AS last_seen FROM logs WHERE search(body, 'connection refused') AND ts > now() - INTERVAL '1 day' GROUP BY service, host ORDER BY hits DESC

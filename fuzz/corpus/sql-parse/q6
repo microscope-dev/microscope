@@ -1,0 +1,1 @@
+SELECT namespace, pod, count(*) AS kills, max(ts) AS last FROM logs WHERE event = 'oom_kill' AND ts > now() - INTERVAL '1 day' GROUP BY namespace, pod ORDER BY kills DESC

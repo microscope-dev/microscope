@@ -1,0 +1,1 @@
+SELECT name, count(*) AS calls, 100.0 * count(*) FILTER (WHERE status = 'error') / count(*) AS error_pct FROM spans WHERE service = 'checkout' GROUP BY name HAVING count(*) > 100 ORDER BY error_pct DESC

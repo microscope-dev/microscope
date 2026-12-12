@@ -1,0 +1,1 @@
+SELECT time_bucket(ts, '1 hour') AS t, quantile(0.99, value) AS p99 FROM histograms WHERE name = 'http.server.request.duration' AND service = 'api' AND ts > now() - INTERVAL '7 days' GROUP BY t ORDER BY t

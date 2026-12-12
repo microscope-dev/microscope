@@ -1,0 +1,1 @@
+SELECT key, count, examples FROM attributes WHERE signal = 'spans' AND service = 'checkout' ORDER BY count DESC

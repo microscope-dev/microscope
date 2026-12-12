@@ -1,0 +1,1 @@
+SELECT time_bucket(ts, '5 minutes') AS t, version, count(*) AS errors FROM logs WHERE service = 'checkout' AND severity >= 'error' AND ts > now() - INTERVAL '6 hours' GROUP BY t, version ORDER BY t

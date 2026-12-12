@@ -1,0 +1,1 @@
+SELECT ts, host, body FROM logs WHERE service = 'checkout' AND severity >= 'error' AND ts > now() - INTERVAL '15 minutes' ORDER BY ts DESC LIMIT 50

@@ -1,0 +1,1 @@
+SELECT ts, service, body FROM logs WHERE attrs['user.id'] = '8812' ORDER BY ts

@@ -1,0 +1,1 @@
+SELECT attrs['server.address'] AS peer, name, quantile(0.99, duration) AS p99 FROM spans WHERE service = 'checkout' AND kind = 'client' GROUP BY peer, name ORDER BY p99 DESC LIMIT 10

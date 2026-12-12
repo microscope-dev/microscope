@@ -1,0 +1,1 @@
+SELECT pod, rate(value) AS throttled_sec_per_sec FROM metrics WHERE name = 'container.cpu.throttled_time' GROUP BY pod HAVING rate(value) > 0.05 ORDER BY 2 DESC

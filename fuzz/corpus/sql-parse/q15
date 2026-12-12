@@ -1,0 +1,1 @@
+SELECT pod, max(value) FILTER (WHERE name = 'container.memory.usage') / max(value) FILTER (WHERE name = 'container.memory.limit') AS used_of_limit FROM metrics WHERE namespace = 'shop' AND ts > now() - INTERVAL '10 minutes' GROUP BY pod ORDER BY used_of_limit DESC

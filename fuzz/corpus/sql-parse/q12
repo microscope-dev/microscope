@@ -1,0 +1,1 @@
+SELECT version, count(*) AS requests, quantile(0.99, duration) AS p99 FROM spans WHERE service = 'checkout' AND name = 'POST /orders' AND ts > now() - INTERVAL '1 day' GROUP BY version

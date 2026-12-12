@@ -1,0 +1,1 @@
+SELECT pod, attrs['reason'] AS reason, count(*) AS restarts FROM logs WHERE event = 'container_restart' AND ts > now() - INTERVAL '1 day' GROUP BY pod, reason ORDER BY restarts DESC

@@ -1,0 +1,1 @@
+SELECT ts, trace_id, name, duration FROM spans WHERE service = 'checkout' AND kind = 'server' AND duration > INTERVAL '500 ms' ORDER BY duration DESC LIMIT 20

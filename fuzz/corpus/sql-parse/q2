@@ -1,0 +1,1 @@
+SELECT service, count(*) AS lines FROM logs WHERE severity >= 'warn' GROUP BY service ORDER BY lines DESC LIMIT 10
