@@ -148,6 +148,19 @@ pub fn read_kmsg_once(file: &mut File, buf: &mut [u8]) -> io::Result<Option<Kmsg
     }
 }
 
+pub(super) fn run(src: &super::Source) -> anyhow::Result<()> {
+    let mut file = open_kmsg(Path::new("/dev/kmsg"))?;
+    let mut buf = vec![0; 64 * 1024];
+    while src.running() {
+        if let Some(record) = read_kmsg_once(&mut file, &mut buf)? {
+            src.send("kmsg", kmsg_to_event(record, src.project.as_deref()));
+        } else {
+            std::thread::park_timeout(std::time::Duration::from_millis(200));
+        }
+    }
+    Ok(())
+}
+
 /// Fuzz entry point for `/dev/kmsg` parsing and event classification.
 pub fn fuzz_kmsg(data: &[u8]) {
     let text = String::from_utf8_lossy(data);

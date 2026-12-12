@@ -18,9 +18,9 @@ mod integration_tests;
 
 use std::{
     net::SocketAddr,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        Arc, RwLock,
+        Arc, OnceLock, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -513,6 +513,9 @@ pub struct TelemetryRuntime {
     tx: mpsc::Sender<TelemetryEvent>,
     stop_tx: watch::Sender<bool>,
     stop_flag: Arc<AtomicBool>,
+    stop_normalizer: Arc<AtomicBool>,
+    normalizer_project: Option<String>,
+    sources: OnceLock<Vec<thread::JoinHandle<()>>>,
     runtime: Option<tokio::runtime::Runtime>,
     normalizer_thread: Option<thread::JoinHandle<()>>,
     uds_thread: Option<thread::JoinHandle<()>>,
@@ -658,7 +661,9 @@ impl TelemetryRuntime {
 
         // Dedicated normalizer + decoupled 5s chunk cutter thread.
         let chunk_interval = Duration::from_millis(cfg.chunk_ms.max(50));
-        let stop_norm = Arc::clone(&stop_flag);
+        let stop_normalizer = Arc::new(AtomicBool::new(false));
+        let normalizer_project = norm_cfg.default_project.clone();
+        let stop_norm = Arc::clone(&stop_normalizer);
         let stats_norm = Arc::clone(&stats);
         let normalizer_thread = thread::Builder::new()
             .name("microscope-normalizer".to_owned())
@@ -723,6 +728,9 @@ impl TelemetryRuntime {
             tx,
             stop_tx,
             stop_flag,
+            stop_normalizer,
+            normalizer_project,
+            sources: OnceLock::new(),
             runtime: Some(rt),
             normalizer_thread: Some(normalizer_thread),
             uds_thread,
@@ -734,6 +742,132 @@ impl TelemetryRuntime {
         self.tx.clone()
     }
 
+    /// Starts the configured local collectors or the cluster watchers once per runtime.
+    pub fn start_sources(
+        &self,
+        cfg: &TelemetryConfig,
+        state_dir: &Path,
+        node: &str,
+        default_project: Option<String>,
+        cluster: bool,
+    ) {
+        self.sources.get_or_init(|| {
+            // Let workload rules run before the normalizer's fallback project.
+            let default_project =
+                default_project.filter(|p| Some(p) != self.normalizer_project.as_ref());
+            let mut handles = Vec::new();
+            if !cluster {
+                let source = Source {
+                    tx: self.sender(),
+                    stats: Arc::clone(&self.stats),
+                    stop: Arc::clone(&self.stop_flag),
+                    project: default_project.clone(),
+                };
+                if cfg.logs.enabled {
+                    let logs = cfg.logs.clone();
+                    let checkpoint = state_dir.join("log_offsets.bin");
+                    source.spawn(&mut handles, "logs_tail", move |src| {
+                        logs_tail::run(src, logs, &checkpoint)
+                    });
+                }
+                if cfg.journald.enabled {
+                    let dirs = cfg.journald.paths.clone();
+                    let checkpoint = state_dir.join("journal_cursor");
+                    source.spawn(&mut handles, "journald", move |src| {
+                        journald::run(src, &dirs, &checkpoint)
+                    });
+                }
+                if cfg.kmsg.enabled {
+                    source.spawn(&mut handles, "kmsg", kmsg::run);
+                }
+                if cfg.host_metrics.enabled {
+                    let interval = Duration::from_secs(cfg.host_metrics.interval_secs.max(1));
+                    source.spawn(&mut handles, "host_metrics", move |src| {
+                        while src.running() {
+                            for ev in host_metrics::collect_host_and_cgroup_metrics(
+                                Path::new("/proc"),
+                                Path::new("/sys/fs/cgroup"),
+                                &[],
+                                src.project.as_deref(),
+                            ) {
+                                src.send("host_metrics", ev);
+                            }
+                            thread::park_timeout(interval);
+                        }
+                        Ok(())
+                    });
+                    if cfg.host_metrics.lifecycle_bpf {
+                        source.spawn(&mut handles, "lifecycle_bpf", host_metrics::run_lifecycle);
+                    }
+                }
+            }
+            if cfg.k8s.enabled {
+                self.start_k8s(node, state_dir, cluster, default_project);
+            }
+            handles
+        });
+    }
+
+    fn start_k8s(
+        &self,
+        node: &str,
+        state_dir: &Path,
+        cluster: bool,
+        default_project: Option<String>,
+    ) {
+        if let Some(rt) = &self.runtime {
+            let node = node.to_owned();
+            let rv = state_dir.join("k8s_resource_version");
+            let tx = self.sender();
+            let stats = Arc::clone(&self.stats);
+            let stop = self.stop_tx.subscribe();
+            let ips = Arc::clone(&self.pod_ips);
+            let targets = Arc::clone(&self.dynamic_scrapes);
+            rt.spawn(async move {
+                // Never use a developer's ambient kubeconfig for automatic node discovery.
+                let client = if cluster {
+                    kube::Client::try_default().await
+                } else {
+                    match kube::Config::incluster() {
+                        Ok(config) => kube::Client::try_from(config),
+                        Err(e) => {
+                            stats.set_receiver_status("k8s_pod_watch", format!("disabled: {e}"));
+                            return;
+                        }
+                    }
+                };
+                match client {
+                    Ok(client) if cluster => k8s::spawn_cluster_watchers(
+                        client,
+                        default_project,
+                        Some(rv),
+                        tx,
+                        stats,
+                        stop,
+                    ),
+                    Ok(client) => k8s::spawn_node_pod_watch(
+                        client,
+                        node,
+                        default_project,
+                        ips,
+                        targets,
+                        tx,
+                        stats,
+                        stop,
+                    ),
+                    Err(e) => stats.set_receiver_status(
+                        if cluster {
+                            "k8s_cluster_events"
+                        } else {
+                            "k8s_pod_watch"
+                        },
+                        format!("disabled: {e}"),
+                    ),
+                }
+            });
+        }
+    }
+
     /// Gracefully stops all receivers, flushes final chunks, and writes a clean
     /// counter checkpoint.
     pub fn stop(mut self) {
@@ -743,14 +877,65 @@ impl TelemetryRuntime {
     fn stop_inner(&mut self) {
         let _ = self.stop_tx.send(true);
         self.stop_flag.store(true, Ordering::Relaxed);
+        let sources = self.sources.take().unwrap_or_default();
+        for handle in &sources {
+            handle.thread().unpark();
+        }
         if let Some(rt) = self.runtime.take() {
             rt.shutdown_timeout(Duration::from_secs(2));
+        }
+        for handle in sources {
+            let _ = handle.join();
         }
         if let Some(h) = self.uds_thread.take() {
             let _ = h.join();
         }
+        // Tailers flush pending multiline records before the normalizer's final drain.
+        self.stop_normalizer.store(true, Ordering::Relaxed);
         if let Some(h) = self.normalizer_thread.take() {
             let _ = h.join();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Source {
+    tx: mpsc::Sender<TelemetryEvent>,
+    stats: Arc<TelemetryStats>,
+    stop: Arc<AtomicBool>,
+    project: Option<String>,
+}
+
+impl Source {
+    fn running(&self) -> bool {
+        !self.stop.load(Ordering::Relaxed) && !self.tx.is_closed()
+    }
+
+    fn send(&self, name: &str, ev: TelemetryEvent) {
+        if self.tx.try_send(ev).is_err() {
+            self.stats.record_drop(name, "queue_full", 1);
+        }
+    }
+
+    fn spawn(
+        &self,
+        handles: &mut Vec<thread::JoinHandle<()>>,
+        name: &'static str,
+        run: impl FnOnce(&Self) -> anyhow::Result<()> + Send + 'static,
+    ) {
+        let source = self.clone();
+        match thread::Builder::new()
+            .name(format!("microscope-{name}"))
+            .spawn(move || {
+                source.stats.set_receiver_status(name, "active");
+                if let Err(e) = run(&source) {
+                    source
+                        .stats
+                        .set_receiver_status(name, format!("error: {e:#}"));
+                }
+            }) {
+            Ok(handle) => handles.push(handle),
+            Err(e) => self.stats.set_receiver_status(name, format!("error: {e}")),
         }
     }
 }
@@ -787,6 +972,89 @@ mod tests {
         assert!(err.contains("profiler=32 MiB"));
         assert!(err.contains("normalizer=32 MiB"));
         assert!(err.contains("limits.memory_mib=128 MiB"));
+    }
+
+    #[test]
+    fn node_sources_deliver_logs_and_live_host_metrics_but_cluster_skips_them() {
+        let dir = crate::scratch::Scratch::new();
+        dir.file("example.log", "source test\ntrailing line\n");
+        let journal = journald::tests::build_synthetic_journal(
+            &[(1, 123, vec![("MESSAGE=journal test", 0)])],
+            true,
+        );
+        std::fs::write(dir.path().join("system.journal"), journal).unwrap();
+        let mut cfg = TelemetryConfig::disabled();
+        cfg.journald.enabled = true;
+        cfg.journald.paths = vec![dir.path().to_owned()];
+        cfg.logs.enabled = true;
+        cfg.logs.pod_logs = false;
+        cfg.logs
+            .globs
+            .push(dir.path().join("*.log").display().to_string());
+        cfg.host_metrics.enabled = true;
+        cfg.host_metrics.lifecycle_bpf = false;
+        cfg.chunk_ms = 50;
+        let out = Arc::new((Mutex::new(Vec::new()), Condvar::new()));
+        for cluster in [true, false] {
+            let rt = TelemetryRuntime::start(
+                &cfg,
+                NormalizerConfig::default(),
+                Sanitizer::new(
+                    &microscope_data::sanitize::Builtin::DEFAULT,
+                    Vec::new(),
+                    microscope_data::sanitize::HashKey::new(b"test-key"),
+                ),
+                None,
+                false,
+                Box::new(VecSink(Arc::clone(&out))),
+            )
+            .unwrap();
+            rt.start_sources(&cfg, dir.path(), "node", Some("demo".into()), cluster);
+            if cluster {
+                rt.stop();
+                assert!(!dir.path().join("log_offsets.bin").exists());
+                assert!(out.0.lock().unwrap().is_empty());
+                continue;
+            }
+            let (guard, wait) = out
+                .1
+                .wait_timeout_while(out.0.lock().unwrap(), Duration::from_secs(3), |batches| {
+                    let mut log = false;
+                    let mut journal = false;
+                    let mut metric = false;
+                    for b in batches
+                        .iter()
+                        .filter(|b| b.project.as_deref() == Some("demo"))
+                    {
+                        if let Some(logs) = &b.logs {
+                            log |= logs.records.iter().any(|r| r.body == "source test");
+                            journal |= logs.records.iter().any(|r| r.body == "journal test");
+                        }
+                        metric |= b.metrics.as_ref().is_some_and(|c| {
+                            c.points.iter().any(|p| p.metric == "node_time_seconds")
+                        });
+                    }
+                    !log || !metric || !journal
+                })
+                .unwrap();
+            drop(guard);
+            assert!(!wait.timed_out(), "{:?}", rt.stats.snapshot());
+            rt.stop();
+            assert!(dir.path().join("log_offsets.bin").exists());
+            assert_eq!(
+                journald::JournalCursor::load(&dir.path().join("journal_cursor")).seqnum,
+                1
+            );
+            assert!(
+                out.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|b| b.logs.as_ref())
+                    .flat_map(|c| &c.records)
+                    .any(|r| r.body == "trailing line")
+            );
+        }
     }
 
     #[test]

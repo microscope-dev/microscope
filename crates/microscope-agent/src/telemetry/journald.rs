@@ -8,6 +8,7 @@ use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Write as _},
+    os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
 };
 
@@ -89,64 +90,104 @@ pub struct JournalEntry {
 /// Reads entries from a binary `.journal` byte slice whose `(seqnum, realtime_usec)`
 /// are strictly newer than `cursor`, updating `cursor` and recording any `XZ` or
 /// corrupt-object drops in `stats`.
-#[allow(clippy::too_many_lines)]
 pub fn read_journal_bytes(
     bytes: &[u8],
     cursor: &mut JournalCursor,
     stats: Option<&TelemetryStats>,
 ) -> Vec<JournalEntry> {
-    if bytes.len() < HEADER_MIN_SIZE || &bytes[..8] != JOURNAL_MAGIC {
-        return Vec::new();
-    }
-    let header_size = usize::try_from(u64_le(bytes, 88)).unwrap_or(0);
-    if header_size < HEADER_MIN_SIZE || header_size > bytes.len() {
-        return Vec::new();
-    }
-    let tail_object_offset = usize::try_from(u64_le(bytes, 144)).unwrap_or(bytes.len());
-    let limit = tail_object_offset.min(bytes.len());
-
-    // First pass: index Data objects (`offset -> payload`) and scan Entry objects.
-    // Objects are 8-byte aligned starting at `header_size`.
     let mut entries = Vec::new();
-    let mut off = align8(header_size);
-    while off + OBJECT_HEADER_SIZE <= bytes.len() && off <= limit {
-        let obj_type = bytes[off];
-        let obj_size = usize::try_from(u64_le(bytes, off + 8)).unwrap_or(0);
-        if obj_size < OBJECT_HEADER_SIZE || off.saturating_add(obj_size) > bytes.len() {
+    scan(
+        bytes.len(),
+        |off, buf| {
+            let Some(data) = bytes.get(off..off.saturating_add(buf.len())) else {
+                return false;
+            };
+            buf.copy_from_slice(data);
+            true
+        },
+        cursor,
+        stats,
+        &mut 0,
+        |entry| {
+            entries.push(entry);
+            true
+        },
+    );
+    entries
+}
+
+// Read by offset: a journal can be much larger than the collector budget and
+// each new entry can refer to data anywhere earlier in the file.
+fn scan(
+    len: usize,
+    read: impl Fn(usize, &mut [u8]) -> bool,
+    cursor: &mut JournalCursor,
+    stats: Option<&TelemetryStats>,
+    offset: &mut usize,
+    mut emit: impl FnMut(JournalEntry) -> bool,
+) {
+    let mut header = [0; HEADER_MIN_SIZE];
+    if !read(0, &mut header) || &header[..8] != JOURNAL_MAGIC {
+        return;
+    }
+    let header_size = usize::try_from(u64_le(&header, 88)).unwrap_or(0);
+    if !(HEADER_MIN_SIZE..=len).contains(&header_size) {
+        return;
+    }
+    let compact = header[12] & 16 != 0;
+    let limit = usize::try_from(u64_le(&header, 136)).unwrap_or(len);
+    let mut off = (*offset).max(align8(header_size));
+    let mut object = [0; OBJECT_HEADER_SIZE];
+    while off <= limit && read(off, &mut object) {
+        let obj_size = usize::try_from(u64_le(&object, 8)).unwrap_or(0);
+        if obj_size < OBJECT_HEADER_SIZE || off.saturating_add(obj_size) > len {
             if let Some(s) = stats {
                 s.record_drop("journald", "corrupt_object", 1);
             }
             break;
         }
-        if obj_type == OBJECT_ENTRY && obj_size >= ENTRY_ITEMS_OFFSET {
-            let seqnum = u64_le(bytes, off + 16);
-            let realtime_usec = u64_le(bytes, off + 24);
+        if object[0] == OBJECT_ENTRY
+            && (ENTRY_ITEMS_OFFSET..=MAX_DECOMPRESSED_DATA_BYTES).contains(&obj_size)
+        {
+            let mut entry = vec![0; obj_size];
+            if !read(off, &mut entry) {
+                break;
+            }
+            let seqnum = u64_le(&entry, 16);
+            let realtime_usec = u64_le(&entry, 24);
             let is_newer = (realtime_usec, seqnum) > (cursor.realtime_usec, cursor.seqnum);
             if is_newer {
                 let mut fields = BTreeMap::new();
-                // Entry items are pairs of (object_offset: u64, hash: u64) (16 bytes each)
-                // starting at `off + 64`.
-                let mut item_off = off + ENTRY_ITEMS_OFFSET;
-                let entry_end = off + obj_size;
-                while item_off + 16 <= entry_end {
-                    let data_off = usize::try_from(u64_le(bytes, item_off)).unwrap_or(0);
-                    item_off += 16;
-                    if let Some(payload) = decode_data_object(bytes, data_off, stats)
+                let mut remaining = MAX_DECOMPRESSED_DATA_BYTES;
+                for item in entry[ENTRY_ITEMS_OFFSET..].chunks_exact(if compact { 4 } else { 16 }) {
+                    let data_off = if compact {
+                        u32::from_le_bytes([item[0], item[1], item[2], item[3]]) as usize
+                    } else {
+                        usize::try_from(u64_le(item, 0)).unwrap_or(0)
+                    };
+                    if data_off < off
+                        && let Some(payload) = decode_data_object(&read, data_off, compact, stats)
                         && let Some((k, v)) = payload.split_once('=')
                     {
+                        if payload.len() > remaining {
+                            break;
+                        }
+                        remaining -= payload.len();
                         fields.insert(k.to_owned(), v.to_owned());
                     }
                 }
                 if !fields.is_empty() {
-                    if (realtime_usec, seqnum) > (cursor.realtime_usec, cursor.seqnum) {
-                        cursor.realtime_usec = realtime_usec;
-                        cursor.seqnum = seqnum;
-                    }
-                    entries.push(JournalEntry {
+                    if !emit(JournalEntry {
                         seqnum,
                         realtime_usec,
                         fields,
-                    });
+                    }) {
+                        break;
+                    }
+                    *cursor = JournalCursor {
+                        seqnum,
+                        realtime_usec,
+                    };
                 }
             }
         }
@@ -156,30 +197,33 @@ pub fn read_journal_bytes(
         }
         off = next;
     }
-    entries
+    *offset = off;
 }
 
 fn decode_data_object(
-    bytes: &[u8],
+    read: &impl Fn(usize, &mut [u8]) -> bool,
     data_off: usize,
+    compact: bool,
     stats: Option<&TelemetryStats>,
 ) -> Option<String> {
-    if data_off < HEADER_MIN_SIZE || data_off + DATA_PAYLOAD_OFFSET > bytes.len() {
+    let mut header = [0; OBJECT_HEADER_SIZE];
+    if data_off < HEADER_MIN_SIZE || !read(data_off, &mut header) || header[0] != OBJECT_DATA {
         return None;
     }
-    let obj_type = bytes[data_off];
-    if obj_type != OBJECT_DATA {
-        return None;
-    }
-    let flags = bytes[data_off + 1];
-    let obj_size = usize::try_from(u64_le(bytes, data_off + 8)).ok()?;
-    if obj_size < DATA_PAYLOAD_OFFSET || data_off.saturating_add(obj_size) > bytes.len() {
+    let flags = header[1];
+    let start = DATA_PAYLOAD_OFFSET + if compact { 8 } else { 0 };
+    let obj_size = usize::try_from(u64_le(&header, 8)).ok()?;
+    if !(start..=start + MAX_DECOMPRESSED_DATA_BYTES).contains(&obj_size) {
         if let Some(s) = stats {
             s.record_drop("journald", "corrupt_object", 1);
         }
         return None;
     }
-    let payload = &bytes[data_off + DATA_PAYLOAD_OFFSET..data_off + obj_size];
+    let mut bytes = vec![0; obj_size - start];
+    if !read(data_off + start, &mut bytes) {
+        return None;
+    }
+    let payload = bytes.as_slice();
 
     let raw = if (flags & OBJECT_COMPRESSED_ZSTD) != 0 {
         let Ok(dec) = zstd::bulk::decompress(payload, MAX_DECOMPRESSED_DATA_BYTES) else {
@@ -217,7 +261,7 @@ fn decode_data_object(
         }
         return None;
     } else {
-        payload.to_vec()
+        bytes
     };
 
     Some(String::from_utf8_lossy(&raw).into_owned())
@@ -286,6 +330,12 @@ pub fn journal_entry_to_event(
         .unwrap_or_default();
     let sender = RawSenderContext {
         project: default_project.map(str::to_owned),
+        resource: entry
+            .fields
+            .get("_SYSTEMD_UNIT")
+            .map(|name| ("systemd.unit".to_owned(), name.clone()))
+            .into_iter()
+            .collect(),
         service: if unit.is_empty() {
             process.clone()
         } else {
@@ -315,6 +365,63 @@ pub fn journal_entry_to_event(
     })
 }
 
+pub(super) fn run(src: &super::Source, dirs: &[PathBuf], checkpoint: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let mut saved = JournalCursor::load(checkpoint);
+    let mut offsets = BTreeMap::new();
+    while src.running() {
+        let mut next = BTreeMap::new();
+        let mut newest = saved;
+        for path in discover_journal_files(dirs) {
+            if !src.running() {
+                return Ok(());
+            }
+            let file = match super::logs_tail::open_confined_nofollow(&path) {
+                Ok(file) => file,
+                Err(e) => {
+                    src.stats
+                        .set_receiver_status("journald", format!("open error: {e}"));
+                    continue;
+                }
+            };
+            let meta = file.metadata()?;
+            let id = (meta.dev(), meta.ino());
+            if next.contains_key(&id) {
+                continue;
+            }
+            let mut offset = offsets.remove(&id).unwrap_or_default();
+            // Compare all files to the previous sweep, not the newest file encountered so far.
+            let mut cursor = saved;
+            scan(
+                usize::try_from(meta.len())?,
+                |off, buf| src.running() && file.read_exact_at(buf, off as u64).is_ok(),
+                &mut cursor,
+                Some(&src.stats),
+                &mut offset,
+                |entry| {
+                    src.running()
+                        && src
+                            .tx
+                            .blocking_send(journal_entry_to_event(&entry, src.project.as_deref()))
+                            .is_ok()
+                },
+            );
+            next.insert(id, offset);
+            if (cursor.realtime_usec, cursor.seqnum) > (newest.realtime_usec, newest.seqnum) {
+                newest = cursor;
+            }
+        }
+        offsets = next;
+        if newest != saved && src.running() {
+            newest.save(checkpoint)?;
+            saved = newest;
+        }
+        std::thread::park_timeout(std::time::Duration::from_secs(1));
+    }
+    Ok(())
+}
+
 /// Discovers `.journal` files under configured directories (e.g. `/var/log/journal`).
 #[must_use]
 pub fn discover_journal_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
@@ -335,7 +442,7 @@ fn collect_journals_recursive(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) 
     };
     for entry in rd.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
             collect_journals_recursive(&path, depth + 1, out);
         } else if path.extension().and_then(|s| s.to_str()) == Some("journal") {
             out.push(path);
@@ -373,17 +480,21 @@ pub fn fuzz_journal_file(data: &[u8]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     type SyntheticEntry<'a> = (u64, u64, Vec<(&'a str, u8)>);
 
     /// Builds a valid synthetic systemd binary `.journal` buffer with selectable
     /// compression per data object (0=none, 1=xz, 2=lz4, 4=zstd).
-    fn build_synthetic_journal(entries: &[SyntheticEntry<'_>]) -> Vec<u8> {
+    pub(in crate::telemetry) fn build_synthetic_journal(
+        entries: &[SyntheticEntry<'_>],
+        compact: bool,
+    ) -> Vec<u8> {
         let header_size = 240_usize;
         let mut buf = vec![0_u8; header_size];
         buf[..8].copy_from_slice(JOURNAL_MAGIC);
+        buf[12] = if compact { 16 } else { 0 };
         buf[88..96].copy_from_slice(&(header_size as u64).to_le_bytes());
 
         let mut last_off = 0_usize;
@@ -401,8 +512,8 @@ mod tests {
                     }
                     _ => kv.as_bytes().to_vec(),
                 };
-                let size = DATA_PAYLOAD_OFFSET + payload.len();
-                let mut hdr = vec![0_u8; DATA_PAYLOAD_OFFSET];
+                let mut hdr = vec![0_u8; if compact { 72 } else { DATA_PAYLOAD_OFFSET }];
+                let size = hdr.len() + payload.len();
                 hdr[0] = OBJECT_DATA;
                 hdr[1] = *comp_flag;
                 hdr[8..16].copy_from_slice(&(size as u64).to_le_bytes());
@@ -414,7 +525,7 @@ mod tests {
             let entry_off = align8(buf.len());
             buf.resize(entry_off, 0);
             last_off = entry_off;
-            let entry_size = ENTRY_ITEMS_OFFSET + data_offs.len() * 16;
+            let entry_size = ENTRY_ITEMS_OFFSET + data_offs.len() * if compact { 4 } else { 16 };
             let mut ehdr = vec![0_u8; ENTRY_ITEMS_OFFSET];
             ehdr[0] = OBJECT_ENTRY;
             ehdr[8..16].copy_from_slice(&(entry_size as u64).to_le_bytes());
@@ -422,44 +533,51 @@ mod tests {
             ehdr[24..32].copy_from_slice(&rt_usec.to_le_bytes());
             buf.extend_from_slice(&ehdr);
             for doff in data_offs {
-                buf.extend_from_slice(&doff.to_le_bytes());
-                buf.extend_from_slice(&0_u64.to_le_bytes());
+                if compact {
+                    buf.extend_from_slice(&u32::try_from(doff).unwrap().to_le_bytes());
+                } else {
+                    buf.extend_from_slice(&doff.to_le_bytes());
+                    buf.extend_from_slice(&0_u64.to_le_bytes());
+                }
             }
         }
-        buf[144..152].copy_from_slice(&(last_off as u64).to_le_bytes());
+        buf[136..144].copy_from_slice(&(last_off as u64).to_le_bytes());
         buf
     }
 
     #[test]
     fn reads_uncompressed_zstd_lz4_counts_xz_and_extracts_coredump_crash() {
-        let journal = build_synthetic_journal(&[
-            (
-                1,
-                1_700_000_000_000_000,
-                vec![
-                    ("_SYSTEMD_UNIT=nginx.service", 0),
-                    ("PRIORITY=3", OBJECT_COMPRESSED_LZ4),
-                    ("MESSAGE=worker died", OBJECT_COMPRESSED_ZSTD),
-                    ("UNSUPPORTED=skip", OBJECT_COMPRESSED_XZ),
-                ],
-            ),
-            (
-                2,
-                1_700_000_001_000_000,
-                vec![
-                    ("MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1", 0),
-                    ("COREDUMP_PID=4242", OBJECT_COMPRESSED_ZSTD),
-                    ("COREDUMP_SIGNAL_NAME=SIGSEGV", OBJECT_COMPRESSED_LZ4),
-                    ("COREDUMP_EXE=/usr/bin/api", 0),
-                    ("COREDUMP_COMM=api", 0),
-                    (
-                        "COREDUMP_FILENAME=/var/lib/systemd/coredump/core.api.zst",
-                        0,
-                    ),
-                    ("MESSAGE=Process 4242 (api) dumped core.", 0),
-                ],
-            ),
-        ]);
+        let journal = build_synthetic_journal(
+            &[
+                (
+                    1,
+                    1_700_000_000_000_000,
+                    vec![
+                        ("_SYSTEMD_UNIT=nginx.service", 0),
+                        ("PRIORITY=3", OBJECT_COMPRESSED_LZ4),
+                        ("MESSAGE=worker died", OBJECT_COMPRESSED_ZSTD),
+                        ("UNSUPPORTED=skip", OBJECT_COMPRESSED_XZ),
+                    ],
+                ),
+                (
+                    2,
+                    1_700_000_001_000_000,
+                    vec![
+                        ("MESSAGE_ID=fc2e22bc6ee647b6b90729ab34a250b1", 0),
+                        ("COREDUMP_PID=4242", OBJECT_COMPRESSED_ZSTD),
+                        ("COREDUMP_SIGNAL_NAME=SIGSEGV", OBJECT_COMPRESSED_LZ4),
+                        ("COREDUMP_EXE=/usr/bin/api", 0),
+                        ("COREDUMP_COMM=api", 0),
+                        (
+                            "COREDUMP_FILENAME=/var/lib/systemd/coredump/core.api.zst",
+                            0,
+                        ),
+                        ("MESSAGE=Process 4242 (api) dumped core.", 0),
+                    ],
+                ),
+            ],
+            false,
+        );
 
         let stats = TelemetryStats::default();
         let mut cursor = JournalCursor::default();

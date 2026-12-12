@@ -10,7 +10,9 @@ use std::{
 };
 
 use microscope_data::sanitize::{Sanitizer, sanitize_process_exec_args};
-use microscope_engine::backend::linux::bpf::lifecycle::{LifecycleEvent, LifecycleKind};
+use microscope_engine::backend::linux::bpf::lifecycle::{
+    LifecycleBpf, LifecycleEvent, LifecycleKind,
+};
 
 use super::normalizer::{
     MetricKindTag, RawLog, RawMetric, RawSenderContext, TelemetryEvent, unix_now_ns,
@@ -839,6 +841,21 @@ fn collect_process_metrics(
     }
 }
 
+pub(super) fn run_lifecycle(src: &super::Source) -> anyhow::Result<()> {
+    let mut bpf = LifecycleBpf::start()?;
+    while src.running() {
+        for ev in bpf.drain() {
+            // The ring carries no argv. Do not read cmdline from a possibly reused PID.
+            src.send(
+                "lifecycle_bpf",
+                lifecycle_log(&ev, src.project.as_deref(), String::new()),
+            );
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 /// Converts a kernel BPF `LifecycleEvent` into a scrubbed `TelemetryEvent::Log`
 /// (`process_exec`, `process_exit`, or `oom_kill`).
 #[must_use]
@@ -847,6 +864,15 @@ pub fn lifecycle_event_to_telemetry(
     raw_cmdline: Option<&str>,
     default_project: Option<&str>,
     sanitizer: &Sanitizer,
+) -> TelemetryEvent {
+    let (scrubbed, _) = sanitize_process_exec_args(raw_cmdline.unwrap_or_default(), sanitizer);
+    lifecycle_log(ev, default_project, scrubbed)
+}
+
+fn lifecycle_log(
+    ev: &LifecycleEvent,
+    default_project: Option<&str>,
+    scrubbed: String,
 ) -> TelemetryEvent {
     let now_ns = unix_now_ns();
     let mut attrs = BTreeMap::new();
@@ -857,15 +883,12 @@ pub fn lifecycle_event_to_telemetry(
             if !ev.filename.is_empty() {
                 attrs.insert("process.executable.path".to_owned(), ev.filename.clone());
             }
-            let cmd = raw_cmdline.unwrap_or("");
-            let (scrubbed, _) = sanitize_process_exec_args(cmd, sanitizer);
-            if !scrubbed.is_empty() {
-                attrs.insert("process.exec_args".to_owned(), scrubbed.clone());
-            }
             let msg = if scrubbed.is_empty() {
                 format!("exec {} (pid={})", ev.comm, ev.pid)
             } else {
-                format!("exec {} (pid={}): {scrubbed}", ev.comm, ev.pid)
+                let msg = format!("exec {} (pid={}): {scrubbed}", ev.comm, ev.pid);
+                attrs.insert("process.exec_args".to_owned(), scrubbed);
+                msg
             };
             ("process_exec", 9_u8, "INFO", msg)
         }

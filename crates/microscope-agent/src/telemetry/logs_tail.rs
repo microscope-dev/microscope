@@ -527,12 +527,15 @@ pub fn open_confined_nofollow(path: &Path) -> io::Result<File> {
         };
         let is_last = comps.peek().is_none();
         let flags = if is_last {
-            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
+            OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC | OFlag::O_NONBLOCK
         } else {
             OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
         };
         let fd = openat(dir.as_fd(), name, flags, Mode::empty()).map_err(io::Error::from)?;
         dir = File::from(fd);
+    }
+    if !dir.metadata()?.is_file() {
+        return Err(io::Error::other("expected a regular log file"));
     }
     Ok(dir)
 }
@@ -741,8 +744,14 @@ impl<F: TailFs> LogTailer<F> {
             .filter(|c| {
                 c.dev == id.dev
                     && c.ino == id.ino
-                    && (c.fingerprint == fingerprint || c.offset == 0)
                     && c.offset <= len
+                    && (c.fingerprint == fingerprint
+                        || (c.offset < FINGERPRINT_BYTES as u64
+                            && prefix_matches(
+                                &mut handle,
+                                c.fingerprint,
+                                usize::try_from(c.offset).unwrap_or(0),
+                            )))
             })
             .map_or(0, |c| c.offset);
 
@@ -770,9 +779,19 @@ impl<F: TailFs> LogTailer<F> {
 
     /// Polls all tracked files for new lines, handling rotations (rename + create)
     /// and copytruncate (`len < offset`), returning newly emitted `TelemetryEvent::Log`s.
-    #[allow(clippy::too_many_lines)]
     pub fn poll_all(&mut self, now_ns: i64, force_flush: bool) -> Vec<TelemetryEvent> {
         let mut events = Vec::new();
+        self.poll_into(now_ns, force_flush, || true, |ev| events.push(ev));
+        events
+    }
+
+    fn poll_into(
+        &mut self,
+        now_ns: i64,
+        force_flush: bool,
+        reading: impl Fn() -> bool,
+        mut emit: impl FnMut(TelemetryEvent),
+    ) {
         let mut buf = vec![0_u8; 64 * 1024];
 
         for tf in self.files.values_mut() {
@@ -796,12 +815,12 @@ impl<F: TailFs> LogTailer<F> {
 
             // 2. Drain rotated-out FD completely to EOF before advancing into the new inode.
             if let Some((mut old_h, mut old_off)) = tf.draining_old.take() {
-                loop {
+                while reading() {
                     match old_h.read_at(old_off, &mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
                             old_off = old_off.saturating_add(n as u64);
-                            feed_bytes(tf, &buf[..n], now_ns, &mut events);
+                            feed_bytes(tf, &buf[..n], now_ns, &mut emit);
                         }
                     }
                 }
@@ -823,12 +842,12 @@ impl<F: TailFs> LogTailer<F> {
             }
 
             // 4. Read new bytes from current handle.
-            loop {
+            while reading() {
                 match tf.handle.read_at(tf.offset, &mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
                         tf.offset = tf.offset.saturating_add(n as u64);
-                        feed_bytes(tf, &buf[..n], now_ns, &mut events);
+                        feed_bytes(tf, &buf[..n], now_ns, &mut emit);
                     }
                 }
             }
@@ -843,12 +862,11 @@ impl<F: TailFs> LogTailer<F> {
 
             // 5. Flush idle multi-line buffer if idle >= 200ms (or forced).
             if let Some((ts, stream, body)) = tf.multiline.flush_idle(now_ns, force_flush) {
-                events.push(TelemetryEvent::Log(line_to_raw_log(
+                emit(TelemetryEvent::Log(line_to_raw_log(
                     ts, stream, body, &tf.sender,
                 )));
             }
         }
-        events
     }
 }
 
@@ -856,13 +874,13 @@ fn feed_bytes<H: TailHandle>(
     tf: &mut TrackedFile<H>,
     data: &[u8],
     now_ns: i64,
-    events: &mut Vec<TelemetryEvent>,
+    emit: &mut impl FnMut(TelemetryEvent),
 ) {
     for &b in data {
         if b == b'\n' {
             let raw_line = String::from_utf8_lossy(&tf.line_buf).into_owned();
             tf.line_buf.clear();
-            process_raw_line(tf, &raw_line, now_ns, events);
+            process_raw_line(tf, &raw_line, now_ns, emit);
         } else if tf.line_buf.len() < MAX_LOG_BODY_BYTES {
             tf.line_buf.push(b);
         }
@@ -873,7 +891,7 @@ fn process_raw_line<H: TailHandle>(
     tf: &mut TrackedFile<H>,
     raw_line: &str,
     now_ns: i64,
-    events: &mut Vec<TelemetryEvent>,
+    emit: &mut impl FnMut(TelemetryEvent),
 ) {
     let parsed = match tf.format {
         LogFormat::Cri => parse_cri_line(raw_line).unwrap_or_else(|| ParsedRawLine {
@@ -932,7 +950,7 @@ fn process_raw_line<H: TailHandle>(
     };
 
     if let Some((ets, estream, ebody)) = tf.multiline.push(ts_ns, stream, &full_msg, now_ns) {
-        events.push(TelemetryEvent::Log(line_to_raw_log(
+        emit(TelemetryEvent::Log(line_to_raw_log(
             ets, estream, ebody, &tf.sender,
         )));
     }
@@ -960,68 +978,112 @@ pub fn discover_tracked_var_log_files(pids: &[u32]) -> Vec<(u32, PathBuf)> {
     out
 }
 
-/// Spawns a background log tailer thread using `notify` (`inotify` on Linux) with
-/// periodic polling fallback and atomic offset checkpointing.
-pub fn spawn_log_tailer(
-    watch_paths: Vec<(PathBuf, LogFormat, RawSenderContext)>,
-    checkpoint_path: Option<PathBuf>,
-    multiline_regex: Option<Regex>,
-    tx: tokio::sync::mpsc::Sender<TelemetryEvent>,
-    stats: std::sync::Arc<super::normalizer::TelemetryStats>,
-    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
-) -> anyhow::Result<std::thread::JoinHandle<()>> {
-    use notify::Watcher as _;
-
-    let (ev_tx, ev_rx) = std::sync::mpsc::channel();
-    let mut watcher = notify::recommended_watcher(move |res| {
-        let _ = ev_tx.send(res);
-    })?;
-    for (p, _, _) in &watch_paths {
-        if let Some(parent) = p.parent()
-            && parent.exists()
-        {
-            let _ = watcher.watch(parent, notify::RecursiveMode::NonRecursive);
+fn expand_glob(pattern: &str) -> Vec<PathBuf> {
+    let mut paths = vec![PathBuf::from(if pattern.starts_with('/') {
+        "/"
+    } else {
+        "."
+    })];
+    for component in Path::new(pattern).components() {
+        let Component::Normal(part) = component else {
+            if component == Component::ParentDir {
+                return Vec::new();
+            }
+            continue;
+        };
+        let part = part.to_string_lossy();
+        if part.contains(['*', '?']) {
+            let mut matches = Vec::new();
+            for parent in paths {
+                let Ok(entries) = fs::read_dir(parent) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    if crate::select::glob_matches(&part, &entry.file_name().to_string_lossy())
+                        && entry.file_type().is_ok_and(|t| !t.is_symlink())
+                    {
+                        matches.push(entry.path());
+                    }
+                }
+            }
+            paths = matches;
+        } else {
+            for path in &mut paths {
+                path.push(part.as_ref());
+            }
         }
     }
+    paths.retain(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file()));
+    paths
+}
 
-    let handle = std::thread::Builder::new()
-        .name("microscope-log-tailer".to_owned())
-        .spawn(move || {
-            let _watcher = watcher;
-            let mut tailer = LogTailer::new(RealTailFs, multiline_regex);
-            if let Some(cp) = &checkpoint_path {
-                let _ = tailer.load_checkpoints(cp);
-            }
-            for (p, fmt, sender) in &watch_paths {
-                let _ = tailer.watch_path(p.clone(), *fmt, sender.clone());
-            }
-            let mut last_ckpt = std::time::Instant::now();
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                let _ = ev_rx.recv_timeout(std::time::Duration::from_millis(200));
-                while ev_rx.try_recv().is_ok() {}
-                for (p, fmt, sender) in &watch_paths {
-                    let _ = tailer.watch_path(p.clone(), *fmt, sender.clone());
+pub(super) fn run(
+    src: &super::Source,
+    mut cfg: super::LogSourceConfig,
+    checkpoint: &Path,
+) -> anyhow::Result<()> {
+    use notify::Watcher as _;
+    use std::time::{Duration, Instant};
+
+    if cfg.pod_logs {
+        cfg.globs.push("/var/log/pods/*/*/*.log".into());
+        cfg.globs
+            .push("/var/lib/docker/containers/*/*-json.log".into());
+    }
+    let regex = cfg.multiline_regex.as_deref().map(Regex::new).transpose()?;
+    let mut tailer = LogTailer::new(RealTailFs, regex);
+    tailer.load_checkpoints(checkpoint)?;
+    let thread = std::thread::current();
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        if event.is_ok_and(|e| !e.kind.is_access()) {
+            thread.unpark();
+        }
+    })
+    .ok();
+    let mut next_scan = Instant::now();
+    let mut last_ckpt = Instant::now();
+    let emit = |ev| {
+        let _ = src.tx.blocking_send(ev);
+    };
+    while src.running() {
+        if Instant::now() >= next_scan {
+            for path in cfg.globs.iter().flat_map(|g| expand_glob(g)) {
+                if tailer.files.contains_key(&path) {
+                    continue;
                 }
-                for ev in tailer.poll_all(unix_now_ns(), false) {
-                    if tx.try_send(ev).is_err() {
-                        stats.record_drop("logs_tail", "queue_full", 1);
-                    }
+                let format = if parse_pod_log_path(&path).is_some() {
+                    LogFormat::Cri
+                } else if path.to_string_lossy().ends_with("-json.log") {
+                    LogFormat::DockerJson
+                } else {
+                    LogFormat::Plain
+                };
+                let sender = RawSenderContext {
+                    project: src.project.clone(),
+                    ..Default::default()
+                };
+                if let Err(e) = tailer.watch_path(path.clone(), format, sender) {
+                    src.stats
+                        .set_receiver_status("logs_tail", format!("open error: {e}"));
+                } else if let (Some(w), Some(parent)) = (&mut watcher, path.parent()) {
+                    let _ = w.watch(parent, notify::RecursiveMode::NonRecursive);
                 }
-                if last_ckpt.elapsed() >= std::time::Duration::from_secs(30) {
-                    if let Some(cp) = &checkpoint_path {
-                        let _ = tailer.save_checkpoints(cp);
-                    }
-                    last_ckpt = std::time::Instant::now();
-                }
             }
-            for ev in tailer.poll_all(unix_now_ns(), true) {
-                let _ = tx.try_send(ev);
-            }
-            if let Some(cp) = &checkpoint_path {
-                let _ = tailer.save_checkpoints(cp);
-            }
-        })?;
-    Ok(handle)
+            next_scan = Instant::now() + Duration::from_secs(1);
+        }
+        tailer.poll_into(unix_now_ns(), false, || src.running(), emit);
+        tailer
+            .files
+            .retain(|p, tf| p.exists() || !tf.multiline.pending_buf.is_empty());
+        if last_ckpt.elapsed() >= Duration::from_secs(30) {
+            tailer.save_checkpoints(checkpoint)?;
+            last_ckpt = Instant::now();
+        }
+        std::thread::park_timeout(Duration::from_millis(200));
+    }
+    tailer.poll_into(unix_now_ns(), true, || false, emit);
+    tailer.save_checkpoints(checkpoint)?;
+    Ok(())
 }
 
 /// Fuzz entry point for CRI and Docker JSON log parsing + multi-line joining.
