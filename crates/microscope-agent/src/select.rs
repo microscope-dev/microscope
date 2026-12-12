@@ -278,7 +278,10 @@ fn glob_matches_slice<T: Copy + PartialEq>(p: &[T], t: &[T], single: T, star: T)
     pi == p.len()
 }
 
-fn rule_matches(rule: &SelectionRule, meta: &ProcessMetadata) -> bool {
+pub(crate) fn rule_matches(rule: &SelectionRule, meta: &ProcessMetadata, signal: u8) -> bool {
+    if !rule.signals.contains(signal) {
+        return false;
+    }
     match rule.kind {
         RuleKind::Process => {
             meta.exe_name
@@ -318,7 +321,7 @@ pub fn classify_selection(
         &[]
     };
     for rule in local_rules.iter().chain(active_remote.iter()) {
-        if rule.action == RuleAction::Exclude && rule_matches(rule, &meta) {
+        if rule.action == RuleAction::Exclude && rule_matches(rule, &meta, SignalSet::PROFILES) {
             return SelectionDecision::Excluded;
         }
     }
@@ -333,7 +336,9 @@ pub fn classify_selection(
             local_rules
                 .iter()
                 .chain(active_remote.iter())
-                .find(|r| r.action == RuleAction::Record && rule_matches(r, &meta))
+                .find(|r| {
+                    r.action == RuleAction::Record && rule_matches(r, &meta, SignalSet::PROFILES)
+                })
                 .and_then(|r| r.project.clone())
         });
         let explicit_service = meta
@@ -358,7 +363,9 @@ pub fn classify_selection(
             local_rules
                 .iter()
                 .chain(active_remote.iter())
-                .find(|r| r.action == RuleAction::Record && rule_matches(r, &meta))
+                .find(|r| {
+                    r.action == RuleAction::Record && rule_matches(r, &meta, SignalSet::PROFILES)
+                })
                 .and_then(|r| r.project.clone())
         });
         let service_explicit = meta.env_service.is_some();
@@ -381,7 +388,7 @@ pub fn classify_selection(
     }
 
     for rule in local_rules.iter().chain(active_remote.iter()) {
-        if rule.action == RuleAction::Record && rule_matches(rule, &meta) {
+        if rule.action == RuleAction::Record && rule_matches(rule, &meta, SignalSet::PROFILES) {
             let explicit_service = rule
                 .service
                 .clone()

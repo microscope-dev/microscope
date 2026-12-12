@@ -256,35 +256,12 @@ impl Spool {
             DEFAULT_ZSTD_LEVEL,
         )
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
-        let bytes = encoded.as_bytes();
-        if bytes.len() > MAX_POST_BYTES {
-            self.dropped_chunks = self.dropped_chunks.saturating_add(1);
-            self.highest_lost_chunk = self.highest_lost_chunk.max(number);
-            return Ok(0);
-        }
-        let name = chunk_file_name(number);
-        write_atomic(&self.dir, &name, bytes)?;
-
-        let size = bytes.len() as u64;
-        if let Some(old) = self.entries.insert(number, size) {
-            self.total_bytes = self.total_bytes.saturating_sub(old);
-        }
-        self.total_bytes = self.total_bytes.saturating_add(size);
-        self.evict()?;
-        Ok(size)
+        self.push_raw_post(number, encoded.as_bytes())
     }
 
-    /// Writes an already-encoded `USCOPEOB v2` telemetry post (logs/traces/metrics)
-    /// into the crash-safe FIFO spool under the next chunk sequence number.
-    pub fn push_raw_post(&mut self, bytes: &[u8]) -> io::Result<u64> {
-        let number = self.next_chunk;
-        self.next_chunk = self.next_chunk.saturating_add(1);
-        write_atomic(
-            &self.dir,
-            NEXT_CHUNK_FILE,
-            format!("{}\n", self.next_chunk).as_bytes(),
-        )?;
-
+    /// The post must carry the sequence reserved by `allocate_chunk`.
+    pub(crate) fn push_raw_post(&mut self, number: u64, bytes: &[u8]) -> io::Result<u64> {
+        debug_assert!(number < self.next_chunk);
         if bytes.len() > MAX_POST_BYTES {
             self.dropped_chunks = self.dropped_chunks.saturating_add(1);
             self.highest_lost_chunk = self.highest_lost_chunk.max(number);

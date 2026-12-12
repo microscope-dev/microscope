@@ -5,10 +5,11 @@
 use std::{
     collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::select::{ProcessMetadata, RuleAction, SelectionRule, SignalSet, rule_matches};
 use microscope_data::{
     object::{
         DEFAULT_ZSTD_LEVEL, LogRecord, LogsChunk, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_RECORD,
@@ -309,6 +310,9 @@ impl TelemetryStats {
 /// Optional resolver enriching local PIDs with observed process/container/k8s context.
 pub trait PidIdentityResolver: Send + Sync {
     fn resolve_pid(&self, pid: u32) -> Option<ObservedPidContext>;
+    fn tracked_pids(&self) -> Vec<u32> {
+        Vec::new()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -399,9 +403,11 @@ impl NormalizedBatch {
         let mut out = Vec::new();
         for part in parts {
             let single = encode_multipart_post(org_id, project_id, agent_id, created_at, &[part])?;
-            if single.len() <= max_post_bytes {
-                out.push(single);
-            }
+            anyhow::ensure!(
+                single.len() <= max_post_bytes,
+                "telemetry part exceeds post limit"
+            );
+            out.push(single);
         }
         Ok(out)
     }
@@ -417,6 +423,8 @@ pub trait TelemetrySink: Send {
 #[derive(Clone, Debug)]
 pub struct NormalizerConfig {
     pub agent_id: u64,
+    pub rules: Vec<SelectionRule>,
+    pub remote_rules: Arc<RwLock<Vec<SelectionRule>>>,
     pub default_project: Option<String>,
     pub default_env: String,
     pub host_name: String,
@@ -430,6 +438,8 @@ impl Default for NormalizerConfig {
     fn default() -> Self {
         Self {
             agent_id: 0,
+            rules: Vec::new(),
+            remote_rules: Arc::default(),
             default_project: None,
             default_env: String::new(),
             host_name: String::new(),
@@ -522,11 +532,20 @@ impl Normalizer {
 
     /// Processes a single `TelemetryEvent` into the current per-project buffer.
     #[allow(clippy::too_many_lines)]
-    pub fn ingest(&mut self, ev: TelemetryEvent) {
+    pub fn ingest(&mut self, mut ev: TelemetryEvent) {
+        let (sender, signal) = match &mut ev {
+            TelemetryEvent::Log(r) => (&mut r.sender, SignalSet::LOGS),
+            TelemetryEvent::Span(r) => (&mut r.sender, SignalSet::TRACES),
+            TelemetryEvent::Metric(r) => (&mut r.sender, SignalSet::METRICS),
+            TelemetryEvent::Histogram(r) => (&mut r.sender, SignalSet::METRICS),
+        };
+        self.enrich_identity(sender);
+        if !self.route(sender, signal) {
+            return;
+        }
+        let project = sender.project.take();
         match ev {
-            TelemetryEvent::Log(mut raw) => {
-                self.enrich_identity(&mut raw.sender);
-                let project = self.route_project(raw.sender.project.as_deref());
+            TelemetryEvent::Log(raw) => {
                 let (body, body_trunc) = truncate_utf8(&raw.body, MAX_LOG_BODY_BYTES);
                 if body_trunc {
                     self.stats.record_truncation("normalizer", "log_body", 1);
@@ -566,9 +585,7 @@ impl Normalizer {
                 buf.touch_ts(rec.ts_ns);
                 buf.logs.push(rec);
             }
-            TelemetryEvent::Span(mut raw) => {
-                self.enrich_identity(&mut raw.sender);
-                let project = self.route_project(raw.sender.project.as_deref());
+            TelemetryEvent::Span(raw) => {
                 let (attrs, attr_trunc) = cap_attrs(raw.attrs);
                 if attr_trunc > 0 {
                     self.stats
@@ -621,9 +638,7 @@ impl Normalizer {
                 buf.touch_ts(rec.ts_ns);
                 buf.spans.push(rec);
             }
-            TelemetryEvent::Metric(mut raw) => {
-                self.enrich_identity(&mut raw.sender);
-                let project = self.route_project(raw.sender.project.as_deref());
+            TelemetryEvent::Metric(raw) => {
                 let (attrs, attr_trunc) = cap_attrs(raw.labels);
                 if attr_trunc > 0 {
                     self.stats
@@ -691,9 +706,7 @@ impl Normalizer {
                     increase,
                 });
             }
-            TelemetryEvent::Histogram(mut raw) => {
-                self.enrich_identity(&mut raw.sender);
-                let project = self.route_project(raw.sender.project.as_deref());
+            TelemetryEvent::Histogram(raw) => {
                 let (attrs, attr_trunc) = cap_attrs(raw.labels);
                 if attr_trunc > 0 {
                     self.stats
@@ -992,21 +1005,70 @@ impl Normalizer {
                     .or_insert(pod);
             }
         }
-        if sender.service.is_empty() {
-            if !sender.container.is_empty() {
-                sender.service.clone_from(&sender.container);
-            } else if !sender.process.is_empty() {
-                sender.service.clone_from(&sender.process);
-            }
-        }
     }
 
-    fn route_project(&self, explicit: Option<&str>) -> Option<String> {
-        explicit
+    fn route(&self, sender: &mut RawSenderContext, signal: u8) -> bool {
+        sender.project = sender
+            .project
+            .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| self.cfg.default_project.clone())
+            .map(str::to_owned);
+        let remote = self
+            .cfg
+            .remote_rules
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !self.cfg.rules.is_empty() || !remote.is_empty() {
+            let meta = ProcessMetadata {
+                comm: sender.process.clone(),
+                container_name: (!sender.container.is_empty()).then(|| sender.container.clone()),
+                container_image: sender.resource.get("container.image.name").cloned(),
+                systemd_unit: sender.resource.get("systemd.unit").cloned(),
+                ..Default::default()
+            };
+            let mut matched = false;
+            for rule in self.cfg.rules.iter().chain(remote.iter()) {
+                if !rule_matches(rule, &meta, signal) {
+                    continue;
+                }
+                if rule.action == RuleAction::Exclude {
+                    return false;
+                }
+                if !matched {
+                    sender.project = sender.project.take().or_else(|| rule.project.clone());
+                    if sender.service.is_empty()
+                        && let Some(service) = &rule.service
+                    {
+                        sender.service.clone_from(service);
+                    }
+                    matched = true;
+                }
+            }
+        }
+        drop(remote);
+        if sender.service.is_empty() {
+            if sender.container.is_empty() {
+                sender.service.clone_from(&sender.process);
+            } else {
+                sender.service.clone_from(&sender.container);
+            }
+        }
+        if sender.project.is_none() {
+            sender.project.clone_from(&self.cfg.default_project);
+        }
+        // Ingest reads the project hint from resources, including after attribute capping.
+        sender.resource.remove("microscope.project");
+        if let Some(project) = &sender.project {
+            while sender.resource.len() >= MAX_ATTRS_PER_RECORD {
+                sender.resource.pop_last();
+                self.stats.record_truncation("normalizer", "resource", 1);
+            }
+            sender
+                .resource
+                .insert("microscope.project".to_owned(), project.clone());
+        }
+        true
     }
 
     fn resolve_env(&self, sender_env: &str) -> String {
@@ -1068,6 +1130,52 @@ mod tests {
                 pod: Some("real-pod-0".into()),
             })
         }
+    }
+
+    #[test]
+    fn excludes_only_matching_signals_and_prefers_explicit_projects() {
+        let rule = SelectionRule {
+            kind: crate::select::RuleKind::Process,
+            pattern: "checkout*".into(),
+            action: RuleAction::Record,
+            project: Some("orders".into()),
+            service: Some("api".into()),
+            signals: SignalSet::ALL,
+        };
+        let cfg = NormalizerConfig {
+            default_project: Some("default".into()),
+            rules: vec![rule.clone()],
+            ..Default::default()
+        };
+        let remote = Arc::clone(&cfg.remote_rules);
+        let norm = Normalizer::new(
+            cfg,
+            Sanitizer::new(
+                &microscope_data::sanitize::Builtin::DEFAULT,
+                Vec::new(),
+                microscope_data::sanitize::HashKey::new(b"test-key"),
+            ),
+            Arc::default(),
+            None,
+            false,
+        );
+        let mut sender = RawSenderContext {
+            process: "checkout-worker".into(),
+            ..Default::default()
+        };
+        norm.enrich_identity(&mut sender);
+        assert!(norm.route(&mut sender, SignalSet::LOGS));
+        assert_eq!(sender.service, "api");
+        assert_eq!(sender.resource["microscope.project"], "orders");
+        remote.write().unwrap().push(SelectionRule {
+            action: RuleAction::Exclude,
+            signals: SignalSet::parse_list(&["logs".into()]).unwrap(),
+            ..rule
+        });
+        sender.project = Some("explicit".into());
+        assert!(!norm.route(&mut sender, SignalSet::LOGS));
+        assert!(norm.route(&mut sender, SignalSet::METRICS));
+        assert_eq!(sender.resource["microscope.project"], "explicit");
     }
 
     #[test]

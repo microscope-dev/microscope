@@ -1047,7 +1047,30 @@ pub(super) fn run(
     };
     while src.running() {
         if Instant::now() >= next_scan {
+            let mut paths: BTreeMap<_, _> = discover_tracked_var_log_files(&src.tracked_pids())
+                .into_iter()
+                .map(|(pid, path)| (path, Some(pid)))
+                .collect();
             for path in cfg.globs.iter().flat_map(|g| expand_glob(g)) {
+                paths.entry(path).or_default();
+            }
+            // Never attribute later writes to a process that closed the file.
+            tailer.files.retain(|path, file| {
+                if file.sender.pid.is_some() && paths.get(path) != Some(&file.sender.pid) {
+                    tailer.checkpoints.insert(
+                        path.clone(),
+                        FileCheckpoint {
+                            fingerprint: file.fingerprint,
+                            dev: file.id.dev,
+                            ino: file.id.ino,
+                            offset: file.offset,
+                        },
+                    );
+                    return false;
+                }
+                true
+            });
+            for (path, pid) in paths {
                 if tailer.files.contains_key(&path) {
                     continue;
                 }
@@ -1059,6 +1082,8 @@ pub(super) fn run(
                     LogFormat::Plain
                 };
                 let sender = RawSenderContext {
+                    pid,
+                    kernel_verified_pid: pid.is_some(),
                     project: src.project.clone(),
                     ..Default::default()
                 };

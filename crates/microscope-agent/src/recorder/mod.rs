@@ -3,6 +3,7 @@
 
 mod cut;
 mod policy;
+mod telemetry;
 
 #[cfg(test)]
 mod tests;
@@ -45,7 +46,8 @@ use super::{
         PrepareOutcome, SymbolUploadQueue, UploadOutcome, prepare_debug_payload,
         upload_compressed_symbol,
     },
-    wire::{BurstDirective, PolicyDirective, WatchDirective},
+    telemetry::TelemetryRuntime,
+    wire::{AgentKind, BurstDirective, PolicyDirective, WatchDirective},
 };
 use microscope_engine::profiler::{
     Preset, Profile, Save, SharedBpfEngine, Stopping, Watch, record_attached_many_exact,
@@ -82,6 +84,8 @@ pub(super) struct SharedState {
     pub flush_empty_acked: u64,
     pub flush_failed_id: u64,
     pub policy: Option<PolicyDirective>,
+    pub telemetry_rules: Arc<std::sync::RwLock<Vec<crate::select::SelectionRule>>>,
+    tracked: Arc<telemetry::Tracked>,
     pub policy_seq: u64,
     pub bursts: Vec<BurstDirective>,
     pub burst_seq: u64,
@@ -235,24 +239,33 @@ impl PipelineControl {
 pub struct Pipeline {
     stop: Arc<AtomicBool>,
     shared: Arc<(Mutex<SharedState>, Condvar)>,
+    pub(super) telemetry: Option<TelemetryRuntime>,
     recorder: Option<JoinHandle<()>>,
     poster: Option<JoinHandle<()>>,
     symbol_uploader: Option<JoinHandle<()>>,
 }
 
 impl Pipeline {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "initialize shared spool state before starting any workers"
+    )]
     pub fn start(
         config: &Config,
         record: &RecordConfig,
-        host_name: String,
-        initial_agent_id: Option<i64>,
+        kind: AgentKind,
+        initial_agent_id: i64,
         adopt_legacy: bool,
     ) -> anyhow::Result<Self> {
+        let host_name = config
+            .node
+            .clone()
+            .unwrap_or_else(|| host_name_from(Path::new("/")));
         let max_bytes = u64::from(record.spool_mib) * 1024 * 1024;
         let server = config.server.origin().to_owned();
-        let agent_id = initial_agent_id
-            .and_then(|id| u64::try_from(id).ok())
-            .filter(|&id| id > 0);
+        let id = u64::try_from(initial_agent_id)?;
+        anyhow::ensure!(id > 0, "invalid agent id");
+        let agent_id = Some(id);
         let mut spool = Spool::open(&config.state_dir.join("spool"), max_bytes)?;
         spool.bind_owner(&server, agent_id, adopt_legacy)?;
         let client = Client::new(config.server.clone(), config.ca_file.as_deref())?;
@@ -279,6 +292,8 @@ impl Pipeline {
                 flush_empty_acked: 0,
                 flush_failed_id: 0,
                 policy: None,
+                telemetry_rules: Arc::default(),
+                tracked: Arc::default(),
                 policy_seq: 0,
                 bursts: Vec::new(),
                 burst_seq: 0,
@@ -293,30 +308,39 @@ impl Pipeline {
             Condvar::new(),
         ));
 
-        let rec_stop = Arc::clone(&stop);
-        let rec_shared = Arc::clone(&shared);
-        let rec_config = record.clone();
-        let limits = config.limits.clone();
-        let local_sanitize = config.sanitize.clone();
-        let tags = config.tags.clone();
-        let recorder = thread::Builder::new()
-            .name("microscope-agent-recorder".into())
-            .spawn(move || {
-                recorder_loop(
-                    &rec_stop,
-                    &rec_shared,
-                    &rec_config,
-                    &limits,
-                    &local_sanitize,
-                    &host_name,
-                    &tags,
-                );
-            })?;
+        let cluster = kind == AgentKind::Cluster;
+        let telemetry =
+            telemetry::start(config, record, &host_name, id, cluster, Arc::clone(&shared))?;
+        let recorder = if cluster {
+            None
+        } else {
+            let rec_stop = Arc::clone(&stop);
+            let rec_shared = Arc::clone(&shared);
+            let rec_config = record.clone();
+            let limits = config.limits.clone();
+            let local_sanitize = config.sanitize.clone();
+            let tags = config.tags.clone();
+            Some(
+                thread::Builder::new()
+                    .name("microscope-agent-recorder".into())
+                    .spawn(move || {
+                        recorder_loop(
+                            &rec_stop,
+                            &rec_shared,
+                            &rec_config,
+                            &limits,
+                            &local_sanitize,
+                            &host_name,
+                            &tags,
+                        );
+                    })?,
+            )
+        };
 
         let post_stop = Arc::clone(&stop);
         let post_shared = Arc::clone(&shared);
         let post_interval = Duration::from_millis(record.post_ms);
-        let symbols_upload_enabled = config.symbols.upload;
+        let symbols_upload_enabled = !cluster && config.symbols.upload;
         let poster = thread::Builder::new()
             .name("microscope-agent-poster".into())
             .spawn(move || {
@@ -329,7 +353,7 @@ impl Pipeline {
                 );
             })?;
 
-        let symbol_uploader = if config.symbols.upload {
+        let symbol_uploader = if symbols_upload_enabled {
             let sym_client = Client::new(config.server.clone(), config.ca_file.as_deref())?;
             let sym_stop = Arc::clone(&stop);
             let sym_shared = Arc::clone(&shared);
@@ -348,7 +372,8 @@ impl Pipeline {
         Ok(Self {
             stop,
             shared,
-            recorder: Some(recorder),
+            telemetry: Some(telemetry),
+            recorder,
             poster: Some(poster),
             symbol_uploader,
         })
@@ -399,6 +424,9 @@ impl Pipeline {
     }
 
     pub fn stop(&mut self) {
+        if let Some(runtime) = self.telemetry.take() {
+            runtime.stop();
+        }
         self.stop.store(true, Ordering::SeqCst);
         let (lock, cvar) = &*self.shared;
         {
@@ -602,6 +630,13 @@ fn recorder_loop(
                         guard.applied_sanitizer_version = pol.sanitizer_version;
                     }
                     if accept_policy && pol.version > 0 {
+                        if limits.allow_remote_rules {
+                            *guard
+                                .telemetry_rules
+                                .write()
+                                .unwrap_or_else(PoisonError::into_inner) =
+                                remote_selection_rules(Some(pol));
+                        }
                         guard.applied_policy_version = pol.version;
                     }
                 }
@@ -665,6 +700,7 @@ fn recorder_loop(
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
             guard.active_projects = projs.into_iter().collect();
             guard.active_services = svcs.into_iter().collect();
+            guard.tracked.update(&planned);
         }
 
         if planned.is_empty() {

@@ -17,7 +17,7 @@ use nix::{
     cmsg_space,
     sys::socket::{
         ControlMessageOwned, MsgFlags, SockaddrStorage, UnixCredentials, recvmsg, setsockopt,
-        sockopt::PassCred,
+        sockopt::{PassCred, RcvBuf, RxqOvfl},
     },
 };
 use tokio::{
@@ -713,10 +713,14 @@ pub async fn run_udp_listener(
     tx: mpsc::Sender<TelemetryEvent>,
     stats: Arc<TelemetryStats>,
     mut stop: watch::Receiver<bool>,
-) -> anyhow::Result<SocketAddr> {
+) -> anyhow::Result<(SocketAddr, tokio::task::JoinHandle<()>)> {
     let socket = UdpSocket::bind(bind_addr).await?;
+    // Linux doubles SO_RCVBUF. Reserve room for a scheduling stall at 50k packets/s.
+    setsockopt(&socket, RcvBuf, &(2 * 1024 * 1024))?;
+    setsockopt(&socket, RxqOvfl, &1)?;
     let local_addr = socket.local_addr()?;
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
+        let mut dropped = 0_u32;
         let mut buf = vec![0_u8; MAX_PACKET_BYTES];
         let mut agg = StatsdAggregator::new(MAX_AGG_SERIES);
         let mut tick = tokio::time::interval(flush_interval);
@@ -729,11 +733,17 @@ pub async fn run_udp_listener(
                         break;
                     }
                 }
-                res = socket.recv_from(&mut buf) => {
-                    if let Ok((len, peer)) = res {
-                        let pod = pod_ips.read().ok().and_then(|m| m.get(&peer.ip()).cloned());
-                        agg.ingest_packet(&buf[..len], None, pod.as_ref());
+                res = socket.async_io(tokio::io::Interest::READABLE, || recv_udp(&socket, &mut buf)) => {
+                    let Ok((len, peer, overflow)) = res else {
+                        stats.record_drop("statsd", "receive_error", 1);
+                        continue;
+                    };
+                    if let Some(total) = overflow {
+                        stats.record_drop("statsd", "socket_overflow", u64::from(total.wrapping_sub(dropped)));
+                        dropped = total;
                     }
+                    let pod = pod_ips.read().ok().and_then(|m| m.get(&peer).cloned());
+                    agg.ingest_packet(&buf[..len], None, pod.as_ref());
                 }
                 _ = tick.tick() => {
                     flush_into_channel(&mut agg, &tx, &stats);
@@ -742,7 +752,31 @@ pub async fn run_udp_listener(
         }
         flush_into_channel(&mut agg, &tx, &stats);
     });
-    Ok(local_addr)
+    Ok((local_addr, task))
+}
+
+fn recv_udp(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<(usize, IpAddr, Option<u32>)> {
+    let mut iov = [IoSliceMut::new(buf)];
+    let mut control = cmsg_space!(u32);
+    let msg = recvmsg::<SockaddrStorage>(
+        socket.as_raw_fd(),
+        &mut iov,
+        Some(&mut control),
+        MsgFlags::empty(),
+    )?;
+    let peer = msg
+        .address
+        .and_then(|addr| {
+            addr.as_sockaddr_in()
+                .map(|a| IpAddr::V4(a.ip()))
+                .or_else(|| addr.as_sockaddr_in6().map(|a| IpAddr::V6(a.ip())))
+        })
+        .ok_or_else(|| std::io::Error::other("missing UDP peer"))?;
+    let overflow = msg.cmsgs()?.find_map(|msg| match msg {
+        ControlMessageOwned::RxqOvfl(n) => Some(n),
+        _ => None,
+    });
+    Ok((msg.bytes, peer, overflow))
 }
 
 /// Reads a single datagram + kernel-verified `SCM_CREDENTIALS` PID from a

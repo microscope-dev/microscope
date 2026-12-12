@@ -39,6 +39,156 @@ use crate::{
     wire::BurstDirective,
 };
 
+fn receiver_config(scratch: &Scratch) -> crate::config::Config {
+    let env = BTreeMap::from([
+        (
+            "MICROSCOPE_ENROLL",
+            "https://mse_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaasnb47oni@a.test",
+        ),
+        ("MICROSCOPE_RECORD_ENABLED", "true"),
+        ("MICROSCOPE_DEFAULT_PROJECT", "checkout"),
+    ]);
+    let mut cfg = crate::config::load(None, &env).unwrap();
+    cfg.state_dir = scratch.path().to_owned();
+    cfg.telemetry = crate::telemetry::TelemetryConfig::disabled();
+    cfg.telemetry.otlp_http.enabled = true;
+    cfg.telemetry.otlp_http.bind.set_port(0);
+    cfg
+}
+
+#[test]
+#[ignore = "run alone on an idle host to measure CPU and peak RSS"]
+fn combined_receiver_load_reaches_the_spool() {
+    use microscope_data::object::{Signal, decode_logs_sections, decode_metrics_sections};
+    use nix::{
+        sys::time::TimeValLike as _,
+        time::{ClockId, clock_gettime},
+    };
+    let scratch = Scratch::new();
+    let mut cfg = receiver_config(&scratch);
+    cfg.telemetry.statsd.enabled = true;
+    cfg.telemetry.statsd.bind.set_port(0);
+    cfg.telemetry.statsd.unix_socket = None;
+    cfg.telemetry.statsd.flush_secs = 1;
+    cfg.telemetry.chunk_ms = 500;
+    let cpu_ms = || {
+        clock_gettime(ClockId::CLOCK_PROCESS_CPUTIME_ID)
+            .unwrap()
+            .num_milliseconds()
+    };
+    let start = cpu_ms();
+    let mut pipeline = super::Pipeline::start(
+        &cfg,
+        cfg.record.as_ref().unwrap(),
+        crate::wire::AgentKind::Node,
+        93,
+        false,
+    )
+    .unwrap();
+    let rt = pipeline.telemetry.as_ref().unwrap();
+    let counters = Arc::clone(&rt.stats);
+    let generator = Command::new("python3")
+        .arg("../../tests/fixtures/telemetry/combined_load.py")
+        .arg(rt.bound.otlp_http.unwrap().to_string())
+        .arg(rt.bound.statsd_udp.unwrap().port().to_string())
+        .status()
+        .unwrap();
+    pipeline.stop();
+    assert!(generator.success());
+    eprintln!("process CPU: {} ms", cpu_ms() - start);
+    eprintln!(
+        "{}",
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find(|s| s.starts_with("VmHWM:"))
+            .unwrap()
+    );
+    let mut state = pipeline.shared.0.lock().unwrap();
+    let san = Arc::clone(&state.sanitizer);
+    let mut logs = 0;
+    let mut requests = 0.0;
+    while let Some(batch) = state.spool.peek_batch(MAX_POST_BYTES, 93, 0, &san).unwrap() {
+        let reader = ObjectReader::open(batch.post.as_bytes()).unwrap();
+        for (i, part) in reader.parts().iter().enumerate() {
+            let sections = reader.part_sections(i, None).unwrap();
+            match part.signal {
+                Signal::Logs => logs += decode_logs_sections(&sections).unwrap().records.len(),
+                Signal::Metrics => {
+                    requests += decode_metrics_sections(&sections)
+                        .unwrap()
+                        .points
+                        .iter()
+                        .filter(|p| p.metric == "load_requests")
+                        .map(|p| p.increase)
+                        .sum::<f64>();
+                }
+                _ => unreachable!(),
+            }
+        }
+        state.spool.ack(batch.owner_gen, &batch.numbers).unwrap();
+    }
+    drop(state);
+    eprintln!(
+        "spooled {logs} logs, {requests} requests; drops {:?}",
+        counters.snapshot().drops
+    );
+    assert_eq!(logs, 20_000);
+    assert!((requests - 100_000.0).abs() < f64::EPSILON);
+    assert!(counters.snapshot().drops.is_empty());
+}
+
+#[test]
+fn telemetry_without_profile_targets_survives_restart_with_durable_ack_numbers() {
+    use crate::wire::AgentKind;
+    use microscope_data::object::{Signal, decode_logs_sections};
+
+    let scratch = Scratch::new();
+    let mut cfg = receiver_config(&scratch);
+    cfg.telemetry.chunk_ms = 60_000;
+    let record = cfg.record.as_ref().unwrap();
+    for expected in 1..=2 {
+        let mut pipeline =
+            super::Pipeline::start(&cfg, record, AgentKind::Node, 93, false).unwrap();
+        let bound = &pipeline.telemetry.as_ref().unwrap().bound;
+        assert!(bound.statsd_udp.is_none());
+        let addr = bound.otlp_http.unwrap();
+        ureq::post(&format!("http://{addr}/v1/logs"))
+            .header("Content-Type", "application/json")
+            .send(r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"checkout complete"}}]}]}]}"#)
+            .unwrap();
+        pipeline.stop();
+        let mut state = pipeline.shared.0.lock().unwrap();
+        let san = Arc::clone(&state.sanitizer);
+        let batch = state
+            .spool
+            .peek_batch(MAX_POST_BYTES, 93, 0, &san)
+            .unwrap()
+            .unwrap();
+        let reader = ObjectReader::open(batch.post.as_bytes()).unwrap();
+        let index = reader
+            .parts()
+            .iter()
+            .position(|p| p.signal == Signal::Logs)
+            .unwrap();
+        let logs = decode_logs_sections(&reader.part_sections(index, None).unwrap()).unwrap();
+        assert_eq!(logs.meta.agent, 93);
+        assert_eq!(logs.meta.number, expected);
+        assert_eq!(logs.records.len(), 1);
+        assert_eq!(logs.records[0].body, "checkout complete");
+        assert_eq!(logs.records[0].resource["microscope.project"], "checkout");
+        assert_eq!(
+            state
+                .spool
+                .ack(batch.owner_gen, &[logs.meta.number])
+                .unwrap(),
+            1
+        );
+        assert!(state.spool.is_empty());
+        drop(state);
+    }
+}
+
 #[test]
 fn planted_secrets_in_real_recording_never_leave_the_agent() {
     let arg_secret = "supersecret_cli_pw_998877";
@@ -846,6 +996,8 @@ fn spool_eviction_of_fresh_chunk_fails_pending_flush() {
         flush_empty_acked: 0,
         flush_failed_id: 0,
         policy: None,
+        telemetry_rules: Arc::default(),
+        tracked: Arc::default(),
         policy_seq: 0,
         bursts: Vec::new(),
         burst_seq: 0,

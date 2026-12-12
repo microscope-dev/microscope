@@ -515,9 +515,11 @@ pub struct TelemetryRuntime {
     stop_flag: Arc<AtomicBool>,
     stop_normalizer: Arc<AtomicBool>,
     normalizer_project: Option<String>,
+    resolver: Option<Arc<dyn PidIdentityResolver>>,
     sources: OnceLock<Vec<thread::JoinHandle<()>>>,
     runtime: Option<tokio::runtime::Runtime>,
     normalizer_thread: Option<thread::JoinHandle<()>>,
+    udp_task: Option<tokio::task::JoinHandle<()>>,
     uds_thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -586,6 +588,7 @@ impl TelemetryRuntime {
             stats.set_receiver_status("otlp_http", "disabled");
         }
 
+        let mut udp_task = None;
         if cfg.statsd.enabled {
             let flush = Duration::from_secs(cfg.statsd.flush_secs.max(1));
             match rt.block_on(statsd::run_udp_listener(
@@ -596,7 +599,8 @@ impl TelemetryRuntime {
                 Arc::clone(&stats),
                 stop_rx.clone(),
             )) {
-                Ok(addr) => {
+                Ok((addr, task)) => {
+                    udp_task = Some(task);
                     stats.set_receiver_status("statsd_udp", format!("listening {addr}"));
                     bound.statsd_udp = Some(addr);
                 }
@@ -663,6 +667,7 @@ impl TelemetryRuntime {
         let chunk_interval = Duration::from_millis(cfg.chunk_ms.max(50));
         let stop_normalizer = Arc::new(AtomicBool::new(false));
         let normalizer_project = norm_cfg.default_project.clone();
+        let resolver = pid_resolver.clone();
         let stop_norm = Arc::clone(&stop_normalizer);
         let stats_norm = Arc::clone(&stats);
         let normalizer_thread = thread::Builder::new()
@@ -730,9 +735,11 @@ impl TelemetryRuntime {
             stop_flag,
             stop_normalizer,
             normalizer_project,
+            resolver,
             sources: OnceLock::new(),
             runtime: Some(rt),
             normalizer_thread: Some(normalizer_thread),
+            udp_task,
             uds_thread,
         })
     }
@@ -761,6 +768,7 @@ impl TelemetryRuntime {
                     tx: self.sender(),
                     stats: Arc::clone(&self.stats),
                     stop: Arc::clone(&self.stop_flag),
+                    resolver: self.resolver.clone(),
                     project: default_project.clone(),
                 };
                 if cfg.logs.enabled {
@@ -787,7 +795,7 @@ impl TelemetryRuntime {
                             for ev in host_metrics::collect_host_and_cgroup_metrics(
                                 Path::new("/proc"),
                                 Path::new("/sys/fs/cgroup"),
-                                &[],
+                                &src.tracked_pids(),
                                 src.project.as_deref(),
                             ) {
                                 src.send("host_metrics", ev);
@@ -882,6 +890,12 @@ impl TelemetryRuntime {
             handle.thread().unpark();
         }
         if let Some(rt) = self.runtime.take() {
+            // The last StatsD window lives in the listener until it handles stop.
+            if let Some(task) = self.udp_task.take()
+                && rt.block_on(task).is_err()
+            {
+                self.stats.record_drop("statsd", "listener_failed", 1);
+            }
             rt.shutdown_timeout(Duration::from_secs(2));
         }
         for handle in sources {
@@ -900,6 +914,7 @@ impl TelemetryRuntime {
 
 #[derive(Clone)]
 struct Source {
+    resolver: Option<Arc<dyn PidIdentityResolver>>,
     tx: mpsc::Sender<TelemetryEvent>,
     stats: Arc<TelemetryStats>,
     stop: Arc<AtomicBool>,
@@ -907,6 +922,12 @@ struct Source {
 }
 
 impl Source {
+    fn tracked_pids(&self) -> Vec<u32> {
+        self.resolver
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.tracked_pids())
+    }
+
     fn running(&self) -> bool {
         !self.stop.load(Ordering::Relaxed) && !self.tx.is_closed()
     }

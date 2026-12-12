@@ -29,7 +29,7 @@ use super::{
     host::{self, Root},
     inventory,
     machine::{Action, Effect, Instant, Machine, Outcome, State},
-    recorder::{self, Pipeline, PipelineControl},
+    recorder::{Pipeline, PipelineControl},
     store::{Enrollment, Status, Store, Stored},
     wire::{AgentKind, ErrorBody, ErrorCode, KeyAlg, KeyPair, PreviousRun},
 };
@@ -523,20 +523,8 @@ impl Agent {
             ..Status::default()
         };
 
-        let pipeline = if agent_kind == AgentKind::Node
-            && let Some(record) = config.record.as_ref()
-        {
-            let host_name = config
-                .node
-                .clone()
-                .unwrap_or_else(|| recorder::host_name_from(Path::new("/")));
-            Some(Pipeline::start(
-                &config,
-                record,
-                host_name,
-                enrolled,
-                enrolled.is_some(),
-            )?)
+        let pipeline = if let (Some(record), Some(id)) = (&config.record, enrolled) {
+            Some(Pipeline::start(&config, record, agent_kind, id, true)?)
         } else {
             None
         };
@@ -595,6 +583,11 @@ impl Agent {
         }
         self.status.state = state.to_owned();
         self.status.agent_id = self.machine.agent_id().or(self.status.agent_id);
+        self.status.telemetry = self
+            .pipeline
+            .as_ref()
+            .and_then(|p| p.telemetry.as_ref())
+            .map(|rt| rt.stats.snapshot());
         self.status.fingerprint = self.key.as_ref().map(|key| key.public_key().fingerprint());
         if error.is_some() || matches!(self.machine.state(), State::Enrolled { .. }) {
             self.status.last_error.clone_from(&error);
@@ -626,17 +619,10 @@ impl Agent {
         if let Reply::Token(token) = reply {
             self.token = Some(token.token.clone());
             self.debug.set_token(self.token.clone());
-            if !refreshing
-                && self.pipeline.is_none()
+            if self.pipeline.is_none()
                 && let Some(record) = self.config.record.as_ref()
             {
-                let host_name = self
-                    .config
-                    .node
-                    .clone()
-                    .unwrap_or_else(|| recorder::host_name_from(Path::new("/")));
-                match Pipeline::start(&self.config, record, host_name, Some(token.agent_id), false)
-                {
+                match Pipeline::start(&self.config, record, self.kind, token.agent_id, false) {
                     Ok(pipeline) => self.pipeline = Some(pipeline),
                     Err(error) => {
                         log(&format!("cannot start the recording pipeline: {error:#}"));
@@ -674,11 +660,10 @@ impl Agent {
             self.key = None;
             self.token = None;
             self.debug.set_token(None);
-            if let Some(pipeline) = &self.pipeline {
-                pipeline.set_auth(None, None);
-            }
+            self.pipeline.take();
             if let Some(poll) = &self.poll {
                 poll.set_token(None);
+                poll.set_pipeline(None);
             }
             if let Err(store_error) = self.store.forget() {
                 log(&format!("cannot delete the key: {store_error}"));
@@ -849,10 +834,6 @@ impl Agent {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "reloads the client, pipeline, poll thread, and remote debug opt-in together"
-    )]
     fn reload(&mut self, path: Option<&Path>) {
         let config = match config::load(path, &config::Process) {
             Ok(config) => config,
@@ -878,6 +859,7 @@ impl Agent {
             };
             let same_state_dir = config.state_dir == self.config.state_dir;
             let pipeline_changed = config.record != self.config.record
+                || config.telemetry != self.config.telemetry
                 || config.limits != self.config.limits
                 || config.sanitize != self.config.sanitize
                 || config.server.origin() != self.config.server.origin()
@@ -900,24 +882,10 @@ impl Agent {
                 if let Some(mut old) = self.pipeline.take() {
                     old.stop();
                 }
-                if let Some(record) = self.config.record.as_ref() {
-                    let host_name = self
-                        .config
-                        .node
-                        .clone()
-                        .unwrap_or_else(|| recorder::host_name_from(Path::new("/")));
-                    let enrolled = self.machine.agent_id();
-                    match Pipeline::start(
-                        &self.config,
-                        record,
-                        host_name,
-                        enrolled,
-                        same_state_dir && enrolled.is_some(),
-                    ) {
+                if let (Some(record), Some(id)) = (&self.config.record, self.machine.agent_id()) {
+                    match Pipeline::start(&self.config, record, self.kind, id, same_state_dir) {
                         Ok(pipeline) => {
-                            if let Some(agent_id) = enrolled {
-                                pipeline.set_auth(Some(agent_id), self.token.clone());
-                            }
+                            pipeline.set_auth(Some(id), self.token.clone());
                             self.pipeline = Some(pipeline);
                         }
                         Err(error) => {
@@ -1094,48 +1062,14 @@ pub fn run_cluster(path: Option<&Path>) -> Result<ExitCode> {
     let signals = Signals::block()?;
     #[cfg(debug_assertions)]
     die_with_test_parent()?;
-    let mut config = config::load(path, &config::Process)?;
-    config.telemetry = super::telemetry::TelemetryConfig::disabled();
-    config.telemetry.k8s.enabled = true;
-    let rv_path = config.state_dir.join("k8s_resource_version");
-    let default_project = config
-        .record
-        .as_ref()
-        .and_then(|r| r.default_project.clone());
+    let config = config::load(path, &config::Process)?;
+    anyhow::ensure!(
+        config.record.is_some(),
+        "--cluster requires record.enabled = true"
+    );
     let mut agent = Agent::start(config, None, AgentKind::Cluster)?;
     agent.save_status(None);
-
-    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-    let stats = Arc::new(super::telemetry::normalizer::TelemetryStats::default());
-    let (ev_tx, _ev_rx) = tokio::sync::mpsc::channel(4096);
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("microscope-cluster-k8s")
-        .enable_all()
-        .build()?;
-    let stats_c = Arc::clone(&stats);
-    rt.spawn(async move {
-        match kube::Client::try_default().await {
-            Ok(client) => {
-                super::telemetry::k8s::spawn_cluster_watchers(
-                    client,
-                    default_project,
-                    Some(rv_path),
-                    ev_tx,
-                    stats_c,
-                    stop_rx,
-                );
-            }
-            Err(err) => {
-                stats_c.set_receiver_status("k8s_cluster_events", format!("disabled: {err}"));
-            }
-        }
-    });
-
     agent.run(&signals, path);
-    let _ = stop_tx.send(true);
-    rt.shutdown_timeout(Duration::from_secs(2));
-    agent.status.telemetry = Some(stats.snapshot());
     agent.stop();
     Ok(ExitCode::SUCCESS)
 }

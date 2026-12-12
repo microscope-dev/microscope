@@ -186,7 +186,8 @@ fn telemetry_multipart_post_round_trips_through_spool() {
         )
         .unwrap();
     assert_eq!(posts.len(), 1);
-    let written = spool.push_raw_post(&posts[0]).unwrap();
+    let number = spool.allocate_chunk().unwrap();
+    let written = spool.push_raw_post(number, &posts[0]).unwrap();
     assert!(written > 0);
 
     let sanitizer = test_sanitizer();
