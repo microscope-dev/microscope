@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import { createSignal, For, onCleanup, onSettled, Show, untrack } from "solid-js";
 
 import { Button } from "../../ui/Button";
 import { Dialog } from "../../ui/Dialog";
@@ -33,15 +33,16 @@ export function Editor(props: Props) {
   );
 }
 
-function Session(props: Props & { close: () => void }) {
-  const original = props.dashboard;
+export function Session(props: Props & { close: () => void; initialPanel?: Panel }) {
+  const original = untrack(() => props.dashboard);
   const history: Dashboard[] = [];
   const [draft, setDraft] = createSignal(original);
   const [json, setJson] = createSignal<string>();
-  const [panel, edit] = createSignal<Panel | null>(null);
+  const [panel, edit] = createSignal<Panel | null>(props.initialPanel ?? null);
   const [error, fail] = createSignal("");
   const [busy, setBusy] = createSignal(false);
-  const dirty = () => draft() !== original || panel() !== null || json() !== undefined;
+  const [panelDirty, setPanelDirty] = createSignal(false);
+  const dirty = () => draft() !== original || panelDirty() || json() !== undefined;
   function warn(event: BeforeUnloadEvent) {
     if (dirty()) event.preventDefault();
   }
@@ -51,6 +52,7 @@ function Session(props: Props & { close: () => void }) {
   });
   function cancel() {
     fail("");
+    setPanelDirty(false);
     edit(null);
     setJson(undefined);
   }
@@ -59,10 +61,13 @@ function Session(props: Props & { close: () => void }) {
     setDraft(next);
     cancel();
   }
-  async function apply(text: string | File) {
+  async function apply(input: string | File | Dashboard) {
     setBusy(true);
     try {
-      record(await parseDashboard(typeof text === "string" ? text : await text.text()));
+      const next = await parseDashboard(input instanceof File ? await input.text() : input);
+      if (disposed) return;
+      if (props.initialPanel) save(false, next);
+      else record(next);
     } catch (reason) {
       fail(String(reason));
     } finally {
@@ -86,22 +91,31 @@ function Session(props: Props & { close: () => void }) {
     disposed = true;
   });
   function close() {
-    if (!disposed && !busy() && (!dirty() || window.confirm("Discard dashboard edits?")))
+    if (
+      !disposed &&
+      !busy() &&
+      (!dirty() ||
+        window.confirm(props.initialPanel ? "Discard panel edits?" : "Discard dashboard edits?"))
+    )
       props.close();
   }
-  function save(copy: boolean) {
+  function save(copy: boolean, board = draft()) {
     if (
       props.dashboard !== original &&
       !window.confirm("The dashboard changed. Replace it with your draft?")
     )
       return;
-    const board = draft();
     props.change(copy ? { ...board, title: `${board.title} (copy)` } : board);
     props.close();
   }
   return (
     <div class={styles.editor}>
-      <Dialog open title="Edit dashboard" variant="drawer" onClose={close}>
+      <Dialog
+        open
+        title={props.initialPanel ? "Edit panel" : "Edit dashboard"}
+        variant="drawer"
+        onClose={close}
+      >
         <small>
           {props.source.name}
           {dirty() ? " · Unsaved edits" : ""}
@@ -112,13 +126,14 @@ function Session(props: Props & { close: () => void }) {
               <PanelForm
                 initial={initial}
                 source={props.source}
-                cancel={cancel}
+                dirty={setPanelDirty}
+                cancel={props.initialPanel ? props.close : cancel}
                 apply={(next) => {
                   const board = draft();
                   const panels = board.panels.includes(initial)
                     ? board.panels.map((p) => (p === initial ? next : p))
                     : [...board.panels, next];
-                  void apply(JSON.stringify({ ...board, panels }));
+                  void apply({ ...board, panels });
                 }}
               />
             )}

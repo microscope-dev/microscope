@@ -72,7 +72,7 @@ test("JSON and form share a draft; invalid edits, undo and keyboard reorder pres
     .fill(JSON.stringify(board).replace("SELECT * FROM logs", sql));
   await button("Apply").click();
   await button("Edit panel").first().click();
-  await expect.element(page.getByLabelText("SQL", { exact: true })).toHaveValue(sql);
+  await expect.element(page.getByLabelText("SQL", { exact: true })).toHaveTextContent(sql);
   const view = page.getByRole("combobox", { name: "View" });
   await expect.element(view).toHaveValue("logs");
   await view.selectOptions("table");
@@ -122,7 +122,7 @@ test("source changes cancel a slow plan and preserve the query", async () => {
     .toContain("SQL requires a telemetry run or hosted project.");
   await expect
     .element(page.getByLabelText("SQL", { exact: true }))
-    .toHaveValue("SELECT * FROM logs");
+    .toHaveTextContent("SELECT * FROM logs");
   expect(document.body.textContent).not.toContain("stale plan");
 });
 
@@ -160,18 +160,70 @@ test("hosted uses the WASM catalog and switches to the run schema without changi
   expect(root.textContent).toContain("timestamp (ns)");
   expect(root.textContent).toContain("duration (ns)");
   expect(root.textContent).toContain("float (see unit column)");
-  await page.getByText("What errors did checkout log in the last 15 minutes?").click();
+  const example = page.getByText("What errors did checkout log in the last 15 minutes?");
+  await expect.element(example).not.toBeVisible();
+  await page.getByText("Tables & examples").click();
+  await example.click();
   await button("Use SQL").click();
-  const sql = page.getByLabelText("SQL", { exact: true }).element() as HTMLTextAreaElement;
-  expect(sql.value).toContain("FROM logs WHERE service = 'checkout'");
-  const selected = sql.value;
+  const sql = page.getByLabelText("SQL", { exact: true });
+  await expect
+    .poll(() => (sql.element() as HTMLElement).innerText)
+    .toContain("FROM logs\nWHERE service = 'checkout'");
+  const selected = sql.element().textContent;
   act(() => bind({ ...cloud, kind: "run" }));
   await expect.poll(titles).toEqual(["spans", "Local spans"]);
-  expect(sql.value).toBe(selected);
+  expect(sql.element().textContent).toBe(selected);
   expect(root.textContent).toContain("duration (ns) Local span duration");
   await page.getByText("Local spans").click();
   await button("Use SQL").click();
-  expect(sql.value).toBe("SELECT duration FROM spans");
+  await expect.element(sql).toHaveTextContent("SELECT duration FROM spans");
+  await sql.click();
+  await userEvent.keyboard("{Control>}a{/Control}SELECT dur");
+  await page.getByRole("option", { name: /duration/u }).click();
+  await expect.element(sql).toHaveTextContent("SELECT duration");
+});
+
+test("Format SQL preserves literals and comments and undoes in one step", async () => {
+  render(() => <Editor dashboard={board} source={cloud} change={vi.fn()} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  const sql = page.getByLabelText("SQL", { exact: true });
+  const text = () => (sql.element() as HTMLElement).innerText;
+  await sql.click();
+  await userEvent.keyboard(
+    "{Control>}a{/Control}SELECT ts,body  FROM logs -- FROM{Enter}WHERE body = 'a  FROM b' LIMIT 5",
+  );
+  const original = text();
+  await button("Format SQL").click();
+  expect(text()).toBe("SELECT ts, body\nFROM logs -- FROM\nWHERE body = 'a  FROM b'\nLIMIT 5");
+  await button("Format SQL").click();
+  await userEvent.keyboard("{Control>}z{/Control}");
+  expect(text()).toBe(original);
+});
+
+test("FROM offers only tables and WHERE offers the selected table's columns", async () => {
+  const root = render(() => <Editor dashboard={board} source={cloud} change={vi.fn()} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  const sql = page.getByLabelText("SQL", { exact: true });
+  await sql.click();
+  await expect.poll(() => root.querySelectorAll("aside summary").length).toBeGreaterThan(0);
+  await userEvent.keyboard("{Control>}a{/Control}SELECT * FROM ");
+  const options = () =>
+    Array.from(
+      root.querySelectorAll('[role="listbox"] [role="option"]'),
+      (item) => item.textContent,
+    ).toSorted();
+  await expect
+    .poll(options)
+    .toEqual(["attributes", "histograms", "logs", "metrics", "series", "spans"]);
+  await userEvent.keyboard("lo");
+  await expect.poll(options).toEqual(["logs"]);
+  await page.getByRole("listbox").getByRole("option", { name: "logs" }).click();
+  await expect.element(sql).toHaveTextContent("SELECT * FROM logs");
+  await userEvent.keyboard(" WHERE ");
+  await expect.poll(options).toContainEqual(expect.stringMatching(/^severity/u));
+  expect(options()).not.toContainEqual(expect.stringMatching(/^duration/u));
 });
 
 test("a missing column leaves raw rows available to repair the view", async () => {
@@ -194,7 +246,10 @@ test("a missing column leaves raw rows available to repair the view", async () =
   render(() => <Editor dashboard={board} source={{ ...cloud, kind: "run" }} change={vi.fn()} />);
   await button("Edit").click();
   await button("Edit panel").first().click();
-  await button("Run").click();
+  const sql = page.getByLabelText("SQL", { exact: true });
+  await sql.click();
+  await userEvent.keyboard("{Control>}{Enter}{/Control}");
+  await expect.element(sql).toHaveTextContent("SELECT * FROM logs");
   await expect.element(page.getByRole("cell", { name: "253" })).toBeVisible();
   await expect.poll(() => document.body.textContent).toContain("missing severity");
   expect(document.body.textContent).toContain("line, bars");

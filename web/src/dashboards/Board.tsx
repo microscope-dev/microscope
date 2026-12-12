@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show
 import type { Capture, Input } from "../profiler/source";
 import { Button } from "../ui/Button";
 import { Sandbox } from "../visualize/sandbox";
+import { Session } from "./editor";
 import { type Focus, narrow, pick, profileScope, sqlFocus } from "./focus";
 import { type Dashboard, type Frame, markOf, type Panel, type Result } from "./model";
 import { createProfiles, ProfileDetails } from "./profiles";
@@ -24,6 +25,7 @@ export interface Source {
 
 function Card(props: {
   panel: Panel;
+  edit: () => void;
   answer: Answer | undefined;
   focus: Focus;
   sandbox: Sandbox;
@@ -56,6 +58,14 @@ function Card(props: {
             {raw() ? "Chart" : "Data"}
           </Button>
         </Show>
+        <Button
+          variant="ghost"
+          aria-label={`Edit panel: ${props.panel.title}`}
+          title="Edit panel"
+          onClick={props.edit}
+        >
+          •••
+        </Button>
       </header>
       <Show when={props.answer?.loading}>
         <small role="status">Reading…</small>
@@ -89,8 +99,13 @@ function Card(props: {
   );
 }
 
-export function Board(props: { source: Source; dashboard: Dashboard }) {
+export function Board(props: {
+  source: Source;
+  dashboard: Dashboard;
+  change: (board: Dashboard) => void;
+}) {
   const { source } = props;
+  const [editing, edit] = createSignal<Panel>();
   const sandbox = new Sandbox("/visualizer-frame");
   const cursor = createTimeCursor();
   const profiles = createProfiles();
@@ -239,6 +254,7 @@ export function Board(props: { source: Source; dashboard: Dashboard }) {
           {(panel) => (
             <Card
               panel={panel}
+              edit={() => edit(panel)}
               answer={
                 source.active && panel.profile
                   ? { loading: false, error: "CPU will be available when recording finishes." }
@@ -252,6 +268,17 @@ export function Board(props: { source: Source; dashboard: Dashboard }) {
           )}
         </For>
       </div>
+      <Show when={editing()} keyed>
+        {(panel) => (
+          <Session
+            dashboard={props.dashboard}
+            source={source}
+            change={props.change}
+            initialPanel={panel}
+            close={() => edit()}
+          />
+        )}
+      </Show>
       <Show when={frame()} keyed>
         {(chosen) => <ProfileDetails profiles={profiles} frame={chosen} />}
       </Show>

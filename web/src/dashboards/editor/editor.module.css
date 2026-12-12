@@ -60,8 +60,3 @@
   overflow: auto;
   max-height: 240px;
 }
-.query {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(min(275px, 100%), 1fr));
-}

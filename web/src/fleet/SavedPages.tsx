@@ -217,7 +217,7 @@ function Workspace(props: { opened: Opened }) {
       </Show>
       <Catalog />
       <Show when={source()} keyed>
-        {(bound) => <Board source={bound} dashboard={draft()} />}
+        {(bound) => <Board source={bound} dashboard={draft()} change={edit} />}
       </Show>
     </div>
   );

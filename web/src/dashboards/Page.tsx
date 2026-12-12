@@ -170,7 +170,7 @@ export function LocalPage() {
               <Button onClick={() => download(dashboard())}>Export JSON</Button>
             </div>
             <Catalog local />
-            <Board source={bound} dashboard={dashboard()} />
+            <Board source={bound} dashboard={dashboard()} change={edit} />
           </>
         )}
       </Show>

@@ -1,4 +1,13 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  lazy,
+  Loading,
+  onCleanup,
+  Show,
+} from "solid-js";
 
 import { getJson, isRecord } from "../../api";
 import { Button } from "../../ui/Button";
@@ -15,8 +24,11 @@ import { command } from "./draft";
 
 import styles from "./editor.module.css";
 
-interface Catalog {
+const SqlEditor = lazy(() => import("./SqlEditor"), { export: "SqlEditor" });
+
+export interface Catalog {
   tables: { name: string; columns: { name: string; type: string; description: string }[] }[];
+  functions: { name: string; signature: string }[];
   examples: { title: string; sql: string }[];
 }
 
@@ -29,7 +41,12 @@ function unit(table: string, name: string, type: string) {
   return "";
 }
 
-function Reference(props: { source: Source; choose: (sql: string) => void }) {
+function Query(props: {
+  source: Source;
+  value: string;
+  choose: (sql: string) => void;
+  run: () => void;
+}) {
   const [catalog, set] = createSignal<Catalog | null>(null);
   const [error, fail] = createSignal("");
   createEffect(
@@ -44,7 +61,12 @@ function Reference(props: { source: Source; choose: (sql: string) => void }) {
         .then((value) => {
           if (!isRecord(value) || !Array.isArray(value.tables) || !Array.isArray(value.examples))
             throw new Error("Invalid schema");
-          return signal.aborted ? null : set({ tables: value.tables, examples: value.examples });
+          if (signal.aborted) return null;
+          return set({
+            tables: value.tables,
+            examples: value.examples,
+            functions: Array.isArray(value.functions) ? value.functions : [],
+          });
         })
         .catch((reason: unknown) => {
           if (!signal.aborted) fail(String(reason));
@@ -53,38 +75,45 @@ function Reference(props: { source: Source; choose: (sql: string) => void }) {
     },
   );
   return (
-    <aside class={styles.scroll}>
-      <strong>Tables & examples</strong>
-      <br />
-      <small>Timestamps and durations in ns. Metric values use the instrument’s unit.</small>
+    <>
+      <Loading fallback={<small>Loading editor…</small>}>
+        <SqlEditor value={props.value} change={props.choose} catalog={catalog()} run={props.run} />
+      </Loading>
       <Show when={error()}>
         <p role="alert">{error()}</p>
       </Show>
-      <For each={catalog()?.tables}>
-        {(table) => (
-          <details>
-            <summary>{table.name}</summary>
-            <For each={table.columns}>
-              {(column) => (
-                <div>
-                  <code>{column.name}</code> · {column.type}
-                  {unit(table.name, column.name, column.type)} <small>{column.description}</small>
-                </div>
-              )}
-            </For>
-          </details>
-        )}
-      </For>
-      <For each={catalog()?.examples}>
-        {(example) => (
-          <details>
-            <summary>{example.title}</summary>
-            <code>{example.sql}</code>
-            <Button onClick={() => props.choose(example.sql)}>Use SQL</Button>
-          </details>
-        )}
-      </For>
-    </aside>
+      <details>
+        <summary>Tables & examples</summary>
+        <aside class={styles.scroll}>
+          <small>Timestamps and durations in ns. Metric values use the instrument’s unit.</small>
+          <For each={catalog()?.tables}>
+            {(table) => (
+              <details>
+                <summary>{table.name}</summary>
+                <For each={table.columns}>
+                  {(column) => (
+                    <div>
+                      <code>{column.name}</code> · {column.type}
+                      {unit(table.name, column.name, column.type)}{" "}
+                      <small>{column.description}</small>
+                    </div>
+                  )}
+                </For>
+              </details>
+            )}
+          </For>
+          <For each={catalog()?.examples}>
+            {(example) => (
+              <details>
+                <summary>{example.title}</summary>
+                <code>{example.sql}</code>
+                <Button onClick={() => props.choose(example.sql)}>Use SQL</Button>
+              </details>
+            )}
+          </For>
+        </aside>
+      </details>
+    </>
   );
 }
 
@@ -128,6 +157,7 @@ function fields(view: View) {
 export function PanelForm(props: {
   initial: Panel;
   source: Source;
+  dirty: (changed: boolean) => void;
   apply: (panel: Panel) => void;
   cancel: () => void;
 }) {
@@ -137,6 +167,17 @@ export function PanelForm(props: {
   const [profile, setProfile] = createSignal(!!initial.profile);
   const [sql, setSql] = createSignal(initial.sql ?? defaultSql);
   const [view, setView] = createSignal(initial.view);
+  createEffect(
+    () =>
+      title() !== initial.title ||
+      width() !== initial.width ||
+      view() !== initial.view ||
+      profile() !== !!initial.profile ||
+      (!profile() && sql() !== initial.sql),
+    (changed) => {
+      props.dirty(changed);
+    },
+  );
   const mark = () => markOf(view());
   const [data, show] = createSignal<Result | null>(null);
   const [plan, explain] = createSignal("");
@@ -312,18 +353,14 @@ export function PanelForm(props: {
         when={!profile()}
         fallback={<small>Sampled CPU by time overlap, not request attribution.</small>}
       >
-        <div class={styles.query}>
-          <label>
-            SQL
-            <textarea
-              rows={8}
-              spellcheck={false}
-              value={sql()}
-              onInput={(e) => setSql(e.currentTarget.value)}
-            />
-          </label>
-          <Reference source={props.source} choose={setSql} />
-        </div>
+        <Query
+          source={props.source}
+          value={sql()}
+          choose={setSql}
+          run={() => {
+            if (!busy()) void run("preview");
+          }}
+        />
       </Show>
       <Show when={error()}>
         <div role="alert">{error()}</div>

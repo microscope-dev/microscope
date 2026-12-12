@@ -16,7 +16,7 @@ export async function sqlCatalog(): Promise<unknown> {
   return JSON.parse(new TextDecoder().decode(json));
 }
 
-export async function parseDashboard(json: string): Promise<Dashboard> {
-  (await engine()).validateDashboard(json);
-  return JSON.parse(json) as Dashboard;
+export async function parseDashboard(input: string | Dashboard): Promise<Dashboard> {
+  (await engine()).validateDashboard(typeof input === "string" ? input : JSON.stringify(input));
+  return typeof input === "string" ? (JSON.parse(input) as Dashboard) : input;
 }

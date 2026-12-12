@@ -196,14 +196,11 @@ test("a recorded checkout stays offline from bucket to trace to stack and JSON e
       await expect(panel(page, "Profile details")).toContainText("Inclusive");
       await page.getByRole("button", { name: "Back", exact: true }).click();
       await expect(page.getByText(/^Trace 012345/u)).toBeVisible();
-      await page.getByRole("button", { name: "Edit", exact: true }).click();
-      await editor
-        .getByRole("group", { name: "Mean latency · ms" })
-        .getByRole("button", { name: "Edit panel" })
-        .click();
-      await editor.getByRole("combobox", { name: "View" }).selectOption("team/latency-budget@1");
-      await editor.getByRole("button", { name: "Apply" }).click();
-      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      await latency.getByRole("button", { name: "Edit panel" }).click();
+      const direct = page.getByRole("dialog", { name: "Edit panel" });
+      await direct.getByRole("combobox", { name: "View" }).selectOption("team/latency-budget@1");
+      await direct.getByRole("button", { name: "Apply" }).click();
+      await expect(direct).toHaveCount(0);
       await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 over 200 ms");
       await writeFile(file, budget.replace("} over ", "} above "));
       await expect(latency.getByRole("listbox")).toHaveAccessibleName("1 above 200 ms");
