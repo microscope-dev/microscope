@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Microscope dashboard v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "title", "panels"],
+  "properties": {
+    "version": { "const": 1 },
+    "title": { "$ref": "#/$defs/text" },
+    "panels": {
+      "description": "Panel IDs must be unique. The dashboard validator checks this on import and save.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/panel" }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "pattern": "\\S" },
+    "panel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "width", "view"],
+      "oneOf": [{ "required": ["sql"] }, { "required": ["profile"] }],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "title": { "$ref": "#/$defs/text" },
+        "width": { "type": "integer", "minimum": 1, "maximum": 12 },
+        "sql": { "$ref": "#/$defs/text" },
+        "profile": { "const": "cpu" },
+        "view": { "oneOf": [{ "$ref": "#/$defs/bundled" }, { "$ref": "#/$defs/view" }] }
+      }
+    },
+    "bundled": { "$ref": "#/$defs/text", "not": { "pattern": "/" } },
+    "view": {
+      "type": "object",
+      "description": "Additional settings belong to the plugin and are preserved even when it is unavailable.",
+      "required": ["mark"],
+      "properties": {
+        "mark": { "$ref": "#/$defs/text" },
+        "digest": { "type": "string", "pattern": "^sha256:[a-fA-F0-9]{64}$" },
+        "fields": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/text" },
+          "additionalProperties": { "$ref": "#/$defs/text" }
+        }
+      },
+      "if": { "required": ["digest"] },
+      "then": { "properties": { "mark": { "pattern": "^[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+@[0-9]+$" } } },
+      "else": { "properties": { "mark": { "$ref": "#/$defs/bundled" } } }
+    }
+  }
+}

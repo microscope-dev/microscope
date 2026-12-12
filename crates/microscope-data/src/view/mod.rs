@@ -3,6 +3,7 @@
 //! Shared by the local `microscope web` server and hosted viewers; callers
 //! dispatch RPC method names through `CaptureView::answer`.
 
+mod dashboard;
 mod inspect;
 mod profile;
 pub mod protocol;
@@ -17,6 +18,7 @@ use serde_json::Value;
 
 use crate::capture::Capture;
 
+pub use dashboard::validate_dashboard;
 pub use syscalls::end_text;
 
 pub type SourceLines<'a> = &'a dyn Fn(&str, u64, u64) -> Result<Vec<String>, String>;

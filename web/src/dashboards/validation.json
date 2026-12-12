@@ -1,0 +1,242 @@
+[
+  { "file": { "version": 1, "title": "Blank", "panels": [] }, "error": null },
+  {
+    "file": {
+      "version": 1,
+      "title": "Checkout",
+      "panels": [
+        {
+          "id": "events",
+          "title": "Recent requests",
+          "width": 7,
+          "sql": "SELECT ts, severity, body, trace_id FROM logs ORDER BY ts DESC LIMIT 30",
+          "view": "logs"
+        },
+        { "id": "cost", "title": "CPU", "width": 5, "profile": "cpu", "view": "flame" }
+      ]
+    },
+    "error": null
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "Latency",
+      "panels": [
+        {
+          "id": "line-1",
+          "title": "Mean",
+          "width": 12,
+          "sql": "select t, ms from metrics",
+          "view": { "mark": "line", "fields": { "time": "t", "value": "ms" } }
+        },
+        {
+          "id": "outliers",
+          "title": "Outliers",
+          "width": 1,
+          "sql": "select ms from metrics",
+          "view": {
+            "mark": "team/streak@1",
+            "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            "above": 200,
+            "colors": ["red", "green"]
+          }
+        }
+      ]
+    },
+    "error": null
+  },
+  { "file": null, "error": "" },
+  { "file": { "version": 2, "title": "A", "panels": [] }, "error": "/version" },
+  { "file": { "version": 1, "title": " \t", "panels": [] }, "error": "/title" },
+  { "file": { "version": 1, "title": "A" }, "error": "/panels" },
+  { "file": { "version": 1, "title": "A", "panels": [], "scope": "secret" }, "error": "/scope" },
+  { "file": { "version": 1, "title": "A", "panels": [null] }, "error": "/panels/0" },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [
+        { "id": "a", "title": "A", "width": 3, "sql": "select 1", "view": "table" },
+        { "id": "a", "title": "B", "width": 6, "profile": "cpu", "view": "flame" }
+      ]
+    },
+    "error": "/panels/1/id"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "Bad id", "title": "A", "width": 3, "sql": "select 1", "view": "table" }]
+    },
+    "error": "/panels/0/id"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": " ", "width": 3, "sql": "select 1", "view": "table" }]
+    },
+    "error": "/panels/0/title"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 0, "sql": "select 1", "view": "table" }]
+    },
+    "error": "/panels/0/width"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 13, "sql": "select 1", "view": "table" }]
+    },
+    "error": "/panels/0/width"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 3.5, "sql": "select 1", "view": "table" }]
+    },
+    "error": "/panels/0/width"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [
+        {
+          "id": "a",
+          "title": "A",
+          "width": 3,
+          "sql": "select 1",
+          "profile": "cpu",
+          "view": "table"
+        }
+      ]
+    },
+    "error": "/panels/0"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 3, "view": "table" }]
+    },
+    "error": "/panels/0"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 3, "sql": "\n", "view": "table" }]
+    },
+    "error": "/panels/0/sql"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 3, "profile": "gpu", "view": "table" }]
+    },
+    "error": "/panels/0/profile"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [
+        { "id": "a", "title": "A", "width": 3, "sql": "select 1", "view": "table", "a~/b": {} }
+      ]
+    },
+    "error": "/panels/0/a~0~1b"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 3, "sql": "select 1" }]
+    },
+    "error": "/panels/0/view"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [{ "id": "a", "title": "A", "width": 3, "sql": "select 1", "view": {} }]
+    },
+    "error": "/panels/0/view/mark"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [
+        {
+          "id": "a",
+          "title": "A",
+          "width": 3,
+          "sql": "select 1",
+          "view": { "mark": "line", "fields": { "value": 0 } }
+        }
+      ]
+    },
+    "error": "/panels/0/view/fields/value"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [
+        {
+          "id": "a",
+          "title": "A",
+          "width": 3,
+          "sql": "select 1",
+          "view": {
+            "mark": "team/streak@latest",
+            "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        }
+      ]
+    },
+    "error": "/panels/0/view/mark"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [
+        {
+          "id": "a",
+          "title": "A",
+          "width": 3,
+          "sql": "select 1",
+          "view": { "mark": "team/streak@1" }
+        }
+      ]
+    },
+    "error": "/panels/0/view/digest"
+  },
+  {
+    "file": {
+      "version": 1,
+      "title": "A",
+      "panels": [
+        {
+          "id": "a",
+          "title": "A",
+          "width": 3,
+          "sql": "select 1",
+          "view": {
+            "mark": "table",
+            "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+          }
+        }
+      ]
+    },
+    "error": "/panels/0/view/digest"
+  }
+]
