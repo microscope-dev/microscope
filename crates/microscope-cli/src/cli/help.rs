@@ -247,6 +247,9 @@ fn parse_color(value: &OsStr) -> Option<ColorChoice> {
 mod reference;
 
 #[cfg(test)]
+mod shown;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
