@@ -16,9 +16,11 @@ export interface Product {
   /** Own only `base` itself, not what is under it. Home uses this for /app. */
   exact?: boolean;
   /** Where the top bar, drawer, and Ctrl+K list it. Absent keeps it out of the nav. */
-  nav?: "everywhere" | "cloud";
+  nav?: "everywhere" | "cloud" | "local";
   /** Needs services: true for the whole product, or a pattern for just some of its pages. */
   cloudOnly: boolean | RegExp;
+  /** Runs only under `microscope web`, never in the cloud app. */
+  localOnly?: boolean;
   /** Full paths that are rearrangeable workspaces; everything else is an App Page. */
   workspaces?: readonly RegExp[];
   /**
@@ -68,9 +70,9 @@ const MISSING: Area = { id: "missing", label: "Not found" };
 /** What the shell knows about the products, checked once when the app starts. */
 export interface Products {
   readonly list: readonly Product[];
-  /** What a path shows in a mode. Under `microscope web`, cloud-only pages are missing. */
+  /** What a path shows in a mode. Pages that belong to the other mode are missing. */
   area: (path: string, mode: Mode) => Area;
-  /** A real page this mode leaves out, such as Machines under `microscope web`. */
+  /** A real page this mode leaves out, such as Machines under `microscope web` or Debugger in cloud. */
   hides: (path: string, mode: Mode) => boolean;
   isWorkspace: (path: string) => boolean;
   /** The products in the nav, in list order. */
@@ -91,8 +93,14 @@ export function createProducts(list: readonly Product[]): Products {
     if (!BASE.test(product.base) || (product.base === "/app" && !product.exact)) {
       throw new Error(`product ${product.id} cannot own ${product.base}`);
     }
-    if (product.nav === "everywhere" && product.cloudOnly === true) {
+    if (product.cloudOnly === true && product.localOnly) {
+      throw new Error(`product ${product.id} cannot be both cloud-only and local-only`);
+    }
+    if ((product.nav === "everywhere" || product.nav === "local") && product.cloudOnly === true) {
       throw new Error(`product ${product.id} is cloud-only, so it cannot be in the local nav`);
+    }
+    if ((product.nav === "everywhere" || product.nav === "cloud") && product.localOnly) {
+      throw new Error(`product ${product.id} is local-only, so it cannot be in the cloud nav`);
     }
     const clash = [
       ...AUTH_PAGES,
@@ -113,20 +121,23 @@ export function createProducts(list: readonly Product[]): Products {
       return AUTH_PAGES.includes(at) && mode === "cloud" ? AUTH : MISSING;
     }
     const cloud = product.cloudOnly;
-    const hidden = cloud === true || (cloud instanceof RegExp && cloud.test(at));
-    return mode === "local" && hidden ? MISSING : product;
+    const hidden =
+      (mode === "local" && (cloud === true || (cloud instanceof RegExp && cloud.test(at)))) ||
+      (mode === "cloud" && product.localOnly === true);
+    return hidden ? MISSING : product;
   };
 
   return {
     list,
     area,
-    hides: (path, mode) => area(path, mode).id === MISSING.id && area(path, "cloud") !== MISSING,
+    hides: (path, mode) =>
+      area(path, mode).id === MISSING.id &&
+      area(path, mode === "local" ? "cloud" : "local").id !== MISSING.id,
     isWorkspace: (path) => {
       const at = trim(path);
       return of(at)?.workspaces?.some((pattern) => pattern.test(at)) ?? false;
     },
-    nav: (mode) =>
-      list.filter((product) => product.nav === "everywhere" || (product.nav && mode === "cloud")),
+    nav: (mode) => list.filter((product) => product.nav === "everywhere" || product.nav === mode),
     visit: (path, search) => {
       const at = trim(path);
       return of(at)?.visit?.(at, search) ?? null;

@@ -1,17 +1,6 @@
 import type { JSX } from "@solidjs/web";
-import {
-  createEffect,
-  createSignal,
-  lazy,
-  Loading,
-  Match,
-  onSettled,
-  Show,
-  Switch,
-  untrack,
-} from "solid-js";
+import { createEffect, lazy, Loading, onSettled, untrack } from "solid-js";
 
-import { errorMessage } from "../auth/errors";
 import {
   createDock,
   definePanes,
@@ -21,16 +10,12 @@ import {
   type Preset,
 } from "../dock/Dock";
 import { group, split } from "../dock/layout";
-import { machinePage } from "../links";
-import { AppPage } from "../pages/Placeholder";
-import { createLoad, shown } from "../profiler/async";
 import { useRuntime } from "../runtime";
 import { useWorkspaceChrome, type WorkspaceMenu } from "../shell/chrome";
-import { EmptyState, ErrorState, LoadingState } from "../ui/States";
 import { toast } from "../ui/Toast";
 import { int, text } from "../url";
 import { useQuery } from "../useQuery";
-import { type Connection, useCloudConnection, useLocalConnection } from "./connection";
+import { type Connection, useLocalConnection } from "./connection";
 import { ConnectionBar } from "./ConnectionBar";
 import { BreakpointsPane } from "./panes/Breakpoints";
 import { ConsolePane } from "./panes/Console";
@@ -41,9 +26,6 @@ import { ModulesPane, SignalsPane } from "./panes/Program";
 import { type Focus, SourcePane } from "./panes/Source";
 import { RegistersPane, VariablesPane, WatchPane } from "./panes/Values";
 import { debuggerProduct } from "./product";
-import { endedBecause } from "./relay";
-import { detachRemote, fetchRemoteSession, type RemoteSession } from "./remote";
-import { RemoteBanner } from "./RemoteBanner";
 import { createDebugSession, type DebugSession } from "./session";
 
 import pages from "../pages/pages.module.css";
@@ -230,10 +212,6 @@ function runKeys(session: DebugSession) {
 interface DebuggerProps {
   title: string;
   connection: Connection;
-  /** A line above the toolbar, such as a remote session's host and Detach. */
-  banner?: JSX.Element;
-  /** Detaches a remote session; local sessions have none. */
-  detach?: () => void;
 }
 
 function LocalDebugger(props: { title: string; role: "control" | "view" | null }) {
@@ -284,12 +262,6 @@ function Debugger(props: DebuggerProps) {
   runKeys(session);
 
   const viewLink = () => {
-    // services gives everyone but the person who started a remote session view only, so its
-    // page address is the view link.
-    if (connection.remote) {
-      copy(window.location.href, "View-only link copied").catch(() => {});
-      return;
-    }
     const state = connection.state();
     const link = state.kind === "open" ? state.hello.links?.view : undefined;
     if (link === undefined) {
@@ -299,7 +271,6 @@ function Debugger(props: DebuggerProps) {
     copy(link, "View-only link copied").catch(() => {});
   };
 
-  const detach = untrack(() => props.detach);
   const menus: WorkspaceMenu[] = [
     {
       label: "File",
@@ -338,20 +309,6 @@ function Debugger(props: DebuggerProps) {
         ),
         control("restart", "Restart", "Ctrl+Shift+F5", session.can.restart, session.run.restart),
         control("stop", "Stop", "Shift+F5", session.can.stop, session.run.stop),
-        ...(detach
-          ? [
-              {
-                kind: "item" as const,
-                id: "detach",
-                label: "Detach",
-                // An ended session has nothing left to detach from.
-                get disabled() {
-                  return connection.state().kind === "closed";
-                },
-                run: detach,
-              },
-            ]
-          : []),
       ],
     },
   ];
@@ -360,7 +317,6 @@ function Debugger(props: DebuggerProps) {
   return (
     <div class={pages.workspace}>
       <h1 class="visually-hidden">{props.title}</h1>
-      {props.banner}
       <ConnectionBar connection={connection} />
       <RunToolbar session={session} />
       <DockView dock={dock} label={`${props.title} panes`} />
@@ -368,100 +324,9 @@ function Debugger(props: DebuggerProps) {
   );
 }
 
-function RemoteDebugger(props: { title: string; info: RemoteSession }) {
-  const info = untrack(() => props.info);
-  const connection = useCloudConnection(String(info.id));
-  const [detaching, setDetaching] = createSignal(false);
-  const ended = () => connection.state().kind === "closed";
-  const detach = () => {
-    if (detaching() || ended()) {
-      return;
-    }
-    setDetaching(true);
-    detachRemote(info.id)
-      .then(() => toast({ message: "Detached. The program keeps running.", tone: "ok" }))
-      .catch((failure: unknown) => {
-        setDetaching(false);
-        toast({ message: errorMessage(failure), tone: "err" });
-      });
-  };
-  return (
-    <Debugger
-      title={props.title}
-      connection={connection}
-      {...(info.role === "control" ? { detach } : {})}
-      banner={
-        <RemoteBanner
-          info={info}
-          rtt={connection.rtt()}
-          ended={ended()}
-          detaching={detaching()}
-          {...(info.role === "control" ? { onDetach: detach } : {})}
-        />
-      }
-    />
-  );
-}
-
-/** A remote session: who it is on, and whether it can be opened. */
-function CloudSession(props: { title: string; session: string }) {
-  const load = createLoad(
-    () => props.session,
-    (id) => fetchRemoteSession(id),
-  );
-  return (
-    <Switch>
-      <Match when={load().kind === "error" && load()}>
-        {(failed) => (
-          <AppPage title={props.title}>
-            <ErrorState
-              title="Could not open this debug session"
-              error={new Error(errorMessage((failed() as { error: unknown }).error))}
-            />
-          </AppPage>
-        )}
-      </Match>
-      <Match when={load().kind === "ready" && shown(load())}>
-        {(info) => (
-          <Show
-            when={info().state !== "ended"}
-            fallback={
-              <AppPage title={props.title}>
-                <EmptyState title="This debug session has ended">
-                  <p>
-                    {endedBecause(info().reason ?? "it is over")} The program on {info().hostname}{" "}
-                    kept running.
-                  </p>
-                  <p>
-                    <a href={machinePage(info().machine)}>Open {info().hostname}</a>
-                  </p>
-                </EmptyState>
-              </AppPage>
-            }
-          >
-            <RemoteDebugger title={props.title} info={info()} />
-          </Show>
-        )}
-      </Match>
-      <Match when>
-        <AppPage title={props.title}>
-          <LoadingState label="Opening the debug session…" />
-        </AppPage>
-      </Match>
-    </Switch>
-  );
-}
-
-/** /app/debug/s/:session: microscope web's own session, or a remote one through services. */
+/** /app/debug/s/:session: microscope web's local debug session. */
 export function DebugWorkspace(props: { session: string }) {
   const runtime = useRuntime();
-  const title = () => `Debug session ${props.session}`;
-  return (
-    <Show
-      when={runtime.mode === "local" ? runtime.local : null}
-      fallback={<CloudSession title={title()} session={props.session} />}
-    >
-      {(local) => <LocalDebugger title={title()} role={local().role} />}
-    </Show>
-  );
+  const role = runtime.mode === "local" ? runtime.local.role : null;
+  return <LocalDebugger title={`Debug session ${props.session}`} role={role} />;
 }

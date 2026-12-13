@@ -1,9 +1,8 @@
 import { createSignal, onSettled } from "solid-js";
 
-import { getJson, isRecord } from "../api";
+import { isRecord } from "../api";
 import { toast } from "../ui/Toast";
 import { type Presence, type SessionStatus, STATUSES } from "./protocol";
-import { CloudRelayTransport, endedBecause, relaySocketUrl } from "./relay";
 import {
   type ConnectionState,
   type DebuggerTransport,
@@ -16,8 +15,6 @@ export interface Connection {
   state: () => ConnectionState;
   status: () => SessionStatus;
   presence: () => Presence | null;
-  /** A session on another machine, reached through services. */
-  remote?: boolean;
 }
 
 const STATUS_EVENTS: Record<string, SessionStatus> = {
@@ -120,65 +117,4 @@ export function useLocalConnection(role: "control" | "view" | null): Connection 
   });
 
   return { transport, state, status, presence };
-}
-
-export interface CloudConnection extends Connection {
-  /** The best recent round trip to the machine, in milliseconds. */
-  rtt: () => number | null;
-}
-
-/** Whether services says the session is over, and why; null while it runs or is unknown. */
-async function endedReason(session: string): Promise<string | null> {
-  try {
-    const body = await getJson(`/api/debug/sessions/${encodeURIComponent(session)}`);
-    if (isRecord(body) && body.state === "ended") {
-      return endedBecause(typeof body.reason === "string" ? body.reason : "it is over");
-    }
-  } catch {
-    // Unknown: the transport keeps trying, and gives up on its own.
-  }
-  return null;
-}
-
-/** Connects to a remote session through services while the calling component is mounted. */
-export function useCloudConnection(session: string): CloudConnection {
-  const [transport, setTransport] = createSignal<DebuggerTransport | null>(null);
-  const [state, setState] = createSignal<ConnectionState>({ kind: "connecting" });
-  const [status, setStatus] = createSignal<SessionStatus>("idle");
-  const [presence, setPresence] = createSignal<Presence | null>(null);
-  const [rtt, setRtt] = createSignal<number | null>(null);
-
-  onSettled(() => {
-    const log = wireLogger();
-    const relay = new CloudRelayTransport({
-      url: relaySocketUrl(window.location, session),
-      ...(log ? { log } : {}),
-    });
-    let over: string | null = null;
-    watch(relay, {
-      setState: (next) => setState(over === null ? next : { kind: "closed", reason: over }),
-      setStatus,
-      setPresence,
-    });
-    relay.onRtt(setRtt);
-    // services refuses the socket of an ended session, and a browser cannot see why, so ask.
-    relay.onState((next) => {
-      if (next.kind !== "reconnecting" || over !== null) {
-        return;
-      }
-      endedReason(session)
-        .then((reason) => {
-          if (reason !== null && over === null) {
-            over = reason;
-            relay.close();
-          }
-          return reason;
-        })
-        .catch(() => {});
-    });
-    setTransport(relay);
-    return () => relay.close();
-  });
-
-  return { transport, state, status, presence, rtt, remote: true };
 }

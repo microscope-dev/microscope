@@ -1,19 +1,8 @@
-import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
-
 import type { Page } from "@playwright/test";
 
 import { expect, signedIn, test } from "./accounts";
 import { fleetOfOne } from "./agents";
-import { fixture } from "./drawings";
-import { projectByApi } from "./orgs";
-import {
-  expectAccessible,
-  expectNoHorizontalOverflow,
-  skipServices,
-  unique,
-  VIEWPORTS,
-} from "./support";
+import { expectAccessible, expectNoHorizontalOverflow, skipServices, VIEWPORTS } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
@@ -37,7 +26,6 @@ test("a new account's Home says what is empty and every link goes where it says"
     await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
     await expect(panel(page, "Fleet")).toContainText("No machines are reporting yet");
     await expect(panel(page, "Investigation sessions")).toContainText("No saved sessions yet");
-    await expect(panel(page, "Debug sessions")).toContainText("You have not debugged anything");
     await expect(panel(page, "Recently visited")).toContainText("show up here");
     await expectNoHorizontalOverflow(page);
     await expectAccessible(page);
@@ -55,42 +43,21 @@ test("a new account's Home says what is empty and every link goes where it says"
   await follow("Investigation sessions", "Explore the live fleet", /\/app\/dashboards\/live$/u);
   await expect(page.getByRole("heading", { name: "CPU profile" })).toBeVisible();
   await follow("Investigation sessions", "Open Dashboards", /\/app\/dashboards$/u);
-  await follow("Debug sessions", "Start debugging", /\/app\/debug\/start$/u);
-  await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
 });
 
-test("Home leads into the live fleet, a running debug session, saved sessions, and recent pages", async ({
+test("Home leads into the live fleet, saved sessions, machines, and recent pages", async ({
   page,
   auth,
 }) => {
   // This journey waits for three separate visit timers and audits both viewports.
   test.setTimeout(30_000);
-  const program = spawn(fixture("attach"), [], { stdio: ["pipe", "pipe", "ignore"] });
-  await new Promise<void>((ready, failed) => {
-    createInterface({ input: program.stdout }).on("line", (line) => {
-      if (line === "READY") {
-        ready();
-      }
-    });
-    program.on("error", failed);
-  });
-  const { agent, machine, org } = await fleetOfOne(page, auth, { MICROSCOPE_DEBUG_ALLOW: "true" });
+  const { agent, machine, org } = await fleetOfOne(page, auth);
   try {
     const orgName = (
       (await (await page.request.get(`${auth.origin}/api/orgs/${org}`)).json()) as {
         name: string;
       }
     ).name;
-    const project = await projectByApi(page, auth, org, unique("p-"));
-    const started = await page.request.post(`${auth.origin}/api/debug/sessions`, {
-      data: { machine: machine.id, project, pid: program.pid },
-    });
-    expect(started.status(), await started.text()).toBe(201);
-    const debug = ((await started.json()) as { id: number }).id;
-    // Test services detach seconds after a session's last page goes, so one stays open.
-    const tab = await page.context().newPage();
-    await tab.goto(`${auth.origin}/app/debug/s/${debug}`);
-    await expect(tab.getByRole("region", { name: "Remote session" })).toBeVisible();
 
     // The live fleet, then a session started from it the way a person does. Staying on
     // each records it as a visit.
@@ -125,42 +92,22 @@ test("Home leads into the live fleet, a running debug session, saved sessions, a
     await expect(sessions).toContainText(`Session ${session}`);
     await expectAccessible(page);
 
-    // The running debug session resumes from Home, on a phone too.
-    const debugging = panel(page, "Debug sessions");
-    const resume = debugging.getByRole("link", {
-      name: `Resume ${machine.hostname} pid ${program.pid}`,
-    });
-    await expect(resume).toBeVisible();
     await page.setViewportSize(VIEWPORTS.phone);
     await expectNoHorizontalOverflow(page);
     await expectAccessible(page);
-    await resume.click();
-    await expect(page).toHaveURL(`${auth.origin}/app/debug/s/${debug}`);
-    await expect(page.getByRole("region", { name: "Remote session" })).toContainText(
-      String(program.pid),
-    );
 
-    // Once it ends, Home still lists it and leads to the machine to debug again.
-    const ended = await page.request.post(`${auth.origin}/api/debug/sessions/${debug}/end`);
-    expect(ended.status()).toBe(204);
     await page.setViewportSize(VIEWPORTS.desktop);
-    await page.goto(`${auth.origin}/app`);
-    await expect(debugging).toContainText(`pid ${program.pid}`);
-    await expect(debugging).toContainText("ended");
-    await expect(debugging.getByText("Live", { exact: true })).toBeHidden();
     recorded = visitRecorded(page);
-    await debugging.getByRole("link", { name: machine.hostname, exact: true }).click();
-    await expect(page).toHaveURL(`${auth.origin}/app/machines/${machine.id}`);
+    await page.goto(`${auth.origin}/app/machines/${machine.id}`);
+    expect((await recorded).status()).toBe(204);
 
     // Recent pages open what they name.
-    expect((await recorded).status()).toBe(204);
     await page.goto(`${auth.origin}/app`);
     await expect(recent.getByRole("listitem").first()).toContainText(machine.hostname);
     await recent.getByRole("link", { name: `Session ${session}` }).click();
     await expect(page).toHaveURL(new RegExp(`/app/dashboards/sessions/${session}$`, "u"));
     await expect(page.locator("[data-saved=session]")).toContainText(`Session ${session}`);
   } finally {
-    program.kill("SIGKILL");
     await agent.stop();
   }
 });

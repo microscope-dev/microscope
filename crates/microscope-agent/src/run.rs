@@ -3,10 +3,7 @@ use std::{
     os::fd::AsFd as _,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc, Condvar, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, PoisonError},
     thread,
     time::Duration,
 };
@@ -25,7 +22,6 @@ use super::{
     cloud::{self, Cloud},
     config::{self, Config},
     control::{ControlAction, ControlEffect, ControlMachine, ControlOutcome},
-    debug::{Debugging, Launcher, Registry},
     host::{self, Root},
     inventory,
     machine::{Action, Effect, Instant, Machine, Outcome, State},
@@ -35,24 +31,6 @@ use super::{
 };
 
 const CONFIG_CHECK: Duration = Duration::from_secs(30);
-/// How long stopping waits for debug sessions to detach. A detach that does not finish leaves
-/// breakpoints in the target, so this is generous.
-const DETACH_LIMIT: Duration = Duration::from_secs(10);
-
-/// What the poll thread needs for remote debugging, shared across poll restarts.
-#[derive(Clone)]
-struct DebugParts {
-    allow: Arc<AtomicBool>,
-    launcher: Option<Launcher>,
-    registry: Registry,
-    token: Arc<Mutex<Option<String>>>,
-}
-
-impl DebugParts {
-    fn set_token(&self, token: Option<String>) {
-        *self.token.lock().unwrap_or_else(PoisonError::into_inner) = token;
-    }
-}
 
 pub struct Signals {
     fd: SignalFd,
@@ -116,24 +94,8 @@ struct PollHandle {
 }
 
 impl PollHandle {
-    fn start(
-        config: &Config,
-        pipeline: Option<PipelineControl>,
-        debug: &DebugParts,
-    ) -> Result<Self> {
+    fn start(config: &Config, pipeline: Option<PipelineControl>) -> Result<Self> {
         let client = Client::new(config.server.clone(), config.ca_file.as_deref())?;
-        let token = Arc::clone(&debug.token);
-        let debugging = Debugging {
-            allow: Arc::clone(&debug.allow),
-            launcher: debug.launcher.clone(),
-            registry: debug.registry.clone(),
-            client: Arc::new(Client::new(
-                config.server.clone(),
-                config.ca_file.as_deref(),
-            )?),
-            token: Arc::new(move || token.lock().unwrap_or_else(PoisonError::into_inner).clone()),
-            root: Root::system(),
-        };
         let (projects, services) = config.record.as_ref().map_or_else(
             || (Vec::new(), Vec::new()),
             |rec| {
@@ -160,14 +122,7 @@ impl PollHandle {
         let handle = thread::Builder::new()
             .name("microscope-agent-poll".into())
             .spawn(move || {
-                poll_loop(
-                    &worker_bridge,
-                    &client,
-                    &debugging,
-                    projects,
-                    services,
-                    limits,
-                );
+                poll_loop(&worker_bridge, &client, projects, services, limits);
             })?;
         Ok(Self {
             bridge,
@@ -249,7 +204,6 @@ impl Drop for PollHandle {
 fn poll_loop(
     bridge: &(Mutex<ControlBridgeState>, Condvar),
     client: &Client,
-    debugging: &Debugging,
     projects: Vec<String>,
     services: Vec<String>,
     limits: super::wire::AgentLimits,
@@ -340,12 +294,7 @@ fn poll_loop(
                     continue;
                 }
                 let outcome = match reply {
-                    PollReply::Directive(resp) => {
-                        if !resp.revoked {
-                            debugging.handle(&resp.debug);
-                        }
-                        ControlOutcome::Directive(resp)
-                    }
+                    PollReply::Directive(resp) => ControlOutcome::Directive(resp),
                     PollReply::Unauthorized => {
                         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                         if guard.stop || guard.reset_seq != req_reset_seq {
@@ -420,7 +369,6 @@ struct Agent {
     last_logged: Option<(&'static str, Option<String>)>,
     pipeline: Option<Pipeline>,
     poll: Option<PollHandle>,
-    debug: DebugParts,
     kind: AgentKind,
 }
 
@@ -466,7 +414,7 @@ fn route_target(config: &Config) -> String {
 }
 
 impl Agent {
-    fn start(config: Config, launcher: Option<Launcher>, agent_kind: AgentKind) -> Result<Self> {
+    fn start(config: Config, agent_kind: AgentKind) -> Result<Self> {
         let store = Store::open(&config.state_dir)?;
         let client = Client::new(config.server.clone(), config.ca_file.as_deref())?;
         let root = Root::system();
@@ -529,16 +477,9 @@ impl Agent {
             None
         };
 
-        let debug = DebugParts {
-            allow: Arc::new(AtomicBool::new(config.debug_allow)),
-            launcher,
-            registry: Registry::default(),
-            token: Arc::default(),
-        };
         let poll = Some(PollHandle::start(
             &config,
             pipeline.as_ref().map(Pipeline::control),
-            &debug,
         )?);
 
         Ok(Self {
@@ -558,7 +499,6 @@ impl Agent {
             last_logged: None,
             pipeline,
             poll,
-            debug,
         })
     }
 
@@ -618,7 +558,6 @@ impl Agent {
         let (outcome, error) = client::outcome(reply);
         if let Reply::Token(token) = reply {
             self.token = Some(token.token.clone());
-            self.debug.set_token(self.token.clone());
             if self.pipeline.is_none()
                 && let Some(record) = self.config.record.as_ref()
             {
@@ -659,7 +598,6 @@ impl Agent {
         if self.machine.on(outcome, now, jitter()) == Effect::ForgetKey {
             self.key = None;
             self.token = None;
-            self.debug.set_token(None);
             self.pipeline.take();
             if let Some(poll) = &self.poll {
                 poll.set_token(None);
@@ -896,11 +834,8 @@ impl Agent {
                 if let Some(mut poll) = self.poll.take() {
                     poll.stop();
                 }
-                match PollHandle::start(
-                    &self.config,
-                    self.pipeline.as_ref().map(Pipeline::control),
-                    &self.debug,
-                ) {
+                match PollHandle::start(&self.config, self.pipeline.as_ref().map(Pipeline::control))
+                {
                     Ok(poll) => {
                         poll.set_token(self.token.clone());
                         self.poll = Some(poll);
@@ -914,29 +849,15 @@ impl Agent {
                 poll.set_pipeline(self.pipeline.as_ref().map(Pipeline::control));
             }
         }
-        let allow = self.config.debug_allow;
-        let was_allowed = self.debug.allow.swap(allow, Ordering::Relaxed);
-        if was_allowed && !allow {
-            // Turning remote debugging off ends the sessions running now as well.
-            if !self.debug.registry.stop_all(DETACH_LIMIT) {
-                log("a remote debug session did not detach in time");
-            }
-            self.debug.registry.resume();
-        }
         self.machine.config_changed(self.now());
         self.save_status(None);
     }
 
     fn apply_control_revoked(&mut self) {
         let now = self.now();
-        if !self.debug.registry.stop_all(DETACH_LIMIT) {
-            log("a remote debug session did not detach in time");
-        }
-        self.debug.registry.resume();
         if self.machine.on(Outcome::Revoked, now, jitter()) == Effect::ForgetKey {
             self.key = None;
             self.token = None;
-            self.debug.set_token(None);
             if let Some(mut pipeline) = self.pipeline.take() {
                 pipeline.stop();
             }
@@ -1008,11 +929,6 @@ impl Agent {
     }
 
     fn stop(&mut self) {
-        // Detach before anything else: the sessions need the token to tell services, and a
-        // target left with breakpoints in it would trap once the agent exits.
-        if !self.debug.registry.stop_all(DETACH_LIMIT) {
-            log("a remote debug session did not detach in time");
-        }
         if let Some(mut poll) = self.poll.take() {
             poll.stop();
         }
@@ -1041,12 +957,12 @@ impl Agent {
     }
 }
 
-pub fn run(path: Option<&Path>, launcher: Option<Launcher>) -> Result<ExitCode> {
+pub fn run(path: Option<&Path>) -> Result<ExitCode> {
     let signals = Signals::block()?;
     #[cfg(debug_assertions)]
     die_with_test_parent()?;
     let config = config::load(path, &config::Process)?;
-    let mut agent = Agent::start(config, launcher, AgentKind::Node)?;
+    let mut agent = Agent::start(config, AgentKind::Node)?;
     agent.save_status(None);
     agent.run(&signals, path);
     agent.stop();
@@ -1067,7 +983,7 @@ pub fn run_cluster(path: Option<&Path>) -> Result<ExitCode> {
         config.record.is_some(),
         "--cluster requires record.enabled = true"
     );
-    let mut agent = Agent::start(config, None, AgentKind::Cluster)?;
+    let mut agent = Agent::start(config, AgentKind::Cluster)?;
     agent.save_status(None);
     agent.run(&signals, path);
     agent.stop();

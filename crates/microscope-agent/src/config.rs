@@ -45,15 +45,7 @@ struct File {
     #[serde(default)]
     symbols: SymbolsFile,
     #[serde(default)]
-    debug: DebugFile,
-    #[serde(default)]
     telemetry: TelemetryToml,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DebugFile {
-    allow: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -232,9 +224,6 @@ pub struct Config {
     pub record: Option<RecordConfig>,
     pub sanitize: SanitizeConfig,
     pub symbols: SymbolsConfig,
-    /// Whether authorized people may attach a debugger here through the server. Off unless
-    /// the operator turns it on; even then it needs ptrace rights (see `debug::readiness`).
-    pub debug_allow: bool,
     pub telemetry: TelemetryConfig,
 }
 
@@ -473,7 +462,6 @@ pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, Config
         record,
         sanitize,
         symbols,
-        debug_allow: boolean_or(env, "MICROSCOPE_DEBUG_ALLOW", file.debug.allow, false)?,
         telemetry,
     })
 }

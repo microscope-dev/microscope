@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { debugSession, machinePage, dashboardAt, capturePage, sessionPage } from "../src/links";
+import { machinePage, dashboardAt, capturePage, sessionPage } from "../src/links";
 import { createProducts, type Mode, type Product } from "../src/product";
 import { PRODUCTS } from "../src/products";
 
@@ -44,7 +44,7 @@ describe("a new product module", () => {
 
   test("shows its nav entry after the others, and hides cloud-only pages offline", () => {
     const labels = (mode: Mode) => after.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Projects", "Debugger", "Dashboards", "Machines", "Mock"]);
+    expect(labels("cloud")).toEqual(["Projects", "Dashboards", "Machines", "Mock"]);
     expect(labels("local")).toEqual(["Debugger", "Dashboards", "Mock"]);
     expect(after.area("/app/mock/fleet/3", "local").id).toBe("missing");
     expect(after.area("/app/mock/fleet/3", "cloud").id).toBe("mock");
@@ -69,6 +69,8 @@ describe("a new product module", () => {
     ["a base outside /app", { base: "/mock" }],
     ["a trailing slash", { base: "/app/mock/" }],
     ["a cloud-only product in the local nav", { cloudOnly: true }],
+    ["a local-only product in the cloud nav", { localOnly: true }],
+    ["a product that is both cloud-only and local-only", { cloudOnly: true, localOnly: true }],
   ])("refuses %s", (_, change) => {
     expect(() => createProducts([...PRODUCTS, { ...mock, ...change }])).toThrow();
   });
@@ -95,11 +97,10 @@ describe("cross-product links", () => {
     [dashboardAt({ org: 2 }), "dashboards"],
     [sessionPage(7), "dashboards"],
     [capturePage(9), "dashboards"],
-    [debugSession(12), "debugger"],
     [machinePage(3), "machines"],
-  ])("%s opens a %s workspace or page", (href, product) => {
+  ])("%s opens a %s page", (href, product) => {
     const path = new URL(href, "https://microscope.dev").pathname;
     expect(products.area(path, "cloud").id).toBe(product);
-    expect(products.isWorkspace(path)).toBe(product === "debugger");
+    expect(products.isWorkspace(path)).toBe(false);
   });
 });

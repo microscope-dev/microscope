@@ -8,7 +8,6 @@ use anyhow::{Context as _, Result};
 use microscope_data::sanitize::EncodedPost;
 
 use super::{
-    debug::wire::{Down, Up, decode_down, down_path, encode_up, up_path},
     machine::Outcome,
     wire::{
         CLOCK_WINDOW_SECS, ENROLL_PATH, EnrollKey, ErrorBody, ErrorCode, FLUSH_HEADER,
@@ -25,11 +24,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(5);
 pub const INGEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub const POLL_TIMEOUT: Duration = Duration::from_secs(65);
 pub const GOODBYE_TIMEOUT: Duration = Duration::from_secs(2);
-/// Longer than services holds a debug down poll (25s at most).
-pub const DEBUG_TIMEOUT: Duration = Duration::from_secs(40);
 const BODY_LIMIT: u64 = 64 * 1024;
-/// services sends at most about 1 MiB of page requests in one down answer.
-const DEBUG_DOWN_LIMIT: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PollReply {
@@ -41,16 +36,6 @@ pub enum PollReply {
         message: String,
     },
     Unreachable(String),
-}
-
-/// How a debug tunnel request went.
-#[derive(Debug, PartialEq, Eq)]
-pub enum TunnelReply<T> {
-    Done(T),
-    /// services no longer has the session.
-    Gone,
-    /// Worth trying again, such as while the token is refreshed.
-    Retry(String),
 }
 
 #[derive(serde::Deserialize)]
@@ -175,7 +160,6 @@ pub struct Client {
     ingest: ureq::Agent,
     poll: ureq::Agent,
     goodbye: ureq::Agent,
-    debug: ureq::Agent,
     server: Server,
     offset: i64,
     wall: fn() -> i64,
@@ -243,7 +227,6 @@ impl Client {
             ingest: agent(INGEST_TIMEOUT, ca_file)?,
             poll: agent(POLL_TIMEOUT, ca_file)?,
             goodbye: agent(GOODBYE_TIMEOUT, ca_file)?,
-            debug: agent(DEBUG_TIMEOUT, ca_file)?,
             server,
             offset: 0,
             wall: unix_now,
@@ -289,57 +272,6 @@ impl Client {
                 retry_after,
                 message: text,
             },
-        }
-    }
-
-    /// Long-polls for what pages sent to a debug session.
-    pub fn debug_down(&self, token: &str, session: u64) -> TunnelReply<Vec<Down>> {
-        let path = down_path(session);
-        let mut response = match self
-            .debug
-            .post(self.server.url(&path))
-            .header("authorization", &format!("Bearer {token}"))
-            .send(&[][..])
-        {
-            Ok(response) => response,
-            Err(error) => return TunnelReply::Retry(error.to_string()),
-        };
-        match response.status().as_u16() {
-            200 => {}
-            410 => return TunnelReply::Gone,
-            status => return TunnelReply::Retry(format!("the server answered {status}")),
-        }
-        match response
-            .body_mut()
-            .with_config()
-            .limit(DEBUG_DOWN_LIMIT)
-            .read_to_vec()
-        {
-            Ok(bytes) => decode_down(&bytes).map_or_else(
-                |error| TunnelReply::Retry(error.to_string()),
-                TunnelReply::Done,
-            ),
-            Err(error) => TunnelReply::Retry(error.to_string()),
-        }
-    }
-
-    /// Sends what the debug hub said.
-    #[must_use]
-    pub fn debug_up(&self, token: &str, session: u64, ups: &[Up]) -> TunnelReply<()> {
-        let path = up_path(session);
-        match self
-            .debug
-            .post(self.server.url(&path))
-            .header("authorization", &format!("Bearer {token}"))
-            .header("content-type", "application/octet-stream")
-            .send(&encode_up(ups)[..])
-        {
-            Ok(response) => match response.status().as_u16() {
-                200..=299 => TunnelReply::Done(()),
-                410 => TunnelReply::Gone,
-                status => TunnelReply::Retry(format!("the server answered {status}")),
-            },
-            Err(error) => TunnelReply::Retry(error.to_string()),
         }
     }
 

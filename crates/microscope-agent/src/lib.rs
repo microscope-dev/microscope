@@ -6,7 +6,6 @@ pub mod client;
 pub mod cloud;
 pub mod config;
 pub mod control;
-pub mod debug;
 pub mod host;
 pub mod inventory;
 pub mod machine;
@@ -61,16 +60,14 @@ pub enum AgentCommand {
     },
 }
 
-/// `launcher` attaches the debugger for remote debug sessions; the `microscope` binary gives it,
-/// since the debugger lives there.
 #[must_use]
-pub fn main(args: &AgentArgs, launcher: Option<debug::Launcher>) -> ExitCode {
+pub fn main(args: &AgentArgs) -> ExitCode {
     let result = match &args.command {
         AgentCommand::Run { config, cluster } => {
             if *cluster {
                 run::run_cluster(config.as_deref())
             } else {
-                run::run(config.as_deref(), launcher)
+                run::run(config.as_deref())
             }
         }
         AgentCommand::Status { config, json } => run::status(config.as_deref(), *json),

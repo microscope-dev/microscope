@@ -10,7 +10,6 @@ use serde::Serialize;
 use super::{
     cloud::Cloud,
     config::Config,
-    debug,
     host::{self, Container, Root, System},
     network::{self, Network},
 };
@@ -46,7 +45,6 @@ pub struct Inventory {
     pub capabilities: Option<Vec<&'static str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<Container>,
-    pub debug: debug::Inventory,
 }
 
 fn valid_hostname(name: &str) -> bool {
@@ -104,7 +102,6 @@ pub fn gather(
         system: host::system(root),
         capabilities: host::capabilities(root),
         container,
-        debug: debug::readiness(config.debug_allow, root).into(),
     }
 }
 

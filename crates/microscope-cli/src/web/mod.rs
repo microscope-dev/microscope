@@ -6,7 +6,6 @@ mod auth;
 mod frame;
 mod hub;
 mod processes;
-pub mod remote;
 mod runs;
 mod target;
 

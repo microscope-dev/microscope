@@ -362,17 +362,7 @@ export async function totpByApi(page: Page, app: AuthApp, who: Person) {
 export const test = cloudTest.extend<Record<never, never>, { auth: AuthApp }>({
   auth: [
     async ({}, use) => {
-      // Remote debug sessions end in seconds rather than minutes once no one uses them or their
-      // pages or machine go away, so remote-debug.spec.ts needs no services of its own.
-      const app = await authApp([
-        "--remote-debug-idle-secs",
-        "8",
-        // A loaded browser can take over a second to open the session's first tab.
-        "--remote-debug-grace-secs",
-        "3",
-        "--remote-debug-silence-secs",
-        "2",
-      ]);
+      const app = await authApp();
       await use(app);
       await app.stop();
     },

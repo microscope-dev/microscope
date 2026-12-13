@@ -46,24 +46,6 @@ export async function fetchAllSessions(owners: readonly Owner[]): Promise<OwnedS
     );
 }
 
-const debugSession = record({
-  id: num,
-  machine: num,
-  hostname: str,
-  pid: num,
-  project: num,
-  project_name: str,
-  org: num,
-  started_at: num,
-  ended_at: nullable(num),
-  end_reason: nullable(str),
-  live: bool,
-});
-export type DebugSession = Checked<typeof debugSession>;
-
-/** The debug sessions you started lately, open or ended, newest first. */
-export const fetchDebugSessions = () => get("/api/debug/recent", list(debugSession));
-
 const visited = record({
   kind: oneOf("session", "dashboard", "capture", "machine", "project", "live"),
   id: str,

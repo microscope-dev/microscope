@@ -11,8 +11,9 @@ describe("areas", () => {
   test.each([
     ["/app", "home"],
     ["/app/", "home"],
-    ["/app/debug", "debugger"],
-    ["/app/debug/s/local", "debugger"],
+    ["/app/debug", "missing"],
+    ["/app/debug/start", "missing"],
+    ["/app/debug/s/local", "missing"],
     ["/app/dashboards/sessions/9f2a", "dashboards"],
     ["/app/machines/add", "machines"],
     ["/app/orgs/3/data/privacy", "orgs"],
@@ -57,9 +58,20 @@ describe("areas", () => {
     expect(products.isWorkspace("/app/machines/7")).toBe(false);
   });
 
-  test("the nav lists Projects and Machines only in the cloud and leaves Home to the brand link", () => {
+  test("hides local-only pages in cloud mode and cloud-only pages in local mode", () => {
+    expect(products.hides("/app/debug", "cloud")).toBe(true);
+    expect(products.hides("/app/debug/start", "cloud")).toBe(true);
+    expect(products.hides("/app/debug/s/local", "cloud")).toBe(true);
+    expect(products.hides("/app/debug/start", "local")).toBe(false);
+    expect(products.hides("/app/machines/7", "local")).toBe(true);
+    expect(products.hides("/app/machines/7", "cloud")).toBe(false);
+    expect(products.hides("/app/nowhere", "cloud")).toBe(false);
+    expect(products.hides("/app/nowhere", "local")).toBe(false);
+  });
+
+  test("the nav lists Projects and Machines only in the cloud, Debugger only locally, and leaves Home to the brand link", () => {
     const labels = (mode: "local" | "cloud") => products.nav(mode).map((each) => each.label);
-    expect(labels("cloud")).toEqual(["Projects", "Debugger", "Dashboards", "Machines"]);
+    expect(labels("cloud")).toEqual(["Projects", "Dashboards", "Machines"]);
     expect(labels("local")).toEqual(["Debugger", "Dashboards"]);
   });
 });

@@ -30,10 +30,7 @@ export interface RequestOptions {
   timeoutMs?: number;
 }
 
-/**
- * How the debugger UI talks to a debug session. The local server and the cloud relay
- * (relay.ts) implement it, so panes never know which one they talk to.
- */
+/** How the debugger UI talks to a local `microscope web` debug session. */
 export interface DebuggerTransport {
   state(): ConnectionState;
   request(command: string, args?: unknown, options?: RequestOptions): Promise<Reply>;

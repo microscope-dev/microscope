@@ -113,7 +113,6 @@ const EMPTY: Answers = {
   "/api/orgs": [],
   "/api/fleet": overview(1, []),
   "/api/sessions": { orgId: 1, sessions: [], storage: STORAGE },
-  "/api/debug/recent": [],
   "/api/users/me/visits": { visits: [] },
 };
 
@@ -127,7 +126,7 @@ const region = (name: string) => page.getByRole("region", { name, exact: true })
 const href = (name: string, within: Locator | typeof page = page) =>
   within.getByRole("link", { name, exact: true }).element().getAttribute("href");
 
-test("Home shows every org's fleet by environment, sessions, debugging, and recent pages", async () => {
+test("Home shows every org's fleet by environment, sessions, and recent pages", async () => {
   serve({
     "/api/orgs": [{ id: 7, name: "Acme", base_permission: "write", role: "owner" }],
     "/api/fleet?org=7": overview(7, [
@@ -150,34 +149,6 @@ test("Home shows every org's fleet by environment, sessions, debugging, and rece
       sessions: [session(2, 1, 60, { name: "laptop", expiresAt: NOW + 3 * 86_400 })],
       storage: STORAGE,
     },
-    "/api/debug/recent": [
-      {
-        id: 11,
-        machine: 4,
-        hostname: "api-1",
-        pid: 4242,
-        project: 1,
-        project_name: "checkout",
-        org: 7,
-        started_at: NOW - 600,
-        ended_at: null,
-        end_reason: null,
-        live: true,
-      },
-      {
-        id: 10,
-        machine: 5,
-        hostname: "worker-2",
-        pid: 77,
-        project: 1,
-        project_name: "checkout",
-        org: 7,
-        started_at: NOW - 9_000,
-        ended_at: NOW - 7_200,
-        end_reason: "detached",
-        live: false,
-      },
-    ],
     "/api/users/me/visits": {
       visits: [
         {
@@ -245,13 +216,6 @@ test("Home shows every org's fleet by environment, sessions, debugging, and rece
   await expect.element(sessions.getByText("grace · Acme · opened 2 hours ago")).toBeVisible();
   expect(href("p99 regression", sessions)).toBe("/app/dashboards/sessions/1");
 
-  // A live debug session resumes; an ended one leads to its machine.
-  const debug = region("Debug sessions");
-  await expect.element(debug.getByText("Live", { exact: true })).toBeVisible();
-  expect(href("Resume api-1 pid 4242", debug)).toBe("/app/debug/s/11");
-  expect(href("worker-2", debug)).toBe("/app/machines/5");
-  await expect.element(debug.getByText("pid 77 · checkout · ended 2 hours ago")).toBeVisible();
-
   const recent = page.getByRole("list", { name: "Recently visited" });
   expect(href("environment = prod", recent)).toBe(prod);
   expect(href("Service health", recent)).toBe("/app/dashboards/service-health?org=7");
@@ -277,9 +241,6 @@ test("a new account's Home says what is missing and where to start", async () =>
     "/app/dashboards/live",
   );
   await expect
-    .element(region("Debug sessions").getByText("You have not debugged anything", { exact: false }))
-    .toBeVisible();
-  await expect
     .element(region("Recently visited").getByText("show up here", { exact: false }))
     .toBeVisible();
   await expectAccessible();
@@ -302,7 +263,7 @@ test("one org's fleet failing leaves the rest of Home working", async () => {
     .element(fleet.getByText("No machines are reporting yet", { exact: false }))
     .not.toBeInTheDocument();
   await expect
-    .element(region("Debug sessions").getByText("You have not debugged anything", { exact: false }))
+    .element(region("Recently visited").getByText("show up here", { exact: false }))
     .toBeVisible();
 });
 

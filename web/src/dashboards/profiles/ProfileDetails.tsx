@@ -263,6 +263,7 @@ function FleetDetails(props: {
 }
 
 export function ProfileDetails(props: { profiles: Profiles; frame: Frame }) {
+  const runtime = useRuntime();
   return (
     <Show when={props.frame} keyed>
       {(frame) => {
@@ -294,9 +295,11 @@ export function ProfileDetails(props: { profiles: Profiles; frame: Frame }) {
               {key?.module} {key?.file}
               {key?.line ? `:${key.line}` : ""}
             </p>
-            <a href={machine === undefined ? "/app/debug/start" : machinePage(machine)}>
-              Start debugging{machine === undefined ? "" : ` on machine ${machine}`}
-            </a>
+            {runtime.mode === "local" ? (
+              <a href="/app/debug/start">Start debugging</a>
+            ) : machine === undefined ? null : (
+              <a href={machinePage(machine)}>Open machine {machine}</a>
+            )}
             {source.kind === "capture" ? (
               <CaptureDetails source={source} tree={tree} name={frame.name} />
             ) : (

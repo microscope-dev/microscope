@@ -13,7 +13,7 @@ export interface AuditPage {
   route: string;
   mode: AuditMode;
   /**
-   * What to open. {org}, {machine}, {capture}, {dashboard}, {session}, {remote}, and {code} are
+   * What to open. {org}, {machine}, {capture}, {dashboard}, {session}, and {code} are
    * filled from the data the audit sets up once per worker.
    */
   path: string;
@@ -22,8 +22,6 @@ export interface AuditPage {
   ready?: string;
   /** Shows what a real recording agent sent, so it opens in an org with one. */
   agent?: true;
-  /** A live remote debug session, {remote}, on a machine of its own. */
-  remote?: true;
 }
 
 /** Routes that only send you elsewhere, with where they land, which audit.spec.ts checks. */
@@ -32,7 +30,6 @@ export const REDIRECTS: readonly { route: string; mode: AuditMode; lands: string
   { route: "/", mode: "cloud", lands: "/app" },
   { route: "/app", mode: "local", lands: "/app/debug/start" },
   { route: "/app/debug", mode: "local", lands: "/app/debug/start" },
-  { route: "/app/debug", mode: "cloud", lands: "/app/debug/start" },
 ];
 
 const DATA_TABS = ["collection", "privacy", "symbols", "storage"] as const;
@@ -58,20 +55,6 @@ export const AUDIT_PAGES: readonly AuditPage[] = [
 
   // Cloud, signed in as an org owner with a machine, a capture, a dashboard, and a session.
   { route: "/app", mode: "cloud", path: "/app" },
-  { route: "/app/debug/start", mode: "cloud", path: "/app/debug/start" },
-  {
-    route: "/app/debug/s/:session",
-    mode: "cloud",
-    path: "/app/debug/s/{remote}",
-    ready: "Stopped",
-    remote: true,
-  },
-  {
-    route: "/app/debug/s/:session",
-    mode: "cloud",
-    path: "/app/debug/s/999999",
-    ready: "No such debug session.",
-  },
   { route: "/app/dashboards", mode: "cloud", path: "/app/dashboards?owner={org}" },
   {
     route: "/app/dashboards/captures/:id",

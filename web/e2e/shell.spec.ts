@@ -221,18 +221,16 @@ test.describe("cloud mode", () => {
 
   test("reads services' features, signs in, and signs out", async ({ page, cloud }) => {
     await page.goto(`${cloud.origin}/app`);
-    await expect(nav(page).getByRole("link")).toHaveText([
-      "Projects",
-      "Debugger",
-      "Dashboards",
-      "Machines",
-    ]);
+    await expect(nav(page).getByRole("link")).toHaveText(["Projects", "Dashboards", "Machines"]);
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
 
     const username = await signUp(page, cloud.origin);
     await page.reload();
     const account = page.getByRole("button", { name: `Account: ${username}` });
     await expect(account).toBeVisible();
+
+    await page.goto(`${cloud.origin}/app/debug/start`);
+    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
 
     await page.goto(`${cloud.origin}/app/machines`);
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();

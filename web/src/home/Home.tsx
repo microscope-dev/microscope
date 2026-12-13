@@ -2,17 +2,9 @@ import { For, Show } from "solid-js";
 
 import { Loaded, useLoad } from "../account/Frame";
 import { SignedIn } from "../auth/SignedIn";
-import { debugSession, machinePage, dashboardAt, sessionPage } from "../links";
+import { dashboardAt, sessionPage } from "../links";
 import { ago } from "../machines/api";
-import {
-  type DebugSession,
-  fetchAllSessions,
-  fetchDebugSessions,
-  fetchOwners,
-  fetchVisits,
-  type OwnedSession,
-  type Owner,
-} from "./api";
+import { fetchAllSessions, fetchOwners, fetchVisits, type OwnedSession, type Owner } from "./api";
 import { FleetPanel } from "./Fleet";
 import { Empty, Panel } from "./Panel";
 import { KIND_LABEL, visitHref, visitName } from "./visited";
@@ -20,7 +12,6 @@ import { KIND_LABEL, visitHref, visitName } from "./visited";
 import styles from "./home.module.css";
 
 const SESSIONS_SHOWN = 6;
-const DEBUG_SHOWN = 6;
 
 /** "in 3 days" from epoch seconds, against now in milliseconds. */
 function until(seconds: number, nowMs: number): string {
@@ -118,69 +109,6 @@ function SessionsPanel(props: { owners: () => Promise<Owner[]> }) {
   );
 }
 
-function DebugRow(props: { each: DebugSession }) {
-  const each = () => props.each;
-  return (
-    <li class={styles.row}>
-      <span class={styles.main}>
-        <span class={styles.name}>
-          <Show
-            when={each().live}
-            fallback={<a href={machinePage(each().machine)}>{each().hostname}</a>}
-          >
-            <a href={debugSession(each().id)}>{each().hostname}</a>
-            <span class={styles.badge} data-tone="ok">
-              Live
-            </span>
-          </Show>
-        </span>
-        <span class={styles.meta}>
-          pid {each().pid} · {each().project_name} ·{" "}
-          {each().live
-            ? `started ${ago(each().started_at, Date.now())}`
-            : each().ended_at === null
-              ? "disconnected"
-              : `ended ${ago(each().ended_at ?? 0, Date.now())}`}
-        </span>
-      </span>
-      <Show when={each().live}>
-        <a
-          class={styles.action}
-          href={debugSession(each().id)}
-          aria-label={`Resume ${each().hostname} pid ${each().pid}`}
-        >
-          Resume
-        </a>
-      </Show>
-    </li>
-  );
-}
-
-function DebugPanel() {
-  const load = useLoad(fetchDebugSessions);
-  return (
-    <Panel title="Debug sessions">
-      <Loaded load={load} what="debug sessions">
-        {(found) => (
-          <Show
-            when={found().length > 0}
-            fallback={
-              <Empty action={{ href: "/app/debug/start", label: "Start debugging" }}>
-                You have not debugged anything lately. Attach to a process on one of your machines
-                to step through it live.
-              </Empty>
-            }
-          >
-            <ul class={styles.list} aria-label="Debug sessions">
-              <For each={found().slice(0, DEBUG_SHOWN)}>{(each) => <DebugRow each={each} />}</For>
-            </ul>
-          </Show>
-        )}
-      </Loaded>
-    </Panel>
-  );
-}
-
 function RecentPanel() {
   const load = useLoad(fetchVisits);
   return (
@@ -231,9 +159,6 @@ export function HomePage() {
       <div class={styles.header}>
         <h1 class={styles.title}>Home</h1>
         <nav class={styles.actions} aria-label="Start something">
-          <a class={styles.action} href="/app/debug/start">
-            Start debugging
-          </a>
           <a class={styles.action} href="/app/dashboards">
             Open a capture
           </a>
@@ -249,7 +174,6 @@ export function HomePage() {
             <SessionsPanel owners={owners} />
           </div>
           <div class={styles.column}>
-            <DebugPanel />
             <RecentPanel />
           </div>
         </div>

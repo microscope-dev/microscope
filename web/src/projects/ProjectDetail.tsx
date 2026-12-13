@@ -115,17 +115,12 @@ export function ProjectDetail(props: { children?: JSX.Element }) {
               breadcrumb={proj().org?.name ?? "Personal"}
               title={proj().name}
               actions={
-                <>
-                  <a
-                    href={dashboardAt({ org: orgId(), project: proj().id })}
-                    class={styles.primaryLink}
-                  >
-                    Open in Dashboards
-                  </a>
-                  <a href="/app/debug/start" class={styles.secondaryLink}>
-                    Debug
-                  </a>
-                </>
+                <a
+                  href={dashboardAt({ org: orgId(), project: proj().id })}
+                  class={styles.primaryLink}
+                >
+                  Open in Dashboards
+                </a>
               }
             />
             <RouteTabs label="Project sections" tabs={tabs()} />

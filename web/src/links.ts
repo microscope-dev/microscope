@@ -20,9 +20,6 @@ export const dashboardPage = (id: string, org: number | null) =>
 
 export const capturePage = (id: number) => `/app/dashboards/captures/${id}`;
 
-export const debugSession = (id: number | string) =>
-  `/app/debug/s/${encodeURIComponent(String(id))}`;
-
 export const machinePage = (id: number) => `/app/machines/${id}`;
 
 /** The machine list for an owner (null is personal), narrowed to one environment. */

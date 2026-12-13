@@ -25,16 +25,13 @@ function rename(request: {
 
 const devCookie: NonNullable<ProxyOptions["configure"]> = (proxy) => {
   proxy.on("proxyReq", rename);
-  // A WebSocket upgrade emits proxyReqWs instead, and needs the session cookie just the same.
-  proxy.on("proxyReqWs", rename);
   proxy.on("proxyRes", (response) => {
     response.headers["set-cookie"] = response.headers["set-cookie"]?.map(fromServices);
   });
 };
 
 const apiProxy: Record<string, ProxyOptions> = {
-  // ws: remote debug sessions relay through an /api socket.
-  "/api": { target: services, changeOrigin: true, ws: true, configure: devCookie },
+  "/api": { target: services, changeOrigin: true, configure: devCookie },
   "/buildid": { target: services, changeOrigin: true, configure: devCookie },
 };
 

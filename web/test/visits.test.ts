@@ -4,7 +4,6 @@ import { describe, expect, test } from "vitest";
 import type { Visited } from "../src/home/api";
 import { visitHref, visitName } from "../src/home/visited";
 import {
-  debugSession,
   machinePage,
   machinesAt,
   dashboardAt,
@@ -60,7 +59,7 @@ describe("which pages are visits", () => {
     "/app/projects",
     "/app/projects/personal/settings",
     "/app/projects/5/collection/extra",
-    debugSession(4),
+    "/app/debug/s/4",
     "/app/debug/start",
     "/app/account",
     "/app/orgs/3",

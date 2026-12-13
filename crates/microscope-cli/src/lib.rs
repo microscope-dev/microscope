@@ -64,7 +64,7 @@ pub fn main() -> ExitCode {
             {
                 eprintln!("warning: {error}; loading debug information without it");
             }
-            return microscope_agent::main(&agent, Some(web::remote::launcher()));
+            return microscope_agent::main(&agent);
         }
     }
 
