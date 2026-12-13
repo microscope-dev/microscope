@@ -25,6 +25,11 @@ pub mod wire;
 
 /// Registers this host with a Microscope server and keeps it registered.
 #[derive(clap::Args)]
+#[command(after_help = "\
+Examples:
+  microscope agent run
+  microscope agent run --config ./agent.toml
+  microscope agent status --json")]
 pub struct AgentArgs {
     #[command(subcommand)]
     pub command: AgentCommand,

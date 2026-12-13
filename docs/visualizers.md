@@ -1,7 +1,7 @@
 # Write a visualizer
 
 Start Microscope from your project root. It watches `.microscope/views` by default;
-`--views DIR` selects another directory. Use UTF-8 files up to 256 KiB each and
+`--views-dir DIR` selects another directory. Use UTF-8 files up to 256 KiB each and
 keep the directory below 4 MiB. Keep each script self-contained, without imports.
 The [JavaScript declarations](../sdk/web/microscope-visualizer.d.ts) describe the API.
 

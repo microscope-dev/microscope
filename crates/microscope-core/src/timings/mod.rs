@@ -1,4 +1,4 @@
-//! Low-overhead internal profiler for `--timings` and benchmark tools.
+//! Low-overhead internal profiler for `MICROSCOPE_TIMINGS` and benchmark tools.
 //!
 //! Captures nested thread-local spans with wall time, thread CPU time,
 //! optional hardware retired-instruction counts, and heap allocations.

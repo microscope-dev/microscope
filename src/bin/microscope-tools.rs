@@ -87,7 +87,7 @@ enum Tool {
         paths: Vec<PathBuf>,
     },
 
-    /// Summarize a `--timings` report, or the differences between two.
+    /// Summarize a `MICROSCOPE_TIMINGS` report, or the differences between two.
     Timings {
         /// The report; with a second, the base it is compared to.
         file: PathBuf,

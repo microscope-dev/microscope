@@ -49,7 +49,7 @@ just build-static release
 Build [ripgrep](https://github.com/BurntSushi/ripgrep) in debug mode (`cargo build`), then launch it under microscope:
 
 ```sh
-microscope ./target/debug/rg -- -j1 "fn search" crates/core/main.rs
+microscope debug ./target/debug/rg -- -j1 "fn search" crates/core/main.rs
 ```
 
 Set a breakpoint, run to it, inspect values, and step over lines:
@@ -115,15 +115,15 @@ stopped after source step in search<grep_cli::wtr::StandardStream> at crates/cor
 Run commands non-interactively with `--batch`:
 
 ```sh
-microscope --batch -e 'break main.rs:141' -e run -e 'print search_result' -e continue \
+microscope debug --batch -e 'break main.rs:141' -e run -e 'print search_result' -e continue \
     ./target/debug/rg -- -j1 "fn search" crates/core/main.rs
 ```
 
 Attach to a running process or inspect a core dump:
 
 ```sh
-microscope -p 1234                 # attach by PID or process name
-microscope --core core.1234 ./target/debug/rg
+microscope debug -p 1234           # attach by PID or process name
+microscope debug --core core.1234 ./target/debug/rg
 ```
 
 #### Profiling and syscalls

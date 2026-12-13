@@ -1024,7 +1024,7 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
         (
             vec![
                 "--run".into(),
-                text.display().to_string(),
+                scratch.path().display().to_string(),
                 "-p".into(),
                 "1".into(),
             ],
@@ -1033,7 +1033,7 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
         (
             vec![
                 "--run".into(),
-                text.display().to_string(),
+                scratch.path().display().to_string(),
                 text.display().to_string(),
             ],
             "cannot be combined",
@@ -1052,7 +1052,7 @@ fn bad_targets_fail_at_once_with_a_clear_message() {
             "--stop-at-entry applies",
         ),
         (
-            vec!["--views".to_owned(), text.display().to_string()],
+            vec!["--views-dir".to_owned(), text.display().to_string()],
             "is not a directory",
         ),
     ] {
@@ -1165,7 +1165,7 @@ fn views_given_on_the_command_line_draw_and_reload_when_their_files_change() {
         std::fs::copy(fixtures.join(file), scratch.path().join(file)).expect("copy");
     }
     let views = scratch.path().display().to_string();
-    let web = Web::start(&["--views", &views, &fixture("life")]);
+    let web = Web::start(&["--views-dir", &views, &fixture("life")]);
 
     // The sandbox page: renderers run where they reach nothing.
     let frame = raw_get(web.host(), web.host(), "/visualizer-frame");

@@ -1,5 +1,5 @@
-//! Telemetry query CLI (`sql`, `logs`, `traces`, `trace`, `metrics`, `events`,
-//! `schema`) and local collection mode (`run`).
+//! Telemetry query CLI (`sql`, `logs`, `traces`, `metrics`, `schema`) and
+//! local collection mode (`run`).
 
 pub mod commands;
 pub mod run_local;
@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     cli::{
         auth::http_agent,
-        cloud::{CONTROL_TIMEOUT, resolve_target},
+        cloud::{CONTROL_TIMEOUT, ca_file, resolve_project_id, signed_in},
         config::state_directory,
     },
     local_store::LocalStore,
@@ -67,56 +67,85 @@ impl OutputFormat {
     }
 }
 
-/// Shared target, time-window, and formatting options across all query commands.
+/// Where a query reads, the time it covers, and how it prints. Shared by
+/// every telemetry query command.
 #[derive(Args, Clone, Debug, Default)]
 pub struct QueryTargetArgs {
-    /// Read a local run from `$XDG_STATE_HOME/microscope/runs/<id>` (latest if ID omitted, or a directory path).
-    #[arg(long, value_name = "RUN_ID", num_args = 0..=1, default_missing_value = "")]
+    /// Read this local run, by its id or its directory, instead of the
+    /// latest `microscope run`.
+    #[arg(
+        long,
+        value_name = "ID|DIR",
+        conflicts_with_all = ["remote", "project", "org"],
+        help_heading = "Source"
+    )]
     pub run: Option<String>,
 
-    /// Relative lookback window (e.g. 15m, 1h, 1d12h; default 1h, all data with --run).
-    #[arg(long, value_name = "DURATION", conflicts_with_all = ["from", "to"])]
-    pub since: Option<String>,
+    /// Query the Microscope server you are signed in to, instead of a local run.
+    #[arg(long, help_heading = "Source")]
+    pub remote: bool,
 
-    /// Absolute window start (RFC 3339, e.g. 2026-12-11T12:00:00Z, or Unix nanoseconds).
-    #[arg(long, value_name = "RFC3339")]
-    pub from: Option<String>,
+    /// Query this project of the server, by name or numeric id. Implies --remote.
+    #[arg(long, value_name = "PROJECT", help_heading = "Source")]
+    pub project: Option<String>,
 
-    /// Absolute window end (RFC 3339, e.g. 2026-12-11T13:00:00Z, or Unix nanoseconds).
-    #[arg(long, value_name = "RFC3339")]
-    pub to: Option<String>,
-
-    /// Output format (defaults to `table` on a TTY, `ndjson` when piped).
-    #[arg(long, value_enum)]
-    pub format: Option<OutputFormat>,
-
-    /// Extra comma-separated columns to include in command output.
-    #[arg(long, value_name = "COL,...", value_delimiter = ',')]
-    pub fields: Vec<String>,
-
-    /// Print the generated Microscope SQL and physical query plan without executing it.
-    #[arg(long)]
-    pub explain: bool,
-
-    /// Microscope server URL (defaults to `MICROSCOPE_SERVER` or logged-in server).
-    #[arg(long, value_name = "URL")]
-    pub server: Option<String>,
-
-    /// Personal API token (`msu_...`).
-    #[arg(long, value_name = "TOKEN")]
-    pub token: Option<String>,
-
-    /// Extra PEM root certificates for the server.
-    #[arg(long, value_name = "FILE")]
-    pub ca_file: Option<PathBuf>,
-
-    /// Organization slug or numeric ID (remote server queries).
-    #[arg(long, value_name = "ORG")]
+    /// Query this organization of the server, by name or numeric id. Implies --remote.
+    #[arg(long, value_name = "ORG", help_heading = "Source")]
     pub org: Option<String>,
 
-    /// Restrict remote queries to this project ID.
-    #[arg(long, conflicts_with = "run")]
-    pub project: Option<i64>,
+    /// Look back this far, such as 15m, 1h, or 1d12h. By default all of a
+    /// local run, and 1h of the server.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        conflicts_with_all = ["from", "to"],
+        help_heading = "Time"
+    )]
+    pub since: Option<String>,
+
+    /// Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+    #[arg(long, value_name = "TIME", help_heading = "Time")]
+    pub from: Option<String>,
+
+    /// End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+    #[arg(long, value_name = "TIME", help_heading = "Time")]
+    pub to: Option<String>,
+
+    /// Output format: `table` on a terminal and `ndjson` in a pipe by default.
+    #[arg(long, value_enum, help_heading = "Output")]
+    pub format: Option<OutputFormat>,
+
+    /// Print one JSON document, as `--format json`.
+    #[arg(long, conflicts_with = "format", help_heading = "Output")]
+    pub json: bool,
+
+    /// More columns to print, separated by commas.
+    #[arg(
+        long,
+        value_name = "COLUMNS",
+        value_delimiter = ',',
+        help_heading = "Output"
+    )]
+    pub fields: Vec<String>,
+
+    /// Print the SQL the command runs and its plan, without running it.
+    #[arg(long, help_heading = "Output")]
+    pub explain: bool,
+}
+
+impl QueryTargetArgs {
+    #[must_use]
+    pub fn output_format(&self) -> OutputFormat {
+        if self.json {
+            OutputFormat::Json
+        } else {
+            OutputFormat::resolve(self.format)
+        }
+    }
+
+    const fn is_remote(&self) -> bool {
+        self.remote || self.project.is_some() || self.org.is_some()
+    }
 }
 
 /// Resolved execution target for telemetry queries.
@@ -191,12 +220,40 @@ pub fn find_latest_run(runs_dir: &Path) -> Option<PathBuf> {
     best.map(|(_, _, p)| p)
 }
 
+/// The longest path a Unix socket address holds, without its NUL.
+const MAX_SOCKET_PATH: usize = 107;
+
+/// A path the kernel accepts for the socket at `path`, however long `path`
+/// is: a longer one is named through its directory, held open for as long
+/// as the returned file lives.
+pub(crate) fn socket_address(path: &Path) -> std::io::Result<(PathBuf, Option<std::fs::File>)> {
+    use std::os::fd::AsRawFd as _;
+
+    if path.as_os_str().len() <= MAX_SOCKET_PATH {
+        return Ok((path.to_path_buf(), None));
+    }
+
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Ok((path.to_path_buf(), None));
+    };
+
+    let directory = std::fs::File::open(parent)?;
+    let short = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd())).join(name);
+    Ok((short, Some(directory)))
+}
+
+/// Connects to the Unix socket at `path`, however long the path is.
+pub(crate) fn connect_socket(path: &Path) -> std::io::Result<UnixStream> {
+    let (address, _directory) = socket_address(path)?;
+    UnixStream::connect(address)
+}
+
 pub(crate) fn target_for_run_dir(run_dir: PathBuf) -> Result<QueryTarget> {
     let run_id = run_dir
         .file_name()
         .map_or_else(|| "local".to_owned(), |n| n.to_string_lossy().into_owned());
     let sock_path = run_dir.join("query.sock");
-    if sock_path.exists() && UnixStream::connect(&sock_path).is_ok() {
+    if sock_path.exists() && connect_socket(&sock_path).is_ok() {
         return Ok(QueryTarget::LocalUds {
             run_dir,
             sock_path,
@@ -217,68 +274,66 @@ pub(crate) fn target_for_run_dir(run_dir: PathBuf) -> Result<QueryTarget> {
     );
 }
 
-/// Resolves `--run`, logged-in remote server, or fallback latest local run.
-pub fn resolve_query_target(args: &QueryTargetArgs) -> Result<QueryTarget> {
-    if let Some(run_spec) = &args.run {
-        let run_dir = if run_spec.is_empty() {
-            let root = runs_root_dir()?;
-            find_latest_run(&root).with_context(|| {
-                format!(
-                    "no local runs found in {}; start one with `microscope run -- <cmd>`",
-                    root.display()
-                )
-            })?
-        } else {
-            let as_path = PathBuf::from(run_spec);
-            if as_path.is_dir() {
-                as_path
-            } else {
-                let candidate = runs_root_dir()?.join(run_spec);
-                if candidate.is_dir() {
-                    candidate
-                } else {
-                    bail!(
-                        "local run '{}' not found (checked {} and {})",
-                        run_spec,
-                        as_path.display(),
-                        candidate.display()
-                    );
-                }
-            }
-        };
-        return target_for_run_dir(run_dir);
-    }
-
-    if let Ok((server, token)) = resolve_target(args.server.as_deref(), args.token.as_deref()) {
-        return Ok(QueryTarget::Remote {
-            server: server.to_string(),
-            token,
-            ca_file: args.ca_file.clone(),
-            org: args.org.clone(),
-            project: args.project,
+/// The run a query reads: the one `--run` names, by directory or by id,
+/// or the latest.
+pub fn local_run_dir(run: Option<&str>) -> Result<PathBuf> {
+    let Some(run) = run else {
+        let root = runs_root_dir()?;
+        return find_latest_run(&root).with_context(|| {
+            format!(
+                "no local run in {}: start one with `microscope run -- COMMAND`, or query the server with --remote",
+                root.display()
+            )
         });
+    };
+
+    let as_path = PathBuf::from(run);
+    if as_path.is_dir() {
+        return Ok(as_path);
     }
 
-    if args.project.is_some() || args.org.is_some() {
-        bail!("organization and project queries require a logged-in server");
+    // Only a bare id is looked up among the runs.
+    if run.contains('/') {
+        bail!("local run directory {run} does not exist");
     }
-    if let Ok(root) = runs_root_dir()
-        && let Some(latest) = find_latest_run(&root)
-    {
-        let target = target_for_run_dir(latest)?;
-        let id = match &target {
-            QueryTarget::LocalUds { run_id, .. } | QueryTarget::LocalDuckDb { run_id, .. } => {
-                run_id.as_str()
-            }
-            QueryTarget::Remote { .. } => "",
-        };
-        eprintln!("note: not logged in; reading latest local run {id}");
-        return Ok(target);
+
+    let candidate = runs_root_dir()?.join(run);
+    if candidate.is_dir() {
+        return Ok(candidate);
     }
 
     bail!(
-        "not logged in and no local runs found; run `microscope login` or `microscope run -- <cmd>`"
+        "local run '{run}' not found: neither a directory nor a run in {}",
+        candidate.parent().unwrap_or(&candidate).display()
     );
+}
+
+/// Resolves where a query reads: a local run unless the server is asked for.
+pub fn resolve_query_target(args: &QueryTargetArgs) -> Result<QueryTarget> {
+    if !args.is_remote() {
+        return target_for_run_dir(local_run_dir(args.run.as_deref())?);
+    }
+
+    let (server, token) = signed_in()?;
+    let ca_file = ca_file();
+    let project = match args.project.as_deref() {
+        Some(project) => {
+            let agent = http_agent(CONTROL_TIMEOUT, ca_file.as_deref())?;
+            let org_id = args.org.as_deref().and_then(|org| org.parse().ok());
+            Some(resolve_project_id(
+                &agent, &server, &token, org_id, project,
+            )?)
+        }
+        None => None,
+    };
+
+    Ok(QueryTarget::Remote {
+        server: server.to_string(),
+        token,
+        ca_file,
+        org: args.org.clone(),
+        project,
+    })
 }
 
 /// Parses compound durations like `15m`, `1h`, `1d12h`, `2w3d4h5m6s`, `500ms`.
@@ -529,7 +584,7 @@ pub fn resolve_time_window(args: &QueryTargetArgs, now_ns: i64) -> Result<(i64, 
     let dur_ns = match &args.since {
         Some(s) => parse_compound_duration_ns(s)?,
         // Recorded samples can predate the recorder, and a run can be reopened days later.
-        None if args.run.is_some() => return Ok((0, now_ns)),
+        None if !args.is_remote() => return Ok((0, now_ns)),
         None => 3600 * 1_000_000_000, // default 1h
     };
     Ok((now_ns.saturating_sub(dur_ns), now_ns))
@@ -764,8 +819,7 @@ where
             let status = resp.status().as_u16();
             if status >= 400 {
                 let text = resp.into_body().read_to_string().unwrap_or_default();
-                let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
-                bail!("server returned HTTP {status}: {msg}");
+                return Err(server_error(&url, status, &text));
             }
             let reader = BufReader::new(resp.into_body().into_reader());
             consume_ndjson_stream(reader, &mut on_event)
@@ -909,7 +963,7 @@ fn uds_send_request(
     body: &[u8],
     read_timeout: Option<Duration>,
 ) -> Result<(u16, bool, BufReader<UnixStream>)> {
-    let mut stream = UnixStream::connect(sock_path)
+    let mut stream = connect_socket(sock_path)
         .with_context(|| format!("failed to connect to {}", sock_path.display()))?;
     stream.set_read_timeout(read_timeout)?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -1011,6 +1065,28 @@ pub(crate) fn local_follow(
     Ok((body_reader, cancel))
 }
 
+/// What a server's refusal means, with the request it refused and what to
+/// do about it.
+fn server_error(url: &str, status: u16, body: &str) -> anyhow::Error {
+    let said = serde_json::from_str::<WireError>(body)
+        .map_or_else(|_| body.trim().to_owned(), |e| e.error);
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!(": {said}")
+    };
+
+    let advice = match status {
+        401 | 403 => "; sign in again with `microscope auth login`",
+        404 => {
+            "; this server answers no telemetry queries. Without --remote the latest local `microscope run` is read"
+        }
+        _ => "",
+    };
+
+    anyhow::anyhow!("POST {url} failed (HTTP {status}){said}{advice}")
+}
+
 fn remote_post_json<T: for<'de> Deserialize<'de>>(
     server: &str,
     token: &str,
@@ -1029,8 +1105,7 @@ fn remote_post_json<T: for<'de> Deserialize<'de>>(
     let status = resp.status().as_u16();
     let text = resp.into_body().read_to_string().unwrap_or_default();
     if status >= 400 {
-        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
-        bail!("server returned HTTP {status}: {msg}");
+        return Err(server_error(&url, status, &text));
     }
     serde_json::from_str(&text).context("invalid JSON response from server")
 }
@@ -1053,8 +1128,7 @@ fn remote_post_ndjson(
     let status = resp.status().as_u16();
     if status >= 400 {
         let text = resp.into_body().read_to_string().unwrap_or_default();
-        let msg = serde_json::from_str::<WireError>(&text).map_or(text, |e| e.error);
-        bail!("server returned HTTP {status}: {msg}");
+        return Err(server_error(&url, status, &text));
     }
     let reader = BufReader::new(resp.into_body().into_reader());
     collect_ndjson(reader)

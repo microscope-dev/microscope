@@ -125,7 +125,16 @@ fn settings_layer_flags_environment_local_project_user_and_defaults() {
     let basic = basic.to_str().expect("UTF-8 path");
 
     let session = |extra: &[&str], no_color: bool| {
-        let mut arguments = vec!["--batch", "-e", "break main", "-e", "run", "-e", "list"];
+        let mut arguments = vec![
+            "debug",
+            "--batch",
+            "-e",
+            "break main",
+            "-e",
+            "run",
+            "-e",
+            "list",
+        ];
         arguments.extend(["-e", "disassemble main 1"]);
         arguments.extend_from_slice(extra);
         arguments.push(basic);
@@ -143,7 +152,7 @@ fn settings_layer_flags_environment_local_project_user_and_defaults() {
         .0
     };
 
-    let plain = session(&["--disassembly-syntax", "intel"], true);
+    let plain = session(&["--set", "disassembly.syntax=intel"], true);
 
     let plain = without_elapsed(&plain);
     let listing = plain
@@ -209,10 +218,10 @@ fn invalid_settings_stop_startup_at_their_position_with_a_suggestion() {
     let basic = fixture(BASIC);
     let basic = basic.to_str().expect("UTF-8 path");
 
-    let stderr = failed(&project.run(&["--batch", "-e", "quit", basic]));
+    let stderr = failed(&project.run(&["debug", "--batch", "-e", "quit", basic]));
     assert!(stderr.contains(&expected), "{stderr}");
     assert!(stderr.contains("--no-config"), "{stderr}");
-    succeeded(&project.run(&["--no-config", "--batch", "-e", "quit", basic]));
+    succeeded(&project.run(&["debug", "--no-config", "--batch", "-e", "quit", basic]));
     let stderr = failed(&project.run(&["config", "check"]));
     assert!(stderr.contains(&expected), "{stderr}");
 
@@ -237,7 +246,8 @@ fn launch_configurations_start_by_name_and_are_never_guessed() {
          cwd = \"work\"\nstartup = [\"run\"]\n",
         program.display()
     ));
-    let (stdout, _) = succeeded(&project.run(&["--batch", "--trust-project", "-l", "environment"]));
+    let (stdout, _) =
+        succeeded(&project.run(&["debug", "--batch", "--trust-project", "-l", "environment"]));
     let work = project
         .root()
         .join("work")
@@ -252,6 +262,7 @@ fn launch_configurations_start_by_name_and_are_never_guessed() {
     );
 
     let (stdout, _) = succeeded(&project.run(&[
+        "debug",
         "--batch",
         "--trust-project",
         "--env",
@@ -265,12 +276,12 @@ fn launch_configurations_start_by_name_and_are_never_guessed() {
         "[[launch]]\nname = \"basic\"\nprogram = \"{}\"\n",
         fixture(BASIC).display()
     ));
-    let stderr = failed(&project.run(&["--batch", "--trust-project"]));
+    let stderr = failed(&project.run(&["debug", "--batch", "--trust-project"]));
     assert!(
         stderr.contains("the project has 2 launch configurations; choose one with --launch NAME:\n  environment\n  basic"),
         "{stderr}"
     );
-    let stderr = failed(&project.run(&["--batch", "--trust-project", "-l", "enviroment"]));
+    let stderr = failed(&project.run(&["debug", "--batch", "--trust-project", "-l", "enviroment"]));
     assert!(
         stderr
             .contains("no launch configuration is named 'enviroment'; did you mean 'environment'?"),
@@ -292,8 +303,13 @@ fn startup_commands_accumulate_from_every_file_in_order() {
     ));
     project.local("[startup]\ncommands = [\"handle SIGHUP\"]\n");
 
-    let (stdout, _) =
-        succeeded(&project.run(&["--batch", "--trust-project", "-e", "signal SIGQUIT"]));
+    let (stdout, _) = succeeded(&project.run(&[
+        "debug",
+        "--batch",
+        "--trust-project",
+        "-e",
+        "signal SIGQUIT",
+    ]));
     assert_in_order(
         &stdout,
         &[
@@ -312,7 +328,7 @@ fn a_project_acts_only_once_trusted() {
     project.project("[startup]\ncommands = [\"handle SIGUSR2\"]\n[ui]\nprompt = \"> \"\n");
     let basic = fixture(BASIC);
     let basic = basic.to_str().expect("UTF-8 path");
-    let session = ["--batch", "-e", "quit", basic];
+    let session = ["debug", "--batch", "-e", "quit", basic];
 
     let stderr = failed(&project.run(&session));
     assert!(stderr.contains("have not been trusted"), "{stderr}");
@@ -323,7 +339,7 @@ fn a_project_acts_only_once_trusted() {
     assert!(stderr.contains("--trust-project"), "{stderr}");
     assert!(stderr.contains("microscope config trust"), "{stderr}");
 
-    let (stdout, _) = succeeded(&project.run(&[&["--trust-project"][..], &session].concat()));
+    let (stdout, _) = succeeded(&project.run(&[&session[..], &["--trust-project"]].concat()));
     assert!(stdout.contains("SIGUSR2"), "{stdout}");
 
     let (trusted, _) = succeeded(&project.run(&["config", "trust"]));
@@ -366,7 +382,7 @@ fn an_interactive_session_asks_once_whether_to_trust_a_project() {
     let project = Project::new("config-ask");
     project.project("[aliases]\nbm = \"break main\"\n");
     let start = |project: &Project| {
-        let mut command = project.command(&[fixture(BASIC).to_str().expect("UTF-8 path")]);
+        let mut command = project.command(&["debug", fixture(BASIC).to_str().expect("UTF-8 path")]);
         command.env("TERM", "dumb");
         let mut session = expectrl::session::Session::spawn(command).expect("spawn in a PTY");
         session.set_expect_timeout(Some(support::DEADLINE));
@@ -407,6 +423,7 @@ fn the_step_setting_enters_the_runtime_until_turned_off() {
     let at = |marker: &str| format!("break {source}:{}", support::source_line(source, marker));
     let (first, again) = (at("// INTO: recv"), at("// INTO: recv-again"));
     let output = project.run(&[
+        "debug",
         "--batch",
         "-e",
         &first,

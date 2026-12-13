@@ -38,11 +38,11 @@ use session::{Client, Inbound, Session};
 
 /// Serves the Debug Adapter Protocol for one client at a time.
 #[derive(clap::Args)]
+#[command(after_help = "\
+Examples:
+  microscope dap
+  microscope dap --listen 127.0.0.1:4711 --log dap.log")]
 pub struct DapArgs {
-    /// Listen on 127.0.0.1:PORT instead of using stdin and stdout.
-    #[arg(long, value_name = "PORT", conflicts_with = "listen")]
-    port: Option<u16>,
-
     /// Listen on ADDRESS, such as 127.0.0.1:4711, instead of using stdin
     /// and stdout. Clients are served one at a time.
     #[arg(long, value_name = "ADDRESS")]
@@ -55,8 +55,11 @@ pub struct DapArgs {
     /// Relay stdin and stdout to the group socket SOCKET, which a child
     /// session's configuration names, for a client that can start a child
     /// session only as a program it runs, as nvim-dap does.
-    #[arg(long, value_name = "SOCKET", conflicts_with_all = ["port", "listen", "log"])]
+    #[arg(long, value_name = "SOCKET", conflicts_with_all = ["listen", "log"])]
     connect: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub cache: crate::args::CacheArgs,
 }
 
 #[derive(Clone, Default)]
@@ -98,12 +101,7 @@ pub async fn run(args: &DapArgs) -> Result<()> {
         None => Log::default(),
     };
 
-    let address = args.listen.or_else(|| {
-        args.port
-            .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
-    });
-
-    match address {
+    match args.listen {
         Some(address) => listen(address, log).await,
         None => serve_stdio(log).await,
     }

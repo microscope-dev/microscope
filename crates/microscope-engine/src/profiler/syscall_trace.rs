@@ -175,8 +175,8 @@ impl SyscallOptions {
 
         if self.kept_per_second.is_some() && self.level < SyscallLevel::Calls {
             return Err(format!(
-                "--syscalls {} keeps only failed and slow calls, already capped at \
-                 {KEPT_PER_SECOND} a second; cap calls or full",
+                "[record] syscall-cap caps --syscalls calls or full: --syscalls {} keeps \
+                 only failed and slow calls, already capped at {KEPT_PER_SECOND} a second",
                 self.level
             ));
         }

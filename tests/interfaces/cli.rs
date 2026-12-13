@@ -122,11 +122,11 @@ fn symbolize_writes_in_symbols_a_recording_left_for_later() {
     let recorded = microscope_command()
         .args([
             "record",
-            "--symbols",
+            "--symbolize",
             "later",
             "--function",
             "breakpoint_target",
-            "--function-period",
+            "--period",
             "1",
             "-o",
         ])
@@ -284,18 +284,22 @@ fn unknown_tools_suggest_report_and_record() {
     assert!(!bogus.status.success());
     let said = String::from_utf8_lossy(&bogus.stderr);
     assert!(!said.contains("microscope report"), "{said}");
+    assert!(
+        said.contains("did you mean 'microscope debug ./app'?"),
+        "{said}"
+    );
 }
 
 #[test]
-fn help_documents_symbols_later_base_workflow() {
+fn help_documents_symbolize_later_base_workflow() {
     let record_help = assert_success(microscope(&["record", "--help"]));
     assert!(
-        record_help.contains("--symbols later") && record_help.contains("report --base"),
+        record_help.contains("--symbolize later") && record_help.contains("report --base"),
         "{record_help}"
     );
     let report_help = assert_success(microscope(&["report", "--help"]));
     assert!(
-        report_help.contains("--symbols later") && report_help.contains("report --base"),
+        report_help.contains("--symbolize later") && report_help.contains("report --base"),
         "{report_help}"
     );
 }
@@ -863,7 +867,7 @@ fn microscope(arguments: &[&str]) -> Output {
 }
 
 fn batch_output(arguments: &[&str], commands: &[&str]) -> Output {
-    let mut all = vec!["--batch"];
+    let mut all = vec!["debug", "--batch"];
     for command in commands {
         all.extend(["--eval", command]);
     }
@@ -885,6 +889,7 @@ fn piped(arguments: &[&str], commands: &[&str]) -> (String, String) {
 
 fn piped_output(arguments: &[&str], commands: &[&str]) -> Output {
     let mut child = microscope_command()
+        .arg("debug")
         .args(arguments)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::piped())
@@ -1100,23 +1105,40 @@ impl Drop for Microscope {
 
 #[test]
 fn help_is_task_oriented_and_progressive() {
-    let short = assert_success(microscope(&["-h"]));
+    let root = assert_success(microscope(&["-h"]));
+    assert_in_order(
+        &root,
+        &[
+            "Debug, profile, and query the telemetry of Linux x86-64 programs",
+            "Usage:",
+            "Debug:",
+            "Profile:",
+            "Telemetry:",
+            "Cloud:",
+            "Setup:",
+            "Options:",
+            "Exit codes:",
+        ],
+    );
+
+    let short = assert_success(microscope(&["debug", "-h"]));
     assert_in_order(
         &short,
         &[
-            "Debug Linux x86-64 programs, processes, and core dumps",
+            "Debug a program, a running process, or a core dump",
             "Usage:",
-            "Tools:",
             "Target:",
-            "Startup:",
-            "Common forms:",
+            "Commands:",
+            "Settings:",
+            "Examples:",
         ],
     );
     for invocation in [
-        "microscope EXECUTABLE [-- ARGS...]",
-        "microscope --attach PID|NAME [EXECUTABLE]",
-        "microscope --core CORE [EXECUTABLE]",
-        "microscope --launch NAME",
+        "microscope debug [OPTIONS] [PROGRAM] [-- <ARGS>...]",
+        "microscope debug ./server -- --port 8080",
+        "microscope debug --attach 1234",
+        "microscope debug --core core.1234",
+        "--launch <NAME>",
     ] {
         assert!(short.contains(invocation), "{short}");
     }
@@ -1125,27 +1147,28 @@ fn help_is_task_oriented_and_progressive() {
         assert!(!short.contains(advanced), "{short}");
     }
 
-    let long = assert_success(microscope(&["--help"]));
+    let long = assert_success(microscope(&["debug", "--help"]));
     assert_in_order(
         &long,
         &[
-            "Tools:",
             "Target:",
-            "Startup:",
+            "Commands:",
+            "Settings:",
             "Core dump files:",
             "Debug information:",
             "Launch environment:",
-            "Display:",
+            "Examples:",
         ],
     );
     for advanced in ["--sysroot", "--module-path", "--source-map"] {
         assert!(long.contains(advanced), "{long}");
     }
 
+    assert!(!root.contains("microscope dap ["), "{root}");
     assert!(!long.contains("microscope dap ["), "{long}");
 
-    for subcommand in ["dap", "views", "config"] {
-        assert!(short.contains(subcommand), "{short}");
+    for subcommand in ["debug", "dap", "views", "config"] {
+        assert!(root.contains(subcommand), "{root}");
         let own = assert_success(microscope(&[subcommand, "--help"]));
         assert!(own.contains(&format!("microscope {subcommand}")), "{own}");
     }
@@ -1166,34 +1189,42 @@ fn an_empty_command_prints_short_help() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one case for each command-line mistake and its message"
+)]
 fn command_line_errors_explain_themselves() {
     let missing_process = i32::MAX.to_string();
     for (arguments, expected) in [
         (
-            &["--attach", &missing_process, "--batch"][..],
-            "pass EXECUTABLE explicitly",
+            &["debug", "--attach", &missing_process, "--batch"][..],
+            "pass PROGRAM explicitly",
         ),
         (
-            &["--core", SEGV_CORE, "--attach", "1"],
+            &["debug", "--core", SEGV_CORE, "--attach", "1"],
             "cannot be used with",
         ),
         (
-            &["--core", SEGV_CORE, "--cwd", "/", "--batch"],
+            &["debug", "--core", SEGV_CORE, "--cwd", "/", "--batch"],
             "cannot be used with",
         ),
-        (&["--allow-module-mismatch", BASIC], "--core <CORE>"),
-        (&["--sysroot", "/", BASIC], "--core <CORE>"),
-        (&["--module-path", "/", BASIC], "--core <CORE>"),
         (
-            &["--env", "novalue", BASIC],
+            &["debug", "--allow-module-mismatch", BASIC],
+            "--core <CORE>",
+        ),
+        (&["debug", "--sysroot", "/", BASIC], "--core <CORE>"),
+        (&["debug", "--module-path", "/", BASIC], "--core <CORE>"),
+        (
+            &["debug", "--env", "novalue", BASIC],
             "expected NAME=VALUE, found 'novalue'",
         ),
         (
-            &[BASIC, "--source-map", "/nonexistent"],
-            "2 values required for '--source-map <FROM> <TO>'",
+            &["debug", BASIC, "--source-map", "/nonexistent"],
+            "'--source-map <FROM=TO>': expected FROM=TO, found '/nonexistent'",
         ),
         (
             &[
+                "debug",
                 "--core",
                 "build/test-programs/core-foreign/crash.core",
                 "--module-path",
@@ -1204,6 +1235,7 @@ fn command_line_errors_explain_themselves() {
         ),
         (
             &[
+                "debug",
                 "--core",
                 "build/test-programs/core-missing-executable/crash.core",
                 "--batch",
@@ -1211,11 +1243,17 @@ fn command_line_errors_explain_themselves() {
             "no longer exists; supply the executable explicitly",
         ),
         (
-            &["--core", "build/test-programs/crash-gcc-o0", "--batch"],
+            &[
+                "debug",
+                "--core",
+                "build/test-programs/crash-gcc-o0",
+                "--batch",
+            ],
             "invalid core dump: the ELF file is not a core dump",
         ),
         (
             &[
+                "debug",
                 "--core",
                 SEGV_CORE,
                 "build/test-programs/crash-gcc-o0-rebuilt",
@@ -1224,12 +1262,18 @@ fn command_line_errors_explain_themselves() {
             "does not match the image recorded in the core dump: the build-id note differs; allow module mismatches",
         ),
         (
-            &["record", "--stack-bytes", "65536", "--", "true"],
-            "--stack-bytes is at most 65528, the most stack perf copies per sample",
+            &["record", "--set", "record.stack-bytes=65536", "--", "true"],
+            "stack-bytes is at most 65528, the most stack perf copies per sample",
         ),
         (
-            &["record", "--stack-bytes", "1000000", "--", "true"],
-            "--stack-bytes is at most 65528, the most stack perf copies per sample",
+            &[
+                "record",
+                "--set",
+                "record.stack-bytes=1000000",
+                "--",
+                "true",
+            ],
+            "stack-bytes is at most 65528, the most stack perf copies per sample",
         ),
         (
             &["record", "--save-on-slow", "10ms", "--", "true"],
@@ -1273,7 +1317,7 @@ fn a_controller_panic_releases_an_attached_process_unharmed() {
         let process = target.process_id().get().to_string();
         let output = microscope_command()
             .env("MICROSCOPE_TEST_PANIC_AFTER", after)
-            .args(["--batch", "--attach", &process])
+            .args(["debug", "--batch", "--attach", &process])
             .args(["--eval", "break attach_breakpoint"])
             .args(["--eval", "awatch attach_value"])
             .args(["--eval", command])
@@ -1297,7 +1341,7 @@ fn a_waiter_panic_releases_an_attached_process_unharmed() {
     let mut microscope = Microscope::spawn(
         microscope_command()
             .env("MICROSCOPE_TEST_WAITER_PANIC_AFTER", "continue")
-            .args(["--batch", "--attach", &process.to_string()])
+            .args(["debug", "--batch", "--attach", &process.to_string()])
             .args(["--eval", "break attach_breakpoint"])
             .args(["--eval", "continue"])
             .current_dir(env!("CARGO_MANIFEST_DIR")),
@@ -1340,7 +1384,7 @@ fn termination_signals_release_an_attached_process_unharmed() {
             let process = target.process_id().get();
             let mut microscope = Microscope::spawn(
                 microscope_command()
-                    .args(["--attach", &process.to_string()])
+                    .args(["debug", "--attach", &process.to_string()])
                     .current_dir(env!("CARGO_MANIFEST_DIR")),
             );
             microscope.send("break attach_breakpoint\n");
@@ -1380,7 +1424,7 @@ fn a_cli_panic_releases_an_attached_process_unharmed() {
     let process = target.process_id().get().to_string();
     let output = microscope_command()
         .env("MICROSCOPE_TEST_CLI_PANIC", "1")
-        .args(["--batch", "--attach", &process])
+        .args(["debug", "--batch", "--attach", &process])
         .args(["--eval", "break attach_breakpoint"])
         .args(["--eval", "continue"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -1451,7 +1495,7 @@ fn color_follows_the_choice_and_the_environment_on_both_streams() {
 
     let never = microscope_command()
         .env("CLICOLOR_FORCE", "1")
-        .args(["--batch", "--color", "never", "--eval", "help"])
+        .args(["debug", "--batch", "--color", "never", "--eval", "help"])
         .arg(fixture(BASIC))
         .output()
         .expect("run microscope with color disabled");
@@ -1917,6 +1961,7 @@ fn a_thread_blocked_on_a_future_shows_its_awaits() {
     let backtrace = |program: &str, mode: &str| {
         let mut microscope = Microscope::spawn(
             microscope_command()
+                .arg("debug")
                 .args([fixture(program).as_os_str(), "--".as_ref(), mode.as_ref()])
                 .current_dir(env!("CARGO_MANIFEST_DIR")),
         );
@@ -2014,7 +2059,7 @@ fn batch_with_settings(settings: &str, arguments: &[&str], commands: &[&str]) ->
     };
 
     std::fs::write(&path, settings).expect("write the settings");
-    let mut all = vec!["--batch"];
+    let mut all = vec!["debug", "--batch"];
     for command in commands {
         all.extend(["--eval", command]);
     }
@@ -2547,7 +2592,7 @@ fn unique_prefixes_run_their_command_and_aliases_win() {
     std::fs::write(&path, "[aliases]\nfini = \"info breakpoints\"\n").expect("write the settings");
     let mut child = microscope_command()
         .env("MICROSCOPE_CONFIG", &path)
-        .arg(BASIC)
+        .args(["debug", BASIC])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -2626,7 +2671,7 @@ fn saved_breakpoint_commands_recreate_the_breakpoints() {
 
     let table = |stdout: String| stdout[stdout.find("Id  On").expect("a table")..].to_owned();
     let program = "build/test-programs/hit-counts-gcc-o0";
-    let restored = table(batch(&["-c", file_name, program], &["breakpoints"]));
+    let restored = table(batch(&["-s", file_name, program], &["breakpoints"]));
     let mut commands = text.lines().collect::<Vec<_>>();
     commands.push("breakpoints");
     assert_eq!(restored, table(batch(&[program], &commands)));
@@ -3223,7 +3268,7 @@ fn view_files_come_from_the_session_the_project_and_the_user() {
     let output = microscope_command()
         .current_dir(&subdirectory)
         .env("XDG_CONFIG_HOME", directory.path().join("config"))
-        .arg("--batch")
+        .args(["debug", "--batch"])
         .arg("--cwd")
         .arg("/")
         .arg("--views")
@@ -3445,7 +3490,7 @@ fn kernels_beside_view_files_present_values_and_their_runs_replay() {
     let output = microscope_command()
         .current_dir(root)
         .env("XDG_CONFIG_HOME", directory.path().join("config"))
-        .arg("--batch")
+        .args(["debug", "--batch"])
         .arg("--views")
         .arg(&views)
         .args(["-e", "break barrier", "-e", "run", "-e", "up"])
@@ -4022,12 +4067,15 @@ fn a_trimpath_programs_sources_say_why_they_are_missing() {
         "{stdout}"
     );
 
-    let local = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/go/server");
+    let rule = concat!(
+        "microscope.test/server=",
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/go/server"
+    );
     let mapped = batch(
         &[
             "--source-map",
-            "microscope.test/server",
-            local,
+            rule,
             "build/test-programs/server-go-trimpath",
         ],
         &["break main.greet", "run"],
@@ -4141,6 +4189,7 @@ fn stops_and_list_show_source_from_any_working_directory() {
     let output = microscope_command()
         .current_dir("/")
         .args([
+            "debug",
             "--batch",
             "--eval",
             "break breakpoint_target",
@@ -4168,8 +4217,11 @@ fn stops_and_list_show_source_from_any_working_directory() {
 
 #[test]
 fn ctrl_c_pauses_a_running_inferior_before_accepting_more_commands() {
-    let mut microscope =
-        Microscope::spawn(microscope_command().arg(fixture("build/test-programs/spin")));
+    let mut microscope = Microscope::spawn(
+        microscope_command()
+            .arg("debug")
+            .arg(fixture("build/test-programs/spin")),
+    );
     microscope.send("break main\nrun\nthreads\n");
     microscope.line("the breakpoint stop", |line| {
         line.starts_with("stopped at breakpoint 1")
@@ -4283,7 +4335,7 @@ fn core_dumps_are_inspected_in_batch_mode_without_executing() {
 
 #[test]
 fn core_banner_reports_the_signal_and_every_unproven_module() {
-    let stdout = assert_success(microscope(&["--core", SEGV_CORE]));
+    let stdout = assert_success(microscope(&["debug", "--core", SEGV_CORE]));
     let mut lines = stdout.lines();
     let banner = lines.next().unwrap_or_default();
     assert!(
@@ -4297,6 +4349,7 @@ fn core_banner_reports_the_signal_and_every_unproven_module() {
     assert!(!stdout.contains("warning"), "{stdout}");
 
     let missing = microscope(&[
+        "debug",
         "--core",
         "build/test-programs/core-missing-library/crash.core",
     ]);
@@ -4307,6 +4360,7 @@ fn core_banner_reports_the_signal_and_every_unproven_module() {
     );
     assert!(!assert_success(missing).contains("warning"));
     let batch = microscope(&[
+        "debug",
         "--core",
         "build/test-programs/core-missing-library/crash.core",
         "--batch",
@@ -4645,6 +4699,7 @@ fn a_program_named_alone_is_found_on_path() {
     let found = microscope_command()
         .env("PATH", &path)
         .args([
+            "debug",
             "--batch",
             "--eval",
             "run",
@@ -4665,6 +4720,7 @@ fn a_program_named_alone_is_found_on_path() {
     let shadowed = microscope_command()
         .env("PATH", &path)
         .args([
+            "debug",
             "--batch",
             "--eval",
             "run",
@@ -4682,7 +4738,13 @@ fn a_program_named_alone_is_found_on_path() {
 
     let missing = microscope_command()
         .env("PATH", &path)
-        .args(["--batch", "--eval", "run", "no-such-program-anywhere"])
+        .args([
+            "debug",
+            "--batch",
+            "--eval",
+            "run",
+            "no-such-program-anywhere",
+        ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::null())
         .output()
@@ -4709,7 +4771,7 @@ fn a_link_to_a_multi_call_binary_runs_as_the_link_names() {
     std::os::unix::fs::symlink(&binary, &link).expect("link to echo's file");
 
     let output = microscope_command()
-        .args(["--batch", "--eval", "run"])
+        .args(["debug", "--batch", "--eval", "run"])
         .arg(&link)
         .args(["--", "ran-as-echo"])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -4747,6 +4809,7 @@ fn a_virtual_environments_python_runs_in_its_environment() {
     let output = microscope_command()
         .env("PATH", &path)
         .args([
+            "debug",
             "--batch",
             "--eval",
             "run",
@@ -5030,8 +5093,8 @@ fn disassemble_reports_data_inside_code_and_unproven_addresses() {
     let inside = format!("disassemble {:#x} 2", hidden + 4);
     let stdout = batch(
         &[
-            "--disassembly-syntax",
-            "att",
+            "--set",
+            "disassembly.syntax=att",
             "build/test-programs/disassembly-clang-o2-nopie",
         ],
         &[
@@ -5317,7 +5380,7 @@ fn a_killed_session_leaves_its_flight_recording() {
     let microscope = Microscope::spawn(
         microscope_command()
             .env("MICROSCOPE_FLIGHT_RECORDING", &recording)
-            .args(["--eval", "break main", "--eval", "run"])
+            .args(["debug", "--eval", "break main", "--eval", "run"])
             .arg(fixture("build/test-programs/basic")),
     );
 
@@ -5429,7 +5492,7 @@ fn info_modules_names_separate_debug_files_and_why_one_is_unusable() {
     const PROGRAM: &str = "build/test-programs/split/basic-build-id";
     let output = batch(
         &[
-            "--debug-directory",
+            "--debug-dir",
             "build/test-programs/split/debug-root",
             PROGRAM,
         ],
@@ -5462,7 +5525,7 @@ fn info_modules_names_separate_debug_files_and_why_one_is_unusable() {
 
     let output = batch(
         &[
-            "--debug-directory",
+            "--debug-dir",
             "build/test-programs/split/altlink-root",
             PROGRAM,
         ],
@@ -5826,7 +5889,7 @@ fn sessions_cache_images_unless_told_not_to() {
     };
 
     let session = |cache: &std::path::Path, arguments: &[&str]| {
-        let mut all = vec!["--batch", "--eval", "break main"];
+        let mut all = vec!["debug", "--batch", "--eval", "break main"];
         all.extend_from_slice(arguments);
         all.push(BASIC);
         microscope_command()
@@ -5909,19 +5972,17 @@ fn a_recording_says_when_the_cache_cannot_keep_an_image() {
 fn timings_report_each_stop_and_request() {
     let directory = support::ScratchDir::new("cli-timings");
     let report = directory.path().join("timings.json");
-    let report_arg = report.display().to_string();
-    assert_success(microscope(&[
-        "--batch",
-        "--timings",
-        &report_arg,
-        "--eval",
-        "break breakpoint_target",
-        "--eval",
-        "run",
-        "--eval",
-        "backtrace",
-        BASIC,
-    ]));
+    assert_success(
+        microscope_command()
+            .env("MICROSCOPE_TIMINGS", &report)
+            .args(["debug", "--batch"])
+            .args(["--eval", "break breakpoint_target"])
+            .args(["--eval", "run", "--eval", "backtrace", BASIC])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .stdin(Stdio::null())
+            .output()
+            .expect("run microscope"),
+    );
     let report: microscope::timings::Report =
         serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
     let phases = report
@@ -6030,10 +6091,10 @@ fn a_continuous_recording_writes_segments_that_report_reads_as_one() {
             "record",
             "--syscalls",
             "off",
-            "--segment",
-            "3600",
-            "--keep",
-            "1h",
+            "--set",
+            "record.segment=1h",
+            "--set",
+            "record.keep=1h",
             "--continuous",
         ])
         .arg(&directory)
@@ -6090,7 +6151,8 @@ fn instrumentation_switches_itself_off_once_its_recorder_dies() {
     );
     let pid = program.process_id().get().to_string();
     let mut recorder = microscope_command()
-        .args(["record", "--attach", &pid, "--probe-timeout", "0.2", "-o"])
+        .args(["record", "--attach", &pid])
+        .args(["--set", "record.probe-timeout=200ms", "-o"])
         .arg(scratch.path().join("quiet.usprof"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -6171,13 +6233,13 @@ fn stack_copies_reach_past_large_frames_or_say_how_far_to_copy() {
     assert!(has_start(&production), "{production}");
     assert!(!production.contains("stack copy exhausted"), "{production}");
 
-    let short = tree("short.usprof", &["--stack-bytes", "4096"]);
+    let short = tree("short.usprof", &["--set", "record.stack-bytes=4096"]);
     assert!(short.contains("[stack copy exhausted]"), "{short}");
     assert!(
         short.lines().any(|line| line.ends_with(
-            "ran out of copied stack (4096 bytes); record with --stack-bytes 8192 (or build \
-             with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) \
-             to see their outermost frames."
+            "ran out of copied stack (4096 bytes); record with --set record.stack-bytes=8192 (or \
+             build with frame pointers, e.g. -C force-frame-pointers=yes / \
+             -fno-omit-frame-pointer) to see their outermost frames."
         )),
         "{short}"
     );
@@ -6551,10 +6613,10 @@ fn record_writes_a_profile_that_report_summarizes() {
             "record",
             "--function",
             "leaf",
-            "--function-period",
+            "--period",
             "1",
-            "--stack-bytes",
-            "512",
+            "--set",
+            "record.stack-bytes=512",
             "-o",
         ])
         .arg(&profile)
@@ -6682,7 +6744,15 @@ fn catch_syscall_stops_where_strace_would_print_and_reads_the_call() {
 #[test]
 fn a_run_that_misses_events_still_stops() {
     let output = microscope_command()
-        .args(["--batch", "--eval", "break main", "--eval", "run", BASIC])
+        .args([
+            "debug",
+            "--batch",
+            "--eval",
+            "break main",
+            "--eval",
+            "run",
+            BASIC,
+        ])
         .env("MICROSCOPE_EVENT_CAPACITY", "2")
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .stdin(Stdio::null())
@@ -6973,7 +7043,9 @@ fn tasks_read_no_stack_of_a_stackless_task() {
         .join("26/node");
     let output = microscope_command()
         .env("MICROSCOPE_FLIGHT_RECORDING", &recording)
-        .args(["--batch", "--eval", "tasks", "--eval", "tasks -t", "--core"])
+        .args([
+            "debug", "--batch", "--eval", "tasks", "--eval", "tasks -t", "--core",
+        ])
         .arg(fixture("build/test-programs/node-tasks-26.core"))
         .arg(node)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -7005,6 +7077,7 @@ fn static_inspection_and_inlined_disassembly_work_without_run() {
     let stacks = fixture("build/test-programs/profile-stacks-gcc-o0");
     let stacks = stacks.to_string_lossy();
     let static_disas = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &stacks,
@@ -7023,6 +7096,7 @@ fn static_inspection_and_inlined_disassembly_work_without_run() {
     let types = fixture("build/test-programs/function-types-gcc-o0");
     let types = types.to_string_lossy();
     let static_types = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &types,
@@ -7041,6 +7115,7 @@ fn static_inspection_and_inlined_disassembly_work_without_run() {
     let inline = fixture("build/test-programs/inline-gcc-o2");
     let inline = inline.to_string_lossy();
     let static_inlined = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &inline,
@@ -7053,6 +7128,7 @@ fn static_inspection_and_inlined_disassembly_work_without_run() {
     );
 
     let live_inlined = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &inline,
@@ -7074,6 +7150,7 @@ fn double_dash_accepts_executable_and_arguments() {
     let program = fixture("build/test-programs/profile-stacks-gcc-o0");
     let program = program.to_string_lossy();
     let output = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         "-e",
@@ -7095,6 +7172,7 @@ fn ptype_layout_star_address_breakpoints_and_filtered_registers() {
     let vars = fixture("build/test-programs/expressions-c-gcc-o0-pie");
     let vars = vars.to_string_lossy();
     let layout = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &vars,
@@ -7115,6 +7193,7 @@ fn ptype_layout_star_address_breakpoints_and_filtered_registers() {
     let stacks = fixture("build/test-programs/profile-stacks-gcc-o0");
     let stacks = stacks.to_string_lossy();
     let addr_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &stacks,
@@ -7132,6 +7211,7 @@ fn ptype_layout_star_address_breakpoints_and_filtered_registers() {
         .trim();
 
     let star_and_regs = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &stacks,
@@ -7186,6 +7266,10 @@ fn compile_rust_fixture(
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds a Rust and a C fixture and checks each breakpoint form on both"
+)]
 fn function_breakpoints_skip_prologue_for_qualified_rust_and_c_functions() {
     let scratch = support::ScratchDir::new("cli-prologue-skip");
     let bin = compile_rust_fixture(
@@ -7214,6 +7298,7 @@ fn main() {
 
     // Unconditional qualified breakpoint on leaf (red-zone) function sees initialized args.
     let leaf = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin,
@@ -7231,6 +7316,7 @@ fn main() {
 
     // Conditional breakpoint on leaf function skips check(true, 1) and stops on check(false, 42).
     let cond_leaf = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin,
@@ -7249,6 +7335,7 @@ fn main() {
 
     // Non-leaf function with stack allocation also skips prologue.
     let non_leaf = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin,
@@ -7266,6 +7353,7 @@ fn main() {
 
     // rbreak on qualified name also skips prologue.
     let rbreak_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin,
@@ -7285,6 +7373,7 @@ fn main() {
     let c_prog = fixture("build/test-programs/profile-stacks-gcc-o0");
     let c_prog = c_prog.to_string_lossy();
     let c_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         "-e",
@@ -7349,6 +7438,7 @@ fn main() {
     let bin = bin.to_string_lossy();
 
     let out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin,
@@ -7397,6 +7487,7 @@ fn main() {
     // Missing type reports "no type or symbol named ..." rather than "no symbol named ...".
     assert_failure(
         &microscope(&[
+            "debug",
             "--batch",
             "--no-config",
             &bin,
@@ -7445,6 +7536,7 @@ fn main() {
 
     // Normal pp: MaybeUninit<u8> and ManuallyDrop<u64> views apply cleanly, stats is visible.
     let pp_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin_str,
@@ -7470,6 +7562,7 @@ fn main() {
     // Raw pp/r: bypasses views, hits ValueNodes limit inside buf, collapses to a single
     // omitted summary line, and still reserves budget so stats renders completely.
     let raw_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin_str,
@@ -7546,6 +7639,7 @@ fn main() {
 
     // Breaking on line 18 (inside the argument list) must stop on an Ok(()) run.
     let mid = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin_str,
@@ -7561,6 +7655,7 @@ fn main() {
 
     // Breaking directly on line 21 (`)?;`) must also stop once on an Ok(()) run.
     let end = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin_str,
@@ -7609,6 +7704,7 @@ fn main() {
     // Stop right after `movdqu xmm0, [ptr]` by breaking at inspect_xmm, stepping to the asm,
     // or breaking on the closing line right after the asm block.
     let out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin_str,
@@ -7645,6 +7741,7 @@ fn main() {
 
     // Bare `registers` alone must stay concise (no xmm0..xmm15).
     let bare = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin_str,
@@ -7695,6 +7792,7 @@ fn static_inspection_and_disassembly_work_on_aarch64_elf() {
     let bin_str = bin.to_string_lossy();
 
     let out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &bin_str,
@@ -7709,7 +7807,7 @@ fn static_inspection_and_disassembly_work_on_aarch64_elf() {
 
     // Launching still reports the host architecture mismatch cleanly.
     assert_failure(
-        &microscope(&["--batch", "--no-config", &bin_str, "-e", "run"]),
+        &microscope(&["debug", "--batch", "--no-config", &bin_str, "-e", "run"]),
         "it is a program for AArch64, and this debugger debugs x86-64 programs",
     );
 }
@@ -7745,8 +7843,8 @@ fn main() {
             "page-faults",
             "--cpu",
             "0",
-            "--stack-bytes",
-            "2048",
+            "--set",
+            "record.stack-bytes=2048",
             "--syscalls",
             "off",
             "-o",
@@ -7769,6 +7867,10 @@ fn main() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "builds a no_std fixture and checks the panic catchpoint, the exit code, and the command-line forms on it"
+)]
 fn nostd_panic_catchpoint_full_exit_code_and_cli_ergonomics() {
     let scratch = support::ScratchDir::new("cli-issue10");
 
@@ -7808,6 +7910,7 @@ pub extern "C" fn _start() -> ! {
         ],
     );
     let panic_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &nostd_panic.to_string_lossy(),
@@ -7827,6 +7930,7 @@ pub extern "C" fn _start() -> ! {
 
     // 10A warning when zero panic symbols exist (C binary).
     let c_warn = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &fixture(BASIC).to_string_lossy(),
@@ -7871,6 +7975,7 @@ pub extern "C" fn _start() -> ! {
         ],
     );
     let exit_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &exit370.to_string_lossy(),
@@ -7884,11 +7989,12 @@ pub extern "C" fn _start() -> ! {
 }
 
 #[test]
-fn cli_post_exit_message_locals_alias_freq_and_stripped_rust_hint() {
+fn cli_post_exit_message_locals_alias_rate_and_stripped_rust_hint() {
     let scratch = support::ScratchDir::new("cli-issue10c");
 
     // 10C.1: post-exit error says "the inferior has exited (status 0)", not "has not been launched".
     let post_exit = microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &fixture(BASIC).to_string_lossy(),
@@ -7901,6 +8007,7 @@ fn cli_post_exit_message_locals_alias_freq_and_stripped_rust_hint() {
 
     // 10C.2: `locals` and `info locals` aliases work.
     let locals_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &fixture(BASIC).to_string_lossy(),
@@ -7915,20 +8022,20 @@ fn cli_post_exit_message_locals_alias_freq_and_stripped_rust_hint() {
     ]));
     assert!(!locals_out.contains("unknown command"), "{locals_out}");
 
-    // 10C.2: `--freq` alias for `--rate` in `microscope record`.
-    let freq_prof = scratch.path().join("freq.usprof");
-    let freq_out = microscope_command()
-        .args(["record", "--freq", "999", "--syscalls", "off", "-o"])
-        .arg(&freq_prof)
+    // 10C.2: `--rate` in `microscope record`.
+    let rate_prof = scratch.path().join("rate.usprof");
+    let rate_out = microscope_command()
+        .args(["record", "--rate", "999", "--syscalls", "off", "-o"])
+        .arg(&rate_prof)
         .arg("--")
         .arg(fixture(BASIC))
         .stdin(Stdio::null())
         .output()
-        .expect("run microscope record --freq");
+        .expect("run microscope record --rate");
     assert!(
-        freq_out.status.success(),
+        rate_out.status.success(),
         "{}",
-        String::from_utf8_lossy(&freq_out.stderr)
+        String::from_utf8_lossy(&rate_out.stderr)
     );
 
     // 10C.3: stripped Rust binary emits Cargo release debuginfo hint.
@@ -7945,6 +8052,7 @@ fn cli_post_exit_message_locals_alias_freq_and_stripped_rust_hint() {
         .expect("compile stripped rust binary");
     assert!(rustc_out.status.success());
     let hint_out = microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &stripped_bin.to_string_lossy(),
@@ -7972,6 +8080,7 @@ fn cli_post_exit_message_locals_alias_freq_and_stripped_rust_hint() {
         .expect("compile symbol-stripped rust binary");
     assert!(full_strip_rustc.status.success());
     let full_hint_out = microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &full_strip_bin.to_string_lossy(),
@@ -8021,6 +8130,7 @@ fn main() {
     );
     let views_src = scratch.path().join("repro_struct_views.rs");
     let views_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &views_bin.to_string_lossy(),
@@ -8042,6 +8152,7 @@ fn main() {
 
     // Pre-run PIE `address` note and unrelocated `*0xADDR` breakpoint hint.
     let pre_addr = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &views_bin.to_string_lossy(),
@@ -8057,6 +8168,7 @@ fn main() {
         .nth(1)
         .expect("hex offset after `main:`");
     let pie_bp = microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &views_bin.to_string_lossy(),
@@ -8109,6 +8221,7 @@ fn main() {
     );
     let avx_src = scratch.path().join("repro_ymm.rs");
     let ymm_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &avx_bin.to_string_lossy(),
@@ -8127,6 +8240,7 @@ fn main() {
     );
 
     let ymm_expr = microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &avx_bin.to_string_lossy(),
@@ -8182,6 +8296,7 @@ pub extern "C" fn _start() -> ! {
         ],
     );
     let nostd_out = assert_success(microscope(&[
+        "debug",
         "--batch",
         "--no-config",
         &nostd_bin.to_string_lossy(),
@@ -8230,12 +8345,12 @@ fn record_env_one_shot_report_and_wrapper_exec_hint() {
     let one_shot = microscope_command()
         .args([
             "record",
-            "-E",
+            "--env",
             "MICROSCOPE_UX_MODE=full",
             "--cpu",
             "0",
-            "--stack-bytes",
-            "2048",
+            "--set",
+            "record.stack-bytes=2048",
             "--event",
             "page-faults",
             "--report",
@@ -8301,8 +8416,8 @@ pub extern "C" fn _start() -> ! {
             "record",
             "--cpu",
             "0",
-            "--stack-bytes",
-            "2048",
+            "--set",
+            "record.stack-bytes=2048",
             "--event",
             "page-faults",
             "-o",
@@ -8323,7 +8438,7 @@ pub extern "C" fn _start() -> ! {
 }
 
 #[test]
-fn record_repeat_and_min_duration_aggregate_runs() {
+fn record_repeat_count_and_duration_aggregate_runs() {
     let scratch = support::ScratchDir::new("cli-record-repeat");
     let env_bin = compile_rust_fixture(&scratch, "ux_repeat_bench", UX_ENV_BENCH_SRC, &[]);
 
@@ -8331,12 +8446,12 @@ fn record_repeat_and_min_duration_aggregate_runs() {
     let single = microscope_command()
         .args([
             "record",
-            "-E",
+            "--env",
             "MICROSCOPE_UX_MODE=full",
             "--cpu",
             "0",
-            "--stack-bytes",
-            "2048",
+            "--set",
+            "record.stack-bytes=2048",
             "--event",
             "page-faults",
             "-o",
@@ -8357,12 +8472,12 @@ fn record_repeat_and_min_duration_aggregate_runs() {
     let repeat_run = microscope_command()
         .args([
             "record",
-            "-E",
+            "--env",
             "MICROSCOPE_UX_MODE=full",
             "--cpu",
             "0",
-            "--stack-bytes",
-            "2048",
+            "--set",
+            "record.stack-bytes=2048",
             "--event",
             "page-faults",
             "--repeat",
@@ -8397,13 +8512,13 @@ fn record_repeat_and_min_duration_aggregate_runs() {
             "record",
             "--cpu",
             "0",
-            "--stack-bytes",
-            "2048",
-            "--symbols",
+            "--set",
+            "record.stack-bytes=2048",
+            "--symbolize",
             "later",
             "--event",
             "page-faults",
-            "--min-duration",
+            "--repeat",
             "1s",
             "-o",
         ])
@@ -8411,10 +8526,10 @@ fn record_repeat_and_min_duration_aggregate_runs() {
         .args(["--", "/bin/true"])
         .stdin(Stdio::null())
         .output()
-        .expect("run --min-duration");
+        .expect("run --repeat 1s");
     assert!(min_dur.status.success());
     let runs: u32 = microscope::profiler::Profile::read(&min_dur_path)
-        .expect("read min-duration")
+        .expect("read the repeated profile")
         .profile
         .setting("runs")
         .and_then(|r| r.parse().ok())
@@ -8438,7 +8553,7 @@ fn record_quiet_rings_low_sample_guidance_and_multi_event_diff_hint() {
     assert!(low_run.status.success());
     let low_report = assert_success(microscope(&["report", &low_path.to_string_lossy()]));
     assert!(
-        low_report.contains("high variance") && low_report.contains("--min-duration"),
+        low_report.contains("high variance") && low_report.contains("--repeat 1s"),
         "{low_report}"
     );
 
@@ -8473,12 +8588,12 @@ fn record_quiet_rings_low_sample_guidance_and_multi_event_diff_hint() {
         let out = microscope_command()
             .args([
                 "record",
-                "-E",
+                "--env",
                 "MICROSCOPE_UX_MODE=full",
                 "--cpu",
                 "0",
-                "--stack-bytes",
-                "2048",
+                "--set",
+                "record.stack-bytes=2048",
                 "--event",
                 "cpu-clock,page-faults",
                 "-o",
@@ -8493,7 +8608,7 @@ fn record_quiet_rings_low_sample_guidance_and_multi_event_diff_hint() {
     }
     let diff_report = assert_success(microscope(&[
         "report",
-        "--top",
+        "--limit",
         "5",
         "--base",
         &multi_a.to_string_lossy(),

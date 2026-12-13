@@ -3,44 +3,157 @@ use std::path::PathBuf;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
-use crate::cli::DisassemblySyntax;
+use crate::cli::config::UserFile;
 use crate::cli::terminal::ColorChoice;
 use crate::{cli, dap};
 
-const COMMON_FORMS: &str = "\
-Common forms:
-  microscope record -o out.usprof -- PROGRAM [ARGS...]
-  microscope report out.usprof
-  microscope EXECUTABLE [-- ARGS...]
-  microscope --attach PID|NAME [EXECUTABLE]
-  microscope --core CORE [EXECUTABLE]
-  microscope --launch NAME              a launch configuration of the project
+const EXIT_CODES: &str = "\
+Exit codes:
+  0  success
+  1  the command failed
+  2  the command line was wrong
+  3  a query found nothing, or no agent is running
+  128+N  the debugged program died from signal N
 
-Use `microscope --help` for every option, and `microscope config` for settings.";
+Use `microscope help COMMAND` for a command, and `microscope help --json` for
+every command and option as JSON.";
+
+/// The tools by the job they do, in the order `microscope --help` lists them.
+pub const GROUPS: &[(&str, &[&str])] = &[
+    ("Debug", &["debug", "dap", "web", "views"]),
+    ("Profile", &["record", "report", "symbolize", "profiles"]),
+    (
+        "Telemetry",
+        &["run", "logs", "traces", "metrics", "sql", "schema"],
+    ),
+    ("Cloud", &["auth", "upload", "agent"]),
+    ("Setup", &["config", "help"]),
+];
 
 #[derive(Parser)]
-#[expect(clippy::struct_excessive_bools, reason = "each is a flag")]
 #[command(
+    name = "microscope",
     version,
-    about = "Debug Linux x86-64 programs, processes, and core dumps",
-    after_help = COMMON_FORMS,
-    subcommand_help_heading = "Tools",
-    subcommand_value_name = "TOOL",
-    subcommand_negates_reqs = true,
-    args_conflicts_with_subcommands = true
+    about = "Debug, profile, and query the telemetry of Linux x86-64 programs",
+    after_help = EXIT_CODES,
+    subcommand_value_name = "COMMAND",
+    disable_help_subcommand = true
 )]
 pub struct Args {
-    /// Native executable to launch.
+    /// Color the output: auto, always, or never.
+    #[arg(
+        long,
+        value_enum,
+        global = true,
+        value_name = "WHEN",
+        hide_possible_values = true
+    )]
+    pub color: Option<ColorChoice>,
+
+    #[command(subcommand)]
+    pub tool: Tool,
+}
+
+#[derive(Subcommand)]
+pub enum Tool {
+    /// Debug a program, a running process, or a core dump.
+    Debug(Box<DebugArgs>),
+
+    /// Serve the Debug Adapter Protocol to an editor.
+    #[command(version)]
+    Dap(dap::DapArgs),
+
+    /// Open the web UI to debug a program, explore profiles, or query a local run.
+    Web(crate::web::WebArgs),
+
+    /// Check and explain how views present program types.
+    Views(ViewsArgs),
+
+    /// Record where a program spends its time, from outside it.
+    Record(Box<cli::profile::RecordArgs>),
+
+    /// Summarize a recorded profile.
+    Report(Box<cli::profile::ReportArgs>),
+
+    /// Give a profile recorded with `--symbolize later` its source lines.
+    Symbolize(cli::profile::SymbolizeArgs),
+
+    /// Query the fleet's recorded profiles on a Microscope server.
+    Profiles(cli::query::ProfilesArgs),
+
+    /// Run a program and capture its logs, metrics, traces, and profile.
+    Run(crate::telemetry_cli::run_local::RunArgs),
+
+    /// Query or follow logs and events.
+    Logs(crate::telemetry_cli::commands::LogsArgs),
+
+    /// Find slow or failing spans, or show one whole trace.
+    Traces(crate::telemetry_cli::commands::TracesArgs),
+
+    /// List metric series, or show one metric's values and rates.
+    Metrics(crate::telemetry_cli::commands::MetricsArgs),
+
+    /// Run a Microscope SQL query.
+    Sql(crate::telemetry_cli::commands::SqlArgs),
+
+    /// Print the SQL tables, columns, and functions.
+    Schema(crate::telemetry_cli::commands::SchemaArgs),
+
+    /// Sign in to a Microscope server, sign out, or show the account.
+    Auth(cli::auth::AuthArgs),
+
+    /// Upload profiles or debug symbols to a Microscope server.
+    Upload(cli::upload::UploadArgs),
+
+    /// Run the agent that registers this host with a Microscope server.
+    Agent(microscope_agent::AgentArgs),
+
+    /// Show, check, and create settings files, and trust projects.
+    Config(ConfigArgs),
+
+    /// Show a command's help, or every command and option as JSON.
+    Help(HelpArgs),
+}
+
+impl Tool {
+    /// Whether the command was told to leave the image cache alone.
+    pub const fn no_cache(&self) -> bool {
+        match self {
+            Self::Debug(debug) => debug.cache.no_cache,
+            Self::Dap(dap) => dap.cache.no_cache,
+            Self::Web(web) => web.cache.no_cache,
+            Self::Views(views) => views.cache.no_cache,
+            Self::Record(record) => record.cache.no_cache,
+            Self::Report(report) => report.cache.no_cache,
+            Self::Symbolize(symbolize) => symbolize.cache.no_cache,
+            _ => false,
+        }
+    }
+}
+
+const DEBUG_EXAMPLES: &str = "\
+Examples:
+  microscope debug ./server -- --port 8080
+  microscope debug --attach 1234
+  microscope debug --core core.1234
+  microscope debug --batch -e 'break main' -e run -e backtrace ./server
+  microscope debug --batch --json -e run -e 'print config' ./server";
+
+/// Debugs a program, a running process, or a core dump, from a prompt or a
+/// list of commands.
+#[derive(clap::Args)]
+#[command(after_help = DEBUG_EXAMPLES)]
+#[expect(clippy::struct_excessive_bools, reason = "each is a flag")]
+pub struct DebugArgs {
+    /// Native program to launch.
     ///
-    /// With --attach or --core, the executable is normally discovered but
+    /// With --attach or --core, the program is normally discovered but
     /// can be supplied when automatic discovery is unavailable.
-    #[arg(value_name = "EXECUTABLE", help_heading = "Target")]
+    #[arg(value_name = "PROGRAM", help_heading = "Target")]
     pub executable: Option<PathBuf>,
 
     /// Attach to a running process, by its id or by its name, which must
     /// name exactly one process.
-    ///
-    /// The executable is discovered through /proc by default.
     #[arg(
         short = 'p',
         long,
@@ -52,20 +165,9 @@ pub struct Args {
 
     /// Inspect a core dump.
     ///
-    /// The executable recorded in the dump is used by default.
+    /// The program recorded in the dump is used by default.
     #[arg(long, value_name = "CORE", help_heading = "Target")]
     pub core: Option<PathBuf>,
-
-    /// Which processes the program starts are debugged too, over [follow]:
-    /// `auto`, `all`, or `none`, or a program to debug by file name, as
-    /// `node` or 'py*'. May be repeated.
-    #[arg(
-        long = "follow",
-        value_name = "MODE|PROGRAM",
-        conflicts_with = "core",
-        help_heading = "Target"
-    )]
-    pub follow: Vec<String>,
 
     /// Start the project's launch configuration NAME, from its
     /// .microscope/config.toml. A project with one starts it by default.
@@ -78,45 +180,48 @@ pub struct Args {
     )]
     pub launch: Option<String>,
 
-    /// Execute commands from a file. May be repeated.
+    /// Which processes the program starts are debugged too, over [follow]:
+    /// `auto`, `all`, or `none`, or a program to debug by file name, as
+    /// `node` or 'py*'. May be repeated.
     #[arg(
-        short = 'c',
-        long = "command",
-        value_name = "FILE",
-        help_heading = "Startup"
+        long = "follow",
+        value_name = "MODE|PROGRAM",
+        conflicts_with = "core",
+        hide_short_help = true,
+        help_heading = "Target"
     )]
-    pub command_files: Vec<PathBuf>,
+    pub follow: Vec<String>,
 
-    /// Execute one command. May be repeated.
+    /// Run one debugger command. May be repeated.
     #[arg(
         short = 'e',
         long = "eval",
         value_name = "COMMAND",
-        help_heading = "Startup"
+        help_heading = "Commands"
     )]
     pub commands: Vec<String>,
 
-    /// Execute commands without starting the interactive REPL.
-    #[arg(long, help_heading = "Startup")]
+    /// Run the debugger commands in FILE, one per line. May be repeated.
+    #[arg(
+        short = 's',
+        long = "script",
+        value_name = "FILE",
+        help_heading = "Commands"
+    )]
+    pub command_files: Vec<PathBuf>,
+
+    /// Run the commands and exit, without a prompt. Stops at the first
+    /// command that fails.
+    #[arg(long, help_heading = "Commands")]
     pub batch: bool,
 
-    /// Read FILE instead of the user's settings file.
-    #[arg(
-        long,
-        value_name = "FILE",
-        hide_short_help = true,
-        help_heading = "Settings"
-    )]
-    pub config: Option<PathBuf>,
+    /// With --batch, print each command as one line of JSON: its text,
+    /// whether it worked, and what it printed.
+    #[arg(long, requires = "batch", help_heading = "Commands")]
+    pub json: bool,
 
-    /// Read no settings files, neither the user's nor the project's.
-    #[arg(
-        long,
-        conflicts_with = "config",
-        hide_short_help = true,
-        help_heading = "Settings"
-    )]
-    pub no_config: bool,
+    #[command(flatten)]
+    pub settings: SettingsArgs,
 
     /// Use the project's startup commands, aliases, and launch
     /// configurations in this session without being asked.
@@ -158,37 +263,18 @@ pub struct Args {
     /// program built elsewhere. May be repeated; earlier rules are tried first.
     #[arg(
         long,
-        num_args = 2,
-        value_names = ["FROM", "TO"],
+        value_name = "FROM=TO",
+        value_parser = parse_source_map,
         hide_short_help = true,
         help_heading = "Debug information"
     )]
-    pub source_map: Vec<PathBuf>,
+    pub source_map: Vec<(PathBuf, PathBuf)>,
 
-    /// Search DIR for the separate debug files of modules stripped of their
-    /// debug information, before the system's directories. May be repeated.
-    #[arg(
-        long = "debug-directory",
-        value_name = "DIR",
-        hide_short_help = true,
-        help_heading = "Debug information"
-    )]
-    pub debug_directories: Vec<PathBuf>,
+    #[command(flatten)]
+    pub debug_files: DebugFileArgs,
 
-    /// Download debug files no directory holds from the debuginfod servers
-    /// `DEBUGINFOD_URLS` lists.
-    #[arg(long, hide_short_help = true, help_heading = "Debug information")]
-    pub debuginfod: bool,
-
-    /// Read debug information afresh, neither reading nor writing the image
-    /// cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
-    #[arg(
-        long,
-        global = true,
-        hide_short_help = true,
-        help_heading = "Debug information"
-    )]
-    pub no_cache: bool,
+    #[command(flatten)]
+    pub cache: CacheArgs,
 
     /// Present values with the views in FILE, ahead of the project's, the
     /// user's, the program's own, and the built-in ones. May be repeated;
@@ -222,107 +308,94 @@ pub struct Args {
     )]
     pub environment: Vec<(OsString, OsString)>,
 
-    /// Arguments passed to the launched program.
+    /// Arguments passed to the launched program. With no PROGRAM and no
+    /// launch configuration, the first is the program, as `record` and
+    /// `run` take it.
     #[arg(
         last = true,
         value_name = "ARGS",
         conflicts_with_all = ["attach", "core"],
-        hide_short_help = true,
         help_heading = "Launch environment"
     )]
     pub arguments: Vec<OsString>,
+}
 
-    /// Control colored terminal output, over [ui] color.
-    #[arg(long, value_enum, hide_short_help = true, help_heading = "Display")]
-    pub color: Option<ColorChoice>,
-
-    /// The assembly syntax `disassemble` renders, over [disassembly] syntax.
-    #[arg(long, value_enum, hide_short_help = true, help_heading = "Display")]
-    pub disassembly_syntax: Option<DisassemblySyntax>,
-
-    /// Write where the session's time and memory went to FILE: JSON with a
-    /// summary, totals per phase, and Chrome trace events, which
-    /// ui.perfetto.dev opens.
+/// Which settings files a command reads, and what the command line sets
+/// over them. Shared by every command that reads settings.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct SettingsArgs {
+    /// Read FILE instead of the user's settings file.
     #[arg(
         long,
         value_name = "FILE",
+        global = true,
         hide_short_help = true,
-        help_heading = "Diagnostics"
+        help_heading = "Settings"
     )]
-    pub timings: Option<PathBuf>,
+    pub config: Option<PathBuf>,
 
-    #[command(subcommand)]
-    pub tool: Option<Tool>,
+    /// Read no settings files, neither the user's nor the project's.
+    #[arg(
+        long,
+        global = true,
+        conflicts_with = "config",
+        hide_short_help = true,
+        help_heading = "Settings"
+    )]
+    pub no_config: bool,
+
+    /// Set a setting for this run, over the settings files, as
+    /// `--set disassembly.syntax=att`. May be repeated. `microscope config
+    /// show` lists the settings in effect.
+    #[arg(
+        long = "set",
+        value_name = "KEY=VALUE",
+        global = true,
+        value_parser = cli::config::parse_override,
+        help_heading = "Settings"
+    )]
+    pub set: Vec<cli::config::Override>,
 }
 
-#[derive(Subcommand)]
-pub enum Tool {
-    /// Serve the Debug Adapter Protocol to an editor.
-    #[command(version)]
-    Dap(dap::DapArgs),
+impl SettingsArgs {
+    pub fn user_file(&self) -> UserFile {
+        UserFile::choose(self.no_config, self.config.as_deref())
+    }
+}
 
-    /// Check and explain how views present program types.
-    Views(ViewsArgs),
+/// Where separate debug files come from. Shared by every command that
+/// finds them.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct DebugFileArgs {
+    /// Search DIR for the separate debug files of modules stripped of their
+    /// debug information, before the system's directories. May be repeated.
+    #[arg(
+        long = "debug-dir",
+        value_name = "DIR",
+        hide_short_help = true,
+        help_heading = "Debug information"
+    )]
+    pub debug_directories: Vec<PathBuf>,
 
-    /// Show, check, and create settings files, and trust projects.
-    Config(ConfigArgs),
+    /// Download debug files no directory holds from the debuginfod servers
+    /// `DEBUGINFOD_URLS` lists, sending them the modules' build ids.
+    #[arg(long, hide_short_help = true, help_heading = "Debug information")]
+    pub debuginfod: bool,
+}
 
-    /// Record where a program spends its time, from outside it.
-    Record(Box<cli::profile::RecordArgs>),
-
-    /// Summarize a recorded profile.
-    Report(cli::profile::ReportArgs),
-
-    /// Give a profile recorded with `--symbols later` its source lines.
-    Symbolize(cli::profile::SymbolizeArgs),
-
-    /// Upload debug symbols to a Microscope server.
-    Symbols(cli::symbols::SymbolsArgs),
-
-    /// Upload a recorded capture (.usprof) and get a shareable session link.
-    Upload(cli::upload::UploadArgs),
-
-    /// Query recorded fleet profiling data from a Microscope server.
-    Query(cli::query::QueryArgs),
-
-    /// Sign in to a Microscope server for debuginfod and uploads.
-    Login(cli::auth::LoginArgs),
-
-    /// Sign out and remove stored Microscope credentials.
-    Logout(cli::auth::LogoutArgs),
-
-    /// Show the currently signed-in Microscope account.
-    Whoami,
-
-    /// Register this host with a Microscope server.
-    Agent(microscope_agent::AgentArgs),
-
-    /// Open the web UI to debug a program, explore captures or query a local run.
-    Web(crate::web::WebArgs),
-
-    /// Run a program (or collect from this host) with automatic OTLP, `StatsD`, Prometheus, and log capture.
-    Run(crate::telemetry_cli::run_local::RunArgs),
-
-    /// Run a Microscope SQL query against a local run or remote server.
-    Sql(crate::telemetry_cli::commands::SqlArgs),
-
-    /// Query or follow structured logs.
-    Logs(crate::telemetry_cli::commands::LogsArgs),
-
-    /// Query slow or failing trace spans.
-    Traces(crate::telemetry_cli::commands::TracesArgs),
-
-    /// Show a full distributed trace: span tree, logs, and correlated profile samples.
-    Trace(crate::telemetry_cli::commands::TraceArgs),
-
-    /// List metric series or inspect metric values and rates.
-    Metrics(crate::telemetry_cli::commands::MetricsArgs),
-
-    /// Query system, kernel, process-lifecycle, and Kubernetes events.
-    Events(crate::telemetry_cli::commands::EventsArgs),
-
-    /// Print Microscope SQL tables, columns, functions, catalog examples, and live attributes.
-    Schema(crate::telemetry_cli::commands::SchemaArgs),
+/// The image cache switch. Shared by every command that reads debug
+/// information.
+#[derive(clap::Args, Clone, Copy, Debug, Default)]
+pub struct CacheArgs {
+    /// Read debug information afresh, neither reading nor writing the image
+    /// cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+    #[arg(
+        long,
+        global = true,
+        hide_short_help = true,
+        help_heading = "Debug information"
+    )]
+    pub no_cache: bool,
 }
 
 pub fn parse_environment_variable(text: &str) -> std::result::Result<(OsString, OsString), String> {
@@ -332,10 +405,27 @@ pub fn parse_environment_variable(text: &str) -> std::result::Result<(OsString, 
     }
 }
 
+fn parse_source_map(text: &str) -> std::result::Result<(PathBuf, PathBuf), String> {
+    match text.split_once('=') {
+        Some((from, to)) if !from.is_empty() && !to.is_empty() => Ok((from.into(), to.into())),
+        _ => Err(format!("expected FROM=TO, found '{text}'")),
+    }
+}
+
+const VIEWS_EXAMPLES: &str = "\
+Examples:
+  microscope views check ./server
+  microscope views explain ./server 'std::vector<int>'
+  microscope views replay tree.runs";
+
 /// Checks which views present a program's types, from its debug
 /// information alone.
 #[derive(clap::Args)]
+#[command(after_help = VIEWS_EXAMPLES)]
 pub struct ViewsArgs {
+    #[command(flatten)]
+    pub cache: CacheArgs,
+
     #[command(subcommand)]
     pub command: ViewsCommand,
 }
@@ -346,6 +436,7 @@ pub enum ViewsCommand {
     /// pattern names, and the loaded views that present no type. Fails
     /// when a view file, or a view loaded for the session or carried by
     /// the program, cannot be used.
+    #[command(after_help = "Example:\n  microscope views check ./server --views team.views")]
     Check {
         /// The program whose types to check.
         program: PathBuf,
@@ -357,6 +448,7 @@ pub enum ViewsCommand {
 
     /// Explain which view presents a type of the program, and why each
     /// view tried before it did not bind.
+    #[command(after_help = "Example:\n  microscope views explain ./server 'std::vector<int>'")]
     Explain {
         /// The program that defines the type.
         program: PathBuf,
@@ -370,8 +462,9 @@ pub enum ViewsCommand {
         views: Vec<PathBuf>,
     },
 
-    /// Replay kernel runs that `views record` recorded, with no program.
-    /// Fails unless every run does again what it did.
+    /// Replay the kernel runs that the debugger's `views record` wrote, with
+    /// no program. Fails unless every run does again what it did.
+    #[command(after_help = "Example:\n  microscope views replay tree.runs --kernel preorder.wasm")]
     Replay {
         /// The recorded runs.
         recording: PathBuf,
@@ -383,12 +476,19 @@ pub enum ViewsCommand {
     },
 }
 
+const CONFIG_EXAMPLES: &str = "\
+Examples:
+  microscope config show
+  microscope config show --set disassembly.syntax=att
+  microscope config init
+  microscope config trust";
+
 /// Shows, checks, and creates settings files, and trusts projects.
 #[derive(clap::Args)]
+#[command(after_help = CONFIG_EXAMPLES)]
 pub struct ConfigArgs {
-    /// Read FILE instead of the user's settings file.
-    #[arg(long, value_name = "FILE", global = true)]
-    pub config: Option<PathBuf>,
+    #[command(flatten)]
+    pub settings: SettingsArgs,
 
     #[command(subcommand)]
     pub command: ConfigCommand,
@@ -401,7 +501,12 @@ pub enum ConfigCommand {
     Path,
 
     /// Print every setting in effect and where it comes from.
-    Show,
+    #[command(after_help = "Example:\n  microscope config show --json")]
+    Show {
+        /// Print the settings as JSON, each with its value and origin.
+        #[arg(long)]
+        json: bool,
+    },
 
     /// Check every settings file, failing at the first error, as for a
     /// project's CI.
@@ -422,28 +527,69 @@ pub enum ConfigCommand {
     Trusted,
 }
 
-pub fn parse_args() -> Args {
-    let mut arguments = normalize_global_flags(std::env::args_os().collect::<Vec<_>>());
+const HELP_EXAMPLES: &str = "\
+Examples:
+  microscope help record
+  microscope help auth login
+  microscope help --json
+  microscope help record --json";
 
-    if arguments.len() == 1 && !project_launches() {
+/// Shows a command's help, or the command line as data.
+#[derive(clap::Args)]
+#[command(after_help = HELP_EXAMPLES)]
+pub struct HelpArgs {
+    /// The command to describe, as `record` or `auth login`; every
+    /// command when none is given.
+    #[arg(value_name = "COMMAND")]
+    pub command: Vec<String>,
+
+    /// Print the command, its options, and its subcommands as JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+pub fn command(color: clap::ColorChoice) -> clap::Command {
+    let command = cli::help::configure(Args::command(), color);
+    let template = cli::help::root_template(&command, GROUPS);
+    command.help_template(template)
+}
+
+pub fn parse_args() -> Args {
+    let mut arguments = std::env::args_os().collect::<Vec<_>>();
+    if arguments.len() == 1 {
         arguments.push("-h".into());
     }
 
     let color = cli::help::color_choice(&arguments);
-    let command = cli::help::configure(Args::command(), color);
-    let matches = match command.try_get_matches_from(&arguments) {
+
+    let mut command = command(color);
+    let matches = match command.try_get_matches_from_mut(&arguments) {
         Ok(matches) => matches,
         Err(error) => {
+            use clap::error::ErrorKind;
+
             let hint = matches!(
                 error.kind(),
-                clap::error::ErrorKind::UnknownArgument | clap::error::ErrorKind::InvalidSubcommand
+                ErrorKind::UnknownArgument | ErrorKind::InvalidSubcommand
             )
             .then(|| unknown_tool_hint(&arguments))
             .flatten();
-            let _ = error.print();
-            if let Some(hint) = hint {
-                eprintln!("{hint}");
+
+            match (error.kind(), hint) {
+                // Our hint knows the old and foreign names, so it stands in
+                // for clap's guess by spelling.
+                (ErrorKind::InvalidSubcommand, Some((word, hint))) => {
+                    let message = format!("unrecognized subcommand '{word}'\n\n  {hint}");
+                    let _ = command.error(ErrorKind::InvalidSubcommand, message).print();
+                }
+                (_, hint) => {
+                    let _ = error.print();
+                    if let Some((_, hint)) = hint {
+                        eprintln!("{hint}");
+                    }
+                }
             }
+
             std::process::exit(error.exit_code());
         }
     };
@@ -471,7 +617,24 @@ const REPORT_ALIASES: &[&str] = &[
     "analyse",
 ];
 
-const RECORD_ALIASES: &[&str] = &["profile", "prof", "capture", "trace", "sample", "rec"];
+const RECORD_ALIASES: &[&str] = &["profile", "prof", "capture", "sample", "rec", "perf"];
+
+/// What a word that names a command elsewhere is called here.
+pub const RENAMED: &[(&str, &str)] = &[
+    ("login", "auth login"),
+    ("logout", "auth logout"),
+    ("whoami", "auth status"),
+    ("trace", "traces"),
+    ("events", "logs --event any"),
+    ("query", "profiles"),
+    ("symbols", "upload"),
+    ("attach", "debug --attach"),
+    ("core", "debug --core"),
+    ("gdb", "debug"),
+    ("lldb", "debug"),
+    ("exec", "run"),
+    ("strace", "record --syscalls calls --print-syscalls"),
+];
 
 fn is_profile_path(arg: &str) -> bool {
     std::path::Path::new(arg)
@@ -498,9 +661,34 @@ fn quote_arg(arg: &str) -> String {
     }
 }
 
+/// Whether `flag` is an option of `debug` and not one of the root's.
+fn is_debug_option(flag: &str) -> bool {
+    let root = Args::command();
+    let Some(debug) = root.find_subcommand("debug") else {
+        return false;
+    };
+
+    let name = flag.split('=').next().unwrap_or(flag);
+    let named = |command: &clap::Command| {
+        command.get_arguments().any(|argument| {
+            argument
+                .get_long()
+                .is_some_and(|long| name.strip_prefix("--") == Some(long))
+                || argument.get_short().is_some_and(|short| {
+                    name.strip_prefix('-')
+                        .is_some_and(|rest| rest.chars().eq([short]))
+                })
+        })
+    };
+
+    named(debug) && !named(&root) && !matches!(name, "-h" | "--help" | "-V" | "--version")
+}
+
 fn suggest_tool(word: &str, has_profile: bool, tools: &[String]) -> Option<String> {
     let lower = word.to_ascii_lowercase();
-    if REPORT_ALIASES.contains(&lower.as_str()) || has_profile {
+    if let Some((_, renamed)) = RENAMED.iter().find(|(old, _)| *old == lower) {
+        Some((*renamed).to_owned())
+    } else if REPORT_ALIASES.contains(&lower.as_str()) || has_profile {
         Some("report".to_owned())
     } else if RECORD_ALIASES.contains(&lower.as_str()) {
         Some("record".to_owned())
@@ -510,45 +698,6 @@ fn suggest_tool(word: &str, has_profile: bool, tools: &[String]) -> Option<Strin
             .next()
             .map(str::to_owned)
     }
-}
-
-/// Suggests a subcommand when the user passed a bare word (e.g. `microscope hotspots`)
-/// that clap parsed as `EXECUTABLE` and that does not exist on disk.
-pub fn tool_hint_for_missing_program(program: &std::path::Path) -> Option<String> {
-    if program.exists() || program.components().count() != 1 {
-        return None;
-    }
-    let word = program.to_str()?;
-    let tools = subcommand_names();
-    if tools.iter().any(|tool| tool == word) {
-        return None;
-    }
-    let suggested = suggest_tool(word, is_profile_path(word), &tools)?;
-    Some(format!(
-        "did you mean 'microscope {suggested}'? (profiling tools: record, report, symbolize)"
-    ))
-}
-
-/// Moves leading global flags (currently `--no-cache`) past a recognized
-/// subcommand so clap's `args_conflicts_with_subcommands` does not treat the
-/// subcommand name as `[EXECUTABLE]`.
-fn normalize_global_flags(mut arguments: Vec<OsString>) -> Vec<OsString> {
-    let mut idx = 1;
-    while arguments.get(idx).is_some_and(|arg| arg == "--no-cache") {
-        idx += 1;
-    }
-    if idx == 1 {
-        return arguments;
-    }
-    let Some(candidate) = arguments.get(idx).and_then(|arg| arg.to_str()) else {
-        return arguments;
-    };
-    let tools = subcommand_names();
-    if tools.iter().any(|tool| tool == candidate) {
-        let subcommand = arguments.remove(idx);
-        arguments.insert(1, subcommand);
-    }
-    arguments
 }
 
 fn format_suggested_tail(suggested: &str, args: &[String]) -> String {
@@ -570,57 +719,69 @@ fn format_suggested_tail(suggested: &str, args: &[String]) -> String {
     parts.join(" ")
 }
 
-fn unknown_tool_hint(arguments: &[OsString]) -> Option<String> {
-    let mut rest: Vec<String> = arguments
+/// Suggests the command a mistyped command line most likely meant: a
+/// program or a profile given with no command, a command's old or foreign
+/// name, or a typo.
+fn unknown_tool_hint(arguments: &[OsString]) -> Option<(String, String)> {
+    let rest: Vec<String> = arguments
         .iter()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
-    while rest.first().is_some_and(|arg| arg == "--no-cache") {
-        rest.remove(0);
-    }
-    let first = rest.first()?;
+    let first = rest.iter().find(|arg| !arg.starts_with('-'))?;
+    let position = rest.iter().position(|arg| arg == first)?;
+    let tail = rest.get(position + 1..).unwrap_or_default();
 
-    if first.starts_with('-') {
-        let profile = rest.iter().find(|arg| is_profile_path(arg))?;
-        return Some(format!(
-            "tip: did you mean 'microscope report {}'?\n     profiling tools: record, report, symbolize",
-            quote_arg(profile)
+    // A command line that opens with one of the debugger's options is the
+    // debugger's, from when it was the root command.
+    if rest.first().is_some_and(|flag| is_debug_option(flag)) {
+        let line = rest.iter().map(|arg| quote_arg(arg)).collect::<Vec<_>>();
+        return Some((
+            rest.first().cloned().unwrap_or_default(),
+            format!("tip: did you mean 'microscope debug {}'?", line.join(" ")),
         ));
     }
 
     let tools = subcommand_names();
-    if tools.iter().any(|tool| tool == first) || std::path::Path::new(first).exists() {
+    if tools.iter().any(|tool| tool == first) {
         return None;
     }
 
-    let has_profile = rest.iter().skip(1).any(|arg| is_profile_path(arg));
+    let whole = |command: &str, tail: &[String]| {
+        let tail = format_suggested_tail(command, tail);
+        let space = if tail.is_empty() { "" } else { " " };
+        format!("tip: did you mean 'microscope {command}{space}{tail}'?")
+    };
+
+    let hinted = |hint: String| Some((first.clone(), hint));
+
+    if is_profile_path(first) {
+        return hinted(whole("report", rest.get(position..).unwrap_or_default()));
+    }
+
+    if std::path::Path::new(first).exists() || first.contains('/') {
+        let mut command = vec![first.clone()];
+        if !tail.is_empty() {
+            command.push("--".to_owned());
+            command.extend(tail.iter().filter(|arg| *arg != "--").cloned());
+        }
+        return hinted(whole("debug", &command));
+    }
+
+    let has_profile = tail.iter().any(|arg| is_profile_path(arg));
     let suggested = suggest_tool(first, has_profile, &tools)?;
 
-    let tail = rest
-        .get(1..)
-        .map(|slice| format_suggested_tail(&suggested, slice))
-        .unwrap_or_default();
-    let suffix = if tail.is_empty() {
-        String::new()
+    // `symbols upload` is `upload`: the old subcommand is not said twice.
+    let repeated = tail
+        .first()
+        .is_some_and(|next| suggested.split(' ').next_back() == Some(next.as_str()));
+    let tail = if repeated {
+        tail.get(1..).unwrap_or_default()
     } else {
-        format!(" {tail}")
+        tail
     };
 
-    Some(format!(
-        "tip: did you mean 'microscope {suggested}{suffix}'?\n     profiling tools: record, report, symbolize"
-    ))
-}
-
-fn project_launches() -> bool {
-    let Ok(start) = std::env::current_dir() else {
-        return false;
-    };
-
-    let user = cli::config::UserFile::choose(false, None);
-    cli::config::Files::read(&start, &user)
-        .and_then(|files| files.settings(true))
-        .is_ok_and(|settings| !settings.config.launch.is_empty())
+    hinted(whole(&suggested, tail))
 }
 
 #[cfg(test)]
@@ -631,142 +792,141 @@ mod tests {
         args.iter().map(OsString::from).collect()
     }
 
-    #[test]
-    fn unknown_tool_hints_suggest_report_and_record() {
-        let hint = unknown_tool_hint(&os(&["microscope", "hotspots", "foo.usprof"]))
-            .expect("hint for hotspots");
-        assert!(
-            hint.contains("did you mean 'microscope report foo.usprof'?"),
-            "{hint}"
-        );
-
-        let hint =
-            unknown_tool_hint(&os(&["microscope", "-i", "foo.usprof"])).expect("hint for -i");
-        assert!(
-            hint.contains("did you mean 'microscope report foo.usprof'?"),
-            "{hint}"
-        );
-
-        let hint =
-            unknown_tool_hint(&os(&["microscope", "reprt", "foo.usprof"])).expect("hint for typo");
-        assert!(
-            hint.contains("did you mean 'microscope report foo.usprof'?"),
-            "{hint}"
-        );
-
-        let hint = unknown_tool_hint(&os(&["microscope", "profile", "--", "./app"]))
-            .expect("hint for profile");
-        assert!(
-            hint.contains("did you mean 'microscope record -- ./app'?"),
-            "{hint}"
-        );
-
-        let hint = unknown_tool_hint(&os(&["microscope", "hotspots", "my file.usprof"]))
-            .expect("quoted hint");
-        assert!(
-            hint.contains("did you mean 'microscope report 'my file.usprof''?"),
-            "{hint}"
-        );
-
-        let hint = unknown_tool_hint(&os(&[
-            "microscope",
-            "diff",
-            "before.usprof",
-            "after.usprof",
-        ]))
-        .expect("hint for diff");
-        assert!(
-            hint.contains("did you mean 'microscope report --base before.usprof after.usprof'?"),
-            "{hint}"
-        );
-
-        let hint = unknown_tool_hint(&os(&[
-            "microscope",
-            "compare",
-            "before.usprof",
-            "after.usprof",
-            "--limit",
-            "10",
-        ]))
-        .expect("hint for compare");
-        assert!(
-            hint.contains(
-                "did you mean 'microscope report --base before.usprof after.usprof --limit 10'?"
-            ),
-            "{hint}"
-        );
-
-        let hint = unknown_tool_hint(&os(&[
-            "microscope",
-            "--no-cache",
-            "diff",
-            "before.usprof",
-            "after.usprof",
-        ]))
-        .expect("hint for --no-cache diff");
-        assert!(
-            hint.contains("did you mean 'microscope report --base before.usprof after.usprof'?"),
-            "{hint}"
-        );
-
-        assert!(unknown_tool_hint(&os(&["microscope", "report", "--bad-flag"])).is_none());
-        assert!(unknown_tool_hint(&os(&["microscope", "--bogus", "./app"])).is_none());
-        assert!(unknown_tool_hint(&os(&["microscope", "myprog", "arg"])).is_none());
-
-        let bare = tool_hint_for_missing_program(std::path::Path::new("hotspots"))
-            .expect("hint for bare hotspots");
-        assert!(bare.contains("did you mean 'microscope report'?"), "{bare}");
-        assert!(tool_hint_for_missing_program(std::path::Path::new("./hotspots")).is_none());
+    fn hint(args: &[&str]) -> String {
+        unknown_tool_hint(&os(args))
+            .map(|(_, hint)| hint)
+            .unwrap_or_default()
     }
 
     #[test]
-    fn no_cache_before_subcommand_parses_subcommand_not_executable() {
-        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
-            "microscope",
-            "--no-cache",
-            "record",
-            "--cpu",
-            "2",
-            "-o",
-            "out.usprof",
-            "--",
-            "/bin/true",
-        ])))
-        .expect("parse --no-cache record");
-        assert!(parsed.no_cache);
-        assert!(matches!(parsed.tool, Some(Tool::Record(_))));
+    fn unknown_words_suggest_the_command_meant() {
+        assert_eq!(
+            hint(&["microscope", "hotspots", "foo.usprof"]),
+            "tip: did you mean 'microscope report foo.usprof'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "reprt", "foo.usprof"]),
+            "tip: did you mean 'microscope report foo.usprof'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "foo.usprof", "--tree"]),
+            "tip: did you mean 'microscope report foo.usprof --tree'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "profile", "--", "./app"]),
+            "tip: did you mean 'microscope record -- ./app'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "hotspots", "my file.usprof"]),
+            "tip: did you mean 'microscope report 'my file.usprof''?"
+        );
+        assert_eq!(
+            hint(&["microscope", "diff", "before.usprof", "after.usprof"]),
+            "tip: did you mean 'microscope report --base before.usprof after.usprof'?"
+        );
+        assert_eq!(
+            hint(&[
+                "microscope",
+                "compare",
+                "before.usprof",
+                "after.usprof",
+                "--limit",
+                "10"
+            ]),
+            "tip: did you mean 'microscope report --base before.usprof after.usprof --limit 10'?"
+        );
+    }
 
-        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
-            "microscope",
-            "--no-cache",
-            "report",
-            "out.usprof",
-            "--limit",
-            "5",
-        ])))
-        .expect("parse --no-cache report");
-        assert!(parsed.no_cache);
-        assert!(matches!(parsed.tool, Some(Tool::Report(_))));
+    #[test]
+    fn a_program_given_with_no_command_suggests_debug() {
+        assert_eq!(
+            hint(&["microscope", "./app"]),
+            "tip: did you mean 'microscope debug ./app'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "./app", "--", "--port", "80"]),
+            "tip: did you mean 'microscope debug ./app -- --port 80'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "--batch", "./app"]),
+            "tip: did you mean 'microscope debug --batch ./app'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "--batch", "-e", "run", "./app"]),
+            "tip: did you mean 'microscope debug --batch -e run ./app'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "-p", "1234"]),
+            "tip: did you mean 'microscope debug -p 1234'?"
+        );
+    }
 
-        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
-            "microscope",
-            "--no-cache",
-            "./myprog",
-        ])))
-        .expect("parse --no-cache executable");
-        assert!(parsed.no_cache);
-        assert!(parsed.tool.is_none());
-        assert_eq!(parsed.executable, Some(PathBuf::from("./myprog")));
+    #[test]
+    fn renamed_commands_suggest_their_new_names() {
+        assert_eq!(
+            hint(&["microscope", "whoami"]),
+            "tip: did you mean 'microscope auth status'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "trace", "4bf92f3577b34da6a3ce929d0e0e4736"]),
+            "tip: did you mean 'microscope traces 4bf92f3577b34da6a3ce929d0e0e4736'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "query", "flame"]),
+            "tip: did you mean 'microscope profiles flame'?"
+        );
+        assert_eq!(
+            hint(&["microscope", "symbols", "upload", "./server"]),
+            "tip: did you mean 'microscope upload ./server'?"
+        );
+    }
 
-        let parsed = Args::try_parse_from(normalize_global_flags(os(&[
-            "microscope",
-            "--attach",
-            "1234",
-            "record",
-        ])))
-        .expect("parse --attach with executable named record");
-        assert!(parsed.tool.is_none());
-        assert_eq!(parsed.attach.as_deref(), Some("1234"));
-        assert_eq!(parsed.executable, Some(PathBuf::from("record")));
+    #[test]
+    fn a_real_command_with_a_bad_flag_gets_no_hint() {
+        assert_eq!(hint(&["microscope", "report", "--bad-flag"]), "");
+        assert_eq!(hint(&["microscope", "--bogus"]), "");
+    }
+
+    #[test]
+    fn every_command_is_listed_in_exactly_one_group() {
+        let mut grouped: Vec<&str> = GROUPS
+            .iter()
+            .flat_map(|(_, names)| names.iter().copied())
+            .collect();
+        grouped.sort_unstable();
+
+        let mut tools = subcommand_names();
+        tools.sort_unstable();
+
+        assert_eq!(grouped, tools);
+    }
+
+    #[test]
+    fn the_command_line_is_well_formed() {
+        Args::command().debug_assert();
+    }
+
+    #[test]
+    fn global_options_are_accepted_before_and_after_a_command() {
+        for line in [
+            &["microscope", "--color", "never", "report", "out.usprof"][..],
+            &["microscope", "report", "--color", "never", "out.usprof"],
+            &["microscope", "report", "out.usprof", "--color=never"],
+        ] {
+            let parsed = Args::try_parse_from(line).expect("parses");
+            assert_eq!(parsed.color, Some(ColorChoice::Never));
+            assert!(matches!(parsed.tool, Tool::Report(_)));
+        }
+    }
+
+    #[test]
+    fn a_program_named_like_a_command_is_still_a_program() {
+        let parsed = Args::try_parse_from(["microscope", "debug", "--attach", "1234", "record"])
+            .expect("parses");
+        let Tool::Debug(debug) = parsed.tool else {
+            panic!("expected debug");
+        };
+        assert_eq!(debug.attach.as_deref(), Some("1234"));
+        assert_eq!(debug.executable, Some(PathBuf::from("record")));
     }
 }

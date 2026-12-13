@@ -15,6 +15,7 @@ fn fixture(name: &str) -> PathBuf {
 fn command(executable: &Path, state: &Path) -> Command {
     let mut command = Command::new(support::microscope_bin());
     command
+        .arg("debug")
         .arg(executable)
         .current_dir(state)
         .env("XDG_STATE_HOME", state)
@@ -218,8 +219,11 @@ fn kept_command(project: &Path, state: &Path) -> Command {
             manifest.join("tests/support/settings/ascii.toml"),
         )
         .args(["--color", "never", "--source-map"])
-        .arg(manifest.join("tests/fixtures/c"))
-        .arg(project.join("src"));
+        .arg(format!(
+            "{}={}",
+            manifest.join("tests/fixtures/c").display(),
+            project.join("src").display()
+        ));
     command
 }
 

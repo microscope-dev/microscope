@@ -69,12 +69,13 @@ fn untimed(line: &str) -> Option<&str> {
     Some(rest.trim_start())
 }
 
-fn log(directory: &Path, arguments: &[&str]) -> String {
+fn log(directory: &Path, filters: &[&str]) -> String {
     let duration = Regex::new(r" <[\d.]+ (ns|µs|ms|s)>$").expect("regex");
-    let (log, _) = succeeds(
-        directory,
-        &[&["report", "trace.usprof", "--syscalls"][..], arguments].concat(),
-    );
+    let mut arguments = vec!["report", "trace.usprof", "--syscalls"];
+    for filter in filters {
+        arguments.extend(["--syscall-filter", filter]);
+    }
+    let (log, _) = succeeds(directory, &arguments);
     // What was lost is read from the profile; the report's notes about it are
     // not calls, and a count in front of a note reads like a time.
     let note = Regex::new(
@@ -944,7 +945,7 @@ fn a_recordings_calls_print_live_and_in_its_report_alike() {
         &[
             "report",
             "calls.usprof",
-            "--syscalls",
+            "--syscall-filter",
             "trace=close status=failed",
         ],
     );
@@ -1010,7 +1011,7 @@ fn printing_calls_needs_calls_to_print() {
             &[
                 "report",
                 "off.usprof",
-                "--syscalls",
+                "--syscall-filter",
                 "trace=read",
                 "--summary",
             ],
@@ -1883,7 +1884,7 @@ mod bpf {
         let dev = record_load(
             directory.path(),
             "dev.usprof",
-            &["--preset", "dev", "--syscall-cap", "1"],
+            &["--preset", "dev", "--set", "record.syscall-cap=1"],
             3,
             100,
         );
@@ -2158,7 +2159,7 @@ mod bpf {
         let session = Command::new(launcher())
             .env_clear()
             .arg(support::microscope_bin())
-            .arg("--batch")
+            .args(["debug", "--batch"])
             .args([
                 "--eval",
                 "break work",
@@ -2348,7 +2349,7 @@ mod bpf {
             closes
         };
 
-        let capped = record("capped.usprof", &["--syscall-cap", "500"]);
+        let capped = record("capped.usprof", &["--set", "record.syscall-cap=500"]);
         let whole = record("whole.usprof", &[]);
         let skipped = capped.syscalls_lost().skipped + whole.syscalls_lost().skipped;
         assert_eq!(capped.setting("syscall cap"), Some("500/s"));
@@ -2417,7 +2418,7 @@ mod bpf {
             let copied = by("copied", &[]);
             assert_eq!(copied, whole, "copied in {mode}");
 
-            let walked = by("walked", &["--stack-bytes", "0"]);
+            let walked = by("walked", &["--set", "record.stack-bytes=0"]);
             assert_eq!(
                 walked.keys().collect::<Vec<_>>(),
                 whole.keys().collect::<Vec<_>>(),
@@ -2468,7 +2469,12 @@ mod bpf {
             ("stacks", 32, "syscalls::main"),
             ("thread-stacks", 64, "start_thread"),
         ] {
-            let walked = getppid_stacks(&program, mode, &["--stack-bytes", "0"], "getppid");
+            let walked = getppid_stacks(
+                &program,
+                mode,
+                &["--set", "record.stack-bytes=0"],
+                "getppid",
+            );
             assert_eq!(walked.len(), count, "{walked:?}");
             assert!(
                 walked.iter().all(|(_, ending)| broken(ending)),
@@ -2492,7 +2498,12 @@ mod bpf {
             );
         }
 
-        let walked = getppid_stacks(&fixture(), "dumps", &["--stack-bytes", "0"], "read");
+        let walked = getppid_stacks(
+            &fixture(),
+            "dumps",
+            &["--set", "record.stack-bytes=0"],
+            "read",
+        );
         assert!(
             walked.iter().any(|(_, ending)| broken(ending)),
             "{walked:?}"
@@ -2504,7 +2515,7 @@ mod bpf {
         let stacks = getppid_stacks(
             &Scenario::fixture("syscalls-rust-release"),
             "deep-stack",
-            &["--stack-bytes", "8192"],
+            &["--set", "record.stack-bytes=8192"],
             "getppid",
         );
         let why = |ending: &StackEnding| match ending {
@@ -2571,7 +2582,13 @@ mod bpf {
                 "--syscall-filter",
                 "trace=getppid",
             ])
-            .args(["--continuous", "segments", "--segment", "200ms", "--"])
+            .args([
+                "--continuous",
+                "segments",
+                "--set",
+                "record.segment=200ms",
+                "--",
+            ])
             .arg(fixture())
             .arg("spin")
             .current_dir(directory.path())
@@ -2713,8 +2730,8 @@ mod bpf {
                 "trace=read",
                 "--continuous",
                 "segments",
-                "--segment",
-                "0.2",
+                "--set",
+                "record.segment=0.2",
                 "--",
             ])
             .arg(fixture())
@@ -2802,7 +2819,7 @@ mod bpf {
         let profile = record_fixture(
             directory.path(),
             "trace.usprof",
-            &["--stack-bytes", "8192"],
+            &["--set", "record.stack-bytes=8192"],
             "syscall-load",
             &["1".to_owned(), rounds.to_string()],
         );

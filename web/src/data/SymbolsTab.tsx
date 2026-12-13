@@ -121,7 +121,8 @@ function NewToken(props: { token: Minted; server: string; onDone: () => void }) 
       </div>
       <p class={styles.muted}>In CI, upload a build's symbols with:</p>
       <code class={styles.code}>
-        MICROSCOPE_SYMBOL_TOKEN=… microscope symbols upload --server {props.server} -- ./your-binary
+        MICROSCOPE_SYMBOL_TOKEN=… MICROSCOPE_SERVER={props.server} microscope upload --
+        ./your-binary
       </code>
     </div>
   );

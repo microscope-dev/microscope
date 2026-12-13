@@ -43,6 +43,7 @@ export default defineConfig({
         text: "Reference",
         items: [
           { text: "Command line", link: "/reference/command-line" },
+          { text: "Local dashboards", link: "/reference/local-dashboards" },
           { text: "Configuration", link: "/reference/configuration" },
           { text: "Troubleshooting", link: "/reference/troubleshooting" },
           { text: "Known limits", link: "/reference/limitations" },

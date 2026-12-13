@@ -11,14 +11,14 @@ import { withNext } from "./next";
 
 import styles from "./forms.module.css";
 
-/** A code like the one `microscope login` prints, XXXX-XXXX, or null. */
+/** A code like the one `microscope auth login` prints, XXXX-XXXX, or null. */
 export function cliCode(text: string | null): string | null {
   const code = (text ?? "").trim().toUpperCase();
   return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/u.test(code) ? code : null;
 }
 
 /**
- * /app/cli-login?code=…, where `microscope login` sends you. The page shows the code so it can
+ * /app/cli-login?code=…, where `microscope auth login` sends you. The page shows the code so it can
  * be checked against the terminal before approving, since approving signs that terminal in.
  */
 export function CliLogin() {
@@ -106,7 +106,7 @@ export function CliLogin() {
             <Field
               label="Code from your terminal"
               name="code"
-              hint="microscope login prints it under the link."
+              hint="microscope auth login prints it under the link."
               // Room for the spaces a copy from a terminal brings along.
               maxLength={16}
               autofocus

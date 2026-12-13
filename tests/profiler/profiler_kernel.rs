@@ -152,9 +152,8 @@ fn a_budget_keeps_a_share_of_each_process_samples_and_scales_them_to_its_cpu_tim
     let path = scratch.path().join("kept.usprof");
     let output = Command::new(&launcher)
         .arg(crate::support::microscope_bin())
-        .args([
-            "record", "--preset", "prod", "--rate", "9999", "--budget", "0.001",
-        ])
+        .args(["record", "--preset", "prod", "--rate", "9999"])
+        .args(["--set", "record.budget=0.001"])
         .args(["--syscalls", "off", "-o"])
         .arg(&path)
         .args(["--", "sh", "-c"])

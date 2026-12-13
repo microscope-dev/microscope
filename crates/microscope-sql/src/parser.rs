@@ -262,7 +262,7 @@ impl Parser {
             || matches!(tok.kind, TokenKind::Comma)
         {
             return Err(SqlError::new(Some(tok.span), "JOIN is not supported yet").with_hint(
-                "to see the logs of one trace, filter logs by trace_id (see `microscope schema logs`), or run `microscope trace <id>`",
+                "to see the logs of one trace, filter logs by trace_id (see `microscope schema logs`), or run `microscope traces TRACE_ID`",
             ));
         }
         if tok.is_keyword("UNION") || tok.is_keyword("INTERSECT") || tok.is_keyword("EXCEPT") {

@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use super::config::RecordConfig;
 use super::format::plural;
+use super::terminal::ColorChoice;
 use anyhow::{Context, Result};
 use microscope_engine::profiler::budget::Budget;
 use microscope_engine::profiler::{
@@ -62,7 +64,7 @@ pub enum OnOff {
     Off,
 }
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 enum EventArg {
     CpuClock,
     Cycles,
@@ -72,20 +74,24 @@ enum EventArg {
     PageFaults,
     MinorFaults,
     MajorFaults,
+    Topdown,
 }
 
-impl From<EventArg> for microscope_engine::profiler::ProfileEvent {
-    fn from(arg: EventArg) -> Self {
-        match arg {
-            EventArg::CpuClock => Self::CpuClock,
-            EventArg::Cycles => Self::Cycles,
-            EventArg::Instructions => Self::Instructions,
-            EventArg::BranchMisses => Self::BranchMisses,
-            EventArg::CacheMisses => Self::CacheMisses,
-            EventArg::PageFaults => Self::PageFaults,
-            EventArg::MinorFaults => Self::MinorFaults,
-            EventArg::MajorFaults => Self::MajorFaults,
-        }
+impl EventArg {
+    /// The event sampled, or none for `topdown`, which is only counted.
+    const fn sampled(self) -> Option<microscope_engine::profiler::ProfileEvent> {
+        use microscope_engine::profiler::ProfileEvent;
+        Some(match self {
+            Self::CpuClock => ProfileEvent::CpuClock,
+            Self::Cycles => ProfileEvent::Cycles,
+            Self::Instructions => ProfileEvent::Instructions,
+            Self::BranchMisses => ProfileEvent::BranchMisses,
+            Self::CacheMisses => ProfileEvent::CacheMisses,
+            Self::PageFaults => ProfileEvent::PageFaults,
+            Self::MinorFaults => ProfileEvent::MinorFaults,
+            Self::MajorFaults => ProfileEvent::MajorFaults,
+            Self::Topdown => return None,
+        })
     }
 }
 
@@ -100,7 +106,7 @@ impl std::str::FromStr for EnvVar {
 
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
         let Some((key, value)) = raw.split_once('=') else {
-            return Err(format!("{raw:?} must be KEY=VALUE (e.g. --env FOO=bar)"));
+            return Err(format!("expected NAME=VALUE, found '{raw}'"));
         };
         if key.is_empty() {
             return Err("environment variable name before '=' must not be empty".to_owned());
@@ -117,17 +123,51 @@ impl std::str::FromStr for EnvVar {
 
 const RECORD_EXAMPLES: &str = "\
 Examples:
-  microscope record -o out.usprof -- ./program arg1
-  microscope record --symbols later -o base.usprof -- ./program
-      Skips debug-info loading while still capturing hardware counters (cycles, instructions).
-      Compare two runs immediately with `microscope report --base base.usprof new.usprof`.";
+  microscope record -- ./program arg1
+  microscope record -o out.usprof --report -- ./program
+  microscope record --attach 1234 --duration 30s
+  microscope record --syscalls calls --print-syscalls -- ./program
+  microscope record --preset prod --continuous profiles/ --attach server
+  microscope record --set record.stack-bytes=32768 -- ./program
+  microscope record --symbolize later -o base.usprof -- ./program
+
+`microscope report microscope.usprof` reads what this writes, and
+`microscope report --base base.usprof new.usprof` compares two recordings.
+
+The rarer knobs are [record] settings, set in the settings file or as
+--set record.NAME=VALUE: stack-bytes, budget, syscall-cap, probe-timeout,
+segment, and keep.";
 
 const REPORT_EXAMPLES: &str = "\
 Examples:
   microscope report out.usprof
-  microscope report --base base.usprof new.usprof
-      Compares functions and hardware counters; works on `--symbols later` profiles too
-      for fast hardware-counter A/B diffs without symbolizing.";
+  microscope report out.usprof --tree --focus parse_request
+  microscope report out.usprof --json --limit 50
+  microscope report --base before.usprof after.usprof
+  microscope report out.usprof --syscalls --syscall-filter 'trace=openat status=failed'
+  microscope report out.usprof --disassemble hot_loop --set disassembly.syntax=att
+
+`microscope report --base` compares functions and hardware counters, and reads
+profiles recorded with `--symbolize later` too.";
+
+/// How often a launched program is run again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Repeat {
+    Times(u32),
+    For(Duration),
+}
+
+fn repeat(text: &str) -> Result<Repeat, String> {
+    if let Ok(times) = text.parse::<u32>() {
+        return if times == 0 {
+            Err("a program runs at least once".to_owned())
+        } else {
+            Ok(Repeat::Times(times))
+        };
+    }
+
+    positive_duration(text).map(Repeat::For)
+}
 
 #[expect(
     clippy::struct_excessive_bools,
@@ -136,150 +176,184 @@ Examples:
 #[derive(Debug, clap::Args)]
 #[command(after_help = RECORD_EXAMPLES)]
 pub struct RecordArgs {
+    /// The program to record and its arguments.
+    #[arg(
+        last = true,
+        required_unless_present = "attach",
+        value_name = "PROGRAM",
+        help_heading = "Target"
+    )]
+    command: Vec<OsString>,
+
+    /// Record a running process, by its id or its name, without stopping
+    /// it, until it exits or Ctrl-C.
+    #[arg(
+        short = 'p',
+        long,
+        value_name = "PID|NAME",
+        conflicts_with = "command",
+        help_heading = "Target"
+    )]
+    attach: Option<String>,
+
+    /// Set NAME to VALUE in the launched program's environment. May be repeated.
+    #[arg(
+        long = "env",
+        value_name = "NAME=VALUE",
+        conflicts_with = "attach",
+        help_heading = "Target"
+    )]
+    env: Vec<EnvVar>,
+
+    /// Pin the launched program to these CPUs, such as `2` or `0,2-3`,
+    /// leaving microscope every core for its own work.
+    #[arg(
+        long,
+        value_name = "LIST",
+        conflicts_with = "attach",
+        help_heading = "Target"
+    )]
+    cpu: Option<CpuList>,
+
+    /// Stop recording after DURATION, such as 30s or 5m; a started program
+    /// is then killed.
+    #[arg(long, value_name = "DURATION", value_parser = duration, help_heading = "Target")]
+    duration: Option<Duration>,
+
+    /// Run the launched program N times, or again and again for a DURATION
+    /// such as 2s, and merge the runs into one profile.
+    #[arg(
+        long,
+        value_name = "N|DURATION",
+        value_parser = repeat,
+        conflicts_with_all = ["attach", "continuous", "window"],
+        help_heading = "Target"
+    )]
+    repeat: Option<Repeat>,
+
     /// Write the profile to FILE.
-    #[arg(short, long, value_name = "FILE", default_value = "microscope.usprof")]
+    #[arg(
+        short,
+        long,
+        value_name = "FILE",
+        default_value = "microscope.usprof",
+        help_heading = "Output"
+    )]
     output: PathBuf,
 
-    /// How much to record, and what it may cost the program.
-    #[arg(long, value_enum, default_value = "dev")]
-    preset: PresetArg,
+    /// Keep only the last DURATION of the recording, such as 30s. SIGUSR2
+    /// saves the window as it is to FILE-1.usprof, FILE-2.usprof, and so
+    /// on, as the recording goes on; FILE gets the last window.
+    #[arg(long, value_name = "DURATION", value_parser = positive_duration, help_heading = "Output")]
+    window: Option<Duration>,
 
-    /// Samples a second of each thread's CPU time, over the preset's.
-    #[arg(long, alias = "freq", value_name = "HZ")]
-    rate: Option<u32>,
+    /// Record without end into DIR, as a segment file every [record]
+    /// segment, each a complete profile of its span, deleting segments
+    /// older than [record] keep. SIGUSR2 ends a segment early. `microscope
+    /// report DIR` reads them as one profile.
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with_all = ["window", "output"],
+        help_heading = "Output"
+    )]
+    continuous: Option<PathBuf>,
 
-    /// Event(s) to sample instead of CPU time (e.g. cycles, instructions,
-    /// branch-misses, cache-misses, page-faults, minor-faults, major-faults).
-    /// Repeatable or comma-separated (e.g. `--event cycles,branch-misses,cache-misses`).
+    /// When frames get their source lines.
     #[arg(
         long,
         value_enum,
+        default_value = "now",
+        value_name = "WHEN",
+        help_heading = "Output"
+    )]
+    symbolize: SymbolsArg,
+
+    /// Print the summary report to standard output once the recording ends.
+    #[arg(long, conflicts_with = "continuous", help_heading = "Output")]
+    report: bool,
+
+    /// How much to record, and what it may cost the program.
+    #[arg(long, value_enum, default_value = "dev", help_heading = "Sampling")]
+    preset: PresetArg,
+
+    /// Samples a second of each thread's CPU time, over the preset's.
+    #[arg(long, value_name = "HZ", help_heading = "Sampling")]
+    rate: Option<u32>,
+
+    /// Sample these events instead of CPU time: cpu-clock, cycles,
+    /// instructions, branch-misses, cache-misses, page-faults, minor-faults,
+    /// major-faults, or topdown, which also counts the pipeline's Retiring,
+    /// Bad Speculation, Frontend Bound, and Backend Bound slots, on AMD Zen
+    /// 4/5 and Intel Ice Lake and later. May be repeated or separated by
+    /// commas.
+    #[arg(
+        long,
+        value_enum,
+        hide_possible_values = true,
         value_name = "EVENT",
         value_delimiter = ',',
-        conflicts_with = "function"
+        conflicts_with = "function",
+        help_heading = "Sampling"
     )]
     event: Vec<EventArg>,
 
-    /// Collect `TopDown` L1 pipeline counters (Retiring, Bad Speculation,
-    /// Frontend Bound, Backend Bound) on AMD Zen 4/5 and Intel Ice Lake+ CPUs.
-    #[arg(long)]
-    topdown: bool,
+    /// Count calls of SYMBOL and sample their stacks, instead of CPU time.
+    #[arg(
+        long,
+        value_name = "SYMBOL",
+        conflicts_with = "rate",
+        help_heading = "Sampling"
+    )]
+    function: Option<String>,
 
-    /// Sample every N occurrences of --event (default: 1 for page-faults,
-    /// or frequency-based at --rate for hardware counters).
+    /// Sample every N occurrences of --event, or capture a stack every N
+    /// calls of --function, still counting every call.
     #[arg(
         long,
         value_name = "N",
-        requires = "event",
         conflicts_with = "rate",
-        value_parser = clap::value_parser!(u64).range(1..)
+        value_parser = clap::value_parser!(u64).range(1..),
+        help_heading = "Sampling"
     )]
     period: Option<u64>,
 
     /// Include kernel CPU time in samples, naming the system call on its
     /// calling user stack. Requires `CAP_PERFMON` and `CAP_BPF` (or
     /// `CAP_SYS_ADMIN`).
-    #[arg(long, conflicts_with = "function")]
+    #[arg(long, conflicts_with = "function", help_heading = "Sampling")]
     kernel_stacks: bool,
-
-    /// Bytes of stack each sample copies, over the preset's: 0 to 65528,
-    /// rounded up to a multiple of 8.
-    #[arg(long, value_name = "BYTES", value_parser = stack_bytes)]
-    stack_bytes: Option<u32>,
 
     /// Record each interval a thread spends off its CPU, blocked or
     /// preempted, over the preset's choice: on except in production.
-    #[arg(long, value_enum)]
+    #[arg(long, value_enum, help_heading = "Sampling")]
     off_cpu: Option<OnOff>,
-
-    /// Budget sampling at PERCENT of one CPU, over the preset's: 1 in
-    /// production, otherwise none. Setup and processing after exit are
-    /// not capped. 0 lifts it.
-    #[arg(long, value_name = "PERCENT")]
-    budget: Option<f64>,
-
-    /// Count calls of SYMBOL and sample their stacks, instead of CPU time.
-    #[arg(long, value_name = "SYMBOL", conflicts_with = "rate")]
-    function: Option<String>,
-
-    /// Capture a stack every N calls, still counting every call. Go stack
-    /// checks require every hit. Use 1 for a stack at every call.
-    #[arg(long, value_name = "N", requires = "function", value_parser = clap::value_parser!(u64).range(1..))]
-    function_period: Option<u64>,
-
-    /// Record a running process, by its id or its name, without stopping
-    /// it, until it exits or Ctrl-C.
-    #[arg(short = 'p', long, value_name = "PID|NAME", conflicts_with = "command")]
-    attach: Option<String>,
-
-    /// Stop recording after DURATION, such as 30s or 5m; a started program
-    /// is then killed.
-    #[arg(long, value_name = "DURATION", value_parser = duration)]
-    duration: Option<Duration>,
 
     /// Read where the program's tasks wait, such as goroutines and tokio
     /// tasks, and where its threads are, Python and JavaScript functions
     /// included, every DURATION, such as 100ms.
     /// Each snapshot reads the program's memory as it runs, leaving out each
     /// task or thread that changes while read, and the report counts those.
-    #[arg(long, value_name = "DURATION", value_parser = positive_duration)]
+    #[arg(long, value_name = "DURATION", value_parser = positive_duration, help_heading = "Sampling")]
     snapshots: Option<Duration>,
 
     /// Let microscope stop the program where that records more: each
     /// snapshot stops it to read a complete one, and without the BPF
     /// privileges ptrace traces system calls, stopping it at each call.
     /// Never in production: --preset prod refuses it.
-    #[arg(long)]
+    #[arg(long, help_heading = "Sampling")]
     allow_stopping: bool,
-
-    /// Keep only the last DURATION of the recording, such as 30s. SIGUSR2
-    /// saves the window as it is to FILE-1.usprof, FILE-2.usprof, and so
-    /// on, as the recording goes on; FILE gets the last window.
-    #[arg(long, value_name = "DURATION", value_parser = positive_duration)]
-    window: Option<Duration>,
-
-    /// Record without end into DIR, as a segment file every --segment,
-    /// each a complete profile of its span, deleting segments older than
-    /// --keep. SIGUSR2 ends a segment early. `microscope report DIR` reads
-    /// them as one profile.
-    #[arg(long, value_name = "DIR", conflicts_with_all = ["window", "output"])]
-    continuous: Option<PathBuf>,
-
-    /// How long each segment of --continuous lasts.
-    #[arg(
-        long,
-        value_name = "DURATION",
-        default_value = "1m",
-        value_parser = positive_duration,
-        requires = "continuous"
-    )]
-    segment: Duration,
-
-    /// How long --continuous keeps segments, such as 30m, 24h, or 7d.
-    #[arg(
-        long,
-        value_name = "DURATION",
-        default_value = "24h",
-        value_parser = duration,
-        requires = "continuous"
-    )]
-    keep: Duration,
 
     /// The instrumentation sites to switch on in a program built with
     /// microscope's probes SDK: all, off, or names separated by commas, where a
     /// name that ends in `*` is a prefix.
-    #[arg(long, value_name = "SITES", default_value = "all")]
+    #[arg(
+        long,
+        value_name = "SITES",
+        default_value = "all",
+        help_heading = "Sampling"
+    )]
     probes: String,
-
-    /// How long the program goes on writing its instrumentation once microscope
-    /// stops reading it, as when microscope is killed, before it switches it
-    /// off.
-    #[arg(long, value_name = "DURATION", default_value = "10s", value_parser = duration)]
-    probe_timeout: Duration,
-
-    /// When frames get their source lines.
-    #[arg(long, value_enum, default_value = "now")]
-    symbols: SymbolsArg,
 
     /// How much of each system call to record, over the preset's: off;
     /// sampled, zero-privilege periodic sampling of blocking syscalls via
@@ -290,84 +364,49 @@ pub struct RecordArgs {
     /// `CAP_PERFMON`; without them the preset's level records no calls and
     /// says why, unless --allow-stopping traces them with ptrace or
     /// --syscalls sampled samples them via /proc.
-    #[arg(long, value_name = "LEVEL")]
+    #[arg(long, value_name = "LEVEL", help_heading = "System calls")]
     syscalls: Option<SyscallLevel>,
 
-    /// Keep only the system calls FILTER selects, expressions apart by
+    /// Keep only the system calls FILTER selects, expressions separated by
     /// spaces: `trace=%net,openat status=failed fd=3 signal=SIGTERM`.
-    #[arg(long, value_name = "FILTER")]
+    #[arg(long, value_name = "FILTER", help_heading = "System calls")]
     syscall_filter: Option<String>,
+
+    /// Also print each system call to standard error as it returns, in
+    /// the layout of `report --syscalls`. Needs --syscalls calls or full.
+    #[arg(long, help_heading = "System calls")]
+    print_syscalls: bool,
 
     /// Save the window, or end the segment, when a system call takes at
     /// least DURATION, such as 100ms, as SIGUSR2 does.
-    #[arg(long, value_name = "DURATION", value_parser = positive_duration)]
+    #[arg(long, value_name = "DURATION", value_parser = positive_duration, help_heading = "System calls")]
     save_on_slow: Option<Duration>,
 
     /// Save the window, or end the segment, when a system call fails with
     /// one of ERRNOS, such as EIO,ENOSPC, as SIGUSR2 does.
-    #[arg(long, value_name = "ERRNOS")]
+    #[arg(long, value_name = "ERRNOS", help_heading = "System calls")]
     save_on_errno: Option<String>,
 
-    /// Also print each system call to standard error as it returns, in
-    /// the layout of `report --syscalls`. Needs --syscalls calls or full.
-    #[arg(long)]
-    print_syscalls: bool,
+    #[command(flatten)]
+    pub settings: crate::args::SettingsArgs,
 
-    /// Keep at most N system calls a second from each recorded process at
-    /// --syscalls calls or full, counting the rest. Uncapped if not given.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
-    syscall_cap: Option<u32>,
+    #[command(flatten)]
+    pub cache: crate::args::CacheArgs,
+}
 
-    /// Pin only the launched target process to these CPUs (e.g. `2` or `0,2-3`),
-    /// leaving microscope free to use all cores for post-processing.
-    #[arg(
-        long,
-        visible_alias = "pin",
-        value_name = "LIST",
-        conflicts_with = "attach"
-    )]
-    cpu: Option<CpuList>,
+impl RecordArgs {
+    /// The events to sample: those asked for but `topdown`, which is
+    /// counted beside whatever is sampled.
+    fn sampled_events(&self) -> Vec<microscope_engine::profiler::ProfileEvent> {
+        let mut unique = Vec::new();
+        for event in self.event.iter().filter_map(|event| event.sampled()) {
+            if !unique.contains(&event) {
+                unique.push(event);
+            }
+        }
 
-    /// Set environment variable KEY=VALUE on the launched target without
-    /// wrapping it in `/usr/bin/env` (repeatable).
-    #[arg(
-        short = 'E',
-        long = "env",
-        value_name = "KEY=VALUE",
-        conflicts_with = "attach"
-    )]
-    env: Vec<EnvVar>,
-
-    /// Run the launched program N times and merge all runs into one profile.
-    #[arg(
-        long,
-        value_name = "N",
-        value_parser = clap::value_parser!(u32).range(1..),
-        conflicts_with_all = ["attach", "continuous", "window", "min_duration"]
-    )]
-    repeat: Option<u32>,
-
-    /// Re-run the launched program until at least DURATION of wall time has
-    /// elapsed, merging all runs into one profile.
-    #[arg(
-        long = "min-duration",
-        value_name = "DURATION",
-        value_parser = positive_duration,
-        conflicts_with_all = ["attach", "continuous", "window", "repeat"]
-    )]
-    min_duration: Option<Duration>,
-
-    /// Print the summary report to standard output immediately after recording.
-    #[arg(long, conflicts_with = "continuous")]
-    report: bool,
-
-    /// The program to record and its arguments.
-    #[arg(
-        last = true,
-        required_unless_present = "attach",
-        value_name = "PROGRAM"
-    )]
-    command: Vec<OsString>,
+        unique
+    }
 }
 
 #[derive(Debug, clap::Args)]
@@ -378,19 +417,25 @@ pub struct ReportArgs {
     file: PathBuf,
 
     /// Compare absolute costs against this profile.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", help_heading = "View")]
     base: Option<PathBuf>,
+
+    /// Show the call tree instead of the most expensive functions.
+    #[arg(long, help_heading = "View")]
+    tree: bool,
 
     /// Show this exact function's callers and callees; --tree shows its
     /// subtree. With --syscalls, only the calls whose stack passes through it.
-    #[arg(long, value_name = "SYMBOL")]
+    #[arg(long, value_name = "SYMBOL", help_heading = "View")]
     focus: Option<String>,
 
-    /// Show profile-annotated disassembly for SYMBOL.
+    /// Show profile-annotated disassembly for SYMBOL, in the syntax of
+    /// [disassembly] syntax.
     #[arg(
         long,
         value_name = "SYMBOL",
-        conflicts_with_all = ["syscalls", "focus", "tree"]
+        conflicts_with_all = ["syscalls", "syscall_filter", "focus", "tree"],
+        help_heading = "View"
     )]
     disassemble: Option<String>,
 
@@ -400,119 +445,140 @@ pub struct ReportArgs {
         long = "base-symbol",
         value_name = "SYMBOL",
         requires = "disassemble",
-        requires = "base"
+        requires = "base",
+        help_heading = "View"
     )]
     base_symbol: Option<String>,
 
-    /// The assembly syntax `--disassemble` renders (`intel` or `att`).
-    #[arg(
-        long,
-        value_enum,
-        default_value_t = super::DisassemblySyntax::Intel,
-        requires = "disassemble"
-    )]
-    disassembly_syntax: super::DisassemblySyntax,
-
-    /// Print the system calls the recording kept, in the order they
-    /// returned, or those FILTER keeps: `trace=openat status=failed`, with
-    /// expressions apart by spaces.
-    #[arg(long, value_name = "FILTER", num_args = 0..=1, default_missing_value = "")]
-    syscalls: Option<String>,
-
-    /// With --syscalls, a table of the calls and their sites instead.
-    #[arg(long, requires = "syscalls")]
-    summary: bool,
-
-    /// Show the call tree instead of the most expensive functions.
-    #[arg(long)]
-    tree: bool,
-
-    /// Show this many functions, call sites of system calls, messages, and
-    /// threads that ran zones.
-    #[arg(long, visible_alias = "top", default_value_t = 20)]
-    limit: usize,
-
-    #[command(flatten)]
-    look: LookArgs,
-
     /// Show where snapshots found tasks and threads, each weighted by the
     /// time it stands for, rather than the CPU samples.
-    #[arg(long)]
+    #[arg(long, help_heading = "View")]
     waits: bool,
 
-    /// Tell frames apart by their lines, not only their functions.
-    #[arg(long)]
-    lines: bool,
+    /// Print the system calls the recording kept, in the order they
+    /// returned.
+    #[arg(long, help_heading = "View")]
+    syscalls: bool,
 
-    /// Count each inlined function as part of the function it was inlined into.
-    #[arg(long, conflicts_with = "lines")]
-    fold_inlines: bool,
+    /// Print only the system calls FILTER keeps: `trace=openat
+    /// status=failed`, with expressions separated by spaces. Implies --syscalls.
+    #[arg(long, value_name = "FILTER", help_heading = "View")]
+    syscall_filter: Option<String>,
 
-    /// With --tree, nest each function's callers under it, out to the
-    /// outermost frame: with --focus, the callers of that function only.
-    #[arg(long, requires = "tree", conflicts_with = "base")]
-    invert: bool,
-
-    /// Hide call-tree nodes below this percentage of the total (or of each
-    /// focused tree's total when `--focus` is set).
-    #[arg(long, value_name = "PERCENT", default_value_t = 1.0)]
-    min_percent: f64,
-
-    /// Limit call-tree output to at most N levels below each root (`0` shows only roots).
-    #[arg(long, value_name = "N", requires = "tree")]
-    max_depth: Option<usize>,
+    /// With --syscalls, a table of the calls and their sites instead.
+    #[arg(long, help_heading = "View")]
+    summary: bool,
 
     /// Report only the samples of process PID; repeatable.
-    #[arg(long, value_name = "PID", conflicts_with = "base")]
+    #[arg(
+        long,
+        value_name = "PID",
+        conflicts_with = "base",
+        help_heading = "Filter"
+    )]
     pid: Vec<u32>,
 
     /// Report only the samples of thread TID; repeatable.
-    #[arg(long, value_name = "TID", conflicts_with = "base")]
+    #[arg(
+        long,
+        value_name = "TID",
+        conflicts_with = "base",
+        help_heading = "Filter"
+    )]
     tid: Vec<u32>,
 
     /// Report only processes whose command line or recorded comm holds TEXT,
     /// in the --base profile too, as `--command type=renderer`.
-    #[arg(long, value_name = "TEXT")]
+    #[arg(long, value_name = "TEXT", help_heading = "Filter")]
     command: Option<String>,
-
-    /// Metric unit for function weights and --base diffs (scales sample shares
-    /// against recorded PMU hardware counters when the recording used cpu-clock).
-    #[arg(long, value_enum, conflicts_with = "syscalls")]
-    metric: Option<MetricArg>,
 
     /// Select which recorded event to report in a multi-event profile
     /// (e.g. `--event branch-misses`).
     #[arg(
         long,
         value_name = "EVENT",
-        conflicts_with = "waits",
-        conflicts_with = "syscalls"
+        conflicts_with_all = ["waits", "syscalls", "syscall_filter"],
+        help_heading = "Filter"
     )]
     event: Option<String>,
+
+    /// Metric unit for function weights and --base diffs (scales sample shares
+    /// against recorded PMU hardware counters when the recording used cpu-clock).
+    #[arg(
+        long,
+        value_enum,
+        conflicts_with_all = ["syscalls", "syscall_filter"],
+        help_heading = "Filter"
+    )]
+    metric: Option<MetricArg>,
+
+    #[command(flatten)]
+    look: LookArgs,
+
+    /// Tell frames apart by their lines, not only their functions.
+    #[arg(long, help_heading = "Stack shaping")]
+    lines: bool,
+
+    /// Count each inlined function as part of the function it was inlined into.
+    #[arg(long, conflicts_with = "lines", help_heading = "Stack shaping")]
+    fold_inlines: bool,
+
+    /// With --tree, nest each function's callers under it, out to the
+    /// outermost frame: with --focus, the callers of that function only.
+    #[arg(
+        long,
+        requires = "tree",
+        conflicts_with = "base",
+        help_heading = "Stack shaping"
+    )]
+    invert: bool,
 
     /// Rewrite symbol names with FROM=TO regex substitution before aggregating,
     /// focusing, disassembling, or diffing (repeatable; escape `=` in FROM as
     /// `\=`; `$1`/`${name}` expand captures, `$$` is a literal `$`), e.g.
     /// `--rewrite-symbol 'N_AVX2::=N_AVX3_DL::'`.
-    #[arg(long = "rewrite-symbol", value_name = "FROM=TO")]
+    #[arg(
+        long = "rewrite-symbol",
+        value_name = "FROM=TO",
+        help_heading = "Stack shaping"
+    )]
     rewrite_symbol: Vec<String>,
-
-    /// Output format: human-readable `text` or machine-readable `json`.
-    #[arg(long, value_enum, default_value_t = OutputFormat::Text, conflicts_with = "json")]
-    format: OutputFormat,
-
-    /// Emit machine-readable JSON (shorthand for `--format json`).
-    #[arg(long, conflicts_with_all = ["syscalls", "disassemble", "tree", "focus"])]
-    json: bool,
 
     #[command(flatten)]
     reshapes: Reshapes,
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-enum OutputFormat {
-    Text,
-    Json,
+    /// Show this many functions, call sites of system calls, messages, and
+    /// threads that ran zones.
+    #[arg(long, value_name = "N", default_value_t = 20, help_heading = "Output")]
+    limit: usize,
+
+    /// Hide call-tree nodes below this percentage of the total (or of each
+    /// focused tree's total when `--focus` is set).
+    #[arg(
+        long,
+        value_name = "PERCENT",
+        default_value_t = 1.0,
+        help_heading = "Output"
+    )]
+    min_percent: f64,
+
+    /// Limit call-tree output to at most N levels below each root (`0` shows only roots).
+    #[arg(long, value_name = "N", requires = "tree", help_heading = "Output")]
+    max_depth: Option<usize>,
+
+    /// Print the report as JSON.
+    #[arg(
+        long,
+        conflicts_with_all = ["syscalls", "syscall_filter", "disassemble", "tree", "focus"],
+        help_heading = "Output"
+    )]
+    json: bool,
+
+    #[command(flatten)]
+    pub settings: crate::args::SettingsArgs,
+
+    #[command(flatten)]
+    pub cache: crate::args::CacheArgs,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -607,7 +673,10 @@ impl clap::FromArgMatches for Reshapes {
 impl clap::Args for Reshapes {
     fn augment_args(mut command: clap::Command) -> clap::Command {
         for (name, help, named) in RESHAPES {
-            let arg = clap::Arg::new(name).long(name).help(help);
+            let arg = clap::Arg::new(name)
+                .long(name)
+                .help(help)
+                .help_heading("Stack shaping");
             command = command.arg(if named {
                 arg.value_name("SYMBOL").action(clap::ArgAction::Append)
             } else {
@@ -622,7 +691,13 @@ impl clap::Args for Reshapes {
     }
 }
 
+const SYMBOLIZE_EXAMPLES: &str = "\
+Examples:
+  microscope symbolize out.usprof
+  microscope symbolize out.usprof -o symbolized.usprof --debuginfod";
+
 #[derive(Debug, clap::Args)]
+#[command(after_help = SYMBOLIZE_EXAMPLES)]
 pub struct SymbolizeArgs {
     /// The profile to give source lines.
     file: PathBuf,
@@ -631,22 +706,23 @@ pub struct SymbolizeArgs {
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
 
-    /// A directory of separate debug files, searched by build id before
-    /// the system's.
-    #[arg(long = "debug-dir", value_name = "DIR")]
-    debug_dirs: Vec<PathBuf>,
+    #[command(flatten)]
+    debug_files: crate::args::DebugFileArgs,
 
-    /// Ask the debuginfod servers `DEBUGINFOD_URLS` lists for the debug
-    /// files no directory holds, sending them the modules' build ids.
-    #[arg(long)]
-    debuginfod: bool,
+    #[command(flatten)]
+    pub cache: crate::args::CacheArgs,
 }
 
 /// How a report sees each stack's frames.
 #[derive(Debug, clap::Args)]
 pub struct LookArgs {
     /// Which frames each stack shows.
-    #[arg(long, value_enum, default_value = "code")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "code",
+        help_heading = "Stack shaping"
+    )]
     stacks: StacksArg,
 }
 
@@ -655,33 +731,42 @@ impl ReportArgs {
         Self {
             file,
             base: None,
+            tree: false,
             focus: None,
             disassemble: None,
             base_symbol: None,
-            disassembly_syntax: super::DisassemblySyntax::Intel,
-            syscalls: None,
-            summary: false,
-            tree: false,
-            limit: 20,
-            look: LookArgs {
-                stacks: StacksArg::Code,
-            },
             waits: false,
-            lines: false,
-            fold_inlines: false,
-            invert: false,
-            min_percent: 1.0,
-            max_depth: None,
+            syscalls: false,
+            syscall_filter: None,
+            summary: false,
             pid: Vec::new(),
             tid: Vec::new(),
             command: None,
-            metric: None,
             event: None,
+            metric: None,
+            look: LookArgs {
+                stacks: StacksArg::Code,
+            },
+            lines: false,
+            fold_inlines: false,
+            invert: false,
             rewrite_symbol: Vec::new(),
-            format: OutputFormat::Text,
-            json: false,
             reshapes: Reshapes::default(),
+            limit: 20,
+            min_percent: 1.0,
+            max_depth: None,
+            json: false,
+            settings: crate::args::SettingsArgs::default(),
+            cache: crate::args::CacheArgs::default(),
         }
+    }
+
+    /// The filter of the system calls to print: empty for every call, and
+    /// none when the report is not of system calls.
+    fn syscall_log(&self) -> Option<&str> {
+        self.syscall_filter
+            .as_deref()
+            .or_else(|| self.syscalls.then_some(""))
     }
 
     const fn granularity(&self) -> Granularity {
@@ -705,18 +790,6 @@ impl LookArgs {
     }
 }
 
-fn stack_bytes(text: &str) -> Result<u32, String> {
-    let bytes: u64 = text.parse().map_err(|error| format!("{error}"))?;
-    u32::try_from(bytes)
-        .ok()
-        .filter(|&bytes| bytes <= MOST_STACK_COPY)
-        .ok_or_else(|| {
-            format!(
-                "--stack-bytes is at most {MOST_STACK_COPY}, the most stack perf copies per sample"
-            )
-        })
-}
-
 pub fn run_symbolize(args: &SymbolizeArgs) -> std::process::ExitCode {
     match symbolize(args) {
         Ok(()) => std::process::ExitCode::SUCCESS,
@@ -738,8 +811,8 @@ fn symbolize(args: &SymbolizeArgs) -> Result<()> {
     );
     let mut profile = read.profile;
     let found = profile.symbolize(&microscope_engine::DebugFileOptions {
-        directories: args.debug_dirs.clone(),
-        debuginfod: args.debuginfod,
+        directories: args.debug_files.debug_directories.clone(),
+        debuginfod: args.debug_files.debuginfod,
         ..microscope_engine::DebugFileOptions::default()
     });
     if found.is_empty() {
@@ -781,53 +854,57 @@ pub fn symbolize_here(profile: &mut Profile, out: &mut impl std::io::Write) -> R
     Ok(())
 }
 
-pub fn run_record(args: &RecordArgs) -> std::process::ExitCode {
-    match record(args) {
+pub fn run_record(args: &RecordArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
+    match record(args, color.unwrap_or_default()) {
         Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            std::process::ExitCode::FAILURE
-        }
+        Err(error) => super::failed(&error),
     }
 }
 
-pub fn run_report(args: &ReportArgs) -> std::process::ExitCode {
-    match report(args, &mut std::io::stdout().lock()) {
+pub fn run_report(args: &ReportArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
+    match report(
+        args,
+        color.unwrap_or_default(),
+        &mut std::io::stdout().lock(),
+    ) {
         Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) if super::is_broken_pipe(&error) => std::process::ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            std::process::ExitCode::FAILURE
-        }
+        Err(error) => super::failed(&error),
     }
+}
+
+/// The user's [record] settings, with what `--set` sets over them.
+fn record_config(args: &RecordArgs) -> Result<RecordConfig> {
+    let config =
+        super::config::Files::read_user_config(&args.settings.user_file(), &args.settings.set)
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(config.record)
 }
 
 #[expect(
     clippy::too_many_lines,
     reason = "maps all RecordArgs CLI flags into RecordOptions"
 )]
-fn options(args: &RecordArgs) -> Result<RecordOptions> {
+fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Result<RecordOptions> {
     let mut options = RecordOptions::preset(match args.preset {
         PresetArg::Prod => Preset::Production,
         PresetArg::Dev => Preset::Development,
         PresetArg::Max => Preset::Maximum,
     });
     options.kernel_stacks = args.kernel_stacks;
-    options.topdown = args.topdown;
+    options.topdown = args.event.contains(&EventArg::Topdown);
+
+    let sampled = args.sampled_events();
+    anyhow::ensure!(
+        args.period.is_none() || args.function.is_some() || !sampled.is_empty(),
+        "--period counts occurrences of an --event or calls of a --function: give one"
+    );
 
     if let Some(rate) = args.rate {
         options.source = SampleSource::Clock { rate };
     }
 
-    if !args.event.is_empty() {
-        let mut unique: Vec<microscope_engine::profiler::ProfileEvent> = Vec::new();
-        for &ev in &args.event {
-            let ev = microscope_engine::profiler::ProfileEvent::from(ev);
-            if !unique.contains(&ev) {
-                unique.push(ev);
-            }
-        }
-        if let Some((&primary, rest)) = unique.split_first() {
+    {
+        if let Some((&primary, rest)) = sampled.split_first() {
             let rate = args.rate.unwrap_or_else(|| match args.preset {
                 PresetArg::Prod => Preset::Production.rate(),
                 PresetArg::Dev => Preset::Development.rate(),
@@ -854,23 +931,19 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
         };
     }
 
-    if let Some(period) = args.function_period {
+    if let (Some(period), Some(_)) = (args.period, &args.function) {
         options.function_period = period;
     }
 
-    if let Some(bytes) = args.stack_bytes {
-        options.stack = StackCopy::Bytes(bytes);
+    if let Some(bytes) = config.stack_bytes {
+        options.stack = StackCopy::Bytes(bytes.get());
     }
 
     if let Some(off_cpu) = args.off_cpu {
         options.off_cpu = matches!(off_cpu, OnOff::On);
     }
 
-    if let Some(percent) = args.budget {
-        anyhow::ensure!(
-            percent.is_finite() && percent >= 0.0,
-            "--budget is a percentage of one CPU"
-        );
+    if let Some(percent) = config.budget.map(super::config::Percent::get) {
         options.budget = (percent > 0.0).then_some(Budget {
             cpu: percent / 100.0,
             ..Budget::PRODUCTION
@@ -894,7 +967,7 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
         options.cuts = Cuts::Window(window);
     }
 
-    syscall_options(args, &mut options.syscalls)?;
+    syscall_options(args, config, color, &mut options.syscalls)?;
     let notes = options.resolve()?;
     let hide_unprivileged_syscalls = !std::io::stderr().is_terminal();
     for note in notes {
@@ -905,7 +978,11 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
     }
 
     if args.continuous.is_some() {
-        options.cuts = Cuts::Segments(args.segment);
+        anyhow::ensure!(
+            !config.segment.0.is_zero(),
+            "[record] segment is no time: give a duration longer than 0"
+        );
+        options.cuts = Cuts::Segments(config.segment.0);
     }
 
     if options.syscalls.save_on.any() {
@@ -925,35 +1002,32 @@ fn options(args: &RecordArgs) -> Result<RecordOptions> {
         names => ProbeSelection::Named(names.split(',').map(str::to_owned).collect()),
     };
 
-    options.probe_timeout = args.probe_timeout;
-    options.symbols_later = matches!(args.symbols, SymbolsArg::Later);
+    options.probe_timeout = config.probe_timeout.0;
+    options.symbols_later = matches!(args.symbolize, SymbolsArg::Later);
     options.cpus.clone_from(&args.cpu);
     Ok(options)
 }
 
-fn configured_record_syscalls() -> Result<Option<SyscallLevel>> {
-    let user = super::config::UserFile::choose(false, None);
-    let config = super::config::Files::read_user_config(&user)
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
-    Ok(config.record.syscalls.level())
-}
-
-fn syscall_options(args: &RecordArgs, syscalls: &mut SyscallOptions) -> Result<()> {
+fn syscall_options(
+    args: &RecordArgs,
+    config: &RecordConfig,
+    color: ColorChoice,
+    syscalls: &mut SyscallOptions,
+) -> Result<()> {
     let explicit_syscall_flag = args.syscalls.is_some()
         || args.syscall_filter.is_some()
         || args.save_on_slow.is_some()
         || args.save_on_errno.is_some()
-        || args.print_syscalls
-        || args.syscall_cap.is_some();
+        || args.print_syscalls;
 
     if let Some(level) = args.syscalls {
         syscalls.level = level;
         syscalls.asked = true;
-    } else if !args.event.is_empty() && !explicit_syscall_flag {
+    } else if !args.sampled_events().is_empty() && !explicit_syscall_flag {
         // Explicit `--event` recordings focus on hardware/fault counters rather
         // than syscall tracing; keep syscalls off unless explicitly requested.
         syscalls.level = SyscallLevel::Off;
-    } else if let Some(level) = configured_record_syscalls()? {
+    } else if let Some(level) = config.syscalls.level() {
         syscalls.level = if matches!(args.preset, PresetArg::Prod) && level > SyscallLevel::Counts {
             SyscallLevel::Counts
         } else {
@@ -971,7 +1045,7 @@ fn syscall_options(args: &RecordArgs, syscalls: &mut SyscallOptions) -> Result<(
         syscalls.filter = Some((text.clone(), filter));
     }
 
-    syscalls.kept_per_second = args.syscall_cap;
+    syscalls.kept_per_second = config.syscall_cap.map(std::num::NonZeroU32::get);
     syscalls.save_on.slow = args.save_on_slow;
     if let Some(names) = &args.save_on_errno {
         for name in names.split(',') {
@@ -987,7 +1061,7 @@ fn syscall_options(args: &RecordArgs, syscalls: &mut SyscallOptions) -> Result<(
             "--print-syscalls shows each call, which --syscalls {} does not keep: give --syscalls calls",
             syscalls.level
         );
-        let renderer = super::Renderers::detect(super::terminal::ColorChoice::Auto, false).stderr;
+        let renderer = super::Renderers::detect(color, false).stderr;
         let lines = std::sync::Mutex::new(calls::Lines::new(None, None, renderer));
         syscalls.print = Some(microscope_engine::profiler::Printer(Arc::new(
             move |event| {
@@ -1006,8 +1080,9 @@ fn syscall_options(args: &RecordArgs, syscalls: &mut SyscallOptions) -> Result<(
         .map_err(|error| anyhow::anyhow!("--syscalls: {error}"))
 }
 
-fn record(args: &RecordArgs) -> Result<i32> {
-    let options = options(args)?;
+fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
+    let config = record_config(args)?;
+    let options = options(args, &config, color)?;
     let attached = args
         .attach
         .as_deref()
@@ -1019,7 +1094,7 @@ fn record(args: &RecordArgs) -> Result<i32> {
         .transpose()?;
     let stop = Arc::new(AtomicBool::new(false));
     let trigger = Arc::new(AtomicBool::new(false));
-    let repeated = args.repeat.is_some_and(|n| n > 1) || args.min_duration.is_some();
+    let repeated = args.repeat.is_some_and(|repeat| repeat != Repeat::Times(1));
 
     handle_signals(
         (attached.is_some() || repeated).then(|| Arc::clone(&stop)),
@@ -1032,11 +1107,11 @@ fn record(args: &RecordArgs) -> Result<i32> {
                 .with_context(|| format!("creating {}", directory.display()))?;
             eprintln!(
                 "microscope: writing a segment every {} s to {}, keeping {} s",
-                args.segment.as_secs_f64(),
+                config.segment.0.as_secs_f64(),
                 directory.display(),
-                args.keep.as_secs_f64()
+                config.keep.0.as_secs_f64()
             );
-            Some((directory.as_path(), args.keep))
+            Some((directory.as_path(), config.keep.0))
         }
         None => None,
     };
@@ -1183,14 +1258,12 @@ fn record_launched(
         if code != 0 || stop.load(Ordering::Relaxed) {
             break code;
         }
-        if let Some(target) = args.repeat
-            && runs.len() >= target as usize
-        {
-            break code;
-        }
-        if let Some(min_duration) = args.min_duration
-            && started.elapsed() >= min_duration
-        {
+        let enough = match args.repeat {
+            Some(Repeat::Times(times)) => runs.len() >= times as usize,
+            Some(Repeat::For(duration)) => started.elapsed() >= duration,
+            None => true,
+        };
+        if enough {
             break code;
         }
     };
@@ -1315,7 +1388,7 @@ fn behind(profile: &Profile) -> Option<String> {
         .sum();
     let off = format!(
         "sampling was off for {:.3} s of the {:.3} s recorded ({:.0}%), {}, while microscope \
-         caught up on the samples it had read; a lower --rate or --stack-bytes keeps more",
+         caught up on the samples it had read; a lower --rate or [record] stack-bytes keeps more",
         off as f64 / 1e9,
         span as f64 / 1e9,
         off as f64 * 100.0 / span as f64,
@@ -1425,16 +1498,16 @@ pub(super) fn handle_signals(
         .context("handling signals")
 }
 
-fn report(args: &ReportArgs, out: &mut impl std::io::Write) -> Result<()> {
-    let is_json = args.json || args.format == OutputFormat::Json;
-    if is_json {
-        anyhow::ensure!(
-            args.syscalls.is_none()
-                && args.disassemble.is_none()
-                && !args.tree
-                && args.focus.is_none(),
-            "--format json is not supported with --syscalls, --disassemble, --tree, or --focus"
-        );
+fn report(args: &ReportArgs, color: ColorChoice, out: &mut impl std::io::Write) -> Result<()> {
+    let is_json = args.json;
+    anyhow::ensure!(
+        !args.summary || args.syscall_log().is_some(),
+        "--summary is a table of system calls: give --syscalls"
+    );
+
+    // A mistyped --set or --config fails here, whatever the report reads.
+    if !args.settings.set.is_empty() || args.settings.config.is_some() {
+        configured_syntax(args)?;
     }
 
     let read = {
@@ -1481,8 +1554,8 @@ fn report(args: &ReportArgs, out: &mut impl std::io::Write) -> Result<()> {
         );
     }
 
-    if let Some(text) = &args.syscalls {
-        return calls_report(&profile, args, text, out);
+    if let Some(text) = args.syscall_log() {
+        return calls_report(&profile, args, text, color, out);
     }
 
     if let Some(symbol) = &args.disassemble {
@@ -1664,6 +1737,7 @@ fn calls_report(
     profile: &Profile,
     args: &ReportArgs,
     filter: &str,
+    color: ColorChoice,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     if args.summary {
@@ -1683,8 +1757,8 @@ fn calls_report(
             )
         })
         .transpose()
-        .map_err(|error| anyhow::anyhow!("--syscalls: {error}"))?;
-    let renderer = super::Renderers::detect(super::terminal::ColorChoice::Auto, false).stdout;
+        .map_err(|error| anyhow::anyhow!("--syscall-filter: {error}"))?;
+    let renderer = super::Renderers::detect(color, false).stdout;
     calls::log(profile, filter, args.focus.as_deref(), renderer, out)
 }
 
@@ -1996,7 +2070,7 @@ fn truncations(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
         writeln!(
             out,
             "{} went past the {} addresses the kernel's call chain holds; a larger \
-             --stack-bytes unwinds them further.",
+             [record] stack-bytes unwinds them further.",
             plural(limited, "stack"),
             microscope_engine::profiler::CHAIN_LIMIT
         )?;
@@ -2027,7 +2101,7 @@ fn stack_copy_hint(exhausted: u64, copied: u32) -> Option<String> {
     );
     Some(if copied < MOST_STACK_COPY {
         format!(
-            "{ran_out}; record with --stack-bytes {} (or build with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to see their outermost frames.",
+            "{ran_out}; record with --set record.stack-bytes={} (or build with frame pointers, e.g. -C force-frame-pointers=yes / -fno-omit-frame-pointer) to see their outermost frames.",
             copied.saturating_mul(2).min(MOST_STACK_COPY)
         )
     } else {
@@ -2274,6 +2348,16 @@ fn ibs_stall_event_for(
         .filter(|&idx| profile.event_totals(idx).1 > 0)
 }
 
+/// The syntax [disassembly] syntax names, over the settings files a
+/// session here reads.
+fn configured_syntax(args: &ReportArgs) -> Result<microscope_engine::AssemblySyntax> {
+    let start = std::env::current_dir().context("cannot read the working directory")?;
+    let settings = super::config::Files::read(&start, &args.settings.user_file())
+        .and_then(|files| files.with_overrides(&args.settings.set).settings(false))
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(settings.config.disassembly.syntax.into())
+}
+
 fn disassemble_report(
     profile: &Profile,
     args: &ReportArgs,
@@ -2318,7 +2402,7 @@ fn disassemble_report(
     let base_stall_event = base
         .as_ref()
         .and_then(|b| ibs_stall_event_for(b, args, source, base_precision));
-    let syntax: microscope_engine::AssemblySyntax = args.disassembly_syntax.into();
+    let syntax = configured_syntax(args)?;
     let query = microscope_engine::profiler::Query {
         source,
         look: look(args.look.view()),
@@ -2487,7 +2571,7 @@ fn coverage(
             writeln!(
                 out,
                 "The program ran {} of CPU time ({}); function percentages have high variance. \
-                 Record with --preset max, --repeat N, or --min-duration 1s for tighter estimates.",
+                 Record with --preset max, --repeat N, or --repeat 1s for tighter estimates.",
                 seconds(counted),
                 plural(sample_count, "sample")
             )?;
@@ -2495,15 +2579,15 @@ fn coverage(
             writeln!(
                 out,
                 "Only {} collected; function percentages have high variance. Record with \
-                 --preset max, a higher --rate, --repeat N, or --min-duration 1s \
-                 (or --function SYMBOL --function-period 1 for exact calls).",
+                 --preset max, a higher --rate, --repeat N, or --repeat 1s \
+                 (or --function SYMBOL --period 1 for exact calls).",
                 plural(sample_count, "sample")
             )?;
         } else {
             writeln!(
                 out,
                 "Only {} collected; function percentages have high variance. Record with \
-                 --preset max, a smaller --period, --repeat N, or --min-duration 1s.",
+                 --preset max, a smaller --period, --repeat N, or --repeat 1s.",
                 plural(sample_count, "sample")
             )?;
         }
@@ -3762,7 +3846,7 @@ mod tests {
         let small = super::stack_copy_hint(1, 4096).unwrap();
         assert!(
             small.starts_with(
-                "1 stack ran out of copied stack (4096 bytes); record with --stack-bytes 8192 "
+                "1 stack ran out of copied stack (4096 bytes); record with --set record.stack-bytes=8192 "
             ),
             "{small}"
         );
@@ -3770,7 +3854,7 @@ mod tests {
 
         let capped = super::stack_copy_hint(3, MOST_STACK_COPY - 1).unwrap();
         assert!(
-            capped.contains(&format!("--stack-bytes {MOST_STACK_COPY} ")),
+            capped.contains(&format!("record.stack-bytes={MOST_STACK_COPY} ")),
             "{capped}"
         );
 
@@ -3782,7 +3866,7 @@ mod tests {
             "{most}"
         );
         assert!(
-            !most.contains("--stack-bytes"),
+            !most.contains("stack-bytes"),
             "nothing larger to suggest: {most}"
         );
         assert!(most.contains(frame_pointers), "{most}");

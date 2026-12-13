@@ -1,6 +1,6 @@
 //! End-to-end Phase 7 CLI tests:
 //! - Runs all 5 real language fixtures (Python, Node, Go, Java, Rust) under `microscope run`
-//! - Queries every run via `microscope sql`, `logs`, `traces`, `trace`, `metrics`, `events`, `schema`
+//! - Queries every run via `microscope sql`, `logs`, `traces`, `metrics`, `schema`
 //! - Validates all JSON/NDJSON outputs against checked-in JSON Schemas in `schemas/`
 //! - Verifies exact exit codes (0, 3, 1, 2) and live UDS querying while `microscope run` is active.
 
@@ -146,7 +146,7 @@ fn checkout_dashboard_recording() {
 
     check_checkout_filters(&run);
 
-    let trace = query(&run, "trace", TRACE, 0);
+    let trace = query(&run, "traces", TRACE, 0);
     let start = trace["spans"][0]["ts_ns"].as_i64().unwrap();
     assert_eq!(trace["span_count"], 4);
     for (i, (service, name, offset, duration, status)) in [
@@ -294,7 +294,7 @@ app.post_otlp('/v1/traces', dict(resourceSpans=[dict(scopeSpans=[dict(spans=[spa
         .unwrap();
     let trace = Command::new(microscope_bin())
         .args([
-            "trace",
+            "traces",
             "11111111111111111111111111111111",
             "--format",
             "json",
@@ -491,9 +491,9 @@ fn all_five_language_fixtures_under_microscope_run_and_all_cli_commands_validate
         validate_schema(&json_schema, &traces_val, &format!("{lang} traces json"));
         assert!(!traces_val["rows"].as_array().unwrap().is_empty());
 
-        // 5. `microscope trace <TRACE_ID> --format json` -> span tree + correlated logs
+        // 5. `microscope traces <TRACE_ID> --format json` -> span tree + correlated logs
         let single_trace_out = Command::new(microscope_bin())
-            .args(["trace", "--run", &run_arg, trace_id, "--format", "json"])
+            .args(["traces", "--run", &run_arg, trace_id, "--format", "json"])
             .output()
             .unwrap();
         assert_eq!(
@@ -558,10 +558,10 @@ fn all_five_language_fixtures_under_microscope_run_and_all_cli_commands_validate
     // Exit code 3: valid query returning 0 rows
     let empty_out = Command::new(microscope_bin())
         .args([
-            "events",
+            "logs",
             "--run",
             &py_run,
-            "--kind",
+            "--event",
             "nonexistent_event_kind",
         ])
         .output()

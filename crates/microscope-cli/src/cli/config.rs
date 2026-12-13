@@ -3,6 +3,7 @@ use std::fmt;
 use std::io::Read as _;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
@@ -328,10 +329,126 @@ pub enum FollowStop {
     Process,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct RecordConfig {
     pub syscalls: RecordSyscalls,
+
+    /// Bytes of stack each sample copies, over the preset's.
+    pub stack_bytes: Option<StackBytes>,
+
+    /// The share of one CPU sampling may use, over the preset's. 0 lifts it.
+    pub budget: Option<Percent>,
+
+    /// The most system calls kept a second from each process.
+    pub syscall_cap: Option<std::num::NonZeroU32>,
+
+    /// How long a program writes its probes once nothing reads them.
+    pub probe_timeout: Span,
+
+    /// How long each `--continuous` segment lasts, and how long one is kept.
+    pub segment: Span,
+    pub keep: Span,
+}
+
+impl Default for RecordConfig {
+    fn default() -> Self {
+        Self {
+            syscalls: RecordSyscalls::default(),
+            stack_bytes: None,
+            budget: None,
+            syscall_cap: None,
+            probe_timeout: Span(Duration::from_secs(10)),
+            segment: Span(Duration::from_secs(60)),
+            keep: Span(Duration::from_hours(24)),
+        }
+    }
+}
+
+/// Bytes of stack a sample copies: no more than perf copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct StackBytes(u32);
+
+impl StackBytes {
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for StackBytes {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let most = microscope_engine::profiler::MOST_STACK_COPY;
+        let bytes = u32::deserialize(deserializer)?;
+        if bytes <= most {
+            Ok(Self(bytes))
+        } else {
+            Err(de::Error::custom(format!(
+                "stack-bytes is at most {most}, the most stack perf copies per sample"
+            )))
+        }
+    }
+}
+
+/// A length of time, written as `250ms`, `30s`, `5m`, or `24h`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span(pub Duration);
+
+impl fmt::Display for Span {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (seconds, nanos) = (self.0.as_secs(), self.0.subsec_nanos());
+        match (seconds, nanos) {
+            (_, nanos) if nanos % 1_000_000 != 0 => write!(formatter, "{}ns", self.0.as_nanos()),
+            (_, nanos) if nanos != 0 => write!(formatter, "{}ms", self.0.as_millis()),
+            (seconds, _) if seconds != 0 && seconds % 3600 == 0 => {
+                write!(formatter, "{}h", seconds / 3600)
+            }
+            (seconds, _) if seconds != 0 && seconds % 60 == 0 => {
+                write!(formatter, "{}m", seconds / 60)
+            }
+            (seconds, _) => write!(formatter, "{seconds}s"),
+        }
+    }
+}
+
+impl Serialize for Span {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Span {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        super::profile::duration(&text)
+            .map(Self)
+            .map_err(de::Error::custom)
+    }
+}
+
+/// A percentage that is a number and not negative.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Percent(f64);
+
+impl Eq for Percent {}
+
+impl Percent {
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Percent {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let percent = f64::deserialize(deserializer)?;
+        if percent.is_finite() && percent >= 0.0 {
+            Ok(Self(percent))
+        } else {
+            Err(de::Error::custom(format!(
+                "{percent} is not a percentage of one CPU"
+            )))
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -918,6 +1035,121 @@ pub struct Files {
     pub enabled: bool,
 
     pub read: Vec<File>,
+
+    /// What `--set` sets over every file.
+    pub overrides: Vec<Override>,
+}
+
+/// One `--set KEY=VALUE`: a setting's dotted path and its value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Override {
+    path: Vec<String>,
+    value: toml::Value,
+}
+
+/// Sections `--set` cannot name: lists and tables a settings file holds.
+const SET_IN_FILES: [&str; 5] = ["launch", "startup", "aliases", "projects", "source-map"];
+
+/// Parses `--set KEY=VALUE`. VALUE is TOML where it parses as TOML, as
+/// `8`, `true`, or `["a", "b"]`, and a string otherwise, so that
+/// `disassembly.syntax=att` needs no quotes.
+pub fn parse_override(text: &str) -> Result<Override, String> {
+    let Some((key, raw)) = text.split_once('=') else {
+        return Err(format!(
+            "expected KEY=VALUE, as disassembly.syntax=att, found '{text}'"
+        ));
+    };
+
+    let path: Vec<String> = key.trim().split('.').map(str::to_owned).collect();
+    let named = |part: &String| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+
+    if !path.iter().all(named) {
+        return Err(format!(
+            "'{key}' is not a setting's name, as disassembly.syntax"
+        ));
+    }
+
+    if let Some(section) = path
+        .first()
+        .filter(|first| SET_IN_FILES.contains(&first.as_str()))
+    {
+        return Err(format!(
+            "[{section}] is set in a settings file, not by --set"
+        ));
+    }
+
+    let text = toml::Value::String(raw.to_owned());
+    let typed = format!("value = {raw}")
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|mut table| table.remove("value"));
+
+    // A value that reads as a number or a boolean may be meant as text, as
+    // the 10 of `record.segment=10`: the text is tried where the value is
+    // refused for its type, and the text's refusal says what is expected.
+    let fits = |value: &toml::Value| {
+        let set = Override {
+            path: path.clone(),
+            value: value.clone(),
+        };
+        toml::Value::Table(overrides_table(&[set]))
+            .try_into::<Config>()
+            .map(drop)
+            .map_err(|error| error.message().to_owned())
+    };
+
+    let value = match typed.map(|typed| fits(&typed).map(|()| typed)) {
+        Some(Ok(typed)) => typed,
+        Some(Err(refusal)) if !refusal.starts_with("invalid type") => return Err(refusal),
+        typed => {
+            fits(&text).map_err(|refusal| match typed {
+                Some(Err(typed)) if refusal.starts_with("invalid type") => typed,
+                _ => refusal,
+            })?;
+            text
+        }
+    };
+
+    Ok(Override { path, value })
+}
+
+fn overrides_table(overrides: &[Override]) -> toml::Table {
+    let mut table = toml::Table::new();
+
+    for Override { path, value } in overrides {
+        let Some((leaf, sections)) = path.split_last() else {
+            continue;
+        };
+
+        // Nest the value in its sections, innermost first, and merge the
+        // one-setting table that makes into the rest.
+        let mut nested = toml::Table::new();
+        nested.insert(leaf.clone(), value.clone());
+        for name in sections.iter().rev() {
+            let mut outer = toml::Table::new();
+            outer.insert(name.clone(), toml::Value::Table(nested));
+            nested = outer;
+        }
+
+        merge_table(
+            &mut table,
+            &nested,
+            "",
+            &Origin::Flag("--set"),
+            &mut BTreeMap::new(),
+        );
+    }
+
+    table
+}
+
+fn override_error(error: &toml::de::Error) -> ConfigError {
+    ConfigError::new(None, format!("--set: {}", error.message()))
 }
 
 #[derive(Clone, Debug)]
@@ -949,9 +1181,10 @@ impl UserFile {
 
 static ENVIRONMENT: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
 
-/// Takes `MICROSCOPE_CONFIG` out of the environment, keeping its value for
-/// [`UserFile::choose`], so that programs the debugger launches see the
-/// same environment, and so the same stack layout, whatever it was set to.
+/// Takes `MICROSCOPE_CONFIG` and `MICROSCOPE_TIMINGS` out of the environment,
+/// keeping their values for [`UserFile::choose`] and [`timings_file`], so
+/// that programs the debugger launches see the same environment, and so the
+/// same stack layout, whatever they were set to.
 ///
 /// # Safety
 ///
@@ -962,8 +1195,28 @@ pub unsafe fn take_environment() {
     const VARIABLE: &str = "MICROSCOPE_CONFIG";
     let _ = ENVIRONMENT.set(std::env::var_os(VARIABLE));
 
+    let _ = TIMINGS.set(std::env::var_os(TIMINGS_VARIABLE));
+
     // SAFETY: the caller guarantees no other thread uses the environment.
-    unsafe { std::env::remove_var(VARIABLE) };
+    unsafe {
+        std::env::remove_var(VARIABLE);
+        std::env::remove_var(TIMINGS_VARIABLE);
+    }
+}
+
+const TIMINGS_VARIABLE: &str = "MICROSCOPE_TIMINGS";
+
+static TIMINGS: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
+
+/// The file `MICROSCOPE_TIMINGS` names: where a debug session writes where
+/// its time and memory went, as JSON with Chrome trace events.
+pub fn timings_file() -> Option<PathBuf> {
+    TIMINGS
+        .get()
+        .cloned()
+        .flatten()
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 pub fn user_directory() -> Option<PathBuf> {
@@ -1015,30 +1268,48 @@ pub fn read_text(path: &Path) -> Result<Option<String>, String> {
 impl Files {
     /// Reads only the user's settings file (never project/local files), for
     /// user-only preferences such as `[record]`.
-    pub fn read_user_config(user: &UserFile) -> Result<Config, ConfigError> {
-        let (path, required) = match user {
-            UserFile::Disabled => return Ok(Config::default()),
-            UserFile::Standard => {
-                let Some(directory) = user_directory() else {
-                    return Ok(Config::default());
-                };
-                (directory.join("config.toml"), false)
-            }
-            UserFile::Named(path) => (path.clone(), true),
+    pub fn read_user_config(
+        user: &UserFile,
+        overrides: &[Override],
+    ) -> Result<Config, ConfigError> {
+        let mut table = toml::Table::new();
+        let mut origins = BTreeMap::new();
+
+        let path = match user {
+            UserFile::Disabled => None,
+            UserFile::Standard => user_directory().map(|directory| directory.join("config.toml")),
+            UserFile::Named(path) => Some(path.clone()),
         };
-        let Some(text) = read_text(&path).map_err(|error| ConfigError::new(None, error))? else {
-            if required {
-                return Err(ConfigError::new(
-                    Some(&path),
-                    "settings file does not exist",
-                ));
+
+        if let Some(path) = path {
+            match read_text(&path).map_err(|error| ConfigError::new(None, error))? {
+                Some(text) => table = File::parse(FileKind::User, path, text)?.table,
+                None if matches!(user, UserFile::Named(_)) => {
+                    return Err(ConfigError::new(
+                        Some(&path),
+                        "settings file does not exist",
+                    ));
+                }
+                None => {}
             }
-            return Ok(Config::default());
-        };
-        let file = File::parse(FileKind::User, path, text)?;
-        file.table
-            .try_into()
-            .map_err(|error: toml::de::Error| ConfigError::new(None, error.message()))
+        }
+
+        merge_table(
+            &mut table,
+            &overrides_table(overrides),
+            "",
+            &Origin::Flag("--set"),
+            &mut origins,
+        );
+
+        let overridden = !overrides.is_empty();
+        table.try_into().map_err(|error: toml::de::Error| {
+            if overridden {
+                override_error(&error)
+            } else {
+                ConfigError::new(None, error.message())
+            }
+        })
     }
 
     pub fn read(start: &Path, user: &UserFile) -> Result<Self, ConfigError> {
@@ -1056,6 +1327,7 @@ impl Files {
             },
             enabled: !matches!(user, UserFile::Disabled),
             read: Vec::new(),
+            overrides: Vec::new(),
         };
 
         if !files.enabled {
@@ -1081,6 +1353,12 @@ impl Files {
         }
 
         Ok(files)
+    }
+
+    #[must_use]
+    pub fn with_overrides(mut self, overrides: &[Override]) -> Self {
+        self.overrides = overrides.to_vec();
+        self
     }
 
     pub fn acting(&self) -> Option<String> {
@@ -1155,9 +1433,25 @@ impl Files {
             merge_table(&mut merged, &table, "", &origin, &mut origins);
         }
 
-        let config: Config = toml::Value::Table(merged)
-            .try_into()
-            .map_err(|error: toml::de::Error| ConfigError::new(None, error.message()))?;
+        merge_table(
+            &mut merged,
+            &overrides_table(&self.overrides),
+            "",
+            &Origin::Flag("--set"),
+            &mut origins,
+        );
+
+        let overridden = !self.overrides.is_empty();
+        let config: Config =
+            toml::Value::Table(merged)
+                .try_into()
+                .map_err(|error: toml::de::Error| {
+                    if overridden {
+                        override_error(&error)
+                    } else {
+                        ConfigError::new(None, error.message())
+                    }
+                })?;
 
         for launch in &config.launch {
             launch.check().map_err(|message| {
@@ -1494,14 +1788,6 @@ impl Settings {
         }
     }
 
-    pub fn override_syntax(&mut self, syntax: DisassemblySyntax) {
-        self.config.disassembly.syntax = syntax;
-        self.origins.insert(
-            "disassembly.syntax".to_owned(),
-            Origin::Flag("--disassembly-syntax"),
-        );
-    }
-
     pub fn launch(&self, name: &str) -> Result<&Launch, String> {
         self.config
             .launch
@@ -1525,11 +1811,45 @@ impl Settings {
             })
     }
 
+    /// Every setting with its value and where it comes from.
+    pub fn show_json(&self) -> serde_json::Value {
+        let settings: Vec<serde_json::Value> = self
+            .shown()
+            .into_iter()
+            .map(|(key, value, origin)| {
+                serde_json::json!({
+                    "key": key,
+                    "value": value,
+                    "origin": origin.to_string(),
+                })
+            })
+            .collect();
+
+        serde_json::json!({ "schema_version": 1, "settings": settings })
+    }
+
     pub fn show(&self) -> String {
-        let mut table = match toml::Value::try_from(&self.config) {
-            Ok(toml::Value::Table(table)) => table,
-            Ok(_) => return "the settings are not a table".to_owned(),
-            Err(error) => return format!("the settings cannot be shown: {error}"),
+        let lines = self.shown();
+        let width = lines
+            .iter()
+            .map(|(key, value, _)| key.len() + value.to_string().len() + 3)
+            .max()
+            .unwrap_or(0)
+            .min(60);
+
+        lines
+            .into_iter()
+            .map(|(key, value, origin)| {
+                let setting = format!("{key} = {value}");
+                format!("{setting:<width$}  # {origin}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn shown(&self) -> Vec<(String, toml::Value, Origin)> {
+        let Ok(toml::Value::Table(mut table)) = toml::Value::try_from(&self.config) else {
+            return Vec::new();
         };
 
         table.remove("startup");
@@ -1539,31 +1859,26 @@ impl Settings {
         for (index, command) in self.startup.iter().enumerate() {
             lines.push((
                 format!("startup.commands[{index}]"),
-                toml::Value::String(command.text.clone()).to_string(),
+                toml::Value::String(command.text.clone()),
                 Some(command.origin.clone()),
             ));
         }
-
-        let width = lines
-            .iter()
-            .map(|(key, value, _)| key.len() + value.len() + 3)
-            .max()
-            .unwrap_or(0)
-            .min(60);
 
         lines
             .into_iter()
             .map(|(key, value, origin)| {
                 let origin = origin.unwrap_or_else(|| self.origin(&key));
-                let setting = format!("{key} = {value}");
-                format!("{setting:<width$}  # {origin}")
+                (key, value, origin)
             })
-            .collect::<Vec<_>>()
-            .join("\n")
+            .collect()
     }
 }
 
-fn flatten(value: &toml::Value, path: &str, lines: &mut Vec<(String, String, Option<Origin>)>) {
+fn flatten(
+    value: &toml::Value,
+    path: &str,
+    lines: &mut Vec<(String, toml::Value, Option<Origin>)>,
+) {
     let join = |key: &str| {
         if path.is_empty() {
             key.to_owned()
@@ -1589,7 +1904,7 @@ fn flatten(value: &toml::Value, path: &str, lines: &mut Vec<(String, String, Opt
                 flatten(&toml::Value::Table(launch), &join(name), lines);
             }
         }
-        _ => lines.push((path.to_owned(), value.to_string(), None)),
+        _ => lines.push((path.to_owned(), value.clone(), None)),
     }
 }
 
@@ -1845,6 +2160,7 @@ mod tests {
             local: PathBuf::from("/p/.microscope/config.local.toml"),
             enabled: true,
             read,
+            overrides: Vec::new(),
         }
     }
 
@@ -1941,6 +2257,42 @@ mod tests {
             ),
             "/p/config.toml:4:1: two launch configurations are named 'a'"
         );
+    }
+
+    #[test]
+    fn set_takes_toml_values_and_plain_text_and_refuses_what_no_setting_takes() {
+        let set = |text: &str| parse_override(text).map(|set| set.value);
+        let refused = |text: &str| parse_override(text).expect_err("a refused --set");
+
+        assert_eq!(
+            set("record.stack-bytes=4096"),
+            Ok(toml::Value::Integer(4096))
+        );
+        assert_eq!(set("disassembly.syntax=att"), Ok("att".into()));
+        assert_eq!(set("ui.prompt=> "), Ok("> ".into()));
+
+        // A number where text is wanted is read as the text.
+        assert_eq!(set("record.segment=10"), Ok("10".into()));
+
+        assert_eq!(
+            refused("print.radix=7"),
+            "unknown variant `7`, expected `decimal` or `hexadecimal`"
+        );
+        assert_eq!(
+            refused("record.stack-bytes=70000"),
+            "stack-bytes is at most 65528, the most stack perf copies per sample"
+        );
+        assert_eq!(
+            refused("record.stack-bytes=abc"),
+            "invalid type: string \"abc\", expected u32"
+        );
+        assert!(refused("nope.key=1").starts_with("unknown field `nope`"));
+        assert!(refused("record.nope=1").starts_with("unknown field `nope`"));
+        assert_eq!(
+            refused("launch.name=x"),
+            "[launch] is set in a settings file, not by --set"
+        );
+        assert!(refused("record.stack-bytes").starts_with("expected KEY=VALUE"));
     }
 
     #[test]

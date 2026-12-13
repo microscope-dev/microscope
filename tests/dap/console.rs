@@ -221,6 +221,7 @@ fn console_commands_print_what_the_cli_prints_at_the_same_stop() {
                     "/tests/support/settings/unicode.toml"
                 ),
             )
+            .arg("debug")
             .arg(fixture("variables-gcc-o0"))
             .args([
                 "--batch",

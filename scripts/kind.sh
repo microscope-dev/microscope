@@ -62,7 +62,7 @@ k get pod victim -o json | jq -e '.status.containerStatuses[0].lastState.termina
 k wait --for=jsonpath='{.status.phase}'=Succeeded pod/collector --timeout=65s
 
 query() { "$cli" "$@" --run "$out" --format json; }
-query events --kind oom_kill --fields pid | jq -e --arg pid "$pid" '.rows[] | select((.pid | tostring) == $pid)' | tee "$tmp/oom.json"
-query events --kind container_restart --fields pod | jq -e '.rows[] | select(.pod == "victim" and (.body | contains("restart_count=1 reason=OOMKilled")))'
-query events --kind k8s_event --fields pod | jq -e --slurpfile oom "$tmp/oom.json" 'first(.rows[] | select(.pod == "victim" and .ts > $oom[0].ts and (.body | startswith("Started:"))))'
+query logs --event oom_kill --fields pid | jq -e --arg pid "$pid" '.rows[] | select((.pid | tostring) == $pid)' | tee "$tmp/oom.json"
+query logs --event container_restart --fields pod | jq -e '.rows[] | select(.pod == "victim" and (.body | contains("restart_count=1 reason=OOMKilled")))'
+query logs --event k8s_event --fields pod | jq -e --slurpfile oom "$tmp/oom.json" 'first(.rows[] | select(.pod == "victim" and .ts > $oom[0].ts and (.body | startswith("Started:"))))'
 query metrics kind_restart_value --by pod | jq -e '.rows[] | select(.pod == "victim" and .last_value == 42)'

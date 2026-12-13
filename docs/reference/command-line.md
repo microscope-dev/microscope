@@ -1,47 +1,1242 @@
-# Local dashboards
+# Command line
 
-```sh
-microscope run -o ./run -- python3 tests/fixtures/telemetry/python/checkout.py
-microscope web --run ./run --dashboard web/src/dashboards/checkout.json
+<!-- Generated from the command line itself. To update it, run
+     MICROSCOPE_UPDATE_CLI_REFERENCE=1 cargo test -p microscope-cli reference -->
+
+`microscope`: Debug, profile, and query the telemetry of Linux x86-64 programs.
+
+`microscope help COMMAND` prints what this page says about a command, and
+`microscope help --json` prints every command and option as JSON.
+
+**Debug**
+
+- [`debug`](#microscope-debug): Debug a program, a running process, or a core dump.
+- [`dap`](#microscope-dap): Serve the Debug Adapter Protocol to an editor.
+- [`web`](#microscope-web): Open the web UI to debug a program, explore profiles, or query a local run.
+- [`views`](#microscope-views): Check and explain how views present program types.
+
+**Profile**
+
+- [`record`](#microscope-record): Record where a program spends its time, from outside it.
+- [`report`](#microscope-report): Summarize a recorded profile.
+- [`symbolize`](#microscope-symbolize): Give a profile recorded with `--symbolize later` its source lines.
+- [`profiles`](#microscope-profiles): Query the fleet's recorded profiles on a Microscope server.
+
+**Telemetry**
+
+- [`run`](#microscope-run): Run a program and capture its logs, metrics, traces, and profile.
+- [`logs`](#microscope-logs): Query or follow logs and events.
+- [`traces`](#microscope-traces): Find slow or failing spans, or show one whole trace.
+- [`metrics`](#microscope-metrics): List metric series, or show one metric's values and rates.
+- [`sql`](#microscope-sql): Run a Microscope SQL query.
+- [`schema`](#microscope-schema): Print the SQL tables, columns, and functions.
+
+**Cloud**
+
+- [`auth`](#microscope-auth): Sign in to a Microscope server, sign out, or show the account.
+- [`upload`](#microscope-upload): Upload profiles or debug symbols to a Microscope server.
+- [`agent`](#microscope-agent): Run the agent that registers this host with a Microscope server.
+
+**Setup**
+
+- [`config`](#microscope-config): Show, check, and create settings files, and trust projects.
+- [`help`](#microscope-help): Show a command's help, or every command and option as JSON.
+
+## Options every command takes
+
+- `--color <WHEN>`: Color the output: auto, always, or never.
+
+## Exit codes
+
+```text
+0  success
+1  the command failed
+2  the command line was wrong
+3  a query found nothing, or no agent is running
+128+N  the debugged program died from signal N
 ```
 
-`--dashboard` is optional. The server reads the JSON object at launch and never writes it back.
-Both links open `/app/dashboards/local` and allow reads of this run. While recording, the server
-queries the recorder. After it exits the next request reads the database directly, read-only.
-To open one or two captures instead, use `microscope web A.usprof [B.usprof]`.
+## microscope debug
 
-## Local run HTTP API
+Debug a program, a running process, or a core dump.
 
-Open the printed link first to set the session cookie. Use same-origin `fetch`; POST requires the
-matching `Origin` header. Do not send paths, tokens, or a run selector in requests.
-
-- `GET /api/local` reports `target: "run"` for a run, `"captures"` for standalone captures.
-- `GET /api/run` returns `{run_id, active, started_at_ns, ended_at_ns, dashboard, capture}`.
-  `active` is a boolean. Recorder timestamps are decimal strings or `null`, **not** data bounds.
-  `dashboard` is the supplied JSON object or `null`. `capture` is `"/api/captures/0"` for an
-  available `profile.usprof` (GET the binary there), otherwise `null`.
-- `GET /api/run/schema` returns the CLI schema catalog and best-effort `live_attributes`.
-
-POST JSON to `/api/run/query`, `/api/run/explain` or `/api/run/follow`:
-
-```json
-{"sql":"SELECT ts, body FROM logs ORDER BY ts", "service":"checkout", "environment":"staging"}
+```text
+microscope debug [OPTIONS] [PROGRAM] [-- <ARGS>...]
 ```
 
-Only `sql` is required. `service`, `environment` and `trace_id` filter `service`, `env` and `trace_id`
-before aggregation. Optional `from_ns` and `to_ns` are inclusive decimal Unix nanosecond strings.
-Omit both for the whole recorded history through now, as with `microscope sql --run DIR`. Samples
-can predate recorder startup. Use explicit bounds for rates over a particular interval.
+**Arguments**
 
-The panel editor's **Copy CLI** keeps the time window and filters. For example,
-`microscope sql --run DIR --service=checkout --environment=staging -- 'SELECT count(*) FROM spans'`
-counts only staging checkout spans. For hosted data, replace `--run DIR` with `--org ORG --project ID`.
+- `PROGRAM`: Native program to launch. With --attach or --core, the program is normally discovered but can be supplied when automatic discovery is unavailable.
+- `ARGS`: Arguments passed to the launched program. With no PROGRAM and no launch configuration, the first is the program, as `record` and `run` take it.
 
-- Query returns `{columns: [{name, type}], rows: [[...]], truncated: boolean}`. Values are positional.
-  `int`, `timestamp` and `duration` are decimal strings (times in nanoseconds); use `BigInt` for
-  arithmetic. Floats, booleans, strings, string arrays and nulls retain their JSON types.
-- Explain returns the CLI plan with `translated_sql`, `params`, and `window` (null or decimal
-  `from_ns` and `to_ns` strings).
-- Follow accepts no `to_ns`. It returns NDJSON: `{"type":"meta","columns":[...]}` then
-  `{"type":"row","values":[...]}` records using the query cell encoding. Abort the fetch to stop.
-  A completed run returns HTTP 409. Request errors use `{"error":"..."}`.
+**Target**
+
+- `-p`, `--attach <PID|NAME>`: Attach to a running process, by its id or by its name, which must name exactly one process.
+- `--core <CORE>`: Inspect a core dump. The program recorded in the dump is used by default.
+- `-l`, `--launch <NAME>`: Start the project's launch configuration NAME, from its .microscope/config.toml. A project with one starts it by default.
+- `--follow <MODE|PROGRAM>`: Which processes the program starts are debugged too, over [follow]: `auto`, `all`, or `none`, or a program to debug by file name, as `node` or 'py*'. May be repeated.
+
+**Commands**
+
+- `-e`, `--eval <COMMAND>`: Run one debugger command. May be repeated.
+- `-s`, `--script <FILE>`: Run the debugger commands in FILE, one per line. May be repeated.
+- `--batch`: Run the commands and exit, without a prompt. Stops at the first command that fails.
+- `--json`: With --batch, print each command as one line of JSON: its text, whether it worked, and what it printed.
+
+**Settings**
+
+- `--config <FILE>`: Read FILE instead of the user's settings file.
+- `--no-config`: Read no settings files, neither the user's nor the project's.
+- `--set <KEY=VALUE>`: Set a setting for this run, over the settings files, as `--set disassembly.syntax=att`. May be repeated. `microscope config show` lists the settings in effect.
+- `--trust-project`: Use the project's startup commands, aliases, and launch configurations in this session without being asked.
+
+**Core dump files**
+
+- `--sysroot <DIR>`: Look up the core dump's recorded module paths inside DIR, a copy of the files of the machine that wrote it, instead of on this machine.
+- `--module-path <DIR>`: Search DIR for core dump modules missing from their recorded paths or not matching the dump, by file name and then by build-id. May be repeated.
+- `--allow-module-mismatch`: Use module files that cannot be proven to match the core dump.
+
+**Debug information**
+
+- `--source-map <FROM=TO>`: Read source files recorded under FROM from TO instead, such as for a program built elsewhere. May be repeated; earlier rules are tried first.
+- `--debug-dir <DIR>`: Search DIR for the separate debug files of modules stripped of their debug information, before the system's directories. May be repeated.
+- `--debuginfod`: Download debug files no directory holds from the debuginfod servers `DEBUGINFOD_URLS` lists, sending them the modules' build ids.
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+- `--views <FILE>`: Present values with the views in FILE, ahead of the project's, the user's, the program's own, and the built-in ones. May be repeated; later files come first.
+
+**Launch environment**
+
+- `--cwd <DIR>`: Run the launched program in DIR instead of the current directory.
+- `--env <NAME=VALUE>`: Set NAME to VALUE in the launched program's environment. May be repeated.
+
+Examples:
+
+```text
+microscope debug ./server -- --port 8080
+microscope debug --attach 1234
+microscope debug --core core.1234
+microscope debug --batch -e 'break main' -e run -e backtrace ./server
+microscope debug --batch --json -e run -e 'print config' ./server
+```
+
+## microscope dap
+
+Serve the Debug Adapter Protocol to an editor.
+
+```text
+microscope dap [OPTIONS]
+```
+
+**Options**
+
+- `--listen <ADDRESS>`: Listen on ADDRESS, such as 127.0.0.1:4711, instead of using stdin and stdout. Clients are served one at a time.
+- `--log <FILE>`: Append every message to FILE.
+- `--connect <SOCKET>`: Relay stdin and stdout to the group socket SOCKET, which a child session's configuration names, for a client that can start a child session only as a program it runs, as nvim-dap does.
+
+**Debug information**
+
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
+Examples:
+
+```text
+microscope dap
+microscope dap --listen 127.0.0.1:4711 --log dap.log
+```
+
+## microscope web
+
+Open the web UI to debug a program, explore profiles, or query a local run.
+
+```text
+microscope web [OPTIONS] [TARGET]...
+```
+
+**Arguments**
+
+- `TARGET`: A program and its arguments, a core dump and the program that wrote it, or one or two .usprof captures. Told apart by their contents.
+
+**Options**
+
+- `--run <ID|DIR>`: Explore a local `microscope run`, running or finished, by its id or its directory.
+- `--dashboard <FILE>`: Open this dashboard JSON with --run.
+- `-p`, `--attach <PID|NAME>`: Attach to a running process, by its id or by its name, which must name exactly one process.
+- `--port <PORT>`: Listen on PORT. By default 7341, or any free port when it is taken.
+- `--host <ADDRESS>`: Listen on ADDRESS, such as 0.0.0.0 to share with the local network. Anyone who can reach it and has a link can use the session. Default: `127.0.0.1`.
+- `--no-open`: Print the link without opening a browser.
+- `--cwd <DIR>`: Run the launched program in DIR.
+- `--env <NAME=VALUE>`: Set NAME to VALUE in the launched program's environment. May be repeated.
+- `--stop-at-entry`: Stop at the launched program's first instruction.
+- `--views-dir <DIR>`: Load views and renderers from DIR instead of .microscope/views.
+
+**Debug information**
+
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
+Common forms:
+
+```text
+microscope web                        choose what to debug in the page
+microscope web PROGRAM [ARGS...]      debug a program
+microscope web --attach PID|NAME      attach to a running process
+microscope web CORE [PROGRAM]         inspect a core dump
+microscope web A.usprof [B.usprof]    explore a capture, or compare two
+microscope web --run ID|DIR           explore a local run's telemetry
+```
+
+Put -- before PROGRAM when its name starts with a dash.
+
+## microscope views
+
+Check and explain how views present program types.
+
+```text
+microscope views [OPTIONS] <COMMAND>
+```
+
+- [`check`](#microscope-views-check): Report which view presents each of the program's types that a view's pattern names, and the loaded views that present no type. Fails when a view file, or a view loaded for the session or carried by the program, cannot be used.
+- [`explain`](#microscope-views-explain): Explain which view presents a type of the program, and why each view tried before it did not bind.
+- [`replay`](#microscope-views-replay): Replay the kernel runs that the debugger's `views record` wrote, with no program. Fails unless every run does again what it did.
+
+**Debug information**
+
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
+Examples:
+
+```text
+microscope views check ./server
+microscope views explain ./server 'std::vector<int>'
+microscope views replay tree.runs
+```
+
+### microscope views check
+
+Report which view presents each of the program's types that a view's pattern names, and the loaded views that present no type. Fails when a view file, or a view loaded for the session or carried by the program, cannot be used.
+
+```text
+microscope views check [OPTIONS] <PROGRAM>
+```
+
+**Arguments**
+
+- `PROGRAM`: The program whose types to check.
+
+**Options**
+
+- `--views <FILE>`: Also present values with the views in FILE. May be repeated.
+
+Example:
+
+```text
+microscope views check ./server --views team.views
+```
+
+### microscope views explain
+
+Explain which view presents a type of the program, and why each view tried before it did not bind.
+
+```text
+microscope views explain [OPTIONS] <PROGRAM> <TYPE>
+```
+
+**Arguments**
+
+- `PROGRAM`: The program that defines the type.
+- `TYPE`: The type, as an expression names one: `intvec`, `std::vector<int>`.
+
+**Options**
+
+- `--views <FILE>`: Also present values with the views in FILE. May be repeated.
+
+Example:
+
+```text
+microscope views explain ./server 'std::vector<int>'
+```
+
+### microscope views replay
+
+Replay the kernel runs that the debugger's `views record` wrote, with no program. Fails unless every run does again what it did.
+
+```text
+microscope views replay [OPTIONS] <RECORDING>
+```
+
+**Arguments**
+
+- `RECORDING`: The recorded runs.
+
+**Options**
+
+- `--kernel <FILE>`: Replay with the kernel module in FILE, rather than the built-in kernel each run names.
+
+Example:
+
+```text
+microscope views replay tree.runs --kernel preorder.wasm
+```
+
+## microscope record
+
+Record where a program spends its time, from outside it.
+
+```text
+microscope record [OPTIONS] [-- <PROGRAM>...]
+```
+
+**Arguments**
+
+- `PROGRAM`: The program to record and its arguments.
+
+**Target**
+
+- `-p`, `--attach <PID|NAME>`: Record a running process, by its id or its name, without stopping it, until it exits or Ctrl-C.
+- `--env <NAME=VALUE>`: Set NAME to VALUE in the launched program's environment. May be repeated.
+- `--cpu <LIST>`: Pin the launched program to these CPUs, such as `2` or `0,2-3`, leaving microscope every core for its own work.
+- `--duration <DURATION>`: Stop recording after DURATION, such as 30s or 5m; a started program is then killed.
+- `--repeat <N|DURATION>`: Run the launched program N times, or again and again for a DURATION such as 2s, and merge the runs into one profile.
+
+**Output**
+
+- `-o`, `--output <FILE>`: Write the profile to FILE. Default: `microscope.usprof`.
+- `--window <DURATION>`: Keep only the last DURATION of the recording, such as 30s. SIGUSR2 saves the window as it is to FILE-1.usprof, FILE-2.usprof, and so on, as the recording goes on; FILE gets the last window.
+- `--continuous <DIR>`: Record without end into DIR, as a segment file every [record] segment, each a complete profile of its span, deleting segments older than [record] keep. SIGUSR2 ends a segment early. `microscope report DIR` reads them as one profile.
+- `--symbolize <WHEN>`: When frames get their source lines. Default: `now`.
+  - `now`: From the debug information on this host, as the recording ends.
+  - `later`: Wherever the profile is opened, from the modules' build ids: this host keeps only build ids and addresses.
+- `--report`: Print the summary report to standard output once the recording ends.
+
+**Sampling**
+
+- `--preset <PRESET>`: How much to record, and what it may cost the program. Default: `dev`.
+  - `prod`: 49 samples a second, copying as little stack as unwinds the program: safe in production.
+  - `dev`: 999 samples a second with a deep stack copy.
+  - `max`: 9999 samples a second.
+- `--rate <HZ>`: Samples a second of each thread's CPU time, over the preset's.
+- `--event <EVENT>`: Sample these events instead of CPU time: cpu-clock, cycles, instructions, branch-misses, cache-misses, page-faults, minor-faults, major-faults, or topdown, which also counts the pipeline's Retiring, Bad Speculation, Frontend Bound, and Backend Bound slots, on AMD Zen 4/5 and Intel Ice Lake and later. May be repeated or separated by commas.
+- `--function <SYMBOL>`: Count calls of SYMBOL and sample their stacks, instead of CPU time.
+- `--period <N>`: Sample every N occurrences of --event, or capture a stack every N calls of --function, still counting every call.
+- `--kernel-stacks`: Include kernel CPU time in samples, naming the system call on its calling user stack. Requires `CAP_PERFMON` and `CAP_BPF` (or `CAP_SYS_ADMIN`).
+- `--off-cpu <OFF_CPU>`: Record each interval a thread spends off its CPU, blocked or preempted, over the preset's choice: on except in production. One of `on`, `off`.
+- `--snapshots <DURATION>`: Read where the program's tasks wait, such as goroutines and tokio tasks, and where its threads are, Python and JavaScript functions included, every DURATION, such as 100ms. Each snapshot reads the program's memory as it runs, leaving out each task or thread that changes while read, and the report counts those.
+- `--allow-stopping`: Let microscope stop the program where that records more: each snapshot stops it to read a complete one, and without the BPF privileges ptrace traces system calls, stopping it at each call. Never in production: --preset prod refuses it.
+- `--probes <SITES>`: The instrumentation sites to switch on in a program built with microscope's probes SDK: all, off, or names separated by commas, where a name that ends in `*` is a prefix. Default: `all`.
+
+**System calls**
+
+- `--syscalls <LEVEL>`: How much of each system call to record, over the preset's: off; sampled, zero-privilege periodic sampling of blocking syscalls via /proc without stopping the program; counts, every call counted in the kernel, with the failed and slow ones kept (prod); calls, every call with its arguments and stack (dev); or full, also whole strings and the bytes behind pointers (max). Kernel tracing needs `CAP_BPF` and `CAP_PERFMON`; without them the preset's level records no calls and says why, unless --allow-stopping traces them with ptrace or --syscalls sampled samples them via /proc.
+- `--syscall-filter <FILTER>`: Keep only the system calls FILTER selects, expressions separated by spaces: `trace=%net,openat status=failed fd=3 signal=SIGTERM`.
+- `--print-syscalls`: Also print each system call to standard error as it returns, in the layout of `report --syscalls`. Needs --syscalls calls or full.
+- `--save-on-slow <DURATION>`: Save the window, or end the segment, when a system call takes at least DURATION, such as 100ms, as SIGUSR2 does.
+- `--save-on-errno <ERRNOS>`: Save the window, or end the segment, when a system call fails with one of ERRNOS, such as EIO,ENOSPC, as SIGUSR2 does.
+
+**Settings**
+
+- `--config <FILE>`: Read FILE instead of the user's settings file.
+- `--no-config`: Read no settings files, neither the user's nor the project's.
+- `--set <KEY=VALUE>`: Set a setting for this run, over the settings files, as `--set disassembly.syntax=att`. May be repeated. `microscope config show` lists the settings in effect.
+
+**Debug information**
+
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
+Examples:
+
+```text
+microscope record -- ./program arg1
+microscope record -o out.usprof --report -- ./program
+microscope record --attach 1234 --duration 30s
+microscope record --syscalls calls --print-syscalls -- ./program
+microscope record --preset prod --continuous profiles/ --attach server
+microscope record --set record.stack-bytes=32768 -- ./program
+microscope record --symbolize later -o base.usprof -- ./program
+```
+
+`microscope report microscope.usprof` reads what this writes, and `microscope report --base base.usprof new.usprof` compares two recordings.
+
+The rarer knobs are [record] settings, set in the settings file or as --set record.NAME=VALUE: stack-bytes, budget, syscall-cap, probe-timeout, segment, and keep.
+
+## microscope report
+
+Summarize a recorded profile.
+
+```text
+microscope report [OPTIONS] <FILE>
+```
+
+**Arguments**
+
+- `FILE`: The profile to report, or a directory of --continuous segments.
+
+**View**
+
+- `--base <FILE>`: Compare absolute costs against this profile.
+- `--tree`: Show the call tree instead of the most expensive functions.
+- `--focus <SYMBOL>`: Show this exact function's callers and callees; --tree shows its subtree. With --syscalls, only the calls whose stack passes through it.
+- `--disassemble <SYMBOL>`: Show profile-annotated disassembly for SYMBOL, in the syntax of [disassembly] syntax.
+- `--base-symbol <SYMBOL>`: Symbol name to disassemble in the --base profile when a function was renamed or changed template/namespace between before and after.
+- `--waits`: Show where snapshots found tasks and threads, each weighted by the time it stands for, rather than the CPU samples.
+- `--syscalls`: Print the system calls the recording kept, in the order they returned.
+- `--syscall-filter <FILTER>`: Print only the system calls FILTER keeps: `trace=openat status=failed`, with expressions separated by spaces. Implies --syscalls.
+- `--summary`: With --syscalls, a table of the calls and their sites instead.
+
+**Filter**
+
+- `--pid <PID>`: Report only the samples of process PID; repeatable.
+- `--tid <TID>`: Report only the samples of thread TID; repeatable.
+- `--command <TEXT>`: Report only processes whose command line or recorded comm holds TEXT, in the --base profile too, as `--command type=renderer`.
+- `--event <EVENT>`: Select which recorded event to report in a multi-event profile (e.g. `--event branch-misses`).
+- `--metric <METRIC>`: Metric unit for function weights and --base diffs (scales sample shares against recorded PMU hardware counters when the recording used cpu-clock). One of `time`, `cycles`, `instructions`.
+
+**Stack shaping**
+
+- `--stacks <STACKS>`: Which frames each stack shows. Default: `code`.
+  - `code`: Each stack as its code sees it: Python and JavaScript functions without the interpreter's own frames, and each async task's own stack.
+  - `tasks`: Each async task's own stack, with the interpreter's frames.
+  - `native`: The native frames each thread ran.
+- `--lines`: Tell frames apart by their lines, not only their functions.
+- `--fold-inlines`: Count each inlined function as part of the function it was inlined into.
+- `--invert`: With --tree, nest each function's callers under it, out to the outermost frame: with --focus, the callers of that function only.
+- `--rewrite-symbol <FROM=TO>`: Rewrite symbol names with FROM=TO regex substitution before aggregating, focusing, disassembling, or diffing (repeatable; escape `=` in FROM as `\=`; `$1`/`${name}` expand captures, `$$` is a literal `$`), e.g. `--rewrite-symbol 'N_AVX2::=N_AVX3_DL::'`.
+- `--merge <SYMBOL>`: Remove this function from every stack and add its time to its caller.
+- `--drop <SYMBOL>`: Remove every sample whose stack contains this function.
+- `--collapse <SYMBOL>`: Merge each run of this function calling itself into its first call.
+- `--collapse-recursion`: Cut every cycle out of each stack, direct or through other functions: a function called again cuts the stack back to its first call.
+
+**Output**
+
+- `--limit <N>`: Show this many functions, call sites of system calls, messages, and threads that ran zones. Default: `20`.
+- `--min-percent <PERCENT>`: Hide call-tree nodes below this percentage of the total (or of each focused tree's total when `--focus` is set). Default: `1`.
+- `--max-depth <N>`: Limit call-tree output to at most N levels below each root (`0` shows only roots).
+- `--json`: Print the report as JSON.
+
+**Settings**
+
+- `--config <FILE>`: Read FILE instead of the user's settings file.
+- `--no-config`: Read no settings files, neither the user's nor the project's.
+- `--set <KEY=VALUE>`: Set a setting for this run, over the settings files, as `--set disassembly.syntax=att`. May be repeated. `microscope config show` lists the settings in effect.
+
+**Debug information**
+
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
+Examples:
+
+```text
+microscope report out.usprof
+microscope report out.usprof --tree --focus parse_request
+microscope report out.usprof --json --limit 50
+microscope report --base before.usprof after.usprof
+microscope report out.usprof --syscalls --syscall-filter 'trace=openat status=failed'
+microscope report out.usprof --disassemble hot_loop --set disassembly.syntax=att
+```
+
+`microscope report --base` compares functions and hardware counters, and reads profiles recorded with `--symbolize later` too.
+
+## microscope symbolize
+
+Give a profile recorded with `--symbolize later` its source lines.
+
+```text
+microscope symbolize [OPTIONS] <FILE>
+```
+
+**Arguments**
+
+- `FILE`: The profile to give source lines.
+
+**Options**
+
+- `-o`, `--output <FILE>`: Write the profile to FILE rather than over the one read.
+
+**Debug information**
+
+- `--debug-dir <DIR>`: Search DIR for the separate debug files of modules stripped of their debug information, before the system's directories. May be repeated.
+- `--debuginfod`: Download debug files no directory holds from the debuginfod servers `DEBUGINFOD_URLS` lists, sending them the modules' build ids.
+- `--no-cache`: Read debug information afresh, neither reading nor writing the image cache in `MICROSCOPE_CACHE_DIR` or `~/.cache/microscope/images`.
+
+Examples:
+
+```text
+microscope symbolize out.usprof
+microscope symbolize out.usprof -o symbolized.usprof --debuginfod
+```
+
+## microscope profiles
+
+Query the fleet's recorded profiles on a Microscope server.
+
+```text
+microscope profiles [OPTIONS] <COMMAND>
+```
+
+- [`flame`](#microscope-profiles-flame): Show the functions the fleet spends its CPU time in.
+- [`over-time`](#microscope-profiles-over-time): Show CPU use over time, a series for each value of a dimension.
+- [`by-machine`](#microscope-profiles-by-machine): Show each machine's CPU use, the ones furthest from the median first.
+- [`breakdown`](#microscope-profiles-breakdown): Show total CPU use for each value of a dimension.
+- [`dimensions`](#microscope-profiles-dimensions): List the projects, machines, and dimensions there are to query.
+
+Examples:
+
+```text
+microscope profiles flame --project checkout --since 15m
+microscope profiles flame --filter service.name=api --tree --json
+microscope profiles over-time --by service.version --compare previous-period
+microscope profiles by-machine --since 24h
+microscope profiles breakdown --by process.name
+microscope profiles dimensions
+```
+
+Reads the Microscope server you are signed in to: see `microscope auth login`.
+
+### microscope profiles flame
+
+Show the functions the fleet spends its CPU time in.
+
+```text
+microscope profiles flame [OPTIONS]
+```
+
+**Source**
+
+- `--project <PROJECT>`: Query this project, by name or numeric id. May be repeated.
+- `--org <ORG>`: Query this organization, by name or numeric id.
+- `--filter <DIMENSION=VALUE>`: Keep only profiles where DIMENSION is VALUE, as service.name=api. May be repeated.
+- `--fresh`: Flush the agents' unsent profiles to the server first.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 7d. 1h by default.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+- `--compare <MODE>`: Compare with other profiles: previous-period, previous-version, rest-of-group, or shift:DURATION, the same window that much earlier.
+
+**Output**
+
+- `--json`: Print the server's answer as JSON.
+
+**Options**
+
+- `--tree`: Print the call tree instead of the most expensive functions.
+- `--invert`: Nest each function's callers under it, rather than its callees.
+- `--limit <N>`: Print at most N rows. Default: `30`.
+- `--min-percent <PERCENT>`: Hide rows below this percentage of the total. Default: `0.5`.
+
+Example:
+
+```text
+microscope profiles flame --project checkout --since 15m --tree
+```
+
+### microscope profiles over-time
+
+Show CPU use over time, a series for each value of a dimension.
+
+```text
+microscope profiles over-time [OPTIONS]
+```
+
+**Source**
+
+- `--project <PROJECT>`: Query this project, by name or numeric id. May be repeated.
+- `--org <ORG>`: Query this organization, by name or numeric id.
+- `--filter <DIMENSION=VALUE>`: Keep only profiles where DIMENSION is VALUE, as service.name=api. May be repeated.
+- `--fresh`: Flush the agents' unsent profiles to the server first.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 7d. 1h by default.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+- `--compare <MODE>`: Compare with other profiles: previous-period, previous-version, rest-of-group, or shift:DURATION, the same window that much earlier.
+
+**Output**
+
+- `--json`: Print the server's answer as JSON.
+
+**Options**
+
+- `--by <DIMENSION>`: The dimension to group by, such as process.name. Default: `service.name`.
+
+Example:
+
+```text
+microscope profiles over-time --by service.version --since 6h
+```
+
+### microscope profiles by-machine
+
+Show each machine's CPU use, the ones furthest from the median first.
+
+```text
+microscope profiles by-machine [OPTIONS]
+```
+
+**Source**
+
+- `--project <PROJECT>`: Query this project, by name or numeric id. May be repeated.
+- `--org <ORG>`: Query this organization, by name or numeric id.
+- `--filter <DIMENSION=VALUE>`: Keep only profiles where DIMENSION is VALUE, as service.name=api. May be repeated.
+- `--fresh`: Flush the agents' unsent profiles to the server first.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 7d. 1h by default.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+- `--compare <MODE>`: Compare with other profiles: previous-period, previous-version, rest-of-group, or shift:DURATION, the same window that much earlier.
+
+**Output**
+
+- `--json`: Print the server's answer as JSON.
+
+**Options**
+
+- `--limit <N>`: Print at most N machines. Default: `30`.
+
+Example:
+
+```text
+microscope profiles by-machine --filter service.name=api
+```
+
+### microscope profiles breakdown
+
+Show total CPU use for each value of a dimension.
+
+```text
+microscope profiles breakdown [OPTIONS]
+```
+
+**Source**
+
+- `--project <PROJECT>`: Query this project, by name or numeric id. May be repeated.
+- `--org <ORG>`: Query this organization, by name or numeric id.
+- `--filter <DIMENSION=VALUE>`: Keep only profiles where DIMENSION is VALUE, as service.name=api. May be repeated.
+- `--fresh`: Flush the agents' unsent profiles to the server first.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 7d. 1h by default.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+- `--compare <MODE>`: Compare with other profiles: previous-period, previous-version, rest-of-group, or shift:DURATION, the same window that much earlier.
+
+**Output**
+
+- `--json`: Print the server's answer as JSON.
+
+**Options**
+
+- `--by <DIMENSION>`: The dimension to break down by, such as service.name or process.name. Default: `service.name`.
+- `--limit <N>`: Print at most N rows. Default: `30`.
+
+Example:
+
+```text
+microscope profiles breakdown --by process.name --json
+```
+
+### microscope profiles dimensions
+
+List the projects, machines, and dimensions there are to query.
+
+```text
+microscope profiles dimensions [OPTIONS]
+```
+
+**Source**
+
+- `--project <PROJECT>`: Query this project, by name or numeric id. May be repeated.
+- `--org <ORG>`: Query this organization, by name or numeric id.
+- `--filter <DIMENSION=VALUE>`: Keep only profiles where DIMENSION is VALUE, as service.name=api. May be repeated.
+- `--fresh`: Flush the agents' unsent profiles to the server first.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 7d. 1h by default.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+- `--compare <MODE>`: Compare with other profiles: previous-period, previous-version, rest-of-group, or shift:DURATION, the same window that much earlier.
+
+**Output**
+
+- `--json`: Print the server's answer as JSON.
+
+Example:
+
+```text
+microscope profiles dimensions --project checkout
+```
+
+## microscope run
+
+Run a program and capture its logs, metrics, traces, and profile.
+
+```text
+microscope run [OPTIONS] [-- <PROGRAM>...]
+```
+
+**Arguments**
+
+- `PROGRAM`: The program to run and its arguments.
+
+**Options**
+
+- `--collect <SIGNALS>`: What to collect, separated by commas: logs, metrics, traces, profile, output (the program's stdout and stderr), or all.
+- `--scrape <URL>`: Also scrape this Prometheus `/metrics` URL. May be repeated.
+- `-o`, `--output <DIR>`: Write the run to DIR instead of `$XDG_STATE_HOME/microscope/runs/ID`.
+- `--retain <SIZE>`: Keep at most SIZE of telemetry on disk, deleting the oldest finished runs first. Default: `2GB`.
+
+Examples:
+
+```text
+microscope run -- ./server --port 8080
+microscope run --collect logs,metrics,traces,output -- ./app
+microscope run --scrape http://127.0.0.1:9090/metrics --retain 1GB -- ./worker
+microscope run
+```
+
+The program gets the OTLP and StatsD addresses in its environment, so it reports here with no setup. With no program, collects what this machine sends until Ctrl-C. `microscope logs`, `traces`, `metrics`, and `sql` then read the run, while it runs and after.
+
+## microscope logs
+
+Query or follow logs and events.
+
+```text
+microscope logs [OPTIONS]
+```
+
+**Options**
+
+- `-s`, `--service <SERVICE>`: Keep only this service's logs.
+- `--level <LEVEL>`: Keep only logs at LEVEL or above: trace, debug, info, warn, error, or fatal.
+- `--grep <WORDS>`: Keep only logs whose body holds these words, whatever their case.
+- `--event <KIND>`: Show events instead of log lines: `any`, or one kind, such as `oom_kill`, `crash`, `process_exec`, `container_restart`, or `k8s_event`.
+- `-f`, `--follow`: Print logs as they arrive, until Ctrl-C.
+- `--limit <N>`: Print at most N rows, unless following. Default: `200`.
+
+**Source**
+
+- `--run <ID|DIR>`: Read this local run, by its id or its directory, instead of the latest `microscope run`.
+- `--remote`: Query the Microscope server you are signed in to, instead of a local run.
+- `--project <PROJECT>`: Query this project of the server, by name or numeric id. Implies --remote.
+- `--org <ORG>`: Query this organization of the server, by name or numeric id. Implies --remote.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 1d12h. By default all of a local run, and 1h of the server.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+
+**Output**
+
+- `--format <FORMAT>`: Output format: `table` on a terminal and `ndjson` in a pipe by default.
+  - `table`: Aligned columns (default on a TTY).
+  - `ndjson`: Newline-delimited JSON with header line (default when piped).
+  - `tsv`: Tab-separated values with column header row.
+  - `json`: Single JSON document with `schema_version: 1` and `rows` array.
+- `--json`: Print one JSON document, as `--format json`.
+- `--fields <COLUMNS>`: More columns to print, separated by commas.
+- `--explain`: Print the SQL the command runs and its plan, without running it.
+
+Examples:
+
+```text
+microscope logs --level error --since 15m
+microscope logs -s checkout --grep 'connection refused'
+microscope logs --follow
+microscope logs --event oom_kill --json
+microscope logs --event any --remote --since 24h
+microscope logs --run ./run --fields pod,trace_id
+```
+
+Reads the latest local `microscope run` unless --run, --remote, or --project says otherwise. Exits 3 when the query finds nothing.
+
+## microscope traces
+
+Find slow or failing spans, or show one whole trace.
+
+```text
+microscope traces [OPTIONS] [TRACE_ID]
+```
+
+**Arguments**
+
+- `TRACE_ID`: Show this trace whole: its span tree, its logs, and the profile samples its spans cover. A 32-character hex id.
+
+**Options**
+
+- `-s`, `--service <SERVICE>`: Keep only this service's spans.
+- `--slow`: Show the slowest spans first, rather than the latest.
+- `--errors`: Keep only spans that failed.
+- `--limit <N>`: Print at most N spans. Default: `50`.
+
+**Source**
+
+- `--run <ID|DIR>`: Read this local run, by its id or its directory, instead of the latest `microscope run`.
+- `--remote`: Query the Microscope server you are signed in to, instead of a local run.
+- `--project <PROJECT>`: Query this project of the server, by name or numeric id. Implies --remote.
+- `--org <ORG>`: Query this organization of the server, by name or numeric id. Implies --remote.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 1d12h. By default all of a local run, and 1h of the server.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+
+**Output**
+
+- `--format <FORMAT>`: Output format: `table` on a terminal and `ndjson` in a pipe by default.
+  - `table`: Aligned columns (default on a TTY).
+  - `ndjson`: Newline-delimited JSON with header line (default when piped).
+  - `tsv`: Tab-separated values with column header row.
+  - `json`: Single JSON document with `schema_version: 1` and `rows` array.
+- `--json`: Print one JSON document, as `--format json`.
+- `--fields <COLUMNS>`: More columns to print, separated by commas.
+- `--explain`: Print the SQL the command runs and its plan, without running it.
+
+Examples:
+
+```text
+microscope traces --errors
+microscope traces -s checkout --slow --since 30m
+microscope traces 4bf92f3577b34da6a3ce929d0e0e4736
+microscope traces 4bf92f3577b34da6a3ce929d0e0e4736 --json
+```
+
+Reads the latest local `microscope run` unless --run, --remote, or --project says otherwise. Exits 3 when the query finds nothing.
+
+## microscope metrics
+
+List metric series, or show one metric's values and rates.
+
+```text
+microscope metrics [OPTIONS] [NAME]
+```
+
+**Arguments**
+
+- `NAME`: The metric to show; every metric series is listed when none is given.
+
+**Options**
+
+- `-s`, `--service <SERVICE>`: Keep only this service's metrics.
+- `--by <LABEL>`: Group values by this label, such as `code`, `method`, or `host`.
+- `--bucket <INTERVAL>`: The width of each time bucket of a metric's values. Default: `1 minute`.
+- `--limit <N>`: Print at most N rows. Default: `100`.
+
+**Source**
+
+- `--run <ID|DIR>`: Read this local run, by its id or its directory, instead of the latest `microscope run`.
+- `--remote`: Query the Microscope server you are signed in to, instead of a local run.
+- `--project <PROJECT>`: Query this project of the server, by name or numeric id. Implies --remote.
+- `--org <ORG>`: Query this organization of the server, by name or numeric id. Implies --remote.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 1d12h. By default all of a local run, and 1h of the server.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+
+**Output**
+
+- `--format <FORMAT>`: Output format: `table` on a terminal and `ndjson` in a pipe by default.
+  - `table`: Aligned columns (default on a TTY).
+  - `ndjson`: Newline-delimited JSON with header line (default when piped).
+  - `tsv`: Tab-separated values with column header row.
+  - `json`: Single JSON document with `schema_version: 1` and `rows` array.
+- `--json`: Print one JSON document, as `--format json`.
+- `--fields <COLUMNS>`: More columns to print, separated by commas.
+- `--explain`: Print the SQL the command runs and its plan, without running it.
+
+Examples:
+
+```text
+microscope metrics
+microscope metrics http_requests_total --by code
+microscope metrics process_cpu_seconds_total --since 15m --json
+```
+
+Reads the latest local `microscope run` unless --run, --remote, or --project says otherwise. Exits 3 when the query finds nothing.
+
+## microscope sql
+
+Run a Microscope SQL query.
+
+```text
+microscope sql [OPTIONS] <QUERY|->
+```
+
+**Arguments**
+
+- `QUERY|-`: Microscope SQL query string, or `-` to read from stdin.
+
+**Options**
+
+- `-s`, `--service <SERVICE>`: Keep only this service's rows, before aggregation.
+- `--environment <ENVIRONMENT>`: Keep only this environment's rows, before aggregation.
+
+**Source**
+
+- `--run <ID|DIR>`: Read this local run, by its id or its directory, instead of the latest `microscope run`.
+- `--remote`: Query the Microscope server you are signed in to, instead of a local run.
+- `--project <PROJECT>`: Query this project of the server, by name or numeric id. Implies --remote.
+- `--org <ORG>`: Query this organization of the server, by name or numeric id. Implies --remote.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 1d12h. By default all of a local run, and 1h of the server.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+
+**Output**
+
+- `--format <FORMAT>`: Output format: `table` on a terminal and `ndjson` in a pipe by default.
+  - `table`: Aligned columns (default on a TTY).
+  - `ndjson`: Newline-delimited JSON with header line (default when piped).
+  - `tsv`: Tab-separated values with column header row.
+  - `json`: Single JSON document with `schema_version: 1` and `rows` array.
+- `--json`: Print one JSON document, as `--format json`.
+- `--fields <COLUMNS>`: More columns to print, separated by commas.
+- `--explain`: Print the SQL the command runs and its plan, without running it.
+
+Examples:
+
+```text
+microscope sql "SELECT service, count(*) AS n FROM logs GROUP BY service"
+microscope sql --json "SELECT name, quantile(0.99, duration) AS p99 FROM spans GROUP BY name"
+microscope sql --remote --project checkout --since 15m "SELECT count(*) FROM spans"
+microscope sql - < query.sql
+microscope sql --explain "SELECT * FROM logs LIMIT 10"
+```
+
+`microscope schema` lists the tables, columns, and functions. Reads the latest local `microscope run` unless --run, --remote, or --project says otherwise. Exits 3 when the query finds nothing.
+
+## microscope schema
+
+Print the SQL tables, columns, and functions.
+
+```text
+microscope schema [OPTIONS] [TABLE]
+```
+
+**Arguments**
+
+- `TABLE`: Optional table name (`logs`, `spans`, `metrics`, `histograms`, `series`, `attributes`).
+
+**Source**
+
+- `--run <ID|DIR>`: Read this local run, by its id or its directory, instead of the latest `microscope run`.
+- `--remote`: Query the Microscope server you are signed in to, instead of a local run.
+- `--project <PROJECT>`: Query this project of the server, by name or numeric id. Implies --remote.
+- `--org <ORG>`: Query this organization of the server, by name or numeric id. Implies --remote.
+
+**Time**
+
+- `--since <DURATION>`: Look back this far, such as 15m, 1h, or 1d12h. By default all of a local run, and 1h of the server.
+- `--from <TIME>`: Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+- `--to <TIME>`: End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+
+**Output**
+
+- `--format <FORMAT>`: Output format: `table` on a terminal and `ndjson` in a pipe by default.
+  - `table`: Aligned columns (default on a TTY).
+  - `ndjson`: Newline-delimited JSON with header line (default when piped).
+  - `tsv`: Tab-separated values with column header row.
+  - `json`: Single JSON document with `schema_version: 1` and `rows` array.
+- `--json`: Print one JSON document, as `--format json`.
+- `--fields <COLUMNS>`: More columns to print, separated by commas.
+- `--explain`: Print the SQL the command runs and its plan, without running it.
+
+Examples:
+
+```text
+microscope schema
+microscope schema logs
+microscope schema spans --json
+```
+
+## microscope auth
+
+Sign in to a Microscope server, sign out, or show the account.
+
+```text
+microscope auth [OPTIONS] <COMMAND>
+```
+
+- [`login`](#microscope-auth-login): Sign in to a Microscope server and save the login.
+- [`logout`](#microscope-auth-logout): Revoke the login's token and forget it.
+- [`status`](#microscope-auth-status): Show the server and account you are signed in to. Makes no network request. Exits 1 when not signed in.
+
+Examples:
+
+```text
+microscope auth login
+microscope auth login --server https://microscope.example.com --no-browser
+microscope auth status --json
+microscope auth logout
+```
+
+Every command that talks to a server uses this login, or MICROSCOPE_SERVER and MICROSCOPE_TOKEN where they are set. MICROSCOPE_CA_FILE names extra PEM root certificates for the server.
+
+### microscope auth login
+
+Sign in to a Microscope server and save the login.
+
+```text
+microscope auth login [OPTIONS]
+```
+
+**Options**
+
+- `--server <URL>`: The server to sign in to. `MICROSCOPE_SERVER`, or <https://microscope.dev>, by default.
+- `--token <TOKEN>`: Sign in with this personal API token (msu_...) instead of in a browser. `MICROSCOPE_TOKEN` does the same and stays out of the shell's history.
+- `--no-browser`: Print the link to approve the login at without opening a browser.
+
+Example:
+
+```text
+microscope auth login --server https://microscope.example.com
+```
+
+### microscope auth logout
+
+Revoke the login's token and forget it.
+
+```text
+microscope auth logout [OPTIONS]
+```
+
+Example:
+
+```text
+microscope auth logout
+```
+
+### microscope auth status
+
+Show the server and account you are signed in to. Makes no network request. Exits 1 when not signed in.
+
+```text
+microscope auth status [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Print the status as JSON.
+
+Example:
+
+```text
+microscope auth status --json
+```
+
+## microscope upload
+
+Upload profiles or debug symbols to a Microscope server.
+
+```text
+microscope upload [OPTIONS] <PATH>...
+```
+
+**Arguments**
+
+- `PATH`: Profiles (.usprof files or segment directories) and ELF files or directories of them.
+
+**Options**
+
+- `--project <PROJECT>`: The project to upload to, by name or numeric id.
+- `--org <ORG>`: The project's organization, by name or numeric id, when projects of several organizations share the name.
+- `--json`: Print what was uploaded as JSON.
+
+**Profiles**
+
+- `--name <NAME>`: The name a profile is shown under, rather than its file's.
+
+**Debug symbols**
+
+- `--service <SERVICE>`: The service the debug symbols belong to.
+- `--git-commit <SHA>`: The commit the debug symbols were built from. The current repository's by default.
+- `--no-git-commit`: Send no commit with the debug symbols.
+- `--no-strip`: Send whole ELF files, rather than only their debug sections.
+- `--force`: Replace debug symbols the server already has.
+
+Examples:
+
+```text
+microscope upload out.usprof --project checkout
+microscope upload out.usprof --name 'slow checkout' --json
+microscope upload target/release/server --project checkout --service api
+microscope upload build/ out.usprof --project checkout
+```
+
+A .usprof file, or a directory of --continuous segments, is sent as a profile and gets a link to share. An ELF file, or a directory of them, is sent as debug symbols. MICROSCOPE_SYMBOL_TOKEN holds a project upload token (msp_...) for symbols, as a build machine uses, in place of the login.
+
+## microscope agent
+
+Run the agent that registers this host with a Microscope server.
+
+```text
+microscope agent [OPTIONS] <COMMAND>
+```
+
+- [`run`](#microscope-agent-run): Enroll this host, then refresh until SIGTERM or SIGINT. SIGHUP rereads the config.
+- [`status`](#microscope-agent-status): Print the server, agent id, key fingerprint, state, last refresh, and last error, from what the agent last wrote. Makes no network request. Exits 3 when no agent is running.
+
+Examples:
+
+```text
+microscope agent run
+microscope agent run --config ./agent.toml
+microscope agent status --json
+```
+
+### microscope agent run
+
+Enroll this host, then refresh until SIGTERM or SIGINT. SIGHUP rereads the config.
+
+```text
+microscope agent run [OPTIONS]
+```
+
+**Options**
+
+- `--config <FILE>`: Read FILE instead of /etc/microscope/agent.toml. MICROSCOPE_* environment variables override it.
+- `--cluster`: Run in cluster-agent mode: enroll with kind="cluster", watch cluster-wide Kubernetes events and nodes, and send /api/agent/v1/goodbye on SIGTERM.
+
+### microscope agent status
+
+Print the server, agent id, key fingerprint, state, last refresh, and last error, from what the agent last wrote. Makes no network request. Exits 3 when no agent is running.
+
+```text
+microscope agent status [OPTIONS]
+```
+
+**Options**
+
+- `--config <FILE>`: Read FILE instead of /etc/microscope/agent.toml.
+- `--json`: Print JSON.
+
+## microscope config
+
+Show, check, and create settings files, and trust projects.
+
+```text
+microscope config [OPTIONS] <COMMAND>
+```
+
+- [`path`](#microscope-config-path): Print the project root and the settings and state files a session in this directory reads, and which exist.
+- [`show`](#microscope-config-show): Print every setting in effect and where it comes from.
+- [`check`](#microscope-config-check): Check every settings file, failing at the first error, as for a project's CI.
+- [`init`](#microscope-config-init): Write the user's settings file with every setting at its default, commented out. Refuses to overwrite one.
+- [`trust`](#microscope-config-trust): Trust the project's startup commands, aliases, and launch configurations until they change.
+- [`untrust`](#microscope-config-untrust): Forget that the project is trusted.
+- [`trusted`](#microscope-config-trusted): List the trusted projects.
+
+**Settings**
+
+- `--config <FILE>`: Read FILE instead of the user's settings file.
+- `--no-config`: Read no settings files, neither the user's nor the project's.
+- `--set <KEY=VALUE>`: Set a setting for this run, over the settings files, as `--set disassembly.syntax=att`. May be repeated. `microscope config show` lists the settings in effect.
+
+Examples:
+
+```text
+microscope config show
+microscope config show --set disassembly.syntax=att
+microscope config init
+microscope config trust
+```
+
+### microscope config path
+
+Print the project root and the settings and state files a session in this directory reads, and which exist.
+
+```text
+microscope config path [OPTIONS]
+```
+
+### microscope config show
+
+Print every setting in effect and where it comes from.
+
+```text
+microscope config show [OPTIONS]
+```
+
+**Options**
+
+- `--json`: Print the settings as JSON, each with its value and origin.
+
+Example:
+
+```text
+microscope config show --json
+```
+
+### microscope config check
+
+Check every settings file, failing at the first error, as for a project's CI.
+
+```text
+microscope config check [OPTIONS]
+```
+
+### microscope config init
+
+Write the user's settings file with every setting at its default, commented out. Refuses to overwrite one.
+
+```text
+microscope config init [OPTIONS]
+```
+
+### microscope config trust
+
+Trust the project's startup commands, aliases, and launch configurations until they change.
+
+```text
+microscope config trust [OPTIONS]
+```
+
+### microscope config untrust
+
+Forget that the project is trusted.
+
+```text
+microscope config untrust [OPTIONS]
+```
+
+### microscope config trusted
+
+List the trusted projects.
+
+```text
+microscope config trusted [OPTIONS]
+```
+
+## microscope help
+
+Show a command's help, or every command and option as JSON.
+
+```text
+microscope help [OPTIONS] [COMMAND]...
+```
+
+**Arguments**
+
+- `COMMAND`: The command to describe, as `record` or `auth login`; every command when none is given.
+
+**Options**
+
+- `--json`: Print the command, its options, and its subcommands as JSON.
+
+Examples:
+
+```text
+microscope help record
+microscope help auth login
+microscope help --json
+microscope help record --json
+```

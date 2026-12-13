@@ -29,7 +29,7 @@ export function captureLink(uploaded: Pick<Uploaded, "url" | "captureId">): stri
 
 /**
  * Uploads a capture microscope web was started with, through it, with the account
- * `microscope login` saved. The capture is sanitized by the project's rules before it leaves.
+ * `microscope auth login` saved. The capture is sanitized by the project's rules before it leaves.
  */
 export function UploadDialog(props: {
   open: boolean;
@@ -69,7 +69,7 @@ export function UploadDialog(props: {
     <Dialog open={props.open} onClose={close} title={`Upload ${props.name}`}>
       <form class={styles.form} onSubmit={(event) => void send(event)}>
         <p class={styles.muted}>
-          Uploads with the account <code>microscope login</code> saved. The project's sanitizer
+          Uploads with the account <code>microscope auth login</code> saved. The project's sanitizer
           rules redact sensitive values before the capture leaves this machine.
         </p>
         <label class={styles.formField}>

@@ -1,9 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use clap::Args;
+use clap::{Args, Subcommand};
 use microscope_agent::wire::Server;
 use microscope_engine::credentials::{self, Credentials};
 use serde::{Deserialize, Serialize};
@@ -11,30 +11,63 @@ use serde::{Deserialize, Serialize};
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEFAULT_SERVER: &str = "https://microscope.dev";
 
+const AUTH_EXAMPLES: &str = "\
+Examples:
+  microscope auth login
+  microscope auth login --server https://microscope.example.com --no-browser
+  microscope auth status --json
+  microscope auth logout
+
+Every command that talks to a server uses this login, or MICROSCOPE_SERVER
+and MICROSCOPE_TOKEN where they are set. MICROSCOPE_CA_FILE names extra PEM
+root certificates for the server.";
+
+/// Signs in to a Microscope server, signs out, or shows the account.
 #[derive(Args)]
-pub struct LoginArgs {
-    /// Microscope server URL (defaults to `MICROSCOPE_SERVER` or <https://microscope.dev>).
-    #[arg(long, value_name = "URL")]
-    pub server: Option<String>,
+#[command(after_help = AUTH_EXAMPLES)]
+pub struct AuthArgs {
+    #[command(subcommand)]
+    pub command: AuthCommand,
+}
 
-    /// Sign in directly with a personal API token (msu_...) instead of opening a browser.
-    #[arg(long, value_name = "TOKEN")]
-    pub token: Option<String>,
+#[derive(Subcommand)]
+pub enum AuthCommand {
+    /// Sign in to a Microscope server and save the login.
+    #[command(
+        after_help = "Example:\n  microscope auth login --server https://microscope.example.com"
+    )]
+    Login(LoginArgs),
 
-    /// Do not attempt to open a browser automatically.
-    #[arg(long)]
-    pub no_browser: bool,
+    /// Revoke the login's token and forget it.
+    #[command(after_help = "Example:\n  microscope auth logout")]
+    Logout,
 
-    /// Extra PEM root certificates for the server.
-    #[arg(long, value_name = "FILE")]
-    pub ca_file: Option<PathBuf>,
+    /// Show the server and account you are signed in to. Makes no network request.
+    /// Exits 1 when not signed in.
+    #[command(after_help = "Example:\n  microscope auth status --json")]
+    Status {
+        /// Print the status as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args)]
-pub struct LogoutArgs {
-    /// Extra PEM root certificates for the server.
-    #[arg(long, value_name = "FILE")]
-    pub ca_file: Option<PathBuf>,
+pub struct LoginArgs {
+    /// The server to sign in to. `MICROSCOPE_SERVER`, or
+    /// <https://microscope.dev>, by default.
+    #[arg(long, value_name = "URL")]
+    pub server: Option<String>,
+
+    /// Sign in with this personal API token (msu_...) instead of in a
+    /// browser. `MICROSCOPE_TOKEN` does the same and stays out of the
+    /// shell's history.
+    #[arg(long, value_name = "TOKEN")]
+    pub token: Option<String>,
+
+    /// Print the link to approve the login at without opening a browser.
+    #[arg(long)]
+    pub no_browser: bool,
 }
 
 #[derive(Serialize)]
@@ -70,40 +103,61 @@ struct MeResponse {
     email: String,
 }
 
-pub fn run_login(args: &LoginArgs) -> ExitCode {
-    match login(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
+pub fn run(args: &AuthArgs) -> ExitCode {
+    let result = match &args.command {
+        AuthCommand::Login(login_args) => login(login_args).map(|()| true),
+        AuthCommand::Logout => logout().map(|()| true),
+        AuthCommand::Status { json } => status(*json),
+    };
+
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => super::failed(&error),
     }
 }
 
-pub fn run_logout(args: &LogoutArgs) -> ExitCode {
-    match logout(args) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
-}
+/// Reports the login in use, and whether there is one.
+fn status(json: bool) -> Result<bool> {
+    let signed_in = super::cloud::signed_in().ok();
+    let saved = credentials::load().filter(|saved| {
+        signed_in.as_ref().is_some_and(|(server, token)| {
+            credentials::normalize_origin(&saved.server)
+                == credentials::normalize_origin(server.origin())
+                && saved.token == *token
+        })
+    });
 
-pub fn run_whoami() -> ExitCode {
-    if let Some(creds) = credentials::load() {
-        match (&creds.username, &creds.email) {
-            (Some(user), Some(email)) => {
-                println!("{user} <{email}> ({})", creds.server);
-            }
-            (Some(user), None) => println!("{user} ({})", creds.server),
-            _ => println!("authenticated ({})", creds.server),
-        }
-        ExitCode::SUCCESS
-    } else {
-        eprintln!("not logged in; run `microscope login`");
-        ExitCode::FAILURE
+    let server = signed_in.as_ref().map(|(server, _)| server.origin());
+    let username = saved.as_ref().and_then(|saved| saved.username.as_deref());
+    let email = saved.as_ref().and_then(|saved| saved.email.as_deref());
+
+    if json {
+        super::print(&serde_json::to_string_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "signed_in": signed_in.is_some(),
+            "server": server,
+            "username": username,
+            "email": email,
+            "source": signed_in.as_ref().map(|_| {
+                if saved.is_some() { "login" } else { "environment" }
+            }),
+        }))?)?;
+        return Ok(signed_in.is_some());
     }
+
+    let Some(server) = server else {
+        eprintln!("not signed in; run `microscope auth login`");
+        return Ok(false);
+    };
+
+    super::print(&match (username, email) {
+        (Some(user), Some(email)) => format!("{user} <{email}> ({server})"),
+        (Some(user), None) => format!("{user} ({server})"),
+        _ if saved.is_some() => format!("signed in ({server})"),
+        _ => format!("signed in with MICROSCOPE_TOKEN ({server})"),
+    })?;
+    Ok(true)
 }
 
 pub fn http_agent(timeout: Duration, ca_file: Option<&Path>) -> Result<ureq::Agent> {
@@ -150,7 +204,7 @@ fn login(args: &LoginArgs) -> Result<()> {
         .or(env_server.as_deref())
         .unwrap_or(DEFAULT_SERVER);
     let (server, _) = Server::parse(server_raw).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let agent = http_agent(LOGIN_TIMEOUT, args.ca_file.as_deref())?;
+    let agent = http_agent(LOGIN_TIMEOUT, super::cloud::ca_file().as_deref())?;
 
     let env_token = std::env::var(credentials::TOKEN_ENV)
         .ok()
@@ -311,7 +365,8 @@ fn login_via_browser(agent: &ureq::Agent, server: &Server, no_browser: bool) -> 
     }
 }
 
-fn logout(args: &LogoutArgs) -> Result<()> {
+fn logout() -> Result<()> {
+    let ca_file = super::cloud::ca_file();
     let env_creds = match (
         std::env::var(credentials::SERVER_ENV),
         std::env::var(credentials::TOKEN_ENV),
@@ -325,7 +380,7 @@ fn logout(args: &LogoutArgs) -> Result<()> {
 
     if let Some((env_server, env_token)) = env_creds {
         if let Ok((server, _)) = Server::parse(&env_server)
-            && let Ok(agent) = http_agent(LOGIN_TIMEOUT, args.ca_file.as_deref())
+            && let Ok(agent) = http_agent(LOGIN_TIMEOUT, ca_file.as_deref())
         {
             let _ = agent
                 .post(server.url("/api/cli/logout"))
@@ -338,7 +393,7 @@ fn logout(args: &LogoutArgs) -> Result<()> {
 
     if let Some(creds) = credentials::load()
         && let Ok((server, _)) = Server::parse(&creds.server)
-        && let Ok(agent) = http_agent(LOGIN_TIMEOUT, args.ca_file.as_deref())
+        && let Ok(agent) = http_agent(LOGIN_TIMEOUT, ca_file.as_deref())
     {
         let _ = agent
             .post(server.url("/api/cli/logout"))
@@ -346,9 +401,9 @@ fn logout(args: &LogoutArgs) -> Result<()> {
             .send(&[][..]);
     }
     if credentials::clear()? {
-        println!("Logged out.");
+        println!("Signed out.");
     } else {
-        println!("Already logged out.");
+        println!("Not signed in.");
     }
     Ok(())
 }

@@ -53,7 +53,12 @@ Examples:
   microscope run -- ./server --port 8080
   microscope run --collect logs,metrics,traces,output -- ./app
   microscope run --scrape http://127.0.0.1:9090/metrics --retain 1GB -- ./worker
-  microscope run";
+  microscope run
+
+The program gets the OTLP and StatsD addresses in its environment, so it
+reports here with no setup. With no program, collects what this machine
+sends until Ctrl-C. `microscope logs`, `traces`, `metrics`, and `sql` then
+read the run, while it runs and after.";
 
 const DEFAULT_RETAIN_BYTES: u64 = 2 * 1_000_000_000;
 
@@ -61,10 +66,12 @@ const DEFAULT_RETAIN_BYTES: u64 = 2 * 1_000_000_000;
 #[derive(Args, Clone, Debug)]
 #[command(after_help = RUN_EXAMPLES)]
 pub struct RunArgs {
-    /// Comma-separated signals to collect (`logs,metrics,traces,profile,output`).
+    /// What to collect, separated by commas: logs, metrics, traces, profile,
+    /// output (the program's stdout and stderr), or all.
     #[arg(
         long,
         value_name = "SIGNALS",
+        hide_default_value = true,
         value_delimiter = ',',
         default_values_t = [
             "logs".to_owned(),
@@ -76,20 +83,21 @@ pub struct RunArgs {
     )]
     pub collect: Vec<String>,
 
-    /// Additional Prometheus `/metrics` URL to scrape. May be repeated.
+    /// Also scrape this Prometheus `/metrics` URL. May be repeated.
     #[arg(long = "scrape", value_name = "URL")]
     pub scrape: Vec<String>,
 
-    /// Write run artifacts (`telemetry.duckdb`, `profile.usprof`, `query.sock`, `meta.json`) to DIR instead of `$XDG_STATE_HOME/microscope/runs/<id>`.
+    /// Write the run to DIR instead of `$XDG_STATE_HOME/microscope/runs/ID`.
     #[arg(short = 'o', long = "output", value_name = "DIR")]
     pub output: Option<PathBuf>,
 
-    /// Maximum retained disk budget for `telemetry.duckdb` and finished runs (default `2GB`).
+    /// Keep at most SIZE of telemetry on disk, deleting the oldest finished
+    /// runs first.
     #[arg(long, value_name = "SIZE", default_value = "2GB")]
     pub retain: String,
 
-    /// Optional command and arguments to launch with automatic OTLP/StatsD env wiring.
-    #[arg(last = true, value_name = "COMMAND")]
+    /// The program to run and its arguments.
+    #[arg(last = true, value_name = "PROGRAM")]
     pub command: Vec<OsString>,
 }
 
@@ -418,8 +426,13 @@ async fn run_local_inner(
     let meta_path = run_dir.join("meta.json");
     let _ = std::fs::write(&meta_path, serde_json::to_vec_pretty(&meta)?);
 
+    // A run outside the runs directory is found by its path, not its id.
+    let query = args.output.as_ref().map_or_else(
+        || "microscope logs".to_owned(),
+        |directory| format!("microscope logs --run {}", directory.display()),
+    );
     eprintln!(
-        "microscope run {run_id} -> {} (query live with `microscope logs --run {run_id}`)",
+        "microscope run {run_id} -> {} (query it with `{query}`)",
         run_dir.display()
     );
 

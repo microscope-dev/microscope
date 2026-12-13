@@ -46,7 +46,7 @@ max-depth = 64            # aggregate levels expanded, at most 64
 max-elements = 256        # children shown per aggregate, at most 512
 
 [disassembly]
-syntax = "intel"          # intel | att; --disassembly-syntax wins
+syntax = "intel"          # intel | att
 show-bytes = true
 
 [step]
@@ -80,6 +80,16 @@ stop = "group"            # a stop stops "group", or only its "process"
 [record]                  # the user's file only
 syscalls = "auto"         # auto | off | sampled | counts | calls | full; --syscalls wins,
                           # and --preset prod never raises above counts
+# stack-bytes = 16384     # bytes of stack each sample copies, over the preset's:
+                          # 0 to 65528, rounded up to a multiple of 8
+# budget = 1.0            # percent of one CPU sampling may use, over the preset's:
+                          # 1 in production, otherwise none; 0 lifts it
+# syscall-cap = 10000     # most system calls kept a second from each process at
+                          # --syscalls calls or full; uncapped by default
+probe-timeout = "10s"     # how long a program writes its probes once microscope
+                          # stops reading them, before it switches them off
+segment = "1m"            # how long each --continuous segment lasts
+keep = "24h"              # how long --continuous keeps segments
 
 # [signals]               # as `handle` takes them
 # SIGUSR1 = "nostop noprint pass"
@@ -98,7 +108,7 @@ commands = []             # run at startup, after the user's, the project's, and
 trust = "ask"             # ask | always | never: run a project's startup commands,
                           # aliases, and launch configurations
 
-# [[launch]]              # how a project's program is debugged: `microscope --launch server`
+# [[launch]]              # how a project's program is debugged: `microscope debug --launch server`
 # name = "server"
 # program = "build/server" # relative to the project root, as every path here is
 # args = ["--port", "8080"]

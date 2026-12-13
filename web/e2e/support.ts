@@ -367,7 +367,7 @@ export const VIEWPORTS = {
   phone: { width: 390, height: 844 },
 } as const;
 
-/** A CLI token for the page's signed-in account, as `microscope login` gets one. */
+/** A CLI token for the page's signed-in account, as `microscope auth login` gets one. */
 export async function cliToken(page: Page, origin: string): Promise<string> {
   const started = await page.request.post(`${origin}/api/cli/login/start`, {
     data: { label: "e2e" },

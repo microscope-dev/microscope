@@ -152,7 +152,8 @@ impl UdsServerHandle {
         if sock_path.exists() {
             let _ = std::fs::remove_file(sock_path);
         }
-        let listener = UnixListener::bind(sock_path)
+        let listener = super::socket_address(sock_path)
+            .and_then(|(address, _directory)| UnixListener::bind(address))
             .with_context(|| format!("failed to bind query socket {}", sock_path.display()))?;
         let (stop_tx, stop_rx) = watch::channel(false);
         let state = UdsQueryState {

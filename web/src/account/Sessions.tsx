@@ -113,7 +113,7 @@ function TokenList(props: { tokens: () => CliToken[]; onChanged: () => Promise<v
         when={props.tokens().length > 0}
         fallback={
           <EmptyState title="No CLI logins">
-            Run <code>microscope login</code> to sign in from a terminal.
+            Run <code>microscope auth login</code> to sign in from a terminal.
           </EmptyState>
         }
       >
@@ -178,7 +178,8 @@ function SessionsBody() {
       </Section>
       <Section title="CLI tokens">
         <p class={styles.muted}>
-          Each <code>microscope login</code> makes a token. Revoke one to sign that terminal out.
+          Each <code>microscope auth login</code> makes a token. Revoke one to sign that terminal
+          out.
         </p>
         <Loaded load={tokens} what="your CLI tokens">
           {(found) => <TokenList tokens={found} onChanged={tokens.reload} />}

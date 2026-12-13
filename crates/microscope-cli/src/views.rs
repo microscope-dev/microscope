@@ -27,10 +27,10 @@ impl ViewsDir {
     }
 
     pub fn open(path: &Path) -> Result<Self> {
-        let real =
-            std::fs::canonicalize(path).with_context(|| format!("--views {}", path.display()))?;
+        let real = std::fs::canonicalize(path)
+            .with_context(|| format!("--views-dir {}", path.display()))?;
         if !real.is_dir() {
-            bail!("--views {} is not a directory", path.display());
+            bail!("--views-dir {} is not a directory", path.display());
         }
         Ok(Self(real))
     }

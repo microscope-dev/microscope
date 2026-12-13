@@ -31,10 +31,14 @@ const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
 export function command(sql: string, source: Source, run?: string) {
   const { org, project, service, environment, fromNs, toNs, seconds } = source.scope;
   const args = ["microscope sql"];
-  if (source.kind === "run") args.push(run ? `--run=${quote(run)}` : "--run");
-  else {
+  if (source.kind === "run") {
+    // With no --run the CLI reads the latest run.
+    if (run) args.push(`--run=${quote(run)}`);
+  } else {
     if (org) args.push(`--org ${org}`);
     if (project !== undefined) args.push(`--project ${project}`);
+    // --org and --project imply the server; without them only --remote selects it.
+    if (!org && project === undefined) args.push("--remote");
   }
   if (service) args.push(`--service=${quote(service)}`);
   if (environment) args.push(`--environment=${quote(environment)}`);

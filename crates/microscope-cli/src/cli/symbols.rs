@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use aws_lc_rs::digest::{SHA256, digest};
-use clap::{Args, Subcommand};
 use microscope_agent::wire::Server;
 use microscope_data::symbols::{
     BuildId, extract_build_id, has_debug_or_symtab, has_dwarf_sections, strip_to_debug_elf,
@@ -21,59 +20,37 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_CHECK_BATCH: usize = 128;
 const MAX_BATCH_PAYLOAD_BYTES: usize = 128 * 1024 * 1024;
 
-#[derive(Args)]
-pub struct SymbolsArgs {
-    #[command(subcommand)]
-    pub command: SymbolsCommand,
-}
-
-#[derive(Subcommand)]
-pub enum SymbolsCommand {
-    /// Upload debug symbols for one or more ELF files or directories.
-    Upload(UploadSymbolsArgs),
-}
-
-#[derive(Args)]
-pub struct UploadSymbolsArgs {
-    /// Paths to ELF executables, shared libraries, .debug files, or directories.
-    #[arg(required = true, value_name = "PATH")]
-    pub paths: Vec<PathBuf>,
-
-    /// Microscope server URL (defaults to `MICROSCOPE_SERVER` or logged-in server).
-    #[arg(long, value_name = "URL")]
-    pub server: Option<String>,
-
-    /// Project upload token (msp_...) or user token (msu_...).
-    #[arg(long, value_name = "TOKEN")]
-    pub token: Option<String>,
-
-    /// Project name (required when authenticating with a user token).
-    #[arg(long, value_name = "PROJECT")]
+/// How `microscope upload` sends debug symbols.
+#[derive(Debug, Default)]
+pub struct SymbolOptions {
+    /// The project the symbols belong to, which a user token needs.
     pub project: Option<String>,
-
-    /// Service name to associate with uploaded build IDs.
-    #[arg(long, value_name = "SERVICE")]
     pub service: Option<String>,
-
-    /// Git commit SHA to associate with uploaded build IDs.
-    #[arg(long, value_name = "SHA")]
     pub git_commit: Option<String>,
 
-    /// Do not auto-detect git commit from the current repository.
-    #[arg(long)]
-    pub no_git_commit: bool,
+    /// Send whole ELF files rather than only their debug sections.
+    pub whole: bool,
 
-    /// Upload full ELF bytes instead of stripping non-debug loadable sections.
-    #[arg(long)]
-    pub no_strip: bool,
-
-    /// Re-upload and replace symbols even if the server already has this build ID.
-    #[arg(long)]
+    /// Replace symbols the server already has.
     pub force: bool,
 
-    /// Extra PEM root certificates for the server.
-    #[arg(long, value_name = "FILE")]
-    pub ca_file: Option<PathBuf>,
+    /// Print nothing as each file is sent.
+    pub quiet: bool,
+}
+
+/// What an upload of debug symbols sent, and what the server already had.
+#[derive(Debug, Default, Serialize)]
+pub struct SymbolsUploaded {
+    pub uploaded: Vec<UploadedSymbol>,
+    pub skipped: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UploadedSymbol {
+    pub build_id: String,
+    pub path: PathBuf,
+    pub byte_len: i64,
+    pub symbol_count: u32,
 }
 
 struct DiscoveredPath {
@@ -142,85 +119,28 @@ struct CommitResponse {
     byte_len: i64,
 }
 
-pub fn run(args: &SymbolsArgs) -> ExitCode {
-    let result = match &args.command {
-        SymbolsCommand::Upload(upload_args) => upload(upload_args),
+/// The server and token symbols are sent with: the project upload token
+/// in `MICROSCOPE_SYMBOL_TOKEN`, as a build machine holds, or the login.
+fn upload_target() -> Result<(Server, String)> {
+    let symbol_token = std::env::var("MICROSCOPE_SYMBOL_TOKEN")
+        .ok()
+        .map(|token| token.trim().to_owned())
+        .filter(|token| !token.is_empty());
+    let Some(token) = symbol_token else {
+        return super::cloud::signed_in();
     };
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
-    }
-}
 
-fn resolve_upload_target_with(
-    server_arg: Option<&str>,
-    token_arg: Option<&str>,
-    env_server: Option<&str>,
-    env_symbol_token: Option<&str>,
-    env_token: Option<&str>,
-    saved_creds: Option<&credentials::Credentials>,
-) -> Result<(Server, String)> {
-    let server_raw = server_arg
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| env_server.filter(|v| !v.trim().is_empty()))
-        .or_else(|| saved_creds.map(|c| c.server.as_str()))
+    let server_raw = std::env::var(credentials::SERVER_ENV)
+        .ok()
+        .filter(|server| !server.trim().is_empty())
+        .or_else(|| credentials::load().map(|saved| saved.server))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "no server URL: pass --server, set MICROSCOPE_SERVER, or run `microscope login`"
+                "MICROSCOPE_SYMBOL_TOKEN needs a server: set MICROSCOPE_SERVER, or run `microscope auth login`"
             )
         })?;
-    let (server, _) = Server::parse(server_raw).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let target_origin = credentials::normalize_origin(server_raw);
-    let saved_for_origin = saved_creds
-        .filter(|c| credentials::normalize_origin(&c.server) == target_origin)
-        .map(|c| c.token.as_str());
-    let env_server_clean = env_server.filter(|v| !v.trim().is_empty());
-    let env_token_for_origin = match env_server_clean {
-        Some(env_srv) if credentials::normalize_origin(env_srv) != target_origin => None,
-        _ => env_token.filter(|v| !v.trim().is_empty()),
-    };
-
-    let token = token_arg
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| env_symbol_token.filter(|v| !v.trim().is_empty()))
-        .or(env_token_for_origin)
-        .or(saved_for_origin)
-        .ok_or_else(|| {
-            if env_token.is_some_and(|v| !v.trim().is_empty())
-                && env_token_for_origin.is_none()
-            {
-                anyhow::anyhow!(
-                    "MICROSCOPE_TOKEN is paired with a different MICROSCOPE_SERVER; pass --token or set MICROSCOPE_SYMBOL_TOKEN for {server_raw}"
-                )
-            } else if saved_creds.is_some() && saved_for_origin.is_none() {
-                anyhow::anyhow!(
-                    "saved login credentials belong to a different server; pass --token or set MICROSCOPE_SYMBOL_TOKEN for {server_raw}"
-                )
-            } else {
-                anyhow::anyhow!(
-                    "no upload token: pass --token, set MICROSCOPE_SYMBOL_TOKEN, or run `microscope login`"
-                )
-            }
-        })?;
-    Ok((server, token.to_owned()))
-}
-
-fn resolve_upload_target(args: &UploadSymbolsArgs) -> Result<(Server, String)> {
-    let saved_creds = credentials::load();
-    let env_server = std::env::var(credentials::SERVER_ENV).ok();
-    let env_symbol_token = std::env::var("MICROSCOPE_SYMBOL_TOKEN").ok();
-    let env_token = std::env::var(credentials::TOKEN_ENV).ok();
-    resolve_upload_target_with(
-        args.server.as_deref(),
-        args.token.as_deref(),
-        env_server.as_deref(),
-        env_symbol_token.as_deref(),
-        env_token.as_deref(),
-        saved_creds.as_ref(),
-    )
+    let (server, _) = Server::parse(&server_raw).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((server, token))
 }
 
 struct UploadContext<'a> {
@@ -232,6 +152,7 @@ struct UploadContext<'a> {
     service: Option<&'a str>,
     git_commit: Option<&'a str>,
     force: bool,
+    quiet: bool,
 }
 
 fn upload_one_missing(
@@ -309,8 +230,7 @@ fn upload_one_missing(
 fn flush_upload_batch(
     ctx: &UploadContext<'_>,
     batch: &mut BTreeMap<String, PreparedSymbol>,
-    uploaded: &mut usize,
-    skipped: &mut usize,
+    sent: &mut SymbolsUploaded,
 ) -> Result<()> {
     if batch.is_empty() {
         return Ok(());
@@ -350,79 +270,79 @@ fn flush_upload_batch(
     let checked: CheckResponse =
         serde_json::from_str(&text).context("unexpected /api/symbols/v1/check response")?;
 
-    *skipped += checked.present.len();
+    sent.skipped += checked.present.len();
     for item in checked.missing {
         let Some(sym) = batch.get(&item.build_id) else {
             continue;
         };
         let committed = upload_one_missing(ctx, &item, sym)?;
-        println!(
-            "uploaded {} ({}, {} bytes, {} symbols)",
-            committed.build_id,
-            sym.path.display(),
-            committed.byte_len,
-            committed.symbol_count
-        );
-        *uploaded += 1;
+        if !ctx.quiet {
+            super::print(&format!(
+                "uploaded {} ({}, {} bytes, {} symbols)",
+                committed.build_id,
+                sym.path.display(),
+                committed.byte_len,
+                committed.symbol_count
+            ))?;
+        }
+        sent.uploaded.push(UploadedSymbol {
+            build_id: committed.build_id,
+            path: sym.path.clone(),
+            byte_len: committed.byte_len,
+            symbol_count: committed.symbol_count,
+        });
     }
     batch.clear();
     Ok(())
 }
 
-fn upload(args: &UploadSymbolsArgs) -> Result<()> {
-    let (server, token) = resolve_upload_target(args)?;
+/// Uploads the debug symbols of the ELF files at `paths` and in the
+/// directories among them. Without a commit in `options`, the current
+/// repository's is sent.
+pub fn upload(paths: &[PathBuf], options: &SymbolOptions) -> Result<SymbolsUploaded> {
+    let (server, token) = upload_target()?;
 
-    let git_commit = if args.no_git_commit {
-        None
-    } else {
-        args.git_commit.clone().or_else(detect_git_commit)
-    };
-
-    let discovered = discover_symbol_paths(&args.paths)?;
+    let discovered = discover_symbol_paths(paths)?;
     if discovered.is_empty() {
         bail!("no ELF files with GNU build IDs and debug/symbol tables found");
     }
 
-    let control_agent = http_agent(CONTROL_TIMEOUT, args.ca_file.as_deref())?;
+    let ca_file = super::cloud::ca_file();
+    let control_agent = http_agent(CONTROL_TIMEOUT, ca_file.as_deref())?;
     let auth_header = format!("Bearer {}", token.trim());
 
     let ctx = UploadContext {
         control_agent: &control_agent,
-        ca_file: args.ca_file.as_deref(),
+        ca_file: ca_file.as_deref(),
         server: &server,
         auth_header: &auth_header,
-        project: args.project.as_deref(),
-        service: args.service.as_deref(),
-        git_commit: git_commit.as_deref(),
-        force: args.force,
+        project: options.project.as_deref(),
+        service: options.service.as_deref(),
+        git_commit: options.git_commit.as_deref(),
+        force: options.force,
+        quiet: options.quiet,
     };
 
-    let mut uploaded = 0_usize;
-    let mut skipped = 0_usize;
+    let mut sent = SymbolsUploaded::default();
     let mut batch: BTreeMap<String, PreparedSymbol> = BTreeMap::new();
     let mut batch_bytes = 0_usize;
-    let strip = !args.no_strip;
 
     for item in discovered.into_values() {
-        let prepared = prepare_discovered_symbol(&item, strip)?;
+        let prepared = prepare_discovered_symbol(&item, !options.whole)?;
         let next_bytes = prepared.payload.len();
         if !batch.is_empty()
             && (batch.len() >= MAX_CHECK_BATCH
                 || batch_bytes.saturating_add(next_bytes) > MAX_BATCH_PAYLOAD_BYTES)
         {
-            flush_upload_batch(&ctx, &mut batch, &mut uploaded, &mut skipped)?;
+            flush_upload_batch(&ctx, &mut batch, &mut sent)?;
             batch_bytes = 0;
         }
         batch_bytes = batch_bytes.saturating_add(next_bytes);
         batch.insert(prepared.build_id.as_str().to_owned(), prepared);
     }
-    flush_upload_batch(&ctx, &mut batch, &mut uploaded, &mut skipped)?;
+    flush_upload_batch(&ctx, &mut batch, &mut sent)?;
 
-    if skipped > 0 {
-        println!("skipped {skipped} already present on server");
-    }
-    println!("done: uploaded {uploaded}, skipped {skipped}");
-    Ok(())
+    Ok(sent)
 }
 
 fn prepare_discovered_symbol(item: &DiscoveredPath, strip: bool) -> Result<PreparedSymbol> {
@@ -531,7 +451,7 @@ fn collect_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-fn detect_git_commit() -> Option<String> {
+pub fn detect_git_commit() -> Option<String> {
     let output = Command::new("git")
         .args(["rev-parse", "--short=12", "HEAD"])
         .output()
@@ -557,74 +477,6 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn implicit_saved_token_is_not_sent_to_different_server() {
-        let saved = credentials::Credentials {
-            server: "https://app.microscope.dev".to_owned(),
-            token: "msu_saved_personal_token".to_owned(),
-            username: Some("alice".to_owned()),
-            email: None,
-        };
-
-        let (_, token) = resolve_upload_target_with(
-            Some("https://APP.MICROSCOPE.DEV/"),
-            None,
-            None,
-            None,
-            None,
-            Some(&saved),
-        )
-        .unwrap();
-        assert_eq!(token, "msu_saved_personal_token");
-
-        let err = resolve_upload_target_with(
-            Some("https://other.example.com"),
-            None,
-            None,
-            None,
-            None,
-            Some(&saved),
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("different server"), "{err:#}");
-
-        let (_, explicit) = resolve_upload_target_with(
-            Some("https://other.example.com"),
-            Some("msp_explicit"),
-            None,
-            None,
-            None,
-            Some(&saved),
-        )
-        .unwrap();
-        assert_eq!(explicit, "msp_explicit");
-
-        let env_err = resolve_upload_target_with(
-            Some("https://other.example.com"),
-            None,
-            Some("https://app.microscope.dev"),
-            None,
-            Some("msu_env_paired_token"),
-            None,
-        )
-        .unwrap_err();
-        assert!(
-            env_err.to_string().contains("MICROSCOPE_TOKEN"),
-            "{env_err:#}"
-        );
-
-        let (_, env_same) = resolve_upload_target_with(
-            Some("https://app.microscope.dev/"),
-            None,
-            Some("https://app.microscope.dev"),
-            None,
-            Some("msu_env_paired_token"),
-            None,
-        )
-        .unwrap();
-        assert_eq!(env_same, "msu_env_paired_token");
-    }
 
     #[test]
     fn prepare_discovered_symbol_fails_when_file_removed_or_changed() {

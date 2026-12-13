@@ -41,11 +41,11 @@ function run(args: string[], env: NodeJS.ProcessEnv): Promise<{ code: number; ou
 }
 
 /**
- * Runs the real `microscope login` and resolves with what it printed for the browser once it
+ * Runs the real `microscope auth login` and resolves with what it printed for the browser once it
  * has, plus a promise for its exit.
  */
 async function startLogin(app: AuthApp, env: NodeJS.ProcessEnv) {
-  const child = spawn(microscopeBinary, ["login", "--server", app.origin, "--no-browser"], {
+  const child = spawn(microscopeBinary, ["auth", "login", "--server", app.origin, "--no-browser"], {
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -64,7 +64,9 @@ async function startLogin(app: AuthApp, env: NodeJS.ProcessEnv) {
         resolve({ url, code: line.slice("Confirmation code: ".length).trim() });
       }
     });
-    child.on("exit", (code) => reject(new Error(`microscope login exited with ${code}: ${log}`)));
+    child.on("exit", (code) =>
+      reject(new Error(`microscope auth login exited with ${code}: ${log}`)),
+    );
     child.on("error", reject);
   });
   return { ...printed, exited, log, kill: () => child.kill("SIGKILL") };
@@ -95,7 +97,7 @@ async function cliWhoami(app: AuthApp, token: string): Promise<number> {
   }
 }
 
-test("microscope login is approved in the browser, then revoked from account settings", async ({
+test("microscope auth login is approved in the browser, then revoked from account settings", async ({
   page,
   auth,
 }) => {
@@ -116,9 +118,9 @@ test("microscope login is approved in the browser, then revoked from account set
       login.kill();
     }
 
-    const whoami = await run(["whoami"], env);
-    expect(whoami.code, whoami.out).toBe(0);
-    expect(whoami.out).toContain(`${who.username} <${who.email}> (${auth.origin})`);
+    const status = await run(["auth", "status"], env);
+    expect(status.code, status.out).toBe(0);
+    expect(status.out).toContain(`${who.username} <${who.email}> (${auth.origin})`);
 
     const { token } = JSON.parse(await readFile(file, "utf8")) as { token: string };
     expect(await cliWhoami(auth, token)).toBe(200);

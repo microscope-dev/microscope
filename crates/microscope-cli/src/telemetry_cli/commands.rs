@@ -1,5 +1,5 @@
-//! Implementations of the 7 telemetry CLI query commands:
-//! `sql`, `logs`, `traces`, `trace`, `metrics`, `events`, and `schema`.
+//! The telemetry query commands: `sql`, `logs`, `traces`, `metrics`, and
+//! `schema`.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -25,47 +25,52 @@ use super::{
 
 const SQL_EXAMPLES: &str = "\
 Examples:
-  microscope sql \"SELECT service, count(*) AS n FROM logs WHERE severity >= 'error' GROUP BY service\"
-  microscope sql --run \"SELECT name, quantile(0.99, duration) AS p99 FROM spans GROUP BY name\"
+  microscope sql \"SELECT service, count(*) AS n FROM logs GROUP BY service\"
+  microscope sql --json \"SELECT name, quantile(0.99, duration) AS p99 FROM spans GROUP BY name\"
+  microscope sql --remote --project checkout --since 15m \"SELECT count(*) FROM spans\"
   microscope sql - < query.sql
-  microscope sql --explain \"SELECT * FROM logs LIMIT 10\"";
+  microscope sql --explain \"SELECT * FROM logs LIMIT 10\"
+
+`microscope schema` lists the tables, columns, and functions.
+Reads the latest local `microscope run` unless --run, --remote, or --project
+says otherwise. Exits 3 when the query finds nothing.";
 
 const LOGS_EXAMPLES: &str = "\
 Examples:
-  microscope logs --run --level error --since 15m
+  microscope logs --level error --since 15m
   microscope logs -s checkout --grep 'connection refused'
-  microscope logs --run -f
-  microscope logs --run --fields pod,trace_id --format json";
+  microscope logs --follow
+  microscope logs --event oom_kill --json
+  microscope logs --event any --remote --since 24h
+  microscope logs --run ./run --fields pod,trace_id
+
+Reads the latest local `microscope run` unless --run, --remote, or --project
+says otherwise. Exits 3 when the query finds nothing.";
 
 const TRACES_EXAMPLES: &str = "\
 Examples:
-  microscope traces --run --errors
+  microscope traces --errors
   microscope traces -s checkout --slow --since 30m
-  microscope traces --run --fields status_message --format table";
+  microscope traces 4bf92f3577b34da6a3ce929d0e0e4736
+  microscope traces 4bf92f3577b34da6a3ce929d0e0e4736 --json
 
-const TRACE_EXAMPLES: &str = "\
-Examples:
-  microscope trace --run 4bf92f3577b34da6a3ce929d0e0e4736
-  microscope trace 4bf92f3577b34da6a3ce929d0e0e4736 --format json
-  microscope trace --run 4bf92f3577b34da6a3ce929d0e0e4736 --explain";
+Reads the latest local `microscope run` unless --run, --remote, or --project
+says otherwise. Exits 3 when the query finds nothing.";
 
 const METRICS_EXAMPLES: &str = "\
 Examples:
-  microscope metrics --run
-  microscope metrics --run http_requests_total --by code
-  microscope metrics --run process_cpu_seconds_total --since 15m";
+  microscope metrics
+  microscope metrics http_requests_total --by code
+  microscope metrics process_cpu_seconds_total --since 15m --json
 
-const EVENTS_EXAMPLES: &str = "\
-Examples:
-  microscope events --run
-  microscope events --kind oom_kill --since 24h
-  microscope events --run --kind container_restart --format json";
+Reads the latest local `microscope run` unless --run, --remote, or --project
+says otherwise. Exits 3 when the query finds nothing.";
 
 const SCHEMA_EXAMPLES: &str = "\
 Examples:
   microscope schema
   microscope schema logs
-  microscope schema spans --run --format json";
+  microscope schema spans --json";
 
 /// Run any Microscope SQL query (reads stdin when given `-`).
 #[derive(Args, Clone, Debug)]
@@ -75,77 +80,75 @@ pub struct SqlArgs {
     #[arg(value_name = "QUERY|-")]
     pub query: String,
 
-    /// Restrict input rows before aggregation.
-    #[arg(long)]
+    /// Keep only this service's rows, before aggregation.
+    #[arg(short = 's', long, value_name = "SERVICE")]
     pub service: Option<String>,
 
-    /// Restrict input rows to this environment.
-    #[arg(long)]
+    /// Keep only this environment's rows, before aggregation.
+    #[arg(long, value_name = "ENVIRONMENT")]
     pub environment: Option<String>,
 
     #[command(flatten)]
     pub target: QueryTargetArgs,
 }
 
-/// Query or follow structured logs.
+/// Query or follow logs, or the events among them.
 #[derive(Args, Clone, Debug)]
 #[command(after_help = LOGS_EXAMPLES)]
 pub struct LogsArgs {
-    /// Filter by service name.
+    /// Keep only this service's logs.
     #[arg(short = 's', long, value_name = "SERVICE")]
     pub service: Option<String>,
 
-    /// Case-insensitive token search over log body (`search(body, ...)`).
-    #[arg(long, value_name = "WORDS")]
-    pub grep: Option<String>,
-
-    /// Minimum severity level (`trace`, `debug`, `info`, `warn`, `error`, `fatal`).
+    /// Keep only logs at LEVEL or above: trace, debug, info, warn, error, or fatal.
     #[arg(long, value_name = "LEVEL")]
     pub level: Option<String>,
 
-    /// Follow live logs as they arrive (streams over UDS or `/api/query/sql/follow`).
+    /// Keep only logs whose body holds these words, whatever their case.
+    #[arg(long, value_name = "WORDS")]
+    pub grep: Option<String>,
+
+    /// Show events instead of log lines: `any`, or one kind, such as
+    /// `oom_kill`, `crash`, `process_exec`, `container_restart`, or `k8s_event`.
+    #[arg(long, value_name = "KIND")]
+    pub event: Option<String>,
+
+    /// Print logs as they arrive, until Ctrl-C.
     #[arg(short = 'f', long)]
     pub follow: bool,
 
-    /// Maximum rows to return (non-follow mode).
-    #[arg(long, default_value_t = 200)]
+    /// Print at most N rows, unless following.
+    #[arg(long, value_name = "N", default_value_t = 200)]
     pub limit: u64,
 
     #[command(flatten)]
     pub target: QueryTargetArgs,
 }
 
-/// Query slow or failing trace spans.
+/// Find slow or failing spans, or show one whole trace.
 #[derive(Args, Clone, Debug)]
 #[command(after_help = TRACES_EXAMPLES)]
 pub struct TracesArgs {
-    /// Filter by service name.
+    /// Show this trace whole: its span tree, its logs, and the profile
+    /// samples its spans cover. A 32-character hex id.
+    #[arg(value_name = "TRACE_ID", conflicts_with_all = ["service", "slow", "errors"])]
+    pub trace_id: Option<String>,
+
+    /// Keep only this service's spans.
     #[arg(short = 's', long, value_name = "SERVICE")]
     pub service: Option<String>,
 
-    /// Sort by duration descending and show slowest spans.
+    /// Show the slowest spans first, rather than the latest.
     #[arg(long)]
     pub slow: bool,
 
-    /// Only return spans with `status = 'error'`.
+    /// Keep only spans that failed.
     #[arg(long)]
     pub errors: bool,
 
-    /// Maximum spans to return.
-    #[arg(long, default_value_t = 50)]
+    /// Print at most N spans.
+    #[arg(long, value_name = "N", default_value_t = 50)]
     pub limit: u64,
-
-    #[command(flatten)]
-    pub target: QueryTargetArgs,
-}
-
-/// Show a full distributed trace: span tree, correlated logs, and matching profile samples.
-#[derive(Args, Clone, Debug)]
-#[command(after_help = TRACE_EXAMPLES)]
-pub struct TraceArgs {
-    /// 32-character hex trace ID.
-    #[arg(value_name = "TRACE_ID")]
-    pub trace_id: String,
 
     #[command(flatten)]
     pub target: QueryTargetArgs,
@@ -155,44 +158,24 @@ pub struct TraceArgs {
 #[derive(Args, Clone, Debug)]
 #[command(after_help = METRICS_EXAMPLES)]
 pub struct MetricsArgs {
-    /// Metric name to inspect (omit to list discovered metric series).
+    /// The metric to show; every metric series is listed when none is given.
     #[arg(value_name = "NAME")]
     pub name: Option<String>,
 
-    /// Filter by service name.
+    /// Keep only this service's metrics.
     #[arg(short = 's', long, value_name = "SERVICE")]
     pub service: Option<String>,
 
-    /// Label key to group by (e.g. `code`, `method`, `host`).
+    /// Group values by this label, such as `code`, `method`, or `host`.
     #[arg(long, value_name = "LABEL")]
     pub by: Option<String>,
 
-    /// Time bucket interval when querying a metric (default `1 minute`).
+    /// The width of each time bucket of a metric's values.
     #[arg(long, value_name = "INTERVAL", default_value = "1 minute")]
     pub bucket: String,
 
-    /// Maximum rows to return.
-    #[arg(long, default_value_t = 100)]
-    pub limit: u64,
-
-    #[command(flatten)]
-    pub target: QueryTargetArgs,
-}
-
-/// Query system, kernel, process-lifecycle, and Kubernetes events.
-#[derive(Args, Clone, Debug)]
-#[command(after_help = EVENTS_EXAMPLES)]
-pub struct EventsArgs {
-    /// Event kind filter (e.g. `oom`, `oom_kill`, `crash`, `process_exec`, `container_restart`, `k8s_event`).
-    #[arg(long, value_name = "KIND")]
-    pub kind: Option<String>,
-
-    /// Filter by service name.
-    #[arg(short = 's', long, value_name = "SERVICE")]
-    pub service: Option<String>,
-
-    /// Maximum events to return.
-    #[arg(long, default_value_t = 100)]
+    /// Print at most N rows.
+    #[arg(long, value_name = "N", default_value_t = 100)]
     pub limit: u64,
 
     #[command(flatten)]
@@ -250,12 +233,11 @@ pub fn run_sql(args: &SqlArgs) -> ExitCode {
 
 /// Builds the Microscope SQL query for `microscope logs`.
 pub fn build_logs_sql(args: &LogsArgs) -> Result<String> {
-    let mut cols: Vec<String> = vec![
-        "ts".to_owned(),
-        "service".to_owned(),
-        "severity".to_owned(),
-        "body".to_owned(),
-    ];
+    let mut cols: Vec<String> = vec!["ts".to_owned()];
+    if args.event.is_some() {
+        cols.push("event".to_owned());
+    }
+    cols.extend(["service", "severity", "body"].map(str::to_owned));
     for f in &args.target.fields {
         let valid = validate_field_expr(f)?;
         if !cols.contains(&valid) {
@@ -263,6 +245,17 @@ pub fn build_logs_sql(args: &LogsArgs) -> Result<String> {
         }
     }
     let mut conds: Vec<String> = Vec::new();
+    match args
+        .event
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("any") => conds.push("event != ''".to_owned()),
+        Some("oom") => conds.push("event = 'oom_kill'".to_owned()),
+        Some(kind) => conds.push(format!("event = {}", sql_quote(kind))),
+        None => {}
+    }
     if let Some(svc) = &args.service {
         conds.push(format!("service = {}", sql_quote(svc)));
     }
@@ -354,6 +347,10 @@ pub fn build_traces_sql(args: &TracesArgs) -> Result<String> {
 /// Runs `microscope traces`.
 #[must_use]
 pub fn run_traces(args: &TracesArgs) -> ExitCode {
+    if let Some(trace_id) = &args.trace_id {
+        return run_trace(trace_id, &args.target);
+    }
+
     let sql = match build_traces_sql(args) {
         Ok(s) => s,
         Err(e) => {
@@ -450,56 +447,6 @@ pub fn run_metrics(args: &MetricsArgs) -> ExitCode {
     run_single_sql(&sql, &args.target)
 }
 
-/// Builds the Microscope SQL query for `microscope events`.
-pub fn build_events_sql(args: &EventsArgs) -> Result<String> {
-    let mut cols: Vec<String> = vec![
-        "ts".to_owned(),
-        "event".to_owned(),
-        "service".to_owned(),
-        "severity".to_owned(),
-        "body".to_owned(),
-    ];
-    for f in &args.target.fields {
-        let valid = validate_field_expr(f)?;
-        if !cols.contains(&valid) {
-            cols.push(valid);
-        }
-    }
-    let mut conds: Vec<String> = Vec::new();
-    if let Some(kind) = &args.kind {
-        let lower = kind.to_ascii_lowercase();
-        let normalized = match lower.as_str() {
-            "oom" => "oom_kill",
-            other => other,
-        };
-        conds.push(format!("event = {}", sql_quote(normalized)));
-    } else {
-        conds.push("event != ''".to_owned());
-    }
-    if let Some(svc) = &args.service {
-        conds.push(format!("service = {}", sql_quote(svc)));
-    }
-    Ok(format!(
-        "SELECT {} FROM logs WHERE {} ORDER BY ts DESC LIMIT {}",
-        cols.join(", "),
-        conds.join(" AND "),
-        args.limit.max(1)
-    ))
-}
-
-/// Runs `microscope events`.
-#[must_use]
-pub fn run_events(args: &EventsArgs) -> ExitCode {
-    let sql = match build_events_sql(args) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    };
-    run_single_sql(&sql, &args.target)
-}
-
 /// Structured trace view (`schemas/trace-view.schema.json`).
 #[derive(Debug, Serialize)]
 pub struct TraceViewOutput {
@@ -535,11 +482,10 @@ pub struct TraceProfileSample {
     pub tid: u32,
 }
 
-/// Runs `microscope trace <TRACE_ID>`.
-#[must_use]
+/// Runs `microscope traces <TRACE_ID>`.
 #[allow(clippy::too_many_lines)]
-pub fn run_trace(args: &TraceArgs) -> ExitCode {
-    let tid_clean = args.trace_id.trim();
+fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
+    let tid_clean = trace_id.trim();
     if tid_clean.len() != 32 || !tid_clean.bytes().all(|b| b.is_ascii_hexdigit()) {
         eprintln!("error: trace_id must be a 32-character hex string, got '{tid_clean}'");
         return ExitCode::from(EXIT_USAGE);
@@ -558,7 +504,9 @@ pub fn run_trace(args: &TraceArgs) -> ExitCode {
 
     let now_ns = unix_now_ns();
     // Default trace lookup window to 24h when user didn't pass --since/--from.
-    let mut target_args = args.target.clone();
+    let fmt = target.output_format();
+    let explain = target.explain;
+    let mut target_args = target.clone();
     if target_args.since.is_none() && target_args.from.is_none() && target_args.to.is_none() {
         target_args.since = Some("24h".to_owned());
     }
@@ -576,9 +524,8 @@ pub fn run_trace(args: &TraceArgs) -> ExitCode {
             return ExitCode::from(EXIT_ERR);
         }
     };
-    let fmt = OutputFormat::resolve(args.target.format);
 
-    if args.target.explain {
+    if explain {
         match explain_query(&target, &spans_sql, from_ns, to_ns) {
             Ok(exp) => {
                 let mut stdout = std::io::stdout().lock();
@@ -911,7 +858,7 @@ pub fn run_schema(args: &SchemaArgs) -> ExitCode {
         if let Ok(target) = resolve_query_target(&args.target)
             && let Ok(exp) = explain_query(&target, &attr_sql, from_ns, to_ns)
         {
-            let fmt = OutputFormat::resolve(args.target.format);
+            let fmt = args.target.output_format();
             let mut stdout = std::io::stdout().lock();
             if let Err(e) = render_explain(&exp, fmt, &mut stdout) {
                 eprintln!("error: {e:#}");
@@ -929,7 +876,7 @@ pub fn run_schema(args: &SchemaArgs) -> ExitCode {
     });
     let payload = schema_output(filter_table, attributes.as_ref());
 
-    let fmt = OutputFormat::resolve(args.target.format);
+    let fmt = args.target.output_format();
     let mut stdout = std::io::stdout().lock();
     let res = match fmt {
         OutputFormat::Json | OutputFormat::Ndjson => {
@@ -1014,7 +961,7 @@ fn run_single_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
             return ExitCode::from(EXIT_ERR);
         }
     };
-    let fmt = OutputFormat::resolve(target_args.format);
+    let fmt = target_args.output_format();
 
     if target_args.explain {
         match explain_query(&target, sql, from_ns, to_ns) {
@@ -1070,7 +1017,7 @@ fn run_follow_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
             return ExitCode::from(EXIT_ERR);
         }
     };
-    let fmt = OutputFormat::resolve(target_args.format);
+    let fmt = target_args.output_format();
     let mut columns = Vec::new();
     let mut row_count = 0usize;
 

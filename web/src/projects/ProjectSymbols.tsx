@@ -186,8 +186,8 @@ export function ProjectSymbols() {
                     </div>
                     <p class={styles.muted}>In CI, upload a build's symbols with:</p>
                     <code class={styles.code}>
-                      MICROSCOPE_SYMBOL_TOKEN=… microscope symbols upload --server{" "}
-                      {data().serverUrl} -- ./your-binary
+                      MICROSCOPE_SYMBOL_TOKEN=… MICROSCOPE_SERVER={data().serverUrl} microscope
+                      upload -- ./your-binary
                     </code>
                   </div>
                 )}

@@ -1,4 +1,5 @@
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 
 use clap::builder::styling::{AnsiColor, Color, Style, Styles};
 use clap::{ColorChoice, Command, ValueEnum as _};
@@ -28,6 +29,187 @@ pub fn configure(command: Command, color: ColorChoice) -> Command {
         .styles(STYLES)
         .max_term_width(MAX_WIDTH)
         .disable_help_subcommand(true)
+}
+
+/// The root's help: the commands under the job each does, rather than in
+/// one list.
+pub fn root_template(command: &Command, groups: &[(&str, &[&str])]) -> String {
+    let header = STYLES.get_header();
+    let literal = STYLES.get_literal();
+    let width = groups
+        .iter()
+        .flat_map(|(_, names)| names.iter())
+        .map(|name| name.len())
+        .max()
+        .unwrap_or(0);
+
+    let mut listed = String::new();
+    for (group, names) in groups {
+        let _ = writeln!(listed, "{header}{group}:{header:#}");
+
+        for name in *names {
+            let about = command
+                .find_subcommand(name)
+                .and_then(Command::get_about)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+            let _ = writeln!(listed, "  {literal}{name:<width$}{literal:#}  {about}");
+        }
+
+        listed.push('\n');
+    }
+
+    format!(
+        "{{about}}\n\n{{usage-heading}} {{usage}}\n\n{listed}{header}Options:{header:#}\n{{options}}{{after-help}}"
+    )
+}
+
+/// A command, its options, and its subcommands as JSON, for a reader that
+/// wants the whole command line in one call. The command must be built.
+pub fn describe(command: &Command) -> serde_json::Value {
+    let mut described = describe_command(command, &[]);
+    if let Some(object) = described.as_object_mut() {
+        object.insert("schema_version".to_owned(), 1.into());
+        if let Some(version) = command.get_version() {
+            object.insert("version".to_owned(), version.into());
+        }
+    }
+
+    described
+}
+
+fn describe_command(command: &Command, inherited: &[&clap::Id]) -> serde_json::Value {
+    let text = |styled: Option<&clap::builder::StyledStr>| {
+        styled.map(ToString::to_string).unwrap_or_default()
+    };
+
+    let own = |argument: &&clap::Arg| {
+        !inherited.contains(&argument.get_id())
+            && !argument.is_hide_set()
+            && !matches!(argument.get_id().as_str(), "help" | "version")
+    };
+
+    let mut globals = inherited.to_vec();
+    globals.extend(
+        command
+            .get_arguments()
+            .filter(|argument| argument.is_global_set())
+            .map(clap::Arg::get_id),
+    );
+
+    let examples: Vec<String> = command
+        .get_after_help()
+        .map(ToString::to_string)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("microscope "))
+        .map(|line| line.split("  ").next().unwrap_or(line).to_owned())
+        .collect();
+
+    serde_json::json!({
+        "name": command.get_name(),
+        "command": command.get_bin_name().unwrap_or_else(|| command.get_name()),
+        "about": text(command.get_about()),
+        "usage": command.clone().render_usage().to_string().trim_start_matches("Usage: "),
+        "arguments": command
+            .get_positionals()
+            .filter(own)
+            .map(describe_argument)
+            .collect::<Vec<_>>(),
+        "options": command
+            .get_arguments()
+            .filter(|argument| !argument.is_positional())
+            .filter(own)
+            .map(describe_argument)
+            .collect::<Vec<_>>(),
+        "examples": examples,
+        "commands": command
+            .get_subcommands()
+            .filter(|sub| !sub.is_hide_set())
+            .map(|sub| describe_command(sub, &globals))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn describe_argument(argument: &clap::Arg) -> serde_json::Value {
+    let mut described = serde_json::Map::new();
+    let mut set = |key: &str, value: serde_json::Value| {
+        described.insert(key.to_owned(), value);
+    };
+
+    if argument.is_positional() {
+        let name = argument
+            .get_value_names()
+            .and_then(|names| names.first())
+            .map_or_else(|| argument.get_id().to_string(), ToString::to_string);
+        set("name", name.into());
+    } else {
+        if let Some(long) = argument.get_long() {
+            set("name", format!("--{long}").into());
+        }
+
+        if let Some(short) = argument.get_short() {
+            set("short", format!("-{short}").into());
+        }
+
+        if argument.get_action().takes_values() {
+            let names: Vec<String> = argument
+                .get_value_names()
+                .unwrap_or_default()
+                .iter()
+                .map(ToString::to_string)
+                .collect();
+            set("value", names.join(" ").into());
+        }
+    }
+
+    let help = argument
+        .get_long_help()
+        .or_else(|| argument.get_help())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    set(
+        "help",
+        help.split_whitespace().collect::<Vec<_>>().join(" ").into(),
+    );
+
+    let values: Vec<String> = argument
+        .get_possible_values()
+        .iter()
+        .filter(|value| !value.is_hide_set())
+        .map(|value| value.get_name().to_owned())
+        .collect();
+    if !values.is_empty() && argument.get_action().takes_values() {
+        set("values", values.into());
+    }
+
+    let defaults: Vec<String> = argument
+        .get_default_values()
+        .iter()
+        .map(|value| value.to_string_lossy().into_owned())
+        .collect();
+    if !defaults.is_empty() && argument.get_action().takes_values() {
+        set("default", defaults.join(" ").into());
+    }
+
+    if argument.is_required_set() {
+        set("required", true.into());
+    }
+
+    if matches!(argument.get_action(), clap::ArgAction::Append)
+        || argument
+            .get_num_args()
+            .is_some_and(|range| range.max_values() > 1)
+    {
+        set("repeatable", true.into());
+    }
+
+    if argument.is_global_set() {
+        set("global", true.into());
+    }
+
+    serde_json::Value::Object(described)
 }
 
 pub fn color_choice(arguments: &[OsString]) -> ColorChoice {
@@ -60,6 +242,9 @@ fn parse_color(value: &OsStr) -> Option<ColorChoice> {
         .ok()
         .map(Into::into)
 }
+
+#[cfg(test)]
+mod reference;
 
 #[cfg(test)]
 mod tests {

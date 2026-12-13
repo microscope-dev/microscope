@@ -1,6 +1,6 @@
 //! End-to-end integration tests for the Shrike backfill audit profiler fixes:
 //! - 1A: Zero-privilege `--syscalls sampled` via `/proc/<pid>/task/<tid>/syscall`
-//! - 1B: `--syscall-cap` under `ptrace` (with `Loss::Capped` accounting) & seccomp fd filtering
+//! - 1B: `record.syscall-cap` under `ptrace` (with `Loss::Capped` accounting) & seccomp fd filtering
 //! - 2A: Frame-pointer auto-detection for dynamically linked attached processes & FP exhaustion hint
 //! - 2B: Parallel DWARF sample unwinding in `Processor`
 //! - 3A: Dynamic CPU budgeting in `--preset prod` without static `nproc` rate clamping
@@ -96,17 +96,17 @@ fn ptrace_syscall_cap_accepts_and_enforces_per_second_cap() {
             "--allow-stopping",
             "--syscalls",
             "calls",
-            "--syscall-cap",
-            "5",
+            "--set",
+            "record.syscall-cap=5",
             "-o",
         ])
         .arg(&out)
         .args(["--", "/bin/sh", "-c", "ls /dev/null >/dev/null"])
         .output()
-        .expect("run microscope record with --syscall-cap");
+        .expect("run microscope record with a syscall cap");
     assert!(
         record.status.success(),
-        "ptrace --syscall-cap failed: {}",
+        "ptrace record.syscall-cap failed: {}",
         String::from_utf8_lossy(&record.stderr)
     );
 

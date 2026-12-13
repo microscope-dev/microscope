@@ -1,342 +1,267 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use clap::{Args, Subcommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::auth::http_agent;
 use super::cloud::{
-    CONTROL_TIMEOUT, fetch_projects, get_json_authed, post_json_authed, resolve_target,
+    CONTROL_TIMEOUT, ca_file, fetch_projects, post_json_authed, resolve_org_id, signed_in,
 };
+use crate::telemetry_cli::{parse_compound_duration_ns, parse_rfc3339_ns};
 
+const PROFILES_EXAMPLES: &str = "\
+Examples:
+  microscope profiles flame --project checkout --since 15m
+  microscope profiles flame --filter service.name=api --tree --json
+  microscope profiles over-time --by service.version --compare previous-period
+  microscope profiles by-machine --since 24h
+  microscope profiles breakdown --by process.name
+  microscope profiles dimensions
+
+Reads the Microscope server you are signed in to: see `microscope auth login`.";
+
+/// Queries the fleet's recorded profiles on a Microscope server.
 #[derive(Args)]
-pub struct QueryArgs {
+#[command(after_help = PROFILES_EXAMPLES)]
+pub struct ProfilesArgs {
     #[command(subcommand)]
-    pub command: QueryCommand,
+    pub command: ProfilesCommand,
 }
 
 #[derive(Subcommand)]
-pub enum QueryCommand {
-    /// Query aggregated fleet flame graph / top functions.
+pub enum ProfilesCommand {
+    /// Show the functions the fleet spends its CPU time in.
+    #[command(
+        after_help = "Example:\n  microscope profiles flame --project checkout --since 15m --tree"
+    )]
     Flame {
         #[command(flatten)]
-        scope: QueryScopeArgs,
+        scope: ScopeArgs,
 
-        /// Invert call stacks (callee to caller).
-        #[arg(long)]
-        invert: bool,
-
-        /// Print indented call tree instead of a flat top-functions table.
+        /// Print the call tree instead of the most expensive functions.
         #[arg(long)]
         tree: bool,
 
-        /// Maximum rows to print in human output.
-        #[arg(long, default_value_t = 30)]
+        /// Nest each function's callers under it, rather than its callees.
+        #[arg(long)]
+        invert: bool,
+
+        /// Print at most N rows.
+        #[arg(long, value_name = "N", default_value_t = 30)]
         limit: usize,
 
-        /// Minimum total share percentage to include in human output.
-        #[arg(long, default_value_t = 0.5)]
+        /// Hide rows below this percentage of the total.
+        #[arg(long, value_name = "PERCENT", default_value_t = 0.5)]
         min_percent: f64,
     },
 
-    /// Query CPU over time grouped by a dimension.
+    /// Show CPU use over time, a series for each value of a dimension.
+    #[command(
+        after_help = "Example:\n  microscope profiles over-time --by service.version --since 6h"
+    )]
     OverTime {
         #[command(flatten)]
-        scope: QueryScopeArgs,
+        scope: ScopeArgs,
 
-        /// Dimension to group series by.
-        #[arg(long, alias = "by", default_value = "service.name")]
-        group_by: String,
+        /// The dimension to group by, such as process.name.
+        #[arg(long, value_name = "DIMENSION", default_value = "service.name")]
+        by: String,
     },
 
-    /// Query per-machine CPU usage and anomaly ranking.
+    /// Show each machine's CPU use, the ones furthest from the median first.
+    #[command(after_help = "Example:\n  microscope profiles by-machine --filter service.name=api")]
     ByMachine {
         #[command(flatten)]
-        scope: QueryScopeArgs,
+        scope: ScopeArgs,
 
-        /// Maximum machines to print in human output.
-        #[arg(long, default_value_t = 30)]
+        /// Print at most N machines.
+        #[arg(long, value_name = "N", default_value_t = 30)]
         limit: usize,
     },
 
-    /// Query CPU breakdown by a dimension.
+    /// Show total CPU use for each value of a dimension.
+    #[command(after_help = "Example:\n  microscope profiles breakdown --by process.name --json")]
     Breakdown {
         #[command(flatten)]
-        scope: QueryScopeArgs,
+        scope: ScopeArgs,
 
-        /// Dimension to break down by (e.g. service.name, process.name).
-        #[arg(long, aliases = ["by", "group-by"], default_value = "service.name")]
-        dimension: String,
+        /// The dimension to break down by, such as service.name or process.name.
+        #[arg(long, value_name = "DIMENSION", default_value = "service.name")]
+        by: String,
 
-        /// Maximum rows to print in human output.
-        #[arg(long, default_value_t = 30)]
+        /// Print at most N rows.
+        #[arg(long, value_name = "N", default_value_t = 30)]
         limit: usize,
     },
 
-    /// List available projects, machines, and dimensions in scope.
+    /// List the projects, machines, and dimensions there are to query.
+    #[command(after_help = "Example:\n  microscope profiles dimensions --project checkout")]
     Dimensions {
         #[command(flatten)]
-        scope: QueryScopeArgs,
+        scope: ScopeArgs,
     },
 }
 
-#[derive(Args, Clone)]
-pub struct QueryScopeArgs {
-    /// Microscope server URL (defaults to `MICROSCOPE_SERVER` or logged-in server).
-    #[arg(long, value_name = "URL")]
-    pub server: Option<String>,
+impl ProfilesCommand {
+    const fn scope(&self) -> &ScopeArgs {
+        match self {
+            Self::Flame { scope, .. }
+            | Self::OverTime { scope, .. }
+            | Self::ByMachine { scope, .. }
+            | Self::Breakdown { scope, .. }
+            | Self::Dimensions { scope } => scope,
+        }
+    }
+}
 
-    /// Personal API token (msu_...).
-    #[arg(long, value_name = "TOKEN")]
-    pub token: Option<String>,
-
-    /// Extra PEM root certificates for the server.
-    #[arg(long, value_name = "FILE")]
-    pub ca_file: Option<PathBuf>,
-
-    /// Organization ID.
-    #[arg(long, value_name = "ORG_ID")]
-    pub org: Option<i64>,
-
-    /// Project name or numeric ID. May be repeated.
-    #[arg(short = 'p', long = "project", value_name = "PROJECT")]
+/// Which profiles a query reads, the time it covers, and how it prints.
+/// The names and meanings are those of the telemetry query commands.
+#[derive(Args, Clone, Default)]
+pub struct ScopeArgs {
+    /// Query this project, by name or numeric id. May be repeated.
+    #[arg(long = "project", value_name = "PROJECT", help_heading = "Source")]
     pub projects: Vec<String>,
 
-    /// Filter expression: DIM=VAL to include. May be repeated.
-    #[arg(short = 'f', long = "filter", value_name = "DIM=VAL")]
+    /// Query this organization, by name or numeric id.
+    #[arg(long, value_name = "ORG", help_heading = "Source")]
+    pub org: Option<String>,
+
+    /// Keep only profiles where DIMENSION is VALUE, as service.name=api.
+    /// May be repeated.
+    #[arg(
+        long = "filter",
+        value_name = "DIMENSION=VALUE",
+        help_heading = "Source"
+    )]
     pub filters: Vec<String>,
 
-    /// Relative lookback window (e.g. 15m, 1h, 24h, 7d).
-    #[arg(long, value_name = "DURATION", conflicts_with_all = ["from", "to"])]
-    pub last: Option<String>,
-
-    /// Absolute window start (unix nanoseconds or unix seconds).
-    #[arg(long, value_name = "TIMESTAMP")]
-    pub from: Option<String>,
-
-    /// Absolute window end (unix nanoseconds or unix seconds).
-    #[arg(long, value_name = "TIMESTAMP")]
-    pub to: Option<String>,
-
-    /// Recorded session ID to query (reuses the session's pinned data and scope).
-    #[arg(long, value_name = "SESSION_ID")]
-    pub session: Option<i64>,
-
-    /// Use only the explicit CLI scope flags instead of merging the saved session's scope (keeps --session for pinned data).
-    #[arg(long)]
-    pub exact_scope: bool,
-
-    /// Compare mode: previous-period, previous-version, rest-of-group, shift:<duration>, or custom:<json>.
-    #[arg(long, value_name = "MODE")]
-    pub compare: Option<String>,
-
-    /// Scope query to a selected function name.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["select_syscall", "select_zone"])]
-    pub select_function: Option<String>,
-
-    /// Scope query to a selected syscall (NAME, ABI:NUMBER, or ABI:NUMBER:NAME).
-    #[arg(long, value_name = "SPEC", conflicts_with_all = ["select_function", "select_zone"])]
-    pub select_syscall: Option<String>,
-
-    /// Scope query to a selected zone name.
-    #[arg(long, value_name = "NAME", conflicts_with_all = ["select_function", "select_syscall"])]
-    pub select_zone: Option<String>,
-
-    /// Flush live agents before querying.
-    #[arg(long)]
+    /// Flush the agents' unsent profiles to the server first.
+    #[arg(long, help_heading = "Source")]
     pub fresh: bool,
 
-    /// Emit raw API JSON.
-    #[arg(long)]
+    /// Look back this far, such as 15m, 1h, or 7d. 1h by default.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        conflicts_with_all = ["from", "to"],
+        help_heading = "Time"
+    )]
+    pub since: Option<String>,
+
+    /// Start of the window, as RFC 3339 (2026-12-11T12:00:00Z) or Unix nanoseconds.
+    #[arg(long, value_name = "TIME", help_heading = "Time")]
+    pub from: Option<String>,
+
+    /// End of the window, as RFC 3339 or Unix nanoseconds. Now by default.
+    #[arg(long, value_name = "TIME", help_heading = "Time")]
+    pub to: Option<String>,
+
+    /// Compare with other profiles: previous-period, previous-version,
+    /// rest-of-group, or shift:DURATION, the same window that much earlier.
+    #[arg(long, value_name = "MODE", help_heading = "Time")]
+    pub compare: Option<String>,
+
+    /// Print the server's answer as JSON.
+    #[arg(long, help_heading = "Output")]
     pub json: bool,
 }
 
-pub fn run(args: &QueryArgs) -> ExitCode {
+pub fn run(args: &ProfilesArgs) -> ExitCode {
     match execute(args) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error:#}");
-            ExitCode::FAILURE
-        }
+        Err(error) => super::failed(&error),
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "dispatches all five query subcommands"
-)]
-fn execute(args: &QueryArgs) -> Result<()> {
-    let scope_args = match &args.command {
-        QueryCommand::Flame { scope, .. }
-        | QueryCommand::OverTime { scope, .. }
-        | QueryCommand::ByMachine { scope, .. }
-        | QueryCommand::Breakdown { scope, .. }
-        | QueryCommand::Dimensions { scope } => scope,
+fn execute(args: &ProfilesArgs) -> Result<()> {
+    let scope_args = args.command.scope();
+    let (server, token) = signed_in()?;
+    let agent = http_agent(CONTROL_TIMEOUT, ca_file().as_deref())?;
+
+    let mut body = serde_json::Map::new();
+    body.insert(
+        "scope".into(),
+        build_scope(&agent, &server, &token, scope_args)?,
+    );
+    body.insert("fresh".into(), json!(scope_args.fresh));
+
+    let path = match &args.command {
+        ProfilesCommand::Flame { invert, .. } => {
+            body.insert("invert".into(), json!(*invert));
+            "/api/query/flame"
+        }
+        ProfilesCommand::OverTime { by, .. } => {
+            body.insert("group_by".into(), json!(by));
+            "/api/query/over-time"
+        }
+        ProfilesCommand::ByMachine { .. } => "/api/query/by-machine",
+        ProfilesCommand::Breakdown { by, .. } => {
+            body.insert("dimension".into(), json!(by));
+            "/api/query/breakdown"
+        }
+        ProfilesCommand::Dimensions { .. } => "/api/query/dimensions",
     };
 
-    let (server, token) =
-        resolve_target(scope_args.server.as_deref(), scope_args.token.as_deref())?;
-    let agent = http_agent(CONTROL_TIMEOUT, scope_args.ca_file.as_deref())?;
-    let scope = build_scope(&agent, &server, &token, scope_args)?;
+    let resp = post_json_authed(&agent, &server, &token, path, &Value::Object(body))?;
+    let text = if scope_args.json {
+        serde_json::to_string_pretty(&resp)?
+    } else {
+        match &args.command {
+            ProfilesCommand::Flame {
+                tree,
+                limit,
+                min_percent,
+                ..
+            } => format_flame(&resp, *tree, *limit, *min_percent),
+            ProfilesCommand::OverTime { .. } => format_over_time(&resp),
+            ProfilesCommand::ByMachine { limit, .. } => format_by_machine(&resp, *limit),
+            ProfilesCommand::Breakdown { limit, .. } => format_breakdown(&resp, *limit),
+            ProfilesCommand::Dimensions { .. } => format_dimensions(&resp),
+        }
+    };
 
-    match &args.command {
-        QueryCommand::Flame {
-            invert,
-            tree,
-            limit,
-            min_percent,
-            ..
-        } => {
-            let mut body = serde_json::Map::new();
-            body.insert("scope".into(), scope);
-            body.insert("invert".into(), json!(*invert));
-            body.insert("fresh".into(), json!(scope_args.fresh));
-            if let Some(session_id) = scope_args.session {
-                body.insert("session_id".into(), json!(session_id));
-            }
-            let resp = post_json_authed(
-                &agent,
-                &server,
-                &token,
-                "/api/query/flame",
-                &Value::Object(body),
-            )?;
-            if scope_args.json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
-                print_flame(&resp, *tree, *limit, *min_percent);
-            }
-        }
-        QueryCommand::OverTime { group_by, .. } => {
-            let mut body = serde_json::Map::new();
-            body.insert("scope".into(), scope);
-            body.insert("group_by".into(), json!(group_by));
-            body.insert("fresh".into(), json!(scope_args.fresh));
-            if let Some(session_id) = scope_args.session {
-                body.insert("session_id".into(), json!(session_id));
-            }
-            let resp = post_json_authed(
-                &agent,
-                &server,
-                &token,
-                "/api/query/over-time",
-                &Value::Object(body),
-            )?;
-            if scope_args.json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
-                print_over_time(&resp);
-            }
-        }
-        QueryCommand::ByMachine { limit, .. } => {
-            let mut body = serde_json::Map::new();
-            body.insert("scope".into(), scope);
-            body.insert("fresh".into(), json!(scope_args.fresh));
-            if let Some(session_id) = scope_args.session {
-                body.insert("session_id".into(), json!(session_id));
-            }
-            let resp = post_json_authed(
-                &agent,
-                &server,
-                &token,
-                "/api/query/by-machine",
-                &Value::Object(body),
-            )?;
-            if scope_args.json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
-                print_by_machine(&resp, *limit);
-            }
-        }
-        QueryCommand::Breakdown {
-            dimension, limit, ..
-        } => {
-            let mut body = serde_json::Map::new();
-            body.insert("scope".into(), scope);
-            body.insert("dimension".into(), json!(dimension));
-            body.insert("fresh".into(), json!(scope_args.fresh));
-            if let Some(session_id) = scope_args.session {
-                body.insert("session_id".into(), json!(session_id));
-            }
-            let resp = post_json_authed(
-                &agent,
-                &server,
-                &token,
-                "/api/query/breakdown",
-                &Value::Object(body),
-            )?;
-            if scope_args.json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
-                print_breakdown(&resp, *limit);
-            }
-        }
-        QueryCommand::Dimensions { .. } => {
-            let mut body = serde_json::Map::new();
-            body.insert("scope".into(), scope);
-            body.insert("fresh".into(), json!(scope_args.fresh));
-            if let Some(session_id) = scope_args.session {
-                body.insert("session_id".into(), json!(session_id));
-            }
-            let resp = post_json_authed(
-                &agent,
-                &server,
-                &token,
-                "/api/query/dimensions",
-                &Value::Object(body),
-            )?;
-            if scope_args.json {
-                println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
-                print_dimensions(&resp);
-            }
-        }
-    }
-
-    Ok(())
+    Ok(super::print(text.trim_end_matches('\n'))?)
 }
 
 fn build_scope(
     agent: &ureq::Agent,
     server: &microscope_agent::wire::Server,
     token: &str,
-    args: &QueryScopeArgs,
+    args: &ScopeArgs,
 ) -> Result<Value> {
-    let mut base_scope = if let Some(session_id) = args.session
-        && !args.exact_scope
-    {
-        let sess = get_json_authed(agent, server, token, &format!("/api/sessions/{session_id}"))?;
-        if sess.get("locked").and_then(Value::as_bool) == Some(true) {
-            bail!("session {session_id} is locked; you lack project read access");
-        }
-        sess.get("scope")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default()
+    let mut scope = serde_json::Map::new();
+
+    let by_name = |raw: &String| raw.trim().parse::<i64>().is_err();
+    let projects = if args.org.iter().chain(&args.projects).any(by_name) {
+        fetch_projects(agent, server, token)?
     } else {
-        serde_json::Map::new()
+        Vec::new()
     };
 
-    if let Some(org_id) = args.org {
-        base_scope.insert("org_id".into(), json!(org_id));
+    let org_id = match args.org.as_deref() {
+        Some(org) => Some(resolve_org_id(&projects, org)?),
+        None => None,
+    };
+    if let Some(org_id) = org_id {
+        scope.insert("org_id".into(), json!(org_id));
     }
 
     if !args.projects.is_empty() {
-        let project_ids = resolve_project_ids(agent, server, token, args.org, &args.projects)?;
-        base_scope.insert("project_ids".into(), json!(project_ids));
+        let ids = resolve_project_ids(&projects, org_id, &args.projects)?;
+        scope.insert("project_ids".into(), json!(ids));
     }
 
-    apply_scope_args(&mut base_scope, args, unix_now_ns())?;
-    Ok(Value::Object(base_scope))
+    apply_scope_args(&mut scope, args, unix_now_ns())?;
+    Ok(Value::Object(scope))
 }
 
 fn apply_scope_args(
     base_scope: &mut serde_json::Map<String, Value>,
-    args: &QueryScopeArgs,
+    args: &ScopeArgs,
     now_ns: i64,
 ) -> Result<()> {
     if !args.filters.is_empty() {
@@ -349,11 +274,11 @@ fn apply_scope_args(
 
     if args.from.is_some() || args.to.is_some() {
         let end_time = match args.to.as_deref() {
-            Some(raw) => parse_timestamp_ns(raw)?,
+            Some(raw) => parse_rfc3339_ns(raw)?,
             None => now_ns,
         };
         let start_time = match args.from.as_deref() {
-            Some(raw) => parse_timestamp_ns(raw)?,
+            Some(raw) => parse_rfc3339_ns(raw)?,
             None => end_time.saturating_sub(3600_i64.saturating_mul(1_000_000_000)),
         };
         if start_time >= end_time {
@@ -367,8 +292,8 @@ fn apply_scope_args(
                 "end_time": end_time,
             }),
         );
-    } else if let Some(last) = args.last.as_deref() {
-        let duration_secs = parse_duration_secs(last)?;
+    } else if let Some(since) = args.since.as_deref() {
+        let duration_secs = parse_duration_secs(since)?;
         base_scope.insert(
             "time_range".into(),
             json!({
@@ -389,28 +314,6 @@ fn apply_scope_args(
     if let Some(compare) = args.compare.as_deref() {
         let compare_val = parse_compare_for_scope(compare, base_scope, now_ns)?;
         base_scope.insert("compare".into(), compare_val);
-    }
-
-    if let Some(name) = args.select_function.as_deref() {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            bail!("--select-function cannot be empty");
-        }
-        base_scope.insert(
-            "selection".into(),
-            json!({ "kind": "function", "name": trimmed }),
-        );
-    } else if let Some(name) = args.select_zone.as_deref() {
-        let trimmed = name.trim();
-        if trimmed.is_empty() {
-            bail!("--select-zone cannot be empty");
-        }
-        base_scope.insert(
-            "selection".into(),
-            json!({ "kind": "zone", "name": trimmed }),
-        );
-    } else if let Some(spec) = args.select_syscall.as_deref() {
-        base_scope.insert("selection".into(), parse_syscall_selection(spec)?);
     }
 
     Ok(())
@@ -487,13 +390,13 @@ fn parse_compare_for_scope(
     now_ns: i64,
 ) -> Result<Value> {
     let trimmed = raw.trim();
-    if matches!(trimmed, "previous-period" | "previous_period") {
+    if trimmed == "previous-period" {
         return previous_period_compare(scope, now_ns);
     }
     parse_compare(trimmed, 3600 + RELATIVE_END_BUFFER_SECS)
 }
 
-pub fn parse_compare(raw: &str, window_secs: i64) -> Result<Value> {
+fn parse_compare(raw: &str, window_secs: i64) -> Result<Value> {
     let trimmed = raw.trim();
     if let Some(rest) = trimmed.strip_prefix("shift:") {
         let offset_secs = parse_duration_secs(rest)?;
@@ -505,82 +408,25 @@ pub fn parse_compare(raw: &str, window_secs: i64) -> Result<Value> {
             "offset_secs": offset_secs,
         }));
     }
-    if let Some(rest) = trimmed.strip_prefix("custom:") {
-        let parsed: Value = serde_json::from_str(rest).context("invalid custom compare JSON")?;
-        let Some(obj) = parsed.as_object() else {
-            bail!("custom compare must be a JSON object");
-        };
-        let filters = obj
-            .get("filters")
-            .cloned()
-            .unwrap_or_else(|| Value::Array(Vec::new()));
-        let time_range = obj.get("time_range").cloned().unwrap_or(Value::Null);
-        return Ok(json!({
-            "kind": "custom",
-            "filters": filters,
-            "time_range": time_range,
-        }));
-    }
     match trimmed {
-        "previous-period" | "previous_period" => Ok(json!({
+        "previous-period" => Ok(json!({
             "kind": "shift",
             "offset_secs": window_secs.clamp(60, 366 * 86_400),
         })),
-        "previous-version" | "previous_version" => Ok(json!({ "kind": "previous_version" })),
-        "rest-of-group" | "rest_of_group" => Ok(json!({ "kind": "rest_of_group" })),
+        "previous-version" => Ok(json!({ "kind": "previous_version" })),
+        "rest-of-group" => Ok(json!({ "kind": "rest_of_group" })),
         other => bail!(
-            "unsupported --compare value {other:?}; use previous-period, previous-version, rest-of-group, shift:<duration>, or custom:<json>"
+            "unsupported --compare value {other:?}; use previous-period, previous-version, rest-of-group, or shift:DURATION"
         ),
     }
 }
 
-pub fn parse_syscall_selection(raw: &str) -> Result<Value> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        bail!("--select-syscall cannot be empty");
-    }
-    let parts: Vec<&str> = trimmed.splitn(3, ':').collect();
-    if let [abi_str, num_str, rest @ ..] = parts.as_slice()
-        && let (Ok(abi), Ok(number)) = (abi_str.parse::<u8>(), num_str.parse::<u32>())
-    {
-        let name = rest.first().map(|s| s.trim()).filter(|s| !s.is_empty());
-        return Ok(json!({
-            "kind": "syscall",
-            "abi": abi,
-            "number": number,
-            "name": name,
-        }));
-    }
-    Ok(json!({
-        "kind": "syscall",
-        "abi": null,
-        "number": null,
-        "name": trimmed,
-    }))
-}
-
 fn resolve_project_ids(
-    agent: &ureq::Agent,
-    server: &microscope_agent::wire::Server,
-    token: &str,
+    projects: &[super::cloud::ApiProject],
     org_id: Option<i64>,
     names_or_ids: &[String],
 ) -> Result<Vec<i64>> {
     let mut ids = Vec::with_capacity(names_or_ids.len());
-    let mut need_lookup = false;
-    for raw in names_or_ids {
-        if let Ok(id) = raw.trim().parse::<i64>() {
-            ids.push(id);
-        } else {
-            need_lookup = true;
-        }
-    }
-    if !need_lookup {
-        return Ok(ids);
-    }
-
-    let projects = fetch_projects(agent, server, token)?;
-    ids.clear();
     for raw in names_or_ids {
         let trimmed = raw.trim();
         if let Ok(id) = trimmed.parse::<i64>() {
@@ -598,133 +444,34 @@ fn resolve_project_ids(
         match matches.as_slice() {
             [only] => ids.push(*only),
             [] => bail!("no readable project named {trimmed:?}"),
-            _ => bail!("multiple projects match {trimmed:?}; pass --org or numeric project ID"),
+            _ => {
+                bail!("multiple projects match {trimmed:?}; pass --org or the project's numeric id")
+            }
         }
     }
     Ok(ids)
 }
 
-pub fn parse_duration_secs(raw: &str) -> Result<i64> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        bail!("duration cannot be empty");
+/// Whole seconds of a duration such as 15m, 1h, or 1d12h.
+fn parse_duration_secs(raw: &str) -> Result<i64> {
+    let secs = parse_compound_duration_ns(raw)? / 1_000_000_000;
+    if secs <= 0 {
+        bail!("duration {raw:?} must be at least a second");
     }
-    let (num_str, mult) = match trimmed.as_bytes().last() {
-        Some(b's') => (&trimmed[..trimmed.len() - 1], 1_i64),
-        Some(b'm') => (&trimmed[..trimmed.len() - 1], 60_i64),
-        Some(b'h') => (&trimmed[..trimmed.len() - 1], 3600_i64),
-        Some(b'd') => (&trimmed[..trimmed.len() - 1], 86_400_i64),
-        _ => (trimmed, 1_i64),
-    };
-    let n: i64 = num_str
-        .parse()
-        .map_err(|_| anyhow::anyhow!("invalid duration {raw:?}; examples: 15m, 1h, 24h, 7d"))?;
-    if n <= 0 {
-        bail!("duration must be positive");
-    }
-    n.checked_mul(mult)
-        .ok_or_else(|| anyhow::anyhow!("duration overflow: {raw:?}"))
+    Ok(secs)
 }
 
-pub fn parse_timestamp_ns(raw: &str) -> Result<i64> {
-    let trimmed = raw.trim();
-    if let Ok(n) = trimmed.parse::<i64>() {
-        return Ok(if n.abs() < 10_000_000_000 {
-            n.saturating_mul(1_000_000_000)
-        } else if n.abs() < 10_000_000_000_000 {
-            n.saturating_mul(1_000_000)
-        } else {
-            n
-        });
-    }
-    if let Some(ns) = parse_rfc3339_ns(trimmed) {
-        return Ok(ns);
-    }
-    bail!(
-        "invalid timestamp {raw:?}; pass unix seconds, unix nanoseconds, or RFC3339 (e.g. 2026-12-05T17:00:00Z)"
-    )
-}
-
-fn parse_rfc3339_ns(s: &str) -> Option<i64> {
-    let b = s.as_bytes();
-    if b.len() < 20
-        || b.get(4) != Some(&b'-')
-        || b.get(7) != Some(&b'-')
-        || !matches!(b.get(10), Some(b'T' | b't' | b' '))
-        || b.get(13) != Some(&b':')
-        || b.get(16) != Some(&b':')
-    {
-        return None;
-    }
-    let year: i64 = s.get(0..4)?.parse().ok()?;
-    let month: i64 = s.get(5..7)?.parse().ok()?;
-    let day: i64 = s.get(8..10)?.parse().ok()?;
-    let hour: i64 = s.get(11..13)?.parse().ok()?;
-    let min: i64 = s.get(14..16)?.parse().ok()?;
-    let sec: i64 = s.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 59 {
-        return None;
-    }
-    let mut rest = s.get(19..)?;
-    let mut nanos: i64 = 0;
-    if let Some(after_dot) = rest.strip_prefix('.') {
-        let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
-            return None;
-        }
-        let take = digits.min(9);
-        let mut val: i64 = after_dot.get(..take)?.parse().ok()?;
-        for _ in take..9 {
-            val *= 10;
-        }
-        nanos = val;
-        rest = after_dot.get(digits..)?;
-    }
-    let offset_secs: i64 = if matches!(rest, "Z" | "z") {
-        0
-    } else if rest.len() == 6
-        && matches!(rest.as_bytes().first(), Some(b'+' | b'-'))
-        && rest.as_bytes().get(3) == Some(&b':')
-    {
-        let sign = if rest.as_bytes().first() == Some(&b'-') {
-            -1
-        } else {
-            1
-        };
-        let offset_h: i64 = rest.get(1..3)?.parse().ok()?;
-        let offset_m: i64 = rest.get(4..6)?.parse().ok()?;
-        if offset_h > 23 || offset_m > 59 {
-            return None;
-        }
-        sign * (offset_h * 3600 + offset_m * 60)
-    } else {
-        return None;
-    };
-    // Howard Hinnant's days-from-civil algorithm (UTC epoch 1970-01-01).
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = y.div_euclid(400);
-    let yoe = y.rem_euclid(400);
-    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let secs = days
-        .checked_mul(86_400)?
-        .checked_add(hour * 3600 + min * 60 + sec)?
-        .checked_sub(offset_secs)?;
-    secs.checked_mul(1_000_000_000)?.checked_add(nanos)
-}
-
-pub fn parse_filter(raw: &str) -> Result<Value> {
+fn parse_filter(raw: &str) -> Result<Value> {
     let Some((lhs, val)) = raw.split_once('=') else {
-        bail!("invalid filter {raw:?}; expected DIM=VAL");
+        bail!("invalid filter {raw:?}; expected DIMENSION=VALUE");
     };
     if lhs.ends_with('!') {
-        bail!("exclusion filter {raw:?} is not supported by the server; use DIM=VAL");
+        bail!("exclusion filter {raw:?} is not supported by the server; use DIMENSION=VALUE");
     }
     let dim = lhs.trim();
     let val = val.trim();
     if dim.is_empty() || val.is_empty() {
-        bail!("invalid filter {raw:?}; expected DIM=VAL");
+        bail!("invalid filter {raw:?}; expected DIMENSION=VALUE");
     }
     Ok(json!({
         "dimension": dim,
@@ -736,10 +483,6 @@ fn unix_now_ns() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
-}
-
-fn print_flame(resp: &Value, tree: bool, limit: usize, min_percent: f64) {
-    print!("{}", format_flame(resp, tree, limit, min_percent));
 }
 
 #[expect(
@@ -940,10 +683,6 @@ struct BreakdownResp {
     rows: Vec<BreakdownRowResp>,
 }
 
-fn print_over_time(resp: &Value) {
-    print!("{}", format_over_time(resp));
-}
-
 #[expect(
     clippy::cast_precision_loss,
     reason = "bucket counts are small integers converted for average calculation"
@@ -997,10 +736,6 @@ fn format_over_time(resp: &Value) -> String {
     out
 }
 
-fn print_by_machine(resp: &Value, limit: usize) {
-    print!("{}", format_by_machine(resp, limit));
-}
-
 fn format_by_machine(resp: &Value, limit: usize) -> String {
     let Ok(parsed) = serde_json::from_value::<ByMachineResp>(resp.clone()) else {
         return "Unexpected by-machine response.\n".to_owned();
@@ -1033,10 +768,6 @@ fn format_by_machine(resp: &Value, limit: usize) -> String {
         );
     }
     out
-}
-
-fn print_breakdown(resp: &Value, limit: usize) {
-    print!("{}", format_breakdown(resp, limit));
 }
 
 fn format_breakdown(resp: &Value, limit: usize) -> String {
@@ -1074,21 +805,22 @@ fn format_breakdown(resp: &Value, limit: usize) -> String {
     out
 }
 
-fn print_dimensions(resp: &Value) {
+fn format_dimensions(resp: &Value) -> String {
+    let mut out = String::new();
     if let Some(projects) = resp.get("projects").and_then(Value::as_array) {
-        println!("Projects ({}):", projects.len());
+        let _ = writeln!(out, "Projects ({}):", projects.len());
         for p in projects {
             let id = p.get("id").and_then(Value::as_i64).unwrap_or(0);
             let name = p.get("name").and_then(Value::as_str).unwrap_or("?");
-            println!("  {id}: {name}");
+            let _ = writeln!(out, "  {id}: {name}");
         }
     }
     if let Some(machines) = resp.get("machines").and_then(Value::as_array) {
-        println!("Machines ({}):", machines.len());
+        let _ = writeln!(out, "Machines ({}):", machines.len());
         for m in machines {
             let host = m.get("hostname").and_then(Value::as_str).unwrap_or("?");
             let env = m.get("environment").and_then(Value::as_str).unwrap_or("");
-            println!("  {host} ({env})");
+            let _ = writeln!(out, "  {host} ({env})");
         }
     }
     for section in ["indexed", "adhoc"] {
@@ -1101,11 +833,12 @@ fn print_dimensions(resp: &Value) {
                     .filter_map(Value::as_str)
                     .collect();
                 if !items.is_empty() {
-                    println!("{dim}: {}", items.join(", "));
+                    let _ = writeln!(out, "{dim}: {}", items.join(", "));
                 }
             }
         }
     }
+    out
 }
 
 fn format_metric(val: f64, unit: &str) -> String {
@@ -1135,30 +868,8 @@ fn format_ns(ns: f64) -> String {
 mod tests {
     use super::*;
 
-    fn empty_scope_args() -> QueryScopeArgs {
-        QueryScopeArgs {
-            server: None,
-            token: None,
-            ca_file: None,
-            org: None,
-            projects: Vec::new(),
-            filters: Vec::new(),
-            last: None,
-            from: None,
-            to: None,
-            session: None,
-            exact_scope: false,
-            compare: None,
-            select_function: None,
-            select_syscall: None,
-            select_zone: None,
-            fresh: false,
-            json: false,
-        }
-    }
-
     #[test]
-    fn parses_durations_filters_compare_and_selection() {
+    fn parses_durations_filters_and_compare() {
         assert_eq!(parse_duration_secs("30s").unwrap(), 30);
         assert_eq!(parse_duration_secs("15m").unwrap(), 900);
         assert_eq!(parse_duration_secs("2h").unwrap(), 7200);
@@ -1178,29 +889,30 @@ mod tests {
         );
         assert!(parse_filter("host.name!=canary-1").is_err());
 
-        let mut args = empty_scope_args();
-        args.last = Some("2h".into());
-        args.filters = vec!["service.name=checkout".into()];
-        args.compare = Some("previous-period".into());
-        args.select_function = Some("process_request".into());
+        let args = ScopeArgs {
+            since: Some("2h".into()),
+            filters: vec!["service.name=checkout".into()],
+            compare: Some("previous-period".into()),
+            ..ScopeArgs::default()
+        };
         let mut scope = serde_json::Map::new();
         apply_scope_args(&mut scope, &args, 1_000_000_000_000).unwrap();
         assert_eq!(
             scope["compare"],
             json!({ "kind": "shift", "offset_secs": 7260 })
         );
-        assert_eq!(
-            scope["selection"],
-            json!({ "kind": "function", "name": "process_request" })
-        );
+        assert_eq!(parse_duration_secs("1d12h").unwrap(), 129_600);
+        assert!(parse_compare("custom:{}", 3600).is_err());
     }
 
     #[test]
     fn previous_period_compare_handles_short_and_boundary_ranges() {
-        let mut short_abs = empty_scope_args();
-        short_abs.from = Some("1000".into());
-        short_abs.to = Some("1030".into());
-        short_abs.compare = Some("previous-period".into());
+        let short_abs = ScopeArgs {
+            from: Some("1970-01-01T00:16:40Z".into()),
+            to: Some("1030000000000".into()),
+            compare: Some("previous-period".into()),
+            ..ScopeArgs::default()
+        };
         let mut short_scope = serde_json::Map::new();
         apply_scope_args(&mut short_scope, &short_abs, 2_000_000_000_000).unwrap();
         assert_eq!(
@@ -1216,9 +928,11 @@ mod tests {
             })
         );
 
-        let mut max_rel = empty_scope_args();
-        max_rel.last = Some("366d".into());
-        max_rel.compare = Some("previous-period".into());
+        let max_rel = ScopeArgs {
+            since: Some("366d".into()),
+            compare: Some("previous-period".into()),
+            ..ScopeArgs::default()
+        };
         let mut max_scope = serde_json::Map::new();
         let now_ns = 2_000_000_000_000_000_000_i64;
         apply_scope_args(&mut max_scope, &max_rel, now_ns).unwrap();
@@ -1245,14 +959,18 @@ mod tests {
             })
         );
 
-        let mut over_max = empty_scope_args();
-        over_max.last = Some("367d".into());
-        over_max.compare = Some("previous-period".into());
+        let over_max = ScopeArgs {
+            since: Some("367d".into()),
+            compare: Some("previous-period".into()),
+            ..ScopeArgs::default()
+        };
         assert!(apply_scope_args(&mut serde_json::Map::new(), &over_max, now_ns).is_err());
 
-        let mut under_min = empty_scope_args();
-        under_min.last = Some("30s".into());
-        under_min.compare = Some("previous-period".into());
+        let under_min = ScopeArgs {
+            since: Some("30s".into()),
+            compare: Some("previous-period".into()),
+            ..ScopeArgs::default()
+        };
         assert!(apply_scope_args(&mut serde_json::Map::new(), &under_min, now_ns).is_err());
 
         assert_eq!(
@@ -1263,24 +981,6 @@ mod tests {
             parse_compare("shift:30m", 3600).unwrap(),
             json!({ "kind": "shift", "offset_secs": 1800 })
         );
-        assert_eq!(
-            parse_syscall_selection("0:1:write").unwrap(),
-            json!({ "kind": "syscall", "abi": 0, "number": 1, "name": "write" })
-        );
-        assert_eq!(
-            parse_syscall_selection("futex").unwrap(),
-            json!({ "kind": "syscall", "abi": null, "number": null, "name": "futex" })
-        );
-        assert_eq!(parse_timestamp_ns("1970-01-01T00:00:00Z").unwrap(), 0);
-        assert_eq!(
-            parse_timestamp_ns("2026-12-05T17:00:00Z").unwrap(),
-            1_796_490_000_000_000_000
-        );
-        assert_eq!(
-            parse_timestamp_ns("2026-12-05T12:00:00.25-05:00").unwrap(),
-            1_796_490_000_250_000_000
-        );
-        assert!(parse_timestamp_ns("not-a-timestamp").is_err());
     }
 
     #[test]

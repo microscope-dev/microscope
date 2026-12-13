@@ -99,7 +99,7 @@ impl Profile {
     }
 
     /// Merge multiple independent recordings (such as `--repeat` or
-    /// `--min-duration` runs) into a single aggregate profile, summing additive
+    /// `--repeat` runs) into a single aggregate profile, summing additive
     /// PMU hardware counters and cycle-weighting `TopDown` L1 percentages.
     #[expect(
         clippy::cast_precision_loss,

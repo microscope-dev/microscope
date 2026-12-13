@@ -26,7 +26,7 @@ export async function stopAt(
   where: string,
   { open = true }: { open?: boolean } = {},
 ): Promise<LocalApp> {
-  const app = await localApp(["--views", views, fixture(program)]);
+  const app = await localApp(["--views-dir", views, fixture(program)]);
   try {
     await page.goto(app.control);
     await page.getByRole("tab", { name: "Breakpoints" }).first().click();

@@ -238,6 +238,9 @@ pub struct Cli {
     profiling: std::sync::Mutex<Box<profile::Profiling>>,
 
     unfollowed_exec: std::sync::atomic::AtomicBool,
+
+    /// Scripted commands print their outcome as JSON objects.
+    json: std::sync::atomic::AtomicBool,
 }
 
 struct Selected {
@@ -291,6 +294,7 @@ impl Cli {
             completion_names: std::sync::Mutex::default(),
             profiling: std::sync::Mutex::default(),
             unfollowed_exec: std::sync::atomic::AtomicBool::new(false),
+            json: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -589,6 +593,8 @@ impl Cli {
 
     async fn run_inputs(&self, args: &Session) -> Result<()> {
         microscope_engine::timings::mark("ready");
+        self.json
+            .store(args.json, std::sync::atomic::Ordering::Relaxed);
         self.announce(args)?;
 
         for warning in self.debug_information_warnings().await {
@@ -743,6 +749,13 @@ impl Cli {
         label: impl Display,
         on_error: OnError,
     ) -> Result<bool> {
+        if self.json.load(std::sync::atomic::Ordering::Relaxed) {
+            return self
+                .run_scripted_json(line)
+                .await
+                .map_err(|error| error.context(label.to_string()));
+        }
+
         match self.run_line(line).await {
             Ok(keep_running) => Ok(keep_running),
             Err(error) => {
@@ -755,6 +768,42 @@ impl Cli {
                         Ok(true)
                     }
                 }
+            }
+        }
+    }
+
+    /// Runs one command and prints its outcome as one JSON object on a line:
+    /// the command, whether it worked, and its output or its error. A
+    /// failure is printed and then returned, so that the batch stops.
+    async fn run_scripted_json(&self, line: &str) -> Result<bool> {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return Ok(true);
+        }
+
+        let result = self.execute(line).await;
+        self.save_breakpoints().await;
+
+        let outcome = |ok: bool, key: &str, text: &str| {
+            serde_json::json!({ "command": line, "ok": ok, key: terminal::plain(text) }).to_string()
+        };
+
+        match result {
+            Ok(Control::Continue(output)) => {
+                emit(&outcome(true, "output", &output))?;
+                Ok(true)
+            }
+            Ok(Control::ClearScreen) => {
+                emit(&outcome(true, "output", ""))?;
+                Ok(true)
+            }
+            Ok(Control::Quit) => {
+                emit(&outcome(true, "output", ""))?;
+                Ok(false)
+            }
+            Err(error) => {
+                emit(&outcome(false, "error", &format!("{error:#}")))?;
+                Err(error)
             }
         }
     }
@@ -1071,6 +1120,23 @@ pub fn wait_for_child(
     }
 }
 
+/// Prints a line to standard output, failing rather than panicking when
+/// the reader has gone, as `head` does.
+pub fn print(text: &str) -> io::Result<()> {
+    emit(text)
+}
+
+/// Reports why a command failed and gives its exit code. A reader that
+/// closed the pipe early is not a failure.
+pub fn failed(error: &anyhow::Error) -> std::process::ExitCode {
+    if is_broken_pipe(error) {
+        return std::process::ExitCode::SUCCESS;
+    }
+
+    eprintln!("error: {error:#}");
+    std::process::ExitCode::FAILURE
+}
+
 fn emit(text: &str) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     writeln!(stdout, "{text}")?;
@@ -1078,8 +1144,16 @@ fn emit(text: &str) -> io::Result<()> {
 }
 
 pub fn is_broken_pipe(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .filter_map(|cause| cause.downcast_ref::<io::Error>())
-        .any(|cause| cause.kind() == io::ErrorKind::BrokenPipe)
+    // serde_json keeps the I/O error it met out of the chain.
+    error.chain().any(|cause| {
+        let kind = cause
+            .downcast_ref::<io::Error>()
+            .map(io::Error::kind)
+            .or_else(|| {
+                cause
+                    .downcast_ref::<serde_json::Error>()
+                    .and_then(serde_json::Error::io_error_kind)
+            });
+        kind == Some(io::ErrorKind::BrokenPipe)
+    })
 }

@@ -13,11 +13,12 @@ use microscope_engine::{CoreDumpOptions, ProcessId, SourcePathMap};
 use super::LaunchSettings;
 use super::config::{
     self, Answer, AttachTarget, Files, Launch, LaunchTarget, Origin, Settings, StartupCommand,
-    Trust, TrustStore, UserFile,
+    Trust, TrustStore,
 };
 
+use super::terminal::ColorChoice;
 use super::terminal::{ColorEnvironment, Renderer, Role};
-use crate::args::Args;
+use crate::args::DebugArgs;
 
 pub enum Target {
     Program(PathBuf),
@@ -39,6 +40,9 @@ pub struct Session {
     pub commands: Vec<String>,
     pub batch: bool,
 
+    /// Print each scripted command's outcome as a JSON object.
+    pub json: bool,
+
     pub views: Vec<PathBuf>,
     pub source_paths: SourcePathMap,
 
@@ -54,26 +58,31 @@ impl Session {
     }
 }
 
-fn flagged_settings(mut settings: Settings, args: &Args) -> Settings {
-    if let Some(choice) = args.color {
+fn flagged_settings(
+    mut settings: Settings,
+    args: &DebugArgs,
+    color: Option<ColorChoice>,
+) -> Settings {
+    if let Some(choice) = color {
         settings.override_color(choice, Origin::Flag("--color"));
     } else if let Some((choice, variable)) = ColorEnvironment::current().choice() {
         settings.override_color(choice, Origin::Environment(variable));
     }
 
-    if let Some(syntax) = args.disassembly_syntax {
-        settings.override_syntax(syntax);
-    }
     settings.override_follow(&args.follow);
     settings
 }
 
-pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
+pub fn prepare(
+    args: &DebugArgs,
+    color: Option<ColorChoice>,
+    warnings: Renderer,
+) -> Result<Session> {
     let start = std::env::current_dir().context("cannot read the working directory")?;
     let files = read_files(&start, args)?;
     let interactive = !args.batch && io::stdin().is_terminal() && io::stdout().is_terminal();
     let trusted = decide_trust(&files, args.trust_project, interactive, warnings)?;
-    let settings = flagged_settings(files.settings(trusted)?, args);
+    let settings = flagged_settings(files.settings(trusted)?, args, color);
 
     let mut startup = settings.startup.clone();
     let mut views = Vec::new();
@@ -94,7 +103,7 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
         (None, true) => None,
         (None, false) => match settings.config.launch.as_slice() {
             [] => bail!(
-                "nothing to debug: give an EXECUTABLE, --attach PID, or --core CORE, or describe the program in a launch configuration"
+                "nothing to debug: give a PROGRAM, --attach PID, or --core CORE, or describe the program in a launch configuration"
             ),
             [only] => Some(only),
             several => bail!(
@@ -130,7 +139,7 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
     views.extend(args.views.iter().cloned());
 
     let mut source_paths = SourcePathMap::new();
-    for [from, to] in args.source_map.as_chunks::<2>().0 {
+    for (from, to) in &args.source_map {
         source_paths
             .push(from, to)
             .context("invalid --source-map rule")?;
@@ -145,6 +154,7 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
     let debug_info = &settings.config.debug_info;
     let debug_files = microscope_engine::DebugFileOptions {
         directories: args
+            .debug_files
             .debug_directories
             .iter()
             .cloned()
@@ -155,7 +165,7 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
                     .map(|directory| settings.root.join(directory)),
             )
             .collect(),
-        debuginfod: args.debuginfod || debug_info.debuginfod,
+        debuginfod: args.debug_files.debuginfod || debug_info.debuginfod,
         ..microscope_engine::DebugFileOptions::default()
     };
 
@@ -171,17 +181,16 @@ pub fn prepare(args: &Args, warnings: Renderer) -> Result<Session> {
         command_files: args.command_files.clone(),
         commands: args.commands.clone(),
         batch: args.batch,
+        json: args.json,
         views,
         source_paths,
     })
 }
 
-pub fn read_files(start: &Path, args: &Args) -> Result<Files> {
-    Files::read(
-        start,
-        &UserFile::choose(args.no_config, args.config.as_deref()),
-    )
-    .map_err(|error| anyhow!("{error}\n(--no-config starts without settings files)"))
+pub fn read_files(start: &Path, args: &DebugArgs) -> Result<Files> {
+    Files::read(start, &args.settings.user_file())
+        .map(|files| files.with_overrides(&args.settings.set))
+        .map_err(|error| anyhow!("{error}\n(--no-config starts without settings files)"))
 }
 
 fn chosen_launch<'a>(
@@ -205,7 +214,7 @@ fn chosen_launch<'a>(
 fn launch_target(
     chosen: &Launch,
     root: &Path,
-    args: &Args,
+    args: &DebugArgs,
     launch: &mut LaunchSettings,
 ) -> Result<Target> {
     let launched = |flag| -> Result<()> {
@@ -277,7 +286,7 @@ fn launch_target(
 }
 
 fn take_separator_executable(
-    args: &Args,
+    args: &DebugArgs,
     settings: &Settings,
     explicit: bool,
     launch: &mut LaunchSettings,
@@ -290,7 +299,7 @@ fn take_separator_executable(
     Some(PathBuf::from(first))
 }
 
-fn explicit_target(args: &Args) -> Result<Target> {
+fn explicit_target(args: &DebugArgs) -> Result<Target> {
     if let Some(core) = &args.core {
         return Ok(Target::Core(CoreDumpOptions {
             core: core.clone(),
@@ -316,7 +325,7 @@ fn explicit_target(args: &Args) -> Result<Target> {
     Ok(Target::Program(executable))
 }
 
-pub(super) fn attached(attach: &str) -> Result<ProcessId> {
+pub fn attached(attach: &str) -> Result<ProcessId> {
     let target = attach
         .parse()
         .map_or_else(|_| AttachTarget::Name(attach.to_owned()), AttachTarget::Pid);

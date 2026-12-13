@@ -29,7 +29,9 @@ use tokio::signal::unix::SignalKind;
 use microscope_engine::Debugger;
 use microscope_engine::timings;
 
-use args::{ConfigArgs, ConfigCommand, Tool, ViewsArgs, ViewsCommand, parse_args};
+use args::{
+    ConfigArgs, ConfigCommand, DebugArgs, HelpArgs, Tool, ViewsArgs, ViewsCommand, parse_args,
+};
 use cli::session::{Session, Target};
 use cli::terminal::{ColorChoice, Role};
 use cli::{Cli, LaunchSettings, Renderers};
@@ -54,18 +56,9 @@ pub fn main() -> ExitCode {
     if std::env::args_os()
         .skip(1)
         .any(|argument| argument == "agent")
+        && let Tool::Agent(agent) = parse_args().tool
     {
-        let parsed = parse_args();
-        if let Some(Tool::Agent(agent)) = parsed.tool {
-            if parsed.no_cache
-                && let Err(error) = microscope_engine::cache::configure(Some(
-                    microscope_engine::cache::Setting::Off,
-                ))
-            {
-                eprintln!("warning: {error}; loading debug information without it");
-            }
-            return microscope_agent::main(&agent);
-        }
+        return microscope_agent::main(&agent);
     }
 
     #[cfg(debug_assertions)]
@@ -130,18 +123,29 @@ async fn run_web(args: &web::WebArgs) -> ! {
     std::process::exit(code);
 }
 
-#[allow(clippy::too_many_lines)]
+/// Ends a command that reports with `Ok(false)` that it found a problem.
+fn outcome(result: Result<bool>) -> ExitCode {
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => cli::failed(&error),
+    }
+}
+
 async fn async_main() -> ExitCode {
     let args = parse_args();
     if let Err(error) = microscope_engine::cache::configure(
-        args.no_cache
+        args.tool
+            .no_cache()
             .then_some(microscope_engine::cache::Setting::Off),
     ) {
         eprintln!("warning: {error}; loading debug information without it");
     }
 
+    let color = args.color;
     match &args.tool {
-        Some(Tool::Dap(dap_args)) => {
+        Tool::Debug(debug) => run_debug(debug, color).await,
+        Tool::Dap(dap_args) => {
             let code = match dap::run(dap_args).await {
                 Ok(()) => 0,
                 Err(error) => {
@@ -152,54 +156,61 @@ async fn async_main() -> ExitCode {
 
             std::process::exit(code);
         }
-        Some(Tool::Views(views)) => {
-            return match run_views(views).await {
-                Ok(true) => ExitCode::SUCCESS,
-                Ok(false) => ExitCode::FAILURE,
-                Err(error) => {
-                    eprintln!("error: {error:#}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        Some(Tool::Record(record)) => return cli::profile::run_record(record),
-        Some(Tool::Report(report)) => return cli::profile::run_report(report),
-        Some(Tool::Symbolize(symbolize)) => return cli::profile::run_symbolize(symbolize),
-        Some(Tool::Symbols(symbols)) => return cli::symbols::run(symbols),
-        Some(Tool::Upload(upload)) => return cli::upload::run(upload),
-        Some(Tool::Query(query)) => return cli::query::run(query),
-        Some(Tool::Login(login)) => return cli::auth::run_login(login),
-        Some(Tool::Logout(logout)) => return cli::auth::run_logout(logout),
-        Some(Tool::Whoami) => return cli::auth::run_whoami(),
-        Some(Tool::Web(web_args)) => run_web(web_args).await,
-        Some(Tool::Run(run_args)) => return telemetry_cli::run_local::run_local(run_args).await,
-        Some(Tool::Sql(sql_args)) => return telemetry_cli::commands::run_sql(sql_args),
-        Some(Tool::Logs(logs_args)) => return telemetry_cli::commands::run_logs(logs_args),
-        Some(Tool::Traces(traces_args)) => return telemetry_cli::commands::run_traces(traces_args),
-        Some(Tool::Trace(trace_args)) => return telemetry_cli::commands::run_trace(trace_args),
-        Some(Tool::Metrics(metrics_args)) => {
-            return telemetry_cli::commands::run_metrics(metrics_args);
-        }
-        Some(Tool::Events(events_args)) => return telemetry_cli::commands::run_events(events_args),
-        Some(Tool::Schema(schema_args)) => return telemetry_cli::commands::run_schema(schema_args),
-        Some(Tool::Agent(_)) => {
+        Tool::Web(web_args) => run_web(web_args).await,
+        Tool::Views(views) => outcome(run_views(views, color).await),
+        Tool::Record(record) => cli::profile::run_record(record, color),
+        Tool::Report(report) => cli::profile::run_report(report, color),
+        Tool::Symbolize(symbolize) => cli::profile::run_symbolize(symbolize),
+        Tool::Profiles(profiles) => cli::query::run(profiles),
+        Tool::Run(run_args) => telemetry_cli::run_local::run_local(run_args).await,
+        Tool::Logs(logs_args) => telemetry_cli::commands::run_logs(logs_args),
+        Tool::Traces(traces_args) => telemetry_cli::commands::run_traces(traces_args),
+        Tool::Metrics(metrics_args) => telemetry_cli::commands::run_metrics(metrics_args),
+        Tool::Sql(sql_args) => telemetry_cli::commands::run_sql(sql_args),
+        Tool::Schema(schema_args) => telemetry_cli::commands::run_schema(schema_args),
+        Tool::Auth(auth) => cli::auth::run(auth),
+        Tool::Upload(upload) => cli::upload::run(upload),
+        Tool::Agent(_) => {
             eprintln!("error: internal: the agent runs before the async runtime starts");
-            return ExitCode::FAILURE;
+            ExitCode::FAILURE
         }
-        Some(Tool::Config(config)) => {
-            return match run_config(config) {
-                Ok(true) => ExitCode::SUCCESS,
-                Ok(false) => ExitCode::FAILURE,
-                Err(error) => {
-                    eprintln!("error: {error:#}");
-                    ExitCode::FAILURE
-                }
-            };
-        }
-        None => {}
+        Tool::Config(config) => outcome(run_config(config)),
+        Tool::Help(help) => outcome(run_help(help, color)),
+    }
+}
+
+fn run_help(args: &HelpArgs, color: Option<ColorChoice>) -> Result<bool> {
+    let mut root = args::command(color.map_or(clap::ColorChoice::Auto, Into::into));
+    root.build();
+
+    let mut command = &mut root;
+    for name in &args.command {
+        let known = command
+            .get_subcommands()
+            .map(|sub| sub.get_name().to_owned())
+            .collect::<Vec<_>>();
+        command = command.find_subcommand_mut(name).ok_or_else(|| {
+            anyhow!(
+                "there is no command '{name}'; the commands here are {}",
+                known.join(", ")
+            )
+        })?;
     }
 
-    let recording = match &args.timings {
+    if args.json {
+        cli::print(&serde_json::to_string_pretty(&cli::help::describe(
+            command,
+        ))?)?;
+    } else {
+        command.print_long_help()?;
+    }
+
+    Ok(true)
+}
+
+async fn run_debug(args: &DebugArgs, color: Option<ColorChoice>) -> ExitCode {
+    let timings_file = cli::config::timings_file();
+    let recording = match &timings_file {
         Some(_) => match timings::Recording::start(timings::Options { instructions: true }) {
             Ok(recording) => Some(recording),
             Err(error) => {
@@ -210,8 +221,8 @@ async fn async_main() -> ExitCode {
         None => None,
     };
 
-    let early = Renderers::detect(args.color.unwrap_or_default(), args.batch);
-    let session = match cli::session::prepare(&args, early.stderr) {
+    let early = Renderers::detect(color.unwrap_or_default(), args.batch);
+    let session = match cli::session::prepare(args, color, early.stderr) {
         Ok(session) => session,
         Err(error) => {
             eprintln!("{}: {error:#}", early.stderr.paint(Role::Error, "error"));
@@ -223,7 +234,7 @@ async fn async_main() -> ExitCode {
 
     let result = run(session, renderers).await;
 
-    if let (Some(recording), Some(path)) = (recording, &args.timings)
+    if let (Some(recording), Some(path)) = (recording, &timings_file)
         && let Err(error) = write_timings(recording, path)
     {
         eprintln!(
@@ -313,15 +324,7 @@ async fn open_target(session: &Session) -> Result<Opened> {
         Target::Program(executable) => {
             let program = microscope_engine::Program::load(executable, &session.debug_files)
                 .with_context(|| {
-                    args::tool_hint_for_missing_program(executable).map_or_else(
-                        || format!("failed to initialize debugger for {}", executable.display()),
-                        |hint| {
-                            format!(
-                                "failed to initialize debugger for {} ({hint})",
-                                executable.display()
-                            )
-                        },
-                    )
+                    format!("failed to initialize debugger for {}", executable.display())
                 })?;
             Ok(Opened::Group(
                 microscope_engine::ProcessGroup::new(program, policy).with_context(|| {
@@ -343,7 +346,7 @@ async fn open_target(session: &Session) -> Result<Opened> {
         .with_context(|| match executable {
             Some(_) => format!("failed to attach to process {process}"),
             None => format!(
-                "failed to attach to process {process}; if automatic /proc executable discovery is unavailable, pass EXECUTABLE explicitly"
+                "failed to attach to process {process}; if automatic /proc executable discovery is unavailable, pass PROGRAM explicitly"
             ),
         }),
         Target::Core(_) => open_debugger(&session.target, &session.debug_files)
@@ -399,11 +402,14 @@ fn replay_views(recording: &std::path::Path, kernel: Option<&std::path::Path>) -
     Ok(reproduced && !runs.is_empty())
 }
 
-async fn run_views(args: &ViewsArgs) -> Result<bool> {
-    let (program, views) = match &args.command {
-        ViewsCommand::Check { program, views } | ViewsCommand::Explain { program, views, .. } => {
-            (program, views)
-        }
+async fn run_views(args: &ViewsArgs, color: Option<ColorChoice>) -> Result<bool> {
+    let (program, views, name) = match &args.command {
+        ViewsCommand::Check { program, views } => (program, views, None),
+        ViewsCommand::Explain {
+            program,
+            views,
+            name,
+        } => (program, views, Some(name)),
         ViewsCommand::Replay { recording, kernel } => {
             return replay_views(recording, kernel.as_deref());
         }
@@ -411,7 +417,7 @@ async fn run_views(args: &ViewsArgs) -> Result<bool> {
 
     let debugger = Debugger::new(program)
         .with_context(|| format!("failed to initialize debugger for {}", program.display()))?;
-    let renderers = Renderers::detect(ColorChoice::Auto, true);
+    let renderers = Renderers::detect(color.unwrap_or_default(), true);
     let root = cli::config::project_root(&std::env::current_dir().unwrap_or_default());
     let console = Cli::new(
         debugger.handle(),
@@ -423,15 +429,14 @@ async fn run_views(args: &ViewsArgs) -> Result<bool> {
     let usable = console.load_views(&root, views).await;
     let handle = debugger.handle();
     let reported: Result<bool> = async {
-        Ok(match &args.command {
-            ViewsCommand::Check { .. } => {
+        Ok(match name {
+            None => {
                 let check = handle.check_views().await?;
                 let (report, failed) = cli::format::view_check(&check, renderers.stdout);
                 println!("{report}");
                 !failed
             }
-            ViewsCommand::Replay { .. } => anyhow::bail!("internal: a replay needs no program"),
-            ViewsCommand::Explain { name, .. } => {
+            Some(name) => {
                 let types = handle.explain_type(name).await?;
                 println!(
                     "{}",
@@ -480,7 +485,7 @@ async fn open_debugger(
             .await
             .with_context(|| {
                 format!(
-                    "failed to attach to process {process}; if automatic /proc executable discovery is unavailable, pass EXECUTABLE explicitly"
+                    "failed to attach to process {process}; if automatic /proc executable discovery is unavailable, pass PROGRAM explicitly"
                 )
             }),
         Target::Program(executable) => Debugger::new_with(executable, debug_files).with_context(|| {
@@ -522,7 +527,8 @@ fn print_config_paths(start: &std::path::Path, user: Option<&std::path::Path>) {
 fn run_config(args: &ConfigArgs) -> Result<bool> {
     use cli::config::{self, Files, TrustStore, UserFile};
     let start = std::env::current_dir().context("cannot read the working directory")?;
-    let user = UserFile::choose(false, args.config.as_deref());
+    let user = args.settings.user_file();
+    let read = || Files::read(&start, &user).map(|files| files.with_overrides(&args.settings.set));
     let user_path = match &user {
         UserFile::Named(path) => Some(path.clone()),
         UserFile::Standard => {
@@ -536,12 +542,16 @@ fn run_config(args: &ConfigArgs) -> Result<bool> {
             print_config_paths(&start, user_path.as_deref());
             Ok(true)
         }
-        ConfigCommand::Show | ConfigCommand::Check => {
-            let files = Files::read(&start, &user)?;
+        ConfigCommand::Show { .. } | ConfigCommand::Check => {
+            let files = read()?;
             let settings = files.settings(true)?;
 
-            if matches!(args.command, ConfigCommand::Show) {
-                println!("{}", settings.show());
+            if let ConfigCommand::Show { json } = args.command {
+                cli::print(&if json {
+                    serde_json::to_string_pretty(&settings.show_json())?
+                } else {
+                    settings.show()
+                })?;
             } else {
                 for file in &files.read {
                     println!("{}: ok", file.path.display());
@@ -571,7 +581,7 @@ fn run_config(args: &ConfigArgs) -> Result<bool> {
             Ok(true)
         }
         ConfigCommand::Trust => {
-            let files = Files::read(&start, &user)?;
+            let files = read()?;
             let Some(acting) = files.acting() else {
                 println!(
                     "the project at {} has no startup commands, aliases, or launch configurations to trust",

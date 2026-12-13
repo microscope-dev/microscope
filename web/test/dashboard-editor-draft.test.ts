@@ -70,4 +70,11 @@ test("CLI preserves SQL literals and exact bounds", () => {
       "checkout",
     ),
   ).toBe("microscope sql --run='checkout' --from '1234567890123456789' -- 'SELECT '\\''abc'\\'''");
+  // The latest run needs no flag, and a personal scope has only --remote to pick the server.
+  expect(command("SELECT 1", { kind: "run", inputs: [], name: "run", scope: { org: 0 } })).toBe(
+    "microscope sql -- 'SELECT 1'",
+  );
+  expect(
+    command("SELECT 1", { kind: "cloud", inputs: [], name: "Personal", scope: { org: 0 } }),
+  ).toBe("microscope sql --remote -- 'SELECT 1'");
 });

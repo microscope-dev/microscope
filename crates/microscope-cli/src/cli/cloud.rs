@@ -21,6 +21,8 @@ pub const UPLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 #[derive(Debug, Clone, Deserialize)]
 pub struct OrgRef {
     pub id: i64,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -102,68 +104,85 @@ struct CommitRequest<'a> {
     name: &'a str,
 }
 
-pub fn resolve_target(
-    server_arg: Option<&str>,
-    token_arg: Option<&str>,
-) -> Result<(Server, String)> {
+/// The server and token every command talks to: `MICROSCOPE_SERVER` and
+/// `MICROSCOPE_TOKEN`, or what `microscope auth login` saved.
+pub fn signed_in() -> Result<(Server, String)> {
     let env_server = std::env::var(credentials::SERVER_ENV).ok();
     let env_token = std::env::var(credentials::TOKEN_ENV).ok();
     let saved = credentials::load();
-    resolve_target_with(
-        server_arg,
-        token_arg,
-        env_server.as_deref(),
-        env_token.as_deref(),
-        saved.as_ref(),
-    )
+    signed_in_with(env_server.as_deref(), env_token.as_deref(), saved.as_ref())
 }
 
-pub fn resolve_target_with(
-    server_arg: Option<&str>,
-    token_arg: Option<&str>,
+/// Extra PEM root certificates for the server, from `MICROSCOPE_CA_FILE`.
+pub fn ca_file() -> Option<std::path::PathBuf> {
+    std::env::var_os("MICROSCOPE_CA_FILE")
+        .filter(|path| !path.is_empty())
+        .map(Into::into)
+}
+
+/// A saved token is sent only to the server it was saved for.
+fn signed_in_with(
     env_server: Option<&str>,
     env_token: Option<&str>,
-    saved_creds: Option<&Credentials>,
+    saved: Option<&Credentials>,
 ) -> Result<(Server, String)> {
-    let server_raw = server_arg
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| env_server.filter(|v| !v.trim().is_empty()))
-        .or_else(|| saved_creds.map(|c| c.server.as_str()))
+    fn given(value: Option<&str>) -> Option<&str> {
+        value.map(str::trim).filter(|value| !value.is_empty())
+    }
+
+    let server_raw = given(env_server)
+        .or_else(|| saved.map(|saved| saved.server.as_str()))
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "no server URL: pass --server, set MICROSCOPE_SERVER, or run `microscope login`"
+                "not signed in: run `microscope auth login`, or set MICROSCOPE_SERVER and MICROSCOPE_TOKEN"
             )
         })?;
     let (server, _) = Server::parse(server_raw).map_err(|e| anyhow::anyhow!("{e}"))?;
-    let target_origin = credentials::normalize_origin(server_raw);
-    let saved_for_origin = saved_creds
-        .filter(|c| credentials::normalize_origin(&c.server) == target_origin)
-        .map(|c| c.token.as_str());
-    let env_token_for_origin = match env_server.filter(|v| !v.trim().is_empty()) {
-        Some(env_srv) if credentials::normalize_origin(env_srv) != target_origin => None,
-        _ => env_token.filter(|v| !v.trim().is_empty()),
-    };
 
-    let token = token_arg
-        .filter(|v| !v.trim().is_empty())
-        .or(env_token_for_origin)
-        .or(saved_for_origin)
-        .ok_or_else(|| {
-            if env_token.is_some_and(|v| !v.trim().is_empty()) && env_token_for_origin.is_none() {
-                anyhow::anyhow!(
-                    "MICROSCOPE_TOKEN is paired with a different MICROSCOPE_SERVER; pass --token for {server_raw}"
-                )
-            } else if saved_creds.is_some() && saved_for_origin.is_none() {
-                anyhow::anyhow!(
-                    "saved login credentials belong to a different server; run `microscope login --server {server_raw}`"
-                )
-            } else {
-                anyhow::anyhow!(
-                    "not signed in: run `microscope login` or pass --token / MICROSCOPE_TOKEN"
-                )
-            }
-        })?;
-    Ok((server, token.trim().to_owned()))
+    let origin = credentials::normalize_origin(server_raw);
+    let saved_token = saved
+        .filter(|saved| credentials::normalize_origin(&saved.server) == origin)
+        .map(|saved| saved.token.as_str());
+
+    let token = given(env_token).or(saved_token).ok_or_else(|| {
+        if saved.is_some() {
+            anyhow::anyhow!(
+                "the saved login is for another server than MICROSCOPE_SERVER; run `microscope auth login --server {server_raw}`, or set MICROSCOPE_TOKEN"
+            )
+        } else {
+            anyhow::anyhow!("not signed in: run `microscope auth login`, or set MICROSCOPE_TOKEN")
+        }
+    })?;
+
+    Ok((server, token.to_owned()))
+}
+
+/// The id of the organization `raw` names, by numeric id or by the name
+/// of an organization of the projects the account can read.
+pub fn resolve_org_id(projects: &[ApiProject], raw: &str) -> Result<i64> {
+    let raw = raw.trim();
+    if let Ok(id) = raw.parse::<i64>() {
+        return Ok(id);
+    }
+
+    let mut ids: Vec<i64> = projects
+        .iter()
+        .filter_map(|project| project.org.as_ref())
+        .filter(|org| {
+            org.name
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case(raw))
+        })
+        .map(|org| org.id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+
+    match ids.as_slice() {
+        [only] => Ok(*only),
+        [] => bail!("no readable organization named {raw:?}"),
+        _ => bail!("multiple organizations are named {raw:?}; pass its numeric id"),
+    }
 }
 
 pub fn fetch_projects(
@@ -185,6 +204,36 @@ pub fn fetch_projects(
         );
     }
     serde_json::from_str(&text).context("unexpected /api/projects response")
+}
+
+/// The id of the project `name_or_id` names. `org_id` tells apart projects
+/// of one name in several organizations.
+pub fn resolve_project_id(
+    agent: &ureq::Agent,
+    server: &Server,
+    token: &str,
+    org_id: Option<i64>,
+    name_or_id: &str,
+) -> Result<i64> {
+    let name = name_or_id.trim();
+    if let Ok(id) = name.parse::<i64>() {
+        return Ok(id);
+    }
+
+    let matches: Vec<i64> = fetch_projects(agent, server, token)?
+        .iter()
+        .filter(|project| {
+            project.name.eq_ignore_ascii_case(name)
+                && org_id.is_none_or(|org| project.org_id() == Some(org))
+        })
+        .map(|project| project.id)
+        .collect();
+
+    match matches.as_slice() {
+        [only] => Ok(*only),
+        [] => bail!("no readable project named {name:?}"),
+        _ => bail!("multiple projects match {name:?}; pass --org or the project's numeric id"),
+    }
 }
 
 pub fn build_sanitizer(policy: &SanitizerPolicyDirective, project_name: &str) -> Result<Sanitizer> {
@@ -399,25 +448,6 @@ pub fn post_json_authed(
     serde_json::from_str(&text).with_context(|| format!("unexpected JSON from {path}"))
 }
 
-pub fn get_json_authed(
-    agent: &ureq::Agent,
-    server: &Server,
-    token: &str,
-    path: &str,
-) -> Result<serde_json::Value> {
-    let mut resp = agent
-        .get(server.url(path))
-        .header("authorization", &format!("Bearer {token}"))
-        .call()
-        .with_context(|| format!("request to {path} failed"))?;
-    let status = resp.status().as_u16();
-    let text = read_body(&mut resp, 8 * 1024 * 1024);
-    if status != 200 {
-        bail!("{path} failed ({status}): {}", extract_error(&text));
-    }
-    serde_json::from_str(&text).with_context(|| format!("unexpected JSON from {path}"))
-}
-
 fn read_body(resp: &mut ureq::http::Response<ureq::Body>, limit: u64) -> String {
     resp.body_mut()
         .with_config()
@@ -448,4 +478,43 @@ fn sha256_hex(bytes: &[u8]) -> String {
             let _ = write!(acc, "{b:02x}");
             acc
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_token_is_sent_only_to_the_server_it_was_saved_for() {
+        let saved = Credentials {
+            server: "https://app.microscope.dev".to_owned(),
+            token: "msu_saved".to_owned(),
+            username: None,
+            email: None,
+        };
+
+        let (_, token) = signed_in_with(None, None, Some(&saved)).unwrap();
+        assert_eq!(token, "msu_saved");
+
+        let (_, token) =
+            signed_in_with(Some("https://APP.MICROSCOPE.DEV/"), None, Some(&saved)).unwrap();
+        assert_eq!(token, "msu_saved");
+
+        let other = signed_in_with(Some("https://other.example.com"), None, Some(&saved));
+        assert!(
+            other.unwrap_err().to_string().contains("another server"),
+            "a saved token must not reach another server"
+        );
+
+        let (server, token) = signed_in_with(
+            Some("https://other.example.com"),
+            Some("msu_env"),
+            Some(&saved),
+        )
+        .unwrap();
+        assert_eq!(server.origin(), "https://other.example.com");
+        assert_eq!(token, "msu_env");
+
+        assert!(signed_in_with(None, Some("msu_env"), None).is_err());
+    }
 }

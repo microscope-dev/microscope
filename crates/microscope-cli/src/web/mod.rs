@@ -44,33 +44,31 @@ const MAX_SOURCE: u64 = 16 * 1024 * 1024;
 Common forms:
   microscope web                        choose what to debug in the page
   microscope web PROGRAM [ARGS...]      debug a program
-  microscope web -p PID                 attach to a running process
+  microscope web --attach PID|NAME      attach to a running process
   microscope web CORE [PROGRAM]         inspect a core dump
   microscope web A.usprof [B.usprof]    explore a capture, or compare two
-  microscope web --run DIR [--dashboard BOARD.json]  explore local telemetry
+  microscope web --run ID|DIR           explore a local run's telemetry
 
 Put -- before PROGRAM when its name starts with a dash.")]
 pub struct WebArgs {
     /// A program and its arguments, a core dump and the program that wrote
     /// it, or one or two .usprof captures. Told apart by their contents.
-    #[arg(
-        value_name = "TARGET",
-        trailing_var_arg = true,
-        allow_hyphen_values = true
-    )]
+    #[arg(value_name = "TARGET", trailing_var_arg = true)]
     target: Vec<OsString>,
 
-    /// Explore an active or completed local `microscope run` directory.
-    #[arg(long, value_name = "DIR", conflicts_with = "views")]
-    run: Option<PathBuf>,
+    /// Explore a local `microscope run`, running or finished, by its id or
+    /// its directory.
+    #[arg(long, value_name = "ID|DIR", conflicts_with = "views_dir")]
+    run: Option<String>,
 
     /// Open this dashboard JSON with --run.
     #[arg(long, value_name = "FILE")]
     dashboard: Option<PathBuf>,
 
-    /// Attach to the running process PID.
-    #[arg(short = 'p', long = "pid", value_name = "PID")]
-    pid: Option<u64>,
+    /// Attach to a running process, by its id or by its name, which must
+    /// name exactly one process.
+    #[arg(short = 'p', long, value_name = "PID|NAME")]
+    attach: Option<String>,
 
     /// Listen on PORT. By default 7341, or any free port when it is taken.
     #[arg(long, value_name = "PORT")]
@@ -99,7 +97,10 @@ pub struct WebArgs {
 
     /// Load views and renderers from DIR instead of .microscope/views.
     #[arg(long, value_name = "DIR")]
-    views: Option<PathBuf>,
+    views_dir: Option<PathBuf>,
+
+    #[command(flatten)]
+    pub cache: crate::args::CacheArgs,
 }
 
 struct App {
@@ -146,11 +147,25 @@ fn text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
 
 pub async fn run(args: &WebArgs) -> Result<()> {
     let terminated = crate::dap::termination()?;
+    let pid = match args
+        .attach
+        .as_deref()
+        .map(|attach| (attach, attach.parse::<u64>()))
+    {
+        Some((_, Ok(pid))) => Some(pid),
+        Some((name, Err(_))) => Some(crate::cli::session::attached(name)?.get()),
+        None => None,
+    };
+    let run = args
+        .run
+        .as_deref()
+        .map(|run| crate::telemetry_cli::local_run_dir(Some(run)))
+        .transpose()?;
     let target = Target::detect(target::Given {
-        run: args.run.clone(),
+        run,
         dashboard: args.dashboard.clone(),
         target: args.target.clone(),
-        pid: args.pid,
+        pid,
         cwd: args.cwd.clone(),
         environment: args.environment.clone(),
         stop_at_entry: args.stop_at_entry,
@@ -173,7 +188,7 @@ pub async fn run(args: &WebArgs) -> Result<()> {
     let (control, view) = (link(Role::Control), link(Role::View));
 
     let root = std::env::current_dir().context("the working directory")?;
-    let views = match &args.views {
+    let views = match &args.views_dir {
         Some(path) => ViewsDir::open(path)?,
         None => ViewsDir::project(&root),
     };
@@ -544,7 +559,7 @@ struct UploadRequest {
     project: String,
 }
 
-/// Uploads a capture to the cloud with the credentials `microscope login`
+/// Uploads a capture to the cloud with the credentials `microscope auth login`
 /// saved. Only the controlling link may, from this server's own page, since
 /// it sends data off this machine.
 async fn upload(
@@ -575,7 +590,7 @@ async fn upload(
     };
 
     let sent = tokio::task::spawn_blocking(move || {
-        let (server, token) = crate::cli::cloud::resolve_target(None, None)?;
+        let (server, token) = crate::cli::cloud::signed_in()?;
         crate::cli::upload::upload_file(
             &server,
             &token,

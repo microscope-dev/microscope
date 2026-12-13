@@ -1,4 +1,4 @@
-//! Machine-readable JSON renderer for `microscope report --json` / `--format json`.
+//! Machine-readable JSON renderer for `microscope report --json`.
 
 use std::io::Write;
 
