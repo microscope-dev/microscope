@@ -1,6 +1,7 @@
 minimumReleaseAge: 10080
 pmOnFail: error
 minimumReleaseAgeExclude:
+  - '@codemirror/view@6.44.3'
   - vite@8.3.3
   - '@solidjs/compiler-darwin-arm64@2.0.0'
   - '@solidjs/compiler-darwin-x64@2.0.0'

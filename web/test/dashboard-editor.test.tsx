@@ -202,6 +202,19 @@ test("Format SQL preserves literals and comments and undoes in one step", async 
   expect(text()).toBe(original);
 });
 
+test("typing over a multi-line selection leaves no trailing line", async () => {
+  render(() => <Editor dashboard={board} source={cloud} change={vi.fn()} />);
+  await button("Edit").click();
+  await button("Edit panel").first().click();
+  const sql = page.getByLabelText("SQL", { exact: true });
+  const lines = () => Array.from(sql.element().querySelectorAll(".cm-line"), (l) => l.textContent);
+  await sql.click();
+  await userEvent.keyboard("{Control>}a{/Control}SELECT ts{Enter}FROM logs");
+  expect(lines()).toEqual(["SELECT ts", "FROM logs"]);
+  await userEvent.keyboard("{Control>}a{/Control}SELECT 1");
+  expect(lines()).toEqual(["SELECT 1"]);
+});
+
 test("FROM offers only tables and WHERE offers the selected table's columns", async () => {
   const root = render(() => <Editor dashboard={board} source={cloud} change={vi.fn()} />);
   await button("Edit").click();
