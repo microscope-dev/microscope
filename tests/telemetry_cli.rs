@@ -14,8 +14,13 @@ use std::{
 
 use serde_json::Value;
 
-const fn microscope_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_microscope")
+/// The binary nextest names when it runs from an archive, which may sit
+/// somewhere other than where this test was built.
+fn microscope_bin() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_microscope").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_microscope")),
+        PathBuf::from,
+    )
 }
 
 fn repo_root() -> PathBuf {
