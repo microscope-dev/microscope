@@ -200,7 +200,14 @@ fn telemetry_multipart_post_round_trips_through_spool() {
         )
         .unwrap()
         .expect("telemetry post must dequeue from spool");
-    assert_eq!(batch.post.as_bytes(), posts[0].as_slice());
+    // The batch re-packs the chunk's parts, so compare what they decode to.
+    let logs = |post: &[u8]| {
+        let reader = microscope_data::object::ObjectReader::open(post).unwrap();
+        assert_eq!(reader.parts().len(), 1);
+        let sections = reader.part_sections(0, None).unwrap();
+        microscope_data::object::decode_logs_sections(&sections).unwrap()
+    };
+    assert_eq!(logs(batch.post.as_bytes()), logs(&posts[0]));
     assert_eq!(spool.ack(batch.owner_gen, &batch.numbers).unwrap(), 1);
     assert!(spool.is_empty());
 }

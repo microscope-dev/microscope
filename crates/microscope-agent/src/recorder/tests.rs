@@ -503,33 +503,31 @@ fn three_programs_records_two_into_two_projects_and_never_mentions_third() {
         .push(2, &sanitize_chunk(raw_b, TimeUnit::Ms, &policy), 7, now_ns)
         .expect("push b");
 
-    let batch1 = spool
+    // Both chunks go in one post, but each project's data stays in its own part.
+    let batch = spool
         .peek_batch(MAX_POST_BYTES, 7, now_ns, &policy)
-        .expect("peek 1")
-        .expect("batch 1");
-    assert_eq!(batch1.first_chunk, 1);
-    assert_eq!(batch1.last_chunk, 1);
-    spool.ack(batch1.owner_gen, &batch1.numbers).expect("ack 1");
+        .expect("peek")
+        .expect("batch");
+    assert_eq!(batch.numbers, [1, 2]);
+    spool.ack(batch.owner_gen, &batch.numbers).expect("ack");
 
-    let batch2 = spool
-        .peek_batch(MAX_POST_BYTES, 7, now_ns, &policy)
-        .expect("peek 2")
-        .expect("batch 2");
-    assert_eq!(batch2.first_chunk, 2);
-    assert_eq!(batch2.last_chunk, 2);
-    spool.ack(batch2.owner_gen, &batch2.numbers).expect("ack 2");
-
-    for (post, wanted_proj, forbidden_proj) in [
-        (batch1.post.as_bytes(), "alpha", "beta"),
-        (batch2.post.as_bytes(), "beta", "alpha"),
-    ] {
-        let reader = ObjectReader::open(post).expect("open");
-        let dec = decode_tables(&reader.part_sections(0, None).expect("sec")).expect("dec");
-        assert!(
-            dec.dimensions
-                .iter()
-                .any(|d| d.name == "microscope.project" && d.value == wanted_proj)
-        );
+    let reader = ObjectReader::open(batch.post.as_bytes()).expect("open");
+    assert_eq!(reader.parts().len(), 2);
+    let mut seen = Vec::new();
+    for idx in 0..reader.parts().len() {
+        let dec = decode_tables(&reader.part_sections(idx, None).expect("sec")).expect("dec");
+        let wanted_proj = dec
+            .dimensions
+            .iter()
+            .find(|d| d.name == "microscope.project")
+            .map(|d| d.value.clone())
+            .expect("project");
+        let forbidden_proj = if wanted_proj == "alpha" {
+            "beta"
+        } else {
+            "alpha"
+        };
+        seen.push(wanted_proj);
         assert!(
             !dec.dimensions
                 .iter()
@@ -537,6 +535,8 @@ fn three_programs_records_two_into_two_projects_and_never_mentions_third() {
         );
         assert!(!dec.capture.processes.iter().any(|p| p.pid.get() == pid_c));
     }
+    seen.sort();
+    assert_eq!(seen, ["alpha", "beta"]);
 }
 
 #[test]

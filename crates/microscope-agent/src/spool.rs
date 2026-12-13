@@ -12,8 +12,8 @@ use std::{
 
 use microscope_data::{
     object::{
-        ChunkData, DEFAULT_ZSTD_LEVEL, ObjectReader, Signal, TimeUnit, decode_tables,
-        shift_capture_times,
+        ChunkData, DEFAULT_ZSTD_LEVEL, EncodedSection, MultipartPart, ObjectError, ObjectReader,
+        Signal, TimeUnit, decode_tables, encode_multipart_post, shift_capture_times,
     },
     sanitize::{EncodedPost, SanitizedChunk, Sanitizer, encode_post, sanitize_chunk},
 };
@@ -26,7 +26,10 @@ const WALL_CLOCK_MIN_NS: i64 = 1_000_000_000_000_000_000;
 
 pub const MAX_POST_BYTES: usize = 8 * 1024 * 1024;
 
-const SCANNED_PER_POSTED: usize = 4;
+/// Services accepts at most this many parts in one post.
+const MAX_POST_PARTS: usize = 256;
+/// Each post costs services one fold window, so an agent batches many chunks to keep up.
+const MAX_POST_CHUNKS: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpoolStats {
@@ -447,10 +450,100 @@ impl Spool {
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "builds project-homogeneous sanitized batch from snapshot outside lock"
-)]
+/// Chunks taken for one post, in spool order. Profile chunks merge into one profile part per
+/// project; telemetry chunks keep their own parts.
+#[derive(Default)]
+struct PostBuilder {
+    numbers: Vec<u64>,
+    /// For each number, the project of its profile chunk, or `None` for a telemetry chunk.
+    kinds: Vec<Option<Option<String>>>,
+    telemetry: Vec<Vec<MultipartPart>>,
+    profiles: BTreeMap<Option<String>, Vec<SanitizedChunk>>,
+}
+
+impl PostBuilder {
+    fn part_count(&self) -> usize {
+        self.profiles.len() + self.telemetry.iter().map(Vec::len).sum::<usize>()
+    }
+
+    fn push_telemetry(&mut self, number: u64, parts: Vec<MultipartPart>) {
+        self.numbers.push(number);
+        self.kinds.push(None);
+        self.telemetry.push(parts);
+    }
+
+    fn push_profile(&mut self, number: u64, project: Option<String>, chunk: SanitizedChunk) {
+        self.numbers.push(number);
+        self.kinds.push(Some(project.clone()));
+        self.profiles.entry(project).or_default().push(chunk);
+    }
+
+    /// Drops the newest chunk, which is the last one in its own list too.
+    fn pop(&mut self) {
+        self.numbers.pop();
+        match self.kinds.pop() {
+            Some(None) => {
+                self.telemetry.pop();
+            }
+            Some(Some(project)) => {
+                if let Some(chunks) = self.profiles.get_mut(&project) {
+                    chunks.pop();
+                    if chunks.is_empty() {
+                        self.profiles.remove(&project);
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The project symbols for this post belong to, when every profile chunk names the same one.
+    fn symbol_project(&self) -> Option<String> {
+        let mut projects = self.profiles.keys();
+        match (projects.next(), projects.next()) {
+            (Some(only), None) => only.clone(),
+            _ => None,
+        }
+    }
+
+    fn encode(&self, agent_id: u64, created_at: i64) -> Result<Vec<u8>, ObjectError> {
+        let mut parts = Vec::with_capacity(self.part_count());
+        for chunks in self.profiles.values() {
+            let post = encode_post(chunks, agent_id, created_at, DEFAULT_ZSTD_LEVEL)?;
+            parts.extend(copy_parts(post.as_bytes())?);
+        }
+        parts.extend(self.telemetry.iter().flatten().cloned());
+        encode_multipart_post(0, 0, agent_id, created_at, &parts)
+    }
+}
+
+fn copy_parts(post: &[u8]) -> Result<Vec<MultipartPart>, ObjectError> {
+    let reader = ObjectReader::open(post)?;
+    let mut parts = Vec::with_capacity(reader.parts().len());
+    for (idx, part) in reader.parts().iter().enumerate() {
+        let sections = reader
+            .part_sections(idx, None)?
+            .iter()
+            .map(|s| EncodedSection {
+                kind: s.kind,
+                rows: s.rows,
+                key: s.key,
+                bytes: s.bytes.to_vec(),
+            })
+            .collect();
+        parts.push(MultipartPart {
+            signal: part.signal,
+            starts_at: part.starts_at,
+            ends_at: part.ends_at,
+            sections,
+        });
+    }
+    Ok(parts)
+}
+
+/// Builds the next post from the oldest chunks in the spool. It never skips a chunk: services
+/// keeps one watermark per agent, so a chunk posted after a higher one would be taken as a
+/// duplicate and lost.
 pub fn build_batch_from_snapshot<'a>(
     snapshot: &SpoolSnapshot,
     max_bytes: usize,
@@ -460,162 +553,108 @@ pub fn build_batch_from_snapshot<'a>(
     sanitizer_for: impl Fn(Option<&str>) -> &'a Sanitizer,
 ) -> io::Result<BatchBuildResult> {
     let limit = max_bytes.min(MAX_POST_BYTES);
-    let chunk_cap = max_chunks.max(1);
-    let mut chunks = Vec::new();
-    let mut numbers = Vec::new();
+    let chunk_cap = max_chunks.clamp(1, MAX_POST_CHUNKS);
+    let mut post = PostBuilder::default();
     let mut missing_chunks = Vec::new();
     let mut drop_chunks = Vec::new();
     let mut estimated = 0_usize;
-    let mut batch_project: Option<String> = None;
-    let mut has_project = false;
-    let mut read = 0_usize;
 
     for &(number, size) in &snapshot.candidates {
         let size_usize = usize::try_from(size).unwrap_or(usize::MAX);
-        if chunks.len() >= chunk_cap
-            || (!chunks.is_empty() && estimated.saturating_add(size_usize) > limit)
-            || read > limit.saturating_mul(SCANNED_PER_POSTED)
+        let empty = post.numbers.is_empty();
+        if post.numbers.len() >= chunk_cap
+            || (!empty && estimated.saturating_add(size_usize) > limit)
         {
             break;
         }
-        read = read.saturating_add(size_usize);
-        let path = snapshot.dir.join(chunk_file_name(number));
-        let raw = match fs::read(&path) {
+        let raw = match fs::read(snapshot.dir.join(chunk_file_name(number))) {
             Ok(raw) => raw,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if chunks.is_empty() {
-                    missing_chunks.push(number);
-                    continue;
-                }
-                break;
+            Err(error) if error.kind() == io::ErrorKind::NotFound && empty => {
+                missing_chunks.push(number);
+                continue;
             }
-            Err(error) => {
-                if chunks.is_empty() {
-                    return Err(error);
-                }
-                break;
-            }
+            Err(error) if empty => return Err(error),
+            Err(_) => break,
         };
 
+        // A chunk that cannot be read only stops the batch; once it leads, it is dropped.
         let Ok(reader) = ObjectReader::open(&raw) else {
-            if chunks.is_empty() {
+            if empty {
                 drop_chunks.push(number);
-                break;
             }
             break;
         };
-        let is_telemetry_post = reader.parts().iter().any(|p| p.signal != Signal::Profile);
-        if is_telemetry_post {
-            if !chunks.is_empty() {
-                break;
-            }
-            if raw.len() > limit {
-                drop_chunks.push(number);
-                break;
-            }
-            return Ok(BatchBuildResult {
-                batch: Some(Batch {
-                    owner_gen: snapshot.owner_gen,
-                    first_chunk: number,
-                    last_chunk: number,
-                    chunk_count: 1,
-                    numbers: vec![number],
-                    project: None,
-                    post: EncodedPost::from_raw(raw, number, number),
-                }),
-                missing_chunks,
-                drop_chunks,
-            });
-        }
-        let decoded = reader
-            .part_sections(0, None)
-            .and_then(|sections| decode_tables(&sections));
-        let mut data = match decoded {
-            Ok(data) if data.chunks.iter().all(|row| row.agent == agent_id) => data,
-            Ok(_) | Err(_) => {
-                if chunks.is_empty() {
-                    drop_chunks.push(number);
+        if reader.parts().iter().any(|p| p.signal != Signal::Profile) {
+            let parts = match copy_parts(&raw) {
+                Ok(parts) if raw.len() <= limit => parts,
+                Ok(_) | Err(_) => {
+                    if empty {
+                        drop_chunks.push(number);
+                    }
                     break;
                 }
+            };
+            if !empty && post.part_count() + parts.len() > MAX_POST_PARTS {
                 break;
             }
-        };
-
-        let project = normalize_project_dimension(&mut data);
-        normalize_legacy_clock(&mut data);
-        if has_project {
-            if batch_project != project {
-                continue;
-            }
+            post.push_telemetry(number, parts);
         } else {
-            batch_project = project;
-            has_project = true;
+            let decoded = reader
+                .part_sections(0, None)
+                .and_then(|sections| decode_tables(&sections));
+            let mut data = match decoded {
+                Ok(data) if data.chunks.iter().all(|row| row.agent == agent_id) => data,
+                Ok(_) | Err(_) => {
+                    if empty {
+                        drop_chunks.push(number);
+                    }
+                    break;
+                }
+            };
+            let project = normalize_project_dimension(&mut data);
+            normalize_legacy_clock(&mut data);
+            if !post.profiles.contains_key(&project) && post.part_count() + 1 > MAX_POST_PARTS {
+                break;
+            }
+            let unit = data
+                .chunks
+                .first()
+                .map_or(TimeUnit::Us, |row| row.time_unit);
+            let chunk = sanitize_chunk(data, unit, sanitizer_for(project.as_deref()));
+            post.push_profile(number, project, chunk);
         }
-
-        let unit = data
-            .chunks
-            .first()
-            .map_or(TimeUnit::Us, |row| row.time_unit);
-        let sanitizer = sanitizer_for(batch_project.as_deref());
-        chunks.push(sanitize_chunk(data, unit, sanitizer));
-        numbers.push(number);
         estimated = estimated.saturating_add(size_usize);
     }
 
-    if chunks.is_empty() {
-        return Ok(BatchBuildResult {
-            batch: None,
-            missing_chunks,
-            drop_chunks,
-        });
-    }
-
-    while chunks.len() > 1 {
-        if let Ok(post) = encode_post(&chunks, agent_id, created_at, DEFAULT_ZSTD_LEVEL)
-            && post.as_bytes().len() <= limit
+    // File sizes only estimate the post, so shrink from the newest chunk until it fits.
+    while !post.numbers.is_empty() {
+        if let Ok(bytes) = post.encode(agent_id, created_at)
+            && bytes.len() <= limit
         {
-            let first_chunk = numbers.first().copied().unwrap_or(0);
-            let last_chunk = numbers.last().copied().unwrap_or(0);
+            let first_chunk = post.numbers.first().copied().unwrap_or(0);
+            let last_chunk = post.numbers.last().copied().unwrap_or(0);
+            debug_assert!(
+                post.numbers.is_sorted(),
+                "a post takes chunks in spool order"
+            );
             return Ok(BatchBuildResult {
                 batch: Some(Batch {
                     owner_gen: snapshot.owner_gen,
                     first_chunk,
                     last_chunk,
-                    chunk_count: chunks.len(),
-                    numbers,
-                    project: batch_project,
-                    post,
+                    chunk_count: post.numbers.len(),
+                    project: post.symbol_project(),
+                    post: EncodedPost::from_raw(bytes, first_chunk, last_chunk),
+                    numbers: post.numbers,
                 }),
                 missing_chunks,
                 drop_chunks,
             });
         }
-        chunks.pop();
-        numbers.pop();
-    }
-
-    if let Ok(post) = encode_post(&chunks, agent_id, created_at, DEFAULT_ZSTD_LEVEL)
-        && post.as_bytes().len() <= limit
-    {
-        let first_chunk = numbers.first().copied().unwrap_or(0);
-        let last_chunk = numbers.last().copied().unwrap_or(0);
-        return Ok(BatchBuildResult {
-            batch: Some(Batch {
-                owner_gen: snapshot.owner_gen,
-                first_chunk,
-                last_chunk,
-                chunk_count: chunks.len(),
-                numbers,
-                project: batch_project,
-                post,
-            }),
-            missing_chunks,
-            drop_chunks,
-        });
-    }
-
-    if let Some(oversized) = numbers.first().copied() {
-        drop_chunks.push(oversized);
+        if post.numbers.len() == 1 {
+            drop_chunks.extend(post.numbers.first().copied());
+        }
+        post.pop();
     }
 
     Ok(BatchBuildResult {
@@ -916,40 +955,109 @@ mod tests {
         assert!(spool.is_empty());
     }
 
+    fn logs_post(agent_id: u64, number: u64) -> Vec<u8> {
+        use microscope_data::object::{LogRecord, LogsChunk, TelemetryMeta, encode_logs_sections};
+
+        let ts = i64::try_from(number * 5_000_000_000).expect("ts");
+        let chunk = LogsChunk {
+            meta: TelemetryMeta {
+                agent: agent_id,
+                number,
+                start_ns: ts,
+                end_ns: ts + 1,
+                policy: 0,
+                rules: "default".into(),
+                sanitizer_counts: Vec::new(),
+            },
+            records: vec![LogRecord {
+                ts_ns: ts,
+                body: format!("line {number}"),
+                resource: BTreeMap::from([("microscope.project".into(), "gamma".into())]),
+                ..LogRecord::default()
+            }],
+        };
+        let part = MultipartPart {
+            signal: Signal::Logs,
+            starts_at: ts,
+            ends_at: ts + 1,
+            sections: encode_logs_sections(&chunk, 0, DEFAULT_ZSTD_LEVEL).expect("logs"),
+        };
+        encode_multipart_post(0, 0, agent_id, ts, &[part]).expect("post")
+    }
+
     #[test]
-    fn spool_splits_batches_on_project_boundary() {
+    fn spool_batches_chunks_in_order_across_projects_and_signals() {
+        use microscope_data::object::decode_logs_sections;
+
         let scratch = Scratch::new();
         let dir = scratch.path().join("spool");
         let policy = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"spool-test"));
         let mut spool = Spool::open(&dir, 1024 * 1024).expect("open");
-        spool
-            .push(1, &project_chunk(7, 1, "alpha"), 7, 100)
-            .expect("push 1");
-        spool
-            .push(2, &project_chunk(7, 2, "alpha"), 7, 200)
-            .expect("push 2");
-        spool
-            .push(3, &project_chunk(7, 3, "beta"), 7, 300)
-            .expect("push 3");
+        for (number, kind) in [
+            (1, "alpha"),
+            (2, "logs"),
+            (3, "beta"),
+            (4, "alpha"),
+            (5, "logs"),
+        ] {
+            assert_eq!(spool.allocate_chunk().expect("alloc"), number);
+            if kind == "logs" {
+                spool
+                    .push_raw_post(number, &logs_post(7, number))
+                    .expect("push logs");
+            } else {
+                spool
+                    .push(number, &project_chunk(7, number, kind), 7, 100)
+                    .expect("push profile");
+            }
+        }
 
-        let first = spool
+        // A smaller cap takes a shorter run from the front, never a later chunk.
+        let capped = spool
+            .peek_batch_capped(MAX_POST_BYTES, 2, 7, 400, &policy)
+            .expect("peek capped")
+            .expect("capped batch");
+        assert_eq!(capped.numbers, [1, 2]);
+
+        let batch = spool
             .peek_batch(MAX_POST_BYTES, 7, 400, &policy)
-            .expect("peek 1")
-            .expect("batch 1");
-        assert_eq!(
-            (first.first_chunk, first.last_chunk, first.chunk_count),
-            (1, 2, 2)
-        );
-        spool.ack(first.owner_gen, &first.numbers).expect("ack 1");
+            .expect("peek")
+            .expect("batch");
+        assert_eq!(batch.numbers, [1, 2, 3, 4, 5]);
+        assert_eq!((batch.first_chunk, batch.last_chunk), (1, 5));
+        assert_eq!(batch.project, None, "symbols span two projects");
 
-        let second = spool
-            .peek_batch(MAX_POST_BYTES, 7, 500, &policy)
-            .expect("peek 2")
-            .expect("batch 2");
+        // Profile chunks merge into one part per project; logs keep their own parts.
+        let reader = ObjectReader::open(batch.post.as_bytes()).expect("open post");
+        let mut profile = BTreeMap::new();
+        let mut logs = Vec::new();
+        for (idx, part) in reader.parts().iter().enumerate() {
+            let sections = reader.part_sections(idx, None).expect("sections");
+            if part.signal == Signal::Profile {
+                let data = decode_tables(&sections).expect("tables");
+                let project = data
+                    .dimensions
+                    .iter()
+                    .find(|d| d.name == "microscope.project")
+                    .map(|d| d.value.clone())
+                    .expect("project hint");
+                let numbers: Vec<u64> = data.chunks.iter().map(|c| c.number).collect();
+                assert!(
+                    profile.insert(project, numbers).is_none(),
+                    "one part per project"
+                );
+            } else {
+                logs.push(decode_logs_sections(&sections).expect("logs").meta.number);
+            }
+        }
         assert_eq!(
-            (second.first_chunk, second.last_chunk, second.chunk_count),
-            (3, 3, 1)
+            profile,
+            BTreeMap::from([
+                ("alpha".to_owned(), vec![1, 4]),
+                ("beta".to_owned(), vec![3])
+            ])
         );
+        assert_eq!(logs, [2, 5]);
     }
 
     #[test]

@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use std::{collections::BTreeSet, time::Duration};
 
 use microscope_data::{
     capture::Capture,
@@ -49,8 +46,9 @@ impl Rng {
 
 const PROJECTS: [&str; 3] = ["sim-a", "sim-b", "sim-c"];
 
+/// Acks like services: one watermark for the agent, whatever projects a post names.
 struct MockServer {
-    last_chunk: BTreeMap<String, u64>,
+    last_chunk: u64,
     delivered: Vec<(String, u64)>,
     delivered_set: BTreeSet<u64>,
     token_gen: u64,
@@ -59,7 +57,7 @@ struct MockServer {
 impl MockServer {
     const fn new() -> Self {
         Self {
-            last_chunk: BTreeMap::new(),
+            last_chunk: 0,
             delivered: Vec::new(),
             delivered_set: BTreeSet::new(),
             token_gen: 1,
@@ -88,34 +86,22 @@ impl MockServer {
 
     fn accept(&mut self, bytes: &[u8]) -> PosterOutcome {
         let reader = ObjectReader::open(bytes).expect("valid USCOPEOB post");
-        let sections = reader.part_sections(0, None).expect("sections");
-        let decoded = decode_tables(&sections).expect("decode post");
-        let projects: BTreeSet<&str> = decoded
-            .dimensions
-            .iter()
-            .filter(|dim| dim.name == "microscope.project")
-            .map(|dim| dim.value.as_str())
-            .collect();
-        assert_eq!(
-            projects.len(),
-            1,
-            "a post carries one project: {projects:?}"
-        );
-        let project = projects.first().copied().expect("one project").to_owned();
-        let min_chunk = decoded
-            .chunks
-            .iter()
-            .map(|c| c.number)
-            .min()
-            .expect("non-empty batch");
-        let max_chunk = decoded
-            .chunks
-            .iter()
-            .map(|c| c.number)
-            .max()
-            .expect("non-empty batch");
+        let mut rows = Vec::new();
+        for idx in 0..reader.parts().len() {
+            let sections = reader.part_sections(idx, None).expect("sections");
+            let decoded = decode_tables(&sections).expect("decode post");
+            let project = decoded
+                .dimensions
+                .iter()
+                .find(|dim| dim.name == "microscope.project")
+                .map(|dim| dim.value.clone())
+                .expect("a profile part names its project");
+            rows.extend(decoded.chunks.iter().map(|c| (project.clone(), c.number)));
+        }
+        let min_chunk = rows.iter().map(|r| r.1).min().expect("non-empty batch");
+        let max_chunk = rows.iter().map(|r| r.1).max().expect("non-empty batch");
 
-        let last = self.last_chunk.get(&project).copied().unwrap_or(0);
+        let last = self.last_chunk;
         if max_chunk <= last {
             return PosterOutcome::Accepted { last_chunk: last };
         }
@@ -123,26 +109,22 @@ impl MockServer {
             return PosterOutcome::Overlap { last_chunk: last };
         }
 
-        for row in &decoded.chunks {
+        rows.sort_by_key(|r| r.1);
+        for (project, number) in rows {
             assert!(
-                self.delivered_set.insert(row.number),
-                "duplicate chunk {} delivered",
-                row.number
+                self.delivered_set.insert(number),
+                "duplicate chunk {number} delivered"
             );
-            self.delivered.push((project.clone(), row.number));
+            self.delivered.push((project, number));
         }
-        self.last_chunk.insert(project, max_chunk);
+        self.last_chunk = max_chunk;
         PosterOutcome::Accepted {
             last_chunk: max_chunk,
         }
     }
 
     fn delivered_in_order(&self) -> bool {
-        let mut last: BTreeMap<&str, u64> = BTreeMap::new();
-        self.delivered.iter().all(|(project, number)| {
-            last.insert(project, *number)
-                .is_none_or(|before| before < *number)
-        })
+        self.delivered.windows(2).all(|w| w[0].1 < w[1].1)
     }
 }
 
@@ -296,7 +278,7 @@ fn run_seed(seed: u64, max_spool_bytes: u64) {
     assert!(spool.is_empty(), "seed {seed}: spool failed to drain");
     assert!(
         server.delivered_in_order(),
-        "seed {seed}: a project's chunks were not delivered in order: {:?}",
+        "seed {seed}: chunks were not delivered in order: {:?}",
         server.delivered
     );
     if max_spool_bytes >= 10 * 1024 * 1024 {
@@ -315,7 +297,7 @@ fn run_seed(seed: u64, max_spool_bytes: u64) {
 }
 
 #[test]
-fn interleaved_projects_drain_in_one_post_each() {
+fn interleaved_projects_drain_in_one_post() {
     let scratch = Scratch::new();
     let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"sim-key"));
     let mut spool = Spool::open(&scratch.path().join("spool"), 64 * 1024 * 1024).expect("open");
@@ -343,8 +325,10 @@ fn interleaved_projects_drain_in_one_post_each() {
             .expect("ack");
     }
 
-    assert_eq!(posts, PROJECTS.len());
+    assert_eq!(posts, 1);
     assert_eq!(server.delivered.len(), 30);
+    let projects: BTreeSet<&str> = server.delivered.iter().map(|d| d.0.as_str()).collect();
+    assert_eq!(projects.len(), PROJECTS.len());
     assert!(server.delivered_in_order());
 }
 
