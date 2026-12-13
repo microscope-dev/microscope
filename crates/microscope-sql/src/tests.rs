@@ -465,6 +465,17 @@ fn physical_table_routing_matches_spec() {
     .unwrap();
     assert_eq!(p10.physical, PhysicalTable::SpanStats1m);
 
+    // Grouping by an alias of raw duration needs raw spans.
+    let buckets =
+        "SELECT floor(duration / 10000000) AS bucket, count(*) FROM spans GROUP BY bucket";
+    let options = PlanOptions {
+        now_ns: NOW_NS,
+        window: None,
+        enforce_raw_retention: true,
+    };
+    let p = plan(check(parse(buckets).unwrap()).unwrap(), options).unwrap();
+    assert_eq!(p.physical, PhysicalTable::Spans);
+
     // Q17: histogram p99 over 7 days with 1h bucket -> metric_histograms_1h
     let q17 = check(parse(CATALOG_QUERIES[16].sql).unwrap()).unwrap();
     let p17 = plan(

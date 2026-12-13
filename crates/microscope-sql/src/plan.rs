@@ -367,7 +367,12 @@ fn expr_span_summary_ok(expr: &Expr) -> bool {
                     .all(|b| expr_span_summary_ok(&b.when) && expr_span_summary_ok(&b.then))
                 && else_expr.as_deref().is_none_or(expr_span_summary_ok)
         }
-        ExprKind::Literal(_) | ExprKind::Column(_) | ExprKind::MapIndex { .. } => true,
+        // span_stats keeps neither column as a key, so an alias such as GROUP BY bucket must not
+        // carry one in.
+        ExprKind::Column(c) => {
+            !c.eq_ignore_ascii_case("duration") && !c.eq_ignore_ascii_case("status")
+        }
+        ExprKind::Literal(_) | ExprKind::MapIndex { .. } => true,
     }
 }
 
