@@ -5,6 +5,7 @@ import { HighlightStyle, syntaxHighlighting, syntaxTree } from "@codemirror/lang
 import { ChangeSet, Compartment, Text } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
+import type { JSX } from "@solidjs/web";
 import { createEffect, onCleanup, untrack } from "solid-js";
 
 import { Button } from "../../ui/Button";
@@ -23,18 +24,13 @@ const highlight = syntaxHighlighting(
 );
 
 const theme = EditorView.theme({
-  "&": {
-    marginTop: "6px",
-    background: "var(--bg-surface)",
-    border: "1px solid var(--border-strong)",
-    borderRadius: "var(--radius-sm)",
-  },
+  "&": { background: "var(--bg-surface)" },
   "&.cm-focused": { outline: "2px solid var(--focus-ring)" },
   ".cm-scroller": {
     fontFamily: "var(--font-mono)",
     fontSize: "var(--font-code)",
     overflow: "auto",
-    maxHeight: "320px",
+    maxHeight: "360px",
   },
   ".cm-content": { minHeight: "160px", caretColor: "var(--ink-primary)" },
   ".cm-tooltip": {
@@ -151,6 +147,8 @@ export function SqlEditor(props: {
   change: (value: string) => void;
   run: () => void;
   catalog: Catalog | null;
+  /** Buttons for the bar above the editor, after Format SQL. */
+  children: JSX.Element;
 }) {
   const schema = new Compartment();
   const editor = new EditorView({
@@ -163,14 +161,16 @@ export function SqlEditor(props: {
       schema.of([]),
       autocompletion(),
       history(),
+      // Ctrl or Cmd on any platform, like Ctrl+K. These come first because the default keymap
+      // binds Cmd+Enter on a Mac to inserting a blank line.
       keymap.of([
-        {
-          key: "Ctrl-Enter",
+        ...["Ctrl-Enter", "Meta-Enter"].map((key) => ({
+          key,
           run: () => {
             props.run();
             return true;
           },
-        },
+        })),
         ...defaultKeymap,
         ...historyKeymap,
       ]),
@@ -202,10 +202,14 @@ export function SqlEditor(props: {
     editor.focus();
   }
   return (
-    <div>
-      <div class={styles.row}>
-        SQL <small class={styles.panel}>Ctrl+Enter to run · Ctrl+Space for suggestions</small>
-        <Button onClick={format}>Format SQL</Button>
+    <div class={styles.sql}>
+      <div class={styles.bar}>
+        <strong>SQL</strong>
+        <small class={styles.grow}>Ctrl/⌘+Enter runs · Ctrl+Space suggests</small>
+        <Button variant="ghost" onClick={format}>
+          Format SQL
+        </Button>
+        {props.children}
       </div>
       <div
         ref={(element) => {

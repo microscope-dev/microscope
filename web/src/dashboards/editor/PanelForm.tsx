@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -7,20 +8,31 @@ import {
   Loading,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
 
-import { getJson, isRecord } from "../../api";
+import { ApiError, getJson, isRecord } from "../../api";
 import { Button } from "../../ui/Button";
+import { uniqueId } from "../../ui/focus";
 import { Sandbox } from "../../visualize/sandbox";
 import type { Source } from "../Board";
-import { markOf, type Panel, type View, type Result, type Rows } from "../model";
+import {
+  type Cell,
+  type Column,
+  markOf,
+  type Panel,
+  type Result,
+  type Rows,
+  type View,
+} from "../model";
 import { marks, plugin, type Option, validOption } from "../packages";
-import { roles, project } from "../packages/project";
+import { type Fit, fit, project, type Projection, roles } from "../packages/project";
 import { createProfiles } from "../profiles";
 import { sqlReader, sqlRequest } from "../sql";
 import { sqlCatalog } from "../validate";
-import { Visualization } from "../Visualization";
+import { cellText, Visualization } from "../Visualization";
 import { command } from "./draft";
+import { guides, needs } from "./guide";
 
 import styles from "./editor.module.css";
 
@@ -41,11 +53,30 @@ function unit(table: string, name: string, type: string) {
   return "";
 }
 
+const label = (id: string) => (id.includes("/") ? id : `${id[0]?.toUpperCase()}${id.slice(1)}`);
+
+function Icon(props: { projection: Projection | undefined }) {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      aria-hidden="true"
+    >
+      <path d={props.projection ? guides[props.projection].icon : "M3 8h10"} />
+    </svg>
+  );
+}
+
 function Query(props: {
   source: Source;
   value: string;
   choose: (sql: string) => void;
   run: () => void;
+  children: JSX.Element;
 }) {
   const [catalog, set] = createSignal<Catalog | null>(null);
   const [error, fail] = createSignal("");
@@ -77,7 +108,9 @@ function Query(props: {
   return (
     <>
       <Loading fallback={<small>Loading editor…</small>}>
-        <SqlEditor value={props.value} change={props.choose} catalog={catalog()} run={props.run} />
+        <SqlEditor value={props.value} change={props.choose} catalog={catalog()} run={props.run}>
+          {props.children}
+        </SqlEditor>
       </Loading>
       <Show when={error()}>
         <p role="alert">{error()}</p>
@@ -118,8 +151,12 @@ function Query(props: {
 }
 
 function Sample(props: { data: Rows }) {
+  const cell = (i: number, value: Cell) => {
+    const column = props.data.columns[i];
+    return column ? cellText(column, value) : String(value);
+  };
   return (
-    <div class={styles.scroll}>
+    <div class={styles.sample}>
       <table>
         <caption>
           First {Math.min(props.data.rows.length, 20)} of {props.data.rows.length} rows
@@ -130,7 +167,8 @@ function Sample(props: { data: Rows }) {
             <For each={props.data.columns}>
               {(column) => (
                 <th>
-                  {column.name} · {column.type} {column.unit}
+                  {column.name}{" "}
+                  <small>{[column.type, column.unit].filter(Boolean).join(" ")}</small>
                 </th>
               )}
             </For>
@@ -140,7 +178,7 @@ function Sample(props: { data: Rows }) {
           <For each={props.data.rows.slice(0, 20)}>
             {(row) => (
               <tr>
-                <For each={row}>{(value) => <td>{String(value)}</td>}</For>
+                <For each={row}>{(value, i) => <td>{cell(i(), value)}</td>}</For>
               </tr>
             )}
           </For>
@@ -152,6 +190,26 @@ function Sample(props: { data: Rows }) {
 
 function fields(view: View) {
   return typeof view === "string" ? {} : (view.fields ?? {});
+}
+
+/** One line on how a result column fills a role, or what the role still needs. */
+function verdict(check: Fit, columns: Column[] | undefined, mapped?: string) {
+  const { role } = check;
+  const column = check.column === undefined ? undefined : columns?.[check.column];
+  if (!columns) return { ok: undefined, text: `Needs ${needs[role] ?? "a column"}` };
+  if (check.problem === "missing")
+    return {
+      ok: false,
+      text: mapped ? `No column named ${mapped}` : `No column fits. Return ${needs[role]}`,
+    };
+  if (check.problem === "ambiguous")
+    return { ok: false, text: `Several columns could be ${role}. Name one here.` };
+  if (check.problem === "numeric")
+    return { ok: false, text: `${column?.name} is ${column?.type}; ${role} needs a number` };
+  if (check.problem === "timestamp")
+    return { ok: false, text: `${column?.name} is ${column?.type}; time needs a timestamp` };
+  if (!column) return { ok: undefined, text: "Not in this query" };
+  return { ok: true, text: `${column.name} · ${column.type}` };
 }
 
 export function PanelForm(props: {
@@ -182,10 +240,12 @@ export function PanelForm(props: {
   const [data, show] = createSignal<Result | null>(null);
   const [plan, explain] = createSignal("");
   const [error, fail] = createSignal("");
+  const [invalid, refuse] = createSignal("");
   const [status, notify] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const sandbox = new Sandbox("/visualizer-frame");
   const profiles = createProfiles();
+  const chart = uniqueId("chart");
   let active: AbortController | undefined;
   function stop() {
     active?.abort();
@@ -199,7 +259,16 @@ export function PanelForm(props: {
     fail("");
     notify("");
   }
-  createEffect(() => [props.source, sql(), profile()], reset);
+  // Preview the saved query on open; afterwards any change clears results that no longer match.
+  let opened = false;
+  createEffect(
+    () => [props.source, sql(), profile()] as const,
+    ([source, , cpu]) => {
+      if (opened) return reset();
+      opened = true;
+      if (cpu ? !source.active : source.kind !== "capture") untrack(() => void run("preview"));
+    },
+  );
   onCleanup(() => {
     active?.abort();
     profiles.dispose();
@@ -212,6 +281,7 @@ export function PanelForm(props: {
     const source = props.source;
     const local = source.kind === "run";
     const query = sql();
+    const started = performance.now();
     setBusy(true);
     try {
       if (profile()) {
@@ -237,18 +307,32 @@ export function PanelForm(props: {
         signal.addEventListener("abort", reader.dispose, { once: true });
         try {
           const rows = await reader.read(local, source.scope, query, signal);
-          if (!signal.aborted) show(rows);
+          if (signal.aborted) return;
+          show(rows);
+          notify(`${rows.rows.length} rows in ${Math.round(performance.now() - started)} ms`);
         } finally {
           reader.dispose();
         }
       }
     } catch (reason) {
-      if (!signal.aborted) fail(String(reason));
+      if (!signal.aborted)
+        fail(reason instanceof ApiError ? (reason.detail ?? reason.message) : String(reason));
     } finally {
       if (!signal.aborted) setBusy(false);
     }
   }
+  function preview() {
+    if (!busy()) void run("preview");
+  }
   const selected = createMemo(() => plugin(mark()));
+  const projection = () => selected()?.projection;
+  const guide = () => {
+    const p = projection();
+    return p ? guides[p] : undefined;
+  };
+  // The editor lays out long queries over several lines, so compare words.
+  const usingExample = () =>
+    guide()?.sql?.split(/\s+/u).join(" ") === sql().split(/\s+/u).join(" ");
   const options = createMemo(() => Object.entries(selected()?.options ?? {}));
   const choices = createMemo(() =>
     marks().filter((id) => {
@@ -256,20 +340,31 @@ export function PanelForm(props: {
       return item && (roles[item.projection] === null) === profile();
     }),
   );
+  const rows = () => {
+    const result = data();
+    return result?.kind === "rows" ? result : undefined;
+  };
   const compatible = createMemo(() => {
-    const rows = data();
-    if (rows?.kind !== "rows") return [];
+    const result = rows();
+    if (!result) return [];
     return choices().filter((id) => {
       try {
         const item = plugin(id);
         if (!item) return false;
-        project(item.projection, {}, { ...rows, rows: [] }, 400, 0, 200);
+        // Two rows are enough to catch a single-row chart like stat without drawing everything.
+        project(item.projection, {}, { ...result, rows: result.rows.slice(0, 2) }, 400, 0, 200);
         return true;
       } catch {
         return false;
       }
     });
   });
+  const checks = createMemo(() => {
+    const p = projection();
+    const result = rows();
+    return p && result ? fit(p, fields(view()), result.columns) : undefined;
+  });
+  const broken = () => checks()?.some((check) => check.problem) ?? false;
   function select(id: string) {
     const item = plugin(id);
     if (!item) return;
@@ -297,11 +392,12 @@ export function PanelForm(props: {
     setView({ ...(typeof current === "string" ? { mark: current } : current), fields: next });
   }
   async function apply() {
+    refuse("");
     const current = view();
     for (const [key, fallback] of options()) {
       if (typeof current === "string" || !Object.hasOwn(current, key)) continue;
       if (!validOption(current[key], fallback)) {
-        fail(
+        refuse(
           `${key}: expected a ${typeof fallback === "number" ? "positive number" : typeof fallback}`,
         );
         return;
@@ -318,14 +414,35 @@ export function PanelForm(props: {
     }
     props.apply(profile() ? { ...base, profile: "cpu" } : { ...base, sql: sql() });
   }
-  return (
+  const actions = (
     <>
-      <div class={styles.row}>
-        <label>
+      <Show when={!busy()} fallback={<Button onClick={stop}>Stop</Button>}>
+        <Show when={!profile()}>
+          <Button variant="ghost" onClick={() => run("explain")}>
+            Explain
+          </Button>
+          <Button
+            variant="ghost"
+            disabled={props.source.scope.machine !== undefined}
+            onClick={() => run("copy")}
+          >
+            Copy CLI
+          </Button>
+        </Show>
+        <Button variant="primary" onClick={preview}>
+          Run
+        </Button>
+      </Show>
+    </>
+  );
+  return (
+    <div class={styles.form}>
+      <div class={styles.head}>
+        <label class={styles.grow}>
           Panel title <input value={title()} onInput={(e) => setTitle(e.currentTarget.value)} />
         </label>
         <label>
-          Width{" "}
+          Width
           <input
             type="number"
             min="1"
@@ -335,7 +452,7 @@ export function PanelForm(props: {
           />
         </label>
         <label>
-          Query{" "}
+          Query
           <select
             value={profile() ? "cpu" : "sql"}
             onChange={(e) => {
@@ -349,117 +466,234 @@ export function PanelForm(props: {
           </select>
         </label>
       </div>
-      <Show
-        when={!profile()}
-        fallback={<small>Sampled CPU by time overlap, not request attribution.</small>}
-      >
-        <Query
-          source={props.source}
-          value={sql()}
-          choose={setSql}
-          run={() => {
-            if (!busy()) void run("preview");
-          }}
-        />
-      </Show>
-      <Show when={error()}>
-        <div role="alert">{error()}</div>
-      </Show>
-      <div class={styles.row}>
-        <Show when={!busy()} fallback={<Button onClick={stop}>Stop</Button>}>
-          <Button onClick={() => run("preview")}>Run</Button>
-          <Show when={!profile()}>
-            <Button onClick={() => run("explain")}>Explain</Button>
-            <Button disabled={props.source.scope.machine !== undefined} onClick={() => run("copy")}>
-              Copy CLI
-            </Button>
+      <div class={styles.panes}>
+        <section class={styles.pane} aria-label="Query and results">
+          <Show
+            when={!profile()}
+            fallback={
+              <div class={styles.sql}>
+                <div class={styles.bar}>
+                  <strong>CPU profile</strong>
+                  <small class={styles.grow}>
+                    Sampled CPU by time overlap, not request attribution.
+                  </small>
+                  {actions}
+                </div>
+              </div>
+            }
+          >
+            <Query source={props.source} value={sql()} choose={setSql} run={preview}>
+              {actions}
+            </Query>
           </Show>
-        </Show>
-        <span role="status">{busy() ? "Reading…" : status()}</span>
-      </div>
-      <Show when={plan()}>
-        <pre class={styles.scroll}>{plan()}</pre>
-      </Show>
-      <div class={styles.row}>
-        <label>
-          View{" "}
-          <select value={mark()} onChange={(e) => select(e.currentTarget.value)}>
-            <Show when={!choices().includes(mark())}>
-              <option value={mark()}>{mark()} (saved)</option>
+          <small role="status">{busy() ? "Reading…" : status()}</small>
+          <Show when={error()}>
+            <p role="alert">{error()}</p>
+          </Show>
+          <Show when={plan()}>
+            <pre class={styles.plan}>{plan()}</pre>
+          </Show>
+          <Show when={rows()}>{(result) => <Sample data={result()} />}</Show>
+        </section>
+        <section class={styles.side} aria-label="Preview and chart">
+          <div class={styles.preview}>
+            <strong>{title() || "Untitled panel"}</strong>
+            <Show
+              when={data()}
+              keyed
+              fallback={
+                <p class={styles.empty}>
+                  {busy()
+                    ? "Reading…"
+                    : error()
+                      ? "Fix the query error to preview the chart."
+                      : "Run the query to preview the chart."}
+                </p>
+              }
+            >
+              {(result) => (
+                <Show
+                  when={!broken()}
+                  fallback={
+                    <div class={styles.empty}>
+                      <strong>{label(mark())} can’t draw this query yet</strong>
+                      <For each={checks()?.filter((check) => check.problem)}>
+                        {(check) => (
+                          <small class={styles.bad}>
+                            {check.role}:{" "}
+                            {
+                              verdict(
+                                check,
+                                result.kind === "rows" ? result.columns : undefined,
+                                fields(view())[check.role],
+                              ).text
+                            }
+                          </small>
+                        )}
+                      </For>
+                      <div class={styles.bar}>
+                        <Show when={!profile() && guide()?.sql}>
+                          {(example) => (
+                            <Button variant="primary" onClick={() => setSql(example())}>
+                              Use example query
+                            </Button>
+                          )}
+                        </Show>
+                        <For each={compatible()}>
+                          {(id) => <Button onClick={() => select(id)}>Show as {label(id)}</Button>}
+                        </For>
+                      </div>
+                    </div>
+                  }
+                >
+                  <Visualization data={result} sandbox={sandbox} view={view()} select={() => {}} />
+                  <Show when={result.kind === "tree"}>
+                    <small>{result.kind === "tree" ? result.frames.length : 0} frames</small>
+                  </Show>
+                </Show>
+              )}
             </Show>
-            <For each={choices()}>{(id) => <option value={id}>{id}</option>}</For>
-          </select>
-        </label>
-        <For each={roles[selected()?.projection ?? "table"]}>
-          {(role) => {
-            const name = role.replace(/\?$/u, "");
-            return (
-              <label>
-                {role}{" "}
-                <input
-                  size={10}
-                  placeholder="Auto"
-                  value={fields(view())[name] ?? ""}
-                  onInput={(e) => mapField(name, e.currentTarget.value)}
-                />
+          </div>
+          <fieldset class={styles.charts}>
+            <legend>Chart</legend>
+            <Show when={!choices().includes(mark())}>
+              <label class={styles.chart}>
+                <input class="visually-hidden" type="radio" name={chart} checked />
+                <Icon projection={projection()} />
+                <span>{mark()} (saved)</span>
               </label>
-            );
-          }}
-        </For>
-        <For each={options()}>
-          {([key, fallback]) => {
-            const value = () => {
-              const current = view();
-              return typeof current === "string" ? fallback : (current[key] ?? fallback);
-            };
-            return (
-              <label>
-                {key}{" "}
-                {typeof fallback === "boolean" ? (
-                  <input
-                    type="checkbox"
-                    checked={value() === true}
-                    onChange={(e) => configure(key, e.currentTarget.checked)}
-                  />
-                ) : typeof fallback === "number" ? (
-                  <input
-                    type="number"
-                    step="any"
-                    value={String(value())}
-                    onInput={(e) => configure(key, e.currentTarget.valueAsNumber)}
-                  />
-                ) : (
-                  <input
-                    value={String(value())}
-                    onInput={(e) => configure(key, e.currentTarget.value)}
-                  />
-                )}
-              </label>
-            );
-          }}
-        </For>
+            </Show>
+            <For each={choices()}>
+              {(id) => {
+                const kind = () => plugin(id)?.projection;
+                return (
+                  <label
+                    class={styles.chart}
+                    title={(() => {
+                      const p = kind();
+                      return p ? guides[p].about : undefined;
+                    })()}
+                  >
+                    <input
+                      class="visually-hidden"
+                      type="radio"
+                      name={chart}
+                      checked={mark() === id}
+                      onChange={() => select(id)}
+                    />
+                    <Icon projection={kind()} />
+                    <span>{label(id)}</span>
+                    <Show when={compatible().includes(id)}>
+                      <small class={styles.fits}>fits</small>
+                    </Show>
+                  </label>
+                );
+              }}
+            </For>
+          </fieldset>
+          <p class={styles.about}>
+            {guide()?.about}{" "}
+            <Show when={!broken() && !profile() && guide()?.sql !== undefined && !usingExample()}>
+              <Button onClick={() => setSql(guide()?.sql ?? sql())}>Use example query</Button>
+            </Show>
+          </p>
+          <Show when={(roles[projection() ?? "table"] ?? []).length > 0}>
+            <div class={styles.columns} role="group" aria-label="Columns">
+              <strong>Columns</strong>
+              <For each={roles[projection() ?? "table"]}>
+                {(spec, index) => {
+                  const name = spec.replace(/\?$/u, "");
+                  const list = uniqueId("columns");
+                  const mapped = () => fields(view())[name];
+                  const result = () =>
+                    verdict(
+                      checks()?.[index()] ?? { role: name, optional: spec !== name },
+                      rows()?.columns,
+                      mapped(),
+                    );
+                  return (
+                    <div class={styles.check}>
+                      <label>
+                        {name}
+                        <input
+                          list={list}
+                          placeholder="Auto"
+                          value={mapped() ?? ""}
+                          onInput={(e) => mapField(name, e.currentTarget.value)}
+                        />
+                      </label>
+                      <datalist id={list}>
+                        <For each={rows()?.columns}>
+                          {(column) => <option value={column.name}>{column.type}</option>}
+                        </For>
+                      </datalist>
+                      <small
+                        class={[
+                          result().ok === true && styles.ok,
+                          result().ok === false && styles.bad,
+                        ]}
+                      >
+                        {result().ok === true ? "✓ " : result().ok === false ? "✗ " : ""}
+                        {result().text}
+                        {spec === name ? "" : " · optional"}
+                      </small>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+          <Show when={options().length > 0}>
+            <div class={styles.columns} role="group" aria-label="Options">
+              <strong>Options</strong>
+              <For each={options()}>
+                {([key, fallback]) => {
+                  const value = () => {
+                    const current = view();
+                    return typeof current === "string" ? fallback : (current[key] ?? fallback);
+                  };
+                  return (
+                    <div class={styles.check}>
+                      <label>
+                        {key}
+                        {typeof fallback === "boolean" ? (
+                          <input
+                            type="checkbox"
+                            checked={value() === true}
+                            onChange={(e) => configure(key, e.currentTarget.checked)}
+                          />
+                        ) : typeof fallback === "number" ? (
+                          <input
+                            type="number"
+                            step="any"
+                            value={String(value())}
+                            onInput={(e) => configure(key, e.currentTarget.valueAsNumber)}
+                          />
+                        ) : (
+                          <input
+                            value={String(value())}
+                            onInput={(e) => configure(key, e.currentTarget.value)}
+                          />
+                        )}
+                      </label>
+                    </div>
+                  );
+                }}
+              </For>
+            </div>
+          </Show>
+        </section>
       </div>
-      <Show when={compatible().length}>
-        <small>Matching views without mappings: {compatible().join(", ")}</small>
-      </Show>
-      <Show when={data()} keyed>
-        {(result) => (
-          <>
-            <Visualization data={result} sandbox={sandbox} view={view()} select={() => {}} />
-            {result.kind === "rows" ? (
-              <Sample data={result} />
-            ) : (
-              <small>{result.frames.length} frames</small>
-            )}
-          </>
-        )}
-      </Show>
-      <div class={styles.row}>
+      <div class={styles.foot}>
+        <small class={styles.grow}>Ctrl/⌘+Enter runs · Esc closes</small>
+        <Show when={invalid()}>
+          <span role="alert">{invalid()}</span>
+        </Show>
+        <Button onClick={props.cancel}>Cancel</Button>
         <Button variant="primary" onClick={apply}>
           Apply
         </Button>
-        <Button onClick={props.cancel}>Cancel</Button>
       </div>
-    </>
+    </div>
   );
 }

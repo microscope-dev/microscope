@@ -11,7 +11,7 @@ export interface DialogProps {
   title: string;
   /** Keep the title for assistive technology only. */
   hideTitle?: boolean;
-  variant?: "center" | "drawer" | "top";
+  variant?: "center" | "drawer" | "top" | "wide";
   children: JSX.Element;
 }
 

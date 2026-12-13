@@ -20,6 +20,18 @@
   margin-top: max(56px, 10vh);
 }
 
+.wide {
+  width: calc(100vw - 2 * var(--space-6));
+  max-width: 1480px;
+  height: calc(100dvh - 2 * var(--space-6));
+  max-height: none;
+}
+
+.wide .body {
+  box-sizing: border-box;
+  height: 100%;
+}
+
 .drawer {
   width: var(--drawer-w);
   max-width: none;

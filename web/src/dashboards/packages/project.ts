@@ -68,6 +68,49 @@ const numeric = new Set([
   "f64",
 ]);
 
+export interface Fit {
+  role: string;
+  optional: boolean;
+  /** The matched column. A role binds to it when there is no problem. */
+  column?: number;
+  problem?: "missing" | "ambiguous" | "numeric" | "timestamp";
+}
+
+/** Match each role of a mark to one result column, the way drawing it will. */
+export function fit(mark: Projection, fields: Record<string, string>, columns: Column[]) {
+  const bound: number[] = [];
+  return (roles[mark] ?? []).map((spec): Fit => {
+    const role = spec.replace(/\?$/u, "");
+    const optional = role !== spec;
+    const mapped = fields[role];
+    const matches = columns.flatMap(({ name, type }, i) => {
+      if (mapped !== undefined) return name === mapped ? [i] : [];
+      if (role === "value") return numeric.has(type) && !bound.includes(i) ? [i] : [];
+      if (
+        name === role ||
+        aliases[role]?.includes(name) ||
+        (role === "time" && type === "timestamp") ||
+        (role === "label" && (mark === "ranked" || mark === "breakdown") && type === "string")
+      )
+        return [i];
+      return [];
+    });
+    const i = matches[0];
+    const column = i === undefined ? undefined : columns[i];
+    if (!column || i === undefined)
+      return optional && mapped === undefined
+        ? { role, optional }
+        : { role, optional, problem: "missing" };
+    if (matches.length !== 1) return { role, optional, problem: "ambiguous" };
+    if (["value", "count", "duration", "bucket"].includes(role) && !numeric.has(column.type))
+      return { role, optional, column: i, problem: "numeric" };
+    if (role === "time" && column.type !== "timestamp" && !numeric.has(column.type))
+      return { role, optional, column: i, problem: "timestamp" };
+    bound.push(i);
+    return { role, optional, column: i };
+  });
+}
+
 function bind(
   mark: Projection,
   requested: string[],
@@ -80,33 +123,13 @@ function bind(
     if (role.endsWith("?") || (!requested.includes(role) && !requested.includes(`${role}?`)))
       throw new Error(`${mark}: unknown field ${role}`);
   }
-  for (const spec of requested) {
-    const role = spec.replace(/\?$/u, "");
-    const mapped = fields[role];
-    const matches = columns.flatMap(({ name, type }, i) => {
-      if (mapped !== undefined) return name === mapped ? [i] : [];
-      if (role === "value")
-        return numeric.has(type) && ![...bindings.values()].includes(i) ? [i] : [];
-      if (
-        name === role ||
-        aliases[role]?.includes(name) ||
-        (role === "time" && type === "timestamp") ||
-        (role === "label" && (mark === "ranked" || mark === "breakdown") && type === "string")
-      )
-        return [i];
-      return [];
-    });
-    const i = matches[0];
-    if (i === undefined && mapped === undefined && spec.endsWith("?")) continue;
+  for (const { role, column: i, problem } of fit(mark, fields, columns)) {
     const column = i === undefined ? undefined : columns[i];
-    if (!column || i === undefined || matches.length !== 1)
-      throw new Error(
-        `${mark}: ${matches.length > 0 ? "ambiguous" : "missing"} ${mapped ?? role}; map fields.${role}`,
-      );
-    if (["value", "count", "duration", "bucket"].includes(role) && !numeric.has(column.type))
-      throw new Error(`${mark}: ${column.name} must be numeric for ${role}`);
-    if (role === "time" && column.type !== "timestamp" && !numeric.has(column.type))
-      throw new Error(`${mark}: ${column.name} must be a timestamp`);
+    if (problem === "numeric")
+      throw new Error(`${mark}: ${column?.name} must be numeric for ${role}`);
+    if (problem === "timestamp") throw new Error(`${mark}: ${column?.name} must be a timestamp`);
+    if (problem) throw new Error(`${mark}: ${problem} ${fields[role] ?? role}; map fields.${role}`);
+    if (!column || i === undefined) continue;
     bindings.set(role, i);
     units[role] =
       column.unit ??

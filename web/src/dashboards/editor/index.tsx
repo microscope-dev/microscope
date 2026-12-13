@@ -109,18 +109,18 @@ export function Session(props: Props & { close: () => void; initialPanel?: Panel
     props.close();
   }
   return (
-    <div class={styles.editor}>
+    <div class={styles.session}>
       <Dialog
         open
         title={props.initialPanel ? "Edit panel" : "Edit dashboard"}
-        variant="drawer"
+        variant="wide"
         onClose={close}
       >
         <small>
           {props.source.name}
           {dirty() ? " · Unsaved edits" : ""}
         </small>
-        <fieldset disabled={busy()}>
+        <fieldset class={[styles.frame, panel() && styles.fill]} disabled={busy()}>
           <Show when={panel()} keyed>
             {(initial) => (
               <PanelForm

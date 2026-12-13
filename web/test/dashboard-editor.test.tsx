@@ -18,6 +18,8 @@ const board: Dashboard = {
 };
 const cloud: Source = { name: "Hosted", scope: { org: 1 }, inputs: [], kind: "cloud" };
 const button = (name: string) => page.getByRole("button", { name, exact: true });
+// The radio itself is visually hidden; people click its tile.
+const chart = (name: string) => page.getByText(name, { exact: true });
 afterEach(() => {
   refresh([]);
   vi.restoreAllMocks();
@@ -35,13 +37,11 @@ test("custom controls save typed settings and role mappings without embedding co
   render(() => <Editor dashboard={board} source={cloud} change={change} />);
   await button("Edit").click();
   await button("Edit panel").first().click();
-  await page.getByRole("combobox", { name: "View" }).selectOptions(mark);
+  await chart(mark).click();
   await page.getByLabelText("time", { exact: true }).fill("ts");
   await page.getByLabelText("scale").fill("0");
   await button("Apply").click();
-  await expect
-    .element(page.getByRole("alert"))
-    .toHaveTextContent("scale: expected a positive number");
+  await expect.element(page.getByText("scale: expected a positive number")).toBeVisible();
   await page.getByLabelText("scale").fill("0.5");
   await page.getByLabelText("grid").click();
   await page.getByLabelText("legend").fill("Total");
@@ -73,13 +73,12 @@ test("JSON and form share a draft; invalid edits, undo and keyboard reorder pres
   await button("Apply").click();
   await button("Edit panel").first().click();
   await expect.element(page.getByLabelText("SQL", { exact: true })).toHaveTextContent(sql);
-  const view = page.getByRole("combobox", { name: "View" });
-  await expect.element(view).toHaveValue("logs");
-  await view.selectOptions("table");
+  await expect.element(page.getByRole("radio", { name: "Logs" })).toBeChecked();
+  await chart("Table").click();
   await page.getByLabelText("Width").fill("13");
   await button("Apply").click();
   await expect
-    .poll(() => document.querySelector('[role="alert"]')?.textContent)
+    .poll(() => document.body.textContent)
     .toContain("/panels/0/width: expected an integer from 1 to 12");
   await page.getByLabelText("Width").fill("8");
   await button("Apply").click();
@@ -111,6 +110,8 @@ test("source changes cancel a slow plan and preserve the query", async () => {
   render(() => <Editor dashboard={board} source={source()} change={vi.fn()} />);
   await button("Edit").click();
   await button("Edit panel").first().click();
+  // Opening previews the saved query, which this fetch holds open.
+  await button("Stop").click();
   await button("Explain").click();
   await expect.element(button("Stop")).toBeVisible();
   act(() => bind({ ...cloud, name: "Offline", kind: "capture" }));
@@ -118,7 +119,7 @@ test("source changes cancel a slow plan and preserve the query", async () => {
   resolve(new Response("stale plan"));
   await button("Run").click();
   await expect
-    .poll(() => document.querySelector('[role="alert"]')?.textContent)
+    .poll(() => document.body.textContent)
     .toContain("SQL requires a telemetry run or hosted project.");
   await expect
     .element(page.getByLabelText("SQL", { exact: true }))
@@ -251,9 +252,12 @@ test("a missing column leaves raw rows available to repair the view", async () =
   await userEvent.keyboard("{Control>}{Enter}{/Control}");
   await expect.element(sql).toHaveTextContent("SELECT * FROM logs");
   await expect.element(page.getByRole("cell", { name: "253" })).toBeVisible();
-  await expect.poll(() => document.body.textContent).toContain("missing severity");
-  expect(document.body.textContent).toContain("line, bars");
-  await page.getByRole("combobox", { name: "View" }).selectOptions("table");
-  await expect.poll(() => document.body.textContent).not.toContain("missing severity");
+  await expect.element(page.getByText("Logs can’t draw this query yet")).toBeVisible();
+  expect(document.body.textContent).toContain("severity: No column fits");
+  await expect.element(page.getByText("✓ ts · timestamp")).toBeVisible();
+  await button("Show as Line").click();
+  await expect.element(page.getByRole("radio", { name: /^Line/u })).toBeChecked();
+  await chart("Table").click();
+  await expect.poll(() => document.body.textContent).not.toContain("No column fits");
   await expect.element(page.getByRole("cell", { name: "253" })).toBeVisible();
 });

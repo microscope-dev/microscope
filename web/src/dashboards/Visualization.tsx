@@ -5,13 +5,25 @@ import { Button } from "../ui/Button";
 import { drawRows } from "../visualize/draw";
 import type { Sandbox } from "../visualize/sandbox";
 import type { Band, Visualization as Plot } from "../visualize/visualization";
-import { markOf, type Result, type View } from "./model";
+import { type Cell, type Column, markOf, type Result, type View } from "./model";
 import { plugin, prepare } from "./packages";
 import { isFlame, rowHeight, scrollBlock } from "./packages/project";
 
 import styles from "./board.module.css";
 
 const viewportHeight = 216;
+
+/** A cell as text, with nanosecond timestamps in ISO 8601 at full precision. */
+export function cellText(column: Column, value: Cell | undefined) {
+  if (column.type !== "timestamp" || !/^\d{1,20}$/u.test(String(value)))
+    return String(value ?? "missing");
+  const ns = BigInt(String(value));
+  const iso = new Date(Number(ns / 1000000n)).toISOString();
+  const tail = String(ns % 1000000n)
+    .padStart(6, "0")
+    .replace(/0+$/u, "");
+  return `${iso.slice(0, -1)}${tail}Z`;
+}
 
 export function describe(data: Result, index: number) {
   if (data.kind === "tree") {
@@ -24,15 +36,7 @@ export function describe(data: Result, index: number) {
     data.rows[index]
       ?.map((value, i) => {
         const column = data.columns[i];
-        if (column?.type === "timestamp" && /^\d{1,20}$/u.test(String(value))) {
-          const ns = BigInt(String(value));
-          const iso = new Date(Number(ns / 1000000n)).toISOString();
-          const tail = String(ns % 1000000n)
-            .padStart(6, "0")
-            .replace(/0+$/u, "");
-          return `${column.name}: ${iso.slice(0, -1)}${tail}Z`;
-        }
-        return `${column?.name}: ${value ?? "missing"}`;
+        return `${column?.name}: ${column ? cellText(column, value) : value}`;
       })
       .join(" · ") ?? ""
   );
