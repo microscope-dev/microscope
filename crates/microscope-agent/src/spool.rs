@@ -452,11 +452,15 @@ impl Spool {
 
 /// Chunks taken for one post, in spool order. Profile chunks merge into one profile part per
 /// project; telemetry chunks keep their own parts.
+enum ChunkKind {
+    Telemetry,
+    Profile { project: Option<String> },
+}
+
 #[derive(Default)]
 struct PostBuilder {
     numbers: Vec<u64>,
-    /// For each number, the project of its profile chunk, or `None` for a telemetry chunk.
-    kinds: Vec<Option<Option<String>>>,
+    kinds: Vec<ChunkKind>,
     telemetry: Vec<Vec<MultipartPart>>,
     profiles: BTreeMap<Option<String>, Vec<SanitizedChunk>>,
 }
@@ -468,13 +472,15 @@ impl PostBuilder {
 
     fn push_telemetry(&mut self, number: u64, parts: Vec<MultipartPart>) {
         self.numbers.push(number);
-        self.kinds.push(None);
+        self.kinds.push(ChunkKind::Telemetry);
         self.telemetry.push(parts);
     }
 
     fn push_profile(&mut self, number: u64, project: Option<String>, chunk: SanitizedChunk) {
         self.numbers.push(number);
-        self.kinds.push(Some(project.clone()));
+        self.kinds.push(ChunkKind::Profile {
+            project: project.clone(),
+        });
         self.profiles.entry(project).or_default().push(chunk);
     }
 
@@ -482,10 +488,10 @@ impl PostBuilder {
     fn pop(&mut self) {
         self.numbers.pop();
         match self.kinds.pop() {
-            Some(None) => {
+            Some(ChunkKind::Telemetry) => {
                 self.telemetry.pop();
             }
-            Some(Some(project)) => {
+            Some(ChunkKind::Profile { project }) => {
                 if let Some(chunks) = self.profiles.get_mut(&project) {
                     chunks.pop();
                     if chunks.is_empty() {
@@ -504,6 +510,44 @@ impl PostBuilder {
             (Some(only), None) => only.clone(),
             _ => None,
         }
+    }
+
+    /// File sizes only estimate the post, so this drops the newest chunk until the post fits.
+    /// A lone chunk that still does not fit can never be posted, so it goes to `drop_chunks`.
+    fn fit(
+        mut self,
+        owner_gen: u64,
+        limit: usize,
+        agent_id: u64,
+        created_at: i64,
+        drop_chunks: &mut Vec<u64>,
+    ) -> Option<Batch> {
+        while !self.numbers.is_empty() {
+            if let Ok(bytes) = self.encode(agent_id, created_at)
+                && bytes.len() <= limit
+            {
+                debug_assert!(
+                    self.numbers.is_sorted(),
+                    "a post takes chunks in spool order"
+                );
+                let first_chunk = self.numbers.first().copied().unwrap_or(0);
+                let last_chunk = self.numbers.last().copied().unwrap_or(0);
+                return Some(Batch {
+                    owner_gen,
+                    first_chunk,
+                    last_chunk,
+                    chunk_count: self.numbers.len(),
+                    project: self.symbol_project(),
+                    post: EncodedPost::from_raw(bytes, first_chunk, last_chunk),
+                    numbers: self.numbers,
+                });
+            }
+            if self.numbers.len() == 1 {
+                drop_chunks.extend(self.numbers.first().copied());
+            }
+            self.pop();
+        }
+        None
     }
 
     fn encode(&self, agent_id: u64, created_at: i64) -> Result<Vec<u8>, ObjectError> {
@@ -626,39 +670,15 @@ pub fn build_batch_from_snapshot<'a>(
         estimated = estimated.saturating_add(size_usize);
     }
 
-    // File sizes only estimate the post, so shrink from the newest chunk until it fits.
-    while !post.numbers.is_empty() {
-        if let Ok(bytes) = post.encode(agent_id, created_at)
-            && bytes.len() <= limit
-        {
-            let first_chunk = post.numbers.first().copied().unwrap_or(0);
-            let last_chunk = post.numbers.last().copied().unwrap_or(0);
-            debug_assert!(
-                post.numbers.is_sorted(),
-                "a post takes chunks in spool order"
-            );
-            return Ok(BatchBuildResult {
-                batch: Some(Batch {
-                    owner_gen: snapshot.owner_gen,
-                    first_chunk,
-                    last_chunk,
-                    chunk_count: post.numbers.len(),
-                    project: post.symbol_project(),
-                    post: EncodedPost::from_raw(bytes, first_chunk, last_chunk),
-                    numbers: post.numbers,
-                }),
-                missing_chunks,
-                drop_chunks,
-            });
-        }
-        if post.numbers.len() == 1 {
-            drop_chunks.extend(post.numbers.first().copied());
-        }
-        post.pop();
-    }
-
+    let batch = post.fit(
+        snapshot.owner_gen,
+        limit,
+        agent_id,
+        created_at,
+        &mut drop_chunks,
+    );
     Ok(BatchBuildResult {
-        batch: None,
+        batch,
         missing_chunks,
         drop_chunks,
     })
