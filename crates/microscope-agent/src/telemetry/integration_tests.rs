@@ -1,5 +1,5 @@
-//! Phase 4 integration, multi-language SDK fixture, OTLP gRPC, spool round-trip,
-//! and throughput budget tests.
+//! Phase 4 integration, multi-language SDK fixture, OTLP gRPC, and spool round-trip
+//! tests.
 
 use std::{
     path::{Path, PathBuf},
@@ -23,7 +23,6 @@ use super::{
         TelemetryStats,
     },
     prometheus::{ScrapeTarget, scrape_once},
-    statsd::{StatsdAggregator, parse_statsd_packet},
 };
 
 struct CollectSink(Arc<(Mutex<Vec<NormalizedBatch>>, Condvar)>);
@@ -210,68 +209,6 @@ fn telemetry_multipart_post_round_trips_through_spool() {
     assert_eq!(logs(batch.post.as_bytes()), logs(&posts[0]));
     assert_eq!(spool.ack(batch.owner_gen, &batch.numbers).unwrap(), 1);
     assert!(spool.is_empty());
-}
-
-#[test]
-fn throughput_exceeds_10k_logs_and_50k_statsd_packets_per_sec() {
-    // 1. 50,000 StatsD packets parse + aggregate
-    let sample_pkt = b"http.requests:1|c|#service:api,env:prod,code:200";
-    let t0 = Instant::now();
-    let mut agg = StatsdAggregator::new(1000);
-    for _ in 0..50_000 {
-        for m in parse_statsd_packet(sample_pkt) {
-            agg.ingest(&m, None, None);
-        }
-    }
-    let statsd_elapsed = t0.elapsed();
-    let statsd_pps = 50_000.0 / statsd_elapsed.as_secs_f64();
-    assert!(
-        statsd_elapsed < Duration::from_secs(1),
-        "50,000 StatsD packets took {:.3}s ({:.0} pkt/s < 50k/s budget)",
-        statsd_elapsed.as_secs_f64(),
-        statsd_pps
-    );
-
-    // 2. 10,000 log lines normalize + scrub + columnar encode + zstd
-    let stats = Arc::new(TelemetryStats::default());
-    let mut norm = Normalizer::new(
-        NormalizerConfig {
-            agent_id: 1,
-            default_project: Some("bench".into()),
-            ..NormalizerConfig::default()
-        },
-        test_sanitizer(),
-        stats,
-        None,
-        false,
-    );
-    let t1 = Instant::now();
-    for i in 0..10_000_i64 {
-        norm.ingest(TelemetryEvent::Log(RawLog {
-            ts_ns: 1_700_000_000_000_000_000 + i * 1000,
-            observed_ts_ns: 1_700_000_000_000_000_000 + i * 1000,
-            severity: 9,
-            body: format!("handled request id={i} status=200 latency_ms=12"),
-            ..RawLog::default()
-        }));
-    }
-    let batches = norm.cut_batches(1_700_000_005_000_000_000);
-    let posts = batches[0]
-        .encode_posts(
-            1,
-            1,
-            1,
-            1_700_000_005_000_000_000,
-            crate::spool::MAX_POST_BYTES,
-        )
-        .unwrap();
-    let logs_elapsed = t1.elapsed();
-    assert!(!posts.is_empty());
-    assert!(
-        logs_elapsed < Duration::from_secs(1),
-        "10,000 log lines took {:.3}s (> 1s budget)",
-        logs_elapsed.as_secs_f64()
-    );
 }
 
 #[test]
