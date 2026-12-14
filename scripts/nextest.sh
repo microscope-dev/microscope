@@ -2,6 +2,9 @@
 
 set -euo pipefail
 
+# The shell Python's sysconfig name is the wrong ABI for the free-threaded fixtures.
+unset _PYTHON_SYSCONFIGDATA_NAME
+
 build_args=()
 direct=0
 skip_build=0

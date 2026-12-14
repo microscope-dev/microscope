@@ -1,4 +1,4 @@
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -150,7 +150,7 @@ const JIT_DEADLINE: Duration = Duration::from_secs(30);
 
 #[test]
 fn a_profile_unwinds_through_the_jits_code() {
-    let mut command = Command::new(python::interpreter("3.15"));
+    let mut command = python::command("3.15");
     command
         .args(["-P", "-s", "-B"])
         .arg(python::fixture(FIXTURE))

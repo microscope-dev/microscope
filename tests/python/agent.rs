@@ -151,7 +151,7 @@ fn fixture_output(
 ) -> String {
     let stdout = std::fs::File::create(output).expect("fixture output");
     let mut child = Reaped(
-        Command::new(python::interpreter(interpreter))
+        python::command(interpreter)
             .args(["-I", "-B"])
             .arg(python::fixture(fixture))
             .args(arguments)

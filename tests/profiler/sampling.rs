@@ -2207,7 +2207,7 @@ fn a_program_that_exits_around_a_snapshot_keeps_its_status() {
 
     for _ in 0..10 {
         let (reader, mut writer) = std::io::pipe().expect("pipe");
-        let mut command = Command::new(support::python::interpreter("3.15"));
+        let mut command = support::python::command("3.15");
         command
             .args(["-I", "-c", "import sys; sys.stdin.readline()"])
             .stdin(reader);

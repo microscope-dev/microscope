@@ -41,6 +41,7 @@ async fn a_child_interpreter_joins_its_parents_group() {
                 ]
                 .map(OsString::from)
                 .to_vec(),
+                environment: python::environment(),
                 ..LaunchOptions::default()
             })
             .await
@@ -106,6 +107,7 @@ async fn a_python_breakpoint_stops_in_a_child_interpreter() {
                 .root()
                 .launch_with(LaunchOptions {
                     arguments: vec![fixture.into_os_string(), how.into()],
+                    environment: python::environment(),
                     ..LaunchOptions::default()
                 })
                 .await
@@ -173,6 +175,7 @@ async fn a_python_breakpoint_stops_in_a_pools_workers() {
                     python::fixture("group_child.py").into_os_string(),
                     "pool".into(),
                 ],
+                environment: python::environment(),
                 ..LaunchOptions::default()
             })
             .await

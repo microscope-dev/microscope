@@ -160,6 +160,7 @@ impl PythonSession {
                 environment: environment
                     .iter()
                     .map(|(name, value)| ((*name).into(), Some((*value).into())))
+                    .chain(python::environment())
                     .collect(),
                 stdin: Some(Stdio::from(streams.reader)),
                 stdout: Some(Stdio::from(streams.file)),
@@ -209,6 +210,7 @@ impl PythonSession {
         let reason = scenario
             .run_with_to_stop(LaunchOptions {
                 arguments: command(interpreter, fixture, arguments, false),
+                environment: python::environment(),
                 stdin: Some(Stdio::from(streams.reader)),
                 stdout: Some(Stdio::from(streams.file)),
                 stderr: Some(Stdio::from(streams.errors)),
@@ -273,10 +275,11 @@ impl PythonSession {
                 "--fork",
                 "--kill-child=KILL",
             ]);
+            command.env_remove(python::SYSCONFIGDATA_NAME);
             command.arg(python::interpreter(interpreter));
             command
         } else {
-            std::process::Command::new(python::interpreter(interpreter))
+            python::command(interpreter)
         };
 
         let child = Ended(

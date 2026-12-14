@@ -854,6 +854,7 @@ fn microscope_command() -> Command {
         "MICROSCOPE_CONFIG",
         fixture("tests/support/settings/ascii.toml"),
     );
+    command.env_remove(support::python::SYSCONFIGDATA_NAME);
     command
 }
 
@@ -4790,12 +4791,7 @@ fn a_link_to_a_multi_call_binary_runs_as_the_link_names() {
 fn a_virtual_environments_python_runs_in_its_environment() {
     let directory = support::ScratchDir::new("cli-venv");
     let environment = directory.path().join("venv");
-    let interpreter = std::path::PathBuf::from(
-        std::env::var_os("MICROSCOPE_CPYTHON")
-            .expect("MICROSCOPE_CPYTHON names the interpreters; run tests in the dev shell"),
-    )
-    .join("3.14/python");
-    let made = Command::new(&interpreter)
+    let made = support::python::command("3.14")
         .args(["-I", "-m", "venv", "--without-pip"])
         .arg(&environment)
         .output()

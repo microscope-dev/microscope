@@ -288,7 +288,7 @@ fn record_until_with_args(
     arguments: &[&str],
     ready: impl FnMut(&Profile) -> bool,
 ) -> Profile {
-    let mut command = Command::new(python::interpreter(interpreter));
+    let mut command = python::command(interpreter);
     command
         .args(["-I", "-B"])
         .arg(python::fixture(fixture))
@@ -522,7 +522,7 @@ fn arbitrary_kernel_names_preserve_live_python_profiles_on_3_14() {
 
 #[test]
 fn the_python_package_records_what_the_program_marks() {
-    let mut command = Command::new(python::interpreter("3.14"));
+    let mut command = python::command("3.14");
     command
         .args(["-I", "-B"])
         .arg(python::fixture("probes.py"))
@@ -626,7 +626,7 @@ assert listened.stdout == 'False\n', listened
 # exits only if microscope read it within the last one.
 sys.stdin.readline()
 ";
-    let mut command = Command::new(python::interpreter("3.14"));
+    let mut command = python::command("3.14");
     command.args(["-I", "-B", "-c", script]).arg(sdk).env(
         "MICROSCOPE_PROBES_LIBRARY",
         crate::support::Scenario::fixture("libmicroscope_probes_c.so"),
@@ -694,7 +694,7 @@ assert calls == off, (calls, off)
 print('TRACE CALLS OK')
 ";
 
-    let output = Command::new(python::interpreter("3.14"))
+    let output = python::command("3.14")
         .args(["-I", "-B", "-c", script])
         .arg(sdk)
         .env(
@@ -755,6 +755,7 @@ while time.monotonic() < end:
     let microscope = |args: &[&std::ffi::OsStr]| {
         let output = Command::new(crate::support::microscope_bin())
             .args(args)
+            .env_remove(python::SYSCONFIGDATA_NAME)
             .env(
                 "MICROSCOPE_PROBES_LIBRARY",
                 crate::support::Scenario::fixture("libmicroscope_probes_c.so"),
@@ -853,7 +854,7 @@ assert load() == 1
 print('NO LIBRARY OK')
 ";
 
-    let output = Command::new(python::interpreter("3.14"))
+    let output = python::command("3.14")
         .args(["-I", "-B", "-c", script])
         .arg(sdk)
         .env(
@@ -894,7 +895,7 @@ fn the_bpf_engine_names_the_missing_requirement_and_starts_nothing() {
 
     let marker =
         std::env::temp_dir().join(format!("microscope-bpf-refused-{}", std::process::id()));
-    let mut command = Command::new(python::interpreter("3.14"));
+    let mut command = python::command("3.14");
     command
         .args([
             "-I",
@@ -954,6 +955,7 @@ fn a_namespaced_recorder_records_python_unnamed_and_says_why() {
             .arg(crate::support::microscope_bin())
             .args(["record", "--output"])
             .arg(scratch.path().join("capture.usprof"))
+            .env_remove(python::SYSCONFIGDATA_NAME)
             .arg("--")
             .arg(python::interpreter("3.14"))
             .args([
@@ -1006,7 +1008,7 @@ mod bpf {
         fixture: &str,
         environment: &[(&str, &std::ffi::OsStr)],
     ) -> Command {
-        let mut program = Command::new(python::interpreter(interpreter));
+        let mut program = python::command(interpreter);
         program
             .args(if environment.is_empty() {
                 ["-I", "-B"].as_slice()
@@ -1103,6 +1105,7 @@ mod bpf {
                 .arg(crate::support::microscope_bin())
                 .args(["record", "--output"])
                 .arg(&output)
+                .env_remove(python::SYSCONFIGDATA_NAME)
                 .arg("--")
                 .arg(python::interpreter(interpreter))
                 .args(["-I", "-B", "-c"])

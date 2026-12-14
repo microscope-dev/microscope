@@ -41,6 +41,13 @@ pub fn recorded_until(
 ) -> (Profile, String) {
     let scratch = super::ScratchDir::new("held");
     let output = scratch.path().join("held.usprof");
+    for (name, value) in program.get_envs() {
+        match value {
+            Some(value) => microscope.env(name, value),
+            None => microscope.env_remove(name),
+        };
+    }
+
     let mut child = microscope
         .args(["record", "--window", "3600", "--output"])
         .arg(&output)
@@ -48,11 +55,6 @@ pub fn recorded_until(
         .arg("--")
         .arg(program.get_program())
         .args(program.get_args())
-        .envs(
-            program
-                .get_envs()
-                .filter_map(|(name, value)| Some((name, value?))),
-        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

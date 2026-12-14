@@ -98,7 +98,10 @@ fn a_launched_python_program_breaks_steps_and_stops_at_an_uncaught_exception() {
     let started = dap.launch(
         Profile::VsCode,
         &python::interpreter("3.14"),
-        json!({"args": [python::fixture("stepping.py"), "--editor"]}),
+        json!({
+            "args": [python::fixture("stepping.py"), "--editor"],
+            "env": {(python::SYSCONFIGDATA_NAME): null},
+        }),
         &configuration(&["CALLER_CALL"]),
     );
 
@@ -147,7 +150,7 @@ fn a_launched_python_program_breaks_steps_and_stops_at_an_uncaught_exception() {
 #[test]
 fn an_attached_python_program_breaks_and_steps() {
     let mut process = ExternalProcess::spawn_command(
-        std::process::Command::new(python::interpreter("3.15t"))
+        python::command("3.15t")
             .arg(python::fixture("stepping.py"))
             .args(["--editor", "--attach"]),
     );

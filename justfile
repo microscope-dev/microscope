@@ -164,8 +164,6 @@ test *ARGS:
     if (( needs_fixtures )); then
         {{just_executable()}} cache-warm
     fi
-    # Free-threaded fixtures need their own ABI, not the shell Python's sysconfig.
-    unset _PYTHON_SYSCONFIGDATA_NAME
     ulimit -c 0
     test_threads="$(nproc)"
     if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi

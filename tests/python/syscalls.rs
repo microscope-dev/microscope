@@ -26,7 +26,7 @@ fn opened<'a>(records: &'a [Value], path: &str) -> &'a Value {
 }
 
 fn program(interpreter: &str) -> Command {
-    let mut program = Command::new(python::interpreter(interpreter));
+    let mut program = python::command(interpreter);
     program
         .args(["-I", "-B"])
         .arg(python::fixture("syscalls.py"));
@@ -45,6 +45,7 @@ fn recorded(interpreter: &str) -> Profile {
         .arg("--")
         .arg(program.get_program())
         .args(program.get_args())
+        .env_remove(python::SYSCONFIGDATA_NAME)
         .stdin(Stdio::null());
     if let Some(debug) = python::debug_directory(interpreter) {
         command.env("NIX_DEBUG_INFO_DIRS", debug);
@@ -193,6 +194,7 @@ async fn a_catchpoint_stops_with_the_python_frames_that_made_the_call() {
                 "-B".into(),
                 python::fixture("syscalls.py").into_os_string(),
             ],
+            environment: python::environment(),
             ..LaunchOptions::default()
         })
         .await;
