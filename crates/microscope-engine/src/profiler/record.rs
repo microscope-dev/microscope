@@ -894,6 +894,16 @@ impl Processor {
         interpreted::v8_layout_before(image_of(&self.images, image).info.as_ref()?)
     }
 
+    pub fn program_go_layout(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Option<crate::backend::bpf::sampler::RawGoLayout> {
+        use std::os::unix::fs::MetadataExt;
+        let inode = std::fs::metadata(path).ok()?.ino();
+        let image = self.image(path.to_owned(), path, Some(inode), false);
+        interpreted::go_layout_before(image_of(&self.images, image).info.as_ref()?)
+    }
+
     pub const fn repeats_when(&mut self, address: u64, branch: Branch) {
         self.repeats = Some((address, branch));
     }
@@ -2863,6 +2873,15 @@ impl Processor {
         };
         if self.refresh_perf_map(sample, &scratch.frames, &mut scratch.addresses) {
             (end, modules) = self.unwind(sample, &mut scratch.frames);
+        }
+        if let Some((_, bytes)) = &self.paired {
+            end = crate::backend::bpf::sampler::stitch_go_stack(
+                modules.as_ref(),
+                &mut scratch.frames,
+                end,
+                bytes,
+                self.limit,
+            );
         }
         let (frames, owners) = (&scratch.frames, modules.owners());
 

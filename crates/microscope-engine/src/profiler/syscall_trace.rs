@@ -48,8 +48,7 @@ impl SyscallLevel {
     #[must_use]
     pub const fn of(preset: Preset) -> Self {
         match preset {
-            Preset::Production => Self::Counts,
-            Preset::Development => Self::Calls,
+            Preset::Production | Preset::Development => Self::Counts,
             Preset::Maximum => Self::Full,
         }
     }
@@ -204,6 +203,9 @@ impl SyscallOptions {
 
         if stopping == Stopping::Allowed {
             self.engine = SyscallEngine::Ptrace;
+            if !self.asked && self.level == SyscallLevel::Counts {
+                self.level = SyscallLevel::Calls;
+            }
             self.check()?;
             return Ok(Some(super::RecordNote::SyscallsPtrace {
                 why: format!("{missing}"),
@@ -398,6 +400,7 @@ impl SharedBpfEngine {
             exceptions: None,
             streamed_per_second: None,
             max_ring_bytes: None,
+            initial_go_layout: None,
         };
         Ok(Self {
             engine: Arc::new(Mutex::new(Some(bpf::Engine::load(&trace, engine)?))),
@@ -646,6 +649,7 @@ impl SyscallTrace {
         recording: &RecordOptions,
         stack_bytes: u32,
         watched: bool,
+        initial_go_layout: Option<crate::backend::bpf::sampler::RawGoLayout>,
     ) -> Result<Option<Self>, String> {
         let _span = crate::span!("record syscalls start");
         let options = &recording.syscalls;
@@ -694,6 +698,7 @@ impl SyscallTrace {
             }),
             streamed_per_second: options.kept_per_second,
             max_ring_bytes: options.max_ring_bytes,
+            initial_go_layout,
         };
 
         let stacks = trace.stacks.clone();
@@ -1198,7 +1203,7 @@ mod tests {
             levels,
             [
                 SyscallLevel::Counts,
-                SyscallLevel::Calls,
+                SyscallLevel::Counts,
                 SyscallLevel::Full
             ]
         );

@@ -7,10 +7,11 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::abi::{
     CALL_EXIT_SKIPPED, CALL_PROCESS_EXITED, CALL_STACK_LOST, RECORD_CALL, RECORD_ENTRY,
-    RECORD_EXEC, RECORD_EXIT, RECORD_FILE, RECORD_HANDOFF, RECORD_PY_STACK, RECORD_SIGNAL,
-    RECORD_SPAWN, RECORD_STACK, RECORD_V8_STACK, RawCallRecord, RawCaptureHeader, RawErrnoKey,
-    RawExecRecord, RawExitRecord, RawFileRecord, RawHandoffRecord, RawRecord, RawSignalRecord,
-    RawSpawnRecord, RawStackRecord, RawStatValue, SIGNAL_INFO_LOST, abi_of, call_of, errno_slot,
+    RECORD_EXEC, RECORD_EXIT, RECORD_FILE, RECORD_GO_STACK, RECORD_HANDOFF, RECORD_PY_STACK,
+    RECORD_SIGNAL, RECORD_SPAWN, RECORD_STACK, RECORD_V8_STACK, RawCallRecord, RawCaptureHeader,
+    RawErrnoKey, RawExecRecord, RawExitRecord, RawFileRecord, RawHandoffRecord, RawRecord,
+    RawSignalRecord, RawSpawnRecord, RawStackRecord, RawStatValue, SIGNAL_INFO_LOST, abi_of,
+    call_of, errno_slot,
 };
 use crate::capture::records::Truncation;
 use crate::syscalls::stats::Folded;
@@ -250,7 +251,7 @@ pub fn decode(bytes: &[u8]) -> Result<Record, DecodeError> {
             }))
         }
         RECORD_STACK => stack_record(header, bytes),
-        RECORD_PY_STACK | RECORD_V8_STACK => Ok(Record::Python {
+        RECORD_PY_STACK | RECORD_V8_STACK | RECORD_GO_STACK => Ok(Record::Python {
             thread: Tid::new(header.tid),
             record: bytes.to_vec(),
         }),

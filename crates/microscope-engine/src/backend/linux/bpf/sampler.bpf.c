@@ -5,6 +5,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_core_read.h>
 
+#include "go.bpf.h"
 #include "python.bpf.h"
 #include "v8.bpf.h"
 
@@ -23,6 +24,11 @@ struct sampled_python {
 
 struct sampled_v8 {
 	struct v8_stack stack;
+	struct kernel_sample_record kernel;
+};
+
+struct sampled_go {
+	struct go_stack stack;
 	struct kernel_sample_record kernel;
 };
 
@@ -53,6 +59,20 @@ struct {
 	__type(key, u32);
 	__type(value, struct sampled_v8);
 } V8_SCRATCH SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u32);
+	__type(value, struct go_layout);
+} GO_LAYOUTS SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, u32);
+	__type(value, struct sampled_go);
+} GO_SCRATCH SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERF_EVENT_ARRAY);
@@ -257,6 +277,38 @@ static __always_inline int v8_sample(struct bpf_perf_event_data *ctx, struct v8_
 	return send_sample(ctx, storage, size, sizeof(*storage));
 }
 
+static __always_inline int go_sample(struct bpf_perf_event_data *ctx, struct go_layout *layout,
+				     u32 tgid, u32 tid)
+{
+	u32 zero = 0;
+	struct sampled_go *storage = bpf_map_lookup_elem(&GO_SCRATCH, &zero);
+	if (!storage)
+		return 1;
+	struct go_stack *stack = &storage->stack;
+	struct go_stack_record *header = &stack->header;
+	header->header.kind = RECORD_GO_STACK;
+	header->header.tid = tid;
+	header->header.tgid = tgid;
+	header->sched_pc = 0;
+	header->sp_ret = 0;
+	header->frames = 0;
+	header->end = GO_END_COMPLETE;
+	header->pad[0] = header->pad[1] = header->pad[2] = 0;
+
+	int walked = go_walk(layout, stack);
+	if (!walked && (!KERNEL_SAMPLES || (ctx->regs.cs & 3)))
+		return 1;
+
+	u32 frames = header->frames;
+	if (frames > GO_FRAMES)
+		frames = GO_FRAMES;
+	u64 size = sizeof(struct go_stack_record) + (u64)frames * sizeof(u64);
+	header->header.size = size;
+	if (size > sizeof(struct go_stack))
+		return 1;
+	return send_sample(ctx, storage, size, sizeof(*storage));
+}
+
 SEC("perf_event")
 int python_sample(struct bpf_perf_event_data *ctx)
 {
@@ -269,6 +321,10 @@ int python_sample(struct bpf_perf_event_data *ctx)
 	struct v8_layout *v8 = bpf_map_lookup_elem(&V8_LAYOUTS, &tgid);
 	if (v8)
 		return v8_sample(ctx, v8, tgid, tid);
+
+	struct go_layout *go = bpf_map_lookup_elem(&GO_LAYOUTS, &tgid);
+	if (go)
+		return go_sample(ctx, go, tgid, tid);
 
 	struct py_layout *layout = bpf_map_lookup_elem(&LAYOUTS, &tgid);
 	// Skip auxiliary perf ring output on native processes unless a kernel-mode sample needs

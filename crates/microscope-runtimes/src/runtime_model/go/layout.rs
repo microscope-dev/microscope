@@ -244,6 +244,48 @@ impl Labels {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct StackLayout {
+    pub tls_g: ThreadLocal,
+    pub g_m: u64,
+    pub g_stack_lo: u64,
+    pub g_stack_hi: u64,
+    pub sched_sp: u64,
+    pub sched_pc: u64,
+    pub sched_bp: u64,
+    pub m_g0: u64,
+    pub m_gsignal: u64,
+    pub m_curg: u64,
+}
+
+pub fn stack_layout(image: &dyn RuntimeImage) -> Option<Result<StackLayout, Missing>> {
+    let is_go = image
+        .producers()
+        .iter()
+        .any(|producer| producer.starts_with("Go cmd/compile go"))
+        || image.has_function("runtime.goexit");
+    if !is_go {
+        return None;
+    }
+
+    Some((|| {
+        let threads = Threads::bind(image)?;
+        let g = |path: &[&str]| offset(image, "runtime.g", path, 8);
+        Ok(StackLayout {
+            tls_g: threads.tls_g,
+            g_m: threads.g_m,
+            g_stack_lo: threads.g_stack_lo,
+            g_stack_hi: threads.g_stack_hi,
+            sched_sp: g(&["sched", "sp"])?,
+            sched_pc: g(&["sched", "pc"])?,
+            sched_bp: g(&["sched", "bp"])?,
+            m_g0: threads.m_g0,
+            m_gsignal: threads.m_gsignal,
+            m_curg: threads.m_curg,
+        })
+    })())
+}
+
 #[derive(Debug, Clone)]
 pub struct Layout {
     pub goroutines: Result<Goroutines, Missing>,

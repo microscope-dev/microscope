@@ -6,7 +6,7 @@ use crate::invariants::checked;
 use crate::stops::place;
 use crate::support::{self, Scenario};
 
-const BUILDS: [&str; 2] = ["cgo-go-gcc", "cgo-go-clang"];
+const BUILDS: [&str; 4] = ["cgo-go-gcc", "cgo-go-clang", "cgo-go-omitfp", "cgo-go-pie"];
 const SOURCE: &str = "tests/fixtures/go/cgo/main.go";
 const CALLBACK: &str = "tests/fixtures/go/cgo/callback.go";
 

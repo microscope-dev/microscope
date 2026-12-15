@@ -1357,6 +1357,8 @@ def build_all() -> None:
                 task(build_go_cmd, "cmd/gofmt", OUT / "gofmt-go-o2"),
                 task(build_go, GO_DIR / "cgo", OUT / "cgo-go-gcc", *GO_O0, cgo=1, cc="gcc", cflags="-g -O0"),
                 task(build_go, GO_DIR / "cgo", OUT / "cgo-go-clang", cgo=1, cc="clang", cflags="-g -O2"),
+                task(build_go, GO_DIR / "cgo", OUT / "cgo-go-omitfp", cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
+                task(build_go, GO_DIR / "cgo", OUT / "cgo-go-pie", *GO_PIE, cgo=1, cc="gcc", cflags="-g -O2 -fomit-frame-pointer"),
                 task(build_go, GO_DIR / "callers", OUT / "callers-go-external-stripped", "-ldflags=-linkmode=external -s -w", cgo=1),
             ])
 

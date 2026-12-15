@@ -12,7 +12,7 @@ use aya::{Btf, Ebpf, EbpfLoader};
 use aya_obj::btf::BtfKind;
 use zerocopy::{FromBytes as _, IntoBytes as _};
 
-use super::super::super::bpf::sampler::{self, PythonLayouts, V8Layouts};
+use super::super::super::bpf::sampler::{self, GoLayouts, PythonLayouts, V8Layouts};
 use super::super::ptrace::{TraceOptions, monotonic};
 use super::abi::{
     BpfOptions, Bytes, CALL_STACK_LOST, CAPPED_BYTES, CAPPED_ELEMENTS, CONFIG_BYTES,
@@ -204,6 +204,7 @@ pub(super) struct Loaded {
     pub(super) rings: Vec<RingBuf<MapData>>,
     pub(super) layouts: Option<PythonLayouts>,
     pub(super) v8_layouts: Option<V8Layouts>,
+    pub(super) go_layouts: Option<GoLayouts>,
 
     slots: Vec<(u32, SyscallId)>,
     rows: Vec<SyscallId>,
@@ -323,13 +324,14 @@ impl Loaded {
                 .ok_or_else(|| missing("UNEXECED"))?,
         )
         .map_err(load_error)?;
-        let (layouts, v8_layouts) = if sampler::check_namespace().is_ok() {
+        let (layouts, v8_layouts, go_layouts) = if sampler::check_namespace().is_ok() {
             (
                 Some(PythonLayouts::take(&mut ebpf).map_err(load_error)?),
                 Some(V8Layouts::take(&mut ebpf).map_err(load_error)?),
+                Some(GoLayouts::take(&mut ebpf).map_err(load_error)?),
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
         record!("syscalls bpf: loaded and attached");
 
@@ -340,6 +342,7 @@ impl Loaded {
             rings,
             layouts,
             v8_layouts,
+            go_layouts,
             slots: chosen,
             rows: calls,
             traced_calls: options.calls.clone(),
@@ -445,6 +448,9 @@ impl Loaded {
                 layouts.forget(pid.get());
             }
             if let Some(layouts) = &mut self.v8_layouts {
+                layouts.forget(pid.get());
+            }
+            if let Some(layouts) = &mut self.go_layouts {
                 layouts.forget(pid.get());
             }
         }

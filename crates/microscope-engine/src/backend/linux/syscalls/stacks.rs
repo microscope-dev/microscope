@@ -659,6 +659,17 @@ impl Stacks {
         })
     }
 
+    pub fn go_layout(&mut self, process: Pid) -> Option<Result<sampler::RawGoLayout, String>> {
+        self.processes.get(&process)?.iter().find_map(|mapped| {
+            if mapped.loaded.window.is_some() {
+                return None;
+            }
+            let image = &mapped.image.info.as_ref()?.image;
+            let layout = crate::runtime_model::go_stack_layout(image.as_ref())?.ok()?;
+            Some(sampler::go_layout(&layout, Some(mapped.loaded.load_bias)).map_err(str::to_owned))
+        })
+    }
+
     pub fn python_layout(&mut self, process: Pid) -> Option<Result<RawPyLayout, String>> {
         self.interpreter(process)?;
         let (python, bias) = self.processes.get(&process)?.iter().find_map(|mapped| {
@@ -712,6 +723,24 @@ impl Stacks {
         }
         if self.uncover(process, &frames, end, sample.chain) {
             (frames, end) = self.unwind_copy(process, sample);
+        }
+        if let Some(bytes) = python
+            && sampler::is_go(bytes)
+            && let Some(mapped) = self.processes.get(&process)
+        {
+            let modules: Vec<UnwindModule<'_>> = mapped
+                .iter()
+                .filter_map(|mapped| {
+                    let info = mapped.image.info.as_deref()?;
+                    Some(UnwindModule {
+                        loaded: mapped.loaded,
+                        image: &info.image,
+                        unwind: info.unwind.as_ref(),
+                    })
+                })
+                .collect();
+            end =
+                sampler::stitch_go_stack(modules.as_slice(), &mut frames, end, bytes, MOST_FRAMES);
         }
         let runtime = self.interpreter(process);
         let mut stack = stack(&frames, end);

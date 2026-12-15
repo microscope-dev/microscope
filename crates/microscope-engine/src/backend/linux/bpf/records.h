@@ -21,6 +21,7 @@ enum record_kind {
 	RECORD_PY_STACK = 9,
 	RECORD_V8_STACK = 10,
 	RECORD_HANDOFF = 11,
+	RECORD_GO_STACK = 12,
 };
 
 enum makes {
@@ -440,4 +441,40 @@ struct v8_stack_record {
 	u8 isolate_read;
 	u8 pad[2];
 	u64 isolate;
+};
+
+enum go_tls_place {
+	GO_TLS_UNPLACED = 0,
+	GO_TLS_OFFSET = 1,
+	GO_TLS_SLOT = 2,
+};
+
+enum go_end {
+	GO_END_COMPLETE = 0,
+	GO_END_BOUNDED = 1,
+	GO_END_UNREADABLE = 2,
+};
+
+struct go_layout {
+	u32 g_m;
+	u32 g_stack_lo;
+	u32 g_stack_hi;
+	u32 sched_sp;
+	u32 sched_pc;
+	u32 sched_bp;
+	u32 m_g0;
+	u32 m_gsignal;
+	u32 m_curg;
+	u32 tls_place;
+	s64 tls_offset;
+	u64 tls_slot;
+};
+
+struct go_stack_record {
+	struct record header;
+	u64 sched_pc;
+	u64 sp_ret;
+	u32 frames;
+	u8 end;
+	u8 pad[3];
 };

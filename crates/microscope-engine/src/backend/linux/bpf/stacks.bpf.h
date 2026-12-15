@@ -266,6 +266,35 @@ static __always_inline int send_v8(u32 which, u32 tid, u32 tgid, const struct pt
 	return !output(stack, size, wake_mark);
 }
 
+static __always_inline int send_go(u32 which, u32 tid, u32 tgid, u64 wake_mark)
+{
+	struct go_layout *layout = bpf_map_lookup_elem(&GO_LAYOUTS, &tgid);
+	if (!layout)
+		return 0;
+	struct go_stack *stack = bpf_map_lookup_elem(&GO_SCRATCH, &which);
+	if (!stack)
+		return 0;
+	struct go_stack_record *header = &stack->header;
+	header->header.kind = RECORD_GO_STACK;
+	header->header.tid = tid;
+	header->header.tgid = tgid;
+	header->sched_pc = 0;
+	header->sp_ret = 0;
+	header->frames = 0;
+	header->end = GO_END_COMPLETE;
+	header->pad[0] = header->pad[1] = header->pad[2] = 0;
+	if (!go_walk(layout, stack))
+		return 0;
+	u32 frames = header->frames;
+	if (frames > GO_FRAMES)
+		frames = GO_FRAMES;
+	u64 size = sizeof(struct go_stack_record) + (u64)frames * sizeof(u64);
+	header->header.size = size;
+	if (size > sizeof(struct go_stack))
+		return 0;
+	return !output(stack, size, wake_mark);
+}
+
 static __always_inline int send_native_stack_with(void *ctx, u32 which, u32 tid, u32 tgid,
 						  const struct pt_regs *regs, u32 flags,
 						  u64 entered, u32 interpreted, u64 wake_mark)
@@ -318,7 +347,8 @@ static __noinline int send_stack(void *ctx, u64 ids, const struct pt_regs *regs,
 	u64 wake_mark = cfg ? cfg->wake_mark : 0;
 	u32 which = claim();
 	u32 interpreted = send_python(which, tid, tgid, wake_mark, 1) |
-			  send_v8(which, tid, tgid, regs, wake_mark);
+			  send_v8(which, tid, tgid, regs, wake_mark) |
+			  send_go(which, tid, tgid, wake_mark);
 	return send_native_stack_with(ctx, which, tid, tgid, regs, flags, entered, interpreted,
 				      wake_mark);
 }

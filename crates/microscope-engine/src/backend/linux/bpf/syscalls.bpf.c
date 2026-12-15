@@ -14,6 +14,7 @@
 #include <bpf/bpf_core_read.h>
 
 #include "kernel_types.h"
+#include "go.bpf.h"
 #include "python.bpf.h"
 #include "v8.bpf.h"
 
@@ -723,7 +724,8 @@ int walk_stack(struct bpf_raw_tracepoint_args *ctx)
 	u32 which = claim();
 	int allow_alloc = h->caller != CALLER_SIGNAL;
 	u32 interpreted = send_python(which, h->tid, h->tgid, h->wake_mark, allow_alloc) |
-			  send_v8(which, h->tid, h->tgid, regs, h->wake_mark);
+			  send_v8(which, h->tid, h->tgid, regs, h->wake_mark) |
+			  send_go(which, h->tid, h->tgid, h->wake_mark);
 	int unsent = send_native_stack_with(ctx, which, h->tid, h->tgid, regs, h->flags,
 					    h->entered, interpreted, h->wake_mark);
 	if (h->caller == CALLER_ENTER) {

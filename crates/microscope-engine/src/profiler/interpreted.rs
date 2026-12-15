@@ -28,20 +28,25 @@ const GIL: &str = "gil";
 const ISOLATE: &str = "isolate";
 
 struct Runtime {
-    model: Arc<dyn RuntimeModel>,
     bias: LoadBias,
     kind: Kind,
 }
 
 enum Kind {
     Python {
+        model: Arc<dyn RuntimeModel>,
         layout: Result<Box<PythonLayout>, Arc<str>>,
         state: Option<VirtualAddress>,
     },
 
     V8 {
+        model: Arc<dyn RuntimeModel>,
         layout: Result<sampler::RawV8Layout, String>,
         unplaced: Option<Arc<str>>,
+    },
+
+    Go {
+        layout: sampler::RawGoLayout,
     },
 }
 
@@ -143,6 +148,7 @@ pub enum Sampled {
 pub enum Layout {
     Python(sampler::RawPyLayout),
     V8(sampler::RawV8Layout),
+    Go(sampler::RawGoLayout),
 }
 
 #[derive(Debug, Clone)]
@@ -351,26 +357,32 @@ impl Interpreted {
                 return None;
             }
             let image: Arc<dyn RuntimeImage + Send + Sync> = Arc::clone(&info.image) as _;
-            if let Some((model, kind)) = v8_runtime(&image, Some(loaded.load_bias)) {
+            if let Some(kind) = v8_runtime(&image, Some(loaded.load_bias)) {
                 return Some(Runtime {
-                    model,
                     bias: loaded.load_bias,
                     kind,
                 });
             }
-            let python = image.python()?;
-            let stop = LiveStop::memory(pid.get(), loaded.load_bias);
-            let model = runtime_model::detect(&image)
-                .into_iter()
-                .flatten()
-                .find(|model| model.walked_threads(&stop).is_some())?;
+            if let Some(python) = image.python() {
+                let stop = LiveStop::memory(pid.get(), loaded.load_bias);
+                let model = runtime_model::detect(&image)
+                    .into_iter()
+                    .flatten()
+                    .find(|model| model.walked_threads(&stop).is_some())?;
+                return Some(Runtime {
+                    bias: loaded.load_bias,
+                    kind: Kind::Python {
+                        model,
+                        layout: python.layout.map(Box::new),
+                        state: loaded.load_bias.load(python.runtime.start),
+                    },
+                });
+            }
+            let go = runtime_model::go_stack_layout(image.as_ref())?.ok()?;
+            let layout = sampler::go_layout(&go, Some(loaded.load_bias)).ok()?;
             Some(Runtime {
-                model,
                 bias: loaded.load_bias,
-                kind: Kind::Python {
-                    layout: python.layout.map(Box::new),
-                    state: loaded.load_bias.load(python.runtime.start),
-                },
+                kind: Kind::Go { layout },
             })
         });
 
@@ -393,7 +405,12 @@ impl Interpreted {
         self.found
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
-            .is_some_and(|runtime| runtime.model.activation(name, inner))
+            .is_some_and(|runtime| match &runtime.kind {
+                Kind::Python { model, .. } | Kind::V8 { model, .. } => {
+                    model.activation(name, inner)
+                }
+                Kind::Go { .. } => false,
+            })
     }
 
     pub(super) fn forget(&mut self, pid: Pid) {
@@ -427,10 +444,11 @@ impl Interpreted {
             .and_then(|found| found.runtime.as_ref())
         {
             let stop = LiveStop::memory(pid.get(), runtime.bias);
-            let model = runtime.model.as_ref();
-            match runtime.kind {
-                Kind::Python { .. } => Drained::Read(read_record(model, &stop, Some(&aligned))),
-                Kind::V8 { .. } => {
+            match &runtime.kind {
+                Kind::Python { model, .. } => {
+                    Drained::Read(read_record(model.as_ref(), &stop, Some(&aligned)))
+                }
+                Kind::V8 { model, .. } => {
                     let blocks = self.memory.entry(pid).or_insert_with(|| {
                         crate::runtime_model::StopMemory::with_block(NAMING_BLOCK)
                     });
@@ -444,12 +462,17 @@ impl Interpreted {
                     };
                     v8_record(Some(&aligned))
                         .and_then(|stack| {
-                            drain_v8(&stack, &|address| owner(model, code, address), &mut name)
+                            drain_v8(
+                                &stack,
+                                &|address| owner(model.as_ref(), code, address),
+                                &mut name,
+                            )
                         })
                         .map_or(Drained::Read(Sampled::Unknown), |drained| {
-                            Drained::V8(drained, V8CodeOwner::Model(Arc::clone(&runtime.model)))
+                            Drained::V8(drained, V8CodeOwner::Model(Arc::clone(model)))
                         })
                 }
+                Kind::Go { .. } => return,
             }
         } else if let Some((bias, early)) = self.early_python.get(&pid).cloned() {
             let stop = LiveStop::memory(pid.get(), bias);
@@ -517,10 +540,13 @@ impl Interpreted {
         self.found
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
-            .filter(|runtime| matches!(runtime.kind, Kind::V8 { .. }))
-            .is_some_and(|runtime| {
+            .and_then(|runtime| match &runtime.kind {
+                Kind::V8 { model, .. } => Some(model.as_ref()),
+                Kind::Python { .. } | Kind::Go { .. } => None,
+            })
+            .is_some_and(|model| {
                 matches!(
-                    owner(runtime.model.as_ref(), code, address.get()),
+                    owner(model, code, address.get()),
                     Some(Owner::Generated | Owner::Builtins)
                 )
             })
@@ -541,9 +567,10 @@ impl Interpreted {
         };
 
         let stop = LiveStop::memory(pid.get(), runtime.bias);
-        match runtime.kind {
-            Kind::Python { .. } => read_record(runtime.model.as_ref(), &stop, record),
-            Kind::V8 { .. } => read_v8_record(runtime.model.as_ref(), &stop, record, code),
+        match &runtime.kind {
+            Kind::Python { model, .. } => read_record(model.as_ref(), &stop, record),
+            Kind::V8 { model, .. } => read_v8_record(model.as_ref(), &stop, record, code),
+            Kind::Go { .. } => Sampled::None,
         }
     }
 
@@ -555,8 +582,10 @@ impl Interpreted {
         else {
             return self.early.get(&pid).map(|(_, walked)| walked.clone());
         };
-        let (layout, state) = match &runtime.kind {
-            Kind::V8 { layout, unplaced } => {
+        let (model, layout, state) = match &runtime.kind {
+            Kind::V8 {
+                layout, unplaced, ..
+            } => {
                 return Some(Walked {
                     pid: pid.get(),
                     program,
@@ -565,7 +594,20 @@ impl Interpreted {
                     gaps: unplaced.iter().cloned().collect(),
                 });
             }
-            Kind::Python { layout, state } => (layout, *state),
+            Kind::Go { layout } => {
+                return Some(Walked {
+                    pid: pid.get(),
+                    program,
+                    layout: Ok(Layout::Go(*layout)),
+                    threads: Vec::new(),
+                    gaps: Vec::new(),
+                });
+            }
+            Kind::Python {
+                model,
+                layout,
+                state,
+            } => (model, layout, *state),
         };
         let layout = sampler::process_layout(
             layout.as_ref().map(AsRef::as_ref).map_err(AsRef::as_ref),
@@ -587,7 +629,7 @@ impl Interpreted {
             }
         };
 
-        let mut walked = runtime.model.walked_threads(&stop)?;
+        let mut walked = model.walked_threads(&stop)?;
         let threads = mapped_threads(&mut walked, &hosts);
 
         Some(Walked {
@@ -762,10 +804,7 @@ fn bind_v8_layout(
     (layout, unplaced)
 }
 
-fn v8_runtime(
-    image: &Arc<dyn RuntimeImage + Send + Sync>,
-    bias: Option<LoadBias>,
-) -> Option<(Arc<dyn RuntimeModel>, Kind)> {
+fn v8_runtime(image: &Arc<dyn RuntimeImage + Send + Sync>, bias: Option<LoadBias>) -> Option<Kind> {
     let v8 = image.v8()?;
     let model = runtime_model::detect(image)
         .into_iter()
@@ -773,15 +812,24 @@ fn v8_runtime(
         .find(|model| model.owns_generated_code())?;
     let isolate = image.thread_local(crate::image::v8::CURRENT_ISOLATE);
     let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), bias);
-    Some((model, Kind::V8 { layout, unplaced }))
+    Some(Kind::V8 {
+        model,
+        layout,
+        unplaced,
+    })
 }
 
 pub(super) fn v8_layout_before(info: &DebugInfo) -> Option<sampler::RawV8Layout> {
     let image: Arc<dyn RuntimeImage + Send + Sync> = Arc::clone(&info.image) as _;
-    match v8_runtime(&image, None)?.1 {
+    match v8_runtime(&image, None)? {
         Kind::V8 { layout, .. } => layout.ok(),
-        Kind::Python { .. } => None,
+        Kind::Python { .. } | Kind::Go { .. } => None,
     }
+}
+
+pub(super) fn go_layout_before(info: &DebugInfo) -> Option<sampler::RawGoLayout> {
+    let layout = runtime_model::go_stack_layout(info.image.as_ref())?.ok()?;
+    sampler::go_layout(&layout, None).ok()
 }
 
 fn owner_with(

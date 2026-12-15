@@ -215,6 +215,20 @@ struct {
 	__type(value, struct v8_stack);
 } V8_SCRATCH SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1024);
+	__type(key, u32);
+	__type(value, struct go_layout);
+} GO_LAYOUTS SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, SCRATCHES);
+	__type(key, u32);
+	__type(value, struct go_stack);
+} GO_SCRATCH SEC(".maps");
+
 enum tail_slot {
 	TAIL_WALK_STACK = 0,
 	TAIL_EXIT_FINISH = 1,

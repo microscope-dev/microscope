@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aya::maps::{MapData, RingBuf};
 
-use super::super::bpf::sampler::{PythonLayouts, V8Layouts};
+use super::super::bpf::sampler::{GoLayouts, PythonLayouts, V8Layouts};
 use super::super::perf;
 use super::Sink;
 use super::pairs::{Pairs, Taken};
@@ -300,6 +300,7 @@ fn run_with(
         pairs: Pairs::default(),
         layouts: None,
         v8_layouts: None,
+        go_layouts: None,
         laid_out: BTreeSet::new(),
         checked_layout: BTreeSet::new(),
         mappings,
@@ -318,7 +319,7 @@ fn run_with(
         next_job: 0,
     };
 
-    let result = reader.run(loaded, stop, &attached);
+    let result = reader.run(loaded, stop, &attached, engine.initial_go_layout);
     let end = reader.end;
     let mut traced = reader.traced;
     let laid_out = reader.laid_out;
@@ -472,6 +473,7 @@ struct Reader<'a> {
 
     layouts: Option<PythonLayouts>,
     v8_layouts: Option<V8Layouts>,
+    go_layouts: Option<GoLayouts>,
     laid_out: BTreeSet<Pid>,
     checked_layout: BTreeSet<Pid>,
 
@@ -535,6 +537,7 @@ impl Reader<'_> {
         loaded: &mut Loaded,
         stop: &AtomicBool,
         attached: &[u32],
+        initial_go_layout: Option<crate::backend::linux::bpf::sampler::RawGoLayout>,
     ) -> Result<(), BpfError> {
         let mut rings = std::mem::take(&mut loaded.rings);
         self.merge = Merge::new(rings.len());
@@ -542,6 +545,12 @@ impl Reader<'_> {
         if self.stacks.is_some() {
             self.layouts = loaded.layouts.take();
             self.v8_layouts = loaded.v8_layouts.take();
+            self.go_layouts = loaded.go_layouts.take();
+            if let (Some(layouts), Some(layout)) = (&mut self.go_layouts, initial_go_layout)
+                && layouts.set(self.first.get(), &layout).is_ok()
+            {
+                self.laid_out.insert(self.first);
+            }
         }
         for &pid in attached {
             self.sink.attached(pid);
@@ -553,6 +562,9 @@ impl Reader<'_> {
         }
         if let Some(v8_layouts) = self.v8_layouts.take() {
             loaded.v8_layouts = Some(v8_layouts);
+        }
+        if let Some(go_layouts) = self.go_layouts.take() {
+            loaded.go_layouts = Some(go_layouts);
         }
         outcome
     }
@@ -964,13 +976,28 @@ impl Reader<'_> {
         for process in mapped {
             self.checked_layout.remove(&process);
         }
+        let mut stale = Vec::new();
         for process in fresh {
-            self.forget_layout(process);
-            self.laid_out.remove(&process);
+            if self.laid_out.remove(&process) {
+                stale.push(process);
+            }
             self.checked_layout.remove(&process);
         }
         if needs_layout {
             self.lay_out();
+        }
+        for process in stale {
+            if !self.laid_out.contains(&process) {
+                if let Some(layouts) = &mut self.layouts {
+                    layouts.forget(process.get());
+                }
+                if let Some(layouts) = &mut self.v8_layouts {
+                    layouts.forget(process.get());
+                }
+                if let Some(layouts) = &mut self.go_layouts {
+                    layouts.forget(process.get());
+                }
+            }
         }
     }
 
@@ -997,6 +1024,14 @@ impl Reader<'_> {
                 })
             } else if let Some(layouts) = &mut self.v8_layouts
                 && let Some(layout) = stacks.v8_layout(process)
+            {
+                layout.and_then(|layout| {
+                    layouts
+                        .set(process.get(), &layout)
+                        .map_err(|error| error.to_string())
+                })
+            } else if let Some(layouts) = &mut self.go_layouts
+                && let Some(layout) = stacks.go_layout(process)
             {
                 layout.and_then(|layout| {
                     layouts
@@ -1037,6 +1072,9 @@ impl Reader<'_> {
                 layouts.forget(process.get());
             }
             if let Some(layouts) = &mut self.v8_layouts {
+                layouts.forget(process.get());
+            }
+            if let Some(layouts) = &mut self.go_layouts {
                 layouts.forget(process.get());
             }
         }
@@ -2140,6 +2178,7 @@ mod tests {
             pairs: Pairs::default(),
             layouts: None,
             v8_layouts: None,
+            go_layouts: None,
             laid_out: BTreeSet::new(),
             checked_layout: BTreeSet::new(),
             mappings: Vec::new(),

@@ -1423,3 +1423,109 @@ fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
         );
     }
 }
+
+mod bpf {
+    use super::*;
+    use microscope::syscalls::TraceEvent;
+
+    #[test]
+    #[ignore = "needs CAP_BPF and CAP_PERFMON; run with just test-bpf"]
+    fn go_cgo_samples_and_syscalls_unwind_across_g0_to_goroutine_callers() {
+        let launcher = std::env::var_os("MICROSCOPE_BPF_LAUNCHER").expect("the BPF launcher");
+        let dir = crate::support::ScratchDir::new("go-cgo-bpf");
+
+        for fixture in ["cgo-go-omitfp", "cgo-go-pie"] {
+            let out = dir.path().join(format!("{fixture}.usprof"));
+            let output = Command::new(&launcher)
+                .arg(crate::support::microscope_bin())
+                .args([
+                    "record",
+                    "--preset",
+                    "dev",
+                    "--syscall-filter",
+                    "trace=getppid",
+                    "-o",
+                ])
+                .arg(&out)
+                .arg("--")
+                .arg(Scenario::fixture(fixture))
+                .args(["spin", "60000"])
+                .output()
+                .expect("run microscope record through BPF launcher");
+
+            assert!(
+                output.status.success(),
+                "{fixture} record failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+
+            let profile = Profile::read(&out).expect("read recorded profile").profile;
+
+            let mut spin_samples = 0_usize;
+            let mut stitched_samples = 0_usize;
+            let mut switch_truncations = 0_usize;
+            for stack in profile.stacks() {
+                if matches!(&stack.ending, StackEnding::Truncated(reason) if reason.contains("stack"))
+                {
+                    switch_truncations += 1;
+                }
+                let names = &stack.functions;
+                if names.iter().any(|name| name == "spin_leaf") {
+                    spin_samples += 1;
+                    if stack.ending == StackEnding::Complete
+                        && names.iter().any(|name| name.contains("asmcgocall"))
+                        && names.iter().any(|name| name == "main.runCgoWork")
+                        && names.iter().any(|name| name == "main.main")
+                        && names.iter().any(|name| name == "runtime.goexit")
+                    {
+                        stitched_samples += 1;
+                    }
+                }
+            }
+
+            assert!(
+                spin_samples > 0,
+                "{fixture}: expected CPU samples in spin_leaf"
+            );
+            assert_eq!(
+                switch_truncations, 0,
+                "{fixture}: expected zero stack-switch truncations"
+            );
+            assert_eq!(
+                stitched_samples, spin_samples,
+                "{fixture}: expected every spin_leaf sample ({spin_samples}) to unwind across asmcgocall to Go callers, only {stitched_samples} did"
+            );
+
+            let mut getppid_stacks = 0_usize;
+            let mut getppid_stitched = 0_usize;
+            for event in profile.syscalls().events {
+                let (TraceEvent::Call(call), Some(stack)) = (&event.event, event.stack) else {
+                    continue;
+                };
+                if call.call.name() != Some("getppid") {
+                    continue;
+                }
+                getppid_stacks += 1;
+                let (names, ending) = profile.syscall_stack(stack);
+                if ending == StackEnding::Complete
+                    && names.iter().any(|name| name == "spin_leaf")
+                    && names.iter().any(|name| name.contains("asmcgocall"))
+                    && names.iter().any(|name| name == "main.runCgoWork")
+                    && names.iter().any(|name| name == "main.main")
+                    && names.iter().any(|name| name == "runtime.goexit")
+                {
+                    getppid_stitched += 1;
+                }
+            }
+
+            assert!(
+                getppid_stacks > 0,
+                "{fixture}: expected getppid syscall stacks"
+            );
+            assert_eq!(
+                getppid_stitched, getppid_stacks,
+                "{fixture}: expected every getppid syscall stack ({getppid_stacks}) to unwind across asmcgocall to Go callers, only {getppid_stitched} did"
+            );
+        }
+    }
+}

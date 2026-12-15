@@ -20,6 +20,8 @@ const RECORD_PY_STACK: u32 = 9;
 
 const RECORD_V8_STACK: u32 = 10;
 
+const RECORD_GO_STACK: u32 = 12;
+
 const ABSENT: u32 = u32::MAX;
 
 pub const NO_OFFSET: i32 = i32::MIN;
@@ -50,6 +52,9 @@ pub fn kernel_syscall(bytes: &[u8]) -> Option<crate::syscalls::SyscallId> {
         }
         RECORD_V8_STACK => {
             decode_v8(bytes).ok()?;
+        }
+        RECORD_GO_STACK => {
+            decode_go(bytes).ok()?;
         }
         _ => return None,
     }
@@ -352,6 +357,195 @@ pub fn v8_layout(layout: &V8Layout) -> Result<RawV8Layout, &'static str> {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout)]
+pub struct RawGoLayout {
+    g_m: u32,
+    g_stack_lo: u32,
+    g_stack_hi: u32,
+    sched_sp: u32,
+    sched_pc: u32,
+    sched_bp: u32,
+    m_g0: u32,
+    m_gsignal: u32,
+    m_curg: u32,
+    tls_place: u32,
+    tls_offset: i64,
+    tls_slot: u64,
+}
+
+const GO_TLS_UNPLACED: u32 = 0;
+const GO_TLS_OFFSET: u32 = 1;
+const GO_TLS_SLOT: u32 = 2;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, Immutable, KnownLayout)]
+struct RawGoStackRecord {
+    header: RawRecord,
+    sched_pc: u64,
+    sp_ret: u64,
+    frames: u32,
+    end: u8,
+    pad: [u8; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GoEnd {
+    Complete,
+    Bounded,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GoStack<'a> {
+    pub sched_pc: u64,
+    pub sp_ret: u64,
+    pub end: GoEnd,
+    pub pcs: &'a [u64],
+}
+
+pub fn is_go(bytes: &[u8]) -> bool {
+    RawRecord::ref_from_prefix(bytes).is_ok_and(|(record, _)| record.kind == RECORD_GO_STACK)
+}
+
+pub fn decode_go(bytes: &[u8]) -> Result<GoStack<'_>, Malformed> {
+    let (record, rest) = RawGoStackRecord::ref_from_prefix(bytes).map_err(|_| Malformed)?;
+    let size = usize::try_from(record.header.size).map_err(|_| Malformed)?;
+    if record.header.kind != RECORD_GO_STACK || size > bytes.len() {
+        return Err(Malformed);
+    }
+    let count = usize::try_from(record.frames).map_err(|_| Malformed)?;
+    let pcs_bytes = count
+        .checked_mul(size_of::<u64>())
+        .filter(|bytes| size_of::<RawGoStackRecord>() + bytes == size)
+        .ok_or(Malformed)?;
+    let pcs =
+        <[u64]>::ref_from_bytes(rest.get(..pcs_bytes).ok_or(Malformed)?).map_err(|_| Malformed)?;
+    let end = match record.end {
+        0 => GoEnd::Complete,
+        1 => GoEnd::Bounded,
+        2 => GoEnd::Unreadable,
+        _ => return Err(Malformed),
+    };
+    Ok(GoStack {
+        sched_pc: record.sched_pc,
+        sp_ret: record.sp_ret,
+        end,
+        pcs,
+    })
+}
+
+pub fn go_layout(
+    layout: &crate::runtime_model::GoStackLayout,
+    bias: Option<crate::LoadBias>,
+) -> Result<RawGoLayout, &'static str> {
+    let offset = |value: u64| u32::try_from(value).map_err(|_| "field offset exceeds u32");
+    let (tls_place, tls_offset, tls_slot) = match layout.tls_g {
+        crate::ThreadLocal::Offset(offset) => (GO_TLS_OFFSET, offset, 0),
+        crate::ThreadLocal::Slot(slot) => {
+            let bias = bias.ok_or("runtime.tlsg slot is not yet mapped")?;
+            (GO_TLS_SLOT, 0, bias.wrapping_load(slot).get())
+        }
+        crate::ThreadLocal::Dynamic(_) => {
+            return Err("runtime.tlsg uses dynamic TLS, which the walker does not read");
+        }
+    };
+    debug_assert_ne!(tls_place, GO_TLS_UNPLACED);
+    Ok(RawGoLayout {
+        g_m: offset(layout.g_m)?,
+        g_stack_lo: offset(layout.g_stack_lo)?,
+        g_stack_hi: offset(layout.g_stack_hi)?,
+        sched_sp: offset(layout.sched_sp)?,
+        sched_pc: offset(layout.sched_pc)?,
+        sched_bp: offset(layout.sched_bp)?,
+        m_g0: offset(layout.m_g0)?,
+        m_gsignal: offset(layout.m_gsignal)?,
+        m_curg: offset(layout.m_curg)?,
+        tls_place,
+        tls_offset,
+        tls_slot,
+    })
+}
+
+pub(crate) fn stitch_go_stack<M: crate::unwind::Modules + ?Sized>(
+    modules: &M,
+    frames: &mut Vec<crate::unwind::sample::SampledFrame>,
+    end: crate::unwind::sample::StackEnd,
+    bytes: &[u8],
+    limit: usize,
+) -> crate::unwind::sample::StackEnd {
+    use crate::capture::records::Truncation;
+    use crate::unwind::sample::{SampledFrame, StackEnd};
+    use crate::{CodeRole, VirtualAddress};
+
+    if !matches!(end, StackEnd::Truncated(Truncation::StackSwitch, _)) || !is_go(bytes) {
+        return end;
+    }
+    let Ok(go) = decode_go(bytes) else {
+        return end;
+    };
+    let Some(last) = frames.last() else {
+        return end;
+    };
+    let Some((module_index, image_address)) = modules.module_at(last.address) else {
+        return end;
+    };
+    let Some(location) = modules.module(module_index).image.symbolize(image_address) else {
+        return end;
+    };
+
+    let name = location
+        .name
+        .strip_suffix(".abi0")
+        .unwrap_or(&location.name);
+    let lead: [u64; 2] = match name {
+        "runtime.asmcgocall" | "runtime.systemstack" => [go.sp_ret, 0],
+        "runtime.mcall" => [go.sched_pc, 0],
+        "runtime.morestack" | "runtime.morestack_noctxt" => [go.sched_pc, go.sp_ret],
+        _ => return end,
+    };
+
+    let mut appended = 0_usize;
+    let mut last_module = last.module;
+    for pc in lead
+        .into_iter()
+        .chain(go.pcs.iter().copied())
+        .filter(|&pc| pc != 0)
+    {
+        if frames.len() >= limit {
+            return StackEnd::Truncated(Truncation::DepthLimit, None);
+        }
+        let address = VirtualAddress::new(pc.wrapping_sub(1));
+        let found = modules.module_at(address);
+        let module = found.map(|(index, _)| index);
+        let role = found.map_or(CodeRole::Ordinary, |(index, at)| {
+            modules.module(index).image.code_role(at)
+        });
+        frames.push(SampledFrame {
+            address,
+            module,
+            role,
+            frame_pointer: None,
+            cfa: None,
+        });
+        appended += 1;
+        last_module = module;
+        if role == CodeRole::Outermost {
+            return StackEnd::Complete;
+        }
+    }
+
+    if appended == 0 {
+        return end;
+    }
+
+    match go.end {
+        GoEnd::Complete => StackEnd::Complete,
+        GoEnd::Bounded => StackEnd::Truncated(Truncation::DepthLimit, None),
+        GoEnd::Unreadable => StackEnd::Truncated(Truncation::ChainEnded, last_module),
+    }
+}
+
+#[repr(C)]
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, FromBytes, IntoBytes, Immutable, KnownLayout,
 )]
@@ -366,6 +560,7 @@ struct RawShareConfig {
 type Bytes<const N: usize> = [u8; N];
 const LAYOUT_BYTES: usize = size_of::<RawPyLayout>();
 const V8_LAYOUT_BYTES: usize = size_of::<RawV8Layout>();
+const GO_LAYOUT_BYTES: usize = size_of::<RawGoLayout>();
 const THREAD_BYTES: usize = size_of::<RawPyThread>();
 const SHARE_BYTES: usize = size_of::<RawShareConfig>();
 
@@ -634,6 +829,27 @@ impl V8Layouts {
     }
 }
 
+pub struct GoLayouts(HashMap<MapData, u32, Bytes<GO_LAYOUT_BYTES>>);
+
+impl GoLayouts {
+    pub fn take(ebpf: &mut Ebpf) -> Result<Self, SamplerError> {
+        let map = ebpf
+            .take_map("GO_LAYOUTS")
+            .ok_or_else(|| load_error("the program has no GO_LAYOUTS map"))?;
+        Ok(Self(HashMap::try_from(map).map_err(load_error)?))
+    }
+
+    pub fn set(&mut self, tgid: u32, layout: &RawGoLayout) -> Result<(), SamplerError> {
+        let mut value = [0; GO_LAYOUT_BYTES];
+        value.copy_from_slice(layout.as_bytes());
+        self.0.insert(tgid, value, 0).map_err(load_error)
+    }
+
+    pub fn forget(&mut self, tgid: u32) {
+        let _ = self.0.remove(&tgid);
+    }
+}
+
 fn object(kernel: bool) -> Result<Ebpf, SamplerError> {
     let cpus = aya::util::nr_cpus().map_err(|(_, error)| load_error(error))?;
     EbpfLoader::new()
@@ -818,6 +1034,7 @@ pub struct Sampler {
     thin: Option<ThinMaps>,
     layouts: PythonLayouts,
     v8_layouts: V8Layouts,
+    go_layouts: GoLayouts,
     threads: HashMap<MapData, u32, Bytes<THREAD_BYTES>>,
     lost: PerCpuArray<MapData, u64>,
 
@@ -879,6 +1096,7 @@ impl Sampler {
 
         let layouts = PythonLayouts(HashMap::try_from(take("LAYOUTS")?).map_err(load_error)?);
         let v8_layouts = V8Layouts(HashMap::try_from(take("V8_LAYOUTS")?).map_err(load_error)?);
+        let go_layouts = GoLayouts(HashMap::try_from(take("GO_LAYOUTS")?).map_err(load_error)?);
         let threads = HashMap::try_from(take("THREADS")?).map_err(load_error)?;
         let lost = PerCpuArray::try_from(take("LOST")?).map_err(load_error)?;
         let thin = Some(ThinMaps::take(&mut ebpf)?);
@@ -891,6 +1109,7 @@ impl Sampler {
                 thin,
                 layouts,
                 v8_layouts,
+                go_layouts,
                 threads,
                 lost,
                 _outputs: outputs,
@@ -914,6 +1133,10 @@ impl Sampler {
 
     pub fn set_v8_layout(&mut self, tgid: u32, layout: &RawV8Layout) -> Result<(), SamplerError> {
         self.v8_layouts.set(tgid, layout)
+    }
+
+    pub fn set_go_layout(&mut self, tgid: u32, layout: &RawGoLayout) -> Result<(), SamplerError> {
+        self.go_layouts.set(tgid, layout)
     }
 
     pub fn set_threads(
@@ -943,6 +1166,7 @@ impl Sampler {
 
         self.layouts.forget(tgid);
         self.v8_layouts.forget(tgid);
+        self.go_layouts.forget(tgid);
     }
 
     pub fn lost(&self) -> Result<u64, SamplerError> {
@@ -1018,6 +1242,61 @@ mod tests {
             decode_v8(&javascript).is_ok(),
             "trailer changed the V8 record"
         );
+        let mut go = go_record(&[0x1000, 0x2000], 0);
+        go.extend_from_slice(
+            RawKernelSample {
+                syscall: 0,
+                abi: 0,
+                reserved: 0,
+            }
+            .as_bytes(),
+        );
+        assert_eq!(kernel_syscall(&go).and_then(SyscallId::name), Some("read"));
+        assert!(decode_go(&go).is_ok(), "trailer changed the Go record");
+    }
+
+    fn go_record(pcs: &[u64], end: u8) -> Vec<u8> {
+        let size = size_of::<RawGoStackRecord>() + size_of_val(pcs);
+        let header = RawGoStackRecord {
+            header: RawRecord {
+                kind: RECORD_GO_STACK,
+                size: u32::try_from(size).expect("small"),
+                tid: 12,
+                tgid: 10,
+            },
+            sched_pc: 0x0040_1000,
+            sp_ret: 0x0040_2000,
+            frames: u32::try_from(pcs.len()).expect("few"),
+            end,
+            pad: [0; 3],
+        };
+        let mut bytes = header.as_bytes().to_vec();
+        bytes.extend_from_slice(pcs.as_bytes());
+        bytes
+    }
+
+    #[test]
+    fn go_records_decode_their_frames_and_reject_disagreement() {
+        let pcs = [0x0040_3000_u64, 0x0040_4000];
+        let bytes = go_record(&pcs, 0);
+        let stack = decode_go(&bytes).expect("valid Go record");
+        assert_eq!(stack.sched_pc, 0x0040_1000);
+        assert_eq!(stack.sp_ret, 0x0040_2000);
+        assert_eq!(stack.end, GoEnd::Complete);
+        assert_eq!(stack.pcs, &pcs);
+
+        let empty = go_record(&[], 2);
+        let stack = decode_go(&empty).expect("empty Go record");
+        assert_eq!((stack.end, stack.pcs.len()), (GoEnd::Unreadable, 0));
+
+        assert_eq!(decode_go(&go_record(&pcs, 3)).err(), Some(Malformed));
+        assert_eq!(decode_go(&bytes[..bytes.len() - 4]).err(), Some(Malformed));
+        let mut lying = bytes.clone();
+        lying[32..36].copy_from_slice(&3_u32.to_le_bytes());
+        assert_eq!(decode_go(&lying).err(), Some(Malformed));
+        let mut other = bytes;
+        other[0..4].copy_from_slice(&RECORD_PY_STACK.to_le_bytes());
+        assert_eq!(decode_go(&other).err(), Some(Malformed));
     }
 
     #[test]
@@ -1146,6 +1425,19 @@ mod tests {
                 RawV8StackRecord,
                 "v8_stack_record",
                 [header, frames, end, isolate_read, pad, isolate]
+            ),
+            (
+                RawGoLayout,
+                "go_layout",
+                [
+                    g_m, g_stack_lo, g_stack_hi, sched_sp, sched_pc, sched_bp, m_g0, m_gsignal,
+                    m_curg, tls_place, tls_offset, tls_slot,
+                ]
+            ),
+            (
+                RawGoStackRecord,
+                "go_stack_record",
+                [header, sched_pc, sp_ret, frames, end, pad]
             ),
             (
                 RawShareConfig,

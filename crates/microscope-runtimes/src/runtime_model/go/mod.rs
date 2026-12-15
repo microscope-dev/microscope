@@ -11,6 +11,7 @@ mod types;
 use std::sync::{Arc, OnceLock};
 
 use layout::{GStatus, Goroutines, Labels, Layout, Missing, Threads};
+pub use layout::{StackLayout as GoStackLayout, stack_layout as go_stack_layout};
 
 use super::{
     CodeAddress, Crossing, DynamicValue, Partial, RuntimeException, RuntimeHook, RuntimeImage,

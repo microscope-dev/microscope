@@ -15,6 +15,7 @@ pub mod futures;
 mod go;
 mod node;
 mod python;
+pub use go::{GoStackLayout, go_stack_layout};
 pub use node::EarlyV8Naming;
 pub use node::SCRIPT_EXTENSIONS as JAVASCRIPT_EXTENSIONS;
 pub use node::inspector as inspector_protocol;

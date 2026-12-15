@@ -252,10 +252,13 @@ pub fn record_watched(
     let launched = perf::launch(command, &events, &launch, |pid, events| {
         register_perf_events(&mut processor, events, &options);
         pmu = perf::PmuCounters::open_opportunistic(pid, true, exclude_kernel, topdown);
+        let initial_go_layout = which(&program)
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .and_then(|path| processor.program_go_layout(&path));
         match Walker::beside(events, &mut processor, &options, &mut unwalked) {
             Ok(attached) => {
                 walker = attached.map(|mut attached| {
-                    attached.lay_out_before(&mut processor, pid, &program);
+                    attached.lay_out_before(&mut processor, pid, &program, initial_go_layout);
                     attached
                 });
             }
@@ -271,7 +274,13 @@ pub fn record_watched(
         // hook; starting it while the child is still held in `in_child` would sample and unwind
         // `microscope` itself before `execve`. Start it right after `executed.recv()` instead.
         if options.syscalls.engine != SyscallEngine::Proc {
-            syscalls = SyscallTrace::beside(Traced::Held(pid), &options, stack_bytes, watched)?;
+            syscalls = SyscallTrace::beside(
+                Traced::Held(pid),
+                &options,
+                stack_bytes,
+                watched,
+                initial_go_layout,
+            )?;
         }
 
         Ok(())
@@ -310,7 +319,7 @@ pub fn record_watched(
         let Ok(()) = gate.open() else { return };
         let started: Vec<u32> = executed.recv().is_ok().then_some(pid).into_iter().collect();
         if options.syscalls.engine == SyscallEngine::Proc && !started.is_empty() {
-            match SyscallTrace::beside(Traced::Running(pid), options, stack_bytes, watched) {
+            match SyscallTrace::beside(Traced::Running(pid), options, stack_bytes, watched, None) {
                 Ok(started_trace) => syscalls = started_trace,
                 Err(error) => {
                     proc_syscalls_err = Some(error);
@@ -419,7 +428,7 @@ pub fn record_attached(
     let options = &options;
     let mut thin = thinned(walker.as_mut(), &events, options);
 
-    let syscalls = SyscallTrace::beside(Traced::Running(pid), options, stack_bytes, watched)
+    let syscalls = SyscallTrace::beside(Traced::Running(pid), options, stack_bytes, watched, None)
         .map_err(RecordError::Syscalls)?;
     let now = monotonic();
     for process in std::iter::once(pid).chain(perf::descendants(pid)) {
@@ -572,6 +581,7 @@ fn record_attached_many_mode(
         options,
         stack_bytes,
         watched,
+        None,
     )
     .map_err(RecordError::Syscalls)?;
     let now = monotonic();
@@ -802,16 +812,26 @@ impl Walker {
         }
     }
 
-    /// Pushes the `V8` struct layout to BPF before the launched process runs so
-    /// samples taken before the first `mmap` drain can still be walked.
-    fn lay_out_before(&mut self, processor: &mut record::Processor, pid: u32, program: &Path) {
-        let Some(path) = which(program).and_then(|path| std::fs::canonicalize(path).ok()) else {
+    /// Pushes the `V8` or `Go` struct layout to BPF before the launched process
+    /// runs so samples taken before the first `mmap` drain can still be walked.
+    fn lay_out_before(
+        &mut self,
+        processor: &mut record::Processor,
+        pid: u32,
+        program: &Path,
+        go_layout: Option<crate::backend::bpf::sampler::RawGoLayout>,
+    ) {
+        let result = if let Some(path) =
+            which(program).and_then(|path| std::fs::canonicalize(path).ok())
+            && let Some(layout) = processor.program_v8_layout(&path)
+        {
+            self.sampler.set_v8_layout(pid, &layout)
+        } else if let Some(layout) = go_layout {
+            self.sampler.set_go_layout(pid, &layout)
+        } else {
             return;
         };
-        let Some(layout) = processor.program_v8_layout(&path) else {
-            return;
-        };
-        match self.sampler.set_v8_layout(pid, &layout) {
+        match result {
             Ok(()) => {}
             #[cfg_attr(
                 not(debug_assertions),
@@ -826,6 +846,7 @@ impl Walker {
             match layout {
                 Layout::Python(layout) => self.sampler.set_layout(walked.pid, &layout),
                 Layout::V8(layout) => self.sampler.set_v8_layout(walked.pid, &layout),
+                Layout::Go(layout) => self.sampler.set_go_layout(walked.pid, &layout),
             }
             .map_err(|error| error.to_string())
         });

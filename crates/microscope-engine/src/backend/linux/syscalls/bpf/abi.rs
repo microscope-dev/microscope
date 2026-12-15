@@ -19,6 +19,7 @@ pub(super) const RECORD_STACK: u32 = 8;
 pub(super) const RECORD_PY_STACK: u32 = 9;
 pub(super) const RECORD_V8_STACK: u32 = 10;
 pub(super) const RECORD_HANDOFF: u32 = 11;
+pub(super) const RECORD_GO_STACK: u32 = 12;
 
 const MAKES_RESULT: u8 = 1;
 const MAKES_PAIR: u8 = 2;
@@ -115,6 +116,8 @@ pub struct BpfOptions {
     pub streamed_per_second: Option<u32>,
 
     pub max_ring_bytes: Option<u32>,
+
+    pub initial_go_layout: Option<crate::backend::linux::bpf::sampler::RawGoLayout>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
