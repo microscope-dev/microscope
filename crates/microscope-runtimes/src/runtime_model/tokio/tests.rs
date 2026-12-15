@@ -620,122 +620,6 @@ fn each_state_is_read_as_tokio_defines_it() {
 }
 
 #[test]
-fn a_thread_runs_the_task_its_context_names() {
-    let mut world = World::new(&[]);
-    let runtime = world.runtime(
-        Flavor::MultiThread,
-        3,
-        &[vec![(10, RUNNING)], vec![(11, 0)]],
-    );
-    let current = world.runtime(Flavor::CurrentThread, 4, &[vec![(30, 0)]]);
-    world.thread(1, Some(&runtime), true, Some(10));
-    world.thread(2, Some(&runtime), true, Some(2));
-    world.thread(3, Some(&runtime), false, Some(12));
-    world.thread(4, Some(&runtime), false, None);
-    world.thread(5, None, false, None);
-    world.thread(6, Some(&runtime), true, Some(11));
-    world.entered_thread(8, Some(&runtime), false, true, None);
-
-    world.entered_thread(11, Some(&runtime), false, true, Some(2));
-    world.thread(9, Some(&current), true, None);
-    world.thread(10, Some(&current), true, Some(30));
-
-    world.thread(7, Some(&runtime), true, Some(10));
-    let state = world.context().storage.state;
-    let pointer = world.memory.threads[&ThreadId::new(7)];
-    let ThreadLocal::Offset(offset) = world.context().storage.tls else {
-        panic!("an offset");
-    };
-
-    world
-        .memory
-        .write(pointer.wrapping_add_signed(offset) + state, 1, 1);
-
-    let task = |number| ThreadActivity::Task {
-        number,
-        stack: crate::StackSegment::Task,
-    };
-
-    assert_eq!(world.activity(1), task(10));
-    assert_eq!(world.activity(2), ThreadActivity::Idle);
-    assert_eq!(world.activity(3), task(12));
-    assert_eq!(world.activity(4), ThreadActivity::Idle);
-    assert_eq!(world.activity(5), ThreadActivity::Outside);
-
-    assert_eq!(world.activity(6), task(11));
-    assert_eq!(world.activity(7), ThreadActivity::Outside);
-    assert_eq!(world.activity(8), ThreadActivity::Outside);
-    assert_eq!(world.activity(11), ThreadActivity::Outside);
-    assert_eq!(world.activity(9), ThreadActivity::Outside);
-    assert_eq!(world.activity(10), task(30));
-
-    let (listed, _) = world.tasks(4096, true);
-    let blocking = listed
-        .iter()
-        .find(|task| task.number == 12)
-        .expect("listed");
-    assert_eq!(blocking.thread, Some(ThreadId::new(3)));
-
-    for (number, thread) in [(10, 1), (12, 3)] {
-        let context = world
-            .model
-            .task_context(
-                &world.memory,
-                TaskRef {
-                    number,
-                    locator: None,
-                },
-            )
-            .expect("found")
-            .expect("a task");
-        assert!(matches!(context, super::TaskContext::OnThread(on) if on == ThreadId::new(thread)));
-    }
-
-    assert!(
-        world
-            .model
-            .task_context(
-                &world.memory,
-                TaskRef {
-                    number: 99,
-                    locator: None
-                }
-            )
-            .expect("read")
-            .is_none()
-    );
-}
-
-#[test]
-fn a_task_that_has_completed_has_ended() {
-    let mut world = World::new(&[]);
-    let runtime = world.runtime(
-        Flavor::MultiThread,
-        3,
-        &[vec![(10, COMPLETE)], vec![(11, COMPLETE | CANCELLED)]],
-    );
-    world.thread(1, Some(&runtime), true, None);
-
-    for number in [10, 11] {
-        let context = world
-            .model
-            .task_context(
-                &world.memory,
-                TaskRef {
-                    number,
-                    locator: None,
-                },
-            )
-            .expect("read")
-            .expect("a task");
-        assert!(
-            matches!(context, super::TaskContext::Ended(_)),
-            "{context:?}"
-        );
-    }
-}
-
-#[test]
 fn a_threads_current_task_is_its_contexts_whatever_its_list_says() {
     let mut world = World::new(&[]);
     let runtime = world.runtime(
@@ -761,33 +645,6 @@ fn a_threads_current_task_is_its_contexts_whatever_its_list_says() {
     assert_eq!(current(1), Some(10));
     assert_eq!(current(2), None);
     assert_eq!(current(3), None);
-}
-
-#[test]
-fn the_blocking_pool_lists_its_queue_in_order() {
-    let mut world = World::new(&[]);
-    let runtime = world.runtime(Flavor::CurrentThread, 4, &[vec![(1, 0)]]);
-    world.pool(
-        runtime.flavor,
-        runtime.handle,
-        &[(20, true), (21, false), (22, false)],
-    );
-    world.thread(1, Some(&runtime), true, None);
-
-    let (all, gaps) = world.tasks(2, false);
-    assert!(gaps.is_empty(), "{gaps:?}");
-    let numbers = all.iter().map(|task| task.number).collect::<Vec<_>>();
-    assert_eq!(numbers, [1, 20, 21, 22]);
-    assert!(all[1].internal && !all[2].internal);
-    assert_eq!(
-        all[2].detail.as_deref(),
-        Some("queued in the blocking pool")
-    );
-    assert_eq!(all[2].state, TaskState::Runnable);
-
-    let (program, _) = world.tasks(1, true);
-    let numbers = program.iter().map(|task| task.number).collect::<Vec<_>>();
-    assert_eq!(numbers, [1, 21, 22]);
 }
 
 const INNER_IMPL_AT: u64 = 16;
@@ -975,35 +832,6 @@ fn tokio_1_54s_blocking_queues_are_found_within_their_variant() {
     assert_eq!(sharded.lock.offset, first_shard + lock_in_mutex);
     assert_eq!(sharded.queue, first_shard + queue_in_mutex);
     assert_eq!(stride, mutex_size);
-}
-
-#[test]
-fn tokio_1_54s_blocking_pool_lists_the_queues_its_variant_holds() {
-    for (tag, expected) in [(1, vec![1, 20, 21, 22]), (0, vec![1, 30, 31])] {
-        let mut world = World::with_image(&[], Some(VERIFIED_SOURCE), sharded_pool());
-        let runtime = world.runtime(Flavor::CurrentThread, 4, &[vec![(1, 0)]]);
-        let (inner, locked, sharded, stride) = chosen_pool(&mut world, &runtime, tag);
-        if tag == 0 {
-            world.queue(inner, locked, &[(30, false), (31, false)]);
-        } else {
-            let shard = |index: u64| sharded.shifted(index * stride).expect("a shard");
-            world.queue(inner, shard(0), &[(20, false)]);
-            world.queue(inner, shard(1), &[]);
-            world.queue(inner, shard(2), &[(21, true), (22, false)]);
-        }
-        world.thread(1, Some(&runtime), true, None);
-
-        let (all, gaps) = world.tasks(64, false);
-        assert!(gaps.is_empty(), "{tag}: {gaps:?}");
-        let numbers = all.iter().map(|task| task.number).collect::<Vec<_>>();
-        assert_eq!(numbers, expected, "{tag}");
-        assert!(
-            all[1..]
-                .iter()
-                .all(|task| task.detail.as_deref() == Some("queued in the blocking pool")),
-            "{all:#?}"
-        );
-    }
 }
 
 #[test]

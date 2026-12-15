@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, time::Duration};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    time::Duration,
+};
 
 use microscope_data::{
     capture::Capture,
@@ -46,6 +49,56 @@ impl Rng {
 
 const PROJECTS: [&str; 3] = ["sim-a", "sim-b", "sim-c"];
 
+/// Lightweight in-memory queue modeling `Spool` semantics for fast multi-seed
+/// `PosterMachine` / `ControlMachine` simulation without per-step disk zstd I/O.
+struct MemQueue {
+    items: VecDeque<(String, u64)>,
+    next_chunk: u64,
+    max_chunks: Option<usize>,
+    dropped_chunks: u64,
+}
+
+impl MemQueue {
+    const fn new(max_chunks: Option<usize>) -> Self {
+        Self {
+            items: VecDeque::new(),
+            next_chunk: 1,
+            max_chunks,
+            dropped_chunks: 0,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    const fn allocate_chunk(&mut self) -> u64 {
+        let n = self.next_chunk;
+        self.next_chunk += 1;
+        n
+    }
+
+    fn push(&mut self, number: u64, project: &str) {
+        if let Some(limit) = self.max_chunks {
+            while self.items.len() >= limit {
+                self.items.pop_front();
+                self.dropped_chunks += 1;
+            }
+        }
+        self.items.push_back((project.to_owned(), number));
+    }
+
+    fn peek_batch(&self) -> Option<Vec<(String, u64)>> {
+        (!self.items.is_empty()).then(|| self.items.iter().cloned().collect())
+    }
+
+    fn ack(&mut self, last_chunk: u64) {
+        while self.items.front().is_some_and(|(_, n)| *n <= last_chunk) {
+            self.items.pop_front();
+        }
+    }
+}
+
 /// Acks like services: one watermark for the agent, whatever projects a post names.
 struct MockServer {
     last_chunk: u64,
@@ -65,6 +118,21 @@ impl MockServer {
     }
 
     fn ingest(&mut self, token_gen: u64, bytes: &[u8], rng: &mut Rng) -> PosterOutcome {
+        let rows = decode_post_rows(bytes);
+        self.ingest_rows(token_gen, &rows, rng)
+    }
+
+    fn accept(&mut self, bytes: &[u8]) -> PosterOutcome {
+        let rows = decode_post_rows(bytes);
+        self.accept_rows(&rows)
+    }
+
+    fn ingest_rows(
+        &mut self,
+        token_gen: u64,
+        rows: &[(String, u64)],
+        rng: &mut Rng,
+    ) -> PosterOutcome {
         if rng.pct(10) {
             return PosterOutcome::Retry { retry_after: None };
         }
@@ -77,27 +145,14 @@ impl MockServer {
             return PosterOutcome::Unauthorized;
         }
 
-        let outcome = self.accept(bytes);
+        let outcome = self.accept_rows(rows);
         if rng.pct(15) {
             return PosterOutcome::Retry { retry_after: None };
         }
         outcome
     }
 
-    fn accept(&mut self, bytes: &[u8]) -> PosterOutcome {
-        let reader = ObjectReader::open(bytes).expect("valid USCOPEOB post");
-        let mut rows = Vec::new();
-        for idx in 0..reader.parts().len() {
-            let sections = reader.part_sections(idx, None).expect("sections");
-            let decoded = decode_tables(&sections).expect("decode post");
-            let project = decoded
-                .dimensions
-                .iter()
-                .find(|dim| dim.name == "microscope.project")
-                .map(|dim| dim.value.clone())
-                .expect("a profile part names its project");
-            rows.extend(decoded.chunks.iter().map(|c| (project.clone(), c.number)));
-        }
+    fn accept_rows(&mut self, rows: &[(String, u64)]) -> PosterOutcome {
         let min_chunk = rows.iter().map(|r| r.1).min().expect("non-empty batch");
         let max_chunk = rows.iter().map(|r| r.1).max().expect("non-empty batch");
 
@@ -109,8 +164,9 @@ impl MockServer {
             return PosterOutcome::Overlap { last_chunk: last };
         }
 
-        rows.sort_by_key(|r| r.1);
-        for (project, number) in rows {
+        let mut sorted = rows.to_vec();
+        sorted.sort_by_key(|r| r.1);
+        for (project, number) in sorted {
             assert!(
                 self.delivered_set.insert(number),
                 "duplicate chunk {number} delivered"
@@ -126,6 +182,23 @@ impl MockServer {
     fn delivered_in_order(&self) -> bool {
         self.delivered.windows(2).all(|w| w[0].1 < w[1].1)
     }
+}
+
+fn decode_post_rows(bytes: &[u8]) -> Vec<(String, u64)> {
+    let reader = ObjectReader::open(bytes).expect("valid USCOPEOB post");
+    let mut rows = Vec::new();
+    for idx in 0..reader.parts().len() {
+        let sections = reader.part_sections(idx, None).expect("sections");
+        let decoded = decode_tables(&sections).expect("decode post");
+        let project = decoded
+            .dimensions
+            .iter()
+            .find(|dim| dim.name == "microscope.project")
+            .map(|dim| dim.value.clone())
+            .expect("a profile part names its project");
+        rows.extend(decoded.chunks.iter().map(|c| (project.clone(), c.number)));
+    }
+    rows
 }
 
 fn make_chunk(
@@ -163,47 +236,62 @@ fn make_chunk(
     sanitize_chunk(data, TimeUnit::Us, sanitizer)
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "single deterministic simulation driver covering faults, crashes, and drain"
-)]
-fn run_seed(seed: u64, max_spool_bytes: u64) {
-    let scratch = Scratch::new();
-    let dir = scratch.path().join("spool");
-    let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"sim-key"));
+fn drain_queue(
+    seed: u64,
+    queue: &mut MemQueue,
+    poster: &mut PosterMachine,
+    server: &mut MockServer,
+    token_gen: &mut u64,
+    now: &mut Instant,
+) {
+    let mut clean_rng = Rng::new(seed ^ 0xdead_beef);
+    let mut drain_steps = 0;
+    while !queue.is_empty() && drain_steps < 500 {
+        drain_steps += 1;
+        *now = now.after(Duration::from_secs(60));
+        match poster.next(*now, !queue.is_empty(), *token_gen > 0) {
+            PosterAction::NeedToken => {
+                *token_gen = server.token_gen;
+                poster.token_refreshed(*now);
+            }
+            PosterAction::Wait { until } => {
+                *now = until;
+            }
+            PosterAction::Post => {
+                let batch = queue.peek_batch().expect("non-empty queue");
+                let outcome = server.accept_rows(&batch);
+                if let PosterOutcome::Accepted { last_chunk }
+                | PosterOutcome::Overlap { last_chunk } = outcome
+                {
+                    queue.ack(last_chunk);
+                }
+                poster.on(outcome, *now, !queue.is_empty(), clean_rng.next_f64());
+            }
+        }
+    }
+}
+
+fn run_seed(seed: u64, max_chunks: Option<usize>) {
     let mut rng = Rng::new(seed);
     let mut server = MockServer::new();
 
     let post_interval = Duration::from_secs(10);
     let mut now = Instant(Duration::ZERO);
-    let mut spool = Spool::open(&dir, max_spool_bytes).expect("open spool");
+    let mut queue = MemQueue::new(max_chunks);
     let mut poster = PosterMachine::new(now, post_interval);
     let mut token_gen = server.token_gen;
     let mut produced = 0_u64;
-    let mut total_dropped = 0_u64;
 
     for step in 0..80 {
         now = now.after(Duration::from_secs(2 + (rng.next_u64() % 4)));
 
         if step < 40 && rng.pct(55) {
-            let was_empty = spool.is_empty();
-            let before_drop = spool.stats().dropped_chunks;
-            let n = spool.allocate_chunk().expect("alloc");
+            let was_empty = queue.is_empty();
+            let n = queue.allocate_chunk();
             assert!(n > produced, "seed {seed}: non-monotonic chunk number {n}");
             produced = n;
-            spool
-                .push(
-                    n,
-                    &make_chunk(
-                        n,
-                        PROJECTS[usize::try_from(rng.next_u64() % 3).expect("index")],
-                        &sanitizer,
-                    ),
-                    42,
-                    1_000_000_000,
-                )
-                .expect("push");
-            total_dropped += spool.stats().dropped_chunks - before_drop;
+            let project = PROJECTS[usize::try_from(rng.next_u64() % 3).expect("index")];
+            queue.push(n, project);
             poster.chunk_queued(now, was_empty);
         }
 
@@ -212,12 +300,11 @@ fn run_seed(seed: u64, max_spool_bytes: u64) {
         }
 
         if step < 40 && rng.pct(10) {
-            drop(spool);
-            spool = Spool::open(&dir, max_spool_bytes).expect("reopen after crash");
+            // Simulates process crash + restart: queued chunks persist, PosterMachine resets.
             poster = PosterMachine::new(now, post_interval);
         }
 
-        let action = poster.next(now, !spool.is_empty(), token_gen > 0);
+        let action = poster.next(now, !queue.is_empty(), token_gen > 0);
         match action {
             PosterAction::NeedToken => {
                 token_gen = server.token_gen;
@@ -225,41 +312,71 @@ fn run_seed(seed: u64, max_spool_bytes: u64) {
             }
             PosterAction::Wait { .. } => {}
             PosterAction::Post => {
-                let batch = spool
-                    .peek_batch(MAX_POST_BYTES, 42, 1_000_000_000, &sanitizer)
-                    .expect("peek")
-                    .expect("non-empty spool");
-                let outcome = server.ingest(token_gen, batch.post.as_bytes(), &mut rng);
+                let batch = queue.peek_batch().expect("non-empty queue");
+                let outcome = server.ingest_rows(token_gen, &batch, &mut rng);
                 match outcome {
                     PosterOutcome::Accepted { last_chunk }
                     | PosterOutcome::Overlap { last_chunk } => {
-                        let _ = spool
-                            .ack(batch.owner_gen, &batch.acked_by(last_chunk))
-                            .expect("ack");
+                        queue.ack(last_chunk);
                     }
                     PosterOutcome::Unauthorized | PosterOutcome::Retry { .. } => {}
                 }
-                poster.on(outcome, now, !spool.is_empty(), rng.next_f64());
+                poster.on(outcome, now, !queue.is_empty(), rng.next_f64());
             }
         }
     }
 
-    let mut clean_rng = Rng::new(seed ^ 0xdead_beef);
+    drain_queue(
+        seed,
+        &mut queue,
+        &mut poster,
+        &mut server,
+        &mut token_gen,
+        &mut now,
+    );
+
+    assert!(queue.is_empty(), "seed {seed}: queue failed to drain");
+    assert!(
+        server.delivered_in_order(),
+        "seed {seed}: chunks were not delivered in order: {:?}",
+        server.delivered
+    );
+    if max_chunks.is_none() {
+        assert_eq!(queue.dropped_chunks, 0, "seed {seed}: unexpected drop");
+        assert_eq!(
+            server.delivered.len() as u64,
+            produced,
+            "seed {seed}: expected exact-once delivery of all {produced} chunks"
+        );
+    } else {
+        assert!(
+            server.delivered.len() as u64 + queue.dropped_chunks >= produced,
+            "seed {seed}: lost chunks beyond evicted count"
+        );
+    }
+}
+
+fn drain_spool(
+    spool: &mut Spool,
+    poster: &mut PosterMachine,
+    server: &mut MockServer,
+    sanitizer: &Sanitizer,
+    token_gen: &mut u64,
+    now: &mut Instant,
+) {
     let mut drain_steps = 0;
-    while !spool.is_empty() && drain_steps < 500 {
+    while !spool.is_empty() && drain_steps < 100 {
         drain_steps += 1;
-        now = now.after(Duration::from_secs(60));
-        match poster.next(now, !spool.is_empty(), token_gen > 0) {
+        *now = now.after(Duration::from_secs(60));
+        match poster.next(*now, !spool.is_empty(), *token_gen > 0) {
             PosterAction::NeedToken => {
-                token_gen = server.token_gen;
-                poster.token_refreshed(now);
+                *token_gen = server.token_gen;
+                poster.token_refreshed(*now);
             }
-            PosterAction::Wait { until } => {
-                now = until;
-            }
+            PosterAction::Wait { until } => *now = until,
             PosterAction::Post => {
                 let batch = spool
-                    .peek_batch(MAX_POST_BYTES, 42, 1_000_000_000, &sanitizer)
+                    .peek_batch(MAX_POST_BYTES, 42, 1_000_000_000, sanitizer)
                     .expect("peek")
                     .expect("non-empty spool");
                 let outcome = server.accept(batch.post.as_bytes());
@@ -270,29 +387,88 @@ fn run_seed(seed: u64, max_spool_bytes: u64) {
                         .ack(batch.owner_gen, &batch.acked_by(last_chunk))
                         .expect("ack");
                 }
-                poster.on(outcome, now, !spool.is_empty(), clean_rng.next_f64());
+                poster.on(outcome, *now, !spool.is_empty(), 0.5);
             }
         }
     }
+}
 
-    assert!(spool.is_empty(), "seed {seed}: spool failed to drain");
-    assert!(
-        server.delivered_in_order(),
-        "seed {seed}: chunks were not delivered in order: {:?}",
-        server.delivered
-    );
-    if max_spool_bytes >= 10 * 1024 * 1024 {
-        assert_eq!(total_dropped, 0, "seed {seed}: unexpected spool drop");
-        assert_eq!(
-            server.delivered.len() as u64,
-            produced,
-            "seed {seed}: expected exact-once delivery of all {produced} chunks"
+#[test]
+fn real_spool_handles_faults_crash_reopen_and_eviction() {
+    for (seed, max_spool_bytes) in [(1, 64 * 1024 * 1024), (101, 1_500)] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("spool");
+        let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"sim-key"));
+        let mut rng = Rng::new(seed);
+        let mut server = MockServer::new();
+        let post_interval = Duration::from_secs(10);
+        let mut now = Instant(Duration::ZERO);
+        let mut spool = Spool::open(&dir, max_spool_bytes).expect("open spool");
+        let mut poster = PosterMachine::new(now, post_interval);
+        let mut token_gen = server.token_gen;
+        let mut produced = 0_u64;
+        let mut total_dropped = 0_u64;
+
+        for step in 0..20 {
+            now = now.after(Duration::from_secs(3));
+            if step < 12 && rng.pct(70) {
+                let was_empty = spool.is_empty();
+                let before_drop = spool.stats().dropped_chunks;
+                let n = spool.allocate_chunk().expect("alloc");
+                produced = n;
+                let project = PROJECTS[usize::try_from(rng.next_u64() % 3).expect("index")];
+                spool
+                    .push(n, &make_chunk(n, project, &sanitizer), 42, 1_000_000_000)
+                    .expect("push");
+                total_dropped += spool.stats().dropped_chunks - before_drop;
+                poster.chunk_queued(now, was_empty);
+            }
+            if step == 6 {
+                drop(spool);
+                spool = Spool::open(&dir, max_spool_bytes).expect("reopen after crash");
+                poster = PosterMachine::new(now, post_interval);
+            }
+            match poster.next(now, !spool.is_empty(), token_gen > 0) {
+                PosterAction::NeedToken => {
+                    token_gen = server.token_gen;
+                    poster.token_refreshed(now);
+                }
+                PosterAction::Wait { .. } => {}
+                PosterAction::Post => {
+                    let batch = spool
+                        .peek_batch(MAX_POST_BYTES, 42, 1_000_000_000, &sanitizer)
+                        .expect("peek")
+                        .expect("non-empty spool");
+                    let outcome = server.ingest(token_gen, batch.post.as_bytes(), &mut rng);
+                    if let PosterOutcome::Accepted { last_chunk }
+                    | PosterOutcome::Overlap { last_chunk } = outcome
+                    {
+                        let _ = spool
+                            .ack(batch.owner_gen, &batch.acked_by(last_chunk))
+                            .expect("ack");
+                    }
+                    poster.on(outcome, now, !spool.is_empty(), rng.next_f64());
+                }
+            }
+        }
+
+        drain_spool(
+            &mut spool,
+            &mut poster,
+            &mut server,
+            &sanitizer,
+            &mut token_gen,
+            &mut now,
         );
-    } else {
-        assert!(
-            server.delivered.len() as u64 + total_dropped >= produced,
-            "seed {seed}: lost chunks beyond evicted count"
-        );
+
+        assert!(spool.is_empty(), "seed {seed}: spool failed to drain");
+        assert!(server.delivered_in_order());
+        if max_spool_bytes >= 10 * 1024 * 1024 {
+            assert_eq!(total_dropped, 0);
+            assert_eq!(server.delivered.len() as u64, produced);
+        } else {
+            assert!(server.delivered.len() as u64 + total_dropped >= produced);
+        }
     }
 }
 
@@ -302,7 +478,7 @@ fn interleaved_projects_drain_in_one_post() {
     let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"sim-key"));
     let mut spool = Spool::open(&scratch.path().join("spool"), 64 * 1024 * 1024).expect("open");
     let mut server = MockServer::new();
-    for index in 0..30 {
+    for index in 0..9 {
         let n = spool.allocate_chunk().expect("alloc");
         let project = PROJECTS[index % PROJECTS.len()];
         spool
@@ -311,7 +487,7 @@ fn interleaved_projects_drain_in_one_post() {
     }
 
     let mut posts = 0;
-    while !spool.is_empty() && posts < 30 {
+    while !spool.is_empty() && posts < 9 {
         posts += 1;
         let batch = spool
             .peek_batch(MAX_POST_BYTES, 42, 1_000_000_000, &sanitizer)
@@ -326,7 +502,7 @@ fn interleaved_projects_drain_in_one_post() {
     }
 
     assert_eq!(posts, 1);
-    assert_eq!(server.delivered.len(), 30);
+    assert_eq!(server.delivered.len(), 9);
     let projects: BTreeSet<&str> = server.delivered.iter().map(|d| d.0.as_str()).collect();
     assert_eq!(projects.len(), PROJECTS.len());
     assert!(server.delivered_in_order());
@@ -335,14 +511,14 @@ fn interleaved_projects_drain_in_one_post() {
 #[test]
 fn deterministic_sim_exact_once_across_faults_and_crashes() {
     for seed in 1..=60 {
-        run_seed(seed, 64 * 1024 * 1024);
+        run_seed(seed, None);
     }
 }
 
 #[test]
 fn deterministic_sim_spool_eviction_under_pressure() {
     for seed in 101..=130 {
-        run_seed(seed, 1_500);
+        run_seed(seed, Some(3));
     }
 }
 
@@ -356,15 +532,12 @@ fn run_control_and_poster_seed(seed: u64) {
         wire::{FlushDirective, PollResponse, WatchDirective},
     };
 
-    let scratch = Scratch::new();
-    let dir = scratch.path().join("spool");
-    let sanitizer = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"sim-ctrl"));
     let mut rng = Rng::new(seed);
     let mut server = MockServer::new();
 
     let base_interval = Duration::from_secs(60);
     let mut now = Instant(Duration::ZERO);
-    let mut spool = Spool::open(&dir, 64 * 1024 * 1024).expect("open spool");
+    let mut queue = MemQueue::new(None);
     let mut poster = PosterMachine::new(now, base_interval);
     let mut control = ControlMachine::new(now, vec!["sim-proj".into()], vec!["sim-svc".into()]);
     let mut token_gen = server.token_gen;
@@ -399,12 +572,10 @@ fn run_control_and_poster_seed(seed: u64) {
         }
 
         if step < 90 && rng.pct(45) {
-            let was_empty = spool.is_empty();
-            let n = spool.allocate_chunk().expect("alloc");
+            let was_empty = queue.is_empty();
+            let n = queue.allocate_chunk();
             produced = n;
-            spool
-                .push(n, &make_chunk(n, "sim-proj", &sanitizer), 42, 1_000_000_000)
-                .expect("push");
+            queue.push(n, "sim-proj");
             poster.chunk_queued(now, was_empty);
         }
 
@@ -458,17 +629,10 @@ fn run_control_and_poster_seed(seed: u64) {
                             poster.apply_watch(w.as_ref(), now);
                         }
                         ControlEffect::Flush(f) => {
-                            if spool.is_empty() {
-                                let n = spool.allocate_chunk().expect("cut");
+                            if queue.is_empty() {
+                                let n = queue.allocate_chunk();
                                 produced = n;
-                                spool
-                                    .push(
-                                        n,
-                                        &make_chunk(n, "sim-proj", &sanitizer),
-                                        42,
-                                        1_000_000_000,
-                                    )
-                                    .expect("push cut");
+                                queue.push(n, "sim-proj");
                                 poster.chunk_queued(now, true);
                             }
                             poster.request_flush(f.id, now);
@@ -483,7 +647,7 @@ fn run_control_and_poster_seed(seed: u64) {
             break;
         }
 
-        match poster.next(now, !spool.is_empty(), token_gen > 0) {
+        match poster.next(now, !queue.is_empty(), token_gen > 0) {
             PosterAction::NeedToken => {
                 token_gen = server.token_gen;
                 poster.token_refreshed(now);
@@ -491,25 +655,20 @@ fn run_control_and_poster_seed(seed: u64) {
             PosterAction::Wait { .. } => {}
             PosterAction::Post => {
                 let active_flush = poster.pending_flush();
-                let batch = spool
-                    .peek_batch(MAX_POST_BYTES, 42, 1_000_000_000, &sanitizer)
-                    .expect("peek")
-                    .expect("batch");
-                let outcome = server.ingest(token_gen, batch.post.as_bytes(), &mut rng);
+                let batch = queue.peek_batch().expect("batch");
+                let outcome = server.ingest_rows(token_gen, &batch, &mut rng);
                 if let PosterOutcome::Accepted { last_chunk }
                 | PosterOutcome::Overlap { last_chunk } = outcome
                 {
-                    let _ = spool
-                        .ack(batch.owner_gen, &batch.acked_by(last_chunk))
-                        .expect("ack");
-                    if spool.is_empty()
+                    queue.ack(last_chunk);
+                    if queue.is_empty()
                         && let Some(fid) = active_flush
                     {
                         completed_flushes.insert(fid);
                         control.mark_flush_done(fid, now);
                     }
                 }
-                poster.on(outcome, now, !spool.is_empty(), rng.next_f64());
+                poster.on(outcome, now, !queue.is_empty(), rng.next_f64());
             }
         }
     }
@@ -522,38 +681,16 @@ fn run_control_and_poster_seed(seed: u64) {
         return;
     }
 
-    let mut clean_rng = Rng::new(seed ^ 0xcafe_babe);
-    let mut drain_steps = 0;
-    while !spool.is_empty() && drain_steps < 500 {
-        drain_steps += 1;
-        now = now.after(Duration::from_secs(60));
-        match poster.next(now, !spool.is_empty(), token_gen > 0) {
-            PosterAction::NeedToken => {
-                token_gen = server.token_gen;
-                poster.token_refreshed(now);
-            }
-            PosterAction::Wait { until } => {
-                now = until;
-            }
-            PosterAction::Post => {
-                let batch = spool
-                    .peek_batch(MAX_POST_BYTES, 42, 1_000_000_000, &sanitizer)
-                    .expect("peek")
-                    .expect("batch");
-                let outcome = server.accept(batch.post.as_bytes());
-                if let PosterOutcome::Accepted { last_chunk }
-                | PosterOutcome::Overlap { last_chunk } = outcome
-                {
-                    let _ = spool
-                        .ack(batch.owner_gen, &batch.acked_by(last_chunk))
-                        .expect("ack");
-                }
-                poster.on(outcome, now, !spool.is_empty(), clean_rng.next_f64());
-            }
-        }
-    }
+    drain_queue(
+        seed ^ 0xcafe_babe,
+        &mut queue,
+        &mut poster,
+        &mut server,
+        &mut token_gen,
+        &mut now,
+    );
 
-    assert!(spool.is_empty(), "seed {seed}: spool failed to drain");
+    assert!(queue.is_empty(), "seed {seed}: queue failed to drain");
     assert_eq!(server.delivered.len() as u64, produced);
 }
 

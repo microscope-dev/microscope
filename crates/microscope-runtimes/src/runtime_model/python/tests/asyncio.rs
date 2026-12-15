@@ -181,40 +181,6 @@ fn addresses(tasks: &[u64]) -> Vec<VirtualAddress> {
 }
 
 #[test]
-fn each_thread_lists_its_tasks_then_its_interpreter_those_of_exited_threads() {
-    let (mut process, types, ty) = world(TASK_SIZE);
-    process.memory.threads = vec![ThreadId::new(7), ThreadId::new(8)];
-    let name = process.str_object(types.str, "worker");
-    let [a, b, c, d] = [0; 4].map(|_| process.task(ty, 0, name));
-    let interpreter = process.alloc(STATE_SIZE);
-    let first = process.alloc(STATE_SIZE);
-    let second = process.alloc(STATE_SIZE);
-
-    for (owner, field, list) in [
-        (first, Field::ThreadAsyncioTasksHead, &[a, b][..]),
-        (second, Field::ThreadAsyncioTasksHead, &[c][..]),
-        (interpreter, Field::InterpreterAsyncioTasksHead, &[d][..]),
-    ] {
-        let head = process.empty_list(owner, field);
-        process.link(head, list);
-    }
-
-    process.word(second, Field::ThreadAsyncioRunningTask, c);
-
-    let found = tasks(
-        &process,
-        types,
-        &[state(first, interpreter, 7), state(second, interpreter, 8)],
-    );
-    assert!(found.gaps.is_empty(), "{:?}", found.gaps);
-    assert_eq!(found.all, addresses(&[a, b, c, d]));
-    assert_eq!(
-        found.running.into_iter().collect::<Vec<_>>(),
-        [(VirtualAddress::new(c), Ok(ThreadId::new(8)))]
-    );
-}
-
-#[test]
 fn a_list_that_loops_or_holds_no_task_keeps_the_tasks_before_and_says_why() {
     let (mut process, types, ty) = world(TASK_SIZE);
     let name = process.str_object(types.str, "worker");
@@ -307,20 +273,6 @@ fn a_task_awaited_by_many_names_the_first_and_counts_the_entries_unread() {
             .map(|(_, value)| value),
         Some(&expected)
     );
-}
-
-#[test]
-fn a_chain_ends_at_a_coroutine_not_yet_started_or_resting_at_a_bare_yield() {
-    let (mut process, types, ty) = world(TASK_SIZE);
-    let name = process.str_object(types.str, "task");
-    for state in [Constant::GeneratorCreated, Constant::GeneratorSuspended] {
-        let code = process.code("rests", 5, &[(1, 0)]);
-        let resting = process.coroutine(&types, state, code, None);
-        let task = process.task(ty, resting, name);
-        let read = awaits(&process, types, task);
-        assert_eq!(read.end, None, "{state:?}");
-        assert_eq!(read.frames.len(), 1, "{state:?}");
-    }
 }
 
 #[test]

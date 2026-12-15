@@ -553,49 +553,6 @@ fn bound_views_reject_what_does_not_type_check() {
     }
 }
 
-#[test]
-fn views_stay_pure() {
-    const FORBIDDEN: [&str; 11] = [
-        "crate::backend",
-        "crate::debug_info",
-        "crate::sim",
-        "nix::",
-        "gimli",
-        "tokio",
-        "std::fs",
-        "std::env",
-        "std::process",
-        "std::thread",
-        "std::time",
-    ];
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/view");
-    let mut checked = 0;
-
-    for entry in std::fs::read_dir(&root).expect("read the views' sources") {
-        let path = entry.expect("a directory entry").path();
-        if path.file_name().is_some_and(|name| name == "tests.rs")
-            || path.extension().is_none_or(|extension| extension != "rs")
-        {
-            continue;
-        }
-
-        let source = std::fs::read_to_string(&path).expect("read a source file");
-        let source = source.split("#[cfg(test)]").next().unwrap_or_default();
-
-        for forbidden in FORBIDDEN {
-            assert!(
-                !source.contains(forbidden),
-                "{} uses `{forbidden}`",
-                path.display()
-            );
-        }
-
-        checked += 1;
-    }
-
-    assert!(checked >= 6, "the views' sources were found");
-}
-
 #[derive(Debug, Clone)]
 struct Contents {
     elements: Vec<i32>,

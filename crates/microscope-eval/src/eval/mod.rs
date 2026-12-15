@@ -10,7 +10,7 @@ pub mod bind;
 mod dynamic;
 pub mod error;
 #[cfg(test)]
-pub mod fake;
+pub(crate) mod fake;
 pub mod interp;
 pub mod ir;
 pub mod number;

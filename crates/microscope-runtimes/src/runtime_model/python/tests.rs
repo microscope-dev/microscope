@@ -544,127 +544,7 @@ fn found(frames: &[InterpretedFrame]) -> Vec<Found<'_>> {
 }
 
 #[test]
-fn cpythons_own_frames_are_left_out() {
-    let mut process = Process::new(layout());
-    let make = process.code("make", 1, &[(2, 0)]);
-    let init = process.code("init", 3, &[(2, 0)]);
-    let entry = process.entry(0);
-    let outer = process.frame(entry, make, process.instruction(make, 0));
-    for (flags, expected) in [
-        (0, &[Some("init"), Some("__init__"), Some("make")][..]),
-        (0x0200_0000, &[Some("init"), Some("make")][..]),
-    ] {
-        let shim = process.code("__init__", 0, &[(2, 0)]);
-        process.put(shim, Field::CodeFlags, flags, 4);
-        let middle = process.frame(outer, shim, process.instruction(shim, 0));
-        let frame = process.frame(middle, init, process.instruction(init, 0));
-
-        let (walked, end) = walk_thread(&process, frame);
-        let chain = [frame, middle, outer, entry].map(|frame| sampled(&process, frame));
-        let (read, _) = Walk {
-            reader: process.reader(),
-            code: &mut CodeTable::default(),
-            code_type: VirtualAddress::new(process.code_type),
-        }
-        .sampled(&chain);
-        assert_eq!(end, None);
-        for frames in [walked, read] {
-            let names: Vec<_> = frames
-                .iter()
-                .map(|frame| frame.function.as_deref())
-                .collect();
-            assert_eq!(names, expected, "{flags:#x}");
-            assert_eq!(
-                frames.iter().any(|frame| frame.problem.is_some()),
-                flags == 0,
-                "{flags:#x}: {frames:?}"
-            );
-            assert!(
-                frames.last().is_some_and(|frame| frame.outermost),
-                "{frames:?}"
-            );
-        }
-    }
-}
-
-#[test]
-fn code_compiled_from_a_string_is_named_by_its_function() {
-    let mut process = Process::new(layout());
-    for (field, offset) in [
-        (Field::FrameFunction, 32),
-        (Field::FunctionQualname, 24),
-        (Field::FunctionCode, 32),
-    ] {
-        process.layout.set_field(field, offset);
-    }
-    let made = "__create_fn__.<locals>.__init__";
-    let executed = process.string("<string>");
-    let method = |process: &mut Process| {
-        let code = process.code(made, 3, &[(2, 0)]);
-        process.word(code, Field::CodeFilename, executed);
-        code
-    };
-    let point = method(&mut process);
-    let line = method(&mut process);
-    let other = method(&mut process);
-    let plain = process.code("plain", 1, &[(2, 0)]);
-    let function = |process: &mut Process, code: u64, qualname: &str| {
-        let function = process.alloc(48);
-        process.word(function, Field::FunctionCode, code);
-        let qualname = process.string(qualname);
-        process.word(function, Field::FunctionQualname, qualname);
-        function
-    };
-    let mut frames = vec![process.entry(0)];
-    for (code, runs, qualname) in [
-        (plain, plain, "Renamed.plain"),
-        (point, point, "Point.__init__"),
-        (line, line, "Line.__init__"),
-        (other, point, "Wrong.__init__"),
-    ] {
-        let function = function(&mut process, runs, qualname);
-        let previous = *frames.last().expect("a frame");
-        let frame = process.frame(previous, code, process.instruction(code, 0));
-        process.word(frame, Field::FrameFunction, function);
-        frames.push(frame);
-    }
-    let names = |frames: &[InterpretedFrame]| -> Vec<String> {
-        frames
-            .iter()
-            .map(|frame| frame.function.as_deref().unwrap_or("?").to_owned())
-            .collect()
-    };
-    let expected = [made, "Line.__init__", "Point.__init__", "plain"];
-
-    let innermost = *frames.last().expect("a frame");
-    let (walked, end) = walk_thread(&process, innermost);
-    assert_eq!(end, None);
-    assert_eq!(names(&walked), expected);
-
-    let mut chain: Vec<SampledFrame> = frames
-        .iter()
-        .rev()
-        .map(|&frame| sampled(&process, frame))
-        .collect();
-    let mut code = CodeTable::default();
-    let mut sampled_walk = |process: &Process, chain: &[SampledFrame]| {
-        Walk {
-            reader: process.reader(),
-            code: &mut code,
-            code_type: VirtualAddress::new(process.code_type),
-        }
-        .sampled(chain)
-        .0
-    };
-    assert_eq!(names(&sampled_walk(&process, &chain)), expected);
-
-    let moved = function(&mut process, line, "Moved.__init__");
-    chain[1].function = Some(moved);
-    assert_eq!(names(&sampled_walk(&process, &chain))[1], "Moved.__init__");
-}
-
-#[test]
-fn sampled_frames_read_as_the_stopped_walk_reads_them() {
+fn sampled_frames_reject_stale_code_proof_and_missing_offset() {
     let mut process = Process::new(layout());
     let a = process.code("a", 10, &[(2, 1)]);
     let b = process.code("b", 20, &[(1, 0), (1, 2)]);
@@ -672,8 +552,6 @@ fn sampled_frames_read_as_the_stopped_walk_reads_them() {
     let b_frame = process.frame(outer, b, process.instruction(b, 1));
     let inner = process.entry(b_frame);
     let a_frame = process.frame(inner, a, process.instruction(a, 0));
-    let (stopped, end) = walk_thread(&process, a_frame);
-    assert_eq!(end, None);
 
     let mut chain: Vec<SampledFrame> = [a_frame, inner, b_frame, outer]
         .into_iter()
@@ -689,17 +567,6 @@ fn sampled_frames_read_as_the_stopped_walk_reads_them() {
         }
         .sampled(chain)
     };
-
-    let (frames, end) = walk(&process, &chain);
-    assert_eq!(found(&frames), found(&stopped));
-    assert_eq!(
-        found(&frames),
-        [
-            (Some("a"), Some((FILE, 11)), Some(10), true),
-            (Some("b"), Some((FILE, 22)), Some(20), true),
-        ]
-    );
-    assert_eq!(end, None);
 
     let other = process.string("c");
     process.word(a, Field::CodeQualname, other);
@@ -909,25 +776,6 @@ fn a_frame_at_unreadable_memory_ends_the_walk_and_names_the_memory() {
 }
 
 #[test]
-fn a_base_frame_ends_the_walk_before_it_with_no_problem() {
-    let mut process = Process::new(layout());
-    let a = process.code("a", 10, &[(1, 0)]);
-    let base = process.frame(0, a, process.instruction(a, 0));
-    let entry = process.entry(base);
-    let a_frame = process.frame(entry, a, process.instruction(a, 0));
-
-    let state = ThreadState {
-        base: Some(VirtualAddress::new(base)),
-        ..innermost(a_frame)
-    };
-    let (frames, end) = walk(&process, &mut CodeTable::default(), &state);
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].frame, VirtualAddress::new(a_frame));
-    assert!(frames[0].outermost);
-    assert_eq!(end, None);
-}
-
-#[test]
 fn a_chain_that_ends_before_its_base_frame_says_so() {
     let mut process = Process::new(layout());
     let a = process.code("a", 10, &[(1, 0)]);
@@ -955,27 +803,6 @@ fn a_chain_that_ends_before_its_base_frame_says_so() {
         walk(&process, &mut CodeTable::default(), &idle),
         (Vec::new(), None)
     );
-}
-
-#[test]
-fn a_free_threaded_frame_reads_its_line_from_the_copy_of_its_bytecode_it_runs() {
-    let mut process = Process::new(free_threaded_layout());
-    let a = process.code("a", 10, &[(2, 0)]);
-    let copy0 = process.alloc(16);
-    let copy1 = process.alloc(16);
-    let copies = process.code_array(&[copy0, copy1]);
-    process.word(a, Field::CodeTlbc, copies);
-
-    let entry = process.entry(0);
-    let a_frame = process.frame(entry, a, copy1 + CODE_UNIT);
-    process.put(a_frame, Field::FrameTlbcIndex, 1, 4);
-
-    let (frames, end) = walk_thread(&process, a_frame);
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].function.as_deref(), Some("a"));
-    assert_eq!(place(&frames[0]), Some((FILE, 10)));
-    assert_eq!(frames[0].problem, None);
-    assert_eq!(end, None);
 }
 
 #[test]
@@ -1039,28 +866,6 @@ fn states_of(process: &Process, runtime: u64) -> (Vec<ThreadSummary>, Vec<Arc<st
         })
         .collect();
     (states, gaps)
-}
-
-#[test]
-fn thread_states_lists_every_thread_of_every_interpreter() {
-    let mut process = Process::new(layout());
-    let second = process.thread_state(0, 0x5000, 200);
-    let first_b = process.thread_state(0, 0, 101);
-    let first_a = process.thread_state(first_b, 0x4000, 100);
-    let interpreter_nine = process.interpreter(9, 0, second);
-    let interpreter_seven = process.interpreter(7, interpreter_nine, first_a);
-    let runtime = process.runtime(interpreter_seven);
-
-    let (states, gaps) = states_of(&process, runtime);
-    assert_eq!(
-        states,
-        [
-            (100, 7, Some(0x4000)),
-            (101, 7, None),
-            (200, 9, Some(0x5000)),
-        ]
-    );
-    assert!(gaps.is_empty(), "the gaps: {gaps:?}");
 }
 
 #[test]

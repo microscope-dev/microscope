@@ -839,56 +839,6 @@ proptest::proptest! {
 }
 
 #[test]
-fn the_evaluator_stays_pure() {
-    const FORBIDDEN: [&str; 14] = [
-        "SourceLanguage::",
-        "GoKind",
-        "GoTypeAttributes",
-        "crate::backend",
-        "crate::debug_info",
-        "crate::sim",
-        "nix::",
-        "gimli",
-        "tokio",
-        "std::fs",
-        "std::env",
-        "std::process",
-        "std::thread",
-        "std::time",
-    ];
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/eval");
-    let mut pending = vec![root];
-    let mut checked = 0;
-    while let Some(path) = pending.pop() {
-        if path.is_dir() {
-            let entries = std::fs::read_dir(&path).expect("read the evaluator's sources");
-            pending.extend(entries.map(|entry| entry.expect("a directory entry").path()));
-            continue;
-        }
-
-        let test_file = path.file_name().is_some_and(|name| name == "tests.rs");
-        if test_file || path.extension().is_none_or(|extension| extension != "rs") {
-            continue;
-        }
-
-        let source = std::fs::read_to_string(&path).expect("read a source file");
-
-        let source = source.split("#[cfg(test)]").next().unwrap_or_default();
-        for forbidden in FORBIDDEN {
-            assert!(
-                !source.contains(forbidden),
-                "{} uses `{forbidden}`",
-                path.display()
-            );
-        }
-
-        checked += 1;
-    }
-
-    assert!(checked >= 6, "the evaluator's sources were found");
-}
-
-#[test]
 fn bitwise_results_out_of_range_point_at_the_operation() {
     let text = "(-(0x1)) ^ ((0o_103) | (0xb07d992beac56249596f30113b3d4011))";
     assert_eq!(

@@ -3348,23 +3348,15 @@ mod tests {
         format!("line 3: `buf`: `buf` is neither a member of `{name}` nor a name the view declares")
     }
 
-    async fn view_check_examples() -> microscope_engine::ViewCheck {
-        use microscope_engine::{RecordKind, TypeInfo, TypeKind, TypeNode};
+    fn view_check_examples() -> microscope_engine::ViewCheck {
+        use microscope_engine::{
+            ModuleImageId, RecordKind, TypeId, TypeInfo, TypeKind, TypeReference,
+        };
 
-        let debugger = microscope_engine::Debugger::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../build/test-programs/embedded-views"
-        ))
-        .expect("load the fixture");
-        let image = debugger.handle().module_image();
-        let reference = image
-            .types()
-            .find_map(|node| match node {
-                TypeNode::Resolved(info) => Some(info.reference),
-                TypeNode::Malformed { .. } => None,
-            })
-            .expect("fixture has a type");
-        debugger.shutdown().await.expect("shut down the debugger");
+        let reference = TypeReference {
+            image: ModuleImageId::new(1),
+            id: TypeId::new(1),
+        };
 
         let view = Arc::new(microscope_engine::ViewName {
             source: "app.views".into(),
@@ -3427,9 +3419,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn view_check_groups_causes_and_keeps_incomplete_types_separate() {
-        let check = view_check_examples().await;
+    #[test]
+    fn view_check_groups_causes_and_keeps_incomplete_types_separate() {
+        let check = view_check_examples();
         let types = &check.types;
         let (report, failed) = view_check(&check, Renderer::new(false));
         assert!(failed, "custom binding failures must still fail: {report}");
@@ -3464,9 +3456,9 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn built_in_view_rejections_remain_informational() {
-        let mut check = view_check_examples().await;
+    #[test]
+    fn built_in_view_rejections_remain_informational() {
+        let mut check = view_check_examples();
         for ty in Arc::make_mut(&mut check.types) {
             for candidate in Arc::make_mut(&mut ty.candidates) {
                 let view = Arc::make_mut(&mut candidate.view);

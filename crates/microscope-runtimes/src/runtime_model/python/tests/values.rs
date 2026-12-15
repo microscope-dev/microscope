@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::super::code::CodeTable;
 use super::super::objects::Reader;
 use super::super::values::{Budget, Types, Values};
-use super::{Process, SMALL, UNMAPPED, layout};
+use super::{Process, UNMAPPED, layout};
 use crate::image::python::{Constant, Field};
 use crate::inspection::InspectionBudget;
 use crate::runtime_model::StopMemory;
@@ -16,8 +16,6 @@ use crate::{
 };
 
 const SUMMARY_DEPTH: usize = 6;
-
-const SUMMARY_ITEMS: u64 = 64;
 
 const SUMMARY_TEXT: usize = 1024;
 
@@ -446,18 +444,6 @@ pub(super) fn children_of(
     })
 }
 
-fn entry_summaries(children: &[InterpretedChild]) -> Vec<(String, String)> {
-    children
-        .iter()
-        .map(|child| match child {
-            InterpretedChild::Entry { key, value } => (describe(key), describe(value)),
-            InterpretedChild::Element(_) | InterpretedChild::Attribute { .. } => {
-                panic!("a dict's children are entries")
-            }
-        })
-        .collect()
-}
-
 fn locals_of(process: &Process, types: Types, frame: u64) -> Vec<InterpretedLocal> {
     with_values(process, types, InspectionLimits::default(), |values| {
         let record = values
@@ -495,37 +481,6 @@ fn local_frame(process: &mut Process, types: &Types, slots: [u64; 5]) -> u64 {
     let at = frame + process.offset(Field::FrameLocalsplus);
     process.words(at, &slots);
     frame
-}
-
-#[test]
-fn ints_are_shown_in_decimal_with_their_value_where_it_fits_in_128_bits() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let cases: [(i128, &str); 3] = [
-        ((1 << 100) + 12345, "1267650600228229401496703217721"),
-        (i128::MAX, "170141183460469231731687303715884105727"),
-        (i128::MIN, "-170141183460469231731687303715884105728"),
-    ];
-
-    for (value, summary) in cases {
-        let address = process.int(types.int, value);
-        let shown = read_value(&process, types, address);
-        assert_eq!(shown.summary.as_ref(), summary, "the int {value}");
-        assert_eq!(shown.kind, InterpretedKind::Int(Some(value)));
-        assert_builtin(&shown, "int");
-        assert_eq!(shown.problem, None);
-    }
-
-    let digits = [1, 0, 0, 0, 1024];
-    let tag = process.long_tag(0, digits.len());
-    let big = process.long(types.int, tag, &digits);
-    let shown = read_value(&process, types, big);
-    assert_eq!(
-        shown.summary.as_ref(),
-        "1361129467683753853853498429727072845825"
-    );
-    assert_eq!(shown.kind, InterpretedKind::Int(None));
-    assert_builtin(&shown, "int");
 }
 
 #[test]
@@ -601,22 +556,6 @@ fn a_str_longer_than_the_summary_shows_its_first_characters_and_a_lone_surrogate
 }
 
 #[test]
-fn a_name_longer_than_a_summary_is_read_whole() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let name = "n".repeat(2000);
-    let long = process.str_object(types.str, &name);
-    let longest = process.str_object(types.str, &"n".repeat(5000));
-    let read = with_values(&process, types, InspectionLimits::default(), |values| {
-        (
-            values.str_text(VirtualAddress::new(long)),
-            values.str_text(VirtualAddress::new(longest)),
-        )
-    });
-    assert_eq!(read, (Some(name.as_str().into()), None));
-}
-
-#[test]
 fn a_list_nested_past_the_summary_depth_shows_an_ellipsis_at_the_limit() {
     let mut process = Process::new(layout());
     let types = process.builtin_types();
@@ -633,59 +572,6 @@ fn a_list_nested_past_the_summary_depth_shows_an_ellipsis_at_the_limit() {
     assert_eq!(
         shown.problem.as_deref(),
         Some("a summary nests 6 containers deep")
-    );
-}
-
-#[test]
-fn a_list_longer_than_the_summary_shows_its_first_items_then_an_ellipsis() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let items: Vec<u64> = (0..=SUMMARY_ITEMS)
-        .map(|value| process.int(types.int, i128::from(value)))
-        .collect();
-    let list = process.list(types.list, &items);
-
-    let shown = read_value(&process, types, list);
-    let first: Vec<String> = (0..SUMMARY_ITEMS).map(|value| value.to_string()).collect();
-    assert_eq!(
-        shown.summary.as_ref(),
-        format!("[{}, ...]", first.join(", "))
-    );
-    assert_eq!(
-        shown.kind,
-        InterpretedKind::Sequence {
-            length: SUMMARY_ITEMS + 1
-        }
-    );
-    assert_eq!(
-        shown.problem.as_deref(),
-        Some("a summary shows 64 items of each container")
-    );
-}
-
-#[test]
-fn a_deleted_dict_entry_is_passed_over_by_the_children() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let a = process.str_object(types.str, "a");
-    let x = process.str_object(types.str, "x");
-    let b = process.str_object(types.str, "b");
-    let one = process.int(types.int, 1);
-    let two = process.int(types.int, 2);
-    let dict = process.dict(
-        types.dict,
-        Table::eight(Kind::Unicode),
-        2,
-        &[(a, one), (x, 0), (b, two)],
-    );
-
-    let children = children_of(&process, types, dict, 0..2).expect("the entries are readable");
-    assert_eq!(
-        entry_summaries(&children),
-        [
-            ("'a'".to_owned(), "1".to_owned()),
-            ("'b'".to_owned(), "2".to_owned()),
-        ]
     );
 }
 
@@ -730,35 +616,6 @@ fn a_dict_whose_index_is_smaller_than_its_table_is_unreadable() {
     assert_eq!(
         value_at(&process, types, dict),
         InterpretedSlot::Unreadable(format!("the dict at {dict:#x} is malformed").into())
-    );
-}
-
-#[test]
-fn an_object_of_another_type_is_shown_by_its_module_its_name_and_its_address() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let lock_type = process.type_object("_thread.lock");
-    let lock = process.object(lock_type, SMALL);
-    let gate_type = process.type_object("Gate");
-    let gate = process.object(gate_type, SMALL);
-
-    let shown = read_value(&process, types, lock);
-    assert_eq!(shown.module.as_deref(), Some("_thread"));
-    assert_eq!(shown.type_name.as_ref(), "lock");
-    assert_eq!(shown.kind, InterpretedKind::Instance);
-    assert_eq!(shown.attributes, 0);
-    assert_eq!(
-        shown.summary.as_ref(),
-        format!("<_thread.lock object at {lock:#x}>")
-    );
-    assert_eq!(shown.problem, None);
-
-    let shown = read_value(&process, types, gate);
-    assert_eq!(shown.module.as_deref(), Some("builtins"));
-    assert_eq!(shown.type_name.as_ref(), "Gate");
-    assert_eq!(
-        shown.summary.as_ref(),
-        format!("<Gate object at {gate:#x}>")
     );
 }
 

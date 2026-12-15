@@ -1,7 +1,3 @@
-#![cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the view fuzzer uses only part of the world")
-)]
 #![allow(
     clippy::expect_used,
     clippy::panic,
@@ -129,7 +125,6 @@ pub struct World {
     poisoned: Vec<(u64, u64)>,
     registers: BTreeMap<&'static str, Option<u128>>,
 
-    containers: Vec<TypeReference>,
     next: u64,
 
     pub reads: Vec<(u64, usize)>,
@@ -552,23 +547,6 @@ impl World {
             pack: None,
             go: None,
         }));
-    }
-
-    pub fn edit_identity(
-        &mut self,
-        ty: TypeReference,
-        edit: impl FnOnce(&mut crate::TypeIdentity),
-    ) {
-        let identity = self
-            .info_mut(ty)
-            .identity
-            .as_mut()
-            .expect("an identified type");
-        edit(Arc::make_mut(identity));
-    }
-
-    pub fn container(&mut self, ty: TypeReference) {
-        self.containers.push(ty);
     }
 
     pub fn pack(&mut self, ty: TypeReference, start: usize) {
@@ -1281,10 +1259,6 @@ impl Scope for World {
             })
             .map(|info| info.reference)
             .collect()
-    }
-
-    fn stands_for_container(&self, ty: TypeReference) -> bool {
-        self.containers.contains(&ty)
     }
 
     fn global_step(&self, name: &str) -> Result<Option<(Step, TypeReference)>, Refusal> {

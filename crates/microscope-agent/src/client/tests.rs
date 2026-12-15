@@ -1,5 +1,10 @@
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "Fake holds the shared test server lock for the test body"
+)]
+
 use std::{
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
     time::Duration,
 };
 
@@ -38,12 +43,34 @@ struct Seen {
     new_verified: bool,
 }
 
-type Script = Arc<Mutex<Vec<(StatusCode, Value)>>>;
+struct ServerState {
+    public_key: Option<PublicKey>,
+    new_public_key: Option<PublicKey>,
+    script: Vec<(StatusCode, Value)>,
+    seen: Vec<Seen>,
+}
 
-struct Fake {
+struct SharedServer {
     _runtime: tokio::runtime::Runtime,
     origin: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
+    state: Arc<Mutex<ServerState>>,
+    lock: Mutex<()>,
+}
+
+struct Fake {
+    _guard: MutexGuard<'static, ()>,
+    origin: String,
+    state: Arc<Mutex<ServerState>>,
+}
+
+impl Fake {
+    fn seen(&self) -> Vec<Seen> {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .seen
+            .clone()
+    }
 }
 
 fn verify_header(
@@ -85,6 +112,83 @@ fn verify_header(
     }
 }
 
+fn shared_server() -> &'static SharedServer {
+    static SERVER: OnceLock<SharedServer> = OnceLock::new();
+    SERVER.get_or_init(|| {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = runtime
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new(Mutex::new(ServerState {
+            public_key: None,
+            new_public_key: None,
+            script: Vec::new(),
+            seen: Vec::new(),
+        }));
+
+        let handler = |path: &'static str| {
+            let state = Arc::clone(&state);
+            let origin = origin.clone();
+            post(move |headers: HeaderMap, body: Bytes| async move {
+                let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                let (status, response_body) = {
+                    let mut guard = state.lock().unwrap_or_else(PoisonError::into_inner);
+                    let verified = guard.public_key.as_ref().is_some_and(|key| {
+                        verify_header(&origin, path, &headers, SIGNATURE_HEADER, &body, key)
+                    });
+                    let new_verified = guard.new_public_key.as_ref().is_some_and(|key| {
+                        verify_header(&origin, path, &headers, NEW_SIGNATURE_HEADER, &body, key)
+                    });
+                    guard.seen.push(Seen {
+                        path: path.to_owned(),
+                        verified,
+                        new_verified,
+                        body: parsed,
+                        authorization: headers
+                            .get("authorization")
+                            .and_then(|v| v.to_str().ok())
+                            .map(str::to_owned),
+                    });
+                    guard.script.remove(0)
+                };
+                let mut response: Response = if response_body.is_null() {
+                    status.into_response()
+                } else {
+                    (
+                        status,
+                        [("content-type", "application/json")],
+                        response_body.to_string(),
+                    )
+                        .into_response()
+                };
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    response
+                        .headers_mut()
+                        .insert("retry-after", "42".parse().unwrap());
+                }
+                response
+            })
+        };
+        let app = Router::new()
+            .route("/api/agent/v1/enroll", handler("/api/agent/v1/enroll"))
+            .route("/api/agent/v1/refresh", handler("/api/agent/v1/refresh"))
+            .route("/api/agent/v1/rekey", handler("/api/agent/v1/rekey"))
+            .route("/api/agent/v1/goodbye", handler("/api/agent/v1/goodbye"));
+        runtime.spawn(async move { axum::serve(listener, app).await });
+        SharedServer {
+            _runtime: runtime,
+            origin,
+            state,
+            lock: Mutex::new(()),
+        }
+    })
+}
+
 fn fake(public_key: &PublicKey, script: Vec<(StatusCode, Value)>) -> Fake {
     fake_with_new_key(public_key, None, script)
 }
@@ -94,76 +198,19 @@ fn fake_with_new_key(
     new_public_key: Option<&PublicKey>,
     script: Vec<(StatusCode, Value)>,
 ) -> Fake {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .build()
-        .unwrap();
-    let listener = runtime
-        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
-        .unwrap();
-    let origin = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let script: Script = Arc::new(Mutex::new(script));
-
-    let handler = |path: &'static str| {
-        let (seen, script, origin, public_key, new_public_key) = (
-            seen.clone(),
-            script.clone(),
-            origin.clone(),
-            public_key.clone(),
-            new_public_key.cloned(),
-        );
-        post(move |headers: HeaderMap, body: Bytes| async move {
-            let parsed: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            seen.lock().unwrap().push(Seen {
-                path: path.to_owned(),
-                verified: verify_header(
-                    &origin,
-                    path,
-                    &headers,
-                    SIGNATURE_HEADER,
-                    &body,
-                    &public_key,
-                ),
-                new_verified: new_public_key.as_ref().is_some_and(|key| {
-                    verify_header(&origin, path, &headers, NEW_SIGNATURE_HEADER, &body, key)
-                }),
-                body: parsed,
-                authorization: headers
-                    .get("authorization")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned),
-            });
-            let (status, body) = script.lock().unwrap().remove(0);
-            let mut response: Response = if body.is_null() {
-                status.into_response()
-            } else {
-                (
-                    status,
-                    [("content-type", "application/json")],
-                    body.to_string(),
-                )
-                    .into_response()
-            };
-            if status == StatusCode::TOO_MANY_REQUESTS {
-                response
-                    .headers_mut()
-                    .insert("retry-after", "42".parse().unwrap());
-            }
-            response
-        })
-    };
-    let app = Router::new()
-        .route("/api/agent/v1/enroll", handler("/api/agent/v1/enroll"))
-        .route("/api/agent/v1/refresh", handler("/api/agent/v1/refresh"))
-        .route("/api/agent/v1/rekey", handler("/api/agent/v1/rekey"))
-        .route("/api/agent/v1/goodbye", handler("/api/agent/v1/goodbye"));
-    runtime.spawn(async move { axum::serve(listener, app).await });
+    let server = shared_server();
+    let guard = server.lock.lock().unwrap_or_else(PoisonError::into_inner);
+    {
+        let mut state = server.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.public_key = Some(public_key.clone());
+        state.new_public_key = new_public_key.cloned();
+        state.script = script;
+        state.seen.clear();
+    }
     Fake {
-        _runtime: runtime,
-        origin,
-        seen,
+        _guard: guard,
+        origin: server.origin.clone(),
+        state: Arc::clone(&server.state),
     }
 }
 
@@ -195,9 +242,7 @@ fn clock(server_time: i64) -> (StatusCode, Value) {
 }
 
 fn sent_times(fake: &Fake) -> Vec<i64> {
-    fake.seen
-        .lock()
-        .unwrap()
+    fake.seen()
         .iter()
         .map(|seen| seen.body["time"].as_i64().unwrap())
         .collect()
@@ -230,7 +275,7 @@ fn enrollment_is_signed_by_the_new_key_and_carries_the_enrollment_key() {
         "{reply:?}"
     );
 
-    let seen = fake.seen.lock().unwrap()[0].clone();
+    let seen = fake.seen()[0].clone();
     assert!(seen.verified);
     assert_eq!(
         seen.authorization.as_deref(),
@@ -267,7 +312,7 @@ fn a_refresh_sends_the_inventory_only_when_asked() {
     );
     assert!(matches!(reply, Reply::Token(_)), "{reply:?}");
 
-    let seen = fake.seen.lock().unwrap().clone();
+    let seen = fake.seen();
     assert_eq!(seen.len(), 2);
     assert!(
         seen.iter()
@@ -301,7 +346,7 @@ fn a_clock_refusal_is_retried_once_with_the_servers_time_and_the_correction_is_k
     let refreshed = fresh.refresh(&pair, 7, BOOT, b"{}", None);
     assert!(matches!(refreshed, Reply::Token(_)), "{refreshed:?}");
     assert_eq!(sent_times(&fake), [WALL, ahead, WALL, ahead, ahead]);
-    assert!(fake.seen.lock().unwrap().iter().all(|seen| seen.verified));
+    assert!(fake.seen().iter().all(|seen| seen.verified));
 }
 
 #[test]
@@ -381,7 +426,7 @@ fn goodbye_carries_only_the_token() {
     let pair = pair();
     let fake = fake(&public(&pair), vec![(StatusCode::NO_CONTENT, Value::Null)]);
     assert!(matches!(client(&fake).goodbye("msa1.tok"), Reply::Done));
-    let seen = fake.seen.lock().unwrap()[0].clone();
+    let seen = fake.seen()[0].clone();
     assert_eq!(seen.path, "/api/agent/v1/goodbye");
     assert_eq!(seen.authorization.as_deref(), Some("Bearer msa1.tok"));
     assert!(!seen.verified);
@@ -389,38 +434,56 @@ fn goodbye_carries_only_the_token() {
 
 #[test]
 fn every_answer_maps_to_an_outcome() {
-    let pair = pair();
-    let fake = fake(
-        &public(&pair),
-        vec![
-            refused(StatusCode::UNAUTHORIZED, "enroll_key"),
-            refused(StatusCode::UNAUTHORIZED, "revoked"),
-            refused(StatusCode::CONFLICT, "reenroll"),
-            refused(StatusCode::FORBIDDEN, "quota"),
-            refused(StatusCode::TOO_MANY_REQUESTS, "throttled"),
-            (StatusCode::BAD_GATEWAY, Value::Null),
-            refused(StatusCode::IM_A_TEAPOT, "something_new"),
-        ],
-    );
-    let mut client = client(&fake);
-    let mut outcomes = Vec::new();
-    for _ in 0..7 {
-        outcomes.push(outcome(&client.refresh(&pair, 7, BOOT, b"{}", None)).0);
-    }
-    assert_eq!(
-        outcomes,
-        [
+    let refused_reply = |status, code: Option<ErrorCode>, retry_after| Reply::Refused {
+        status,
+        error: code.map(|error| ErrorBody {
+            error,
+            message: "msg".into(),
+            time: None,
+        }),
+        retry_after,
+    };
+
+    let cases = [
+        (
+            refused_reply(401, Some(ErrorCode::EnrollKey), None),
             Outcome::EnrollKey,
+        ),
+        (
+            refused_reply(401, Some(ErrorCode::Revoked), None),
             Outcome::Revoked,
+        ),
+        (
+            refused_reply(409, Some(ErrorCode::Reenroll), None),
             Outcome::Reenroll,
+        ),
+        (
+            refused_reply(403, Some(ErrorCode::Quota), None),
             Outcome::Retry { retry_after: None },
+        ),
+        (
+            refused_reply(
+                429,
+                Some(ErrorCode::Throttled),
+                Some(Duration::from_secs(42)),
+            ),
             Outcome::Retry {
-                retry_after: Some(Duration::from_secs(42))
+                retry_after: Some(Duration::from_secs(42)),
             },
+        ),
+        (
+            refused_reply(502, None, None),
             Outcome::Retry { retry_after: None },
+        ),
+        (
+            refused_reply(418, Some(ErrorCode::Unknown), None),
             Outcome::Retry { retry_after: None },
-        ]
-    );
+        ),
+    ];
+    for (reply, expected) in cases {
+        assert_eq!(outcome(&reply).0, expected);
+    }
+
     let (_, message) = outcome(&Reply::Refused {
         status: 403,
         error: Some(ErrorBody {
@@ -431,6 +494,27 @@ fn every_answer_maps_to_an_outcome() {
         retry_after: None,
     });
     assert_eq!(message.as_deref(), Some("the server answered 403: full"));
+
+    // Verify HTTP Retry-After header and non-JSON error status parsing end-to-end.
+    let pair = pair();
+    let fake = fake(
+        &public(&pair),
+        vec![
+            refused(StatusCode::TOO_MANY_REQUESTS, "throttled"),
+            (StatusCode::BAD_GATEWAY, Value::Null),
+        ],
+    );
+    let mut client = client(&fake);
+    assert_eq!(
+        outcome(&client.refresh(&pair, 7, BOOT, b"{}", None)).0,
+        Outcome::Retry {
+            retry_after: Some(Duration::from_secs(42))
+        }
+    );
+    assert_eq!(
+        outcome(&client.refresh(&pair, 7, BOOT, b"{}", None)).0,
+        Outcome::Retry { retry_after: None }
+    );
 }
 
 #[test]
@@ -468,7 +552,7 @@ fn rekey_sends_dual_signed_request() {
         "{reply:?}"
     );
 
-    let seen = fake.seen.lock().unwrap()[0].clone();
+    let seen = fake.seen()[0].clone();
     assert_eq!(seen.path, "/api/agent/v1/rekey");
     assert!(seen.verified);
     assert!(seen.new_verified);

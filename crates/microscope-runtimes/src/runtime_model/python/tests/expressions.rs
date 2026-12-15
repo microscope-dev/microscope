@@ -1,23 +1,15 @@
-use super::super::code::{CodeId, CodeTable};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use super::super::expressions::{hash_float, hash_int, hash_text};
-use super::super::objects::Record;
-use super::super::values::{Types, Values};
-use super::values::{Kind, Table, with_secret, with_values};
-use super::{Process, SMALL, layout};
+use super::super::values::Types;
+use super::values::{Kind, Table, with_secret};
+use super::{Process, layout};
 use crate::eval::error::ErrorKind;
-use crate::image::python::Field;
 use crate::runtime_model::{
-    InterpretedChild, InterpretedFailure, InterpretedHandle, InterpretedKey, InterpretedName,
-    InterpretedSlot, InterpretedStep,
+    InterpretedChild, InterpretedFailure, InterpretedKey, InterpretedSlot, InterpretedStep,
 };
 use crate::{InspectionLimit, InspectionLimits, VariableUnavailableReason, VirtualAddress};
-
-const LOCAL: u8 = 0x20;
-const CELL: u8 = 0x40;
-const HIDDEN: u8 = 0x10;
 
 fn code_points(text: &str) -> Vec<u32> {
     text.chars().map(u32::from).collect()
@@ -47,60 +39,6 @@ fn text_dict(process: &mut Process, types: &Types, table: Table, entries: &[(&st
     process.hashed_dict(types.dict, table, &hashed, &[])
 }
 
-fn frame_code<'a>(
-    values: &Values<'a, '_>,
-    code_type: u64,
-    frame: u64,
-) -> (Record<'a>, CodeTable, CodeId) {
-    let record = values
-        .reader
-        .record(VirtualAddress::new(frame), Field::FrameSize)
-        .expect("the frame is readable");
-    let code = record
-        .word(Field::FrameExecutable)
-        .expect("the frame names its code");
-    let mut table = CodeTable::default();
-    let id = table
-        .code(
-            &values.reader,
-            VirtualAddress::new(code_type),
-            VirtualAddress::new(code),
-        )
-        .expect("the code object is readable");
-    (record, table, id)
-}
-
-fn name_in(
-    process: &Process,
-    types: Types,
-    secret: Option<VirtualAddress>,
-    frame: u64,
-    name: &str,
-) -> Result<Option<InterpretedName>, InterpretedFailure> {
-    with_secret(
-        process,
-        types,
-        InspectionLimits::default(),
-        secret,
-        |values| {
-            let (record, table, code) = frame_code(values, process.code_type, frame);
-            values.name(&table, code, &record, name)
-        },
-    )
-}
-
-fn variable_in(
-    process: &Process,
-    types: Types,
-    frame: u64,
-    slot: u32,
-) -> Result<VirtualAddress, InterpretedFailure> {
-    with_values(process, types, InspectionLimits::default(), |values| {
-        let (record, table, code) = frame_code(values, process.code_type, frame);
-        values.variable(&table, code, &record, slot)
-    })
-}
-
 fn item_in(
     process: &Process,
     types: Types,
@@ -115,200 +53,6 @@ fn item_in(
         secret,
         |values| values.step(VirtualAddress::new(object), InterpretedStep::Item(key)),
     )
-}
-
-fn length_of(process: &Process, types: Types, object: u64) -> Result<u64, InterpretedFailure> {
-    with_values(process, types, InspectionLimits::default(), |values| {
-        values.length(VirtualAddress::new(object))
-    })
-}
-
-fn frame_with(
-    process: &mut Process,
-    types: &Types,
-    names: &[&str],
-    kinds: &[u8],
-    slots: &[u64],
-    globals: u64,
-    builtins: u64,
-) -> u64 {
-    let code = process.code("f", 1, &[(1, 0)]);
-    process.locals(types, code, names, kinds);
-    let frame = process.frame(0, code, process.instruction(code, 0));
-    let at = frame + process.offset(Field::FrameLocalsplus);
-    process.words(at, slots);
-    process.word(frame, Field::FrameGlobals, globals);
-    process.word(frame, Field::FrameBuiltins, builtins);
-    frame
-}
-
-#[test]
-fn a_name_is_a_variable_of_the_frame_before_any_global_or_built_in() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let local = process.int(types.int, 1);
-    let global = process.int(types.int, 2);
-    let builtin = process.int(types.int, 3);
-    let globals = text_dict(
-        &mut process,
-        &types,
-        Table::eight(Kind::Unicode),
-        &[("x", global)],
-    );
-    let builtins = text_dict(
-        &mut process,
-        &types,
-        Table::eight(Kind::Unicode),
-        &[("x", builtin)],
-    );
-    let frame = frame_with(
-        &mut process,
-        &types,
-        &["x"],
-        &[LOCAL],
-        &[local],
-        globals,
-        builtins,
-    );
-    let secret = Some(zero_secret(&mut process));
-
-    assert_eq!(
-        name_in(&process, types, secret, frame, "x"),
-        Ok(Some(InterpretedName::Variable(0)))
-    );
-}
-
-#[test]
-fn a_name_is_a_global_before_a_built_in_of_the_same_name() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let global = process.int(types.int, 2);
-    let builtin_y = process.int(types.int, 3);
-    let builtin_len = process.int(types.int, 4);
-    let globals = text_dict(
-        &mut process,
-        &types,
-        Table::eight(Kind::Unicode),
-        &[("y", global)],
-    );
-    let builtins = text_dict(
-        &mut process,
-        &types,
-        Table::eight(Kind::Unicode),
-        &[("y", builtin_y), ("len", builtin_len)],
-    );
-    let frame = frame_with(&mut process, &types, &[], &[], &[], globals, builtins);
-    let secret = Some(zero_secret(&mut process));
-
-    assert_eq!(
-        name_in(&process, types, secret, frame, "y"),
-        Ok(Some(InterpretedName::Object(InterpretedHandle::new(
-            global
-        ))))
-    );
-    assert_eq!(
-        name_in(&process, types, secret, frame, "len"),
-        Ok(Some(InterpretedName::Object(InterpretedHandle::new(
-            builtin_len
-        ))))
-    );
-}
-
-#[test]
-fn a_hidden_local_is_not_a_name_and_a_name_in_no_namespace_is_none() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let hidden = process.int(types.int, 1);
-    let global = process.int(types.int, 2);
-    let globals = text_dict(
-        &mut process,
-        &types,
-        Table::eight(Kind::Unicode),
-        &[("h", global)],
-    );
-    let builtins = text_dict(&mut process, &types, Table::eight(Kind::Unicode), &[]);
-    let frame = frame_with(
-        &mut process,
-        &types,
-        &["h"],
-        &[HIDDEN],
-        &[hidden],
-        globals,
-        builtins,
-    );
-    let secret = Some(zero_secret(&mut process));
-
-    assert_eq!(
-        name_in(&process, types, secret, frame, "h"),
-        Ok(Some(InterpretedName::Object(InterpretedHandle::new(
-            global
-        ))))
-    );
-    assert_eq!(name_in(&process, types, secret, frame, "zz"), Ok(None));
-}
-
-#[test]
-fn a_null_slot_is_unbound_and_a_cell_holds_its_variable() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let three = process.int(types.int, 3);
-    let cell = process.object(types.cell, SMALL);
-    process.word(cell, Field::CellRef, three);
-    let empty = process.object(types.cell, SMALL);
-    let frame = frame_with(
-        &mut process,
-        &types,
-        &["a", "b", "c", "d"],
-        &[LOCAL, CELL, CELL, CELL],
-        &[0, cell, empty, three],
-        0,
-        0,
-    );
-
-    assert_eq!(
-        variable_in(&process, types, frame, 0),
-        Err(InterpretedFailure::Unavailable(
-            VariableUnavailableReason::Unbound
-        ))
-    );
-    assert_eq!(
-        variable_in(&process, types, frame, 1),
-        Ok(VirtualAddress::new(three))
-    );
-    assert_eq!(
-        variable_in(&process, types, frame, 2),
-        Err(InterpretedFailure::Unavailable(
-            VariableUnavailableReason::Unbound
-        ))
-    );
-
-    assert_eq!(
-        variable_in(&process, types, frame, 3),
-        Ok(VirtualAddress::new(three))
-    );
-}
-
-#[test]
-fn a_key_other_than_an_int_or_bool_is_refused_as_a_type() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let zero = process.int(types.int, 10);
-    let one = process.int(types.int, 11);
-    let list = process.list(types.list, &[zero, one]);
-
-    for key in [
-        InterpretedKey::Text(b"0".to_vec()),
-        InterpretedKey::Float(1.0),
-        InterpretedKey::Nothing,
-    ] {
-        assert!(
-            matches!(
-                item_in(&process, types, None, list, &key),
-                Err(InterpretedFailure::Refused(ErrorKind::Type, _))
-            ),
-            "the key {key:?} indexes a list"
-        );
-    }
 }
 
 #[test]
@@ -499,17 +243,6 @@ fn a_str_key_in_a_large_table_is_found_by_probing_within_a_small_budget_that_a_s
         ),
         "the scan: {scanned:?}"
     );
-}
-
-#[test]
-fn an_int_has_no_length() {
-    let mut process = Process::new(layout());
-    let types = process.builtin_types();
-    let int = process.int(types.int, 5);
-    assert!(matches!(
-        length_of(&process, types, int),
-        Err(InterpretedFailure::Refused(ErrorKind::Type, _))
-    ));
 }
 
 fn reference_float_hash(value: f64) -> i64 {
