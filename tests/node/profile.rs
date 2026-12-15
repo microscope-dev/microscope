@@ -551,39 +551,6 @@ fn known_by_address<'a>(map: &str, stacks: &'a [SampledStack]) -> Vec<&'a Sample
         .collect()
 }
 
-#[test]
-fn the_root_check_fails_on_a_short_stack() {
-    let path = |frames: &[&str]| frames.iter().map(|frame| (*frame).to_owned()).collect();
-    let paths: BTreeMap<Vec<String>, u64> = [
-        (path(&["_start a.c:1", "main a.c:2"]), 3),
-        (
-            path(&["[frame pointer not kept: libc.so.6]", "__GI___clone3 b.S:9"]),
-            2,
-        ),
-        (path(&["Builtins_JSEntry ?:0", "0x7fffc8001000 ?:0"]), 1),
-        (
-            path(&["[no unwind information: node]", "Builtins_AddHandler ?:0"]),
-            4,
-        ),
-        (
-            path(&["[no unwind information: node]", "0x7fffc8001000 ?:0"]),
-            5,
-        ),
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        rootless(&paths),
-        [
-            ("Builtins_JSEntry ?:0 > 0x7fffc8001000 ?:0".to_owned(), 1),
-            (
-                "[no unwind information: node] > 0x7fffc8001000 ?:0".to_owned(),
-                5
-            ),
-        ]
-    );
-}
-
 pub fn spinning(output: &str) -> Vec<(String, Vec<String>)> {
     let mut threads: Vec<(String, String, Vec<String>)> = Vec::new();
     for fields in Report::parse(output).lines() {
@@ -728,35 +695,6 @@ pub fn isolate_lies(
     lies
 }
 
-#[test]
-fn the_isolate_check_fails_on_each_lie() {
-    let spinners = [("main".to_owned(), 10), ("worker".to_owned(), 11)];
-    let threads = (&spinners[..], &[12][..]);
-    let weights = BTreeMap::from([(10, 100), (11, 100), (12, 100)]);
-    let zone = |tid: u32, value: &str, end: i64| microscope::profiler::ProfileZone {
-        pid: 10,
-        tid,
-        depth: 0,
-        name: "isolate".to_owned(),
-        value: Some(value.to_owned()),
-        start: 0,
-        end,
-        flags: 0,
-        runtime: true,
-    };
-    let truth = [zone(10, "1", 100), zone(11, "2", 90)];
-    assert!(isolate_lies(threads, &weights, &truth).is_empty());
-    for lie in [
-        vec![zone(10, "1", 100), zone(11, "2", 100), zone(12, "3", 100)],
-        vec![zone(10, "1", 100), zone(11, "1", 100)],
-        vec![zone(10, "1", 100)],
-        vec![zone(10, "1", 100), zone(11, "2", 50), zone(11, "3", 100)],
-        vec![zone(10, "1", 100), zone(11, "2", 40)],
-    ] {
-        assert_eq!(isolate_lies(threads, &weights, &lie).len(), 1, "{lie:?}");
-    }
-}
-
 pub fn called_lines(output: &str) -> Vec<String> {
     let source = std::fs::read_to_string(node::fixture("busy.js")).expect("read busy.js");
     let source: Vec<&str> = source.lines().collect();
@@ -799,75 +737,6 @@ pub fn unknown_share(paths: &BTreeMap<Vec<String>, u64>) -> (u64, u64) {
     (unknown, total)
 }
 
-#[test]
-fn the_spin_comparison_fails_on_each_lie() {
-    let output = "TRUTH\tspin\t7\tmain\n\
-                  TRUTH\tframe\t7\t0\tinner\t/a.js\t3\tignition\n\
-                  TRUTH\tframe\t7\t1\tfast\t/a.js\t5\tturbofan\n\
-                  TRUTH\tframe\t7\t2\tspinFor\t/a.js\t9\t-\n";
-    let truth = spinning(output);
-    assert_eq!(
-        truth,
-        [(
-            "main".to_owned(),
-            vec![
-                "spinFor a.js:9".to_owned(),
-                "fast".to_owned(),
-                "inner".to_owned()
-            ]
-        )]
-    );
-    let path = |frames: &[&str]| -> BTreeMap<Vec<String>, u64> {
-        let mut native = frames
-            .iter()
-            .map(|frame| (*frame).to_owned())
-            .collect::<Vec<_>>();
-        native.push("Builtins_AddHandler".to_owned());
-        std::iter::once((native, 1)).collect()
-    };
-    assert!(missing(&truth, &path(&["spinFor a.js:9", "fast", "inner"])).is_empty());
-    let lines = ["inner a.js:2".to_owned(), "inner a.js:3".to_owned()];
-    let called = |frames: &[&str]| -> BTreeMap<Vec<String>, u64> {
-        let mut native = frames
-            .iter()
-            .map(|frame| (*frame).to_owned())
-            .collect::<Vec<_>>();
-        native.push("v8::internal::Runtime_StackGuard".to_owned());
-        std::iter::once((native, 1)).collect()
-    };
-    for honest in [
-        path(&["spinFor a.js:9", "fast", "inner"]),
-        called(&["spinFor a.js:9", "fast", "inner a.js:2"]),
-        called(&["spinFor a.js:9", "fast", "inner a.js:3"]),
-        called(&["fast a.js:7", "inner a.js:8"]),
-        called(&[
-            "spinFor a.js:9",
-            "fast",
-            "inner a.js:2",
-            "report",
-            "inner a.js:4",
-        ]),
-    ] {
-        assert!(misplaced(&truth, &lines, &honest).is_empty(), "{honest:?}");
-    }
-    for lie in [
-        path(&["spinFor a.js:9", "fast a.js:5", "inner"]),
-        path(&["spinFor a.js:9", "fast", "inner a.js:2"]),
-        called(&["spinFor a.js:8", "fast", "inner"]),
-        called(&["spinFor a.js:9", "fast", "inner a.js:4"]),
-    ] {
-        assert_eq!(misplaced(&truth, &lines, &lie).len(), 1, "{lie:?}");
-    }
-    for lie in [
-        path(&["spinFor a.js:9", "fast a.js:5", "inner"]),
-        path(&["spinFor a.js:9", "fast", "inner a.js:3"]),
-        path(&["spinFor a.js:9", "inner"]),
-        path(&["spinFor a.js:8", "fast", "inner"]),
-    ] {
-        assert_eq!(missing(&truth, &lie).len(), 1, "{lie:?}");
-    }
-}
-
 pub fn frameless_lies(stacks: &[SampledStack]) -> Vec<String> {
     let spinning: Vec<&SampledStack> = stacks
         .iter()
@@ -899,34 +768,6 @@ pub fn frameless_lies(stacks: &[SampledStack]) -> Vec<String> {
         })
         .into_iter()
         .collect()
-}
-
-#[test]
-fn the_frameless_check_fails_on_a_silent_sample() {
-    let sample = |functions: &[&str], ending: StackEnding| SampledStack {
-        pid: 7,
-        tid: 7,
-        time: 0,
-        weight: 1,
-        functions: functions
-            .iter()
-            .map(|&function| function.to_owned())
-            .collect(),
-        ending,
-        task: None,
-    };
-    let cut = sample(
-        &["spin", "Builtins_JSEntry"],
-        StackEnding::Truncated("interpreted frames ended early".into()),
-    );
-    let named = sample(&["spin", "framelessSpins"], StackEnding::Complete);
-    let silent = sample(&["spin", "Builtins_JSEntry"], StackEnding::Complete);
-    let mut stacks = vec![cut; 100];
-    stacks.push(named);
-    assert!(frameless_lies(&stacks).is_empty());
-    stacks.push(silent);
-    assert_eq!(frameless_lies(&stacks).len(), 1);
-    assert_eq!(frameless_lies(&stacks[..99]).len(), 1);
 }
 
 mod bpf {

@@ -1,0 +1,333 @@
+//! End-to-end telemetry CLI integration tests (`microscope run`, `sql`, `traces`, `schema`,
+//! and live UDS querying over `query.sock`).
+
+use std::{
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+fn microscope_bin() -> PathBuf {
+    crate::support::microscope_bin()
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn unique_temp_dir(prefix: &str) -> PathBuf {
+    let mut rand_bytes = [0u8; 4];
+    let _ = getrandom::fill(&mut rand_bytes);
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-e2e-{prefix}-{}-{:02x}{:02x}{:02x}{:02x}",
+        std::process::id(),
+        rand_bytes[0],
+        rand_bytes[1],
+        rand_bytes[2],
+        rand_bytes[3]
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn load_schema(filename: &str) -> jsonschema::Validator {
+    let path = repo_root().join("schemas").join(filename);
+    let raw = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read schema {}: {e}", path.display()));
+    let schema: Value = serde_json::from_str(&raw).unwrap();
+    jsonschema::validator_for(&schema).unwrap()
+}
+
+fn validate_schema(validator: &jsonschema::Validator, value: &Value, context: &str) {
+    let errors: Vec<String> = validator
+        .iter_errors(value)
+        .map(|e| format!("{} at {}", e, e.instance_path()))
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "schema validation failed for {context}:\n{}\nvalue: {}",
+        errors.join("\n"),
+        serde_json::to_string_pretty(value).unwrap_or_default()
+    );
+}
+
+#[test]
+fn shared_sql_catalog_matches_cli_schema() {
+    use microscope_sql::{TableName, catalog::schema_output};
+
+    let validator = load_schema("schema-output.schema.json");
+    let full = serde_json::to_value(schema_output::<Value>(None, Vec::new())).unwrap();
+    validate_schema(&validator, &full, "static catalog");
+    assert_eq!(full["live_attributes"], serde_json::json!([]));
+    let attributes = vec![serde_json::json!({"key":"region"})];
+    let logs =
+        serde_json::to_value(schema_output(Some(TableName::Logs), attributes.clone())).unwrap();
+    validate_schema(&validator, &logs, "filtered catalog");
+    assert_eq!(logs["live_attributes"], Value::Array(attributes));
+    assert_eq!(logs["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(logs["tables"][0]["name"], "logs");
+    let columns = logs["tables"][0]["columns"].as_array().unwrap();
+    assert!(
+        columns
+            .iter()
+            .any(|c| c["name"] == "attrs" && c["type"] == "map<string,string>")
+    );
+    let examples = logs["examples"].as_array().unwrap();
+    assert!(!examples.is_empty());
+    assert!(
+        examples
+            .iter()
+            .all(|ex| ex["sql"].as_str().unwrap().contains("logs"))
+    );
+}
+
+#[test]
+fn checkout_dashboard_recording() {
+    const TRACE: &str = "0123456789abcdef0123456789abcdef";
+    let scratch = unique_temp_dir("checkout");
+    let run = scratch.join("request");
+    let other = scratch.join("unrelated");
+    for dir in [&run, &other] {
+        let out = Command::new(microscope_bin())
+            .args(["run", "-o"])
+            .arg(dir)
+            .args([
+                "--",
+                "python3",
+                "-B",
+                "tests/fixtures/telemetry/python/checkout.py",
+            ])
+            .args((dir == &other).then_some("--unrelated"))
+            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success() && dir.join("profile.usprof").is_file(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let query = |dir: &Path, command: &str, arg: &str, code| {
+        let out = Command::new(microscope_bin())
+            .args([command, arg, "--format", "json", "--run"])
+            .arg(dir)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        if command == "sql" {
+            assert_eq!(result["truncated"], false);
+        }
+        result
+    };
+    let metrics = "SELECT unit, value FROM metrics WHERE name = 'checkout.latency_ms' AND service = 'checkout' AND env = 'staging' ORDER BY ts";
+    assert_eq!(
+        query(&run, "sql", metrics, 0)["rows"],
+        serde_json::json!([
+            {"unit":"ms", "value":0.0}, {"unit":"ms", "value":25.0}, {"unit":"ms", "value":400.0}
+        ])
+    );
+    assert_eq!(
+        query(&other, "sql", metrics, 3)["rows"],
+        serde_json::json!([])
+    );
+
+    check_checkout_filters(&run);
+
+    let trace = query(&run, "traces", TRACE, 0);
+    let start = trace["spans"][0]["ts_ns"].as_i64().unwrap();
+    assert_eq!(trace["span_count"], 4);
+    for (i, (service, name, offset, duration, status)) in [
+        ("checkout", "POST /checkout", 0, 400, "ok"),
+        ("checkout", "charge", 20, 200, "error"),
+        ("inventory", "reserve", 40, 280, "ok"),
+        ("checkout", "charge retry", 240, 100, "ok"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let span = &trace["spans"][i];
+        assert_eq!(span["service"], service);
+        assert_eq!(span["name"], name);
+        assert_eq!(span["span_id"], format!("{:016x}", i + 1));
+        assert_eq!(span["parent_id"], format!("{:016x}", usize::from(i != 0)));
+        assert_eq!(span["ts_ns"], start + offset * 1_000_000);
+        assert_eq!(span["duration_ns"], duration * 1_000_000);
+        assert_eq!(span["status"], status);
+    }
+    let logs = query(
+        &run,
+        "sql",
+        "SELECT ts, body, trace_id, span_id FROM logs WHERE service = 'checkout' AND env = 'staging' ORDER BY ts, trace_id",
+        0,
+    );
+    let rows = logs["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for (pair, offset) in rows.as_chunks::<2>().0.iter().zip([218, 219]) {
+        for row in pair {
+            assert_eq!(row["body"], "charge timed out; retrying");
+            assert_eq!(row["ts"], start + offset * 1_000_000);
+        }
+        assert_eq!(pair[0]["trace_id"], "00000000000000000000000000000000");
+        assert_eq!(pair[0]["span_id"], "0000000000000000");
+        assert_eq!(pair[1]["trace_id"], TRACE);
+        assert_eq!(pair[1]["span_id"], "0000000000000002");
+    }
+    assert_eq!(trace["log_count"], 2);
+    check_checkout_samples(&run, &trace, start);
+    std::fs::remove_dir_all(scratch).unwrap();
+}
+
+fn check_checkout_filters(run: &Path) {
+    for (environment, expected) in [("staging", 1), ("production", 0)] {
+        let out = Command::new(microscope_bin())
+            .args(["sql", "--run"])
+            .arg(run)
+            .args([
+                "--format",
+                "json",
+                "--service=inventory",
+                "--environment",
+                environment,
+                "--",
+                "SELECT count(*) AS n FROM spans",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["rows"][0]["n"], expected);
+    }
+}
+
+fn check_checkout_samples(run: &Path, trace: &Value, start: i64) {
+    use microscope_data::capture::file;
+    let bytes = std::fs::read(run.join("profile.usprof")).unwrap();
+    let read = file::read(&bytes).unwrap();
+    assert!(!read.truncated);
+    assert!(file::read(&bytes[..bytes.len() - 1]).unwrap().truncated);
+    let cap = read.capture;
+    let mut leaves = std::collections::BTreeMap::new();
+    for sample in &cap.samples {
+        if !(start..start + 400_000_000).contains(&sample.time.get()) {
+            continue;
+        }
+        let stack = &cap.stacks[sample.stack.get() as usize];
+        let leaf = cap
+            .frame_lines(stack.frame.get())
+            .first()
+            .map(|line| cap.string(cap.functions[line.function.get() as usize].name.get()))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("<unknown>");
+        let entry = leaves.entry(leaf).or_insert((0_u64, 0_u64));
+        entry.0 += 1;
+        entry.1 += sample.weight.get();
+    }
+    assert!(!leaves.is_empty());
+    let hotspots = trace["profile_samples"].as_array().unwrap();
+    assert_eq!(hotspots.len(), leaves.len().min(20));
+    for hotspot in hotspots {
+        let (count, weight) = leaves
+            .remove(hotspot["function"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(hotspot["samples"], count);
+        assert_eq!(hotspot["weight"], weight);
+    }
+}
+
+#[test]
+fn live_query_over_query_sock_while_microscope_run_is_running() {
+    let root = repo_root().join("tests/fixtures/telemetry");
+    let scratch = unique_temp_dir("live-run");
+    let run_dir = scratch.join("run-live");
+
+    let mut child = Command::new(microscope_bin())
+        .args([
+            "run",
+            "--collect",
+            "logs,metrics,traces,output",
+            "-o",
+            &run_dir.display().to_string(),
+            "--",
+            "python3",
+            &root.join("python/app.py").display().to_string(),
+        ])
+        .env("OTEL_SERVICE_NAME", "live-python")
+        .env("FIXTURE_WAIT_STDIN", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let sock_path = run_dir.join("query.sock");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if sock_path.exists() && UnixStream::connect(&sock_path).is_ok() {
+            break;
+        }
+        // sleep-ok: poll
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        sock_path.exists(),
+        "query.sock never appeared at {}",
+        sock_path.display()
+    );
+
+    let run_arg = run_dir.display().to_string();
+    let mut saw_live_span = false;
+    while Instant::now() < deadline {
+        let out = Command::new(microscope_bin())
+            .args(["traces", "--run", &run_arg, "--errors", "--format", "json"])
+            .output()
+            .unwrap();
+        if out.status.code() == Some(0)
+            && !serde_json::from_slice::<Value>(&out.stdout).unwrap()["rows"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        {
+            saw_live_span = true;
+            break;
+        }
+        // sleep-ok: poll
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        saw_live_span,
+        "live query via query.sock never observed the fixture's error span"
+    );
+
+    drop(child.stdin.take());
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    assert!(!sock_path.exists());
+
+    let post_out = Command::new(microscope_bin())
+        .args([
+            "sql",
+            "--run",
+            &run_dir.display().to_string(),
+            "--format",
+            "json",
+            "SELECT count(*) AS n FROM logs",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(post_out.status.code(), Some(0));
+
+    let _ = std::fs::remove_dir_all(&scratch);
+}

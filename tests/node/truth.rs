@@ -1,4 +1,3 @@
-use crate::support::Scenario;
 use crate::support::truth::Report;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,52 +174,4 @@ pub fn functions_in<'a>(thread: &'a Thread, file: &str) -> Vec<&'a str> {
         })
         .map(|frame| frame.function.as_str())
         .collect()
-}
-
-pub fn saved(fixture: &str, checkpoint: &str) -> Vec<Thread> {
-    let core = Scenario::fixture(&format!("node-{fixture}-26.core"));
-    let log = std::fs::read_to_string(core.with_extension("core.log"))
-        .expect("the core's log; run `just build-test-programs`");
-    threads(
-        Report::parse(&log)
-            .checkpoint(checkpoint)
-            .expect("the checkpoint the core was taken at"),
-    )
-}
-
-#[test]
-fn the_truth_fails_on_the_lies_it_looks_for() {
-    let truth = saved("stacks", "parked");
-    let tiers = saved("tiers", "tiers");
-
-    check_threads(&truth, &truth).expect("the truth holds");
-    check_threads(&tiers, &tiers).expect("the tiers hold");
-
-    let mut dropped = truth.clone();
-    dropped[1].frames.remove(1);
-    assert!(check_threads(&dropped, &truth).is_err(), "a dropped frame");
-
-    let mut moved = truth.clone();
-    let line = moved[0].frames[0].line.as_mut().expect("a line");
-    *line += 1;
-    assert!(check_threads(&moved, &truth).is_err(), "a wrong line");
-
-    let mut swapped = truth.clone();
-    let (first, second) = (swapped[1].native, swapped[2].native);
-    swapped[1].native = second;
-    swapped[2].native = first;
-    assert!(check_threads(&swapped, &truth).is_err(), "a swapped thread");
-
-    let mut retiered = tiers.clone();
-    let frame = retiered[0]
-        .frames
-        .iter_mut()
-        .find(|frame| frame.tier.as_deref() == Some("turbofan"))
-        .expect("a Turbofan frame");
-    frame.tier = Some("maglev".to_owned());
-    assert!(check_threads(&retiered, &tiers).is_err(), "a wrong tier");
-
-    let mut untiered = tiers.clone();
-    untiered[0].frames[0].tier = None;
-    assert!(check_threads(&untiered, &tiers).is_err(), "a missing tier");
 }

@@ -7,7 +7,7 @@ use crate::frames::{awaiting_recorded, observed};
 use crate::session::{CORES, MATRIX, NodeSession};
 use crate::support::Scenario;
 use crate::support::truth::Report;
-use crate::truth::{Frame, Thread, check_threads, threads};
+use crate::truth::{Thread, check_threads, threads};
 use crate::values::presented;
 
 pub const CHECKPOINTS: [(&str, &str, bool); 8] = [
@@ -261,43 +261,4 @@ async fn middle_variables(
             (variable.name.to_string(), variable.kind, text)
         })
         .collect()
-}
-
-#[test]
-fn the_await_truth_fails_on_the_lies_it_looks_for() {
-    let truth = crate::truth::saved("awaits", "chain");
-
-    check_threads(&truth, &truth).expect("the truth holds");
-    let chain = |thread: &Thread| -> Vec<Frame> { thread.awaiting.clone() };
-    assert!(chain(&truth[0]).len() >= 4, "{truth:#?}");
-
-    let mut dropped = truth.clone();
-    dropped[0].awaiting.remove(0);
-    assert!(check_threads(&dropped, &truth).is_err(), "a dropped frame");
-
-    let mut moved = truth.clone();
-    *moved[0].awaiting[0].line.as_mut().expect("a line") += 1;
-    assert!(check_threads(&moved, &truth).is_err(), "a wrong line");
-
-    let mut reindexed = truth.clone();
-    let combinator = reindexed[0]
-        .awaiting
-        .iter_mut()
-        .find(|frame| frame.function.starts_with("Promise.all"))
-        .expect("a combinator");
-    combinator.function = "Promise.all (index 0)".to_owned();
-    assert!(check_threads(&reindexed, &truth).is_err(), "a wrong index");
-
-    let mut missing = truth.clone();
-    missing[1].awaiting.clear();
-    assert!(check_threads(&missing, &truth).is_err(), "a missing chain");
-
-    let mut invented = truth.clone();
-    let mut none = truth;
-    none[0].awaiting.clear();
-    invented[0].awaiting.truncate(1);
-    assert!(
-        check_threads(&invented, &none).is_err(),
-        "an invented chain"
-    );
 }

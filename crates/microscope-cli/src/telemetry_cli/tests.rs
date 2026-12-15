@@ -1,6 +1,3 @@
-//! Library-level unit and integration tests for Phase 7: parsers, retention,
-//! `/proc` LISTEN discovery, `LocalStore::ingest_batch`, and live UDS query/follow.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::TcpListener,
@@ -9,21 +6,19 @@ use std::{
 };
 
 use microscope_agent::telemetry::normalizer::{NormalizedBatch, unix_now_ns};
-use microscope_cli::{
-    local_store::{LocalStore, prune_old_runs},
-    telemetry_cli::{
-        FollowStreamEvent, QueryTarget, execute_query, explain_query, find_latest_run,
-        follow_query, format_rfc3339_ns, parse_byte_size, parse_compound_duration_ns,
-        parse_rfc3339_ns,
-        run_local::{find_listening_tcp_ports, parse_proc_net_tcp_listen},
-        uds_server::UdsServerHandle,
-    },
-};
 use microscope_data::object::{
     LogRecord, LogsChunk, MetricPointRecord, MetricSeriesRecord, MetricsChunk, SpanRecord,
     TracesChunk, compute_series_hash,
 };
 use tokio::sync::broadcast;
+
+use super::{
+    FollowStreamEvent, QueryTarget, execute_query, explain_query, find_latest_run, follow_query,
+    format_rfc3339_ns, parse_byte_size, parse_compound_duration_ns, parse_rfc3339_ns,
+    run_local::{find_listening_tcp_ports, parse_proc_net_tcp_listen},
+    uds_server::UdsServerHandle,
+};
+use crate::local_store::{LocalStore, prune_old_runs};
 
 fn unique_temp_dir(prefix: &str) -> std::path::PathBuf {
     let mut rand_bytes = [0u8; 4];
@@ -79,9 +74,8 @@ fn proc_net_tcp_listen_parser_and_live_socket_discovery() {
     let inodes = BTreeSet::from([55555_u64, 55556_u64]);
     let mut ports = BTreeSet::new();
     parse_proc_net_tcp_listen(sample, &inodes, &mut ports);
-    assert_eq!(ports, BTreeSet::from([0x2382_u16])); // 9090 listening, 8080 established skipped
+    assert_eq!(ports, BTreeSet::from([0x2382_u16]));
 
-    // Live check against a real bound loopback TcpListener in this process.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let expected_port = listener.local_addr().unwrap().port();
     let live_ports = find_listening_tcp_ports(&[std::process::id()]);
@@ -104,7 +98,6 @@ fn retention_prunes_oldest_finished_runs_and_preserves_active() {
     }
     std::fs::write(run_active.join("query.sock"), b"").unwrap();
 
-    // Cap at 5000 bytes -> must prune finished runs while preserving active run.
     let removed = prune_old_runs(&root, 5000, Some(&run_active)).unwrap();
     assert!(removed >= 2, "expected >= 2 pruned runs, got {removed}");
     assert!(run_active.exists(), "active run must never be pruned");
@@ -203,7 +196,6 @@ async fn live_uds_server_handles_sql_explain_and_follow_streaming() {
         run_id: "test-run".to_owned(),
     };
 
-    // 1. Live SQL query over UDS
     let t_sql = target.clone();
     let res = tokio::task::spawn_blocking(move || {
         execute_query(
@@ -220,7 +212,6 @@ async fn live_uds_server_handles_sql_explain_and_follow_streaming() {
     assert_eq!(res.rows.len(), 1);
     assert_eq!(res.rows[0][2], serde_json::json!("payment timeout"));
 
-    // 2. Live explain over UDS
     let t_exp = target.clone();
     let exp = tokio::task::spawn_blocking(move || {
         explain_query(
@@ -237,7 +228,6 @@ async fn live_uds_server_handles_sql_explain_and_follow_streaming() {
     assert_eq!(exp.table, "spans");
     assert!(exp.translated_sql.contains("FROM spans"));
 
-    // 3. Live follow streaming over UDS: verify initial row + newly ingested row arrive without dupes.
     let (ready_tx, ready_rx) = std::sync::mpsc::channel();
     let t_fol = target.clone();
     let follow_handle = tokio::task::spawn_blocking(move || {
@@ -264,7 +254,6 @@ async fn live_uds_server_handles_sql_explain_and_follow_streaming() {
         bodies
     });
 
-    // Wait until follower has received the initial row, then push a second row and notify.
     tokio::task::spawn_blocking(move || {
         ready_rx
             .recv_timeout(Duration::from_secs(5))

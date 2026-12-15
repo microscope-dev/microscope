@@ -2688,3 +2688,82 @@ fn the_recorded_command_keeps_each_argument_whole() {
     );
     assert_eq!(command.text, format!("{program} 1 two words  --last"));
 }
+
+#[test]
+fn attached_frame_pointer_detection_distinguishes_fp_on_and_dynamic_fp_off() {
+    struct KillOnDrop(CommandChild);
+    type CommandChild = std::process::Child;
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let musl_fp = Scenario::fixture("profile-stacks-musl");
+    let clang_nofp = Scenario::fixture("profile-stacks-clang-o2-nofp");
+    let dir = crate::support::ScratchDir::new("fp-attach");
+
+    for (tag, binary, expected_bytes, expected_substr) in [
+        (
+            "attach_fp_on",
+            &musl_fp,
+            "512",
+            "keeps the frame-pointer chain",
+        ),
+        (
+            "attach_dyn_fp_off",
+            &clang_nofp,
+            "32768",
+            "without keeping the frame-pointer chain",
+        ),
+    ] {
+        let child = KillOnDrop(
+            Command::new(binary)
+                .arg("1000000000000")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("spawn target for attach"),
+        );
+        let pid = child.0.id().to_string();
+        let out = dir.path().join(format!("{tag}.usprof"));
+
+        let record = Command::new(crate::support::microscope_bin())
+            .args([
+                "record",
+                "--preset",
+                "prod",
+                "--duration",
+                "300ms",
+                "--syscalls",
+                "off",
+                "-p",
+                &pid,
+                "-o",
+            ])
+            .arg(&out)
+            .output()
+            .expect("run microscope record -p");
+
+        drop(child);
+
+        assert!(
+            record.status.success(),
+            "attach record ({tag}) failed: {}",
+            String::from_utf8_lossy(&record.stderr)
+        );
+
+        let read = Profile::read(&out).expect("read attached capture");
+        assert_eq!(
+            read.profile.setting("stack bytes"),
+            Some(expected_bytes),
+            "{tag}"
+        );
+        let reason = read.profile.setting("stack copy").unwrap_or_default();
+        assert!(
+            reason.contains(expected_substr),
+            "{tag}: expected stack copy reason containing {expected_substr:?}, got {reason:?}"
+        );
+    }
+}

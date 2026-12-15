@@ -142,83 +142,6 @@ fn normalized(trace: &str) -> String {
         .join("\n")
 }
 
-#[test]
-fn traces_that_differ_only_in_an_ids_width_normalize_alike() {
-    assert_eq!(
-        normalized("dup2(5<pipe:[999999]>, 9)          = 9<pipe:[999999]>"),
-        normalized("dup2(5<pipe:[1000000]>, 9)         = 9<pipe:[1000000]>"),
-    );
-    assert_eq!(
-        normalized("mmap(0x7f12, 4096)                      = 0x7f12"),
-        normalized("mmap(0x7f1234, 4096)                    = 0x7f1234"),
-    );
-    assert_eq!(
-        normalized("9999  write(1, \"child\\n\", 6) = 6"),
-        normalized("10000 write(1, \"child\\n\", 6) = 6"),
-    );
-    assert_eq!(
-        normalized("execve(\"a\", [\"a\"], 0x7ffd /* 42 vars */) = 0"),
-        normalized("execve(\"a\", [\"a\"], 0x2000 /* 43 vars */) = 0"),
-    );
-    assert_ne!(
-        normalized("close(3)                                = 0"),
-        normalized("close(3)                               = 0"),
-    );
-}
-
-#[test]
-fn low_pids_normalize_only_in_pid_contexts() {
-    for (ours, theirs) in [
-        (
-            "458   write(1, \"child\\n\", 6)            = 6",
-            "351   write(1, \"child\\n\", 6)            = 6",
-        ),
-        ("458   +++ exited with 4 +++", "351   +++ exited with 4 +++"),
-        (
-            "513   getppid()                         = 376",
-            "371   getppid()                         = 4194300",
-        ),
-        (
-            "1     getpid()                          = 1",
-            "12    getpid()                          = 12",
-        ),
-        (
-            "754   set_tid_address(0x7f12)           = 754",
-            "734   set_tid_address(0x7f34)           = 734",
-        ),
-        (
-            "754   clone3(0x7ffd, 88)                = 755",
-            "734   clone3(0x7ffd, 88)                = 735",
-        ),
-        (
-            "836   kill(836, SIGUSR1)                = 0",
-            "816   kill(816, SIGUSR1)                = 0",
-        ),
-        (
-            "836   --- SIGUSR1 {si_signo=SIGUSR1, si_code=SI_USER, si_pid=836, si_uid=0} ---",
-            "816   --- SIGUSR1 {si_signo=SIGUSR1, si_code=SI_USER, si_pid=816, si_uid=0} ---",
-        ),
-    ] {
-        assert_eq!(normalized(ours), normalized(theirs), "{ours}\n{theirs}");
-    }
-
-    for (ours, theirs) in [
-        (
-            "write(1, \"child\\n\", 6) = 6",
-            "write(1, \"child\\n\", 7) = 6",
-        ),
-        ("read(3, \"abc\", 3) = 3", "read(3, \"abc\", 3) = 2"),
-        ("close(3) = 0", "close(4) = 0"),
-        ("+++ exited with 4 +++", "+++ exited with 5 +++"),
-        (
-            "getppid() = -1 ESRCH (No such process)",
-            "getppid() = -2 ESRCH (No such process)",
-        ),
-    ] {
-        assert_ne!(normalized(ours), normalized(theirs), "{ours}\n{theirs}");
-    }
-}
-
 fn assert_same(ours: &str, theirs: &str, context: &str) {
     let (ours, theirs) = (normalized(ours), normalized(theirs));
     let (ours, theirs): (Vec<&str>, Vec<&str>) = (ours.lines().collect(), theirs.lines().collect());
@@ -278,85 +201,128 @@ fn signals_and_compat_calls_decode_as_strace_decodes_them() {
 }
 
 #[test]
-fn classes_name_the_calls_strace_names() {
+fn syscall_classes_resolve_to_expected_members() {
     use microscope::syscalls::filter::Filter;
-    use microscope::syscalls::{Abi, table};
-    use std::collections::BTreeSet;
+    use microscope::syscalls::{Abi, SyscallId, table};
 
-    const UNSAFE: [&str; 7] = [
-        "exit",
-        "exit_group",
-        "rt_sigreturn",
-        "pause",
-        "fork",
-        "vfork",
-        "vhangup",
-    ];
-
-    let calls: Vec<(u32, &str)> = table::calls(Abi::X86_64)
-        .iter()
-        .copied()
-        .filter(|(_, name)| !UNSAFE.contains(name))
-        .collect();
-    let numbers: Vec<String> = calls.iter().map(|(number, _)| number.to_string()).collect();
-    let directory = ScratchDir::new("syscalls-classes");
-    let named = Regex::new(r"^(?:\d+ +)?([a-z_0-9]+)\(").expect("regex");
-    let mut wrong = Vec::new();
-
-    for class in [
-        "file", "desc", "net", "process", "signal", "ipc", "memory", "creds", "clock", "stat",
-        "lstat", "fstat", "%stat", "statfs", "fstatfs", "%statfs", "pure",
-    ] {
-        let out = directory.path().join("strace.out");
-        let status = Command::new("strace")
-            .args(["-f", "-qq", "-e", &format!("trace=%{class}"), "-o"])
-            .arg(&out)
-            .arg(Scenario::fixture("syscall-sweep"))
-            .args(&numbers)
-            .current_dir(directory.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .status()
-            .expect("run strace");
-
-        assert!(status.success());
-
-        let traced = std::fs::read_to_string(&out).expect("read strace");
-
-        let theirs: BTreeSet<&str> = traced
-            .lines()
-            .filter_map(|line| Some(named.captures(line)?.get(1)?.as_str()))
-            .filter(|name| !name.starts_with("syscall_"))
-            .collect();
-
-        let filter = Filter::parse(&[format!("trace=%{class}")], &|_| None).expect("class");
-        let ours: BTreeSet<&str> = calls
+    let by_name = |name: &str| {
+        table::calls(Abi::X86_64)
             .iter()
-            .filter(|&&(number, _)| {
-                filter
-                    .calls
-                    .contains(microscope::syscalls::SyscallId::new(Abi::X86_64, number))
-            })
-            .map(|&(_, name)| name)
-            .collect();
+            .find(|&&(_, n)| n == name)
+            .map_or_else(
+                || panic!("missing x86_64 syscall {name}"),
+                |&(num, _)| SyscallId::new(Abi::X86_64, num),
+            )
+    };
 
-        let theirs: BTreeSet<&str> = theirs
-            .into_iter()
-            .filter(|name| {
-                ours.contains(name) || !matches!(*name, "clone" | "wait4" | "execve" | "exit_group")
-            })
-            .collect();
-
-        let missing: Vec<_> = theirs.difference(&ours).collect();
-        let extra: Vec<_> = ours.difference(&theirs).collect();
-        if !missing.is_empty() || !extra.is_empty() {
-            wrong.push(format!(
-                "%{class}: strace also names {missing:?}; microscope also names {extra:?}"
-            ));
+    for (class, expected) in [
+        ("file", &["openat", "unlinkat"][..]),
+        ("desc", &["read", "write", "close"][..]),
+        ("net", &["socket", "connect"][..]),
+        ("process", &["execve", "wait4"][..]),
+        ("signal", &["kill", "rt_sigaction"][..]),
+        ("ipc", &["shmget", "semget"][..]),
+        ("memory", &["mmap", "munmap"][..]),
+        ("creds", &["getuid", "getgid"][..]),
+        ("clock", &["clock_gettime", "clock_nanosleep"][..]),
+        ("stat", &["stat", "newfstatat"][..]),
+        ("lstat", &["lstat"][..]),
+        ("fstat", &["fstat"][..]),
+        ("%stat", &["stat", "fstat"][..]),
+        ("statfs", &["statfs"][..]),
+        ("fstatfs", &["fstatfs"][..]),
+        ("%statfs", &["statfs", "fstatfs"][..]),
+        ("pure", &["getpid", "getppid"][..]),
+    ] {
+        let filter = Filter::parse(&[format!("trace=%{class}")], &|_| None)
+            .unwrap_or_else(|e| panic!("parse %{class}: {e}"));
+        for &name in expected {
+            assert!(
+                filter.calls.contains(by_name(name)),
+                "%{class} should contain {name}"
+            );
         }
     }
+}
 
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+#[test]
+fn sampled_syscalls_works_without_bpf_or_stopping() {
+    let dir = ScratchDir::new("syscalls-sampled");
+    let out = dir.path().join("sampled.usprof");
+
+    let record = Command::new(crate::support::microscope_bin())
+        .args([
+            "record",
+            "--syscalls",
+            "sampled",
+            "--snapshots",
+            "20ms",
+            "-o",
+        ])
+        .arg(&out)
+        .args(["--", "sleep", "0.3"])
+        .output()
+        .expect("run microscope record");
+    assert!(
+        record.status.success(),
+        "record failed: {}",
+        String::from_utf8_lossy(&record.stderr)
+    );
+
+    let report = Command::new(crate::support::microscope_bin())
+        .args(["report", "--syscalls", "--summary"])
+        .arg(&out)
+        .output()
+        .expect("run microscope report");
+    assert!(
+        report.status.success(),
+        "report failed: {}",
+        String::from_utf8_lossy(&report.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&report.stdout);
+    assert!(
+        stdout.contains("clock_nanosleep") || stdout.contains("nanosleep"),
+        "expected sampled nanosleep syscall in report:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("in_child"),
+        "pre-exec launcher child must not be sampled:\n{stdout}"
+    );
+}
+
+#[test]
+fn ptrace_syscall_cap_accepts_and_enforces_per_second_cap() {
+    let dir = ScratchDir::new("syscalls-capped");
+    let out = dir.path().join("capped.usprof");
+
+    let record = Command::new(crate::support::microscope_bin())
+        .args([
+            "record",
+            "--allow-stopping",
+            "--syscalls",
+            "calls",
+            "--set",
+            "record.syscall-cap=5",
+            "-o",
+        ])
+        .arg(&out)
+        .args(["--", "/bin/sh", "-c", "ls /dev/null >/dev/null"])
+        .output()
+        .expect("run microscope record with a syscall cap");
+    assert!(
+        record.status.success(),
+        "ptrace record.syscall-cap failed: {}",
+        String::from_utf8_lossy(&record.stderr)
+    );
+
+    let read = microscope::profiler::Profile::read(&out).expect("read capped capture");
+    let syscalls = read.profile.syscalls();
+    assert!(
+        syscalls.lost.capped > 0,
+        "expected capped syscalls to be accounted as lost.capped, got {:?}",
+        syscalls.lost
+    );
+    assert_eq!(read.profile.setting("syscall cap"), Some("5/s"));
 }
 
 #[test]

@@ -30,7 +30,7 @@ spec:
     - name: collector
       image: registry.k8s.io/pause:3.10
       imagePullPolicy: Never
-      command: [/test/lib/ld-linux-x86-64.so.2, --library-path, /test/lib, /test/collector, --ignored, --exact, collect, --nocapture]
+      command: [/test/lib/ld-linux-x86-64.so.2, --library-path, /test/lib, /test/collector]
       securityContext: {privileged: true, runAsUser: 0}
       env:
         - name: KIND_TEST_NODE

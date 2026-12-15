@@ -35,7 +35,10 @@ impl TelemetrySink for Sink {
                 _ => false,
             });
         }
-        self.store.lock().unwrap().ingest_batch(&batch, "kind")?;
+        self.store
+            .lock()
+            .expect("lock store")
+            .ingest_batch(&batch, "kind")?;
         if let Some(logs) = batch.logs {
             for r in logs.records {
                 if r.event != "container_restart"
@@ -55,9 +58,7 @@ impl TelemetrySink for Sink {
     }
 }
 
-#[test]
-#[ignore = "scripts/kind.sh runs this in a disposable kind pod"]
-fn collect() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let node = std::env::var("KIND_TEST_NODE")?;
     let dir = Path::new("/out");
     let store = Arc::new(Mutex::new(LocalStore::open(&dir.join("telemetry.duckdb"))?));

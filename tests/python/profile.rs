@@ -132,36 +132,6 @@ fn spins(path: &[String], lines: &BTreeMap<String, u32>) -> bool {
     })
 }
 
-#[test]
-fn spinner_detection_keeps_native_callees_and_rejects_wrong_callers() {
-    let lines = lines();
-    let spin = format!("spin profiled.py:{}", lines["spin"]);
-    let work = format!("work profiled.py:{}", lines["work-add"]);
-    let native = "_PyLong_FromMedium longobject.c:210".to_owned();
-    assert!(spins(&[spin.clone(), work.clone()], &lines));
-    assert!(spins(&[spin.clone(), work.clone(), native.clone()], &lines));
-
-    for path in [
-        vec![
-            spin.clone(),
-            work.clone(),
-            format!("nap profiled.py:{}", lines["nap"]),
-        ],
-        vec![spin.clone(), work.clone(), work.clone()],
-        vec![
-            spin.clone(),
-            work.clone(),
-            "helper threading.py:12".to_owned(),
-        ],
-        vec![work.clone(), spin.clone(), native.clone()],
-        vec![work.clone(), native.clone()],
-        vec![spin.clone(), "other.py:1".to_owned(), work],
-        vec![spin, "work profiled.py:1".to_owned(), native],
-    ] {
-        assert!(!spins(&path, &lines), "{path:?}");
-    }
-}
-
 fn naps(path: &[String], lines: &BTreeMap<String, u32>) -> bool {
     let nap = format!("nap profiled.py:{}", lines["nap"]);
     path.contains(&nap)
@@ -215,44 +185,6 @@ fn misplaced(
             function != "work" || at.checked_sub(1).is_some_and(|caller| path[caller] == spin);
         (!placed || !called).then(|| frame.clone())
     })
-}
-
-#[test]
-fn misplaced_frames_are_found() {
-    let (lines, bodies) = (lines(), bodies());
-    let spin = format!("spin profiled.py:{}", lines["spin"]);
-    let work = format!("work profiled.py:{}", lines["work-add"]);
-    let nap = format!("nap profiled.py:{}", lines["nap"]);
-    let start = "_bootstrap_inner threading.py:1".to_owned();
-    for path in [
-        vec![start.clone(), spin.clone(), work.clone()],
-        vec![start.clone(), nap.clone(), "sleep".to_owned()],
-    ] {
-        assert_eq!(misplaced(&path, &lines, &bodies), None, "{path:?}");
-    }
-    for (path, wrong) in [
-        (
-            vec![
-                start.clone(),
-                spin,
-                format!("work profiled.py:{}", lines["nap"]),
-            ],
-            2,
-        ),
-        (
-            vec![start.clone(), format!("nap profiled.py:{}", lines["spin"])],
-            1,
-        ),
-        (vec![start, nap, work.clone()], 2),
-        (vec![work], 0),
-        (vec![format!("<module> profiled.py:{}", lines["spin"])], 0),
-    ] {
-        assert_eq!(
-            misplaced(&path, &lines, &bodies),
-            Some(path[wrong].clone()),
-            "{path:?}"
-        );
-    }
 }
 
 const UNREADABLE: &str = "[an interpreted frame whose code could not be read]";

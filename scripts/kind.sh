@@ -25,12 +25,12 @@ trap 'exit 130' INT TERM
 mkdir -p "$testdir/lib" "$out"
 
 # Use the node's bundled pause image as a scratch filesystem. Copy only the Nix runtime libs.
-cargo test --test kind --no-run --message-format=json-render-diagnostics > "$tmp/build.json"
-collector=$(jq -er 'select(.target.name == "kind" and .executable != null) | .executable' "$tmp/build.json")
+cargo build --example kind_collector --bin microscope --message-format=json-render-diagnostics > "$tmp/build.json"
+collector=$(jq -er 'select(.target.name == "kind_collector" and .executable != null) | .executable' "$tmp/build.json")
 cli=$(jq -er 'select(.target.name == "microscope" and .executable != null) | .executable' "$tmp/build.json")
 strip -o "$testdir/collector" "$collector"
 ldd "$collector" | awk '$3 ~ /^\/nix\// {print $3}' | xargs cp -Lt "$testdir/lib"
-CGO_ENABLED=0 go build -o "$testdir/victim" tests/kind/victim.go
+CGO_ENABLED=0 go build -o "$testdir/victim" scripts/kind/victim.go
 
 touch "$tmp/creating"
 kind create cluster --name "$name" --wait 90s --config - <<EOF
@@ -49,9 +49,9 @@ wait_file() {
         sleep 0.2
     done
 }
-k create -f tests/kind/collector.yaml
+k create -f scripts/kind/collector.yaml
 wait_file "$out/started"
-k create -f tests/kind/victim.yaml
+k create -f scripts/kind/victim.yaml
 k wait --for=condition=Ready pod/victim --timeout=45s
 pid=$(docker top "$name-control-plane" -eo pid,args | awk '$2 == "/test/victim" {print $1}')
 [[ $pid =~ ^[0-9]+$ ]]

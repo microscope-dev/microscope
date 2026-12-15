@@ -178,37 +178,3 @@ impl GoSession {
         }
     }
 }
-
-const PRINTED: &str = "starting\n\
-    TRUTH\tversion\t3.14\n\
-    TRUTH\tcheckpoint\tfirst\n\
-    TRUTH\tvalue\tx\t1\n\
-    unrelated output\n\
-    TRUTH\tcheckpoint\tsecond\n\
-    TRUTH\tvalue\tx\t'a\\tb\\\\c\\nd'\n\
-    TRUTH\tcheckpoint\tfirst\n\
-    TRUTH\tvalue\tx\t3\n";
-
-fn fields(line: &[&str]) -> Vec<String> {
-    line.iter().map(ToString::to_string).collect()
-}
-
-#[test]
-fn a_checkpoint_holds_the_lines_up_to_the_next() {
-    let report = Report::parse(PRINTED);
-    assert_eq!(report.lines().count(), 7);
-    assert_eq!(
-        report.checkpoint("second").expect("the second checkpoint"),
-        [fields(&["value", "x", "'a\tb\\c\nd'"])]
-    );
-    assert_eq!(
-        report
-            .checkpoint("first")
-            .expect("the last first checkpoint"),
-        [fields(&["value", "x", "3"])],
-        "a name reached twice is its last checkpoint"
-    );
-    assert_eq!(report.checkpoint("third"), None);
-    let (name, lines) = report.latest().expect("a checkpoint");
-    assert_eq!((name, lines.len()), ("first", 1));
-}

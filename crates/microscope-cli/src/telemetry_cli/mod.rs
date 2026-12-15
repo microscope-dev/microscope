@@ -3,6 +3,8 @@
 
 pub mod commands;
 pub mod run_local;
+#[cfg(test)]
+mod tests;
 pub mod uds_server;
 
 use std::{
