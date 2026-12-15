@@ -2,8 +2,9 @@
 mod support;
 
 mod cli;
+mod cli_inspect;
+mod cli_profile;
 mod config;
 mod repl;
-mod report;
 mod telemetry;
 mod web;

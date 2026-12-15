@@ -11,6 +11,8 @@ pub mod profile;
 mod ptype;
 pub mod query;
 mod repl;
+#[cfg(test)]
+mod report_tests;
 mod saved;
 pub mod session;
 mod stops;

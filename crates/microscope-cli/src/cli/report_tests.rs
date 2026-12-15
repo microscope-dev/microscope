@@ -1,10 +1,6 @@
-#[path = "../../crates/microscope-cli/src/cli/profile/json.rs"]
-mod json;
-#[path = "../../crates/microscope-cli/src/cli/profile/report.rs"]
-#[allow(clippy::module_inception)]
-mod report;
+use microscope_engine::profiler::{Granularity, Look, Profile, Source, SourceFrame};
 
-use microscope::profiler::{Granularity, Look, Profile, Source, SourceFrame};
+use super::profile::{json, report};
 
 const fn options() -> report::Options<'static> {
     report::Options {
@@ -661,8 +657,8 @@ fn report_focus_with_lines_handles_reshapes_on_function_names() {
 
 #[test]
 fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
-    use microscope::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
-    use microscope::{InstructionToken, InstructionTokenKind};
+    use microscope_engine::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+    use microscope_engine::{InstructionToken, InstructionTokenKind};
 
     let tok = |text: &str| {
         vec![InstructionToken {
@@ -760,8 +756,8 @@ fn report_disassembly_renders_costs_source_lines_targets_and_inlined_filter() {
 
 #[test]
 fn report_disassembly_base_matches_by_offset_and_splits_changed_code() {
-    use microscope::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
-    use microscope::{InstructionToken, InstructionTokenKind};
+    use microscope_engine::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+    use microscope_engine::{InstructionToken, InstructionTokenKind};
 
     let tok = |text: &str| {
         vec![InstructionToken {
@@ -1375,8 +1371,9 @@ fn rewrite_symbol_pairs_renamed_kernels_in_diff() {
         ],
     );
     let rules = vec![
-        microscope::profiler::SymbolRewrite::parse("N_AVX2::=N_AVX3_DL::").expect("literal rule"),
-        microscope::profiler::SymbolRewrite::parse("overlap(_avx512)?<=overlap<")
+        microscope_engine::profiler::SymbolRewrite::parse("N_AVX2::=N_AVX3_DL::")
+            .expect("literal rule"),
+        microscope_engine::profiler::SymbolRewrite::parse("overlap(_avx512)?<=overlap<")
             .expect("regex rule"),
     ];
     let before_rw = before.with_rewritten_symbols(&rules);
@@ -1419,12 +1416,12 @@ fn rewrite_symbol_pairs_renamed_kernels_in_diff() {
     );
 
     // F10: `\=` escapes literal `=` in FROM, and malformed rules error cleanly.
-    let eq_rule =
-        microscope::profiler::SymbolRewrite::parse(r"operator\=\==op_eq").expect("escaped ==");
+    let eq_rule = microscope_engine::profiler::SymbolRewrite::parse(r"operator\=\==op_eq")
+        .expect("escaped ==");
     assert_eq!(eq_rule.apply("Foo::operator=="), "Foo::op_eq");
-    assert!(microscope::profiler::SymbolRewrite::parse("no_equals").is_err());
-    assert!(microscope::profiler::SymbolRewrite::parse("=empty_from").is_err());
-    assert!(microscope::profiler::SymbolRewrite::parse("[bad=to").is_err());
+    assert!(microscope_engine::profiler::SymbolRewrite::parse("no_equals").is_err());
+    assert!(microscope_engine::profiler::SymbolRewrite::parse("=empty_from").is_err());
+    assert!(microscope_engine::profiler::SymbolRewrite::parse("[bad=to").is_err());
 }
 
 #[test]
@@ -1433,10 +1430,10 @@ fn rewrite_symbol_pairs_renamed_kernels_in_diff() {
     reason = "covers single, diff, mismatch, and fallback precision cases"
 )]
 fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
-    use microscope::profiler::{
+    use microscope_engine::profiler::{
         CodeBlock, Disassembly, InstructionCost, PreciseLevel, SamplingPrecision,
     };
-    use microscope::{InstructionToken, InstructionTokenKind};
+    use microscope_engine::{InstructionToken, InstructionTokenKind};
 
     let tok = |text: &str| {
         vec![InstructionToken {
@@ -1662,7 +1659,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
     reason = "tests single, diff, waits, and filtered JSON schemas"
 )]
 fn report_json_emits_exact_counters_functions_and_base_diff() {
-    use microscope::profiler::pmu_keys;
+    use microscope_engine::profiler::pmu_keys;
 
     let base_raw = Profile::of_stacks(
         "nanoseconds",
@@ -1720,7 +1717,7 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
 
     let keys = after.keys(Granularity::Function);
     let base_keys = base.keys(Granularity::Function);
-    let query = microscope::profiler::Query::default();
+    let query = microscope_engine::profiler::Query::default();
 
     // Single-profile JSON
     let mut single_buf = Vec::new();
@@ -1770,9 +1767,9 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
     assert_eq!(first["own_cycles"], 1_280_000_000_u64);
 
     // Waits JSON must not fabricate CPU cycles/instructions and reports exact precision.
-    let waits_query = microscope::profiler::Query {
+    let waits_query = microscope_engine::profiler::Query {
         source: Source::Waits,
-        ..microscope::profiler::Query::default()
+        ..microscope_engine::profiler::Query::default()
     };
     let mut waits_buf = Vec::new();
     json::write_report(

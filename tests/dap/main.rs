@@ -1,3 +1,4 @@
+#[allow(dead_code, reason = "harness helpers for DAP tests")]
 #[path = "../support/dap.rs"]
 mod dap;
 #[path = "../support/mod.rs"]
@@ -12,7 +13,6 @@ mod execution;
 mod faults;
 mod forks;
 mod goroutines;
-mod languages;
 mod lifecycle;
 mod memory;
 mod node;
@@ -25,7 +25,6 @@ mod server;
 mod sources;
 mod terminal;
 mod tokio;
-mod traffic;
 mod variables;
 mod watch;
 mod writes;

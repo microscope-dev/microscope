@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::signal::unix::SignalKind;
 use tokio::sync::mpsc;
@@ -302,6 +302,23 @@ impl Refuser {
             responses.refuse(ticket);
         }
     }
+}
+
+#[doc(hidden)]
+pub async fn serve_io<R, W>(reader: R, writer: W)
+where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    serve(
+        BufReader::new(reader),
+        writer,
+        None,
+        Log::default(),
+        std::future::pending(),
+        None,
+    )
+    .await;
 }
 
 async fn serve<R, W>(

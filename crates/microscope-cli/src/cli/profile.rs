@@ -18,8 +18,8 @@ use microscope_engine::profiler::{
 };
 
 mod calls;
-mod json;
-mod report;
+pub(super) mod json;
+pub(super) mod report;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum PresetArg {
