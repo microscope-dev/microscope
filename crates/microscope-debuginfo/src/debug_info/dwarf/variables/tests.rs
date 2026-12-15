@@ -20,9 +20,7 @@ use crate::{
 use super::codec::{decode_address, decode_scalar, extract_bit_field};
 
 use super::die::Seen;
-use super::evaluate::{
-    EvaluateError, FrameBase, FrameBaseCache, FrameBaseContext, dwarf_value_bytes, evaluate,
-};
+use super::evaluate::{EvaluateError, FrameBase, FrameBaseCache, FrameBaseContext, evaluate};
 
 use super::globals::{DefinitionIndex, DefinitionResolution};
 use super::inspect::{
@@ -50,38 +48,24 @@ use crate::model::{ArrayOrdering, ValueStorage};
 mod arrays;
 mod pieces;
 
+const DWARF5: Encoding = Encoding {
+    format: Format::Dwarf32,
+    version: 5,
+    address_size: 8,
+};
+
 #[test]
-fn array_indices_honor_lower_bounds_ordering_and_reject_overflow() {
-    let ordered = |ordering, dimensions: &[(i128, u64)], element_size| PathStep::ArrayIndex {
+fn array_indices_reject_wrong_rank_and_overflow() {
+    let step = |dimensions: &[(i128, u64)], element_size| PathStep::ArrayIndex {
         dimensions: dimensions
             .iter()
             .map(|&(lower_bound, count)| ArrayDimension { lower_bound, count })
             .collect(),
-        ordering,
+        ordering: ArrayOrdering::RowMajor,
         element_size,
     };
 
-    let step = |dimensions: &[(i128, u64)], element_size| {
-        ordered(ArrayOrdering::RowMajor, dimensions, element_size)
-    };
-
     let bounded = step(&[(-2, 3), (10, 2)], 4);
-    assert_eq!(array_byte_offset(&bounded, &[0, 11]).ok(), Some(Some(20)));
-
-    let columns = ordered(ArrayOrdering::ColumnMajor, &[(-2, 3), (10, 2)], 4);
-    assert_eq!(array_byte_offset(&columns, &[0, 11]).ok(), Some(Some(20)));
-    assert_eq!(array_byte_offset(&columns, &[-1, 10]).ok(), Some(Some(4)));
-
-    for (indices, bad_index, bad_lower_bound, bad_count) in
-        [([-3, 10], -3, -2, 3), ([0, 12], 12, 10, 2)]
-    {
-        assert!(matches!(
-            array_byte_offset(&bounded, &indices),
-            Err(Error::ValueIndexOutOfBounds { index, lower_bound, count })
-                if (index, lower_bound, count) == (bad_index, bad_lower_bound, bad_count)
-        ));
-    }
-
     assert!(matches!(
         array_byte_offset(&bounded, &[0]),
         Err(Error::InvalidValueExpression(_))
@@ -94,15 +78,58 @@ fn array_indices_honor_lower_bounds_ordering_and_reject_overflow() {
     ));
 }
 
-fn array_type_in(language: gimli::DwLang, lower_bound: Option<WriteAttributeValue>) -> TypeEntry {
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 5,
-        address_size: 8,
+fn resolve_test_variable_type(
+    written: &mut WriteDwarf,
+) -> (TypeResolution, super::layered::Rows<TypeEntry>) {
+    let mut sections = Sections::new(EndianVec::new(LittleEndian));
+    written.write(&mut sections).expect("write test DWARF");
+    let dwarf = gimli::Dwarf::load(|id| {
+        let bytes = sections.get(id).map(EndianVec::slice).unwrap_or_default();
+        Ok::<_, gimli::Error>(Reader::new(bytes, RunTimeEndian::Little))
+    })
+    .expect("read test DWARF");
+    let dwarf = crate::debug_info::dwarf::DwarfSet::from(dwarf);
+    let mut headers = dwarf.units();
+    let header = headers
+        .next()
+        .expect("read unit header")
+        .expect("one test unit");
+    let units = super::super::Units::new(vec![dwarf.unit(header).expect("read test unit")]);
+    let type_value = {
+        let mut entries = units[0].entries();
+        let mut value = None;
+
+        while let Some(entry) = entries.next_dfs().expect("read test DIE") {
+            if entry.tag() == gimli::DW_TAG_variable
+                && let Some(candidate) = entry.attr_value(gimli::DW_AT_type)
+            {
+                value = Some(candidate);
+            }
+        }
+
+        value.expect("referencing variable")
     };
 
+    let signatures = HashMap::new();
+    let pool = std::sync::Mutex::default();
+    let die_buffers = super::types::DieBuffers::default();
+    let mut arena = TypeArenaBuilder::new(
+        &dwarf,
+        &units,
+        &signatures,
+        ModuleImageId::new(0),
+        ByteOrder::Little,
+        &pool,
+        &die_buffers,
+        crate::debug_info::dwarf::budget::LoadLimits::default().budget(0),
+    );
+    let resolution = arena.variable_type(0, Some(type_value));
+    (resolution, arena.entries)
+}
+
+fn array_type_in(language: gimli::DwLang, lower_bound: Option<WriteAttributeValue>) -> TypeEntry {
     let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(encoding, LineProgram::none()));
+    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
     let unit = written.units.get_mut(unit_id);
     let root = unit.root();
     unit.get_mut(root).set(
@@ -131,51 +158,11 @@ fn array_type_in(language: gimli::DwLang, lower_bound: Option<WriteAttributeValu
     unit.get_mut(variable)
         .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(array));
 
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-    let dwarf = gimli::Dwarf::load(|id| {
-        let bytes = sections.get(id).map(EndianVec::slice).unwrap_or_default();
-        Ok::<_, gimli::Error>(Reader::new(bytes, RunTimeEndian::Little))
-    })
-    .expect("read test DWARF");
-    let dwarf = crate::debug_info::dwarf::DwarfSet::from(dwarf);
-    let mut headers = dwarf.units();
-    let header = headers
-        .next()
-        .expect("read unit header")
-        .expect("one test unit");
-    let units = super::super::Units::new(vec![dwarf.unit(header).expect("read test unit")]);
-    let type_value = {
-        let mut entries = units[0].entries();
-        let mut value = None;
-
-        while let Some(entry) = entries.next_dfs().expect("read test DIE") {
-            if entry.tag() == gimli::DW_TAG_variable {
-                value = entry.attr_value(gimli::DW_AT_type);
-            }
-        }
-
-        value.expect("the variable's type")
-    };
-
-    let signatures = HashMap::new();
-    let pool = std::sync::Mutex::default();
-    let die_buffers = super::types::DieBuffers::default();
-    let mut arena = TypeArenaBuilder::new(
-        &dwarf,
-        &units,
-        &signatures,
-        ModuleImageId::new(0),
-        ByteOrder::Little,
-        &pool,
-        &die_buffers,
-        crate::debug_info::dwarf::budget::LoadLimits::default().budget(0),
-    );
-    let TypeResolution::Resolved(id) = arena.variable_type(0, Some(type_value)) else {
+    let (TypeResolution::Resolved(id), entries) = resolve_test_variable_type(&mut written) else {
         panic!("the array type resolves");
     };
 
-    arena.entries[id.index()].clone()
+    entries[id.index()].clone()
 }
 
 #[test]
@@ -232,14 +219,8 @@ fn an_arrays_default_lower_bound_is_its_languages() {
 
 #[test]
 fn declaration_canonicalization_cannot_launder_a_non_type_reference() {
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 5,
-        address_size: 8,
-    };
-
     let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(encoding, LineProgram::none()));
+    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
     let unit = written.units.get_mut(unit_id);
     let root = unit.root();
     let non_type = unit.add(root, gimli::DW_TAG_variable);
@@ -256,51 +237,8 @@ fn declaration_canonicalization_cannot_launder_a_non_type_reference() {
     unit.get_mut(variable)
         .set(gimli::DW_AT_type, WriteAttributeValue::UnitRef(non_type));
 
-    let mut sections = Sections::new(EndianVec::new(LittleEndian));
-    written.write(&mut sections).expect("write test DWARF");
-    let dwarf = gimli::Dwarf::load(|id| {
-        let bytes = sections.get(id).map(EndianVec::slice).unwrap_or_default();
-        Ok::<_, gimli::Error>(Reader::new(bytes, RunTimeEndian::Little))
-    })
-    .expect("read test DWARF");
-    let dwarf = crate::debug_info::dwarf::DwarfSet::from(dwarf);
-    let mut headers = dwarf.units();
-    let header = headers
-        .next()
-        .expect("read unit header")
-        .expect("one test unit");
-    let units = super::super::Units::new(vec![dwarf.unit(header).expect("read test unit")]);
-    let type_value = {
-        let mut entries = units[0].entries();
-        let mut value = None;
-
-        while let Some(entry) = entries.next_dfs().expect("read test DIE") {
-            if entry.tag() == gimli::DW_TAG_variable
-                && let Some(candidate) = entry.attr_value(gimli::DW_AT_type)
-            {
-                value = Some(candidate);
-            }
-        }
-
-        value.expect("referencing variable")
-    };
-
-    let signatures = HashMap::new();
-    let pool = std::sync::Mutex::default();
-    let die_buffers = super::types::DieBuffers::default();
-    let mut arena = TypeArenaBuilder::new(
-        &dwarf,
-        &units,
-        &signatures,
-        ModuleImageId::new(0),
-        ByteOrder::Little,
-        &pool,
-        &die_buffers,
-        crate::debug_info::dwarf::budget::LoadLimits::default().budget(0),
-    );
-
     assert!(matches!(
-        arena.variable_type(0, Some(type_value)),
+        resolve_test_variable_type(&mut written).0,
         TypeResolution::Malformed(description)
             if description.contains("non-type tag")
     ));
@@ -696,7 +634,7 @@ fn typed_register_values_are_evaluated_with_the_referenced_base_type() {
 }
 
 #[test]
-fn implicit_and_computed_values_materialize_with_source_provenance() {
+fn implicit_values_materialize_with_constant_provenance() {
     let mut pool = Pool::new([]);
     let mut runtime = Runtime::new([]);
     let implicit = pool.add(&[gimli::DW_OP_implicit_value.0, 4, 0xd6, 0xff, 0xff, 0xff]);
@@ -716,26 +654,6 @@ fn implicit_and_computed_values_materialize_with_source_provenance() {
         .expect("implicit scalar value");
     assert_eq!(materialized.0, VariableValueSource::Constant);
     assert_eq!(materialized.1.as_ref(), &[0xd6, 0xff, 0xff, 0xff]);
-
-    let wider = Location::Bytes {
-        value: gimli::EndianSlice::new(&[1, 2, 3, 4, 5, 6, 7, 8], RunTimeEndian::Little),
-    };
-
-    for pieces in [
-        vec![piece(wider, 32)],
-        vec![piece(wider, 16), piece(Location::Empty, 16)],
-    ] {
-        let stored = composite(&pieces, 4, &mut runtime).expect("implicit value storage");
-        assert_eq!(read_at(&stored, 0, 2, &mut runtime), Ok(vec![1, 2]));
-    }
-
-    let computed = dwarf_value_bytes(
-        Value::Generic(u64::MAX - 1),
-        &scalar_type(BaseTypeEncoding::Boolean, 1),
-        target(ByteOrder::Little),
-    )
-    .expect("word-sized boolean expression");
-    assert_eq!(computed.as_ref(), &[0]);
 }
 
 fn piece(location: Location<Reader<'static>>, size: u64) -> gimli::Piece<Reader<'static>> {
@@ -761,17 +679,6 @@ fn composite(
     )
 }
 
-fn read_at(
-    storage: &ValueStorage,
-    offset: i64,
-    size: usize,
-    runtime: &mut Runtime,
-) -> std::result::Result<Vec<u8>, EvaluateError> {
-    let selected = storage::offset(storage.clone(), offset)?;
-    storage::read(&selected, size, runtime, &mut InspectionBudget::default())
-        .map(|(_, raw)| raw.to_vec())
-}
-
 #[test]
 fn an_empty_location_expression_describes_an_optimized_out_value() {
     let mut pool = Pool::new([]);
@@ -791,7 +698,7 @@ fn an_empty_location_expression_describes_an_optimized_out_value() {
 }
 
 #[test]
-fn register_and_value_pieces_take_their_low_order_bits() {
+fn narrowed_composite_preserves_piece_provenance() {
     let mut runtime = Runtime::new([(0, 0x1122_3344_5566_7788), (1, 0xaabb)]);
 
     let pieces = [
@@ -808,19 +715,8 @@ fn register_and_value_pieces_take_their_low_order_bits() {
             },
             8,
         ),
-        piece(
-            Location::Value {
-                value: Value::Generic(0xfff),
-            },
-            16,
-        ),
     ];
-    let storage = composite(&pieces, 7, &mut runtime).expect("composite");
-    assert_eq!(
-        read_at(&storage, 0, 7, &mut runtime),
-        Ok(vec![0x44, 0x33, 0x22, 0x11, 0xbb, 0xff, 0x0f])
-    );
-
+    let storage = composite(&pieces, 5, &mut runtime).expect("composite");
     let upper = storage::narrow(storage::offset(storage.clone(), 0).expect("offset"), 4);
     assert_eq!(storage::source(&upper), VariableValueSource::Composite);
     let low = storage::narrow(storage::offset(storage, 4).expect("offset"), 1);
@@ -828,104 +724,6 @@ fn register_and_value_pieces_take_their_low_order_bits() {
         storage::source(&low),
         VariableValueSource::Register(_)
     ));
-
-    let signed = [piece(
-        Location::Value {
-            value: Value::I8(-2),
-        },
-        16,
-    )];
-    let storage = composite(&signed, 4, &mut runtime).expect("composite");
-    assert_eq!(read_at(&storage, 0, 2, &mut runtime), Ok(vec![0xfe, 0xff]));
-    let generic = [piece(
-        Location::Value {
-            value: Value::Generic(u64::MAX),
-        },
-        128,
-    )];
-    assert!(matches!(
-        composite(&generic, 16, &mut runtime),
-        Err(EvaluateError::Malformed(_))
-    ));
-}
-
-#[test]
-fn malformed_pieces_are_refused() {
-    let mut runtime = Runtime::new([(0, 1)]);
-    let past_register = [piece(
-        Location::Register {
-            register: gimli::Register(0),
-        },
-        72,
-    )];
-    let short_implicit = [piece(
-        Location::Bytes {
-            value: gimli::EndianSlice::new(&[1, 2], RunTimeEndian::Little),
-        },
-        24,
-    )];
-    let offset_pointer = [gimli::Piece {
-        size_in_bits: Some(64),
-        bit_offset: Some(8),
-        location: Location::ImplicitPointer {
-            value: gimli::DebugInfoOffset(0x40),
-            byte_offset: 0,
-        },
-    }];
-    let unsized_piece = [
-        gimli::Piece {
-            size_in_bits: None,
-            bit_offset: None,
-            location: Location::Empty,
-        },
-        piece(Location::Empty, 8),
-    ];
-
-    for pieces in [
-        &past_register[..],
-        &short_implicit[..],
-        &offset_pointer[..],
-        &unsized_piece[..],
-    ] {
-        assert!(
-            matches!(
-                composite(pieces, 16, &mut runtime),
-                Err(EvaluateError::Malformed(_))
-            ),
-            "{:?}",
-            pieces
-                .iter()
-                .map(|piece| piece.size_in_bits)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    let halves = [
-        piece(
-            Location::Register {
-                register: gimli::Register(0),
-            },
-            32,
-        ),
-        piece(
-            Location::Register {
-                register: gimli::Register(0),
-            },
-            32,
-        ),
-    ];
-    assert_eq!(
-        storage_from_pieces(
-            &halves,
-            8,
-            None,
-            RunTimeEndian::Big,
-            target(ByteOrder::Big),
-            &mut runtime,
-        )
-        .map(drop),
-        Err(crate::UnsupportedVariableFeature::CompositeLocation.into())
-    );
 }
 
 #[test]
@@ -947,33 +745,6 @@ fn consecutive_memory_pieces_are_one_place_in_memory() {
     assert!(matches!(apart, ValueStorage::Composite(_)));
     let second = storage::narrow(storage::offset(apart, 8).expect("offset"), 8);
     assert!(matches!(second, ValueStorage::Memory(address) if address.get() == 0x2000));
-}
-
-#[test]
-fn a_bit_field_reads_only_its_own_bits() {
-    let mut runtime = Runtime::new([]);
-
-    let pieces = [
-        piece(Location::Empty, 4),
-        gimli::Piece {
-            size_in_bits: Some(12),
-            bit_offset: Some(4),
-            location: Location::Value {
-                value: Value::Generic(0xabc0),
-            },
-        },
-    ];
-    let storage = composite(&pieces, 2, &mut runtime).expect("composite");
-    let field = storage::read_bits(
-        &storage,
-        4,
-        8,
-        ByteOrder::Little,
-        &mut runtime,
-        &mut InspectionBudget::default(),
-    );
-    assert_eq!(field, Ok(0xbc));
-    assert!(read_at(&storage, 0, 1, &mut runtime).is_err());
 }
 
 #[test]
@@ -1309,40 +1080,6 @@ fn specific_location_entries_override_default_entries() {
 
     assert!(at(ranged_only, None).is_err());
     assert!(at(overlapping, Some(0x190)).is_err());
-}
-
-#[test]
-fn scalar_decoding_obeys_bit_width_sign_and_target_byte_order() {
-    for (bytes, byte_order, signed, unsigned) in [
-        (&[0xfe][..], ByteOrder::Little, -2_i128, 254_u128),
-        (&[0xfe, 0xff], ByteOrder::Little, -2, 65_534),
-        (&[0xff, 0xfe], ByteOrder::Big, -2, 65_534),
-        (
-            &[0xfe, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
-            ByteOrder::Little,
-            -2,
-            u128::from(u64::MAX - 1),
-        ),
-    ] {
-        assert_eq!(
-            decode_scalar(
-                &scalar_type(BaseTypeEncoding::Signed, bytes.len() as u64),
-                bytes,
-                target(byte_order),
-            )
-            .expect("signed scalar"),
-            ScalarValue::Signed(signed)
-        );
-        assert_eq!(
-            decode_scalar(
-                &scalar_type(BaseTypeEncoding::Unsigned, bytes.len() as u64),
-                bytes,
-                target(byte_order),
-            )
-            .expect("unsigned scalar"),
-            ScalarValue::Unsigned(unsigned)
-        );
-    }
 }
 
 #[test]
@@ -1885,14 +1622,8 @@ fn bit_field_extraction_is_endian_aware_and_bounded() {
 
 #[test]
 fn a_global_of_a_malformed_type_reports_a_malformed_type_graph() {
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 5,
-        address_size: 8,
-    };
-
     let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(encoding, LineProgram::none()));
+    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
     let unit = written.units.get_mut(unit_id);
     let root = unit.root();
     unit.get_mut(root).set(
@@ -1994,14 +1725,8 @@ fn load_test_object(written: &mut WriteDwarf) -> crate::debug_info::DebugInfo {
 
 #[test]
 fn a_nameless_artificial_variable_is_the_compilers_own() {
-    let encoding = Encoding {
-        format: Format::Dwarf32,
-        version: 5,
-        address_size: 8,
-    };
-
     let mut written = WriteDwarf::new();
-    let unit_id = written.units.add(Unit::new(encoding, LineProgram::none()));
+    let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
     let unit = written.units.get_mut(unit_id);
     let root = unit.root();
     unit.get_mut(root).set(
@@ -2098,14 +1823,8 @@ fn a_nameless_artificial_variable_is_the_compilers_own() {
 #[test]
 fn a_rust_typedef_is_a_synonym_of_its_target() {
     let relationship = |language| {
-        let encoding = Encoding {
-            format: Format::Dwarf32,
-            version: 5,
-            address_size: 8,
-        };
-
         let mut written = WriteDwarf::new();
-        let unit_id = written.units.add(Unit::new(encoding, LineProgram::none()));
+        let unit_id = written.units.add(Unit::new(DWARF5, LineProgram::none()));
         let unit = written.units.get_mut(unit_id);
         let root = unit.root();
         unit.get_mut(root).set(

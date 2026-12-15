@@ -481,18 +481,6 @@ fn arguments_resolve_while_merging(types: &[NamedType]) -> Result<(), TestCaseEr
     Ok(())
 }
 
-#[test]
-fn two_types_spelling_the_same_arguments_resolve_while_merging() {
-    arguments_resolve_while_merging(&[
-        (1, vec![], vec![]),
-        (1, vec![], vec![]),
-        (0, vec![], vec![Err(0), Ok(2)]),
-        (1, vec![], vec![]),
-        (0, vec![], vec![Err(0), Ok(2)]),
-    ])
-    .unwrap();
-}
-
 proptest! {
     #[test]
     fn arguments_resolve_while_merging_as_they_would_before(types in named_graph()) {

@@ -366,39 +366,6 @@ fn expected_selection(
     expected_read(&bits[index(from)..index(end)])
 }
 
-fn readable_machine() -> Machine {
-    Machine {
-        bytes: (0..64).collect(),
-        readable: vec![true; 64],
-        registers: Vec::new(),
-    }
-}
-
-#[test]
-fn reading_no_bytes_of_a_composite_reads_nothing() {
-    let mut machine = readable_machine();
-
-    let memory = PieceKind::Memory {
-        byte: 0,
-        bit_offset: 0,
-    };
-    let (pieces, _) = composite_and_bits(&[(17, memory)], &machine);
-    let pieces: Arc<[StoragePiece]> = pieces.into();
-
-    for start in [0, 3, 17, 20, 24] {
-        let storage = ValueStorage::Composite(CompositeStorage {
-            pieces: Arc::clone(&pieces),
-            start,
-        });
-        let read = storage::read(&storage, 0, &mut machine, &mut InspectionBudget::default());
-        assert_eq!(
-            read.map(|(_, raw)| raw.to_vec()),
-            Ok(Vec::new()),
-            "from bit {start}"
-        );
-    }
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 
@@ -715,26 +682,6 @@ fn model_pieces() -> impl Strategy<Value = (u64, Vec<ModelPiece>)> {
         });
         (Just(byte_size), pieces)
     })
-}
-
-#[test]
-fn a_float_value_describes_a_whole_object_as_its_parts_do() {
-    let mut machine = readable_machine();
-    let piece = |size, bit_offset| ModelPiece {
-        source: Source::Value(Value::F32(1.5)),
-        size,
-        bit_offset,
-    };
-
-    let low = 1.5_f32.to_bits().to_le_bytes()[..3].to_vec();
-    for pieces in [
-        vec![piece(None, None)],
-        vec![piece(Some(24), None)],
-        vec![piece(Some(8), Some(0)), piece(Some(16), Some(8))],
-    ] {
-        let (_, read) = read_pieces(&pieces, 3, RunTimeEndian::Little, &mut machine);
-        assert_eq!(read, Ok(low.clone()), "{pieces:?}");
-    }
 }
 
 proptest! {

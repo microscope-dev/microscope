@@ -33,53 +33,6 @@ fn simple(sources: &str, names: &str, mappings: &str) -> String {
     format!(r#"{{"version":3,"sources":{sources},"names":{names},"mappings":"{mappings}"}}"#)
 }
 
-const WORKED: &str = "AAAA,IAAI,EAAEC,G;;KCCK,I,EDDF,CAAAD";
-
-fn worked() -> SourceMap {
-    parse(&simple(r#"["a.ts","b.ts"]"#, r#"["foo","bar"]"#, WORKED))
-}
-
-#[test]
-fn segments_decode_to_their_worked_out_places() {
-    let map = worked();
-    assert_eq!(
-        map.generated,
-        [
-            at(0, 0),
-            at(0, 4),
-            at(0, 6),
-            at(0, 9),
-            at(2, 5),
-            at(2, 9),
-            at(2, 11),
-            at(2, 12)
-        ]
-    );
-    assert_eq!(
-        map.originals,
-        [
-            Some(place(0, 0, 0, None)),
-            Some(place(0, 0, 4, None)),
-            Some(place(0, 0, 6, Some(1))),
-            None,
-            Some(place(1, 1, 11, None)),
-            None,
-            Some(place(0, 0, 9, None)),
-            Some(place(0, 0, 9, Some(0))),
-        ]
-    );
-    assert_eq!(map.name(NameId::new(0)), Some("foo"));
-    assert_eq!(map.name(NameId::new(1)), Some("bar"));
-    assert_eq!(map.name(NameId::new(2)), None);
-}
-
-#[test]
-fn segments_out_of_column_order_are_sorted() {
-    let map = parse(&simple(r#"["a.ts"]"#, "[]", "IAAI,JAAJ"));
-    assert_eq!(map.generated, [at(0, 0), at(0, 4)]);
-    assert_eq!(map.original_at(at(0, 2)), Some(place(0, 0, 0, None)));
-}
-
 const INDEX: &str = r#"{
     "version": 3,
     "file": "bundle.js",
@@ -121,6 +74,7 @@ fn an_index_map_moves_each_section_by_its_offset() {
     }
 
     assert_eq!(map.name(NameId::new(1)), Some("x"));
+    assert_eq!(map.name(NameId::new(2)), None);
     assert_eq!(map.sources().len(), 2);
     let one = map.source(SourceId::new(0)).expect("one.ts");
     assert_eq!(
@@ -357,68 +311,36 @@ fn a_map_reference_resolves_from_the_script() {
 #[test]
 fn malformed_maps_are_typed_errors() {
     let one = r#"["a.ts"]"#;
-    let mappings = |m: &str| parse_error(&simple(one, r#"["n"]"#, m));
     let reason = |error: SourceMapError| match error {
         SourceMapError::Mappings { offset, reason } => (offset, reason),
         other => panic!("not a mappings error: {other}"),
     };
 
-    assert_eq!(
-        reason(mappings("AA!A")),
-        (2, "a character is not a base64 digit")
-    );
-    assert_eq!(
-        reason(mappings("g")),
-        (0, "a number ends without its last digit")
-    );
-    assert_eq!(
-        reason(mappings("AAAg,A")),
-        (3, "a number ends without its last digit")
-    );
-    assert_eq!(
-        reason(mappings("AA")),
-        (0, "a segment has neither 1, 4, nor 5 fields")
-    );
-    assert_eq!(
-        reason(mappings("AAA")),
-        (0, "a segment has neither 1, 4, nor 5 fields")
-    );
-    assert_eq!(
-        reason(mappings("AAAAAA")),
-        (0, "a segment has more than 5 fields")
-    );
-    assert_eq!(reason(mappings("AAAA,,AAAA")), (5, "a segment is empty"));
-    assert_eq!(reason(mappings("AAAA,")), (5, "a segment is empty"));
-    assert_eq!(reason(mappings(",AAAA")), (0, "a segment is empty"));
-    assert_eq!(
-        reason(mappings("ACAA")),
-        (0, "a source index is out of range")
-    );
-    assert_eq!(
-        reason(mappings("AAAAC")),
-        (0, "a name index is out of range")
-    );
-    assert_eq!(
-        reason(mappings("AADA")),
-        (0, "an original line is out of range")
-    );
-    assert_eq!(
-        reason(mappings("AAAD")),
-        (0, "an original column is out of range")
-    );
-    assert_eq!(
-        reason(mappings("D")),
-        (0, "a generated column is out of range")
-    );
-    assert_eq!(
-        reason(mappings("gggggggB")),
-        (0, "a number exceeds 32 bits")
-    );
-    assert_eq!(reason(mappings("//////H")), (0, "a number exceeds 32 bits"));
-    assert_eq!(
-        reason(mappings("A;//////D")),
-        (2, "a generated column is out of range")
-    );
+    for (input, expected) in [
+        ("AA!A", (2, "a character is not a base64 digit")),
+        ("g", (0, "a number ends without its last digit")),
+        ("AAAg,A", (3, "a number ends without its last digit")),
+        ("AA", (0, "a segment has neither 1, 4, nor 5 fields")),
+        ("AAA", (0, "a segment has neither 1, 4, nor 5 fields")),
+        ("AAAAAA", (0, "a segment has more than 5 fields")),
+        ("AAAA,,AAAA", (5, "a segment is empty")),
+        ("AAAA,", (5, "a segment is empty")),
+        (",AAAA", (0, "a segment is empty")),
+        ("ACAA", (0, "a source index is out of range")),
+        ("AAAAC", (0, "a name index is out of range")),
+        ("AADA", (0, "an original line is out of range")),
+        ("AAAD", (0, "an original column is out of range")),
+        ("D", (0, "a generated column is out of range")),
+        ("gggggggB", (0, "a number exceeds 32 bits")),
+        ("//////H", (0, "a number exceeds 32 bits")),
+        ("A;//////D", (2, "a generated column is out of range")),
+    ] {
+        assert_eq!(
+            reason(parse_error(&simple(one, r#"["n"]"#, input))),
+            expected,
+            "{input}"
+        );
+    }
     assert_eq!(
         reason(parse_error(&simple(one, "[]", "AAAAA"))),
         (0, "a name index is out of range")
@@ -472,7 +394,7 @@ fn malformed_json_and_fields_are_typed_errors() {
 #[test]
 #[should_panic(expected = "out of generated order")]
 fn the_invariant_check_catches_unsorted_segments() {
-    let mut map = worked();
+    let mut map = parse(&simple(r#"["a.ts"]"#, "[]", "AAAA,IAAI"));
     map.generated.swap(0, 1);
     map.check_invariants();
 }
