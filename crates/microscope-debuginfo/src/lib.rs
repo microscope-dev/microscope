@@ -66,7 +66,7 @@ pub use microscope_core::{
     VariantDiscriminant, VariantSelection, VariantSelector, VariantStorageKind, ViewName,
     ViewProblem, VirtualAddress, Visualizer, VisualizerReference, WatchAccess, count, credentials,
     demangle, error, inspection, pool, record, rust_names, source_map, span, step_skip, suggest,
-    sync, timings, type_identity,
+    timings, type_identity,
 };
 pub use microscope_data::{capture, object, sanitize, symbols, syscalls, view as capture_view};
 pub use microscope_eval::{ViewFileError, condition, eval, view, view_files};

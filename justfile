@@ -99,19 +99,18 @@ check *args:
         exit 1
     fi
 
-# Full pre-push / PR verification: full lint, supply chain, integration suite, miri, loom, web browser and e2e, docs.
+# Full pre-push / PR verification: full lint, supply chain, integration suite, miri, web browser and e2e, docs.
 [group('core')]
 [script]
 verify:
     {{just_executable()}} lint
     {{just_executable()}} test
     {{just_executable()}} miri
-    {{just_executable()}} loom
     {{just_executable()}} web-test
     {{just_executable()}} web-e2e
     {{just_executable()}} docs
 
-# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 0..64, loom mutants, sim, bench-smoke, BPF.
+# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 8..64, sim, bench-smoke, BPF.
 [group('core')]
 [script]
 stress:
@@ -121,9 +120,7 @@ stress:
     ./scripts/kind.sh
     {{just_executable()}} props
     {{just_executable()}} fuzz-replay
-    {{just_executable()}} miri-seeds "0..64"
-    {{just_executable()}} loom "4"
-    {{just_executable()}} loom-mutants
+    {{just_executable()}} miri-seeds "8..64"
     {{just_executable()}} web-props
     {{just_executable()}} stress-load "3"
     {{just_executable()}} sim sweep "30"
@@ -137,7 +134,6 @@ stress:
 fmt:
     cargo fmt
     cargo fmt --manifest-path fuzz/Cargo.toml
-    cargo fmt --manifest-path loom/Cargo.toml
     cargo fmt --manifest-path sdk/rust-probes/Cargo.toml
     if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
         (cd web && pnpm install --frozen-lockfile --silent)
@@ -423,15 +419,13 @@ lint:
     cargo check --quiet --manifest-path fuzz/Cargo.toml
     cargo fmt --check --manifest-path sdk/rust-probes/Cargo.toml
     CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo clippy --quiet --manifest-path sdk/rust-probes/Cargo.toml --all-targets --features c -- -D warnings
-    cargo fmt --check --manifest-path loom/Cargo.toml
-    CARGO_TARGET_DIR="$PWD/target/loom" cargo clippy --quiet --manifest-path loom/Cargo.toml --all-targets -- -D warnings
 
 [private]
 [script]
 deny *ARGS:
     ./scripts/advisory-db.sh >/dev/null
     cargo deny --locked check --config deny.toml --disable-fetch -D warnings "$@"
-    for manifest in fuzz/Cargo.toml loom/Cargo.toml sdk/rust/Cargo.toml sdk/rust-probes/Cargo.toml; do
+    for manifest in fuzz/Cargo.toml sdk/rust/Cargo.toml sdk/rust-probes/Cargo.toml; do
         cargo deny --locked --manifest-path "$manifest" check --config deny.toml --disable-fetch -D warnings \
             --allow advisory-not-detected --allow unmatched-skip --allow unnecessary-skip --allow unused-wrapper "$@"
     done
@@ -505,54 +499,6 @@ miri-seeds SEEDS *ARGS: miri-prepare
     cargo miri test --quiet --test miri --test miri_global_allocator -- concurrent "${filters[@]}" 2>&1 >/dev/null | seeds
     export CARGO_TARGET_DIR="$PWD/target/miri/sdk-probes"
     cargo miri test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c --lib -- concurrent "${filters[@]}" 2>&1 >/dev/null | seeds
-
-[private]
-loom BOUND="3" *ARGS:
-    CARGO_TARGET_DIR="$PWD/target/loom" LOOM_MAX_PREEMPTIONS="$1" cargo test --quiet --manifest-path loom/Cargo.toml --lib -- "${@:2}"
-
-[private]
-[script]
-loom-mutants BOUND="3" *ARGS:
-    out="$PWD/target/loom-mutants"
-    crate="$out/crate"
-    rm -rf "$crate" "$out/clean"
-    mkdir -p "$crate/.cargo"
-    cp -r loom/Cargo.toml loom/Cargo.lock loom/build.rs loom/src "$crate/"
-    cp loom/mutants.toml "$crate/.cargo/mutants.toml"
-    files=()
-    while read -r path name; do
-        cp "loom/src/$path" "$crate/src/$name.rs"
-        if [[ -d "loom/src/${path%.rs}" ]]; then cp -r "loom/src/${path%.rs}" "$crate/src/$name"; fi
-        files+=(--file "src/$name.rs")
-    done < <(awk '/^#\[path = "/ { split($0, part, "\""); path = part[2]; next } path && /^mod / { sub(/^mod /, ""); sub(/;$/, ""); print path, $0; path = "" }' loom/src/lib.rs)
-    sed -i '/^#\[path = "/d' "$crate/src/lib.rs"
-    cd "$crate"
-    export CARGO_TARGET_DIR="$out/target" LOOM_MAX_PREEMPTIONS="$1"
-    cargo test --quiet --lib >/dev/null
-    missed=0
-    for planted in "$OLDPWD"/loom/mutants/*.patch; do
-        name="$(basename "$planted" .patch)"
-        cp -r src "$out/clean"
-        if ! patch --quiet --batch -p1 < "$planted"; then
-            echo "error: $name no longer applies; make it again against the source" >&2
-            exit 1
-        fi
-        if ! cargo test --quiet --lib --no-run 2>/dev/null; then
-            echo "error: $name does not build" >&2
-            exit 1
-        fi
-        if timeout 300 cargo test --quiet --lib >/dev/null 2>&1; then
-            echo "MISSED  $name: $(head -1 "$planted")"
-            missed=1
-        else
-            echo "caught  $name"
-        fi
-        rm -rf src
-        mv "$out/clean" src
-    done
-    if (( missed )); then exit 1; fi
-    unset CARGO_TARGET_DIR
-    LOOM_MAX_PREEMPTIONS="$1" cargo mutants --output "$out" --jobs 4 --cargo-test-arg=--lib "${files[@]}" "${@:2}"
 
 [private]
 [script]

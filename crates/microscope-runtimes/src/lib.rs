@@ -54,7 +54,7 @@ pub use microscope_core::{
     VariableState, VariableUnavailableReason, VariableValue, VariableValueSource, Variant,
     VariantDiscriminant, VariantSelection, VariantSelector, VariantStorageKind, ViewName,
     ViewProblem, VirtualAddress, Visualizer, VisualizerReference, WatchAccess, count, demangle,
-    error, inspection, pool, rust_names, source_map, span, step_skip, suggest, sync, timings,
+    error, inspection, pool, rust_names, source_map, span, step_skip, suggest, timings,
     type_identity,
 };
 pub use microscope_debuginfo::{

@@ -4,9 +4,8 @@
 //! index order so output IDs are reproducible regardless of thread scheduling.
 
 use std::collections::BTreeMap;
-use std::sync::PoisonError;
-
-use crate::sync::{AtomicBool, AtomicUsize, Condvar, Mutex, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 pub trait Add<W> {
     fn add(&mut self, walk: Option<W>) -> bool;
@@ -166,5 +165,87 @@ impl Window {
     fn advance(&self, next: usize) {
         *self.added.lock().unwrap_or_else(PoisonError::into_inner) = next;
         self.progress.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Add, InOrder};
+
+    struct Collect {
+        stop_after: Option<usize>,
+        items: Vec<Option<usize>>,
+    }
+
+    impl Add<usize> for Collect {
+        fn add(&mut self, walk: Option<usize>) -> bool {
+            self.items.push(walk);
+            self.stop_after.is_none_or(|limit| self.items.len() < limit)
+        }
+    }
+
+    #[test]
+    fn commits_groups_in_index_order_under_bounded_window() {
+        let members: Vec<Vec<usize>> = (0..12).map(|index| vec![index]).collect();
+        let order: Vec<usize> = (0..12).collect();
+        let scheduler = InOrder::new(
+            &order,
+            &members,
+            Collect {
+                stop_after: None,
+                items: Vec::new(),
+            },
+            3,
+        );
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    scheduler.work(|group, units| {
+                        for _ in 0..(12 - group) {
+                            std::thread::yield_now();
+                        }
+                        units.iter().map(|&unit| (unit, Some(group * 10))).collect()
+                    });
+                });
+            }
+        });
+
+        let (next, collected) = scheduler.into_parts();
+        assert_eq!(next, 12);
+        let expected: Vec<Option<usize>> = (0..12).map(|group| Some(group * 10)).collect();
+        assert_eq!(collected.items, expected);
+    }
+
+    #[test]
+    fn panic_in_one_worker_unblocks_waiters_and_abandons() {
+        let members: Vec<Vec<usize>> = (0..6).map(|index| vec![index]).collect();
+        let order: Vec<usize> = (0..6).collect();
+        let scheduler = InOrder::new(
+            &order,
+            &members,
+            Collect {
+                stop_after: None,
+                items: Vec::new(),
+            },
+            1,
+        );
+
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for _ in 0..3 {
+                handles.push(scope.spawn(|| {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        scheduler.work(|group, units| {
+                            assert!(group != 0, "simulated worker failure");
+                            units.iter().map(|&unit| (unit, Some(unit))).collect()
+                        });
+                    }));
+                }));
+            }
+            for handle in handles {
+                handle.join().expect("worker joined without deadlock");
+            }
+        });
     }
 }

@@ -3,9 +3,7 @@
 
 use std::collections::HashSet;
 use std::hash::Hash;
-use std::sync::PoisonError;
-
-use crate::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, PoisonError};
 
 pub struct OneAtATime<K> {
     running: Mutex<HashSet<K>>,
@@ -58,5 +56,48 @@ impl<K: Eq + Hash> Drop for Done<'_, K> {
             .remove(&self.key);
         debug_assert!(removed, "a finished run held its key");
         self.runs.finished.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+
+    use super::OneAtATime;
+
+    #[test]
+    fn same_key_serializes_and_releases_on_panic() {
+        let gate = Arc::new(OneAtATime::new());
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let start = Arc::new(Barrier::new(4));
+
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let (gate, active, max_active, start) = (
+                    Arc::clone(&gate),
+                    Arc::clone(&active),
+                    Arc::clone(&max_active),
+                    Arc::clone(&start),
+                );
+                scope.spawn(move || {
+                    start.wait();
+                    gate.run(1_u32, || {
+                        let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_active.fetch_max(now, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                });
+            }
+        });
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
+
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            gate.run(2_u32, || panic!("boom"));
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(gate.run(2_u32, || 42), 42);
     }
 }

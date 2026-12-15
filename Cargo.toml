@@ -32,7 +32,7 @@ default-members = [
     "crates/microscope-tools",
     "crates/microscope-wasm",
 ]
-exclude = ["fuzz", "loom", "sdk", "target", "tests/fixtures"]
+exclude = ["fuzz", "sdk", "target", "tests/fixtures"]
 resolver = "3"
 
 [workspace.lints.rust]
@@ -42,7 +42,7 @@ unsafe_code = "deny"
 unsafe_op_in_unsafe_fn = "deny"
 unused = { level = "deny", priority = -1 }
 
-unexpected_cfgs = { level = "deny", check-cfg = ["cfg(loom)"] }
+unexpected_cfgs = "deny"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

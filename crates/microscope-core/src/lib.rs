@@ -39,7 +39,6 @@ pub mod shared;
 pub mod source_map;
 pub mod step_skip;
 pub mod suggest;
-pub mod sync;
 pub mod timings;
 pub mod type_identity;
 

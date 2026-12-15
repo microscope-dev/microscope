@@ -1,7 +1,5 @@
-use std::sync::PoisonError;
+use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
-
-use crate::sync::{Condvar, Mutex};
 
 pub trait Time: Copy + Ord {
     fn until(self, later: Self) -> Duration;
@@ -24,14 +22,7 @@ struct State<T> {
 }
 
 impl<T: Time> Alarm<T> {
-    #[cfg_attr(
-        not(loom),
-        expect(
-            clippy::missing_const_for_fn,
-            reason = "loom's Mutex::new is not const"
-        )
-    )]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
             state: Mutex::new(State {
                 at: None,
@@ -87,13 +78,11 @@ impl<T: Time> Alarm<T> {
     }
 }
 
-#[cfg(not(loom))]
 pub(super) struct AlarmThread {
     alarm: std::sync::Arc<Alarm<std::time::Instant>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(not(loom))]
 impl AlarmThread {
     pub(super) fn spawn(ring: impl FnMut() + Send + 'static) -> std::io::Result<Self> {
         let alarm = std::sync::Arc::new(Alarm::new());
@@ -113,7 +102,6 @@ impl AlarmThread {
     }
 }
 
-#[cfg(not(loom))]
 impl Drop for AlarmThread {
     fn drop(&mut self) {
         self.alarm.stop();
@@ -123,7 +111,7 @@ impl Drop for AlarmThread {
     }
 }
 
-#[cfg(all(test, not(loom)))]
+#[cfg(test)]
 mod tests {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
