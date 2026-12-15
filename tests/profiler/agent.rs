@@ -723,7 +723,7 @@ mod bpf {
         let deadline = Instant::now() + Duration::from_secs(60);
         while panics() < 4 && Instant::now() < deadline {
             most = most.max(tracer_threads(agent.id()));
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50)); // sleep-ok: poll
         }
         let _ = kill(
             Pid::from_raw(i32::try_from(agent.id()).unwrap()),

@@ -59,7 +59,7 @@ async fn leaf(me: u64, wait: Wait) -> u32 {
     let got = match wait {
         Wait::Channel(mut receiver) => receiver.recv().await.unwrap_or(0), // AWAIT: channel
         Wait::Sleep => {
-            tokio::time::sleep(Duration::from_secs(3600)).await; // AWAIT: sleep
+            tokio::time::sleep(Duration::from_secs(3600)).await; // AWAIT: sleep // sleep-ok: parked
             0
         }
         Wait::Lock(mutex) => *mutex.lock().await, // AWAIT: lock

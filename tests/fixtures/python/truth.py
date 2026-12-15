@@ -508,7 +508,7 @@ class Gate:
                       if ident in workers):
             if time.monotonic() > deadline:
                 raise RuntimeError("a gate's worker did not park")
-            time.sleep(0.001)
+            time.sleep(0.001) # sleep-ok: poll
 
     def release(self):
         with self._condition:

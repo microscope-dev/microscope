@@ -1042,7 +1042,7 @@ mod tests {
                 std::time::Instant::now() < deadline,
                 "the mapping of the program's probe control block"
             );
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            std::thread::sleep(std::time::Duration::from_millis(1)); // sleep-ok: poll
         };
         Found {
             module: processor.builder().module("probes", None, [0; 16], 0),

@@ -94,12 +94,12 @@ function churn(i, site) {
 }
 
 function siteWait(i) {
-  const name = first('wait'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS);
+  const name = first('wait'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS); // sleep-ok: workload
   return churn(i, 'wait');
 }
 
 function nestedInner(i) {
-  const name = first('nested'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS);
+  const name = first('nested'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS); // sleep-ok: workload
   return churn(i, 'nested-inner');
 }
 
@@ -111,7 +111,7 @@ function siteNested(i) {
 }
 
 function reviverInner(i) {
-  const name = first('reviver'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS);
+  const name = first('reviver'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS); // sleep-ok: workload
   return churn(i, 'reviver-inner');
 }
 
@@ -126,7 +126,7 @@ function siteReviver(i) {
 }
 
 function sortInner(i) {
-  const name = first('sort'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS);
+  const name = first('sort'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS); else Atomics.wait(cell, 0, 0, BLOCK_MS); // sleep-ok: workload
   return churn(i, 'sort-inner');
 }
 
@@ -145,7 +145,7 @@ function siteFast(i) {
 
 function siteMixed(i) {
   const value = i % 97 === 0 ? `s${i}` : i;
-  const name = first('mixed'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS + 0 * `${value}`.length); else Atomics.wait(cell, 0, 0, BLOCK_MS + 0 * `${value}`.length);
+  const name = first('mixed'); if (name) truth.blocking(name), Atomics.wait(cell, 0, 0, BLOCK_MS + 0 * `${value}`.length); else Atomics.wait(cell, 0, 0, BLOCK_MS + 0 * `${value}`.length); // sleep-ok: workload
   return churn(i, 'mixed');
 }
 

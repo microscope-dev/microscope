@@ -137,7 +137,7 @@ fn evidence(
             ));
         }
         record!("holding {pid} until its signal query stop evidence can be preserved");
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
     }
 }
 
@@ -235,7 +235,7 @@ fn query_stopped(
         }
         record!("holding {pid} until the injected signal query is fully restored: {restored:?}");
         let _ = edge.interrupt(pid);
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
     }
     outcome
 }
@@ -440,7 +440,7 @@ mod tests {
                     std::time::Instant::now() < deadline,
                     "the native fixture did not enter its sleep"
                 );
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
             }
             let edge = LinuxPtrace::new();
             assert!(edge.seize(pid, false).unwrap());

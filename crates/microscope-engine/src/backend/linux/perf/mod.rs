@@ -3266,7 +3266,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
         while !done() {
             assert!(std::time::Instant::now() < deadline, "{what} within 20 s");
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
         }
     }
 
@@ -3325,7 +3325,7 @@ mod tests {
             gate.open().expect("open the gate");
             let status = exit.join().expect("the launch thread ends").expect("wait");
             assert!(status.success(), "{status}");
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(500)); // sleep-ok: workload
         });
         let cpu = events.reader_cpu();
         assert!(cpu < Duration::from_millis(20), "the reader took {cpu:?}");

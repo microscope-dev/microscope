@@ -1276,7 +1276,7 @@ mod tests {
                 started.elapsed() < DEADLINE,
                 "a transport thread is still running"
             );
-            std::thread::sleep(Duration::from_millis(1));
+            std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
         }
 
         client.finish();

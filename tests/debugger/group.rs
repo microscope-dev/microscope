@@ -495,7 +495,7 @@ async fn the_group_misses_no_member_event_however_far_it_falls_behind() {
             Err(TryRecvError::Lagged(missed)) => published += missed,
             Err(TryRecvError::Empty) => {
                 assert!(std::time::Instant::now() < deadline, "the root stops");
-                std::thread::sleep(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
             }
             Err(TryRecvError::Closed) => panic!("the root's session ended"),
         }
@@ -574,7 +574,7 @@ async fn reading_the_program_to_attach_to_leaves_the_runtime_free() {
         {
             Ok(writer) => break writer,
             Err(error) if error.raw_os_error() == Some(nix::libc::ENXIO) => {
-                tokio::time::sleep(Duration::from_millis(1)).await;
+                tokio::time::sleep(Duration::from_millis(1)).await; // sleep-ok: poll
             }
             Err(error) => panic!("open the FIFO for writing: {error}"),
         }

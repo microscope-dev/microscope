@@ -304,7 +304,7 @@ function parkedWorkers() {
   const deadline = Date.now() + PARK_DEADLINE_MS;
   const reports = workers.map((worker) => {
     while (Atomics.load(worker.words, PARKED) === 0) {
-      if (Atomics.wait(worker.words, PARKED, 0, deadline - Date.now()) === 'timed-out') {
+      if (Atomics.wait(worker.words, PARKED, 0, deadline - Date.now()) === 'timed-out') { // sleep-ok: poll
         throw new Error(`worker ${worker.name} did not park`);
       }
     }

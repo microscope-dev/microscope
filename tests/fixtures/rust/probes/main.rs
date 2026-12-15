@@ -80,7 +80,7 @@ fn main() {
         "quiet" => quiet(),
         "nap" => {
             let _nap = zone!("nap");
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(30)); // sleep-ok: workload
         }
         "exiting" => exiting(),
         "late" => late(&arguments[2]),
@@ -120,7 +120,7 @@ fn wait_until_found() {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !microscope_probes::found() {
         assert!(Instant::now() < deadline, "microscope never listened");
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
     }
 }
 
@@ -261,7 +261,7 @@ fn defined() {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !late.on() {
         assert!(Instant::now() < deadline, "microscope never switched it on");
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
     }
     late.message(format_args!("defined {}", "late"));
 }

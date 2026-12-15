@@ -30,8 +30,8 @@ async fn parked(runtime: &'static str, tag: &'static str, wait: impl Future<Outp
 }
 
 
-async fn sleep() {
-    tokio::time::sleep(Duration::from_secs(3600)).await;
+async fn sleep() { // sleep-ok: parked
+    tokio::time::sleep(Duration::from_secs(3600)).await; // sleep-ok: parked
 }
 
 
@@ -68,7 +68,7 @@ fn main() {
         .build()
         .expect("a runtime");
     let notify = Arc::new(Notify::new());
-    multi.spawn(parked("multi", "sleep", sleep()));
+    multi.spawn(parked("multi", "sleep", sleep())); // sleep-ok: parked
     multi.spawn(parked("multi", "notify", {
         let notify = Arc::clone(&notify);
         async move { notify.notified().await }
@@ -88,7 +88,7 @@ fn main() {
                 tokio::spawn(parked("current", "oneshot", async move {
                     let _ = received.await;
                 }));
-                tokio::spawn(parked("current", "sleep", sleep()));
+                tokio::spawn(parked("current", "sleep", sleep())); // sleep-ok: parked
                 spawned.send(()).expect("the program waits");
                 let _ = released.await;
             });
@@ -115,7 +115,7 @@ fn main() {
                     let notify = Arc::clone(&notify);
                     async move { notify.notified().await }
                 }));
-                tokio::task::spawn_local(parked("local", "sleep", sleep()));
+                tokio::task::spawn_local(parked("local", "sleep", sleep())); // sleep-ok: parked
                 if clone {
                     std::thread::spawn(|| ()).join().expect("the thread ends");
                 }
@@ -157,7 +157,7 @@ fn main() {
         move || {
             let local = LocalSet::new();
             handle.block_on(local.run_until(async move {
-                tokio::task::spawn_local(parked("shared", "sleep", sleep()));
+                tokio::task::spawn_local(parked("shared", "sleep", sleep())); // sleep-ok: parked
                 tokio::task::spawn_local(async move {
                     let me = truth::start();
                     truth::value(me, "runtime", "shared");

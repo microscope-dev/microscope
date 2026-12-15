@@ -25,7 +25,7 @@ truth.report('ready', Number(fs.readlinkSync('/proc/thread-self').split('/').pop
 
 function wait() {
   if (Atomics.load(cell, 1) !== 0) return;
-  Atomics.wait(cell, 0, 0, 2);
+  Atomics.wait(cell, 0, 0, 2); // sleep-ok: workload
   setImmediate(wait);
 }
 wait();

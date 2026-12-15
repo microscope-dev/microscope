@@ -1134,7 +1134,7 @@ mod tests {
 
         let sender = harness.controller.message_sender.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_secs(2));
+            std::thread::sleep(Duration::from_secs(2)); // sleep-ok: deadline
             let _ = sender.try_send(super::super::ControllerMessage::Wait(
                 super::super::WaitEvent::Continued(pid),
             ));

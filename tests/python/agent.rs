@@ -172,7 +172,7 @@ fn fixture_output(
             "{interpreter}: {fixture} {arguments:?} timed out: {}",
             std::fs::read_to_string(output).unwrap_or_default()
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10)); // sleep-ok: poll
     };
 
     let output = std::fs::read_to_string(output).expect("read fixture output");

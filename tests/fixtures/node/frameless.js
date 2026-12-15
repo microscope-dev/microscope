@@ -40,7 +40,7 @@ function tick() {
   probe();
   framelessOpens();
   if (!ended) {
-    setTimeout(tick, 10);
+    setTimeout(tick, 10); // sleep-ok: workload
   }
 }
 

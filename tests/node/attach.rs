@@ -58,7 +58,7 @@ async fn attach_with_inspector(entry: &str, existing: bool) -> Vec<String> {
             std::time::Instant::now() < deadline,
             "node {entry}: the breakpoint stays pending: {breakpoint:?}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
     }
     nix::sys::signal::kill(
         nix::unistd::Pid::from_raw(i32::try_from(child.process_id().get()).expect("native PID")),
@@ -193,7 +193,7 @@ async fn detach_closes_only_the_inspector_server_created_by_attach() {
                     std::time::Instant::now() < deadline,
                     "node {entry}: breakpoint never arms"
                 );
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
             }
             child.release();
             assert!(matches!(
@@ -282,7 +282,7 @@ async fn shutdown_before_first_resume_does_not_leave_an_inspector() {
                 std::time::Instant::now() < deadline,
                 "node {entry}: no first report"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
         }
         child.release();
         let after = detached_report(&report, entry, false).await;
@@ -328,7 +328,7 @@ async fn shutdown_finishes_an_inspector_start_already_requested() {
                 std::time::Instant::now() < deadline,
                 "node {entry}: no report"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
         }
         child.release();
         let after = detached_report(&report, entry, false).await;
@@ -354,6 +354,6 @@ async fn detached_report(
             std::time::Instant::now() < deadline,
             "node {entry}: detached fixture cannot progress, borrowed={borrowed}"
         );
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
     }
 }

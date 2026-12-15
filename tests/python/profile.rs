@@ -671,7 +671,7 @@ def until(more):
     while not more():
         assert time.monotonic() < deadline, calls
         traced()
-        time.sleep(0.001)
+        time.sleep(0.001) // sleep-ok: poll
 
 for _ in range(1000):
     traced()
@@ -981,7 +981,7 @@ fn a_namespaced_recorder_records_python_unnamed_and_says_why() {
             Instant::now() < deadline,
             "namespaced recorder did not finish"
         );
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10)); // sleep-ok: poll
     };
 
     let error = std::fs::read_to_string(output).expect("read recorder error");

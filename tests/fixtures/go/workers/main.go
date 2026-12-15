@@ -157,7 +157,7 @@ func main() {
 	}()
 
 	go func() {
-		time.Sleep(time.Hour)
+		time.Sleep(time.Hour) // sleep-ok: parked
 	}()
 
 	var waiting sync.Mutex

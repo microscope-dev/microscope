@@ -353,7 +353,7 @@ elif mode == 'fork':
             while sys._current_frames()[forker].f_code.co_name != 'forking':
                 if time.monotonic() > deadline:
                     return
-                time.sleep(0.001)
+                time.sleep(0.001) # sleep-ok: poll
             waited.append(True)
 
     thread = threading.Thread(target=holder)

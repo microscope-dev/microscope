@@ -42,7 +42,7 @@ const FUTEX = 202;
 const POOL_DEADLINE_MS = 30000;
 
 if (!threads.isMainThread) {
-  const timer = setTimeout(function workerTimer() {}, 40000);
+  const timer = setTimeout(function workerTimer() {}, 40000); // sleep-ok: parked
   truth.park({timer: +timer});
 } else {
   const fifo = process.argv[2];
@@ -75,9 +75,9 @@ if (!threads.isMainThread) {
   };
 
   const server = named(null, () => net.createServer(function userConnection() {}));
-  const timeout = named('sessionTimeout', () => setTimeout(function sessionTimeout() {}, 30000));
+  const timeout = named('sessionTimeout', () => setTimeout(function sessionTimeout() {}, 30000)); // sleep-ok: parked
   const interval = named('poll', () => setInterval(function poll() {}, 5000));
-  const idle = named('idleTimer', () => setTimeout(function idleTimer() {}, 60000).unref());
+  const idle = named('idleTimer', () => setTimeout(function idleTimer() {}, 60000).unref()); // sleep-ok: parked
 
 
   named('configOpened', () => fs.open(fifo, 'r', function configOpened() {}));

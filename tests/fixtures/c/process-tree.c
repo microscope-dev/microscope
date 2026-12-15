@@ -91,7 +91,7 @@ static pid_t start(const char *how, int index) {
     if (strcmp(how, "shell") == 0) {
         snprintf(command, sizeof command, "%s child", target);
     } else {
-        snprintf(command, sizeof command, "sleep 100; true");
+        snprintf(command, sizeof command, "sleep 100; true"); // sleep-ok: parked
     }
     execl("/bin/sh", "sh", "-c", command, (char *)NULL);
     _exit(90);

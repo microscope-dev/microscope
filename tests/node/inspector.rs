@@ -45,7 +45,7 @@ async fn inspector_lifetime(entry: &str) -> (String, String) {
             {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await; // sleep-ok: poll
         }
         let disclosed = std::fs::read_to_string(&report)
             .unwrap_or_default()
@@ -221,7 +221,7 @@ async fn releasing_a_launched_child_closes_only_its_preloads_inspector(entry: &s
                 if value.get("after").is_some() {
                     break value;
                 }
-                tokio::time::sleep(Duration::from_millis(10)).await;
+                tokio::time::sleep(Duration::from_millis(10)).await; // sleep-ok: poll
             }
         })
         .await;

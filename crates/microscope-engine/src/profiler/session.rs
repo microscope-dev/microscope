@@ -2331,7 +2331,7 @@ mod tests {
                 events.queued(),
                 events.counts()
             );
-            std::thread::sleep(Duration::from_micros(100));
+            std::thread::sleep(Duration::from_micros(100)); // sleep-ok: poll
         }
     }
 
@@ -2413,7 +2413,7 @@ mod tests {
         .expect("launch the program");
         let stopping = events.read_while(|| {
             gate.open().expect("open the gate");
-            std::thread::sleep(Duration::from_millis(30));
+            std::thread::sleep(Duration::from_millis(30)); // sleep-ok: workload
             std::time::Instant::now()
         });
         let stopped = stopping.elapsed();

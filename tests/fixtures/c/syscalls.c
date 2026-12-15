@@ -462,7 +462,7 @@ static __attribute__((noinline)) void draw(void) {
 
 static __attribute__((noinline)) void rest(void) {
     struct timespec two = {0, 2000000};
-    nanosleep(&two, NULL);
+    nanosleep(&two, NULL); // sleep-ok: workload
 }
 
 

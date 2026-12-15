@@ -47,6 +47,7 @@ vscode.debug.registerDebugAdapterTrackerFactory("microscope", {
 
 function message(description, predicate, from = "adapter") {
   return new Promise((resolve, reject) => {
+    // sleep-ok: deadline
     const timer = setTimeout(
       () => reject(new Error(`timed out waiting for ${description}`)),
       TIMEOUT,
@@ -100,7 +101,7 @@ async function answer(command, predicate = () => true) {
 function within(description, promise) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT);
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT); // sleep-ok: deadline
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -109,7 +110,7 @@ function until(description, predicate) {
   return within(
     description,
     new Promise((resolve) => {
-      const poll = () => (predicate() ? resolve() : setTimeout(poll, 20));
+      const poll = () => (predicate() ? resolve() : setTimeout(poll, 20)); // sleep-ok: poll
       poll();
     }),
   );
@@ -149,6 +150,7 @@ let focused;
 
 function focus() {
   return new Promise((resolve, reject) => {
+    // sleep-ok: deadline
     const timer = setTimeout(
       () => reject(new Error("timed out waiting for a focused frame")),
       TIMEOUT,

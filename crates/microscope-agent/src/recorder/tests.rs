@@ -405,7 +405,7 @@ fn three_programs_records_two_into_two_projects_and_never_mentions_third() {
     let stop_timer = Arc::clone(&stop);
     let stopper = thread::spawn(move || {
         let _ = started_rx.recv();
-        thread::sleep(Duration::from_millis(400));
+        thread::sleep(Duration::from_millis(400)); // sleep-ok: workload
         stop_timer.store(true, Ordering::SeqCst);
     });
     let mut started_tx = Some(started_tx);
@@ -823,7 +823,7 @@ fn excluded_other_project_and_unmatched_descendants_are_not_recorded_under_paren
             tree.children = desc;
             break;
         }
-        thread::sleep(Duration::from_millis(25));
+        thread::sleep(Duration::from_millis(25)); // sleep-ok: poll
     }
     assert!(
         tree.children.len() >= 3,
@@ -1094,14 +1094,14 @@ fn measure_many_processes_under_one_cpu_budget() {
             })
             .collect();
         let pids: Vec<u32> = children.iter().map(std::process::Child::id).collect();
-        thread::sleep(Duration::from_millis(200));
+        thread::sleep(Duration::from_millis(200)); // sleep-ok: workload
 
         let mut options = RecordOptions::preset(Preset::Production);
         options.cuts = Cuts::Segments(Duration::from_secs(10));
         let stop = Arc::new(AtomicBool::new(false));
         let stop_timer = Arc::clone(&stop);
         let stopper = thread::spawn(move || {
-            thread::sleep(Duration::from_secs(22));
+            thread::sleep(Duration::from_secs(22)); // sleep-ok: workload
             stop_timer.store(true, Ordering::SeqCst);
         });
 

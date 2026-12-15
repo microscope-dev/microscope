@@ -142,7 +142,7 @@ function stopChild(child: ChildProcess, signal: NodeJS.Signals = "SIGKILL"): Pro
   }
   return new Promise((resolve) => {
     const killer =
-      signal === "SIGKILL" ? undefined : setTimeout(() => child.kill("SIGKILL"), 3_000);
+      signal === "SIGKILL" ? undefined : setTimeout(() => child.kill("SIGKILL"), 3_000); // sleep-ok: deadline
     killer?.unref();
     child.on("exit", () => {
       if (killer) clearTimeout(killer);
@@ -263,7 +263,7 @@ export async function cloudApp(
 
   const address = await new Promise<string>((resolve, reject) => {
     // services prints "listening" once it has migrated and bound; this is only a deadline.
-    const timer = setTimeout(() => reject(new Error(`services never listened: ${log}`)), 10_000);
+    const timer = setTimeout(() => reject(new Error(`services never listened: ${log}`)), 10_000); // sleep-ok: deadline
     createInterface({ input: child.stdout }).on("line", (line) => {
       log.push(line);
       let fields: { message?: string; address?: string } | undefined;

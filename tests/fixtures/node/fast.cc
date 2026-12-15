@@ -29,11 +29,11 @@ void SlowRead(const v8::FunctionCallbackInfo<v8::Value>& info) {
 
 void FastNap(v8::Local<v8::Value> /* receiver */, int32_t microseconds) {
   fast_calls++;
-  usleep(static_cast<useconds_t>(microseconds));
+  usleep(static_cast<useconds_t>(microseconds)); // sleep-ok: workload
 }
 
 void SlowNap(const v8::FunctionCallbackInfo<v8::Value>& info) {
-  usleep(static_cast<useconds_t>(info[0].As<v8::Int32>()->Value()));
+  usleep(static_cast<useconds_t>(info[0].As<v8::Int32>()->Value())); // sleep-ok: workload
 }
 
 void FastCalls(const v8::FunctionCallbackInfo<v8::Value>& info) {

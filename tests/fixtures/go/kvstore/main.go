@@ -119,7 +119,7 @@ func main() {
 			req.op = opGet
 		}
 		queue <- req
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) // sleep-ok: workload
 	}
 	close(queue)
 	workers.Wait()

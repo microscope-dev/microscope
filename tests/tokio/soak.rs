@@ -186,7 +186,7 @@ async fn soak() {
                 "round {round}: the server answered {} lines",
                 load.answered() - before
             );
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await; // sleep-ok: poll
         };
 
         check(&scenario, round).await;

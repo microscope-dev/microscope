@@ -49,7 +49,7 @@ async def middle(event):
 
 
 async def sleeper():
-    await asyncio.sleep(3600)
+    await asyncio.sleep(3600) # sleep-ok: parked
 
 
 async def waiter(task):
@@ -156,7 +156,7 @@ async def main():
     while not blocked(started):
         if time.monotonic() > deadline:
             raise TimeoutError("the other loop's task never waited")
-        time.sleep(0.001)
+        time.sleep(0.001) # sleep-ok: poll
 
     running = asyncio.current_task()
     running.set_name("main")

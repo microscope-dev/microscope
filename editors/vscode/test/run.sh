@@ -44,7 +44,7 @@ trap 'kill "$xvfb" 2>/dev/null; rm -rf "$profile"' EXIT
 deadline=$((SECONDS + 10))
 while (( SECONDS < deadline )); do
     [[ -s $profile/display ]] && break
-    sleep 0.1
+    sleep 0.1 # sleep-ok: poll
 done
 read -r display <"$profile/display" || { echo "Xvfb did not start" >&2; exit 1; }
 export DISPLAY=:$display

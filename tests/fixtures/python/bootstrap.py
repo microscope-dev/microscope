@@ -25,4 +25,4 @@ print("READY", flush=True)
 count = 0
 while True:
     count += 1  # LOOP_LINE
-    time.sleep(0.01)
+    time.sleep(0.01) # sleep-ok: parked

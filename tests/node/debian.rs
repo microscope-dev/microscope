@@ -54,7 +54,7 @@ fn inside(name: &str) -> bool {
             let _ = child.wait();
             break None;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10)); // sleep-ok: poll
     };
     let output = format!(
         "{}\n{}",
@@ -231,7 +231,7 @@ async fn debian_detach_closes_its_owned_inspector_and_preserves_a_borrowed_one()
                 break;
             }
             assert!(Instant::now() < deadline, "Debian breakpoint never arms");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await; // sleep-ok: poll
         }
         child.release();
         assert!(matches!(
@@ -273,7 +273,7 @@ async fn debian_detach_closes_its_owned_inspector_and_preserves_a_borrowed_one()
                 Instant::now() < deadline,
                 "Debian detached process cannot progress"
             );
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(20)).await; // sleep-ok: poll
         };
         assert_eq!(
             after["after"],
@@ -358,7 +358,7 @@ fn debian_attached_samples_unwind_through_v8s_generated_code() {
         .contains("TRUTH\tspin\t")
     {
         assert!(began.elapsed() < SPINNING, "busy.js never spun");
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(10)); // sleep-ok: poll
     }
 
     let stop = std::sync::atomic::AtomicBool::new(false);

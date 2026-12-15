@@ -235,9 +235,9 @@ fn main() {
 
 
     let instant = tokio::time::Instant::now();
-    let sleep = tokio::time::sleep(Duration::from_secs(90));
-    let elapsed = tokio::time::sleep_until(early);
-    let mut registered = Box::pin(tokio::time::sleep(Duration::from_secs(100)));
+    let sleep = tokio::time::sleep(Duration::from_secs(90)); // sleep-ok: parked
+    let elapsed = tokio::time::sleep_until(early); // sleep-ok: parked
+    let mut registered = Box::pin(tokio::time::sleep(Duration::from_secs(100))); // sleep-ok: parked
     let _ = runtime.block_on(std::future::poll_fn(|context| {
         Poll::Ready(registered.as_mut().poll(context))
     }));
@@ -248,7 +248,7 @@ fn main() {
     });
     let current_sleep = {
         let _entered = current.enter();
-        tokio::time::sleep(Duration::from_secs(80))
+        tokio::time::sleep(Duration::from_secs(80)) // sleep-ok: parked
     };
 
 

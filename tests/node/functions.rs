@@ -87,7 +87,7 @@ async fn function_breakpoints_stop_where_each_function_begins() {
                 std::time::Instant::now() < deadline,
                 "node {entry}: the nested function stayed pending: {reasons:?}"
             );
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await; // sleep-ok: poll
             reasons = pending(&session).await;
         }
         session.feed();

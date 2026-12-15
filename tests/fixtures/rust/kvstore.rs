@@ -155,7 +155,7 @@ fn main() {
             key,
             value: NAMES[(round % 4) as usize],
         });
-        thread::sleep(pause);
+        thread::sleep(pause); // sleep-ok: workload
         round += 1;
     }
     QUEUE.pending.lock().unwrap().closed = true;

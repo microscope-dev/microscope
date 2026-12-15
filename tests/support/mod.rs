@@ -788,7 +788,7 @@ impl Scenario {
                     "timed out waiting until {what}; last saw {seen:?}"
                 ));
             }
-            tokio::time::sleep(Duration::from_millis(1)).await;
+            tokio::time::sleep(Duration::from_millis(1)).await; // sleep-ok: poll
         }
     }
 
@@ -894,7 +894,7 @@ pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 
     while !condition() {
         assert!(Instant::now() < deadline, "timed out waiting until {what}");
-        std::thread::sleep(Duration::from_millis(1));
+        std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
     }
 }
 

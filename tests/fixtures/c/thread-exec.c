@@ -122,7 +122,7 @@ static void *replace_image(void *argument) {
             fputs("thread-exec: the leader never slept in pause\n", stderr);
             _exit(92);
         }
-        nanosleep(&wait, NULL);
+        nanosleep(&wait, NULL); // sleep-ok: poll
     }
     syscall(SYS_execveat, program, empty, arguments, environment, AT_EMPTY_PATH);
     _exit(90);

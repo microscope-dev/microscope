@@ -176,7 +176,7 @@ int main(void) {
         req.value = names[round % 4];
         req.len = strlen(req.value);
         submit(&req);
-        nanosleep(&pause, NULL);
+        nanosleep(&pause, NULL); // sleep-ok: workload
     }
     pthread_mutex_lock(&queue.lock);
     queue.closed = 1;

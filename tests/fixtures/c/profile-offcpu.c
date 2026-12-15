@@ -33,7 +33,7 @@ static void *sleeper(void *unused) {
     struct timespec nap = {0, NAP_MS * 1000000L};
     for (int round = 0; round < ROUNDS; ++round) {
         spin(1000000);
-        while (nanosleep(&nap, &nap) != 0) {
+        while (nanosleep(&nap, &nap) != 0) { // sleep-ok: workload
         }
         nap.tv_nsec = NAP_MS * 1000000L;
     }

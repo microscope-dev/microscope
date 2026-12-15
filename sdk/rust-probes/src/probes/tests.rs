@@ -420,7 +420,7 @@ fn an_exiting_program_waits_for_a_live_recorder_to_flush() {
     let flushing = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(std::time::Duration::from_millis(5)); // sleep-ok: workload
             flushing.store(true, Ordering::Release);
             CONTROL.flushed.store(1, Ordering::Release);
         });

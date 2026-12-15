@@ -42,7 +42,7 @@ def spin():
 def nap():
     name_thread()
     while not stopping.is_set():
-        time.sleep(0.001)  # LINE nap
+        time.sleep(0.001)  # LINE nap # sleep-ok: workload
 
 
 name_thread()

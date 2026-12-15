@@ -13,7 +13,7 @@ static __attribute__((noinline)) void failed(void) { syscall(SYS_close, -1); }
 
 static __attribute__((noinline)) void slow(void) {
     struct timespec pause = {0, 30 * 1000 * 1000};
-    nanosleep(&pause, NULL);
+    nanosleep(&pause, NULL); // sleep-ok: workload
 }
 
 int main(int argc, char **argv) {

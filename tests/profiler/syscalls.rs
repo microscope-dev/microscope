@@ -734,7 +734,7 @@ impl Running {
                 self.seen.join("\n")
             );
 
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10)); // sleep-ok: poll
         }
     }
 
@@ -2054,7 +2054,7 @@ mod bpf {
             if let Some(ticks) = ticks {
                 used.push((now.tv_sec() * 1_000_000_000 + now.tv_nsec(), ticks));
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(250)); // sleep-ok: workload
         }
 
         let output = recording.wait_with_output().expect("microscope ends");
@@ -2133,7 +2133,7 @@ mod bpf {
             .map_while(Result::ok)
             .find(|line| line.starts_with("microscope: recording process "));
         assert!(begun.is_some(), "the recording never began");
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(200)); // sleep-ok: workload
         program
             .stdin
             .take()
@@ -2623,7 +2623,7 @@ mod bpf {
         let end = Instant::now() + DEADLINE;
         while written() < 3 {
             assert!(Instant::now() < end, "only {} segments", written());
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10)); // sleep-ok: poll
         }
 
         recording
@@ -2784,7 +2784,7 @@ mod bpf {
             let (before, end) = (written(), Instant::now() + DEADLINE);
             while written() <= before {
                 assert!(Instant::now() < end, "no segment after {before}");
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(10)); // sleep-ok: poll
             }
         }
 

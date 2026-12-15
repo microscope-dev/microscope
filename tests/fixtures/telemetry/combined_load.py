@@ -11,7 +11,7 @@ seconds = int(sys.argv[3])
 
 
 def pace(deadline):
-    time.sleep(max(0, deadline - time.monotonic()))
+    time.sleep(max(0, deadline - time.monotonic())) # sleep-ok: workload
 
 
 def statsd(start):
