@@ -15,7 +15,8 @@ const BUILDS: [&str; 2] = ["torture-go-o0", "torture-go-o2"];
 
 const WORKERS: i128 = 8;
 const ROUNDS: i128 = 200;
-const EVERY: i128 = 25;
+const DEFAULT_EVERY: i128 = 100;
+const STRESS_EVERY: i128 = 25;
 
 const MOST_STOPS: usize = 1000;
 
@@ -83,8 +84,7 @@ async fn record_hits(
     }
 }
 
-#[tokio::test]
-async fn steps_under_load_stay_with_their_goroutines_and_lose_no_hit() {
+async fn run_torture(every_round: i128) {
     for fixture in BUILDS {
         let scratch = ScratchDir::new("torture");
         let output = scratch.path().join("stdout");
@@ -96,7 +96,8 @@ async fn steps_under_load_stay_with_their_goroutines_and_lose_no_hit() {
                     BreakpointSpec::Function("main.step".into()),
                     BreakpointOptions {
                         condition: Some(
-                            Condition::parse(&format!("round % {EVERY} == 0")).expect("parses"),
+                            Condition::parse(&format!("round % {every_round} == 0"))
+                                .expect("parses"),
                         ),
                         ..BreakpointOptions::default()
                     },
@@ -163,7 +164,9 @@ async fn steps_under_load_stay_with_their_goroutines_and_lose_no_hit() {
 
         scenario.shutdown().await;
 
-        let every = (0..ROUNDS).step_by(EVERY as usize).collect::<Vec<_>>();
+        let every = (0..ROUNDS)
+            .step_by(usize::try_from(every_round).expect("positive step"))
+            .collect::<Vec<_>>();
         assert_eq!(hits.len() as i128, WORKERS, "{fixture}: {hits:?}");
         for (id, mut rounds) in hits {
             rounds.sort_unstable();
@@ -176,4 +179,15 @@ async fn steps_under_load_stay_with_their_goroutines_and_lose_no_hit() {
             "{fixture}"
         );
     }
+}
+
+#[tokio::test]
+async fn steps_under_load_stay_with_their_goroutines_and_lose_no_hit() {
+    run_torture(DEFAULT_EVERY).await;
+}
+
+#[tokio::test]
+#[ignore = "stress: run under just stress"]
+async fn steps_under_load_stay_with_their_goroutines_and_lose_no_hit_stress() {
+    run_torture(STRESS_EVERY).await;
 }

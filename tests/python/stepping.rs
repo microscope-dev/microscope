@@ -413,7 +413,7 @@ async fn steps_between_python_and_c(build: &str) {
     let reason = step(&mut session, StepKind::IntoSource).await;
     assert_at(&mut session, &reason, &into, "main", "THIRD_CALL").await;
 
-    session
+    let reached_bp = session
         .scenario
         .operation(
             "add breakpoint",
@@ -422,7 +422,8 @@ async fn steps_between_python_and_c(build: &str) {
                 .handle()
                 .add_breakpoint(BreakpointSpec::Function("reached".to_owned())),
         )
-        .await;
+        .await
+        .id;
 
     let reason = session.scenario.resume_to_stop().await;
     assert!(
@@ -439,8 +440,18 @@ async fn steps_between_python_and_c(build: &str) {
 
     assert_in_reached(&mut session, &reason, &reason.clone()).await;
 
+    session
+        .scenario
+        .operation(
+            "remove reached breakpoint",
+            session.scenario.handle().remove_breakpoint(reached_bp),
+        )
+        .await;
+
     let reason = step(&mut session, StepKind::Out).await;
     assert_at(&mut session, &reason, &out, "main", "NATIVE_END").await;
+
+    check_extension_steps(&mut session).await;
 
     let reason = session.scenario.resume_to_stop().await;
     let output = session.output();
@@ -460,6 +471,49 @@ async fn steps_between_python_and_c(build: &str) {
     session.shutdown().await;
 }
 
+async fn check_extension_steps(session: &mut PythonSession) {
+    let into = stepped(StepKind::IntoSource);
+    let over = stepped(StepKind::OverSource);
+
+    let reason = step(session, StepKind::OverSource).await;
+    assert_at(session, &reason, &over, "main", "INSPECT").await;
+
+    let reason = step(session, StepKind::IntoSource).await;
+    assert_eq!(reason, into, "{}", session.context());
+
+    let call = extension_line("PyObject_CallNoArgs(args[4])");
+    let mut at = native_line(session).await;
+    for _ in 0..8 {
+        if at.1 == Some(call) {
+            break;
+        }
+
+        let reason = step(session, StepKind::OverSource).await;
+        assert_eq!(reason, over, "{}: {at:?}", session.context());
+        at = native_line(session).await;
+        assert_eq!(at.0.as_deref(), Some("inspect"), "{}", session.context());
+    }
+
+    assert_eq!(at.1, Some(call), "{}", session.context());
+
+    let reason = step(session, StepKind::OverSource).await;
+    assert_eq!(reason, over, "{}", session.context());
+
+    let (function, line) = native_line(session).await;
+    assert_eq!(
+        function.as_deref(),
+        Some("inspect"),
+        "{}",
+        session.context()
+    );
+
+    assert!(
+        line.is_some_and(|line| line > call),
+        "{}: {line:?}",
+        session.context()
+    );
+}
+
 fn extension_line(text: &str) -> u64 {
     let source = std::fs::read_to_string(python::fixture("extension.c")).expect("read the source");
     let index = source
@@ -476,97 +530,6 @@ async fn native_line(session: &mut PythonSession) -> (Option<String>, Option<u64
         frame.function.map(|function| function.name.to_string()),
         frame.source.map(|source| source.line.get()),
     )
-}
-
-async fn steps_over_the_lines_of_an_extension(build: &str) {
-    let directory = extension_directory(build);
-    let (mut session, reason, _) =
-        PythonSession::launch_to_stop(build, NATIVE, &[&directory], vec![at(NATIVE, "INSPECT")])
-            .await;
-
-    let StopReason::Breakpoint {
-        address: None,
-        hits,
-    } = &reason
-    else {
-        panic!("{}: {reason:?}: {}", session.context(), session.output());
-    };
-
-    let breakpoint = hits[0].breakpoint;
-    session
-        .scenario
-        .operation(
-            "remove breakpoint",
-            session.scenario.handle().remove_breakpoint(breakpoint),
-        )
-        .await;
-
-    let reason = step(&mut session, StepKind::IntoSource).await;
-    assert_eq!(
-        reason,
-        stepped(StepKind::IntoSource),
-        "{}",
-        session.context()
-    );
-
-    let call = extension_line("PyObject_CallNoArgs(args[4])");
-    let mut at = native_line(&mut session).await;
-    for _ in 0..8 {
-        if at.1 == Some(call) {
-            break;
-        }
-
-        let reason = step(&mut session, StepKind::OverSource).await;
-        assert_eq!(
-            reason,
-            stepped(StepKind::OverSource),
-            "{}: {at:?}",
-            session.context()
-        );
-        at = native_line(&mut session).await;
-        assert_eq!(at.0.as_deref(), Some("inspect"), "{}", session.context());
-    }
-
-    assert_eq!(at.1, Some(call), "{}", session.context());
-
-    let reason = step(&mut session, StepKind::OverSource).await;
-    assert_eq!(
-        reason,
-        stepped(StepKind::OverSource),
-        "{}",
-        session.context()
-    );
-
-    let (function, line) = native_line(&mut session).await;
-    assert_eq!(
-        function.as_deref(),
-        Some("inspect"),
-        "{}",
-        session.context()
-    );
-
-    assert!(
-        line.is_some_and(|line| line > call),
-        "{}: {line:?}",
-        session.context()
-    );
-
-    let reason = session.scenario.resume_to_stop().await;
-    assert_eq!(
-        reason,
-        StopReason::Exited(ExitStatus::Code(0)),
-        "{}: {}",
-        session.context(),
-        session.output()
-    );
-    session.shutdown().await;
-}
-
-#[tokio::test]
-async fn steps_over_the_lines_of_an_extension_on_each_build() {
-    for build in ["3.14", "3.14t", "3.15"] {
-        steps_over_the_lines_of_an_extension(build).await;
-    }
 }
 
 #[tokio::test]

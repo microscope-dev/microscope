@@ -126,7 +126,7 @@ fn monitoring_reconfiguration_and_cleanup() {
     )
     .expect("write script");
 
-    for interpreter in ["3.12", "3.13", "3.13t", "3.14", "3.14t", "3.15", "3.15t"] {
+    for interpreter in ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"] {
         let output = scratch.path().join(format!("{interpreter}.out"));
         let output = fixture_output(
             interpreter,
@@ -184,134 +184,143 @@ fn fixture_output(
     output
 }
 
+const AGENT_FIXTURES: [(&str, &str, &[&str]); 6] = [
+    (
+        "agent_safety.py",
+        "SAFETY AGENT",
+        &[
+            "fork",
+            "fork_again",
+            "drain",
+            "drain_together",
+            "drain_race",
+            "hook_interrupt",
+            "arming_fault",
+            "reentry",
+            "keyboard",
+            "exit",
+            "custom",
+            "cancelled",
+            "timeout",
+            "malformed",
+            "interrupt_race",
+            "reentry_race",
+        ],
+    ),
+    ("agent_races.py", "RACE", &["capture", "disable"]),
+    ("agent_control.py", "CONTROL AGENT", &["chain", "batch"]),
+    (
+        "agent_discovery.py",
+        "DISCOVERY",
+        &[
+            "repeat",
+            "fault",
+            "resumed",
+            "delegated",
+            "identity",
+            "gc",
+            "reused",
+            "coexist",
+            "coexist_matching",
+            "running",
+            "together",
+            "matching",
+        ],
+    ),
+    (
+        "agent_stepping.py",
+        "STEPPING AGENT",
+        &[
+            "over",
+            "into",
+            "out",
+            "recursion",
+            "generator",
+            "coroutine",
+            "exception",
+            "outermost",
+            "mismatch",
+            "late",
+            "threads",
+            "reconfigured",
+            "malformed",
+        ],
+    ),
+    (
+        "agent_exceptions.py",
+        "EXCEPTIONS AGENT",
+        &["raised", "off", "internal", "malformed", "uncaught"],
+    ),
+];
+
+fn write_agent_batch(scratch: &ScratchDir) -> (std::path::PathBuf, String) {
+    let hook_bytes = hook::library();
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("crates/microscope-runtimes/src/runtime_model/python/agent.py");
+    let runner = scratch.path().join("agent_batch_runner.py");
+    std::fs::write(
+        &runner,
+        concat!(
+            "import json, os, runpy, sys\n",
+            "plan = json.loads(sys.argv[1])\n",
+            "for path, argv in plan[:-1]:\n",
+            "    sys.argv = [path, *argv]\n",
+            "    runpy.run_path(path, run_name='__main__')\n",
+            "sys.stdout.flush()\n",
+            "sys.stderr.flush()\n",
+            "last_path, last_argv = plan[-1]\n",
+            "os.execv(sys.executable, [sys.executable, '-I', '-B', last_path, *last_argv])\n",
+        ),
+    )
+    .expect("write agent batch runner");
+
+    let plan: Vec<_> = AGENT_FIXTURES
+        .iter()
+        .enumerate()
+        .map(|(index, (fixture, _, modes))| {
+            let library = scratch.path().join(format!("hook-{index}.so"));
+            std::fs::write(&library, &hook_bytes).expect("write control companion");
+            serde_json::json!([
+                python::fixture(fixture).to_str().expect("UTF-8 fixture"),
+                [
+                    source.to_str().expect("UTF-8 agent.py"),
+                    &modes.join(","),
+                    library.to_str().expect("UTF-8 hook.so"),
+                ]
+            ])
+        })
+        .collect();
+    (runner, serde_json::Value::Array(plan).to_string())
+}
+
 #[test]
 fn monitoring_callbacks_survive_reconfiguration_and_code_reuse() {
     let scratch = ScratchDir::new("python-agent-races");
-    let library = scratch.path().join("hook.so");
-    std::fs::write(&library, hook::library()).expect("write control companion");
-    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/microscope-runtimes/src/runtime_model/python/agent.py");
-    let fixtures = [
-        ("agent_races.py", &["capture", "disable"][..]),
-        ("agent_control.py", &["chain", "batch"][..]),
-        (
-            "agent_safety.py",
-            &[
-                "drain",
-                "drain_together",
-                "drain_race",
-                "hook_interrupt",
-                "arming_fault",
-                "reentry",
-                "keyboard",
-                "exit",
-                "custom",
-                "cancelled",
-                "timeout",
-                "malformed",
-                "interrupt_race",
-                "reentry_race",
-                "fork",
-                "fork_again",
-            ][..],
-        ),
-        (
-            "agent_stepping.py",
-            &[
-                "over",
-                "into",
-                "out",
-                "recursion",
-                "generator",
-                "coroutine",
-                "exception",
-                "outermost",
-                "mismatch",
-                "late",
-                "threads",
-                "reconfigured",
-                "malformed",
-            ][..],
-        ),
-        (
-            "agent_exceptions.py",
-            &["raised", "uncaught", "off", "internal", "malformed"][..],
-        ),
-        (
-            "agent_discovery.py",
-            &[
-                "repeat",
-                "fault",
-                "resumed",
-                "delegated",
-                "identity",
-                "gc",
-                "reused",
-                "coexist",
-                "coexist_matching",
-                "running",
-                "together",
-                "matching",
-            ][..],
-        ),
-    ];
+    let (runner, plan_json) = write_agent_batch(&scratch);
 
-    let jobs: Vec<_> = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"]
-        .into_iter()
-        .flat_map(|interpreter| {
-            fixtures.iter().flat_map(move |(fixture, modes)| {
-                modes.iter().map(move |mode| (interpreter, *fixture, *mode))
-            })
-        })
-        .collect();
-
-    run_modes(&jobs, &scratch, &library, &source);
-}
-
-fn run_modes(
-    jobs: &[(&str, &str, &str)],
-    scratch: &ScratchDir,
-    library: &std::path::Path,
-    source: &std::path::Path,
-) {
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let workers = std::thread::available_parallelism().map_or(4, std::num::NonZero::get);
-
+    let interpreters = ["3.12", "3.13", "3.14", "3.14t", "3.15", "3.15t"];
     std::thread::scope(|scope| {
-        for _ in 0..workers {
-            let next = &next;
+        for interpreter in interpreters {
+            let runner = &runner;
+            let plan_json = &plan_json;
+            let scratch = &scratch;
             scope.spawn(move || {
-                while let Some(&(interpreter, fixture, mode)) =
-                    jobs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                {
-                    let output = scratch
-                        .path()
-                        .join(format!("{interpreter}-{fixture}-{mode}.out"));
-                    let output = fixture_output(
-                        interpreter,
-                        fixture,
-                        &[
-                            source.as_os_str(),
-                            std::ffi::OsStr::new(mode),
-                            library.as_os_str(),
-                        ],
-                        &output,
-                    );
-
-                    let prefix = match fixture {
-                        "agent_races.py" => "RACE",
-                        "agent_control.py" => "CONTROL AGENT",
-                        "agent_safety.py" => "SAFETY AGENT",
-                        "agent_stepping.py" => "STEPPING AGENT",
-                        "agent_exceptions.py" => "EXCEPTIONS AGENT",
-                        _ => "DISCOVERY",
-                    };
-                    assert!(
-                        output
-                            .lines()
-                            .any(|line| line == format!("{prefix} OK {mode}")),
-                        "{interpreter}: {output}"
-                    );
+                let output_path = scratch.path().join(format!("{interpreter}-batch.out"));
+                let output = fixture_output(
+                    interpreter,
+                    runner.to_str().expect("UTF-8 runner"),
+                    &[std::ffi::OsStr::new(plan_json)],
+                    &output_path,
+                );
+                for (_, prefix, modes) in AGENT_FIXTURES {
+                    for mode in modes {
+                        assert!(
+                            output
+                                .lines()
+                                .any(|line| line == format!("{prefix} OK {mode}")),
+                            "{interpreter}: missing `{prefix} OK {mode}` in:\n{output}"
+                        );
+                    }
                 }
             });
         }
@@ -1212,7 +1221,7 @@ async fn removing_all_sites_then_reactivating_uses_a_fresh_source_request() {
 async fn unsupported_python_injection_is_visible_even_for_pending_breakpoints() {
     use crate::session::PythonSession;
     use microscope::BreakpointOptions;
-    for interpreter in ["3.12", "3.13", "3.13t"] {
+    for interpreter in ["3.12", "3.13"] {
         let (session, _) =
             PythonSession::attach_at(interpreter, "control_attach.py", "initial").await;
         let site = session
@@ -1233,13 +1242,10 @@ async fn unsupported_python_injection_is_visible_even_for_pending_breakpoints() 
             "{interpreter}: unsupported injection lost its reason: {site:?}"
         );
 
-        let reason = if interpreter == "3.13t" {
-            "free-threaded build stops listing code"
-        } else {
-            "need microscope to launch the interpreter"
-        };
         assert!(
-            site.pending_locations[0].reason.contains(reason),
+            site.pending_locations[0]
+                .reason
+                .contains("need microscope to launch the interpreter"),
             "{interpreter}: {site:?}"
         );
         session.shutdown().await;

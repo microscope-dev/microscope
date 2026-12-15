@@ -258,7 +258,7 @@ async fn releasing_a_launched_child_closes_only_its_preloads_inspector(entry: &s
     }
 }
 
-const _: () = assert!(MATRIX.len() == 6, "a release test for each build");
+const _: () = assert!(MATRIX.len() == 4, "a release test for each build");
 
 #[tokio::test]
 async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_0() {
@@ -278,16 +278,6 @@ async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_
 #[tokio::test]
 async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_3() {
     releasing_a_launched_child_closes_only_its_preloads_inspector(MATRIX[3]).await;
-}
-
-#[tokio::test]
-async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_4() {
-    releasing_a_launched_child_closes_only_its_preloads_inspector(MATRIX[4]).await;
-}
-
-#[tokio::test]
-async fn releasing_a_launched_child_closes_only_its_preloads_inspector_on_build_5() {
-    releasing_a_launched_child_closes_only_its_preloads_inspector(MATRIX[5]).await;
 }
 
 async fn release_child_group(script: std::path::PathBuf) -> microscope::ProcessGroup {

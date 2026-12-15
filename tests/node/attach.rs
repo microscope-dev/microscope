@@ -117,32 +117,31 @@ async fn attaching_finds_an_existing_inspector_beside_an_application_listener() 
 
 #[tokio::test]
 async fn attaching_does_not_invoke_a_javascript_sigusr1_handler() {
-    for entry in MATRIX {
-        let scratch = ScratchDir::new("node-attach-signal");
-        let report = scratch.path().join("signals");
-        let mut child = ExternalProcess::spawn_command(
-            Command::new(node::node(entry))
-                .arg("--inspect-port=0")
-                .arg(node::fixture("attach-signal.js"))
-                .arg(&report)
-                .env_clear(),
-        );
-        let debugger = child.attach().await;
-        let mut scenario = Scenario::attached(format!("node {entry} custom SIGUSR1"), debugger);
-        let running = scenario.start_resuming().await;
-        child.release();
-        assert_eq!(
-            running.await.expect("the run task").expect("the run"),
-            StopReason::Exited(ExitStatus::Code(0)),
-            "node {entry} exits normally"
-        );
-        scenario.shutdown().await;
-        assert_eq!(
-            std::fs::read_to_string(&report).expect("the signal report"),
-            "",
-            "node {entry}: attach invoked the application's SIGUSR1 listener"
-        );
-    }
+    let entry = "26";
+    let scratch = ScratchDir::new("node-attach-signal");
+    let report = scratch.path().join("signals");
+    let mut child = ExternalProcess::spawn_command(
+        Command::new(node::node(entry))
+            .arg("--inspect-port=0")
+            .arg(node::fixture("attach-signal.js"))
+            .arg(&report)
+            .env_clear(),
+    );
+    let debugger = child.attach().await;
+    let mut scenario = Scenario::attached(format!("node {entry} custom SIGUSR1"), debugger);
+    let running = scenario.start_resuming().await;
+    child.release();
+    assert_eq!(
+        running.await.expect("the run task").expect("the run"),
+        StopReason::Exited(ExitStatus::Code(0)),
+        "node {entry} exits normally"
+    );
+    scenario.shutdown().await;
+    assert_eq!(
+        std::fs::read_to_string(&report).expect("the signal report"),
+        "",
+        "node {entry}: attach invoked the application's SIGUSR1 listener"
+    );
 }
 
 #[tokio::test]

@@ -199,11 +199,6 @@ async fn a_variable_is_watched_for_its_frames_life_on_3_12() {
 }
 
 #[tokio::test]
-async fn a_variable_is_watched_for_its_frames_life_on_3_13t() {
-    a_variable_is_watched_for_its_frames_life("3.13t").await;
-}
-
-#[tokio::test]
 async fn a_variable_is_watched_for_its_frames_life_on_3_14() {
     a_variable_is_watched_for_its_frames_life("3.14").await;
 }

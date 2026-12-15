@@ -53,20 +53,6 @@ _ITEMS = 64
 _HEAPTYPE = 1 << 9
 _IMMUTABLETYPE = 1 << 8
 
-
-
-_LIBRARY = {
-    ("collections", "deque"),
-    ("collections", "defaultdict"),
-    ("collections", "OrderedDict"),
-    ("datetime", "date"),
-    ("datetime", "time"),
-    ("datetime", "datetime"),
-    ("datetime", "timedelta"),
-    ("datetime", "timezone"),
-    ("decimal", "Decimal"),
-}
-
 _print_lock = threading.Lock()
 
 
@@ -110,11 +96,6 @@ def canonical(value, _depth=0, _seen=None):
     base = _laid_out(kind)
     if value is None:
         return "None"
-    viewed = _viewed(value, lambda item: canonical(item, _depth + 1, seen))
-    if viewed is not None:
-        return viewed
-    if (base.__module__, base.__qualname__) in _LIBRARY and _defined_in_c(base):
-        return _library_text(value, base, _depth, seen)
     if (base.__module__, base.__qualname__) == ("numpy", "ndarray") and _defined_in_c(base):
         return array_text(value)
     if base in (bool, int, float, bytes):
@@ -161,93 +142,6 @@ def canonical(value, _depth=0, _seen=None):
         return "frozenset({" + shown + "})" if items else "frozenset()"
     finally:
         seen.discard(id(value))
-
-
-def _view_of(kind):
-
-
-
-    for klass in type.__getattribute__(kind, "__mro__"):
-        module, name = klass.__module__, klass.__qualname__
-        if (module, name) in (("enum", "Enum"), ("fractions", "Fraction")):
-            return name
-        if name == "PurePath" and (module == "pathlib" or module.startswith("pathlib.")):
-            return name
-    return None
-
-
-def _viewed(value, inner):
-
-
-    view = _view_of(type(value))
-    held = lambda name: object.__getattribute__(value, name)  # noqa: E731
-    if view == "Enum":
-        return "{name: %s, value: %s}" % (inner(held("_name_")), inner(held("_value_")))
-    if view == "Fraction":
-        numerator, denominator = held("_numerator"), held("_denominator")
-        if denominator == 1:
-            return inner(numerator)
-        return "%s/%s" % (inner(numerator), inner(denominator))
-    if view == "PurePath":
-        return inner(held("_str"))
-    return None
-
-
-def _library_text(value, base, depth, seen):
-
-
-
-
-
-    kind = type(value)
-    short = kind.__name__
-    full = short if kind.__flags__ & _HEAPTYPE else "%s.%s" % (kind.__module__, short)
-    name = base.__qualname__
-    get = lambda field: getattr(base, field).__get__(value, base)  # noqa: E731
-    inner = lambda item: canonical(item, depth + 1, seen)  # noqa: E731
-    if name in ("deque", "defaultdict", "OrderedDict"):
-        if depth >= _DEPTH:
-            raise ValueError("a fixture's value nests deeper than canonical() shows")
-        if id(value) in seen:
-            if name == "deque":
-                return "[...]"
-            if name == "defaultdict":
-                factory = get("default_factory")
-                return "%s(%s, {...})" % (short, "None" if factory is None else inner(factory))
-            return "..."
-        seen.add(id(value))
-        try:
-            return _collection_text(value, base, short, inner, get)
-        finally:
-            seen.discard(id(value))
-    if name == "date":
-        return "%s(%d, %d, %d)" % (full, get("year"), get("month"), get("day"))
-    if name in ("time", "datetime"):
-        clock = [get("hour"), get("minute"), get("second"), get("microsecond")]
-        while len(clock) > 2 and not clock[-1]:
-            clock.pop()
-        arguments = ", ".join(map(str, clock))
-        if name == "datetime":
-            arguments = "%d, %d, %d, %s" % (get("year"), get("month"), get("day"), arguments)
-        tzinfo = "" if get("tzinfo") is None else ", tzinfo=" + inner(get("tzinfo"))
-        fold = ", fold=%d" % get("fold") if get("fold") else ""
-        if name == "time":
-            return "%s(%s%s%s)" % (full, arguments, tzinfo, fold)
-        return "%s(%s%s%s)" % (full, arguments, fold, tzinfo)
-    if name == "timedelta":
-        parts = [(field, get(field)) for field in ("days", "seconds", "microseconds")]
-        shown = ", ".join("%s=%d" % (field, part) for field, part in parts if part)
-        return "%s(%s)" % (full, shown or "0")
-    if name == "timezone":
-        if value is base.utc:
-            return full + ".utc"
-        return "%s(%s)" % (full, ", ".join(map(inner, value.__getinitargs__())))
-    decimal = sys.modules[base.__module__]
-    with decimal.localcontext() as context:
-        context.capitals = 1
-        return "Decimal('%s')" % base.__str__(value)
-
-
 
 
 _ARRAY_ELEMENTS = {
@@ -336,32 +230,6 @@ def _float32_text(number):
     if point < len(digits):
         return "%s%s.%s" % (sign, digits[:point], digits[point:])
     return "%s%s%s.0" % (sign, digits, "0" * (point - len(digits)))
-
-
-def _collection_text(value, base, short, inner, get):
-
-
-
-    name = base.__qualname__
-    if name == "deque":
-        items = list(base.__iter__(value))
-    elif name == "OrderedDict":
-        items = [(key, dict.__getitem__(value, key)) for key in base.__iter__(value)]
-    else:
-        items = list(dict.items(value))
-    if len(items) > _ITEMS:
-        raise ValueError("a fixture's container holds more than canonical() shows")
-    if name == "deque":
-        listed = "[" + ", ".join(map(inner, items)) + "]"
-        maxlen = get("maxlen")
-        if maxlen is None:
-            return "%s(%s)" % (short, listed)
-        return "%s(%s, maxlen=%d)" % (short, listed, maxlen)
-    pairs = "{" + ", ".join(inner(key) + ": " + inner(item) for key, item in items) + "}"
-    if name == "defaultdict":
-        factory = get("default_factory")
-        return "%s(%s, %s)" % (short, "None" if factory is None else inner(factory), pairs)
-    return "%s(%s)" % (short, pairs) if items else short + "()"
 
 
 def _defined_in_c(kind):

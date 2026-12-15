@@ -58,10 +58,6 @@ Impostor.__module__ = "collections"
 Impostor.__qualname__ = "deque"
 
 
-EXPRESSIONS = sys.argv[1:]
-RESULTS = []
-
-
 def values():
     queue = collections.deque([1, "two", None])
     bounded = collections.deque(range(3), maxlen=5)
@@ -120,26 +116,7 @@ def values():
     mixed = [day, price, ordered]
     impostor = Impostor()
 
-    frame = sys._getframe()
-    RESULTS.extend(truth.evaluated(EXPRESSIONS, frame))
-    RESULTS.extend(children(frame.f_locals))
-    del frame
-    truth.checkpoint("parked", records=RESULTS)
-
-
-def children(locals_):
-
-
-    records = []
-    for local, value in locals_.items():
-        if isinstance(value, dict):
-            for key in iter(value):
-                item = dict.__getitem__(value, key)
-                records.append(("child", local, truth.canonical(key), truth.canonical(item)))
-        elif isinstance(value, collections.deque):
-            for item in collections.deque.__iter__(value):
-                records.append(("child", local, "-", truth.canonical(item)))
-    return records
+    truth.checkpoint("parked")
 
 
 values()

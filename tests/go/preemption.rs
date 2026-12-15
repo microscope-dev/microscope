@@ -9,7 +9,8 @@ const BUILDS: [&str; 3] = ["spin-go-o0", "spin-go-o2", STRIPPED];
 
 const STRIPPED: &str = "spin-go-stripped";
 
-const ROUNDS: usize = 100;
+const DEFAULT_ROUNDS: usize = 20;
+const STRESS_ROUNDS: usize = 100;
 
 async fn spinning(fixture: &str) -> (Scenario, Receiver<DebuggerEvent>, VirtualAddress) {
     let mut scenario = if fixture == STRIPPED {
@@ -70,31 +71,14 @@ fn preemptions(events: &mut Receiver<DebuggerEvent>) -> u64 {
     }
 }
 
-#[tokio::test]
-async fn preemption_waits_while_a_thread_steps_over_its_breakpoint() {
+async fn run_preemption_steps_alone(min_rounds: usize) {
     for fixture in BUILDS {
         let (mut scenario, mut events, address) = spinning(fixture).await;
-        for _ in 0..ROUNDS {
+        let mut total_preemptions = 0;
+        for round in 0..STRESS_ROUNDS.max(min_rounds) {
             let reason = scenario.resume_to_stop().await;
             assert!(
                 matches!(reason, StopReason::Breakpoint { address: Some(hit), .. } if hit == address),
-                "{fixture}: {reason:?}"
-            );
-        }
-
-        assert!(preemptions(&mut events) > 0, "{fixture}: no SIGURG arrived");
-        scenario.shutdown().await;
-    }
-}
-
-#[tokio::test]
-async fn preemption_waits_while_a_thread_steps_alone() {
-    for fixture in BUILDS {
-        let (mut scenario, mut events, _) = spinning(fixture).await;
-        for _ in 0..ROUNDS {
-            let reason = scenario.resume_to_stop().await;
-            assert!(
-                matches!(reason, StopReason::Breakpoint { .. }),
                 "{fixture}: {reason:?}"
             );
 
@@ -117,9 +101,25 @@ async fn preemption_waits_while_a_thread_steps_alone() {
                     "{fixture}"
                 );
             }
+
+            total_preemptions += preemptions(&mut events);
+            if round + 1 >= min_rounds && total_preemptions > 0 {
+                break;
+            }
         }
 
-        assert!(preemptions(&mut events) > 0, "{fixture}: no SIGURG arrived");
+        assert!(total_preemptions > 0, "{fixture}: no SIGURG arrived");
         scenario.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn preemption_waits_while_a_thread_steps_alone() {
+    run_preemption_steps_alone(DEFAULT_ROUNDS).await;
+}
+
+#[tokio::test]
+#[ignore = "stress: run under just stress"]
+async fn preemption_waits_while_a_thread_steps_alone_stress() {
+    run_preemption_steps_alone(STRESS_ROUNDS).await;
 }

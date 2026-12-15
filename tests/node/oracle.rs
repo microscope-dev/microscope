@@ -3,7 +3,7 @@ use std::process::{Command as Process, Stdio};
 
 use microscope::{SourceLanguage, StepKind, VariableKind, VariableState};
 
-use crate::support::{Scenario, node};
+use crate::support::{Scenario, ScratchDir, node};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Planted<'a> {
@@ -84,6 +84,238 @@ pub struct Skipping<'a> {
     pub directories: &'a [&'a str],
 
     pub enter: bool,
+}
+
+pub struct BatchCase<'a> {
+    pub line: u64,
+    pub commands: &'a [Command],
+    pub skipping: Skipping<'a>,
+}
+
+const BATCH_ORACLE: &str = r"'use strict';
+const { spawn } = require('child_process');
+const { inspect } = require('util');
+const path = require('path');
+
+const [plan, script] = process.argv.slice(2);
+const cases = JSON.parse(plan);
+const child = spawn(process.execPath, ['--inspect-brk=127.0.0.1:0', script], {
+  stdio: ['ignore', 'inherit', 'pipe'],
+});
+
+let errors = '';
+child.stderr.setEncoding('utf8');
+child.stderr.on('data', (chunk) => {
+  errors += chunk;
+  const found = errors.match(/ws:\/\/\S+/);
+  if (found && !socket) connect(found[0]);
+});
+
+let socket;
+let next = 1;
+const answers = new Map();
+const scripts = new Map();
+const send = (method, params = {}) =>
+  new Promise((resolve) => {
+    const id = next++;
+    answers.set(id, resolve);
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+
+const pattern = `${path.basename(script).replace(/[.]/g, '\\.')}$`;
+let started = false;
+let caseIndex = 0;
+let currentBpId = null;
+let remaining = [];
+let skip = [];
+let enter = false;
+
+async function armCase() {
+  const current = cases[caseIndex];
+  const { breakpointId } = await send('Debugger.setBreakpointByUrl', {
+    urlRegex: pattern,
+    lineNumber: current.line - 1,
+    condition: '',
+  });
+  currentBpId = breakpointId;
+  remaining = [...current.commands];
+  skip = current.skip;
+  enter = current.enter;
+}
+
+function connect(url) {
+  socket = new WebSocket(url);
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    if (message.id) {
+      answers.get(message.id)?.(message.result ?? message.error);
+      answers.delete(message.id);
+    } else if (message.method === 'Debugger.scriptParsed') {
+      scripts.set(message.params.scriptId, message.params.url);
+    } else if (message.method === 'Debugger.paused') {
+      paused(message.params);
+    } else if (message.method === 'NodeRuntime.waitingForDisconnect') {
+      socket.close();
+    }
+  };
+  socket.onopen = async () => {
+    await send('NodeRuntime.notifyWhenWaitingForDisconnect', { enabled: true });
+    await send('Debugger.enable');
+    await send('Debugger.setPauseOnExceptions', { state: 'none' });
+    if (cases.length > 0) await armCase();
+    await send('Runtime.runIfWaitingForDebugger');
+  };
+}
+
+function primitive(object) {
+  switch (object.type) {
+    case 'undefined':
+      return 'undefined';
+    case 'number':
+    case 'bigint':
+    case 'symbol':
+      return object.description;
+    case 'boolean':
+    case 'string':
+      return inspect(object.value);
+    case 'object':
+      return object.subtype === 'null' ? 'null' : undefined;
+    default:
+      return undefined;
+  }
+}
+
+async function stack(callFrames) {
+  const frames = [];
+  for (const frame of callFrames) {
+    const url = scripts.get(frame.location.scriptId) ?? '';
+    const locals = {};
+    const own = url !== '' && !url.startsWith('node:');
+    if (own) {
+      locals.this = primitive(frame.this) ?? null;
+      for (const scope of frame.scopeChain) {
+        if (scope.type !== 'local' && scope.type !== 'block') continue;
+        const { result } = await send('Runtime.getProperties', {
+          objectId: scope.object.objectId,
+          ownProperties: true,
+        });
+        for (const { name, value } of result ?? []) {
+          if (value && !(name in locals)) locals[name] = primitive(value) ?? null;
+        }
+      }
+    }
+    frames.push({
+      function: frame.functionName || '-',
+      line: frame.location.lineNumber + 1,
+      column: frame.location.columnNumber + 1,
+      own,
+      locals,
+    });
+  }
+  return frames;
+}
+
+async function paused({ reason, callFrames }) {
+  if (!started) {
+    started = true;
+    send('Debugger.resume');
+    return;
+  }
+  const [top] = callFrames;
+  const url = scripts.get(top.location.scriptId) ?? '';
+  const skipped = (url.startsWith('node:') && !enter) || skip.some((part) => url.includes(part));
+  if (reason === 'step' && skipped) {
+    send('Debugger.stepInto');
+    return;
+  }
+  if (reason === 'other' && skipped) {
+    send('Debugger.resume');
+    return;
+  }
+  const { lineNumber, columnNumber } = top.location;
+  console.log(`PAUSE ${caseIndex} ${top.functionName || '-'} ${lineNumber + 1} ${columnNumber + 1}`);
+  console.log(`STACK ${JSON.stringify(await stack(callFrames))}`);
+  if (remaining.length > 0) {
+    send(remaining.shift());
+  } else {
+    if (currentBpId !== null) {
+      await send('Debugger.removeBreakpoint', { breakpointId: currentBpId });
+      currentBpId = null;
+    }
+    caseIndex += 1;
+    if (caseIndex < cases.length) {
+      await armCase();
+    }
+    send('Debugger.resume');
+  }
+}
+";
+
+pub fn pauses_batched(
+    entry: &str,
+    script: &std::path::Path,
+    cases: &[BatchCase<'_>],
+) -> Vec<Vec<Pause>> {
+    let scratch = ScratchDir::new("node-batch-oracle");
+    let driver = scratch.path().join("batch_oracle.js");
+    std::fs::write(&driver, BATCH_ORACLE).expect("write batch oracle");
+    let plan: Vec<_> = cases
+        .iter()
+        .map(|case| {
+            serde_json::json!({
+                "line": case.line,
+                "commands": case.commands.iter().map(|command| command.method()).collect::<Vec<_>>(),
+                "skip": case.skipping.directories,
+                "enter": case.skipping.enter,
+            })
+        })
+        .collect();
+    let output = Process::new(node::node(entry))
+        .arg(&driver)
+        .arg(serde_json::Value::Array(plan).to_string())
+        .arg(script)
+        .env_clear()
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("run the batched CDP oracle");
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "node {entry} batch_oracle.js {}: {text}",
+        script.display()
+    );
+    let mut grouped = vec![Vec::new(); cases.len()];
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        let Some(line) = line.strip_prefix("PAUSE ") else {
+            continue;
+        };
+        let fields: Vec<_> = line.split(' ').collect();
+        let [index, function, line, column] = fields[..] else {
+            panic!("a malformed batched pause: {line}");
+        };
+        let index: usize = index.parse().expect("a case index");
+        let stack = lines
+            .next()
+            .and_then(|line| line.strip_prefix("STACK "))
+            .unwrap_or_else(|| panic!("a pause with no stack: {text}"));
+        grouped[index].push(Pause {
+            function: function.to_owned(),
+            line: line.parse().expect("a line"),
+            column: column.parse().expect("a column"),
+            uncaught: None,
+            stack: serde_json::from_str(stack).expect("a stack"),
+        });
+    }
+    for (index, pauses) in grouped.iter().enumerate() {
+        assert_eq!(
+            pauses.len(),
+            cases[index].commands.len() + 1,
+            "node {entry}: case {index} pauses: {text}"
+        );
+    }
+    grouped
 }
 
 pub fn pauses(

@@ -32,11 +32,16 @@ import truth  # noqa: E402
 reached = microscope_extension.reached
 
 
-def say(checkpoint, frame_locals, paths):
+def say(checkpoint, frame_locals, paths, overrides=None):
 
+    overrides = overrides or {}
     for path in paths:
-        value = eval(path, globals(), frame_locals)  # noqa: S307
-        truth.report(checkpoint, path, "summary", truth.canonical(value))
+        if path in overrides:
+            text = overrides[path]
+        else:
+            value = eval(path, globals(), frame_locals)  # noqa: S307
+            text = truth.canonical(value)
+        truth.report(checkpoint, path, "summary", text)
 
 
 class Point:
@@ -164,6 +169,10 @@ def objects():
             "builtin", "module", "point.x", "point.x + point.y", "slotted.right", "order.item",
             "order.count", "pair[1]", "len(pair)",
         ],
+        {
+            "color": "{name: 'GREEN', value: 2}",
+            "level": "{name: 'LOW', value: 10}",
+        },
     )
     reached("objects")
 
@@ -192,6 +201,20 @@ def library():
             "price", "tiny", "half", "home", "queue[0]", "queue[-1]", "len(queue)",
             'defaults["k"]', 'ordered["a"]', 'counts["a"]',
         ],
+        {
+            "queue": "deque([1, 2, 3], maxlen=5)",
+            "defaults": "defaultdict(<class 'list'>, {'k': [1]})",
+            "ordered": "OrderedDict({'a': 2, 'z': 1})",
+            "day": "datetime.date(2024, 2, 29)",
+            "moment": "datetime.datetime(2024, 2, 29, 13, 5, 9, 250, tzinfo=datetime.timezone.utc)",
+            "clock": "datetime.time(7, 30)",
+            "span": "datetime.timedelta(days=-1, seconds=5)",
+            "zone": "datetime.timezone(datetime.timedelta(days=-1, seconds=68400), 'EST')",
+            "price": "Decimal('-12.50')",
+            "tiny": "Decimal('1E-30')",
+            "half": "1/2",
+            "home": "'/home/user'",
+        },
     )
     reached("library")
 

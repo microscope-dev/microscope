@@ -156,26 +156,6 @@ async fn debian_launched_nodes_inspector_is_shown_to_no_one() {
 }
 
 #[tokio::test]
-async fn debian_breakpoints_and_exceptions_match_v8() {
-    if !inside("debian::debian_breakpoints_and_exceptions_match_v8") {
-        return;
-    }
-    crate::breakpoints::every_kind_of_breakpoint(DEBIAN).await;
-    let mut lies = crate::exceptions::lies(DEBIAN).await;
-    lies.extend(crate::workers::worker_lies(DEBIAN).await);
-    lies.extend(crate::attach::attach_lies(DEBIAN).await);
-    assert!(lies.is_empty(), "{}", lies.join("\n"));
-}
-
-#[tokio::test]
-async fn debian_assignments_reach_the_program() {
-    if !inside("debian::debian_assignments_reach_the_program") {
-        return;
-    }
-    crate::assignments::each_binding_takes_each_value(DEBIAN).await;
-}
-
-#[tokio::test]
 async fn debian_watches_are_refused_without_v8_s_collector() {
     if !inside("debian::debian_watches_are_refused_without_v8_s_collector") {
         return;

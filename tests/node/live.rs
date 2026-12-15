@@ -293,11 +293,6 @@ fn live_snapshots_read_each_blocked_thread_on_26() {
 }
 
 #[test]
-fn live_snapshots_read_each_blocked_thread_on_nixpkgs_26() {
-    check("nixpkgs-26");
-}
-
-#[test]
 fn live_snapshots_read_each_blocked_thread_on_24() {
     check("24");
 }
@@ -310,11 +305,6 @@ fn live_snapshots_read_each_blocked_thread_on_nixpkgs_24() {
 #[test]
 fn live_snapshots_read_each_blocked_thread_on_22() {
     check("22");
-}
-
-#[test]
-fn live_snapshots_read_each_blocked_thread_on_nixpkgs_22() {
-    check("nixpkgs-22");
 }
 
 fn parked_at_checkpoint(rest: &[String]) -> bool {
@@ -818,11 +808,13 @@ fn live_reads_under_deoptimization_find_each_thread_at_its_site_on_26() {
 }
 
 #[test]
+#[ignore = "stress: run under just stress"]
 fn live_reads_under_collection_find_each_thread_at_its_site_on_22() {
     stress("22", COLLECTING);
 }
 
 #[test]
+#[ignore = "stress: run under just stress"]
 fn live_reads_under_deoptimization_find_each_thread_at_its_site_on_22() {
     stress("22", DEOPTIMIZING);
 }

@@ -17,7 +17,8 @@ const ROUND: [&str; 5] = [
     "// WALK: loop",
 ];
 
-const STEPS: usize = 60;
+const DEFAULT_STEPS: usize = 20;
+const STRESS_STEPS: usize = 60;
 
 async fn in_the_loop(fixture: &str, processors: &str) -> Scenario {
     let mut scenario = crate::invariants::checked(fixture);
@@ -44,8 +45,7 @@ async fn in_the_loop(fixture: &str, processors: &str) -> Scenario {
     scenario
 }
 
-#[tokio::test]
-async fn a_step_stays_with_its_goroutine() {
+async fn run_step_stays_with_its_goroutine(steps: usize) {
     let round = ROUND.map(|marker| support::source_line(SOURCE, marker));
     for fixture in BUILDS {
         for processors in ["1", "4"] {
@@ -61,7 +61,7 @@ async fn a_step_stays_with_its_goroutine() {
             let mut threads = BTreeSet::new();
             let mut walked = Vec::new();
 
-            for _ in 0..STEPS {
+            for _ in 0..steps {
                 let reason = scenario.step_to_stop(StepKind::OverSource).await;
                 assert_eq!(
                     reason,
@@ -84,7 +84,7 @@ async fn a_step_stays_with_its_goroutine() {
             }
 
             if fixture.ends_with("o0") {
-                let expected = round.iter().copied().cycle().skip(1).take(STEPS);
+                let expected = round.iter().copied().cycle().skip(1).take(steps);
                 assert_eq!(walked, expected.collect::<Vec<_>>(), "{context}");
             } else {
                 assert!(
@@ -110,6 +110,17 @@ async fn a_step_stays_with_its_goroutine() {
             scenario.shutdown().await;
         }
     }
+}
+
+#[tokio::test]
+async fn a_step_stays_with_its_goroutine() {
+    run_step_stays_with_its_goroutine(DEFAULT_STEPS).await;
+}
+
+#[tokio::test]
+#[ignore = "stress: run under just stress"]
+async fn a_step_stays_with_its_goroutine_stress() {
+    run_step_stays_with_its_goroutine(STRESS_STEPS).await;
 }
 
 #[tokio::test]

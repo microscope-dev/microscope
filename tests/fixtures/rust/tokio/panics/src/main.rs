@@ -1,12 +1,5 @@
-
-
-
-
-
-
 use std::hint::black_box;
 use std::panic::{self, AssertUnwindSafe};
-
 
 fn install_hook() {
     let default = panic::take_hook();
@@ -26,7 +19,6 @@ fn install_hook() {
         default(info);
     }));
 }
-
 
 struct Bomb;
 
@@ -62,57 +54,58 @@ async fn in_task(case: &str) {
 
 fn main() {
     install_hook();
-    let case = std::env::args().nth(1).expect("a case");
+    let cases: Vec<String> = std::env::args().skip(1).collect();
+    assert!(!cases.is_empty(), "a case");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .build()
         .expect("a runtime");
-    match case.as_str() {
-        "main" => panic!("in main"), // PANIC: main
-        "caught" => {
-            let caught = panic::catch_unwind(|| panic!("caught here")); // PANIC: caught
-            truth::line(&[&"recovered", &caught.is_err()]);
-        }
-        "drop" => {
-            let _bomb = Bomb;
-            panic!("unwinding"); // PANIC: unwinding
-        }
-        "silent" => {
-
-
-            panic::set_hook(Box::new(|_| {}));
-            let caught = panic::catch_unwind(AssertUnwindSafe(|| formatted(3)));
-            truth::line(&[&"recovered", &caught.is_err()]);
-        }
-        "blocking" => {
-            let joined = runtime.block_on(runtime.spawn_blocking(|| {
-                panic!("blocking"); // PANIC: blocking
-            }));
-            truth::line(&[&"joined", &joined.is_err()]);
-        }
-        "local" => {
-            let local = tokio::task::LocalSet::new();
-            let joined = local.block_on(&runtime, async {
-                tokio::task::spawn_local(async {
-                    panic!("local"); // PANIC: local
-                })
-                .await
-            });
-            truth::line(&[&"joined", &joined.is_err()]);
-        }
-        "current" => {
-            let current = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .expect("a runtime");
-            let joined = current.block_on(current.spawn(async {
-                panic!("current"); // PANIC: current
-            }));
-            truth::line(&[&"joined", &joined.is_err()]);
-        }
-        task => {
-            let task = task.to_owned();
-            let joined = runtime.block_on(runtime.spawn(async move { in_task(&task).await }));
-            truth::line(&[&"joined", &joined.is_err()]);
+    for case in &cases {
+        match case.as_str() {
+            "main" => panic!("in main"), // PANIC: main
+            "caught" => {
+                let caught = panic::catch_unwind(|| panic!("caught here")); // PANIC: caught
+                truth::line(&[&"recovered", &caught.is_err()]);
+            }
+            "drop" => {
+                let _bomb = Bomb;
+                panic!("unwinding"); // PANIC: unwinding
+            }
+            "silent" => {
+                panic::set_hook(Box::new(|_| {}));
+                let caught = panic::catch_unwind(AssertUnwindSafe(|| formatted(3)));
+                truth::line(&[&"recovered", &caught.is_err()]);
+            }
+            "blocking" => {
+                let joined = runtime.block_on(runtime.spawn_blocking(|| {
+                    panic!("blocking"); // PANIC: blocking
+                }));
+                truth::line(&[&"joined", &joined.is_err()]);
+            }
+            "local" => {
+                let local = tokio::task::LocalSet::new();
+                let joined = local.block_on(&runtime, async {
+                    tokio::task::spawn_local(async {
+                        panic!("local"); // PANIC: local
+                    })
+                    .await
+                });
+                truth::line(&[&"joined", &joined.is_err()]);
+            }
+            "current" => {
+                let current = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .expect("a runtime");
+                let joined = current.block_on(current.spawn(async {
+                    panic!("current"); // PANIC: current
+                }));
+                truth::line(&[&"joined", &joined.is_err()]);
+            }
+            task => {
+                let task = task.to_owned();
+                let joined = runtime.block_on(runtime.spawn(async move { in_task(&task).await }));
+                truth::line(&[&"joined", &joined.is_err()]);
+            }
         }
     }
     truth::line(&[&"end"]);

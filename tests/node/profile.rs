@@ -292,8 +292,12 @@ pub fn busy(scratch: &ScratchDir, seconds: u32) -> (Command, std::path::PathBuf)
 }
 
 pub fn busy_on(entry: &str, scratch: &ScratchDir, seconds: u32) -> (Command, std::path::PathBuf) {
+    busy_with(&node::node(entry), scratch, seconds)
+}
+
+fn busy_with(binary: &Path, scratch: &ScratchDir, seconds: u32) -> (Command, std::path::PathBuf) {
     let output = scratch.path().join("output");
-    let mut command = Command::new(node::node(entry));
+    let mut command = Command::new(binary);
     command
         .args(["--allow-natives-syntax", "--sparkplug-filter=sparkplugSpin"])
         .arg(node::fixture("busy.js"))
@@ -303,6 +307,33 @@ pub fn busy_on(entry: &str, scratch: &ScratchDir, seconds: u32) -> (Command, std
         .stdout(std::fs::File::create(&output).expect("the fixture's output"))
         .stderr(Stdio::null());
     (command, output)
+}
+
+fn node_without_postmortem(scratch: &ScratchDir) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    const NEEDLE: &[u8; 6] = b"v8dbg_";
+    const REPLACEMENT: &[u8; 6] = b"v8nodb";
+
+    let mut bytes = std::fs::read(node::node(ENTRY)).expect("read node 26");
+    let mut replaced = 0usize;
+    let mut index = 0;
+    while index + NEEDLE.len() <= bytes.len() {
+        if bytes[index] == NEEDLE[0] && &bytes[index..index + NEEDLE.len()] == NEEDLE {
+            bytes[index..index + NEEDLE.len()].copy_from_slice(REPLACEMENT);
+            replaced += 1;
+            index += NEEDLE.len();
+        } else {
+            index += 1;
+        }
+    }
+    assert!(replaced > 0, "node {ENTRY} has no v8dbg_ symbols to patch");
+
+    let patched = scratch.path().join("node");
+    std::fs::write(&patched, bytes).expect("write patched node");
+    std::fs::set_permissions(&patched, std::fs::Permissions::from_mode(0o755))
+        .expect("make patched node executable");
+    patched
 }
 
 const ROOTS: [&str; 3] = ["_start", "clone3", "__GI___clone3"];
@@ -401,7 +432,8 @@ fn cpu_samples_unwind_through_v8s_code_to_each_threads_root() {
 fn v8_without_its_debugger_constants_unwinds_through_its_code() {
     const ENOUGH: usize = 1000;
     let scratch = ScratchDir::new("node-busy-without-postmortem");
-    let (command, _) = busy_on("26-without-postmortem", &scratch, 60);
+    let patched = node_without_postmortem(&scratch);
+    let (command, _) = busy_with(&patched, &scratch, 60);
     let stop = AtomicBool::new(false);
     let started = Instant::now();
     let recording = record_watched(

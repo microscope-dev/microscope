@@ -66,60 +66,21 @@ fn names_dataclass_methods<'a>(frames: impl IntoIterator<Item = &'a String>) -> 
         .all(|method| frames.iter().any(|frame| frame.starts_with(method)))
 }
 
-fn snapshots_name_dataclass_methods_by_their_class(interpreter: &str, engine: Snapshotting) {
-    let named = |profile: &Profile| {
-        let paths = python_paths(profile);
-        names_dataclass_methods(paths.keys().flatten())
-    };
-    let started = Instant::now();
-    let profile = record_until_with_args(interpreter, engine, "dataclass_methods.py", &[], named);
+fn assert_bad_kernel_names(interpreter: &str, profile: &Profile) {
+    let kept = String::from_utf8_lossy(&"🧬🧬🧬🧬".as_bytes()[..15]).into_owned();
+    let threads = profile.threads();
+    let named = threads
+        .iter()
+        .filter(|thread| thread.name.as_deref() == Some(kept.as_str()))
+        .count();
     assert!(
-        named(&profile),
-        "{interpreter} {engine:?}, {} snapshots in {:?}: {:#?}",
-        profile.task_snapshots().0,
-        started.elapsed(),
-        python_paths(&profile)
+        named >= 3,
+        "{interpreter}: {named} threads named {kept:?}: {:?}",
+        threads
+            .iter()
+            .map(|thread| &thread.name)
+            .collect::<Vec<_>>()
     );
-}
-
-#[test]
-fn snapshots_name_dataclass_methods_by_their_class_on_3_12() {
-    snapshots_name_dataclass_methods_by_their_class("3.12", Snapshotting::Stopped(EVERY));
-}
-
-#[test]
-fn snapshots_name_dataclass_methods_by_their_class_on_3_14() {
-    snapshots_name_dataclass_methods_by_their_class("3.14", Snapshotting::Stopped(EVERY));
-}
-
-#[test]
-fn snapshots_name_dataclass_methods_by_their_class_on_3_14t() {
-    snapshots_name_dataclass_methods_by_their_class("3.14t", Snapshotting::Stopped(EVERY));
-}
-
-#[test]
-fn snapshots_name_dataclass_methods_by_their_class_on_3_15() {
-    snapshots_name_dataclass_methods_by_their_class("3.15", Snapshotting::Stopped(EVERY));
-}
-
-#[test]
-fn live_name_dataclass_methods_by_their_class_on_3_12() {
-    snapshots_name_dataclass_methods_by_their_class("3.12", Snapshotting::Live(EVERY));
-}
-
-#[test]
-fn live_name_dataclass_methods_by_their_class_on_3_14() {
-    snapshots_name_dataclass_methods_by_their_class("3.14", Snapshotting::Live(EVERY));
-}
-
-#[test]
-fn live_name_dataclass_methods_by_their_class_on_3_14t() {
-    snapshots_name_dataclass_methods_by_their_class("3.14t", Snapshotting::Live(EVERY));
-}
-
-#[test]
-fn live_name_dataclass_methods_by_their_class_on_3_15() {
-    snapshots_name_dataclass_methods_by_their_class("3.15", Snapshotting::Live(EVERY));
 }
 
 fn spins(path: &[String], lines: &BTreeMap<String, u32>) -> bool {
@@ -205,14 +166,6 @@ fn gil_values(profile: &Profile) -> Vec<String> {
     values
 }
 
-fn record_until(
-    interpreter: &str,
-    engine: Snapshotting,
-    ready: impl FnMut(&Profile) -> bool,
-) -> Profile {
-    record_until_with_args(interpreter, engine, "profiled.py", &[], ready)
-}
-
 fn record_until_with_args(
     interpreter: &str,
     engine: Snapshotting,
@@ -256,15 +209,28 @@ fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil(inter
         "3.15" => &["held", "waiting"],
         _ => &["held"],
     };
+    let bad_names = interpreter == "3.14";
+    let arguments: &[&str] = if bad_names {
+        &["--dataclasses", "--bad-names"]
+    } else {
+        &["--dataclasses"]
+    };
 
     let ready = |profile: &Profile| {
         let paths = python_paths(profile);
         paths.keys().any(|path| spins(path, &lines))
             && paths.keys().any(|path| naps(path, &lines))
+            && names_dataclass_methods(paths.keys().flatten())
             && gil_values(profile) == wanted
     };
 
-    let profile = record_until(interpreter, Snapshotting::Stopped(EVERY), ready);
+    let profile = record_until_with_args(
+        interpreter,
+        Snapshotting::Stopped(EVERY),
+        "profiled.py",
+        arguments,
+        ready,
+    );
     let (taken, paused, _) = profile.task_snapshots();
     assert!(taken > 0 && paused > 0, "{interpreter}: {taken} {paused}");
 
@@ -280,6 +246,13 @@ fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil(inter
         paths.keys().any(|path| naps(path, &lines)),
         "{interpreter}: no napper in {paths:#?}"
     );
+    assert!(
+        names_dataclass_methods(paths.keys().flatten()),
+        "{interpreter}: missing dataclass methods in {paths:#?}"
+    );
+    if bad_names {
+        assert_bad_kernel_names(interpreter, &profile);
+    }
 
     let bodies = bodies();
     for path in paths.keys() {
@@ -330,12 +303,26 @@ fn stopped_snapshots_find_each_python_thread_by_line_and_who_holds_the_gil_on_st
 
 fn live_snapshots_read_each_python_thread_as_it_runs(interpreter: &str) {
     let lines = lines();
+    let bad_names = interpreter == "3.14";
+    let arguments: &[&str] = if bad_names {
+        &["--dataclasses", "--bad-names"]
+    } else {
+        &["--dataclasses"]
+    };
     let ready = |profile: &Profile| {
         let paths = python_paths(profile);
-        paths.keys().any(|path| spins(path, &lines)) && paths.keys().any(|path| naps(path, &lines))
+        paths.keys().any(|path| spins(path, &lines))
+            && paths.keys().any(|path| naps(path, &lines))
+            && names_dataclass_methods(paths.keys().flatten())
     };
 
-    let profile = record_until(interpreter, Snapshotting::Live(EVERY), ready);
+    let profile = record_until_with_args(
+        interpreter,
+        Snapshotting::Live(EVERY),
+        "profiled.py",
+        arguments,
+        ready,
+    );
     let (taken, paused, _) = profile.task_snapshots();
     let (live, _, _) = profile.live_snapshots();
     assert!(taken > 0, "{interpreter}");
@@ -355,6 +342,13 @@ fn live_snapshots_read_each_python_thread_as_it_runs(interpreter: &str) {
         paths.keys().any(|path| naps(path, &lines)),
         "{interpreter}: no napper in {paths:#?}"
     );
+    assert!(
+        names_dataclass_methods(paths.keys().flatten()),
+        "{interpreter}: missing dataclass methods in {paths:#?}"
+    );
+    if bad_names {
+        assert_bad_kernel_names(interpreter, &profile);
+    }
 
     let bodies = bodies();
     for path in paths.keys() {
@@ -397,59 +391,6 @@ fn live_snapshots_read_each_python_thread_as_it_runs_on_3_15() {
 #[test]
 fn live_snapshots_read_each_python_thread_as_it_runs_on_standalone_3_14() {
     live_snapshots_read_each_python_thread_as_it_runs("standalone-3.14");
-}
-
-fn arbitrary_kernel_names_preserve_python_profiles(interpreter: &str, engine: Snapshotting) {
-    let lines = lines();
-    let ready = |profile: &Profile| {
-        let paths = python_paths(profile);
-        paths.keys().any(|path| spins(path, &lines)) && paths.keys().any(|path| naps(path, &lines))
-    };
-
-    let profile =
-        record_until_with_args(interpreter, engine, "profiled.py", &["--bad-names"], ready);
-    assert!(
-        ready(&profile),
-        "{interpreter}: {:?}",
-        python_paths(&profile)
-    );
-
-    let kept = String::from_utf8_lossy(&"🧬🧬🧬🧬".as_bytes()[..15]).into_owned();
-    let threads = profile.threads();
-    let named = threads
-        .iter()
-        .filter(|thread| thread.name.as_deref() == Some(kept.as_str()))
-        .count();
-    assert!(
-        named >= 3,
-        "{interpreter}: {named} threads named {kept:?}: {:?}",
-        threads
-            .iter()
-            .map(|thread| &thread.name)
-            .collect::<Vec<_>>()
-    );
-
-    if matches!(engine, Snapshotting::Stopped(_)) {
-        assert!(
-            profile.task_snapshot_problems().is_empty(),
-            "{interpreter}: {:?}",
-            profile.task_snapshot_problems()
-        );
-    } else {
-        let (taken, paused, _) = profile.task_snapshots();
-        assert!(taken > 0);
-        assert_eq!(paused, 0);
-    }
-}
-
-#[test]
-fn arbitrary_kernel_names_preserve_stopped_python_profiles_on_3_14() {
-    arbitrary_kernel_names_preserve_python_profiles("3.14", Snapshotting::Stopped(EVERY));
-}
-
-#[test]
-fn arbitrary_kernel_names_preserve_live_python_profiles_on_3_14() {
-    arbitrary_kernel_names_preserve_python_profiles("3.14", Snapshotting::Live(EVERY));
 }
 
 #[test]

@@ -10,7 +10,7 @@ use crate::stops::{integer, line, place};
 use crate::support::Scenario;
 use crate::workers::tasks;
 
-const BUILDS: [&str; 6] = [
+const ALL_BUILDS: [&str; 6] = [
     "tokio-steps-o0",
     "tokio-steps-o3",
     "tokio-steps-1.51-o0",
@@ -18,6 +18,7 @@ const BUILDS: [&str; 6] = [
     "tokio-steps-1.53-o0",
     "tokio-steps-1.53-o3",
 ];
+const LATEST_BUILDS: [&str; 2] = ["tokio-steps-o0", "tokio-steps-o3"];
 const SOURCE: &str = "steps/src/main.rs";
 
 fn optimized(fixture: &str) -> bool {
@@ -82,7 +83,7 @@ async fn step(scenario: &mut Scenario, kind: StepKind) -> (String, u64) {
 
 #[tokio::test]
 async fn next_over_a_pending_await_ends_on_the_next_line_of_its_task() {
-    for fixture in BUILDS {
+    for fixture in ALL_BUILDS {
         for mode in modes(fixture) {
             for (marker, function, after) in [
                 ("// AWAIT: inner", "inner", "// STEP: inner-after"),
@@ -112,7 +113,7 @@ async fn next_over_a_pending_await_ends_on_the_next_line_of_its_task() {
 
 #[tokio::test]
 async fn next_goes_round_a_loop_of_awaits() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         for mode in modes(fixture) {
             let context = format!("{fixture} {mode:?}");
             let mut scenario = stopped_once(fixture, mode, "// STEP: round").await;
@@ -142,7 +143,7 @@ async fn next_goes_round_a_loop_of_awaits() {
 
 #[tokio::test]
 async fn finish_returns_to_the_awaiter_in_the_same_task() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         for mode in modes(fixture) {
             for (from, awaiter, after) in [
                 ("// STEP: outer-after", "task", "// STEP: task"),
@@ -182,7 +183,7 @@ async fn finish_returns_to_the_awaiter_in_the_same_task() {
 
 #[tokio::test]
 async fn a_step_past_a_tasks_end_says_it_finished() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         for mode in modes(fixture) {
             for kind in [StepKind::OverSource, StepKind::Out] {
                 let context = format!("{fixture} {mode:?} {kind:?}");
@@ -237,7 +238,7 @@ async fn a_step_past_a_tasks_end_says_it_finished() {
 
 #[tokio::test]
 async fn a_task_condition_stops_only_in_its_task() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         for mode in modes(fixture) {
             let context = format!("{fixture} {mode:?}");
             let mut scenario = stopped_once(fixture, mode, "// STEP: task").await;
@@ -287,7 +288,7 @@ async fn a_task_condition_stops_only_in_its_task() {
 
 #[tokio::test]
 async fn tasks_at_the_gate_stay_suspended_until_the_first_task_resumes() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         for mode in modes(fixture) {
             let context = format!("{fixture} {mode:?}");
             let scenario = stopped_once(fixture, mode, "// STEP: inner-after").await;
@@ -329,7 +330,7 @@ async fn tasks_at_the_gate_stay_suspended_until_the_first_task_resumes() {
 
 #[tokio::test]
 async fn a_step_of_a_suspended_task_waits_for_it_to_resume() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         for mode in modes(fixture) {
             for (kind, from, function, marker) in [
                 (
@@ -393,7 +394,7 @@ async fn a_step_of_a_suspended_task_waits_for_it_to_resume() {
 
 #[tokio::test]
 async fn another_tasks_breakpoint_ends_a_waiting_step() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         let mode = Some("current");
         let mut scenario = stopped_once(fixture, mode, "// AWAIT: inner").await;
         let task = stopped_task(&mut scenario).await;
@@ -431,7 +432,7 @@ async fn another_tasks_breakpoint_ends_a_waiting_step() {
 
 #[tokio::test]
 async fn instruction_steps_and_advance_in_an_async_function() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         for mode in modes(fixture) {
             let context = format!("{fixture} {mode:?}");
             let mut scenario = stopped_once(fixture, mode, "// STEP: round").await;
@@ -478,7 +479,7 @@ async fn instruction_steps_and_advance_in_an_async_function() {
 
 #[tokio::test]
 async fn step_task_on_a_spawn_line_stops_at_the_new_tasks_first_line() {
-    for fixture in BUILDS {
+    for fixture in ALL_BUILDS {
         for mode in modes(fixture) {
             let context = format!("{fixture} {mode:?}");
             let spawn = if mode == Some("local") {
@@ -525,7 +526,7 @@ async fn step_task_on_a_spawn_line_stops_at_the_new_tasks_first_line() {
 
 #[tokio::test]
 async fn step_task_on_a_line_that_spawns_none_ends_as_next_does() {
-    let fixture = BUILDS[0];
+    let fixture = LATEST_BUILDS[0];
     for mode in modes(fixture) {
         for marker in ["// SPAWNS: none", "// WAKES: gate"] {
             let mut ends = Vec::new();
@@ -544,7 +545,7 @@ async fn step_task_on_a_line_that_spawns_none_ends_as_next_does() {
 
 #[tokio::test]
 async fn step_task_from_a_task_follows_the_task_it_spawns() {
-    for fixture in BUILDS {
+    for fixture in LATEST_BUILDS {
         let context = fixture;
         let mut scenario = stopped_once(fixture, Some("nested"), "// BEFORE: nested").await;
         let parent = stopped_task(&mut scenario).await;

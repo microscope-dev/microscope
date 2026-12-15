@@ -1,6 +1,7 @@
 use microscope::{Evaluation, Expression, SourceLanguage, ThreadId, VariableKind, VariableState};
 
-use crate::session::{LINES, MATRIX, NodeSession};
+use crate::session::{LINES, NodeSession};
+use crate::support::{ScratchDir, node};
 use crate::truth::{Named, threads};
 
 pub async fn select_function(session: &NodeSession, native: u64, function: &str) {
@@ -87,9 +88,60 @@ fn clipped(text: &str) -> String {
     }
 }
 
-async fn gallery_values(entry: &str) {
+async fn all_values(entry: &str) {
+    let scratch = ScratchDir::new("node-values");
+    let driver = scratch.path().join("values-driver.js");
+    let values_path = serde_json::to_string(
+        node::fixture("values.js")
+            .to_str()
+            .expect("UTF-8 values.js path"),
+    )
+    .expect("JSON path");
+    let interceptors_path = serde_json::to_string(
+        node::fixture("interceptors.js")
+            .to_str()
+            .expect("UTF-8 interceptors.js path"),
+    )
+    .expect("JSON path");
+    std::fs::write(
+        &driver,
+        format!(
+            "'use strict';\n\
+             const values = require.resolve({values_path});\n\
+             const interceptors = require.resolve({interceptors_path});\n\
+             for (const mode of ['inspection', 'elements', 'with']) {{\n\
+               process.argv[2] = mode;\n\
+               delete require.cache[values];\n\
+               require(values);\n\
+             }}\n\
+             require(interceptors);\n\
+             process.argv.length = 2;\n\
+             delete require.cache[values];\n\
+             require(values);\n"
+        ),
+    )
+    .expect("write values driver");
+
     let mut lies = Vec::new();
-    let mut session = NodeSession::launch(entry, "values.js", &[], &[]).await;
+    let mut session =
+        NodeSession::launch(entry, driver.to_str().expect("UTF-8 driver path"), &[], &[]).await;
+
+    let reported = threads(&session.stop_at("inspection").await);
+    check_inspection(&session, &reported, &mut lies).await;
+
+    session.proceed().await;
+    let reported = threads(&session.stop_at("elements").await);
+    check_elements(&session, &reported, &mut lies).await;
+
+    session.proceed().await;
+    let reported = threads(&session.stop_at("with").await);
+    check_with(&session, &reported).await;
+
+    session.proceed().await;
+    let reported = threads(&session.stop_at("look").await);
+    check_interceptors(&session, &reported, &mut lies).await;
+
+    session.proceed().await;
     let reported = threads(&session.stop_at("gallery").await);
     let printer = reported
         .iter()
@@ -107,6 +159,7 @@ async fn gallery_values(entry: &str) {
     lengths_sizes_and_typed_elements_are_javascripts(&session, &mut lies).await;
     select_function(&session, printer.native, "gallery").await;
     operators_compute_as_javascript_does(&session, &mut lies).await;
+
     session.proceed().await;
     let reported = threads(&session.stop_at("unread").await);
     let printer = reported
@@ -117,73 +170,26 @@ async fn gallery_values(entry: &str) {
         let context = format!("{}, formatted from its call sites", session.context());
         lies.extend(lies_about(&context, value, &unformatted));
     }
+
     session.shutdown().await;
     assert!(lies.is_empty(), "{} lies:\n{}", lies.len(), lies.join("\n"));
 }
 
-const _: () = assert!(
-    MATRIX.len() == 6,
-    "gallery and inspection tests for each build"
-);
+const _: () = assert!(LINES.len() == 3, "a values test for each line");
 
 #[tokio::test]
-async fn gallery_values_on_build_0() {
-    gallery_values(MATRIX[0]).await;
+async fn values_on_26() {
+    all_values(LINES[0]).await;
 }
 
 #[tokio::test]
-async fn gallery_values_on_build_1() {
-    gallery_values(MATRIX[1]).await;
+async fn values_on_24() {
+    all_values(LINES[1]).await;
 }
 
 #[tokio::test]
-async fn gallery_values_on_build_2() {
-    gallery_values(MATRIX[2]).await;
-}
-
-#[tokio::test]
-async fn gallery_values_on_build_3() {
-    gallery_values(MATRIX[3]).await;
-}
-
-#[tokio::test]
-async fn gallery_values_on_build_4() {
-    gallery_values(MATRIX[4]).await;
-}
-
-#[tokio::test]
-async fn gallery_values_on_build_5() {
-    gallery_values(MATRIX[5]).await;
-}
-
-#[tokio::test]
-async fn inspection_values_on_build_0() {
-    inspection_values(MATRIX[0]).await;
-}
-
-#[tokio::test]
-async fn inspection_values_on_build_1() {
-    inspection_values(MATRIX[1]).await;
-}
-
-#[tokio::test]
-async fn inspection_values_on_build_2() {
-    inspection_values(MATRIX[2]).await;
-}
-
-#[tokio::test]
-async fn inspection_values_on_build_3() {
-    inspection_values(MATRIX[3]).await;
-}
-
-#[tokio::test]
-async fn inspection_values_on_build_4() {
-    inspection_values(MATRIX[4]).await;
-}
-
-#[tokio::test]
-async fn inspection_values_on_build_5() {
-    inspection_values(MATRIX[5]).await;
+async fn values_on_22() {
+    all_values(LINES[2]).await;
 }
 
 pub async fn kinds(session: &NodeSession, names: &[&str]) -> Vec<Option<VariableKind>> {
@@ -350,26 +356,22 @@ async fn operators_compute_as_javascript_does(session: &NodeSession, lies: &mut 
     }
 }
 
-#[tokio::test]
-async fn an_interceptors_object_is_refused_rather_than_shown_empty() {
-    let mut wrong = Vec::new();
-    for entry in LINES {
-        let mut session = NodeSession::launch(entry, "interceptors.js", &[], &[]).await;
-        let reported = threads(&session.stop_at("look").await);
-        let printer = reported
-            .iter()
-            .find(|thread| thread.printer)
-            .expect("the printer's thread");
-        select_function(&session, printer.native, "look").await;
-        for text in ["env", "env.HOME"] {
-            let (summary, _) = presented(&session, text).await;
-            if !summary.contains("an interceptor gives this object's properties") {
-                wrong.push(format!("{}: {text} is {summary}", session.context()));
-            }
+async fn check_interceptors(
+    session: &NodeSession,
+    reported: &[crate::truth::Thread],
+    lies: &mut Vec<String>,
+) {
+    let printer = reported
+        .iter()
+        .find(|thread| thread.printer)
+        .expect("the printer's thread");
+    select_function(session, printer.native, "look").await;
+    for text in ["env", "env.HOME"] {
+        let (summary, _) = presented(session, text).await;
+        if !summary.contains("an interceptor gives this object's properties") {
+            lies.push(format!("{}: {text} is {summary}", session.context()));
         }
-        session.shutdown().await;
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 pub async fn optimized_frames_show_no_stale_registers(session: &NodeSession, printer: u64) {
@@ -399,12 +401,14 @@ pub async fn optimized_frames_show_no_stale_registers(session: &NodeSession, pri
     assert!(lies.is_empty(), "{lies:#?}");
 }
 
-async fn inspection_values(entry: &str) {
-    let mut lies = Vec::new();
-    let mut session = NodeSession::launch(entry, "values.js", &[], &["inspection"]).await;
-    let reported = threads(&session.stop_at("inspection").await);
+async fn check_inspection(
+    session: &NodeSession,
+    reported: &[crate::truth::Thread],
+    lies: &mut Vec<String>,
+) {
+    let entry = session.entry.as_str();
     let printer = reported.iter().find(|t| t.printer).expect("the printer");
-    select_function(&session, printer.native, "inspection").await;
+    select_function(session, printer.native, "inspection").await;
     for (expression, expected) in [
         ("keyed[4294967295]", "42"),
         ("keyed[\"4294967295\"]", "42"),
@@ -419,13 +423,13 @@ async fn inspection_values(entry: &str) {
         ("boxedInherited[2]", "'past string'"),
         ("boxedShadowed[0]", "45"),
     ] {
-        let (actual, _) = presented(&session, expression).await;
+        let (actual, _) = presented(session, expression).await;
         if actual != expected {
             lies.push(format!("{entry}: {expression} is {actual}, not {expected}"));
         }
     }
     for expression in ["boxed[0]", "boxedInherited[1]"] {
-        let (actual, _) = presented(&session, expression).await;
+        let (actual, _) = presented(session, expression).await;
         if !actual.contains("string wrapper's character") {
             lies.push(format!(
                 "{entry}: {expression} is {actual}, not a character refusal"
@@ -435,25 +439,23 @@ async fn inspection_values(entry: &str) {
     for key in ["-1", "-0", "1.5", "NaN", "Infinity", "4294967295"] {
         for object in ["typed", "inherited"] {
             let expression = format!("{object}[\"{key}\"]");
-            let (actual, _) = presented(&session, &expression).await;
+            let (actual, _) = presented(session, &expression).await;
             if actual != "<error: the value has no such property>" {
                 lies.push(format!("{entry}: {expression} is {actual}, not absent"));
             }
         }
     }
-    select_function(&session, printer.native, "inspection").await;
-    inspection_errors_refuse_replaced_stack_getters(&session, &mut lies).await;
-    select_function(&session, printer.native, "inspection").await;
+    select_function(session, printer.native, "inspection").await;
+    inspection_errors_refuse_replaced_stack_getters(session, lies).await;
+    select_function(session, printer.native, "inspection").await;
     let deep = printer
         .values
         .iter()
         .find(|v| v.name == "deep")
         .expect("deep");
-    inspection_depth_does_not_follow_hidden_property_chains(&session, deep).await;
-    select_function(&session, printer.native, "inspection").await;
-    inspection_children_include_numeric_own_properties_in_pages(&session).await;
-    session.shutdown().await;
-    assert!(lies.is_empty(), "{}", lies.join("\n"));
+    inspection_depth_does_not_follow_hidden_property_chains(session, deep).await;
+    select_function(session, printer.native, "inspection").await;
+    inspection_children_include_numeric_own_properties_in_pages(session).await;
 }
 
 async fn inspection_errors_refuse_replaced_stack_getters(
@@ -489,29 +491,26 @@ async fn inspection_depth_does_not_follow_hidden_property_chains(
     );
 }
 
-#[tokio::test]
-async fn dense_elements_cross_the_enumeration_limit_without_losing_values() {
-    let mut lies = Vec::new();
-    for entry in LINES {
-        let mut session = NodeSession::launch(entry, "values.js", &[], &["elements"]).await;
-        let reported = threads(&session.stop_at("elements").await);
-        let printer = reported.iter().find(|t| t.printer).expect("the printer");
-        select_function(&session, printer.native, "elementBoundary").await;
-        for value in &printer.values {
-            let actual = presented(&session, &value.name).await;
-            lies.extend(lies_about(entry, value, &actual));
-        }
-        for name in ["tagged", "doubles"] {
-            let (actual, _) = presented(&session, name).await;
-            if !actual.contains("elements exceeds the limit of 1048576") {
-                lies.push(format!(
-                    "{entry}: {name} has no explicit element limit: {actual}"
-                ));
-            }
-        }
-        session.shutdown().await;
+async fn check_elements(
+    session: &NodeSession,
+    reported: &[crate::truth::Thread],
+    lies: &mut Vec<String>,
+) {
+    let entry = session.entry.as_str();
+    let printer = reported.iter().find(|t| t.printer).expect("the printer");
+    select_function(session, printer.native, "elementBoundary").await;
+    for value in &printer.values {
+        let actual = presented(session, &value.name).await;
+        lies.extend(lies_about(entry, value, &actual));
     }
-    assert!(lies.is_empty(), "{}", lies.join("\n"));
+    for name in ["tagged", "doubles"] {
+        let (actual, _) = presented(session, name).await;
+        if !actual.contains("elements exceeds the limit of 1048576") {
+            lies.push(format!(
+                "{entry}: {name} has no explicit element limit: {actual}"
+            ));
+        }
+    }
 }
 
 async fn inspection_children_include_numeric_own_properties_in_pages(session: &NodeSession) {
@@ -576,18 +575,13 @@ async fn inspection_children_include_numeric_own_properties_in_pages(session: &N
     }
 }
 
-#[tokio::test]
-async fn with_scope_refuses_crossed_names_but_keeps_inner_bindings() {
-    for entry in LINES {
-        let mut session = NodeSession::launch(entry, "values.js", &[], &["with"]).await;
-        let reported = threads(&session.stop_at("with").await);
-        let printer = reported.iter().find(|t| t.printer).expect("the printer");
-        select_function(&session, printer.native, "scope").await;
-        assert_eq!(presented(&session, "inner").await.0, "7", "{entry}");
-        for name in ["outer", "globalThis", "console", "missing"] {
-            let (outer, _) = presented(&session, name).await;
-            assert!(outer.contains("with context"), "{entry}: {name}: {outer}");
-        }
-        session.shutdown().await;
+async fn check_with(session: &NodeSession, reported: &[crate::truth::Thread]) {
+    let entry = session.entry.as_str();
+    let printer = reported.iter().find(|t| t.printer).expect("the printer");
+    select_function(session, printer.native, "scope").await;
+    assert_eq!(presented(session, "inner").await.0, "7", "{entry}");
+    for name in ["outer", "globalThis", "console", "missing"] {
+        let (outer, _) = presented(session, name).await;
+        assert!(outer.contains("with context"), "{entry}: {name}: {outer}");
     }
 }

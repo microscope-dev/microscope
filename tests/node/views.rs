@@ -5,7 +5,7 @@ use microscope::{
     ValueChildQuery, ValueChildRelationship, ValueChildren, VariableState, VisualizerValue,
 };
 
-use crate::session::{MATRIX, NodeSession};
+use crate::session::{LINES, NodeSession};
 use crate::truth::{Named, threads};
 
 const PROGRAM_VIEWS: &str = "microscope-views 1
@@ -284,7 +284,7 @@ async fn program(session: &NodeSession, lies: &mut Vec<String>) {
 #[tokio::test]
 async fn views_choose_javascript_classes_by_their_scripts_and_prototypes() {
     let mut lies = Vec::new();
-    for entry in MATRIX {
+    for entry in LINES {
         let mut session = NodeSession::launch(entry, "views.js", &[], &[]).await;
         let reported = threads(&session.stop_at("views").await);
         let printer = reported

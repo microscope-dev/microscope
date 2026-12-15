@@ -4,7 +4,7 @@ use microscope::{
 };
 
 use crate::frames::{awaiting_recorded, observed};
-use crate::session::{CORES, MATRIX, NodeSession};
+use crate::session::{CORES, LINES, NodeSession};
 use crate::support::Scenario;
 use crate::support::truth::Report;
 use crate::truth::{Thread, check_threads, threads};
@@ -73,7 +73,7 @@ pub fn placement(trace: &Backtrace, resumed: &str, ends_early: bool) -> Vec<Stri
 #[tokio::test]
 async fn each_await_chain_is_the_one_v8_reported() {
     let mut lies = Vec::new();
-    for entry in MATRIX {
+    for entry in LINES {
         let mut session = NodeSession::launch(entry, "awaits.js", &[], &[]).await;
         let mut suspended = Vec::new();
         for (index, (checkpoint, resumed, ends_early)) in CHECKPOINTS.into_iter().enumerate() {

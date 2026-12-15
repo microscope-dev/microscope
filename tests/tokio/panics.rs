@@ -23,6 +23,10 @@ struct Launched {
 }
 
 async fn launched(fixture: &str, case: &str, stops: Option<ExceptionStops>) -> Launched {
+    launched_args(fixture, &[case], stops).await
+}
+
+async fn launched_args(fixture: &str, cases: &[&str], stops: Option<ExceptionStops>) -> Launched {
     let scratch = ScratchDir::new("panics");
     let output = scratch.path().join("stdout");
     let mut scenario = checked(fixture);
@@ -38,7 +42,7 @@ async fn launched(fixture: &str, case: &str, stops: Option<ExceptionStops>) -> L
 
     let reason = scenario
         .run_with_to_stop(LaunchOptions {
-            arguments: vec![case.into()],
+            arguments: cases.iter().map(|&case| case.into()).collect(),
             stdout: Some(Stdio::from(File::create(&output).expect("an output file"))),
             stderr: Some(Stdio::null()),
             ..LaunchOptions::default()
@@ -140,37 +144,153 @@ async fn check_panic(launched: &mut Launched, context: &str, message: &str, mark
     assert_eq!(runs, task, "{context}: {activity:?}");
 }
 
-async fn stops_where_the_program_panicked(case: &str, message: &str, ending: &str) {
-    let marker = format!("// PANIC: {case}");
-    for fixture in ["tokio-panics-o0", "tokio-panics-o3"] {
-        let context = format!("{fixture} {case}");
-        let mut launched = launched(fixture, case, None).await;
-        check_panic(&mut launched, &context, message, &marker).await;
+async fn check_panic_machinery(scenario: &Scenario) {
+    let trace = crate::stops::backtrace(scenario).await;
 
-        let reason = launched.scenario.resume_to_stop().await;
-        assert_eq!(reason, StopReason::Exited(ExitStatus::Code(0)), "{context}");
+    let roles = trace
+        .frames
+        .iter()
+        .map(|frame| {
+            (
+                frame
+                    .function
+                    .as_ref()
+                    .map(|function| function.name.to_string()),
+                frame.role,
+            )
+        })
+        .collect::<Vec<_>>();
 
-        let truth = launched.truth();
-
+    for names in [
+        &["rust_panic"][..],
+        &["panic_with_hook", "rust_panic_with_hook"],
+        &["panic_handler", "begin_panic_handler"],
+        &["panic_fmt"],
+    ] {
         assert!(
-            truth
-                .iter()
-                .any(|fields| fields[0] == ending && fields[1] == "true"),
-            "{context}: {truth:?}"
+            roles.iter().any(|(function, role)| {
+                function
+                    .as_deref()
+                    .is_some_and(|function| names.contains(&function))
+                    && *role == microscope::CodeRole::Panic
+            }),
+            "{names:?}: {roles:?}"
         );
-
-        launched.scenario.shutdown().await;
     }
 }
 
-#[tokio::test]
-async fn a_static_message_stops_where_it_panicked() {
-    stops_where_the_program_panicked("str", "a static message", "joined").await;
+struct CaughtCase {
+    case: &'static str,
+    message: &'static str,
+    ending: &'static str,
+    check_machinery: bool,
+}
+
+async fn run_caught_batch(fixture: &str, cases: &[CaughtCase]) {
+    let args: Vec<&str> = cases.iter().map(|c| c.case).collect();
+    let mut launched = launched_args(fixture, &args, None).await;
+
+    for (index, item) in cases.iter().enumerate() {
+        let context = format!("{fixture} {}", item.case);
+        let marker = format!("// PANIC: {}", item.case);
+        check_panic(&mut launched, &context, item.message, &marker).await;
+        if item.check_machinery {
+            check_panic_machinery(&launched.scenario).await;
+        }
+
+        let next = launched.scenario.resume_to_stop().await;
+        if index + 1 < cases.len() {
+            launched.reason = next;
+        } else {
+            assert_eq!(next, StopReason::Exited(ExitStatus::Code(0)), "{context}");
+        }
+    }
+
+    let truth = launched.truth();
+    for ending in ["joined", "recovered"] {
+        let expected = cases.iter().filter(|c| c.ending == ending).count();
+        let actual = truth
+            .iter()
+            .filter(|fields| fields[0] == ending && fields[1] == "true")
+            .count();
+        assert_eq!(actual, expected, "{fixture} {ending}: {truth:?}");
+    }
+
+    launched.scenario.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_formatted_message_stops_where_it_panicked() {
-    stops_where_the_program_panicked("format", "formatted 7 times", "joined").await;
+async fn caught_and_task_panics_stop_where_they_panicked_on_o0() {
+    run_caught_batch(
+        "tokio-panics-o0",
+        &[
+            CaughtCase {
+                case: "str",
+                message: "a static message",
+                ending: "joined",
+                check_machinery: false,
+            },
+            CaughtCase {
+                case: "format",
+                message: "formatted 7 times",
+                ending: "joined",
+                check_machinery: true,
+            },
+            CaughtCase {
+                case: "unwrap",
+                message: "called `Option::unwrap()` on a `None` value",
+                ending: "joined",
+                check_machinery: false,
+            },
+            CaughtCase {
+                case: "blocking",
+                message: "blocking",
+                ending: "joined",
+                check_machinery: false,
+            },
+            CaughtCase {
+                case: "local",
+                message: "local",
+                ending: "joined",
+                check_machinery: false,
+            },
+            CaughtCase {
+                case: "current",
+                message: "current",
+                ending: "joined",
+                check_machinery: false,
+            },
+            CaughtCase {
+                case: "caught",
+                message: "caught here",
+                ending: "recovered",
+                check_machinery: false,
+            },
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn caught_and_task_panics_stop_where_they_panicked_on_o3() {
+    run_caught_batch(
+        "tokio-panics-o3",
+        &[
+            CaughtCase {
+                case: "format",
+                message: "formatted 7 times",
+                ending: "joined",
+                check_machinery: false,
+            },
+            CaughtCase {
+                case: "unwrap",
+                message: "called `Option::unwrap()` on a `None` value",
+                ending: "joined",
+                check_machinery: false,
+            },
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -182,46 +302,19 @@ async fn a_panic_stops_where_it_panicked_under_legacy_mangling() {
 }
 
 #[tokio::test]
-async fn an_unwrap_stops_at_its_caller() {
-    let message = "called `Option::unwrap()` on a `None` value";
-    stops_where_the_program_panicked("unwrap", message, "joined").await;
-}
-
-#[tokio::test]
-async fn a_blocking_closure_panic_stops_where_it_panicked() {
-    stops_where_the_program_panicked("blocking", "blocking", "joined").await;
-}
-
-#[tokio::test]
-async fn a_local_task_panic_stops_where_it_panicked() {
-    stops_where_the_program_panicked("local", "local", "joined").await;
-}
-
-#[tokio::test]
-async fn a_current_thread_task_panic_stops_where_it_panicked() {
-    stops_where_the_program_panicked("current", "current", "joined").await;
-}
-
-#[tokio::test]
-async fn a_panic_the_program_catches_stops_before_it_is_caught() {
-    stops_where_the_program_panicked("caught", "caught here", "recovered").await;
-}
-
-#[tokio::test]
 async fn a_panic_in_main_stops_and_then_exits_as_rust_does() {
-    for fixture in ["tokio-panics-o0", "tokio-panics-o3"] {
-        let mut launched = launched(fixture, "main", None).await;
-        check_panic(&mut launched, fixture, "in main", "// PANIC: main").await;
+    let fixture = "tokio-panics-o0";
+    let mut launched = launched(fixture, "main", None).await;
+    check_panic(&mut launched, fixture, "in main", "// PANIC: main").await;
 
-        let reason = launched.scenario.resume_to_stop().await;
-        assert_eq!(
-            reason,
-            StopReason::Exited(ExitStatus::Code(101)),
-            "{fixture}"
-        );
+    let reason = launched.scenario.resume_to_stop().await;
+    assert_eq!(
+        reason,
+        StopReason::Exited(ExitStatus::Code(101)),
+        "{fixture}"
+    );
 
-        launched.scenario.shutdown().await;
-    }
+    launched.scenario.shutdown().await;
 }
 
 #[tokio::test]
@@ -338,45 +431,6 @@ async fn panics_chosen_not_to_stop_run_as_natively() {
         std::fs::read(&launched.output).expect("the output"),
         native.stdout
     );
-
-    launched.scenario.shutdown().await;
-}
-
-#[tokio::test]
-async fn the_panic_machinery_is_marked() {
-    let launched = launched("tokio-panics-o0", "format", None).await;
-    let trace = crate::stops::backtrace(&launched.scenario).await;
-
-    let roles = trace
-        .frames
-        .iter()
-        .map(|frame| {
-            (
-                frame
-                    .function
-                    .as_ref()
-                    .map(|function| function.name.to_string()),
-                frame.role,
-            )
-        })
-        .collect::<Vec<_>>();
-
-    for names in [
-        &["rust_panic"][..],
-        &["panic_with_hook", "rust_panic_with_hook"],
-        &["panic_handler", "begin_panic_handler"],
-        &["panic_fmt"],
-    ] {
-        assert!(
-            roles.iter().any(|(function, role)| {
-                function
-                    .as_deref()
-                    .is_some_and(|function| names.contains(&function))
-                    && *role == microscope::CodeRole::Panic
-            }),
-            "{names:?}: {roles:?}"
-        );
-    }
 
     launched.scenario.shutdown().await;
 }

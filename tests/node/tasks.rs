@@ -297,8 +297,85 @@ async fn nodes_handles_requests_timers_and_pool_jobs_are_the_ones_it_reported() 
     assert!(lies.is_empty(), "{}", lies.join("\n\n"));
 }
 
+async fn check_core_backtraces(scenario: &mut Scenario, name: &str, wrong: &mut Vec<String>) {
+    let page = scenario
+        .operation("tasks", scenario.handle().tasks(None, 256))
+        .await;
+    let stop = scenario.snapshot().await.stop_id.expect("a stop");
+    let backtrace = |task: TaskId| {
+        scenario.handle().at(StopContext {
+            stop,
+            execution: ExecutionContext::Task(task),
+            frame: StackFrameId::INNERMOST,
+        })
+    };
+    let named = |pick: &dyn Fn(&TaskSnapshot) -> bool, what: &str| {
+        page.tasks
+            .iter()
+            .find(|task| pick(task))
+            .unwrap_or_else(|| panic!("{name}: no {what}"))
+            .id
+    };
+    let stackless = [
+        named(
+            &|t| {
+                t.detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("TCP server"))
+            },
+            "server",
+        ),
+        named(
+            &|t| {
+                t.detail
+                    .as_deref()
+                    .is_some_and(|d| d.starts_with("fs open"))
+            },
+            "request",
+        ),
+        named(&|t| t.stackless && t.id.number == 2, "timer"),
+        named(
+            &|t| {
+                t.stackless
+                    && t.id.number >> 32 != 0
+                    && t.id.number >> 62 == 0
+                    && t.detail
+                        .as_deref()
+                        .is_some_and(|d| d.starts_with("timeout"))
+            },
+            "worker's timer",
+        ),
+    ];
+    for task in stackless {
+        match backtrace(task).backtrace().await {
+            Err(Error::TaskUnavailable { reason, .. })
+                if reason.contains("it does not run until Node calls its callback") => {}
+            other => wrong.push(format!("{name}: task {}: {other:?}", task.number)),
+        }
+    }
+    let job = named(&|t| !t.stackless, "pool job");
+    match backtrace(job).backtrace().await {
+        Ok(trace)
+            if trace.frames.iter().any(|frame| {
+                frame
+                    .function
+                    .as_ref()
+                    .is_some_and(|f| &*f.name == "worker")
+            }) => {}
+        other => wrong.push(format!("{name}: pool job {}: {other:?}", job.number)),
+    }
+    let unknown = TaskId {
+        number: 999_999,
+        ..job
+    };
+    match backtrace(unknown).backtrace().await {
+        Err(Error::UnknownTask(task)) if task == unknown => {}
+        other => wrong.push(format!("{name}: task 999999: {other:?}")),
+    }
+}
+
 #[tokio::test]
-async fn a_cores_tasks_are_the_ones_node_reported() {
+async fn a_cores_tasks_are_the_ones_node_reported_and_only_pool_jobs_have_threads() {
     let mut wrong = Vec::new();
     for entry in CORES {
         let name = format!("node-tasks-{entry}.core");
@@ -311,98 +388,14 @@ async fn a_cores_tasks_are_the_ones_node_reported() {
             .expect("the checkpoint the core was taken at")
             .to_vec();
         let truth = truth(&report, &lines);
-        let scenario = Scenario::open_core(&name, &CoreDumpOptions::new(core));
+        let mut scenario = Scenario::open_core(&name, &CoreDumpOptions::new(core));
+
         let (observed, gaps) = listed(&scenario).await;
-        scenario.shutdown().await;
         if let Err(lie) = check(&observed, &gaps, &truth, links_pool(entry)) {
             wrong.push(format!("{name}:\n{lie}\nlisted: {observed:#?}"));
         }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
-}
-
-#[tokio::test]
-async fn a_cores_stackless_tasks_refuse_frames_and_pool_jobs_have_their_threads() {
-    let mut wrong = Vec::new();
-    for entry in CORES {
-        let name = format!("node-tasks-{entry}.core");
-        let core = Scenario::fixture(&name);
-        let mut scenario = Scenario::open_core(&name, &CoreDumpOptions::new(core));
-        let page = scenario
-            .operation("tasks", scenario.handle().tasks(None, 256))
-            .await;
-        let stop = scenario.snapshot().await.stop_id.expect("a stop");
-        let backtrace = |task: TaskId| {
-            scenario.handle().at(StopContext {
-                stop,
-                execution: ExecutionContext::Task(task),
-                frame: StackFrameId::INNERMOST,
-            })
-        };
-        let named = |pick: &dyn Fn(&TaskSnapshot) -> bool, what: &str| {
-            page.tasks
-                .iter()
-                .find(|task| pick(task))
-                .unwrap_or_else(|| panic!("{name}: no {what}"))
-                .id
-        };
-        let stackless = [
-            named(
-                &|t| {
-                    t.detail
-                        .as_deref()
-                        .is_some_and(|d| d.starts_with("TCP server"))
-                },
-                "server",
-            ),
-            named(
-                &|t| {
-                    t.detail
-                        .as_deref()
-                        .is_some_and(|d| d.starts_with("fs open"))
-                },
-                "request",
-            ),
-            named(&|t| t.stackless && t.id.number == 2, "timer"),
-            named(
-                &|t| {
-                    t.stackless
-                        && t.id.number >> 32 != 0
-                        && t.id.number >> 62 == 0
-                        && t.detail
-                            .as_deref()
-                            .is_some_and(|d| d.starts_with("timeout"))
-                },
-                "worker's timer",
-            ),
-        ];
-        for task in stackless {
-            match backtrace(task).backtrace().await {
-                Err(Error::TaskUnavailable { reason, .. })
-                    if reason.contains("it does not run until Node calls its callback") => {}
-                other => wrong.push(format!("{name}: task {}: {other:?}", task.number)),
-            }
-        }
-        let job = named(&|t| !t.stackless, "pool job");
-        match backtrace(job).backtrace().await {
-            Ok(trace)
-                if trace.frames.iter().any(|frame| {
-                    frame
-                        .function
-                        .as_ref()
-                        .is_some_and(|f| &*f.name == "worker")
-                }) => {}
-            other => wrong.push(format!("{name}: pool job {}: {other:?}", job.number)),
-        }
-        let unknown = TaskId {
-            number: 999_999,
-            ..job
-        };
-        match backtrace(unknown).backtrace().await {
-            Err(Error::UnknownTask(task)) if task == unknown => {}
-            other => wrong.push(format!("{name}: task 999999: {other:?}")),
-        }
+        check_core_backtraces(&mut scenario, &name, &mut wrong).await;
         scenario.shutdown().await;
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }

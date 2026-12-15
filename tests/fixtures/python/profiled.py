@@ -5,6 +5,7 @@
 
 
 import ctypes
+import dataclasses
 import sys
 import threading
 import time
@@ -45,6 +46,28 @@ def nap():
         time.sleep(0.001)  # LINE nap # sleep-ok: workload
 
 
+def trace(line):
+    for _ in range(10_000):
+        pass
+
+
+Line = dataclasses.make_dataclass("Line", ["end"], namespace={"__post_init__": trace})
+
+
+def draw(point):
+    point.line = Line(0)
+
+
+Point = dataclasses.make_dataclass("Point", ["origin"], namespace={"__post_init__": draw})
+
+
+def build():
+    name_thread()
+    while not stopping.is_set():
+        for _ in range(100):
+            Point(0)
+
+
 name_thread()
 
 threads = [
@@ -52,6 +75,8 @@ threads = [
     threading.Thread(target=spin, name="spinner-2"),
     threading.Thread(target=nap, name="napper"),
 ]
+if "--dataclasses" in sys.argv:
+    threads.append(threading.Thread(target=build, name="builder"))
 for thread in threads:
     thread.start()
 

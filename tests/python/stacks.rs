@@ -11,38 +11,21 @@ use crate::support::truth::Report;
 
 const DESCRIBED: [&str; 3] = ["3.12", "3.13", "3.14"];
 
-#[tokio::test]
-async fn the_interpreters_loop_and_calls_are_its_own() {
-    for interpreter in DESCRIBED {
-        let mut session = PythonSession::launch(interpreter, "stacks.py", &[]).await;
-        let truth = session.stop_at("parked").await;
-        let threads: Vec<u64> = truth
-            .iter()
-            .filter(|fields| fields[0] == "thread")
-            .map(|fields| fields[1].parse().expect("a native thread id"))
-            .collect();
-        assert_eq!(threads.len(), 3, "{}: {truth:?}", session.context());
-        for thread in threads {
-            let trace = session.backtrace(ThreadId::new(thread)).await;
-            let context = format!("{} thread {thread}: {trace:#?}", session.context());
-            let named = |name: &str| {
-                trace.frames.iter().find(|frame| {
-                    frame
-                        .function
-                        .as_ref()
-                        .is_some_and(|function| &*function.name == name)
-                })
-            };
+fn check_interpreter_roles(trace: &Backtrace, context: &str) {
+    let named = |name: &str| {
+        trace.frames.iter().find(|frame| {
+            frame
+                .function
+                .as_ref()
+                .is_some_and(|function| &*function.name == name)
+        })
+    };
 
-            let evaluating = named("_PyEval_EvalFrameDefault").expect(&context);
-            assert_eq!(evaluating.role, CodeRole::Interpreter, "{context}");
+    let evaluating = named("_PyEval_EvalFrameDefault").expect(context);
+    assert_eq!(evaluating.role, CodeRole::Interpreter, "{context}");
 
-            if let Some(vectorcall) = named("_PyFunction_Vectorcall") {
-                assert_eq!(vectorcall.role, CodeRole::Interpreter, "{context}");
-            }
-        }
-
-        session.shutdown().await;
+    if let Some(vectorcall) = named("_PyFunction_Vectorcall") {
+        assert_eq!(vectorcall.role, CodeRole::Interpreter, "{context}");
     }
 }
 
@@ -191,6 +174,9 @@ async fn each_threads_python_frames_are_the_ones_cpython_reports() {
 
             let beneath = if printer { 2 } else { 0 };
             let context = format!("{} thread {thread}: {trace:#?}", session.context());
+            if DESCRIBED.contains(&interpreter) {
+                check_interpreter_roles(&trace, &context);
+            }
             check_frames(&trace, &reported, beneath)
                 .unwrap_or_else(|lie| panic!("{context}\n{lie}"));
             lines

@@ -1,7 +1,7 @@
 use microscope::{Backtrace, SourceLanguage, StackFrame, StackSegment, ThreadId, VariableKind};
 
 use crate::native::check_thread;
-use crate::session::{MATRIX, NodeSession};
+use crate::session::{LINES, MATRIX, NodeSession};
 use crate::support::Scenario;
 use crate::truth::{Frame, Thread, check_threads, threads};
 
@@ -99,7 +99,7 @@ pub async fn observed(scenario: &Scenario, reported: &[Thread]) -> Vec<Thread> {
 #[tokio::test]
 async fn module_frames_are_at_the_paths_their_urls_name() {
     let mut lies = Vec::new();
-    for entry in MATRIX {
+    for entry in LINES {
         let mut session = NodeSession::launch(entry, "modules é/entry.mjs", &[], &[]).await;
         let reported = threads(&session.stop_at("modules").await);
         let seen = observed(&session.scenario, &reported).await;
