@@ -315,6 +315,13 @@ impl Profile {
         code.inlined_into = inlined_into;
         code.stall_weighted = stall_weighted;
         code.unlined = place_lines_file(&path, &opened, len, digest, &mut code).err();
+        if code.inlined_into.is_some() {
+            let target_names: std::collections::BTreeSet<&str> = resolved_functions
+                .iter()
+                .map(|&id| function_name(id))
+                .collect();
+            sort_inlined_blocks(&mut code.blocks, &target_names);
+        }
         Ok(code)
     }
 
@@ -657,6 +664,44 @@ fn block_sort_key(block: &CodeBlock) -> (std::cmp::Reverse<u64>, std::cmp::Rever
     )
 }
 
+/// Re-sorts blocks for an inlined target symbol by the weight of instructions
+/// attributed to `target_names`, rather than the outer physical caller's weight.
+fn sort_inlined_blocks(blocks: &mut [CodeBlock], target_names: &std::collections::BTreeSet<&str>) {
+    blocks.sort_by_key(|block| {
+        let mut matched = false;
+        let mut target_total = 0u64;
+        let mut target_own = 0u64;
+        let mut outer_total = 0u64;
+        let mut outer_own = 0u64;
+
+        for instr in &block.instructions {
+            outer_total = outer_total.saturating_add(instr.total);
+            outer_own = outer_own.saturating_add(instr.own);
+            if instr
+                .lines
+                .iter()
+                .any(|line| target_names.contains(line.function.as_str()))
+            {
+                matched = true;
+                target_total = target_total.saturating_add(instr.total);
+                target_own = target_own.saturating_add(instr.own);
+            }
+        }
+
+        let (primary_total, primary_own) = if matched {
+            (target_total, target_own)
+        } else {
+            (outer_total, outer_own)
+        };
+        (
+            std::cmp::Reverse(primary_total),
+            std::cmp::Reverse(primary_own),
+            std::cmp::Reverse(outer_total),
+            block.start_address,
+        )
+    });
+}
+
 fn place_lines_file(
     path: &str,
     file: &std::fs::File,
@@ -932,5 +977,39 @@ mod tests {
             vec![norm(high_name), norm(mid_name), norm(low_name)],
             "blocks must be sorted by descending weight, not ascending address"
         );
+    }
+
+    #[test]
+    fn sort_inlined_blocks_ranks_by_target_symbol_weight_not_outer_caller() {
+        let mut blocks = vec![
+            // Outer caller is huge (900), but inlined `put_slot` inside it is tiny (20).
+            CodeBlock {
+                symbol: "create_transfer".to_owned(),
+                start_address: 0x1000,
+                code_hash: [0; 16],
+                instructions: vec![
+                    instruction(880, 880, vec![line("create_transfer", Some("sm.zig"), 10)]),
+                    instruction(20, 20, vec![line("put_slot", Some("tm.zig"), 793)]),
+                ],
+                stopped: None,
+            },
+            // Outer caller is smaller overall (600), but inlined `put_slot` is dominant (550).
+            CodeBlock {
+                symbol: "account_event".to_owned(),
+                start_address: 0x2000,
+                code_hash: [0; 16],
+                instructions: vec![
+                    instruction(50, 50, vec![line("account_event", Some("sm.zig"), 200)]),
+                    instruction(550, 550, vec![line("put_slot", Some("tm.zig"), 793)]),
+                ],
+                stopped: None,
+            },
+        ];
+
+        let targets = std::collections::BTreeSet::from(["put_slot"]);
+        sort_inlined_blocks(&mut blocks, &targets);
+
+        let ordered: Vec<&str> = blocks.iter().map(|b| b.symbol.as_str()).collect();
+        assert_eq!(ordered, vec!["account_event", "create_transfer"]);
     }
 }

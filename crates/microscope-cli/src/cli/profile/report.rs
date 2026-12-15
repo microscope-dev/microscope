@@ -2,7 +2,9 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use super::symbol_norm::{pair_normalized_diffs, paired_display_name};
+use super::symbol_norm::{
+    PairedMatch, grouped_display_name, pair_normalized_diffs, paired_display_name,
+};
 use anyhow::{Context as _, Result, bail, ensure};
 use microscope_engine::profiler::{
     CallTree, CodeBlock, Cost, Costs, DiffTree, Disassembly, Granularity, InstructionCost, Keys,
@@ -1163,15 +1165,22 @@ fn display_diff_row(
     base_keys: &Keys<'_>,
     row: &super::symbol_norm::PairedDiffCost,
 ) -> String {
-    let display = on_side(keys, base_keys, row.cost.side).exact_name(row.cost.key);
-    let Some(base_key) = row.matched_base_key else {
-        return display;
-    };
-    paired_display_name(
-        &display,
-        &keys.name(row.cost.key),
-        &base_keys.name(base_key),
-    )
+    match &row.matched {
+        PairedMatch::Exact => on_side(keys, base_keys, row.cost.side).exact_name(row.cost.key),
+        PairedMatch::Renamed { base_key } => {
+            let display = on_side(keys, base_keys, row.cost.side).exact_name(row.cost.key);
+            paired_display_name(
+                &display,
+                &keys.name(row.cost.key),
+                &base_keys.name(*base_key),
+            )
+        }
+        PairedMatch::Grouped {
+            normalized_name,
+            before_count,
+            after_count,
+        } => grouped_display_name(normalized_name, *before_count, *after_count),
+    }
 }
 
 #[expect(
@@ -1274,6 +1283,27 @@ fn block_total(block: &CodeBlock) -> u64 {
         .iter()
         .fold(0u64, |acc, i| acc.saturating_add(i.total));
     if total > 0 { total } else { block_own(block) }
+}
+
+/// Returns `(total, own)` for instructions in `block` belonging to `name` when
+/// `inlined` is true and line info matches `name`, otherwise the full block.
+fn block_target_weights(name: &str, inlined: bool, block: &CodeBlock) -> (u64, u64) {
+    if inlined {
+        let mut matched = false;
+        let mut total = 0u64;
+        let mut own = 0u64;
+        for instr in &block.instructions {
+            if instr.lines.iter().any(|line| line.function == name) {
+                matched = true;
+                total = total.saturating_add(instr.total);
+                own = own.saturating_add(instr.own);
+            }
+        }
+        if matched {
+            return (if total > 0 { total } else { own }, own);
+        }
+    }
+    (block_total(block), block_own(block))
 }
 
 const COLLAPSE_BLOCK_THRESHOLD: usize = 100;
@@ -1539,11 +1569,14 @@ pub fn write_disassembly(
             }
         }
 
+        let current_inlined = current.inlined_into.is_some();
+        let base_inlined = base.inlined_into.is_some();
         entries.sort_by_key(|&(before, after)| {
-            let before_w = before.map_or(0, block_total);
-            let after_w = after.map_or(0, block_total);
-            let before_own = before.map_or(0, block_own);
-            let after_own = after.map_or(0, block_own);
+            let (before_w, before_own) = before.map_or((0, 0), |b| {
+                block_target_weights(base_filter_name, base_inlined, b)
+            });
+            let (after_w, after_own) =
+                after.map_or((0, 0), |b| block_target_weights(name, current_inlined, b));
             let start = after.or(before).map_or(u64::MAX, |b| b.start_address);
             (
                 std::cmp::Reverse(after_w.max(before_w)),
@@ -1552,21 +1585,22 @@ pub fn write_disassembly(
             )
         });
 
-        let after_sym_total = current
-            .blocks
-            .iter()
-            .fold(0u64, |acc, b| acc.saturating_add(block_total(b)));
-        let before_sym_total = base
-            .blocks
-            .iter()
-            .fold(0u64, |acc, b| acc.saturating_add(block_total(b)));
+        let after_sym_total = current.blocks.iter().fold(0u64, |acc, b| {
+            acc.saturating_add(block_target_weights(name, current_inlined, b).0)
+        });
+        let before_sym_total = base.blocks.iter().fold(0u64, |acc, b| {
+            acc.saturating_add(block_target_weights(base_filter_name, base_inlined, b).0)
+        });
         let total_entries = entries.len();
         let mut kept: Vec<(Option<&CodeBlock>, Option<&CodeBlock>)> = Vec::new();
         let mut hidden_by_percent = 0usize;
         for (idx, entry) in entries.into_iter().enumerate() {
             let (before, after) = entry;
-            let share = percent(after.map_or(0, block_total), after_sym_total)
-                .max(percent(before.map_or(0, block_total), before_sym_total));
+            let after_w = after.map_or(0, |b| block_target_weights(name, current_inlined, b).0);
+            let before_w = before.map_or(0, |b| {
+                block_target_weights(base_filter_name, base_inlined, b).0
+            });
+            let share = percent(after_w, after_sym_total).max(percent(before_w, before_sym_total));
             if options.min_percent > 0.0 && idx > 0 && share < options.min_percent {
                 hidden_by_percent += 1;
             } else {
@@ -1700,24 +1734,28 @@ pub fn write_disassembly(
         }
         write_hidden_blocks_footer(hidden, hidden_by_percent, total_entries, out)?;
     } else {
+        let current_inlined = current.inlined_into.is_some();
         let mut ordered: Vec<&CodeBlock> = current.blocks.iter().collect();
         ordered.sort_by_key(|block| {
+            let (target_total, target_own) = block_target_weights(name, current_inlined, block);
             (
+                std::cmp::Reverse(target_total),
+                std::cmp::Reverse(target_own),
                 std::cmp::Reverse(block_total(block)),
-                std::cmp::Reverse(block_own(block)),
                 block.start_address,
             )
         });
-        let symbol_weight = ordered
-            .iter()
-            .fold(0u64, |acc, b| acc.saturating_add(block_total(b)));
+        let symbol_weight = ordered.iter().fold(0u64, |acc, b| {
+            acc.saturating_add(block_target_weights(name, current_inlined, b).0)
+        });
         let total_blocks = ordered.len();
         let mut kept: Vec<&CodeBlock> = Vec::new();
         let mut hidden_by_percent = 0usize;
         for (idx, block) in ordered.into_iter().enumerate() {
+            let block_w = block_target_weights(name, current_inlined, block).0;
             if options.min_percent > 0.0
                 && idx > 0
-                && percent(block_total(block), symbol_weight) < options.min_percent
+                && percent(block_w, symbol_weight) < options.min_percent
             {
                 hidden_by_percent += 1;
             } else {

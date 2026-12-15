@@ -251,6 +251,87 @@ fn disassembly_sorts_hottest_first_filters_blocks_and_collapses_cold_runs() {
 }
 
 #[test]
+fn write_disassembly_ranks_inlined_blocks_by_target_symbol_weight() {
+    use microscope_engine::disassembly::{InstructionToken, InstructionTokenKind};
+    use microscope_engine::profiler::{CodeBlock, CodeLine, Disassembly, InstructionCost};
+
+    let insn = |address: u64, own: u64, func: &str| InstructionCost {
+        address,
+        tokens: vec![InstructionToken {
+            kind: InstructionTokenKind::Mnemonic,
+            text: "nop".into(),
+        }],
+        target: None,
+        own,
+        total: own,
+        lines: vec![CodeLine {
+            function: func.to_owned(),
+            file: Some("sm.zig".to_owned()),
+            line: 10,
+        }],
+    };
+
+    // `create_transfer` has higher outer weight (950), but `put_slot` inside it is tiny (5).
+    // `account_event` has lower outer weight (600), but `put_slot` inside it is dominant (550).
+    let disasm = Disassembly {
+        weight: 1550,
+        module: "/bin/tb".to_owned(),
+        blocks: vec![
+            CodeBlock {
+                symbol: "create_transfer".to_owned(),
+                start_address: 0x1000,
+                code_hash: [0; 16],
+                instructions: vec![
+                    insn(0x1000, 945, "create_transfer"),
+                    insn(0x1001, 5, "put_slot"),
+                ],
+                stopped: None,
+            },
+            CodeBlock {
+                symbol: "account_event".to_owned(),
+                start_address: 0x2000,
+                code_hash: [0; 16],
+                instructions: vec![
+                    insn(0x2000, 50, "account_event"),
+                    insn(0x2001, 550, "put_slot"),
+                ],
+                stopped: None,
+            },
+        ],
+        unplaced: Vec::new(),
+        unlined: None,
+        inlined_into: Some("account_event, create_transfer".to_owned()),
+        stall_weighted: false,
+    };
+
+    let mut out = Vec::new();
+    report::write_disassembly(
+        "put_slot",
+        &disasm,
+        None,
+        "cycles",
+        report::DisassemblyOptions {
+            limit: Some(20),
+            min_percent: 2.0,
+            ..report::DisassemblyOptions::default()
+        },
+        &mut out,
+    )
+    .expect("write inlined disassembly");
+    let text = String::from_utf8(out).expect("utf8");
+
+    // `account_event` must come first, and `create_transfer` (5 / 555 = 0.9% < 2%) is hidden.
+    assert!(
+        text.contains("<account_event>:") && !text.contains("<create_transfer>:"),
+        "expected account_event first and create_transfer hidden by target-symbol min_percent:\n{text}"
+    );
+    assert!(
+        text.contains("1 colder block hidden"),
+        "expected hidden block footer:\n{text}"
+    );
+}
+
+#[test]
 #[expect(
     clippy::too_many_lines,
     reason = "covers Zig/Rust/LLVM pairing, exact-symbols opt-out, line proximity, ambiguity, rewrite order, and JSON"
@@ -376,7 +457,9 @@ fn base_diff_pairs_compiler_anonymous_suffixes_safely_and_honors_exact_symbols()
     );
     assert!(!multi.contains("gone") && !multi.contains("new"), "{multi}");
 
-    // Ambiguous equal-distance lines stay separate rather than guessing or double-counting.
+    // Multiple compiler-anon monomorphizations at the exact same file:line group into
+    // one labeled row (conserving total weight) rather than emitting false gone/new noise,
+    // while --exact-symbols restores the raw rows.
     let ambig_before = declared_profile(&[
         ("radix_sort__anon_1", "sort.zig", 100, 600),
         ("radix_sort__anon_2", "sort.zig", 100, 400),
@@ -387,8 +470,51 @@ fn base_diff_pairs_compiler_anonymous_suffixes_safely_and_honors_exact_symbols()
     ]);
     let ambig = render(&ambig_after, Some(&ambig_before), &options());
     assert!(
-        ambig.contains("gone") && ambig.contains("new") && !ambig.contains("(was "),
-        "ambiguous same-line anon functions must not falsely pair:\n{ambig}"
+        ambig.contains("radix_sort__anon* (2 instantiations)")
+            && ambig.contains("-30.0%")
+            && !ambig.contains("gone")
+            && !ambig.contains("new"),
+        "same-line monomorphizations should group cleanly without false gone/new:\n{ambig}"
+    );
+    let ambig_exact = render(
+        &ambig_after,
+        Some(&ambig_before),
+        &report::Options {
+            normalize_symbols: false,
+            ..options()
+        },
+    );
+    assert!(
+        ambig_exact.contains("gone") && ambig_exact.contains("new"),
+        "--exact-symbols must keep raw rows for multi-instantiation generics:\n{ambig_exact}"
+    );
+
+    // Unequal instantiation counts at the same site (e.g. 2 before -> 3 after) show `2→3`.
+    let unequal_after = declared_profile(&[
+        ("radix_sort__anon_10", "sort.zig", 100, 500),
+        ("radix_sort__anon_20", "sort.zig", 100, 200),
+        ("radix_sort__anon_30", "sort.zig", 100, 50),
+    ]);
+    let unequal = render(&unequal_after, Some(&ambig_before), &options());
+    assert!(
+        unequal.contains("radix_sort__anon* (2\u{2192}3 instantiations)")
+            && unequal.contains("-25.0%"),
+        "unequal instantiation counts should render before->after count:\n{unequal}"
+    );
+
+    // Single-site multi-instantiation generic that shifted >50 lines within the same file
+    // (e.g. editing code above it) still groups cleanly.
+    let shifted_after = declared_profile(&[
+        ("radix_sort__anon_10", "sort.zig", 240, 500),
+        ("radix_sort__anon_20", "sort.zig", 240, 200),
+    ]);
+    let shifted = render(&shifted_after, Some(&ambig_before), &options());
+    assert!(
+        shifted.contains("radix_sort__anon* (2 instantiations)")
+            && shifted.contains("-30.0%")
+            && !shifted.contains("gone")
+            && !shifted.contains("new"),
+        "shifted single-site monomorphizations in same file should group:\n{shifted}"
     );
 
     // 4. Explicit --rewrite-symbol runs first before compiler suffix pairing.

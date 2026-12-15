@@ -9,7 +9,9 @@ use microscope_engine::profiler::{
 use serde::Serialize;
 
 use super::report::{Metric, MetricScale, effective_clock_ghz};
-use super::symbol_norm::{PairedDiffCost, pair_normalized_diffs};
+use super::symbol_norm::{
+    PairedDiffCost, PairedMatch, grouped_display_name, pair_normalized_diffs,
+};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -636,10 +638,27 @@ fn build_diff_functions(
             } else {
                 "changed"
             };
+            let (name, qualified_name, base_name) = match &paired.matched {
+                PairedMatch::Exact => (owner.name(row.key), owner.exact_name(row.key), None),
+                PairedMatch::Renamed { base_key } => (
+                    owner.name(row.key),
+                    owner.exact_name(row.key),
+                    Some(base_keys.name(*base_key)),
+                ),
+                PairedMatch::Grouped {
+                    normalized_name,
+                    before_count,
+                    after_count,
+                } => (
+                    format!("{normalized_name}*"),
+                    grouped_display_name(normalized_name, *before_count, *after_count),
+                    None,
+                ),
+            };
             JsonDiffFunction {
-                name: owner.name(row.key),
-                qualified_name: owner.exact_name(row.key),
-                base_name: paired.matched_base_key.map(|k| base_keys.name(k)),
+                name,
+                qualified_name,
+                base_name,
                 file,
                 line,
                 module: owner.module(row.key).map(str::to_owned),
