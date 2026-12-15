@@ -1,6 +1,8 @@
 pub mod builder;
 mod compact;
 pub mod file;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod pprof;
 #[cfg(test)]
 mod properties;
 pub mod records;

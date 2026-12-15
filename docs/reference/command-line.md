@@ -410,6 +410,7 @@ microscope report [OPTIONS] <FILE>
 - `--min-percent <PERCENT>`: Hide call-tree nodes below this percentage of the total (or of each focused tree's total when `--focus` is set). Default: `1`.
 - `--max-depth <N>`: Limit call-tree output to at most N levels below each root (`0` shows only roots).
 - `--json`: Print the report as JSON.
+- `--pprof <FILE>`: Export the profile as a gzipped pprof protobuf (use `-` for stdout).
 
 **Settings**
 

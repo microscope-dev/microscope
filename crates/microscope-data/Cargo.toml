@@ -35,6 +35,7 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 nix = { version = "0.31", features = ["fs", "mman", "resource", "time", "user"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+prost = "0.14"
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"], optional = true }
 rayon = "1.11"
 aws-lc-rs = "1.19"

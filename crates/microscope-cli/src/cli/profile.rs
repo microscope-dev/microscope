@@ -569,10 +569,19 @@ pub struct ReportArgs {
     /// Print the report as JSON.
     #[arg(
         long,
-        conflicts_with_all = ["syscalls", "syscall_filter", "disassemble", "tree", "focus"],
+        conflicts_with_all = ["syscalls", "syscall_filter", "disassemble", "tree", "focus", "pprof"],
         help_heading = "Output"
     )]
     json: bool,
+
+    /// Export the profile as a gzipped pprof protobuf (use `-` for stdout).
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["syscalls", "syscall_filter", "disassemble", "tree", "focus", "base", "json"],
+        help_heading = "Output"
+    )]
+    pprof: Option<PathBuf>,
 
     #[command(flatten)]
     pub settings: crate::args::SettingsArgs,
@@ -756,6 +765,7 @@ impl ReportArgs {
             min_percent: 1.0,
             max_depth: None,
             json: false,
+            pprof: None,
             settings: crate::args::SettingsArgs::default(),
             cache: crate::args::CacheArgs::default(),
         }
@@ -1503,6 +1513,7 @@ pub(super) fn handle_signals(
 
 fn report(args: &ReportArgs, color: ColorChoice, out: &mut impl std::io::Write) -> Result<()> {
     let is_json = args.json;
+    let quiet_stdout = is_json || args.pprof.is_some();
     anyhow::ensure!(
         !args.summary || args.syscall_log().is_some(),
         "--summary is a table of system calls: give --syscalls"
@@ -1522,14 +1533,14 @@ fn report(args: &ReportArgs, color: ColorChoice, out: &mut impl std::io::Write) 
 
     if read.truncated {
         let msg = "The file was cut short; this is the part that was complete.";
-        if is_json {
+        if quiet_stdout {
             notes.push(msg.to_owned());
         } else {
             writeln!(out, "{msg}")?;
         }
     }
 
-    let symbolized = if is_json {
+    let symbolized = if quiet_stdout {
         symbolize_collecting_notes(&mut profile, &mut notes)
     } else {
         symbolize_here(&mut profile, out)?;
@@ -1544,6 +1555,10 @@ fn report(args: &ReportArgs, color: ColorChoice, out: &mut impl std::io::Write) 
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     if !rewrites.is_empty() {
         profile = profile.with_rewritten_symbols(&rewrites);
+    }
+
+    if let Some(dest) = &args.pprof {
+        return pprof_report(&profile, args, dest, out);
     }
 
     if is_json {
@@ -1570,6 +1585,52 @@ fn report(args: &ReportArgs, color: ColorChoice, out: &mut impl std::io::Write) 
     }
     let _span = microscope_engine::span!("report tables");
     ordinary_report(&profile, args, out)
+}
+
+fn pprof_report(
+    profile: &Profile,
+    args: &ReportArgs,
+    dest: &std::path::Path,
+    out: &mut impl std::io::Write,
+) -> Result<()> {
+    let threads = selected_threads(profile, args, false)?;
+    let event = resolve_report_event(profile, args.event.as_deref(), false)?;
+    let (value_type, value_unit) = event
+        .and_then(|idx| {
+            profile
+                .recorded_events()
+                .into_iter()
+                .find(|ev| ev.index == idx)
+        })
+        .map_or((None, None), |ev| {
+            let value_type = if ev.unit == "nanoseconds" {
+                "cpu".to_owned()
+            } else {
+                ev.name
+            };
+            (Some(value_type), Some(ev.unit))
+        });
+
+    let options = microscope_data::capture::pprof::Options {
+        threads,
+        event,
+        value_type,
+        value_unit,
+    };
+
+    if dest.as_os_str() == "-" {
+        microscope_data::capture::pprof::write_gz(profile.capture(), &options, out)
+            .context("writing pprof to stdout")?;
+        return Ok(());
+    }
+
+    let file =
+        std::fs::File::create(dest).with_context(|| format!("creating {}", dest.display()))?;
+    let writer = std::io::BufWriter::new(file);
+    microscope_data::capture::pprof::write_gz(profile.capture(), &options, writer)
+        .with_context(|| format!("writing pprof to {}", dest.display()))?;
+    eprintln!("microscope: wrote pprof profile to {}", dest.display());
+    Ok(())
 }
 
 fn symbolize_collecting_notes(profile: &mut Profile, notes: &mut Vec<String>) -> bool {
@@ -4047,5 +4108,74 @@ mod tests {
             super::lost_records_note(&build(1, true), 5),
             "the kernel dropped 5 records of mappings, thread names, and context switches (1 frame left unsymbolized; off-CPU totals may be low)"
         );
+    }
+
+    #[test]
+    fn report_pprof_writes_decodable_gzip_protobuf() {
+        use clap::Parser as _;
+        use microscope_data::capture::CaptureBuilder;
+        use microscope_data::capture::builder::LineInput;
+        use microscope_data::capture::records::{FrameKind, NONE};
+        use microscope_data::model::{Pid, Tid};
+
+        let mut builder = CaptureBuilder::new();
+        builder.setting("weight", "nanoseconds");
+        let module = builder.module("/bin/app", None, [0; 16], 0x1000);
+        let pid = Pid::new(42);
+        let proc_row = builder.process(pid, 0);
+        builder.process_name(proc_row, "app");
+        let thread = builder.thread(pid, Tid::new(43), 0);
+        builder.thread_name(thread, "main");
+        let frame = builder.frame(FrameKind::Native, module, 0x100, 0);
+        builder.symbolize(
+            frame,
+            module,
+            &[LineInput {
+                function: "work",
+                file: Some("app.go"),
+                line: 7,
+                column: 0,
+                declared: None,
+                role: 0,
+            }],
+        );
+        let stack = builder.stack(&[frame]);
+        builder.sample(thread, 100, 1_000_000, stack, NONE);
+
+        let dir =
+            std::env::temp_dir().join(format!("microscope-pprof-cli-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in.usprof");
+        let output = dir.join("out.pb.gz");
+        let mut raw = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut raw).unwrap();
+        std::fs::write(&input, raw).unwrap();
+
+        let parsed = crate::args::Args::try_parse_from([
+            "microscope",
+            "report",
+            "--pprof",
+            output.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+        .expect("parse report --pprof");
+        let crate::args::Tool::Report(report_args) = parsed.tool else {
+            panic!("expected report subcommand");
+        };
+        let mut stdout = Vec::new();
+        super::report(
+            &report_args,
+            crate::cli::terminal::ColorChoice::Never,
+            &mut stdout,
+        )
+        .expect("export pprof");
+        assert!(stdout.is_empty(), "file export should not write to stdout");
+
+        let gz = std::fs::read(&output).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let pprof = microscope_data::capture::pprof::decode_gz(&gz).unwrap();
+        assert_eq!(pprof.sample.len(), 1);
+        assert_eq!(pprof.sample[0].value, vec![1, 1_000_000]);
+        assert!(pprof.string_table.iter().any(|s| s == "work"));
     }
 }
