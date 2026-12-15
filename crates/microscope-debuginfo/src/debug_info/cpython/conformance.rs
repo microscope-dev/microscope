@@ -8,7 +8,7 @@ use crate::{
     RecordMember, RecordMemberLayout, TypeInfo, TypeKind, TypeReference,
 };
 
-const DESCRIBED: usize = 5;
+const DESCRIBED: usize = 4;
 
 type Member = (&'static str, &'static [&'static str]);
 

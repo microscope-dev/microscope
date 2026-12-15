@@ -544,7 +544,7 @@ def until(more):
     while not more():
         assert time.monotonic() < deadline, calls
         traced()
-        time.sleep(0.001) // sleep-ok: poll
+        time.sleep(0.001)  # sleep-ok: poll
 
 for _ in range(1000):
     traced()

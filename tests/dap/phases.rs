@@ -303,12 +303,14 @@ impl InProcessDap {
         mark
     }
 
-    fn close_input(&mut self) {
-        self.writer = None;
+    async fn close_input(&mut self) {
+        if let Some(mut writer) = self.writer.take() {
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut writer).await;
+        }
     }
 
     async fn finish(&mut self) {
-        self.close_input();
+        self.close_input().await;
         let deadline = tokio::time::Instant::now() + REQUEST_TIMEOUT;
         while let Some(message) = tokio::time::timeout_at(deadline, self.inbox.recv())
             .await

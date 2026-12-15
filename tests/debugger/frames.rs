@@ -30,8 +30,14 @@ fn fixtures_were_built_from_this_checkout() {
             if path.is_dir() {
                 directories.push(path);
             } else if path
-                .extension()
-                .is_some_and(|extension| extension == "command")
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|dir| dir == ".stamps")
+                && path.extension().is_some_and(|ext| ext == "stamp")
+                && path
+                    .file_name()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|name| name.starts_with("build__"))
             {
                 stamps.push(path);
             }
