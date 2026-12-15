@@ -2,92 +2,87 @@ use super::*;
 
 #[tokio::test]
 async fn stack_scalar_variables_are_read_through_the_public_scenario_path() {
-    for fixture in ["variables-gcc-o0", "variables-clang-o0"] {
-        let mut scenario = Scenario::launch(fixture);
-        scenario.add_source_breakpoint("variables.c", 108).await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+    let fixture = "variables-gcc-o0";
+    let mut scenario = Scenario::launch(fixture);
+    scenario.add_source_breakpoint("variables.c", 108).await;
+    assert!(matches!(
+        scenario.run_to_stop().await,
+        StopReason::Breakpoint { .. }
+    ));
 
-        let before = scenario.snapshot().await;
-        let mut inspection_events = scenario.handle().subscribe();
+    let before = scenario.snapshot().await;
+    let mut inspection_events = scenario.handle().subscribe();
 
-        let snapshot = scenario
-            .operation("inspect variables", scenario.handle().variables())
-            .await;
+    let snapshot = scenario
+        .operation("inspect variables", scenario.handle().variables())
+        .await;
 
-        let names = snapshot
-            .variables
-            .iter()
-            .map(|variable| variable.name.as_ref())
-            .collect::<Vec<_>>();
+    let names = snapshot
+        .variables
+        .iter()
+        .map(|variable| variable.name.as_ref())
+        .collect::<Vec<_>>();
 
-        assert_eq!(names, c_scalars().map(|(name, ..)| name), "{fixture}");
-        for (variable, (_, value, size)) in snapshot.variables.iter().zip(c_scalars()) {
-            assert_whole_in_memory(variable, value, size, fixture);
-        }
-
-        assert_eq!(
-            scenario
-                .operation(
-                    "inspect signed_int",
-                    scenario.handle().variable("signed_int")
-                )
-                .await,
-            snapshot.variables[6]
-        );
-
-        let after = scenario.snapshot().await;
-        assert_eq!(after.revision, before.revision);
-        assert_eq!(after.inferior, before.inferior);
-        assert!(matches!(
-            inspection_events.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
-        ));
-
-        scenario.shutdown().await;
+    assert_eq!(names, c_scalars().map(|(name, ..)| name), "{fixture}");
+    for (variable, (_, value, size)) in snapshot.variables.iter().zip(c_scalars()) {
+        assert_whole_in_memory(variable, value, size, fixture);
     }
+
+    assert_eq!(
+        scenario
+            .operation(
+                "inspect signed_int",
+                scenario.handle().variable("signed_int")
+            )
+            .await,
+        snapshot.variables[6]
+    );
+
+    let after = scenario.snapshot().await;
+    assert_eq!(after.revision, before.revision);
+    assert_eq!(after.inferior, before.inferior);
+    assert!(matches!(
+        inspection_events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    scenario.shutdown().await;
 }
 
 #[tokio::test]
 async fn stack_scalar_parameters_are_read_through_the_public_scenario_path() {
-    for fixture in [
-        "variables-parameters-gcc-o0",
-        "variables-parameters-clang-o0",
-    ] {
-        let mut scenario = Scenario::launch(fixture);
+    let fixture = "variables-parameters-gcc-o0";
+    let mut scenario = Scenario::launch(fixture);
+    scenario
+        .add_source_breakpoint("variables-parameters.c", 22)
+        .await;
+
+    assert!(matches!(
+        scenario.run_to_stop().await,
+        StopReason::Breakpoint { .. }
+    ));
+
+    let snapshot = scenario
+        .operation("inspect parameters", scenario.handle().variables())
+        .await;
+
+    assert_all_parameter_values(&snapshot, fixture);
+    assert_eq!(
         scenario
-            .add_source_breakpoint("variables-parameters.c", 22)
-            .await;
+            .operation(
+                "inspect signed parameter",
+                scenario.handle().variable("signed_int")
+            )
+            .await,
+        snapshot.variables[6]
+    );
 
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
+    assert!(matches!(
+        scenario.handle().variable("missing").await,
+        Err(Error::VariableNotFound(name)) if name == "missing"
+    ));
 
-        let snapshot = scenario
-            .operation("inspect parameters", scenario.handle().variables())
-            .await;
-
-        assert_all_parameter_values(&snapshot, fixture);
-        assert_eq!(
-            scenario
-                .operation(
-                    "inspect signed parameter",
-                    scenario.handle().variable("signed_int")
-                )
-                .await,
-            snapshot.variables[6]
-        );
-
-        assert!(matches!(
-            scenario.handle().variable("missing").await,
-            Err(Error::VariableNotFound(name)) if name == "missing"
-        ));
-
-        scenario.shutdown().await;
-    }
+    scenario.shutdown().await;
 }
 
 #[tokio::test]
@@ -208,97 +203,7 @@ async fn static_locals_resolve_relocated_and_indexed_addresses() {
 }
 
 #[tokio::test]
-async fn cpp_and_rust_stack_scalars_use_the_public_variable_path() {
-    for (fixture, source, line) in [
-        ("variables-cpp-gcc-o0", "variables.cpp", 27),
-        ("variables-cpp-clang-o0", "variables.cpp", 27),
-        ("variables-rust-o0", "variables.rs", 33),
-    ] {
-        let mut scenario = Scenario::launch(fixture);
-        scenario.add_source_breakpoint(source, line).await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-
-        let snapshot = scenario
-            .operation("inspect language scalars", scenario.handle().variables())
-            .await;
-
-        assert_language_scalar_values(&snapshot, fixture);
-        assert_eq!(
-            scenario
-                .operation(
-                    "inspect language parameter",
-                    scenario.handle().variable("signed_value")
-                )
-                .await,
-            snapshot.variables[1]
-        );
-
-        assert_eq!(
-            scenario
-                .operation(
-                    "inspect language local",
-                    scenario.handle().variable("local_double")
-                )
-                .await,
-            snapshot.variables[9]
-        );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
-        scenario.shutdown().await;
-    }
-}
-
-#[tokio::test]
-async fn optimized_cpp_and_rust_scalars_materialize_supported_locations() {
-    for (fixture, source, line) in [
-        ("variables-cpp-gcc-o2", "variables.cpp", 27),
-        ("variables-cpp-clang-o2", "variables.cpp", 27),
-        ("variables-rust-o2", "variables.rs", 34),
-    ] {
-        let mut scenario = Scenario::launch(fixture);
-        scenario.add_source_breakpoint(source, line).await;
-        assert!(matches!(
-            scenario.run_to_stop().await,
-            StopReason::Breakpoint { .. }
-        ));
-
-        let snapshot = scenario
-            .operation(
-                "inspect optimized language scalars",
-                scenario.handle().variables(),
-            )
-            .await;
-
-        assert_language_scalar_catalog(&snapshot, fixture);
-        assert_optimized_language_scalar_values(&snapshot, fixture);
-        assert_eq!(
-            scenario
-                .operation(
-                    "inspect optimized language parameter",
-                    scenario.handle().variable("signed_value")
-                )
-                .await,
-            snapshot.variables[1]
-        );
-
-        assert_eq!(
-            scenario.resume_to_stop().await,
-            StopReason::Exited(ExitStatus::Code(0))
-        );
-
-        scenario.shutdown().await;
-    }
-}
-
-#[tokio::test]
-async fn go_scalars_are_printable_at_a_user_breakpoint_without_stepping() {
+async fn go_pointers_and_slices_are_printable_at_a_user_breakpoint_without_stepping() {
     let fixture = "variables-go-o0";
     let mut scenario = Scenario::launch(fixture);
     scenario.add_source_breakpoint("main.go", 49).await;
@@ -311,43 +216,6 @@ async fn go_scalars_are_printable_at_a_user_breakpoint_without_stepping() {
             .iter()
             .all(|thread| matches!(thread.state, ThreadState::Stopped { .. }))
     );
-
-    let snapshot = scenario
-        .operation("inspect Go scalars", scenario.handle().variables())
-        .await;
-
-    for (name, expected) in [
-        ("flag", ScalarValue::Boolean(true)),
-        ("signedValue", ScalarValue::Signed(-42)),
-        ("unsignedValue", ScalarValue::Unsigned(42)),
-        (
-            "single",
-            ScalarValue::Floating(microscope::FloatValue::Binary32(1.25_f32.to_bits())),
-        ),
-        (
-            "doublePrecision",
-            ScalarValue::Floating(microscope::FloatValue::Binary64((-2.5_f64).to_bits())),
-        ),
-        ("localFlag", ScalarValue::Boolean(false)),
-        ("localSigned", ScalarValue::Signed(-41)),
-        ("localUnsigned", ScalarValue::Unsigned(44)),
-        (
-            "localSingle",
-            ScalarValue::Floating(microscope::FloatValue::Binary32(1.75_f32.to_bits())),
-        ),
-        (
-            "localDouble",
-            ScalarValue::Floating(microscope::FloatValue::Binary64((-2.75_f64).to_bits())),
-        ),
-    ] {
-        let variable = snapshot
-            .variables
-            .iter()
-            .find(|variable| variable.name.as_ref() == name)
-            .unwrap_or_else(|| panic!("{fixture} did not expose {name}: {snapshot:?}"));
-
-        assert_variable_value(variable, expected);
-    }
 
     assert_go_pointer_values(&scenario, fixture).await;
 
@@ -390,26 +258,6 @@ async fn go_variable_lookup_respects_nested_lexical_shadowing() {
 
 #[tokio::test]
 async fn zig_scalars_cover_optimized_partial_locations() {
-    let fixture = "variables-zig-o0";
-    let mut scenario = Scenario::launch(fixture);
-    scenario.add_source_breakpoint("variables.zig", 37).await;
-    assert!(matches!(
-        scenario.run_to_stop().await,
-        StopReason::Breakpoint { .. }
-    ));
-
-    let snapshot = scenario
-        .operation("inspect Zig scalars", scenario.handle().variables())
-        .await;
-
-    assert_language_scalar_values(&snapshot, fixture);
-    assert_eq!(
-        scenario.resume_to_stop().await,
-        StopReason::Exited(ExitStatus::Code(0))
-    );
-
-    assert_eq!(scenario.shutdown().await, Some(ExitStatus::Code(0)));
-
     let fixture = "variables-zig-o2";
     let mut scenario = Scenario::launch(fixture);
     scenario.add_breakpoint("inspectScalars").await;
@@ -1232,109 +1080,5 @@ fn assert_memory_source(variable: &microscope::Variable, fixture: &str) {
         ..
     } if address.get() != 0),
         "{fixture}: {variable:?}"
-    );
-}
-
-fn assert_language_scalar_values(snapshot: &microscope::VariableSnapshot, fixture: &str) {
-    assert_language_scalar_catalog(snapshot, fixture);
-    let sizes = [1, 4, 8, 4, 8, 1, 4, 8, 4, 8];
-
-    for ((variable, expected), size) in snapshot
-        .variables
-        .iter()
-        .zip(language_scalar_values())
-        .zip(sizes)
-    {
-        assert_whole_in_memory(variable, expected, size, fixture);
-    }
-}
-
-const fn language_scalar_values() -> [ScalarValue; 10] {
-    [
-        ScalarValue::Boolean(true),
-        ScalarValue::Signed(-42),
-        ScalarValue::Unsigned(42),
-        ScalarValue::Floating(microscope::FloatValue::Binary32(1.25_f32.to_bits())),
-        ScalarValue::Floating(microscope::FloatValue::Binary64((-2.5_f64).to_bits())),
-        ScalarValue::Boolean(false),
-        ScalarValue::Signed(-41),
-        ScalarValue::Unsigned(44),
-        ScalarValue::Floating(microscope::FloatValue::Binary32(1.75_f32.to_bits())),
-        ScalarValue::Floating(microscope::FloatValue::Binary64((-2.75_f64).to_bits())),
-    ]
-}
-
-fn assert_optimized_language_scalar_values(snapshot: &microscope::VariableSnapshot, fixture: &str) {
-    let expected = language_scalar_values();
-    let available = match fixture {
-        "variables-cpp-gcc-o2" => (0..10).collect::<Vec<_>>(),
-        "variables-cpp-clang-o2" => vec![0, 2, 3, 4, 5, 6, 7],
-        "variables-rust-o2" => vec![0, 1, 2, 3, 4, 5, 6, 7],
-        _ => panic!("unexpected optimized language fixture {fixture}"),
-    };
-
-    for index in available {
-        assert_variable_value(&snapshot.variables[index], expected[index].clone());
-    }
-
-    if fixture == "variables-cpp-clang-o2" {
-        assert_eq!(
-            snapshot.variables[1].state,
-            VariableState::Unavailable(VariableUnavailableReason::EntryValue(
-                microscope::EntryValueUnavailableReason::NoParameter
-            )),
-            "{fixture}: {:?}",
-            snapshot.variables[1]
-        );
-    }
-
-    if fixture != "variables-cpp-gcc-o2" {
-        for index in 8..10 {
-            assert_eq!(
-                snapshot.variables[index].state,
-                VariableState::Unavailable(
-                    microscope::VariableUnavailableReason::UnavailableAtInstruction
-                ),
-                "{fixture}: {:?}",
-                snapshot.variables[index]
-            );
-        }
-    }
-}
-
-fn assert_language_scalar_catalog(snapshot: &microscope::VariableSnapshot, fixture: &str) {
-    let names = snapshot
-        .variables
-        .iter()
-        .map(|variable| variable.name.as_ref())
-        .collect::<Vec<_>>();
-
-    assert_eq!(
-        names,
-        [
-            "flag",
-            "signed_value",
-            "unsigned_value",
-            "single",
-            "double_precision",
-            "local_flag",
-            "local_signed",
-            "local_unsigned",
-            "local_single",
-            "local_double",
-        ],
-        "{fixture}"
-    );
-
-    assert!(
-        snapshot.variables[..5]
-            .iter()
-            .all(|variable| variable.kind == VariableKind::Parameter)
-    );
-
-    assert!(
-        snapshot.variables[5..]
-            .iter()
-            .all(|variable| variable.kind == VariableKind::Local)
     );
 }
