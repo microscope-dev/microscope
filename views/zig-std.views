@@ -69,6 +69,13 @@ view zig hash_map.Custom(K, V, _, _) {
 
 
 
+view zig array_hash_map.Custom(K, void, _, _) {
+    type Data = arg(typeof(entries), 0)
+    let keys = (K*)(entries.bytes + entries.capacity * offsetof(Data, key))
+    check entries.len <= entries.capacity
+    show sequence(entries.len) for i in range(entries.len) => keys[i]
+}
+
 view zig array_hash_map.Custom(K, V, _, _) {
     type Data = arg(typeof(entries), 0)
     let keys = (K*)(entries.bytes + entries.capacity * offsetof(Data, key))

@@ -804,12 +804,12 @@ async fn zig_containers_present_as_their_views_say() {
         (
             "containers-zig-o2",
             true,
-            &["ordered", "strings", "no_ordered"],
+            &["ordered", "strings", "no_ordered", "ordered_keys"],
         ),
         (
             "containers-zig-self-hosted",
             false,
-            &["ordered", "strings", "no_ordered"],
+            &["ordered", "strings", "no_ordered", "ordered_keys"],
         ),
     ] {
         seen.extend(

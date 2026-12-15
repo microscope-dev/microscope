@@ -97,6 +97,10 @@ pub fn main() !void {
     defer keys.deinit(allocator);
     try keys.put(allocator, 4, {});
     try keys.put(allocator, 9, {});
+    var ordered_keys: std.AutoArrayHashMapUnmanaged(u16, void) = .empty; // VIEW: ordered_keys => len=2 [9, 4]
+    defer ordered_keys.deinit(allocator);
+    try ordered_keys.put(allocator, 9, {});
+    try ordered_keys.put(allocator, 4, {});
     var bits: std.bit_set.Static(10) = .empty; // VIEW: bits => len=2 [1, 8]
     bits.set(1);
     bits.set(8);
@@ -149,6 +153,7 @@ pub fn main() !void {
     std.mem.doNotOptimizeAway(&queue);
     std.mem.doNotOptimizeAway(&set);
     std.mem.doNotOptimizeAway(&keys);
+    std.mem.doNotOptimizeAway(&ordered_keys);
     std.mem.doNotOptimizeAway(&bits);
     std.mem.doNotOptimizeAway(&wide_bits);
     std.mem.doNotOptimizeAway(&dynamic_bits);
