@@ -4,11 +4,12 @@ use std::io::Write;
 
 use anyhow::Result;
 use microscope_engine::profiler::{
-    Costs, DiffCost, Keys, Profile, Query, Side, Source, diff_costs, pmu_keys,
+    Costs, Keys, Profile, Query, Side, Source, diff_costs, pmu_keys,
 };
 use serde::Serialize;
 
 use super::report::{Metric, MetricScale, effective_clock_ghz};
+use super::symbol_norm::{PairedDiffCost, pair_normalized_diffs};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -25,6 +26,7 @@ pub struct JsonOptions<'a> {
     pub metric: Option<Metric>,
     pub event: Option<u32>,
     pub base_event: Option<u32>,
+    pub exact_symbols: bool,
     pub current: JsonSideMeta<'a>,
     pub base: JsonSideMeta<'a>,
 }
@@ -69,6 +71,8 @@ pub struct JsonMetadata {
     pub dropped_samples: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topdown_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycles_fallback: Option<String>,
     pub symbolized: bool,
     pub truncated: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -107,6 +111,10 @@ pub struct JsonTopDown {
     pub backend_bound: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smt_contention: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_memory_bound: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_cpu_bound: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -208,12 +216,18 @@ pub struct JsonTopDownDiff {
     pub backend_bound: JsonFloatDelta,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smt_contention: Option<JsonFloatDelta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_memory_bound: Option<JsonFloatDelta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend_cpu_bound: Option<JsonFloatDelta>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct JsonDiffFunction {
     pub name: String,
     pub qualified_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -319,6 +333,8 @@ fn hardware_counters(profile: &Profile) -> JsonHardwareCounters {
                 frontend_bound,
                 backend_bound,
                 smt_contention: parse_f64(profile, pmu_keys::TOPDOWN_SMT_CONTENTION),
+                backend_memory_bound: parse_f64(profile, pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
+                backend_cpu_bound: parse_f64(profile, pmu_keys::TOPDOWN_BACKEND_CPU_BOUND),
             })
         }
         _ => None,
@@ -444,6 +460,9 @@ fn metadata(profile: &Profile, ctx: MetadataContext<'_>) -> JsonMetadata {
         lost_samples: profile.lost_samples(),
         dropped_samples: profile.dropped_samples(),
         topdown_note: profile.setting(pmu_keys::TOPDOWN_NOTE).map(str::to_owned),
+        cycles_fallback: profile
+            .setting(pmu_keys::CYCLES_FALLBACK)
+            .map(str::to_owned),
         symbolized: ctx.symbolized,
         truncated: ctx.truncated,
         notes: ctx.notes,
@@ -560,6 +579,8 @@ fn build_counters_diff(
                 pct_change: pct_change_f64(b.backend_bound, a.backend_bound),
             },
             smt_contention: float_delta(b.smt_contention, a.smt_contention),
+            backend_memory_bound: float_delta(b.backend_memory_bound, a.backend_memory_bound),
+            backend_cpu_bound: float_delta(b.backend_cpu_bound, a.backend_cpu_bound),
         }),
         _ => None,
     };
@@ -583,21 +604,22 @@ fn build_counters_diff(
 fn build_diff_functions(
     keys: &Keys<'_>,
     base_keys: &Keys<'_>,
-    diff: &[DiffCost],
+    diff: &[PairedDiffCost],
     limit: usize,
 ) -> Vec<JsonDiffFunction> {
-    let mut rows: Vec<&DiffCost> = diff
+    let mut rows: Vec<&PairedDiffCost> = diff
         .iter()
-        .filter(|row| row.own > 0 || row.base_own > 0)
+        .filter(|row| row.cost.own > 0 || row.cost.base_own > 0)
         .collect();
     rows.sort_by_key(|row| {
-        let delta = (i128::from(row.own) - i128::from(row.base_own)).unsigned_abs();
-        (std::cmp::Reverse(delta), std::cmp::Reverse(row.own))
+        let delta = (i128::from(row.cost.own) - i128::from(row.cost.base_own)).unsigned_abs();
+        (std::cmp::Reverse(delta), std::cmp::Reverse(row.cost.own))
     });
 
     rows.into_iter()
         .take(limit)
-        .map(|row| {
+        .map(|paired| {
+            let row = paired.cost;
             let owner = match row.side {
                 Side::Current => keys,
                 Side::Base => base_keys,
@@ -617,6 +639,7 @@ fn build_diff_functions(
             JsonDiffFunction {
                 name: owner.name(row.key),
                 qualified_name: owner.exact_name(row.key),
+                base_name: paired.matched_base_key.map(|k| base_keys.name(k)),
                 file,
                 line,
                 module: owner.module(row.key).map(str::to_owned),
@@ -811,7 +834,12 @@ fn build_diff(
             notes: options.base.notes.to_vec(),
         },
     );
-    let diff_rows = diff_costs((keys, scaled_costs), (base_keys, &base_costs));
+    let diff_rows = pair_normalized_diffs(
+        diff_costs((keys, scaled_costs), (base_keys, &base_costs)),
+        keys,
+        base_keys,
+        !options.exact_symbols,
+    );
     let diff_functions = build_diff_functions(keys, base_keys, &diff_rows, options.limit);
     let clock_before = base_meta.effective_clock_ghz;
     let clock_after = meta.effective_clock_ghz;

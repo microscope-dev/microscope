@@ -20,6 +20,7 @@ use microscope_engine::profiler::{
 mod calls;
 pub(super) mod json;
 pub(super) mod report;
+pub(super) mod symbol_norm;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum PresetArg {
@@ -281,12 +282,14 @@ pub struct RecordArgs {
     #[arg(long, value_name = "HZ", help_heading = "Sampling")]
     rate: Option<u32>,
 
-    /// Sample these events instead of CPU time: cpu-clock, cycles,
-    /// instructions, branch-misses, cache-misses, page-faults, minor-faults,
-    /// major-faults, or topdown, which also counts the pipeline's Retiring,
-    /// Bad Speculation, Frontend Bound, and Backend Bound slots, on AMD Zen
-    /// 4/5 and Intel Ice Lake and later. May be repeated or separated by
-    /// commas.
+    /// Sample these events: cpu-clock, cycles, instructions, branch-misses,
+    /// cache-misses, page-faults, minor-faults, major-faults, or topdown
+    /// (counts top-down L1/L2 pipeline slots on AMD Zen 4/5 and Intel ICL+
+    /// alongside hardware cycles). By default, CPU recordings sample hardware
+    /// cycles (using AMD IBS / Intel PEBS when available) and fall back to
+    /// cpu-clock when hardware counters are unavailable; pass --event
+    /// cpu-clock for explicit software-timer sampling. May be repeated or
+    /// separated by commas.
     #[arg(
         long,
         value_enum,
@@ -395,8 +398,8 @@ pub struct RecordArgs {
 }
 
 impl RecordArgs {
-    /// The events to sample: those asked for but `topdown`, which is
-    /// counted beside whatever is sampled.
+    /// The events to sample: explicit events from `--event`, or hardware
+    /// `cycles` when `--event topdown` is given without a sampled event.
     fn sampled_events(&self) -> Vec<microscope_engine::profiler::ProfileEvent> {
         let mut unique = Vec::new();
         for event in self.event.iter().filter_map(|event| event.sampled()) {
@@ -404,8 +407,15 @@ impl RecordArgs {
                 unique.push(event);
             }
         }
+        if unique.is_empty() && self.event.contains(&EventArg::Topdown) {
+            unique.push(microscope_engine::profiler::ProfileEvent::Cycles);
+        }
 
         unique
+    }
+
+    fn has_explicit_sampled_event(&self) -> bool {
+        self.event.iter().any(|event| event.sampled().is_some())
     }
 }
 
@@ -544,6 +554,16 @@ pub struct ReportArgs {
     )]
     rewrite_symbol: Vec<String>,
 
+    /// Disable automatic pairing of compiler-generated anonymous symbol
+    /// suffixes (Zig `__anon_*`/`__struct_*`, Rust `::h*`, LLVM `.llvm.*`)
+    /// in `--base` diffs.
+    #[arg(
+        long = "exact-symbols",
+        alias = "no-normalize-symbols",
+        help_heading = "Stack shaping"
+    )]
+    exact_symbols: bool,
+
     #[command(flatten)]
     reshapes: Reshapes,
 
@@ -552,8 +572,9 @@ pub struct ReportArgs {
     #[arg(long, value_name = "N", default_value_t = 20, help_heading = "Output")]
     limit: usize,
 
-    /// Hide call-tree nodes below this percentage of the total (or of each
-    /// focused tree's total when `--focus` is set).
+    /// Hide call-tree nodes (or --disassemble blocks) below this percentage of
+    /// the total (or of the focused/disassembled symbol's total). Pass `0` with
+    /// `--disassemble` to show every block and disable collapsing cold stretches.
     #[arg(
         long,
         value_name = "PERCENT",
@@ -760,6 +781,7 @@ impl ReportArgs {
             fold_inlines: false,
             invert: false,
             rewrite_symbol: Vec::new(),
+            exact_symbols: false,
             reshapes: Reshapes::default(),
             limit: 20,
             min_percent: 1.0,
@@ -904,41 +926,56 @@ fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Resu
     options.topdown = args.event.contains(&EventArg::Topdown);
 
     let sampled = args.sampled_events();
+    let explicit_sampled = args.has_explicit_sampled_event();
     anyhow::ensure!(
         args.period.is_none() || args.function.is_some() || !sampled.is_empty(),
         "--period counts occurrences of an --event or calls of a --function: give one"
     );
 
-    if let Some(rate) = args.rate {
-        options.source = SampleSource::Clock { rate };
+    if let Some(percent) = config.budget.map(super::config::Percent::get) {
+        options.budget = (percent > 0.0).then_some(Budget {
+            cpu: percent / 100.0,
+            ..Budget::PRODUCTION
+        });
     }
 
-    {
-        if let Some((&primary, rest)) = sampled.split_first() {
-            let rate = args.rate.unwrap_or_else(|| match args.preset {
-                PresetArg::Prod => Preset::Production.rate(),
-                PresetArg::Dev => Preset::Development.rate(),
-                PresetArg::Max => Preset::Maximum.rate(),
-            });
-            options.source = if primary == microscope_engine::profiler::ProfileEvent::CpuClock
-                && args.period.is_none()
-            {
-                SampleSource::Clock { rate }
-            } else {
-                SampleSource::Event {
-                    event: primary,
-                    period: args.period,
-                    rate,
-                }
-            };
-            options.extra_events = rest.to_vec();
-        }
-    }
+    let rate = args.rate.unwrap_or_else(|| match args.preset {
+        PresetArg::Prod => Preset::Production.rate(),
+        PresetArg::Dev => Preset::Development.rate(),
+        PresetArg::Max => Preset::Maximum.rate(),
+    });
 
     if let Some(symbol) = &args.function {
         options.source = SampleSource::Function {
             symbol: symbol.clone(),
         };
+    } else if let Some((&primary, rest)) = sampled.split_first() {
+        options.source = if primary == microscope_engine::profiler::ProfileEvent::CpuClock
+            && args.period.is_none()
+        {
+            SampleSource::Clock { rate }
+        } else {
+            SampleSource::Event {
+                event: primary,
+                period: args.period,
+                rate,
+            }
+        };
+        options.extra_events = rest.to_vec();
+        options.fallback_to_clock =
+            !explicit_sampled && primary == microscope_engine::profiler::ProfileEvent::Cycles;
+    } else if options.budget.is_none() && !options.kernel_stacks {
+        // Default CPU profiling opportunistically uses hardware `cycles`
+        // (enabling AMD IBS / Intel PEBS) and falls back cleanly to
+        // `cpu-clock` when hardware PMU access is unavailable.
+        options.source = SampleSource::Event {
+            event: microscope_engine::profiler::ProfileEvent::Cycles,
+            period: None,
+            rate,
+        };
+        options.fallback_to_clock = true;
+    } else {
+        options.source = SampleSource::Clock { rate };
     }
 
     if let (Some(period), Some(_)) = (args.period, &args.function) {
@@ -951,13 +988,6 @@ fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Resu
 
     if let Some(off_cpu) = args.off_cpu {
         options.off_cpu = matches!(off_cpu, OnOff::On);
-    }
-
-    if let Some(percent) = config.budget.map(super::config::Percent::get) {
-        options.budget = (percent > 0.0).then_some(Budget {
-            cpu: percent / 100.0,
-            ..Budget::PRODUCTION
-        });
     }
 
     // Dynamic CPU budgeting (`Pacer`) starts at the preset's nominal rate and
@@ -977,6 +1007,7 @@ fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Resu
         options.cuts = Cuts::Window(window);
     }
 
+    options.cpus.clone_from(&args.cpu);
     syscall_options(args, config, color, &mut options.syscalls)?;
     let notes = options.resolve()?;
     let hide_unprivileged_syscalls = !std::io::stderr().is_terminal();
@@ -1014,7 +1045,6 @@ fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Resu
 
     options.probe_timeout = config.probe_timeout.0;
     options.symbols_later = matches!(args.symbolize, SymbolsArg::Later);
-    options.cpus.clone_from(&args.cpu);
     Ok(options)
 }
 
@@ -1033,7 +1063,7 @@ fn syscall_options(
     if let Some(level) = args.syscalls {
         syscalls.level = level;
         syscalls.asked = true;
-    } else if !args.sampled_events().is_empty() && !explicit_syscall_flag {
+    } else if !args.event.is_empty() && !explicit_syscall_flag {
         // Explicit `--event` recordings focus on hardware/fault counters rather
         // than syscall tracing; keep syscalls off unless explicitly requested.
         syscalls.level = SyscallLevel::Off;
@@ -1199,15 +1229,20 @@ fn write_record_output(
         profile
             .write(&args.output)
             .with_context(|| format!("writing {}", args.output.display()))?;
+        let precision_suffix = profile
+            .setting("precision")
+            .filter(|&p| p != "exact")
+            .map(|p| format!(" ({p})"))
+            .unwrap_or_default();
         if run_count > 1 {
             eprintln!(
-                "microscope: recorded {} samples across {run_count} runs to {}",
+                "microscope: recorded {} samples{precision_suffix} across {run_count} runs to {}",
                 profile.samples(),
                 args.output.display()
             );
         } else {
             eprintln!(
-                "microscope: recorded {} samples to {}",
+                "microscope: recorded {} samples{precision_suffix} to {}",
                 profile.samples(),
                 args.output.display()
             );
@@ -1782,6 +1817,7 @@ fn json_report(
             metric: args.metric.map(Into::into),
             event,
             base_event,
+            exact_symbols: args.exact_symbols,
             current: json::JsonSideMeta {
                 truncated,
                 symbolized,
@@ -2518,6 +2554,8 @@ fn disassemble_report(
                         .as_ref()
                         .is_some_and(|s| s.unit == microscope_engine::profiler::IBS_STALLS_UNIT)
             }),
+            limit: Some(args.limit),
+            min_percent: args.min_percent,
         },
         out,
     )
@@ -2569,6 +2607,7 @@ fn selected_report(
             metric: args.metric.map(Into::into),
             event,
             base_event,
+            normalize_symbols: !args.exact_symbols,
         },
         out,
     )
@@ -3093,6 +3132,10 @@ fn summary(
 
     wrapper_exec_hint(profile, selected_event, total, unit, out)?;
     coverage(profile, sample_count, unit, lost, out)?;
+    if let Some(fallback) = profile.setting(microscope_engine::profiler::pmu_keys::CYCLES_FALLBACK)
+    {
+        writeln!(out, "Note: {fallback}.")?;
+    }
     pmu_summary(profile, unit, out)?;
     cost(profile, out)?;
     syscall_overhead_note(profile, out)?;
@@ -3207,15 +3250,22 @@ fn pmu_summary(profile: &Profile, unit: &str, out: &mut impl std::io::Write) -> 
         pct_of(pmu_keys::TOPDOWN_FRONTEND_BOUND),
         pct_of(pmu_keys::TOPDOWN_BACKEND_BOUND),
     ) {
+        let l2 = match (
+            pct_of(pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
+            pct_of(pmu_keys::TOPDOWN_BACKEND_CPU_BOUND),
+        ) {
+            (Some(mem), Some(core)) => format!(" (Memory {mem:.1}%, Core {core:.1}%)"),
+            _ => String::new(),
+        };
         if let Some(smt) = pct_of(pmu_keys::TOPDOWN_SMT_CONTENTION).filter(|&s| s >= 0.05) {
             writeln!(
                 out,
-                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%, SMT Contention {smt:.1}%"
+                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}, SMT Contention {smt:.1}%"
             )?;
         } else {
             writeln!(
                 out,
-                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%"
+                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}"
             )?;
         }
     } else if let Some(note) = profile.setting(pmu_keys::TOPDOWN_NOTE) {
@@ -3329,18 +3379,29 @@ fn pmu_diff_summary(
     }
 
     if let (Some(r0), Some(r1), Some(b0), Some(b1), Some(f0), Some(f1), Some(e0), Some(e1)) = (
-        parse_f64(base, "topdown retiring"),
-        parse_f64(current, "topdown retiring"),
-        parse_f64(base, "topdown bad speculation"),
-        parse_f64(current, "topdown bad speculation"),
-        parse_f64(base, "topdown frontend bound"),
-        parse_f64(current, "topdown frontend bound"),
-        parse_f64(base, "topdown backend bound"),
-        parse_f64(current, "topdown backend bound"),
+        parse_f64(base, pmu_keys::TOPDOWN_RETIRING),
+        parse_f64(current, pmu_keys::TOPDOWN_RETIRING),
+        parse_f64(base, pmu_keys::TOPDOWN_BAD_SPECULATION),
+        parse_f64(current, pmu_keys::TOPDOWN_BAD_SPECULATION),
+        parse_f64(base, pmu_keys::TOPDOWN_FRONTEND_BOUND),
+        parse_f64(current, pmu_keys::TOPDOWN_FRONTEND_BOUND),
+        parse_f64(base, pmu_keys::TOPDOWN_BACKEND_BOUND),
+        parse_f64(current, pmu_keys::TOPDOWN_BACKEND_BOUND),
     ) {
+        let l2 = match (
+            parse_f64(base, pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
+            parse_f64(current, pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
+            parse_f64(base, pmu_keys::TOPDOWN_BACKEND_CPU_BOUND),
+            parse_f64(current, pmu_keys::TOPDOWN_BACKEND_CPU_BOUND),
+        ) {
+            (Some(m0), Some(m1), Some(c0), Some(c1)) => {
+                format!(" (Memory {m0:.1}% \u{2192} {m1:.1}%, Core {c0:.1}% \u{2192} {c1:.1}%)")
+            }
+            _ => String::new(),
+        };
         writeln!(
             out,
-            "TopDown L1: Retiring {r0:.1}% \u{2192} {r1:.1}%, Bad Spec {b0:.1}% \u{2192} {b1:.1}%, Frontend {f0:.1}% \u{2192} {f1:.1}%, Backend {e0:.1}% \u{2192} {e1:.1}%"
+            "TopDown L1: Retiring {r0:.1}% \u{2192} {r1:.1}%, Bad Spec {b0:.1}% \u{2192} {b1:.1}%, Frontend {f0:.1}% \u{2192} {f1:.1}%, Backend {e0:.1}% \u{2192} {e1:.1}%{l2}"
         )?;
     }
 
@@ -4177,5 +4238,105 @@ mod tests {
         assert_eq!(pprof.sample.len(), 1);
         assert_eq!(pprof.sample[0].value, vec![1, 1_000_000]);
         assert!(pprof.string_table.iter().any(|s| s == "work"));
+    }
+
+    #[test]
+    fn record_args_sampled_events_selects_cycles_for_topdown_and_preserves_explicit_cpu_clock() {
+        use clap::Parser as _;
+        use microscope_engine::profiler::ProfileEvent;
+
+        #[derive(clap::Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: super::RecordArgs,
+        }
+
+        #[derive(clap::Parser)]
+        struct ReportWrapper {
+            #[command(flatten)]
+            args: super::ReportArgs,
+        }
+
+        let parse = |argv: &[&str]| {
+            Wrapper::try_parse_from(argv)
+                .expect("valid record args")
+                .args
+        };
+
+        let topdown = parse(&["microscope", "--event", "topdown", "--", "true"]);
+        assert_eq!(topdown.sampled_events(), vec![ProfileEvent::Cycles]);
+        assert!(!topdown.has_explicit_sampled_event());
+
+        let clock_topdown = parse(&["microscope", "--event", "cpu-clock,topdown", "--", "true"]);
+        assert_eq!(clock_topdown.sampled_events(), vec![ProfileEvent::CpuClock]);
+        assert!(clock_topdown.has_explicit_sampled_event());
+
+        let cycles_topdown = parse(&["microscope", "--event", "cycles,topdown", "--", "true"]);
+        assert_eq!(cycles_topdown.sampled_events(), vec![ProfileEvent::Cycles]);
+        assert!(cycles_topdown.has_explicit_sampled_event());
+
+        let plain = parse(&["microscope", "--", "true"]);
+        assert!(plain.sampled_events().is_empty());
+        assert!(!plain.has_explicit_sampled_event());
+
+        let exact = ReportWrapper::try_parse_from(["microscope", "a.usprof", "--exact-symbols"])
+            .expect("parse --exact-symbols");
+        assert!(exact.args.exact_symbols);
+        let alias =
+            ReportWrapper::try_parse_from(["microscope", "a.usprof", "--no-normalize-symbols"])
+                .expect("parse --no-normalize-symbols");
+        assert!(alias.args.exact_symbols);
+    }
+
+    #[test]
+    fn pmu_summary_and_diff_render_topdown_l2_and_omit_when_absent() {
+        use microscope_engine::profiler::{Profile, pmu_keys};
+
+        let base = Profile::of_stacks("cycles", &[]).with_settings(&[
+            (pmu_keys::TOPDOWN_RETIRING, "29.10"),
+            (pmu_keys::TOPDOWN_BAD_SPECULATION, "2.50"),
+            (pmu_keys::TOPDOWN_FRONTEND_BOUND, "4.60"),
+            (pmu_keys::TOPDOWN_BACKEND_BOUND, "63.80"),
+            (pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, "49.20"),
+            (pmu_keys::TOPDOWN_BACKEND_CPU_BOUND, "14.60"),
+        ]);
+        let after = Profile::of_stacks("cycles", &[]).with_settings(&[
+            (pmu_keys::TOPDOWN_RETIRING, "40.00"),
+            (pmu_keys::TOPDOWN_BAD_SPECULATION, "2.00"),
+            (pmu_keys::TOPDOWN_FRONTEND_BOUND, "5.00"),
+            (pmu_keys::TOPDOWN_BACKEND_BOUND, "53.00"),
+            (pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, "35.00"),
+            (pmu_keys::TOPDOWN_BACKEND_CPU_BOUND, "18.00"),
+        ]);
+
+        let mut single = Vec::new();
+        super::pmu_summary(&base, "cycles", &mut single).expect("summary");
+        let single_text = String::from_utf8(single).expect("utf8");
+        assert!(
+            single_text.contains(
+                "TopDown L1: Retiring 29.1%, Bad Speculation 2.5%, Frontend Bound 4.6%, Backend Bound 63.8% (Memory 49.2%, Core 14.6%)"
+            ),
+            "{single_text}"
+        );
+
+        let mut diff = Vec::new();
+        super::pmu_diff_summary(&base, &after, None, &mut diff).expect("diff summary");
+        let diff_text = String::from_utf8(diff).expect("utf8");
+        assert!(
+            diff_text.contains("Backend 63.8% → 53.0% (Memory 49.2% → 35.0%, Core 14.6% → 18.0%)"),
+            "{diff_text}"
+        );
+
+        // Graceful omission when L2 counters are absent.
+        let l1_only = Profile::of_stacks("cycles", &[]).with_settings(&[
+            (pmu_keys::TOPDOWN_RETIRING, "40.00"),
+            (pmu_keys::TOPDOWN_BAD_SPECULATION, "2.00"),
+            (pmu_keys::TOPDOWN_FRONTEND_BOUND, "5.00"),
+            (pmu_keys::TOPDOWN_BACKEND_BOUND, "53.00"),
+        ]);
+        let mut l1_out = Vec::new();
+        super::pmu_summary(&l1_only, "cycles", &mut l1_out).expect("l1 summary");
+        let l1_text = String::from_utf8(l1_out).expect("utf8");
+        assert!(!l1_text.contains("Memory"), "{l1_text}");
     }
 }

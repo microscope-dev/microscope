@@ -19,6 +19,7 @@ const fn options() -> report::Options<'static> {
         metric: None,
         event: None,
         base_event: None,
+        normalize_symbols: true,
     }
 }
 
@@ -1572,6 +1573,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             exact_ip_samples: Some("95/100"),
             stall_weighted: false,
             base_stall_weighted: false,
+            ..report::DisassemblyOptions::default()
         },
         &mut precise_out,
     )
@@ -1601,6 +1603,7 @@ fn disassembly_reports_precision_and_pairs_renamed_base_symbol() {
             exact_ip_samples: Some("95/100"),
             stall_weighted: true,
             base_stall_weighted: false,
+            ..report::DisassemblyOptions::default()
         },
         &mut stall_out,
     )
@@ -1686,6 +1689,8 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
         (pmu_keys::TOPDOWN_BAD_SPECULATION, "10.0"),
         (pmu_keys::TOPDOWN_FRONTEND_BOUND, "20.0"),
         (pmu_keys::TOPDOWN_BACKEND_BOUND, "30.0"),
+        (pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, "20.0"),
+        (pmu_keys::TOPDOWN_BACKEND_CPU_BOUND, "10.0"),
     ]);
 
     let after_raw = Profile::of_stacks(
@@ -1713,6 +1718,8 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
         (pmu_keys::TOPDOWN_BAD_SPECULATION, "5.0"),
         (pmu_keys::TOPDOWN_FRONTEND_BOUND, "20.0"),
         (pmu_keys::TOPDOWN_BACKEND_BOUND, "25.0"),
+        (pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, "15.0"),
+        (pmu_keys::TOPDOWN_BACKEND_CPU_BOUND, "10.0"),
     ]);
 
     let keys = after.keys(Granularity::Function);
@@ -1748,6 +1755,14 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
     assert_eq!(single["hardware_counters"]["branch_misses"], 1_000_000_u64);
     assert_eq!(single["hardware_counters"]["cache_misses"], 4_000_000_u64);
     assert_eq!(single["hardware_counters"]["topdown"]["retiring"], 50.0);
+    assert_eq!(
+        single["hardware_counters"]["topdown"]["backend_memory_bound"],
+        15.0
+    );
+    assert_eq!(
+        single["hardware_counters"]["topdown"]["backend_cpu_bound"],
+        10.0
+    );
     assert_eq!(single["metadata"]["program"], "bench");
     assert_eq!(single["metadata"]["command"], "bench --fast");
     assert_eq!(
@@ -1837,6 +1852,14 @@ fn report_json_emits_exact_counters_functions_and_base_diff() {
     assert_eq!(
         diff_doc["diff"]["hardware_counters"]["cache_misses_pct"],
         -20.0
+    );
+    assert_eq!(
+        diff_doc["diff"]["hardware_counters"]["topdown"]["backend_memory_bound"]["delta"],
+        -5.0
+    );
+    assert_eq!(
+        diff_doc["diff"]["hardware_counters"]["topdown"]["backend_cpu_bound"]["delta"],
+        0.0
     );
     assert_eq!(
         diff_doc["diff"]["base_metadata"]["notes"],

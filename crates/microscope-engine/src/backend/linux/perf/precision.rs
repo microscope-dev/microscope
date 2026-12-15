@@ -143,6 +143,43 @@ pub fn is_fallback_error(error: &std::io::Error) -> bool {
     )
 }
 
+/// Returns true when a `perf_event_open` error on hardware `cycles` indicates
+/// missing permissions or unavailable hardware PMU (e.g. restricted
+/// `perf_event_paranoid`, containers, or VMs without a vPMU) and opportunistic
+/// CPU profiling should fall back to software `cpu-clock`.
+#[must_use]
+pub fn is_hardware_fallback_error(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EACCES | libc::EPERM | libc::ENOENT | libc::EOPNOTSUPP | libc::ENODEV)
+    )
+}
+
+/// Probes precision candidates for hardware `cycles` with `probe`, stepping
+/// down through `AmdIbs` -> `PreciseIp(3..=1)` -> `Imprecise` and returning
+/// the baseline error if no candidate can be opened.
+pub fn probe_hardware_cycles_with<F>(
+    base_attr: sys::Attr,
+    ibs: Option<IbsOpConfig>,
+    mut probe: F,
+) -> std::io::Result<SamplingPrecision>
+where
+    F: FnMut(&sys::Attr) -> std::io::Result<()>,
+{
+    let all = candidates(base_attr, ibs);
+    let last_index = all.len().saturating_sub(1);
+    for (index, &(candidate, precision)) in all.iter().enumerate() {
+        match probe(&candidate) {
+            Ok(()) => return Ok(precision),
+            Err(error)
+                if index < last_index
+                    && (is_fallback_error(&error) || is_hardware_fallback_error(&error)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP))
+}
+
 /// Builds the ordered precision candidate list (highest precision first, ending
 /// with the baseline imprecise/software/exact attr) for `attr`.
 #[must_use]
@@ -394,5 +431,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![SamplingPrecision::Exact]
         );
+    }
+
+    #[test]
+    fn probe_hardware_cycles_steps_down_and_reports_fallback_errors() {
+        let base = sys::Attr {
+            kind: sys::TYPE_HARDWARE,
+            config: sys::COUNT_HW_CPU_CYCLES,
+            flags: sys::flag::EXCLUDE_KERNEL | sys::flag::EXCLUDE_HV,
+            ..sys::Attr::default()
+        };
+        let ibs = IbsOpConfig {
+            pmu_type: 11,
+            swfilt: Some((ConfigField::Config2, 0)),
+        };
+
+        assert_eq!(
+            probe_hardware_cycles_with(base, Some(ibs), |_| Ok(())).expect("ibs ok"),
+            SamplingPrecision::AmdIbs
+        );
+
+        let stepped = probe_hardware_cycles_with(base, Some(ibs), |attr| {
+            let level = (attr.flags & sys::flag::PRECISE_IP_MASK) >> sys::flag::PRECISE_IP_SHIFT;
+            if attr.kind == sys::TYPE_HARDWARE && level == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::from_raw_os_error(libc::EACCES))
+            }
+        })
+        .expect("baseline ok");
+        assert_eq!(stepped, SamplingPrecision::Imprecise);
+
+        for errno in [
+            libc::EACCES,
+            libc::EPERM,
+            libc::ENOENT,
+            libc::EOPNOTSUPP,
+            libc::ENODEV,
+        ] {
+            let err = probe_hardware_cycles_with(base, Some(ibs), |_| {
+                Err(std::io::Error::from_raw_os_error(errno))
+            })
+            .expect_err("all candidates denied");
+            assert_eq!(err.raw_os_error(), Some(errno));
+            assert!(is_hardware_fallback_error(&err));
+        }
     }
 }

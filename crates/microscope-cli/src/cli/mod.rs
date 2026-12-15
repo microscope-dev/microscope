@@ -8,6 +8,8 @@ mod group;
 pub mod help;
 mod highlight;
 pub mod profile;
+#[cfg(test)]
+mod profile_tests;
 mod ptype;
 pub mod query;
 mod repl;

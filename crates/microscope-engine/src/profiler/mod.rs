@@ -43,8 +43,11 @@ pub mod pmu_keys {
     pub const TOPDOWN_BAD_SPECULATION: &str = "topdown bad speculation";
     pub const TOPDOWN_FRONTEND_BOUND: &str = "topdown frontend bound";
     pub const TOPDOWN_BACKEND_BOUND: &str = "topdown backend bound";
+    pub const TOPDOWN_BACKEND_MEMORY_BOUND: &str = "topdown backend memory bound";
+    pub const TOPDOWN_BACKEND_CPU_BOUND: &str = "topdown backend cpu bound";
     pub const TOPDOWN_SMT_CONTENTION: &str = "topdown smt contention";
     pub const TOPDOWN_NOTE: &str = "topdown note";
+    pub const CYCLES_FALLBACK: &str = "cycles fallback";
 }
 
 pub const NO_TASK: u32 = NONE;
@@ -361,6 +364,14 @@ pub struct RecordOptions {
     /// Collect `TopDown` L1 pipeline counters (Retiring, Bad Speculation,
     /// Frontend Bound, Backend Bound) on AMD Zen 4/5 and Intel ICL+ CPUs.
     pub topdown: bool,
+
+    /// When true and `source` is `ProfileEvent::Cycles`, fall back cleanly to
+    /// `SampleSource::Clock` if hardware `cycles` cannot be opened.
+    pub fallback_to_clock: bool,
+
+    /// Recorded reason when opportunistic hardware `cycles` fell back to
+    /// software `cpu-clock`.
+    pub cycles_fallback_reason: Option<String>,
 }
 
 impl RecordOptions {
@@ -391,6 +402,8 @@ impl RecordOptions {
             cpus: None,
             extra_events: Vec::new(),
             topdown: false,
+            fallback_to_clock: false,
+            cycles_fallback_reason: None,
         }
     }
 }

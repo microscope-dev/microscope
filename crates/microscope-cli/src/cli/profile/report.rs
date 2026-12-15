@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 
+use super::symbol_norm::{pair_normalized_diffs, paired_display_name};
 use anyhow::{Context as _, Result, bail, ensure};
 use microscope_engine::profiler::{
     CallTree, CodeBlock, Cost, Costs, DiffTree, Disassembly, Granularity, InstructionCost, Keys,
@@ -257,6 +258,7 @@ pub struct Options<'a> {
     pub metric: Option<Metric>,
     pub event: Option<u32>,
     pub base_event: Option<u32>,
+    pub normalize_symbols: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -412,14 +414,20 @@ pub fn write(
         base_scale.scale_tree(&mut base_tree);
         compared_tree((&keys, &tree), (&base_keys, &base_tree), options, unit, out)?;
     } else {
-        let mut rows = diff_costs((&keys, &costs), (&base_keys, &base_costs));
-        rows.retain(|cost| cost.own > 0 || cost.base_own > 0);
-        rows.sort_by_key(|cost| std::cmp::Reverse(cost.own.abs_diff(cost.base_own)));
+        let mut rows = pair_normalized_diffs(
+            diff_costs((&keys, &costs), (&base_keys, &base_costs)),
+            &keys,
+            &base_keys,
+            options.normalize_symbols,
+        );
+        rows.retain(|row| row.cost.own > 0 || row.cost.base_own > 0);
+        rows.sort_by_key(|row| std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)));
         writeln!(out, "Own cost (after - before):")?;
-        let rows = rows.iter().take(options.limit).map(|cost| {
+        let rows = rows.iter().take(options.limit).map(|row| {
+            let label = display_diff_row(&keys, &base_keys, row);
             (
-                comparison(cost.base_own, cost.own, unit).to_vec(),
-                on_side(&keys, &base_keys, cost.side).exact_name(cost.key),
+                comparison(row.cost.base_own, row.cost.own, unit).to_vec(),
+                label,
             )
         });
         table(&COMPARISON, "function", rows, out)?;
@@ -1014,12 +1022,18 @@ fn relations(
     if costs.rows.is_empty() && base.is_none_or(|(_, costs)| costs.rows.is_empty()) {
         writeln!(out, "  (none)")?;
     } else if let Some((base_keys, before)) = base {
-        let mut rows = diff_costs((keys, costs), (base_keys, before));
-        rows.sort_by_key(|cost| std::cmp::Reverse(cost.own.abs_diff(cost.base_own)));
-        let rows = rows.iter().take(options.limit).map(|cost| {
+        let mut rows = pair_normalized_diffs(
+            diff_costs((keys, costs), (base_keys, before)),
+            keys,
+            base_keys,
+            options.normalize_symbols,
+        );
+        rows.sort_by_key(|row| std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)));
+        let rows = rows.iter().take(options.limit).map(|row| {
+            let label = display_diff_row(keys, base_keys, row);
             (
-                comparison(cost.base_own, cost.own, unit).to_vec(),
-                on_side(keys, base_keys, cost.side).exact_name(cost.key),
+                comparison(row.cost.base_own, row.cost.own, unit).to_vec(),
+                label,
             )
         });
         table(&COMPARISON, "function", rows, out)?;
@@ -1144,6 +1158,22 @@ const fn on_side<'a, 'b>(current: &'a Keys<'b>, base: &'a Keys<'b>, side: Side) 
     }
 }
 
+fn display_diff_row(
+    keys: &Keys<'_>,
+    base_keys: &Keys<'_>,
+    row: &super::symbol_norm::PairedDiffCost,
+) -> String {
+    let display = on_side(keys, base_keys, row.cost.side).exact_name(row.cost.key);
+    let Some(base_key) = row.matched_base_key else {
+        return display;
+    };
+    paired_display_name(
+        &display,
+        &keys.name(row.cost.key),
+        &base_keys.name(base_key),
+    )
+}
+
 #[expect(
     clippy::cast_precision_loss,
     reason = "percentages are display thresholds"
@@ -1232,7 +1262,60 @@ fn blocks_match_code(before: &CodeBlock, after: &CodeBlock) -> bool {
 }
 
 fn block_own(block: &CodeBlock) -> u64 {
-    block.instructions.iter().map(|i| i.own).sum()
+    block
+        .instructions
+        .iter()
+        .fold(0u64, |acc, i| acc.saturating_add(i.own))
+}
+
+fn block_total(block: &CodeBlock) -> u64 {
+    let total = block
+        .instructions
+        .iter()
+        .fold(0u64, |acc, i| acc.saturating_add(i.total));
+    if total > 0 { total } else { block_own(block) }
+}
+
+const COLLAPSE_BLOCK_THRESHOLD: usize = 100;
+const COLLAPSE_MIN_RUN: usize = 10;
+const COLLAPSE_CONTEXT: usize = 5;
+
+/// Computes which instruction positions to display when collapsing long
+/// contiguous stretches (`> 10`) of zero-sample instructions inside large
+/// blocks (`> 100` instructions), preserving `±5` instructions of context
+/// around every sampled instruction.
+fn visible_instruction_mask(sampled: &[bool], collapse_cold: bool) -> Vec<bool> {
+    let len = sampled.len();
+    if !collapse_cold || len <= COLLAPSE_BLOCK_THRESHOLD || !sampled.iter().any(|&s| s) {
+        return vec![true; len];
+    }
+    let mut keep = vec![false; len];
+    for (pos, &is_sampled) in sampled.iter().enumerate() {
+        if is_sampled {
+            let lo = pos.saturating_sub(COLLAPSE_CONTEXT);
+            let hi = (pos + COLLAPSE_CONTEXT).min(len - 1);
+            if let Some(slice) = keep.get_mut(lo..=hi) {
+                slice.fill(true);
+            }
+        }
+    }
+    let mut idx = 0;
+    while idx < len {
+        if keep.get(idx).copied().unwrap_or(true) {
+            idx += 1;
+            continue;
+        }
+        let start = idx;
+        while idx < len && !keep.get(idx).copied().unwrap_or(true) {
+            idx += 1;
+        }
+        if idx - start <= COLLAPSE_MIN_RUN
+            && let Some(slice) = keep.get_mut(start..idx)
+        {
+            slice.fill(true);
+        }
+    }
+    keep
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -1243,6 +1326,8 @@ pub struct DisassemblyOptions<'a> {
     pub exact_ip_samples: Option<&'a str>,
     pub stall_weighted: bool,
     pub base_stall_weighted: bool,
+    pub limit: Option<usize>,
+    pub min_percent: f64,
 }
 
 fn precision_label(
@@ -1343,6 +1428,11 @@ pub fn write_disassembly(
     options: DisassemblyOptions<'_>,
     out: &mut impl Write,
 ) -> Result<()> {
+    ensure!(
+        options.min_percent.is_finite() && (0.0..=100.0).contains(&options.min_percent),
+        "--min-percent must be between 0 and 100"
+    );
+    let collapse_cold = options.min_percent > 0.0;
     writeln!(out, "Module: {}", current.module)?;
     if let Some(outer) = &current.inlined_into {
         writeln!(out, "Symbol: {name} (inlined into {outer})")?;
@@ -1427,9 +1517,9 @@ pub fn write_disassembly(
             && current.blocks.len() == 1
             && base.blocks.len() == 1;
         let mut seen = std::collections::BTreeSet::new();
+        let mut entries: Vec<(Option<&CodeBlock>, Option<&CodeBlock>)> = Vec::new();
 
         for block in &current.blocks {
-            let after_own = block_own(block);
             let matched_base = base_blocks
                 .get(block.symbol.as_str())
                 .copied()
@@ -1437,59 +1527,140 @@ pub fn write_disassembly(
                 .or_else(|| renamed_single_pair.then(|| base.blocks.first()).flatten());
             if let Some(base_block) = matched_base {
                 seen.insert(base_block.symbol.as_str());
-                let before_own = block_own(base_block);
-                let header_symbol = if base_block.symbol == block.symbol {
-                    block.symbol.clone()
-                } else {
-                    format!("{} \u{2192} {}", base_block.symbol, block.symbol)
-                };
-                if blocks_match_code(base_block, block) {
+                entries.push((Some(base_block), Some(block)));
+            } else {
+                seen.insert(block.symbol.as_str());
+                entries.push((None, Some(block)));
+            }
+        }
+        for base_block in &base.blocks {
+            if !seen.contains(base_block.symbol.as_str()) {
+                entries.push((Some(base_block), None));
+            }
+        }
+
+        entries.sort_by_key(|&(before, after)| {
+            let before_w = before.map_or(0, block_total);
+            let after_w = after.map_or(0, block_total);
+            let before_own = before.map_or(0, block_own);
+            let after_own = after.map_or(0, block_own);
+            let start = after.or(before).map_or(u64::MAX, |b| b.start_address);
+            (
+                std::cmp::Reverse(after_w.max(before_w)),
+                std::cmp::Reverse(after_own.abs_diff(before_own)),
+                start,
+            )
+        });
+
+        let after_sym_total = current
+            .blocks
+            .iter()
+            .fold(0u64, |acc, b| acc.saturating_add(block_total(b)));
+        let before_sym_total = base
+            .blocks
+            .iter()
+            .fold(0u64, |acc, b| acc.saturating_add(block_total(b)));
+        let total_entries = entries.len();
+        let mut kept: Vec<(Option<&CodeBlock>, Option<&CodeBlock>)> = Vec::new();
+        let mut hidden_by_percent = 0usize;
+        for (idx, entry) in entries.into_iter().enumerate() {
+            let (before, after) = entry;
+            let share = percent(after.map_or(0, block_total), after_sym_total)
+                .max(percent(before.map_or(0, block_total), before_sym_total));
+            if options.min_percent > 0.0 && idx > 0 && share < options.min_percent {
+                hidden_by_percent += 1;
+            } else {
+                kept.push(entry);
+            }
+        }
+        if let Some(limit) = options.limit
+            && kept.len() > limit
+        {
+            kept.truncate(limit);
+        }
+        let hidden = total_entries.saturating_sub(kept.len());
+
+        for (matched_base, block_opt) in kept {
+            match (matched_base, block_opt) {
+                (Some(base_block), Some(block)) => {
+                    let after_own = block_own(block);
+                    let before_own = block_own(base_block);
+                    let header_symbol = if base_block.symbol == block.symbol {
+                        block.symbol.clone()
+                    } else {
+                        format!("{} \u{2192} {}", base_block.symbol, block.symbol)
+                    };
+                    if blocks_match_code(base_block, block) {
+                        writeln!(
+                            out,
+                            "\n<{header_symbol}>: {} \u{2192} {} ({})",
+                            weight(before_own.into(), unit, false),
+                            weight(after_own.into(), unit, false),
+                            relative(before_own, after_own),
+                        )?;
+                        let costs_by_offset: BTreeMap<u64, (u64, u64)> = base_block
+                            .instructions
+                            .iter()
+                            .map(|instruction| {
+                                (
+                                    instruction.address.saturating_sub(base_block.start_address),
+                                    (instruction.own, instruction.total),
+                                )
+                            })
+                            .collect();
+                        write_disassembly_block(
+                            name,
+                            current.inlined_into.is_some(),
+                            block,
+                            current.weight,
+                            Some(BaseDisassembly {
+                                costs_by_offset: &costs_by_offset,
+                                unit,
+                            }),
+                            None,
+                            collapse_cold,
+                            out,
+                        )?;
+                    } else {
+                        writeln!(
+                            out,
+                            "\n<{header_symbol}>: {} \u{2192} {} ({}) [machine code changed]",
+                            weight(before_own.into(), unit, false),
+                            weight(after_own.into(), unit, false),
+                            relative(before_own, after_own),
+                        )?;
+                        writeln!(out, "\nBefore ({}):", base.module)?;
+                        write_disassembly_block(
+                            base_filter_name,
+                            base.inlined_into.is_some(),
+                            base_block,
+                            base.weight,
+                            None,
+                            Some(unit),
+                            collapse_cold,
+                            out,
+                        )?;
+                        writeln!(out, "\nAfter ({}):", current.module)?;
+                        write_disassembly_block(
+                            name,
+                            current.inlined_into.is_some(),
+                            block,
+                            current.weight,
+                            None,
+                            Some(unit),
+                            collapse_cold,
+                            out,
+                        )?;
+                    }
+                }
+                (None, Some(block)) => {
+                    let after_own = block_own(block);
                     writeln!(
                         out,
-                        "\n<{header_symbol}>: {} \u{2192} {} ({})",
-                        weight(before_own.into(), unit, false),
+                        "\n<{}>: {} \u{2192} {} (new)",
+                        block.symbol,
+                        weight(0, unit, false),
                         weight(after_own.into(), unit, false),
-                        relative(before_own, after_own),
-                    )?;
-                    let costs_by_offset: BTreeMap<u64, (u64, u64)> = base_block
-                        .instructions
-                        .iter()
-                        .map(|instruction| {
-                            (
-                                instruction.address.saturating_sub(base_block.start_address),
-                                (instruction.own, instruction.total),
-                            )
-                        })
-                        .collect();
-                    write_disassembly_block(
-                        name,
-                        current.inlined_into.is_some(),
-                        block,
-                        current.weight,
-                        Some(BaseDisassembly {
-                            costs_by_offset: &costs_by_offset,
-                            unit,
-                        }),
-                        None,
-                        out,
-                    )?;
-                } else {
-                    writeln!(
-                        out,
-                        "\n<{header_symbol}>: {} \u{2192} {} ({}) [machine code changed]",
-                        weight(before_own.into(), unit, false),
-                        weight(after_own.into(), unit, false),
-                        relative(before_own, after_own),
-                    )?;
-                    writeln!(out, "\nBefore ({}):", base.module)?;
-                    write_disassembly_block(
-                        base_filter_name,
-                        base.inlined_into.is_some(),
-                        base_block,
-                        base.weight,
-                        None,
-                        Some(unit),
-                        out,
                     )?;
                     writeln!(out, "\nAfter ({}):", current.module)?;
                     write_disassembly_block(
@@ -1499,56 +1670,68 @@ pub fn write_disassembly(
                         current.weight,
                         None,
                         Some(unit),
+                        collapse_cold,
                         out,
                     )?;
                 }
-            } else {
-                seen.insert(block.symbol.as_str());
-                writeln!(
-                    out,
-                    "\n<{}>: {} \u{2192} {} (new)",
-                    block.symbol,
-                    weight(0, unit, false),
-                    weight(after_own.into(), unit, false),
-                )?;
-                writeln!(out, "\nAfter ({}):", current.module)?;
-                write_disassembly_block(
-                    name,
-                    current.inlined_into.is_some(),
-                    block,
-                    current.weight,
-                    None,
-                    Some(unit),
-                    out,
-                )?;
+                (Some(base_block), None) => {
+                    let before_own = block_own(base_block);
+                    writeln!(
+                        out,
+                        "\n<{}>: {} \u{2192} {} (gone)",
+                        base_block.symbol,
+                        weight(before_own.into(), unit, false),
+                        weight(0, unit, false),
+                    )?;
+                    writeln!(out, "\nBefore ({}):", base.module)?;
+                    write_disassembly_block(
+                        base_filter_name,
+                        base.inlined_into.is_some(),
+                        base_block,
+                        base.weight,
+                        None,
+                        Some(unit),
+                        collapse_cold,
+                        out,
+                    )?;
+                }
+                (None, None) => {}
             }
         }
-
-        for base_block in &base.blocks {
-            if seen.contains(base_block.symbol.as_str()) {
-                continue;
-            }
-            let before_own = block_own(base_block);
-            writeln!(
-                out,
-                "\n<{}>: {} \u{2192} {} (gone)",
-                base_block.symbol,
-                weight(before_own.into(), unit, false),
-                weight(0, unit, false),
-            )?;
-            writeln!(out, "\nBefore ({}):", base.module)?;
-            write_disassembly_block(
-                base_filter_name,
-                base.inlined_into.is_some(),
-                base_block,
-                base.weight,
-                None,
-                Some(unit),
-                out,
-            )?;
-        }
+        write_hidden_blocks_footer(hidden, hidden_by_percent, total_entries, out)?;
     } else {
-        for block in &current.blocks {
+        let mut ordered: Vec<&CodeBlock> = current.blocks.iter().collect();
+        ordered.sort_by_key(|block| {
+            (
+                std::cmp::Reverse(block_total(block)),
+                std::cmp::Reverse(block_own(block)),
+                block.start_address,
+            )
+        });
+        let symbol_weight = ordered
+            .iter()
+            .fold(0u64, |acc, b| acc.saturating_add(block_total(b)));
+        let total_blocks = ordered.len();
+        let mut kept: Vec<&CodeBlock> = Vec::new();
+        let mut hidden_by_percent = 0usize;
+        for (idx, block) in ordered.into_iter().enumerate() {
+            if options.min_percent > 0.0
+                && idx > 0
+                && percent(block_total(block), symbol_weight) < options.min_percent
+            {
+                hidden_by_percent += 1;
+            } else {
+                kept.push(block);
+            }
+        }
+        if let Some(limit) = options.limit
+            && kept.len() > limit
+        {
+            kept.truncate(limit);
+        }
+        let hidden = total_blocks.saturating_sub(kept.len());
+
+        for block in kept {
             writeln!(out, "\n<{}>:", block.symbol)?;
             write_disassembly_block(
                 name,
@@ -1557,9 +1740,11 @@ pub fn write_disassembly(
                 current.weight,
                 None,
                 None,
+                collapse_cold,
                 out,
             )?;
         }
+        write_hidden_blocks_footer(hidden, hidden_by_percent, total_blocks, out)?;
     }
 
     if !current.unplaced.is_empty() {
@@ -1572,6 +1757,34 @@ pub fn write_disassembly(
     Ok(())
 }
 
+fn write_hidden_blocks_footer(
+    hidden: usize,
+    hidden_by_percent: usize,
+    total_blocks: usize,
+    out: &mut impl Write,
+) -> Result<()> {
+    if hidden == 0 {
+        return Ok(());
+    }
+    let noun = if hidden == 1 { "block" } else { "blocks" };
+    if hidden_by_percent > 0 {
+        writeln!(
+            out,
+            "\n\u{2026} ({hidden} colder {noun} hidden; pass --min-percent 0 to show all)"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "\n\u{2026} ({hidden} colder {noun} hidden; pass --limit {total_blocks} to show all)"
+        )?;
+    }
+    Ok(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "renders single or diff instruction block with optional cold-run collapsing"
+)]
 fn write_disassembly_block(
     name: &str,
     inlined: bool,
@@ -1579,6 +1792,7 @@ fn write_disassembly_block(
     total_weight: u64,
     base: Option<BaseDisassembly<'_>>,
     absolute_unit: Option<&str>,
+    collapse_cold: bool,
     out: &mut impl Write,
 ) -> Result<()> {
     if base.is_some() {
@@ -1607,14 +1821,48 @@ fn write_disassembly_block(
             .iter()
             .any(|instruction| instruction.lines.iter().any(|line| line.function == name));
 
+    let visible: Vec<usize> = block
+        .instructions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, instruction)| {
+            (!filter_inlined || instruction.lines.iter().any(|line| line.function == name))
+                .then_some(index)
+        })
+        .collect();
+    let sampled: Vec<bool> = visible
+        .iter()
+        .map(|&index| {
+            let Some(instruction) = block.instructions.get(index) else {
+                return false;
+            };
+            if instruction.own > 0 || instruction.total > 0 {
+                return true;
+            }
+            base.is_some_and(|b| {
+                let rel = instruction.address.saturating_sub(block.start_address);
+                b.costs_by_offset
+                    .get(&rel)
+                    .is_some_and(|&(bo, bt)| bo > 0 || bt > 0)
+            })
+        })
+        .collect();
+    let keep = visible_instruction_mask(&sampled, collapse_cold);
+
     let mut last_line: Option<(&str, u32, &str)> = None;
     let mut prev_shown: Option<usize> = None;
+    let mut skipped_cold = 0usize;
 
-    for (index, instruction) in block.instructions.iter().enumerate() {
-        if filter_inlined && !instruction.lines.iter().any(|line| line.function == name) {
+    for (&index, &shown) in visible.iter().zip(&keep) {
+        if !shown {
+            skipped_cold += 1;
             continue;
         }
-        if let Some(prev) = prev_shown
+        if skipped_cold > 0 {
+            writeln!(out, "  ... ({skipped_cold} instructions, 0%) ...")?;
+            skipped_cold = 0;
+            last_line = None;
+        } else if let Some(prev) = prev_shown
             && index > prev + 1
         {
             writeln!(out, "  ...")?;
@@ -1622,6 +1870,9 @@ fn write_disassembly_block(
         }
         prev_shown = Some(index);
 
+        let Some(instruction) = block.instructions.get(index) else {
+            continue;
+        };
         write_source_header(instruction, &block.symbol, &mut last_line, out)?;
         write_instruction_line(
             instruction,
@@ -1631,6 +1882,9 @@ fn write_disassembly_block(
             absolute_unit,
             out,
         )?;
+    }
+    if skipped_cold > 0 {
+        writeln!(out, "  ... ({skipped_cold} instructions, 0%) ...")?;
     }
 
     if let Some(stopped) = &block.stopped {

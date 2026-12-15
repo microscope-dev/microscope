@@ -4,7 +4,7 @@ mod lease;
 mod precision;
 pub mod sys;
 
-pub use precision::{PreciseLevel, SamplingPrecision};
+pub use precision::{PreciseLevel, SamplingPrecision, is_hardware_fallback_error};
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
@@ -39,7 +39,7 @@ pub enum Source {
     Mappings,
 }
 
-/// `TopDown` Level-1 pipeline breakdown percentages.
+/// `TopDown` Level-1 (and optional Level-2) pipeline breakdown percentages.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TopDown {
     pub retiring: f64,
@@ -47,6 +47,8 @@ pub struct TopDown {
     pub frontend_bound: f64,
     pub backend_bound: f64,
     pub smt_contention: Option<f64>,
+    pub backend_memory_bound: Option<f64>,
+    pub backend_cpu_bound: Option<f64>,
 }
 
 /// Snapshot of opportunistic hardware PMU counters collected alongside a recording.
@@ -72,6 +74,8 @@ enum TopDownBackend {
         frontend_stalls: Vec<OwnedFd>,
         backend_stalls: Vec<OwnedFd>,
         smt_stalls: Vec<OwnedFd>,
+        not_complete: Vec<OwnedFd>,
+        load_not_complete: Vec<OwnedFd>,
     },
     IntelTma {
         slots: Vec<OwnedFd>,
@@ -79,6 +83,7 @@ enum TopDownBackend {
         bad_spec: Vec<OwnedFd>,
         frontend: Vec<OwnedFd>,
         backend: Vec<OwnedFd>,
+        mem_bound: Vec<OwnedFd>,
     },
 }
 
@@ -197,6 +202,8 @@ impl PmuCounters {
                 frontend_stalls,
                 backend_stalls,
                 smt_stalls,
+                not_complete,
+                load_not_complete,
                 ..
             }) => {
                 for fd in cycles
@@ -206,6 +213,8 @@ impl PmuCounters {
                     .chain(frontend_stalls)
                     .chain(backend_stalls)
                     .chain(smt_stalls)
+                    .chain(not_complete)
+                    .chain(load_not_complete)
                 {
                     let _ = sys::enable(fd, false);
                 }
@@ -216,6 +225,7 @@ impl PmuCounters {
                 bad_spec,
                 frontend,
                 backend,
+                mem_bound,
             }) => {
                 for fd in slots
                     .iter()
@@ -223,6 +233,7 @@ impl PmuCounters {
                     .chain(bad_spec)
                     .chain(frontend)
                     .chain(backend)
+                    .chain(mem_bound)
                 {
                     let _ = sys::enable(fd, false);
                 }
@@ -232,100 +243,154 @@ impl PmuCounters {
     }
 
     #[must_use]
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "TopDown L1 percentages need no more precision than f64's"
-    )]
     pub fn read(&self) -> PmuCounts {
-        let sum = |fds: &[OwnedFd]| -> Option<u64> {
-            if fds.is_empty() {
-                return None;
-            }
-            let mut total = 0_u64;
-            let mut any = false;
-            for fd in fds {
-                if let Ok(value) = sys::read_counter(fd) {
-                    total = total.saturating_add(value);
-                    any = true;
-                }
-            }
-            any.then_some(total)
-        };
-        let cycles = sum(&self.cycles);
-        let topdown = match &self.topdown {
-            Some(TopDownBackend::AmdZen {
-                dispatch_width,
-                cycles: td_cycles,
-                ret_ops,
-                disp_ops,
-                frontend_stalls,
-                backend_stalls,
-                smt_stalls,
-            }) => {
-                let total_slots = sum(td_cycles)
-                    .or(cycles)
-                    .map(|c| c.saturating_mul(*dispatch_width))
-                    .filter(|&s| s > 0);
-                match (
-                    total_slots,
-                    sum(ret_ops),
-                    sum(disp_ops),
-                    sum(frontend_stalls),
-                    sum(backend_stalls),
-                ) {
-                    (Some(slots), Some(ret), Some(disp), Some(fe), Some(be)) => {
-                        let denom = slots as f64;
-                        let smt = sum(smt_stalls).map(|s| (s as f64 * 100.0 / denom).max(0.0));
-                        Some(TopDown {
-                            retiring: (ret as f64 * 100.0 / denom).max(0.0),
-                            bad_speculation: (disp.saturating_sub(ret) as f64 * 100.0 / denom)
-                                .max(0.0),
-                            frontend_bound: (fe as f64 * 100.0 / denom).max(0.0),
-                            backend_bound: (be as f64 * 100.0 / denom).max(0.0),
-                            smt_contention: smt,
-                        })
-                    }
-                    _ => None,
-                }
-            }
-            Some(TopDownBackend::IntelTma {
-                slots,
-                retiring,
-                bad_spec,
-                frontend,
-                backend,
-            }) => match (
-                sum(slots).filter(|&s| s > 0),
-                sum(retiring),
-                sum(bad_spec),
-                sum(frontend),
-                sum(backend),
-            ) {
-                (Some(slots), Some(ret), Some(bad), Some(fe), Some(be)) => {
-                    let denom = slots as f64;
-                    Some(TopDown {
-                        retiring: (ret as f64 * 100.0 / denom).max(0.0),
-                        bad_speculation: (bad as f64 * 100.0 / denom).max(0.0),
-                        frontend_bound: (fe as f64 * 100.0 / denom).max(0.0),
-                        backend_bound: (be as f64 * 100.0 / denom).max(0.0),
-                        smt_contention: None,
-                    })
-                }
-                _ => None,
-            },
-            None => None,
-        };
+        let cycles = sum_counters(&self.cycles);
+        let topdown = self
+            .topdown
+            .as_ref()
+            .and_then(|backend| read_topdown(backend, cycles));
         PmuCounts {
             cycles,
-            instructions: sum(&self.instructions),
-            branches: sum(&self.branches),
-            branch_misses: sum(&self.branch_misses),
-            cache_references: sum(&self.cache_references),
-            cache_misses: sum(&self.cache_misses),
+            instructions: sum_counters(&self.instructions),
+            branches: sum_counters(&self.branches),
+            branch_misses: sum_counters(&self.branch_misses),
+            cache_references: sum_counters(&self.cache_references),
+            cache_misses: sum_counters(&self.cache_misses),
             topdown,
             topdown_note: self.topdown_note.clone(),
         }
     }
+}
+
+fn sum_counters(fds: &[OwnedFd]) -> Option<u64> {
+    if fds.is_empty() {
+        return None;
+    }
+    let mut total = 0_u64;
+    let mut any = false;
+    for fd in fds {
+        if let Ok(value) = sys::read_counter(fd) {
+            total = total.saturating_add(value);
+            any = true;
+        }
+    }
+    any.then_some(total)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "TopDown L1/L2 percentages need no more precision than f64's"
+)]
+fn read_topdown(backend: &TopDownBackend, fallback_cycles: Option<u64>) -> Option<TopDown> {
+    match backend {
+        TopDownBackend::AmdZen {
+            dispatch_width,
+            cycles: td_cycles,
+            ret_ops,
+            disp_ops,
+            frontend_stalls,
+            backend_stalls,
+            smt_stalls,
+            not_complete,
+            load_not_complete,
+        } => {
+            let slots = sum_counters(td_cycles)
+                .or(fallback_cycles)
+                .map(|c| c.saturating_mul(*dispatch_width))
+                .filter(|&s| s > 0)?;
+            let (ret, disp, fe, be) = (
+                sum_counters(ret_ops)?,
+                sum_counters(disp_ops)?,
+                sum_counters(frontend_stalls)?,
+                sum_counters(backend_stalls)?,
+            );
+            let denom = slots as f64;
+            let smt = sum_counters(smt_stalls).map(|s| (s as f64 * 100.0 / denom).max(0.0));
+            let backend_bound = (be as f64 * 100.0 / denom).max(0.0);
+            let (backend_memory_bound, backend_cpu_bound) = compute_amd_backend_l2(
+                backend_bound,
+                sum_counters(load_not_complete),
+                sum_counters(not_complete),
+            );
+            Some(TopDown {
+                retiring: (ret as f64 * 100.0 / denom).max(0.0),
+                bad_speculation: (disp.saturating_sub(ret) as f64 * 100.0 / denom).max(0.0),
+                frontend_bound: (fe as f64 * 100.0 / denom).max(0.0),
+                backend_bound,
+                smt_contention: smt,
+                backend_memory_bound,
+                backend_cpu_bound,
+            })
+        }
+        TopDownBackend::IntelTma {
+            slots,
+            retiring,
+            bad_spec,
+            frontend,
+            backend,
+            mem_bound,
+        } => {
+            let slots = sum_counters(slots).filter(|&s| s > 0)?;
+            let (ret, bad, fe, be) = (
+                sum_counters(retiring)?,
+                sum_counters(bad_spec)?,
+                sum_counters(frontend)?,
+                sum_counters(backend)?,
+            );
+            let denom = slots as f64;
+            let backend_bound = (be as f64 * 100.0 / denom).max(0.0);
+            let (backend_memory_bound, backend_cpu_bound) =
+                compute_intel_backend_l2(backend_bound, sum_counters(mem_bound), slots);
+            Some(TopDown {
+                retiring: (ret as f64 * 100.0 / denom).max(0.0),
+                bad_speculation: (bad as f64 * 100.0 / denom).max(0.0),
+                frontend_bound: (fe as f64 * 100.0 / denom).max(0.0),
+                backend_bound,
+                smt_contention: None,
+                backend_memory_bound,
+                backend_cpu_bound,
+            })
+        }
+    }
+}
+
+/// Computes AMD Zen 4/5 `PipelineL2` Backend Memory vs. Core Bound split from
+/// `ex_no_retire.load_not_complete` / `ex_no_retire.not_complete`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "TopDown L2 percentages need no more precision than f64's"
+)]
+fn compute_amd_backend_l2(
+    backend_bound: f64,
+    load_not_complete: Option<u64>,
+    not_complete: Option<u64>,
+) -> (Option<f64>, Option<f64>) {
+    let (Some(load), Some(total)) = (load_not_complete, not_complete.filter(|&n| n > 0)) else {
+        return (None, None);
+    };
+    let ratio = (load as f64 / total as f64).clamp(0.0, 1.0);
+    let mem = (backend_bound * ratio).max(0.0);
+    let core = (backend_bound * (1.0 - ratio)).max(0.0);
+    (Some(mem), Some(core))
+}
+
+/// Computes Intel TMA Level-2 Backend Memory vs. Core Bound split from
+/// `topdown-mem-bound` / `slots`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "TopDown L2 percentages need no more precision than f64's"
+)]
+fn compute_intel_backend_l2(
+    backend_bound: f64,
+    mem_bound: Option<u64>,
+    slots: u64,
+) -> (Option<f64>, Option<f64>) {
+    let Some(mem) = mem_bound.filter(|_| slots > 0) else {
+        return (None, None);
+    };
+    let mem_pct = (mem as f64 * 100.0 / slots as f64).clamp(0.0, backend_bound.max(0.0));
+    let core_pct = (backend_bound - mem_pct).max(0.0);
+    (Some(mem_pct), Some(core_pct))
 }
 
 fn cpu_vendor_family_model() -> Option<(String, u32, u32)> {
@@ -391,15 +456,19 @@ fn open_topdown_for_tids(
         );
     };
     if vendor == "AuthenticAMD" {
-        // AMD PPR Family 19h (Zen 4) / Family 1Ah (Zen 5) PipelineL1 raw encodings.
-        // Group {cycles (leader), ex_ret_ops, de_src_op_disp.all, frontend_stalls,
+        // AMD PPR Family 19h (Zen 4) / Family 1Ah (Zen 5) PipelineL1 & L2 raw encodings.
+        // Group 1: {cycles (leader), ex_ret_ops, de_src_op_disp.all, frontend_stalls,
         // backend_stalls} fits in 5 of 6 general PMCs so all four L1 components
         // come from the exact same scheduled time window.
+        // Group 2: {ex_no_retire.not_complete (leader), ex_no_retire.load_not_complete}
+        // shares a 2-counter group so the Memory/Core ratio is multiplexing-invariant.
         const EX_RET_OPS: u64 = 0x00c1;
         const DE_SRC_OP_DISP_ALL: u64 = 0x07aa;
         const DE_NO_DISP_FRONTEND: u64 = (1_u64 << 32) | 0x01a0;
         const DE_NO_DISP_BACKEND: u64 = (1_u64 << 32) | 0x1ea0;
         const DE_NO_DISP_SMT: u64 = (1_u64 << 32) | 0x60a0;
+        const EX_NO_RETIRE_NOT_COMPLETE: u64 = 0x02d6;
+        const EX_NO_RETIRE_LOAD_NOT_COMPLETE: u64 = 0xa2d6;
 
         let dispatch_width = match family {
             26 => 8,                                               // AMD Zen 5 (Family 1Ah)
@@ -417,6 +486,8 @@ fn open_topdown_for_tids(
         let mut frontend_stalls = Vec::new();
         let mut backend_stalls = Vec::new();
         let mut smt_stalls = Vec::new();
+        let mut not_complete = Vec::new();
+        let mut load_not_complete = Vec::new();
         for &tid in tids {
             let Ok(leader) = sys::open_counter_in_group(
                 tid,
@@ -477,6 +548,24 @@ fn open_topdown_for_tids(
                 ) {
                     smt_stalls.push(s);
                 }
+                if let Ok(nc) = sys::open_counter_in_group(
+                    tid,
+                    sys::TYPE_RAW,
+                    EX_NO_RETIRE_NOT_COMPLETE,
+                    -1,
+                    enable_on_exec,
+                    exclude_kernel,
+                ) && let Ok(lnc) = sys::open_counter_in_group(
+                    tid,
+                    sys::TYPE_RAW,
+                    EX_NO_RETIRE_LOAD_NOT_COMPLETE,
+                    nc.as_raw_fd(),
+                    false,
+                    exclude_kernel,
+                ) {
+                    not_complete.push(nc);
+                    load_not_complete.push(lnc);
+                }
             }
         }
         if cycles.is_empty() {
@@ -492,6 +581,8 @@ fn open_topdown_for_tids(
             frontend_stalls,
             backend_stalls,
             smt_stalls,
+            not_complete,
+            load_not_complete,
         });
     }
 
@@ -518,11 +609,13 @@ fn open_topdown_for_tids(
             ) else {
                 continue;
             };
+            let mem_cfg = parse_intel_sysfs_pmu_config(pmu, "topdown-mem-bound");
             let mut slots = Vec::new();
             let mut retiring = Vec::new();
             let mut bad_spec = Vec::new();
             let mut frontend = Vec::new();
             let mut backend = Vec::new();
+            let mut mem_bound = Vec::new();
             for &tid in tids {
                 let Ok(leader) = sys::open_counter_in_group(
                     tid,
@@ -541,6 +634,12 @@ fn open_topdown_for_tids(
                     sys::open_counter_in_group(tid, kind, fe_cfg, gfd, false, exclude_kernel),
                     sys::open_counter_in_group(tid, kind, be_cfg, gfd, false, exclude_kernel),
                 ) {
+                    if let Some(mcfg) = mem_cfg
+                        && let Ok(m) =
+                            sys::open_counter_in_group(tid, kind, mcfg, gfd, false, exclude_kernel)
+                    {
+                        mem_bound.push(m);
+                    }
                     slots.push(leader);
                     retiring.push(r);
                     bad_spec.push(b);
@@ -549,12 +648,16 @@ fn open_topdown_for_tids(
                 }
             }
             if !slots.is_empty() {
+                if mem_bound.len() != slots.len() {
+                    mem_bound.clear();
+                }
                 return Ok(TopDownBackend::IntelTma {
                     slots,
                     retiring,
                     bad_spec,
                     frontend,
                     backend,
+                    mem_bound,
                 });
             }
         }
@@ -1938,6 +2041,39 @@ fn into_rings_with_precision(
     Err(OpenError::Event {
         cpu: cpus.first().copied().unwrap_or(0),
         error: std::io::Error::from_raw_os_error(libc::EOPNOTSUPP),
+    })
+}
+
+/// Probes whether hardware `cycles` sampling (IBS / PEBS / imprecise PMU) can
+/// be opened by this process on `first_cpu` (or the first allowed CPU).
+pub fn probe_hardware_cycles(
+    kernel: bool,
+    first_cpu: Option<u32>,
+) -> std::io::Result<SamplingPrecision> {
+    let cpu = first_cpu
+        .or_else(|| {
+            affinity_cpus(std::process::id())
+                .ok()
+                .and_then(|cpus| cpus.first().copied())
+        })
+        .and_then(|c| i32::try_from(c).ok())
+        .unwrap_or(-1);
+    let probe_options = EventOptions {
+        source: Source::Event {
+            kind: sys::TYPE_HARDWARE,
+            config: sys::COUNT_HW_CPU_CYCLES,
+            period: 999,
+            freq: true,
+        },
+        extra_sources: Vec::new(),
+        stack_bytes: 512,
+        kernel,
+        ring_pages: 4,
+        switches: false,
+    };
+    let base_attr = attr(&probe_options, sys::flag::DISABLED, false);
+    precision::probe_hardware_cycles_with(base_attr, precision::detect_ibs_op(), |candidate| {
+        sys::open(candidate, 0, cpu).map(|_| ())
     })
 }
 
@@ -3523,5 +3659,36 @@ mod tests {
         ] {
             assert!(CpuList::parse(bad).is_err(), "expected error for '{bad}'");
         }
+    }
+
+    #[test]
+    fn topdown_l2_splits_backend_bound_into_memory_and_core_for_amd_and_intel() {
+        let (mem, core) = compute_amd_backend_l2(64.0, Some(750), Some(1000));
+        assert!((mem.unwrap() - 48.0).abs() < 1e-9);
+        assert!((core.unwrap() - 16.0).abs() < 1e-9);
+
+        // Ratio > 1.0 clamps cleanly rather than yielding negative core bound.
+        let (mem_clamped, core_clamped) = compute_amd_backend_l2(50.0, Some(1200), Some(1000));
+        assert!((mem_clamped.unwrap() - 50.0).abs() < 1e-9);
+        assert!((core_clamped.unwrap() - 0.0).abs() < 1e-9);
+
+        // Missing or zero denominator yields None gracefully.
+        assert_eq!(
+            compute_amd_backend_l2(50.0, Some(10), Some(0)),
+            (None, None)
+        );
+        assert_eq!(compute_amd_backend_l2(50.0, None, Some(100)), (None, None));
+
+        let (imem, icore) = compute_intel_backend_l2(60.0, Some(450), 1000);
+        assert!((imem.unwrap() - 45.0).abs() < 1e-9);
+        assert!((icore.unwrap() - 15.0).abs() < 1e-9);
+
+        // Intel mem_bound slightly exceeding backend_bound clamps cleanly.
+        let (imem_c, icore_c) = compute_intel_backend_l2(40.0, Some(500), 1000);
+        assert!((imem_c.unwrap() - 40.0).abs() < 1e-9);
+        assert!((icore_c.unwrap() - 0.0).abs() < 1e-9);
+
+        assert_eq!(compute_intel_backend_l2(60.0, None, 1000), (None, None));
+        assert_eq!(compute_intel_backend_l2(60.0, Some(10), 0), (None, None));
     }
 }

@@ -625,6 +625,8 @@ fn decode<'data, R: object::ReadRef<'data>>(
         }
     }
 
+    blocks.sort_by_key(block_sort_key);
+
     Ok(Disassembly {
         weight: 0,
         module,
@@ -637,6 +639,22 @@ fn decode<'data, R: object::ReadRef<'data>>(
         inlined_into: None,
         stall_weighted: false,
     })
+}
+
+fn block_sort_key(block: &CodeBlock) -> (std::cmp::Reverse<u64>, std::cmp::Reverse<u64>, u64) {
+    let total = block
+        .instructions
+        .iter()
+        .fold(0u64, |acc, instr| acc.saturating_add(instr.total));
+    let own = block
+        .instructions
+        .iter()
+        .fold(0u64, |acc, instr| acc.saturating_add(instr.own));
+    (
+        std::cmp::Reverse(total),
+        std::cmp::Reverse(own),
+        block.start_address,
+    )
 }
 
 fn place_lines_file(
@@ -865,5 +883,54 @@ mod tests {
         let mut unchanged = BTreeMap::from([(0x2000, (50, 50))]);
         assert!(!apply_stall_weights(&mut unchanged, &BTreeMap::new()));
         assert_eq!(unchanged[&0x2000], (50, 50));
+    }
+
+    #[test]
+    fn decode_orders_blocks_hottest_first_instead_of_by_address() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../build/test-programs/profile-stacks-gcc-o0"
+        );
+        let (opened, len) =
+            crate::debug_info::elf_file::open_checked(Path::new(path)).expect("open fixture");
+        let cache = crate::debug_info::elf_file::read_cache(&opened, len);
+        let file = object::File::parse(&cache).expect("parse fixture");
+
+        let mut text_syms: Vec<(u64, String)> = file
+            .symbols()
+            .filter(|s| s.kind() == SymbolKind::Text && s.size() > 0)
+            .filter_map(|s| Some((s.address(), s.name().ok()?.to_owned())))
+            .collect();
+        text_syms.sort_by_key(|(addr, _)| *addr);
+        text_syms.dedup_by_key(|(addr, _)| *addr);
+        assert!(text_syms.len() >= 3, "need at least 3 text symbols");
+
+        let (low_addr, low_name) = &text_syms[0];
+        let (mid_addr, mid_name) = &text_syms[1];
+        let (high_addr, high_name) = &text_syms[2];
+
+        // Assign highest weight to highest address and lowest weight to lowest address.
+        let addresses = BTreeMap::from([
+            (*low_addr, (10, 10)),
+            (*mid_addr, (50, 100)),
+            (*high_addr, (200, 500)),
+        ]);
+        let decoded = decode(
+            &file,
+            &opened,
+            path.to_owned(),
+            addresses,
+            AssemblySyntax::Intel,
+        )
+        .expect("decode blocks");
+
+        let ordered_names: Vec<&str> = decoded.blocks.iter().map(|b| b.symbol.as_str()).collect();
+        let norm =
+            |raw: &str| crate::demangle::qualified_name(raw).unwrap_or_else(|| raw.to_owned());
+        assert_eq!(
+            ordered_names,
+            vec![norm(high_name), norm(mid_name), norm(low_name)],
+            "blocks must be sorted by descending weight, not ascending address"
+        );
     }
 }

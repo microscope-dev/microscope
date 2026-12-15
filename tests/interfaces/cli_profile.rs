@@ -485,22 +485,27 @@ fn report_lists_processes_and_selects_them() {
         assert!(report.contains("read_clock"), "{report}");
         line
     };
-    let seconds = |line: &str| -> f64 {
-        line["Selected: ".len()..]
-            .split(" s")
+    let selected_weight = |line: &str| -> f64 {
+        let rest = &line["Selected: ".len()..];
+        let raw = rest
+            .split(" cycles")
             .next()
-            .and_then(|seconds| seconds.parse().ok())
-            .unwrap_or_else(|| panic!("{line:?}"))
+            .filter(|part| part.len() < rest.len())
+            .or_else(|| rest.split(" s").next())
+            .unwrap_or(rest);
+        raw.replace(',', "")
+            .parse::<f64>()
+            .unwrap_or_else(|_| panic!("{line:?}"))
     };
 
     let by_pid = selected("--pid", &first.to_string());
-    let one = seconds(&by_pid);
-    let both = seconds(&selected("--command", "/profile-vdso 3000000"));
+    let one = selected_weight(&by_pid);
+    let both = selected_weight(&selected("--command", "/profile-vdso 3000000"));
     assert!(0.0 < one && one < both, "{one} of {both}");
     assert_eq!(selected("--tid", &first.to_string()), by_pid);
-    let other = seconds(&selected("--command", "profile-vdso 30000001"));
+    let other = selected_weight(&selected("--command", "profile-vdso 30000001"));
     assert!(
-        (one + other - both).abs() < 0.0015,
+        (one + other - both).abs() <= (both * 0.01).max(0.0015),
         "{one} + {other} of {both}"
     );
     assert_ne!(first, second);

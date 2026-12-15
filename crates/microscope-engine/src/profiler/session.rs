@@ -984,6 +984,9 @@ fn settings(
     if let Some(cpus) = &options.cpus {
         builder.setting("cpus", &cpus.to_string());
     }
+    if let Some(reason) = &options.cycles_fallback_reason {
+        builder.setting(super::pmu_keys::CYCLES_FALLBACK, reason);
+    }
 
     for (key, value) in [
         ("program", program.to_string_lossy().into_owned()),
@@ -1074,6 +1077,8 @@ pub enum RecordNote {
     SyscallsBesideSnapshots { why: String },
     /// Syscalls fell back to ptrace because `--allow-stopping` was enabled.
     SyscallsPtrace { why: String },
+    /// Opportunistic hardware `cycles` fell back to software `cpu-clock`.
+    CyclesFallback { why: String },
 }
 
 impl RecordNote {
@@ -1098,6 +1103,7 @@ impl std::fmt::Display for RecordNote {
                 f,
                 "system calls are traced with ptrace, which stops the program at each call: {why}"
             ),
+            Self::CyclesFallback { why } => f.write_str(why),
         }
     }
 }
@@ -1140,7 +1146,58 @@ impl RecordOptions {
             self.walk = Walk::Unable(why);
         }
 
+        let first_cpu = self
+            .cpus
+            .as_ref()
+            .and_then(|cpus| cpus.as_slice().first().copied());
+        if let Some(note) = self
+            .resolve_cycles_fallback_with(|kernel| perf::probe_hardware_cycles(kernel, first_cpu))
+        {
+            notes.push(note);
+        }
+
         Ok(notes)
+    }
+
+    pub(crate) fn resolve_cycles_fallback_with<F>(&mut self, probe: F) -> Option<RecordNote>
+    where
+        F: FnOnce(bool) -> std::io::Result<perf::SamplingPrecision>,
+    {
+        if !self.fallback_to_clock {
+            return None;
+        }
+        let SampleSource::Event {
+            event: super::ProfileEvent::Cycles,
+            rate,
+            ..
+        } = self.source
+        else {
+            return None;
+        };
+        match probe(self.kernel_stacks) {
+            Err(error) if perf::is_hardware_fallback_error(&error) => {
+                let detail = match error.raw_os_error() {
+                    Some(nix::libc::EACCES | nix::libc::EPERM) => {
+                        let paranoid =
+                            std::fs::read_to_string("/proc/sys/kernel/perf_event_paranoid")
+                                .map_or_else(|_| "unknown".to_owned(), |t| t.trim().to_owned());
+                        format!("{error}; perf_event_paranoid is {paranoid}")
+                    }
+                    _ => error.to_string(),
+                };
+                let why = format!(
+                    "hardware cycles unavailable ({detail}); fell back to cpu-clock (software-clock)"
+                );
+                self.source = SampleSource::Clock { rate };
+                self.fallback_to_clock = false;
+                self.cycles_fallback_reason = Some(why.clone());
+                Some(RecordNote::CyclesFallback { why })
+            }
+            Ok(_) | Err(_) => {
+                self.fallback_to_clock = false;
+                None
+            }
+        }
     }
 
     #[must_use]
@@ -2084,6 +2141,12 @@ fn record_pmu_counts(builder: &mut crate::capture::CaptureBuilder, counts: &perf
             pmu_keys::TOPDOWN_BACKEND_BOUND,
             &format!("{:.2}", td.backend_bound),
         );
+        if let Some(mem) = td.backend_memory_bound {
+            builder.setting(pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, &format!("{mem:.2}"));
+        }
+        if let Some(cpu) = td.backend_cpu_bound {
+            builder.setting(pmu_keys::TOPDOWN_BACKEND_CPU_BOUND, &format!("{cpu:.2}"));
+        }
         if let Some(smt) = td.smt_contention {
             builder.setting(pmu_keys::TOPDOWN_SMT_CONTENTION, &format!("{smt:.2}"));
         }
@@ -2527,6 +2590,96 @@ mod tests {
         assert!(
             late.is_some_and(|note| note.starts_with("a live read took")),
             "began late"
+        );
+    }
+
+    #[test]
+    fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
+        use super::super::{ProfileEvent, RecordNote, RecordOptions, SampleSource};
+        use super::perf::SamplingPrecision;
+
+        for errno in [
+            nix::libc::EACCES,
+            nix::libc::EPERM,
+            nix::libc::ENOENT,
+            nix::libc::EOPNOTSUPP,
+        ] {
+            let mut opts = RecordOptions {
+                source: SampleSource::Event {
+                    event: ProfileEvent::Cycles,
+                    period: None,
+                    rate: 999,
+                },
+                fallback_to_clock: true,
+                ..RecordOptions::default()
+            };
+            let note = opts
+                .resolve_cycles_fallback_with(|_| Err(std::io::Error::from_raw_os_error(errno)))
+                .expect("fallback note");
+            assert_eq!(opts.source, SampleSource::Clock { rate: 999 });
+            assert!(!opts.fallback_to_clock);
+            let reason = opts
+                .cycles_fallback_reason
+                .as_deref()
+                .expect("recorded fallback reason");
+            assert!(reason.contains("fell back to cpu-clock"), "{reason}");
+            assert_eq!(
+                note,
+                RecordNote::CyclesFallback {
+                    why: reason.to_owned()
+                }
+            );
+        }
+
+        // Succeeding probe keeps hardware cycles with no fallback reason.
+        let mut ok_opts = RecordOptions {
+            source: SampleSource::Event {
+                event: ProfileEvent::Cycles,
+                period: None,
+                rate: 999,
+            },
+            fallback_to_clock: true,
+            ..RecordOptions::default()
+        };
+        assert!(
+            ok_opts
+                .resolve_cycles_fallback_with(|_| Ok(SamplingPrecision::AmdIbs))
+                .is_none()
+        );
+        assert_eq!(
+            ok_opts.source,
+            SampleSource::Event {
+                event: ProfileEvent::Cycles,
+                period: None,
+                rate: 999,
+            }
+        );
+        assert!(ok_opts.cycles_fallback_reason.is_none());
+
+        // Explicit cycles (fallback_to_clock = false) does not fall back.
+        let mut explicit = RecordOptions {
+            source: SampleSource::Event {
+                event: ProfileEvent::Cycles,
+                period: None,
+                rate: 999,
+            },
+            fallback_to_clock: false,
+            ..RecordOptions::default()
+        };
+        assert!(
+            explicit
+                .resolve_cycles_fallback_with(|_| {
+                    Err(std::io::Error::from_raw_os_error(nix::libc::ENOENT))
+                })
+                .is_none()
+        );
+        assert_eq!(
+            explicit.source,
+            SampleSource::Event {
+                event: ProfileEvent::Cycles,
+                period: None,
+                rate: 999,
+            }
         );
     }
 }

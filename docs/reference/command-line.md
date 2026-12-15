@@ -314,7 +314,7 @@ microscope record [OPTIONS] [-- <PROGRAM>...]
   - `dev`: 999 samples a second with a deep stack copy, off-CPU on, and syscall counts.
   - `max`: 9999 samples a second, off-CPU on, and full syscall capture.
 - `--rate <HZ>`: Samples a second of each thread's CPU time, over the preset's.
-- `--event <EVENT>`: Sample these events instead of CPU time: cpu-clock, cycles, instructions, branch-misses, cache-misses, page-faults, minor-faults, major-faults, or topdown, which also counts the pipeline's Retiring, Bad Speculation, Frontend Bound, and Backend Bound slots, on AMD Zen 4/5 and Intel Ice Lake and later. May be repeated or separated by commas.
+- `--event <EVENT>`: Sample these events: cpu-clock, cycles, instructions, branch-misses, cache-misses, page-faults, minor-faults, major-faults, or topdown (counts top-down L1/L2 pipeline slots on AMD Zen 4/5 and Intel ICL+ alongside hardware cycles). By default, CPU recordings sample hardware cycles (using AMD IBS / Intel PEBS when available) and fall back to cpu-clock when hardware counters are unavailable; pass --event cpu-clock for explicit software-timer sampling. May be repeated or separated by commas.
 - `--function <SYMBOL>`: Count calls of SYMBOL and sample their stacks, instead of CPU time.
 - `--period <N>`: Sample every N occurrences of --event, or capture a stack every N calls of --function, still counting every call.
 - `--kernel-stacks`: Include kernel CPU time in samples, naming the system call on its calling user stack. Requires `CAP_PERFMON` and `CAP_BPF` (or `CAP_SYS_ADMIN`).
@@ -399,6 +399,7 @@ microscope report [OPTIONS] <FILE>
 - `--fold-inlines`: Count each inlined function as part of the function it was inlined into.
 - `--invert`: With --tree, nest each function's callers under it, out to the outermost frame: with --focus, the callers of that function only.
 - `--rewrite-symbol <FROM=TO>`: Rewrite symbol names with FROM=TO regex substitution before aggregating, focusing, disassembling, or diffing (repeatable; escape `=` in FROM as `\=`; `$1`/`${name}` expand captures, `$$` is a literal `$`), e.g. `--rewrite-symbol 'N_AVX2::=N_AVX3_DL::'`.
+- `--exact-symbols`: Disable automatic pairing of compiler-generated anonymous symbol suffixes (Zig `__anon_*`/`__struct_*`, Rust `::h*`, LLVM `.llvm.*`) in `--base` diffs.
 - `--merge <SYMBOL>`: Remove this function from every stack and add its time to its caller.
 - `--drop <SYMBOL>`: Remove every sample whose stack contains this function.
 - `--collapse <SYMBOL>`: Merge each run of this function calling itself into its first call.
@@ -407,7 +408,7 @@ microscope report [OPTIONS] <FILE>
 **Output**
 
 - `--limit <N>`: Show this many functions, call sites of system calls, messages, and threads that ran zones. Default: `20`.
-- `--min-percent <PERCENT>`: Hide call-tree nodes below this percentage of the total (or of each focused tree's total when `--focus` is set). Default: `1`.
+- `--min-percent <PERCENT>`: Hide call-tree nodes (or --disassemble blocks) below this percentage of the total (or of the focused/disassembled symbol's total). Pass `0` with `--disassemble` to show every block and disable collapsing cold stretches. Default: `1`.
 - `--max-depth <N>`: Limit call-tree output to at most N levels below each root (`0` shows only roots).
 - `--json`: Print the report as JSON.
 - `--pprof <FILE>`: Export the profile as a gzipped pprof protobuf (use `-` for stdout).

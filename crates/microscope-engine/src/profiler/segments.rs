@@ -148,6 +148,8 @@ impl Profile {
             pmu_keys::TOPDOWN_BAD_SPECULATION,
             pmu_keys::TOPDOWN_FRONTEND_BOUND,
             pmu_keys::TOPDOWN_BACKEND_BOUND,
+            pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND,
+            pmu_keys::TOPDOWN_BACKEND_CPU_BOUND,
             pmu_keys::TOPDOWN_SMT_CONTENTION,
         ] {
             let mut weighted = 0.0_f64;
@@ -234,6 +236,7 @@ mod tests {
             builder.setting(pmu_keys::CYCLES, &cycles.to_string());
             builder.setting(pmu_keys::INSTRUCTIONS, &insns.to_string());
             builder.setting(pmu_keys::TOPDOWN_RETIRING, ret);
+            builder.setting(pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, ret);
             builder.setting("ring pages", ring);
             Profile::from_capture(builder.finish())
         };
@@ -248,6 +251,10 @@ mod tests {
         assert_eq!(merged.setting(pmu_keys::CYCLES), Some("4000"));
         assert_eq!(merged.setting(pmu_keys::INSTRUCTIONS), Some("11000"));
         assert_eq!(merged.setting(pmu_keys::TOPDOWN_RETIRING), Some("50.00"));
+        assert_eq!(
+            merged.setting(pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND),
+            Some("50.00")
+        );
         assert_eq!(merged.setting("ring pages"), Some("64"));
     }
 }
