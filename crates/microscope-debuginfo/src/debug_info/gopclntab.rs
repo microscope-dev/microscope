@@ -1236,7 +1236,6 @@ fn go_release(object: &object::File<'_>) -> Option<GoRelease> {
     GoRelease::parse(std::str::from_utf8(version).ok()?)
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
 #[allow(
     clippy::expect_used,
     reason = "a fuzz harness reports a bug by panicking"
@@ -1273,7 +1272,6 @@ pub fn fuzz(data: &[u8]) {
     }
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
 #[allow(
     clippy::expect_used,
     reason = "a fuzz harness reports a bug by panicking"

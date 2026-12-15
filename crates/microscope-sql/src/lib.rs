@@ -40,7 +40,7 @@ pub mod quantile;
 #[cfg(any(test, feature = "querygen"))]
 pub mod querygen;
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 mod roundtrip;
 
 #[cfg(test)]
@@ -64,27 +64,3 @@ pub use interp::{
 pub use parser::parse;
 pub use plan::{PhysicalTable, Plan, PlanOptions, plan};
 pub use print::{format_expr, format_query};
-
-/// Fuzz entry point for lexer + parser + printer + checker + planner + DuckDB translator.
-#[cfg(feature = "fuzzing")]
-pub fn fuzz_input(data: &[u8]) {
-    let Ok(s) = std::str::from_utf8(data) else {
-        return;
-    };
-    let Ok(q) = parse(s) else {
-        return;
-    };
-    roundtrip::assert_roundtrip(&q);
-    if let Ok(checked) = check(q)
-        && let Ok(planned) = plan(
-            checked,
-            PlanOptions {
-                now_ns: 1_765_454_400_000_000_000,
-                window: None,
-                enforce_raw_retention: false,
-            },
-        )
-    {
-        let _ = duckdb::translate(&planned);
-    }
-}

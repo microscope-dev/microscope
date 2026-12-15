@@ -526,7 +526,6 @@ pub fn zstd_decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>
     Ok(out)
 }
 
-#[cfg(feature = "fuzzing")]
 pub fn fuzz_symbol_input(data: &[u8]) {
     let _ = extract_build_id(data);
     let _ = has_debug_or_symtab(data);

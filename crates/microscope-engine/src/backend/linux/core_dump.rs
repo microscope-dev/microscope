@@ -65,7 +65,6 @@ pub(super) enum CoreMemoryError {
 enum CoreBytes {
     File(File),
 
-    #[cfg(any(test, feature = "fuzzing"))]
     Memory(Arc<[u8]>),
 }
 
@@ -74,7 +73,6 @@ impl CoreBytes {
         match self {
             Self::File(file) => file.read_exact_at(buffer, offset),
 
-            #[cfg(any(test, feature = "fuzzing"))]
             Self::Memory(bytes) => {
                 let start = usize::try_from(offset)
                     .map_err(|_| io::Error::from(io::ErrorKind::UnexpectedEof))?;
@@ -199,7 +197,6 @@ impl CoreDump {
         })
     }
 
-    #[cfg(any(test, feature = "fuzzing"))]
     pub(super) fn from_bytes(bytes: Arc<[u8]>) -> Result<Self, CoreError> {
         let metadata = parse(bytes.as_ref(), bytes.len() as u64)?;
         Ok(Self::new(CoreBytes::Memory(bytes), metadata))
@@ -1361,7 +1358,6 @@ impl CoreMemory {
     }
 }
 
-#[cfg(feature = "fuzzing")]
 pub(super) fn fuzz(data: &[u8]) {
     let Ok(core) = CoreDump::from_bytes(data.into()) else {
         return;

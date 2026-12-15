@@ -7,9 +7,6 @@ description = "Microscope remote host agent"
 repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
-[features]
-fuzzing = ["microscope-engine/fuzzing"]
-
 [dependencies]
 anyhow = "1.0"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }

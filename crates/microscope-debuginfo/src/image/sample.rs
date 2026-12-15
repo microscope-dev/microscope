@@ -1388,7 +1388,6 @@ fn read_families(image: &Image) -> u64 {
 
 pub(super) use super::container::reseal;
 
-#[cfg(feature = "fuzzing")]
 pub fn fuzz(data: &[u8]) {
     let Some((&mode, data)) = data.split_first() else {
         return;

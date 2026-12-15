@@ -7,14 +7,16 @@ mod inspect;
 pub mod launcher;
 mod memory;
 pub mod output;
-mod protocol;
+#[doc(hidden)]
+pub mod protocol;
 mod run;
 mod session;
 mod signals;
 mod sources;
 mod terminal;
 mod threads;
-mod transport;
+#[doc(hidden)]
+pub mod transport;
 mod values;
 mod watch;
 
@@ -284,6 +286,7 @@ impl Embedded {
 
     /// What refuses the requests the session sends its client. It does not
     /// keep the session alive.
+    #[must_use]
     pub fn refuser(&self) -> Refuser {
         Refuser(Arc::clone(&self.responses))
     }

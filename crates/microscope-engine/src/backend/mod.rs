@@ -434,19 +434,9 @@ pub fn watchpoint_capabilities() -> crate::WatchpointCapabilities {
     linux::watchpoint_capabilities()
 }
 
-#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
 pub fn fuzz_core_dump(data: &[u8]) {
     linux::fuzz_core_dump(data);
-}
-
-#[cfg(feature = "fuzzing")]
-pub fn fuzz_cdp_message(data: &[u8]) {
-    linux::fuzz_cdp_message(data);
-}
-
-#[cfg(feature = "fuzzing")]
-pub fn fuzz_debug_register_plan(data: &[u8]) {
-    linux::fuzz_debug_register_plan(data);
 }
 
 #[cfg(test)]

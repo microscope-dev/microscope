@@ -144,19 +144,8 @@ pub use post_mortem::{PostMortemSession, open_core};
 
 pub use process_names::processes_named;
 
-#[cfg(feature = "fuzzing")]
 pub fn fuzz_core_dump(data: &[u8]) {
     core_dump::fuzz(data);
-}
-
-#[cfg(feature = "fuzzing")]
-pub fn fuzz_cdp_message(data: &[u8]) {
-    cdp::fuzz(data);
-}
-
-#[cfg(feature = "fuzzing")]
-pub fn fuzz_debug_register_plan(data: &[u8]) {
-    debug_registers::fuzz(data);
 }
 
 pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u32, u64)>, String> {

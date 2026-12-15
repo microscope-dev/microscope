@@ -68,7 +68,7 @@ pub struct Jitted {
     pub code: Option<Arc<[u8]>>,
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub fn load(
     path: &Path,
     id: ModuleImageId,

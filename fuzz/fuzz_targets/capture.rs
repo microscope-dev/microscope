@@ -6,7 +6,8 @@ use libfuzzer_sys::fuzz_target;
 use serde_json::json;
 
 use microscope::capture_view::{AnswerOptions, CaptureView};
-use microscope::object::{ObjectReader, decode_tables_budgeted};
+use microscope::object::{MAX_DECOMPRESSED_OBJECT_BYTES, ObjectReader, decode_tables_budgeted};
+use microscope_data::capture::file;
 
 const VIEW_METHODS: &[(&str, &str)] = &[
     ("profile", "{}"),
@@ -48,7 +49,21 @@ const VIEW_METHODS: &[(&str, &str)] = &[
 ];
 
 fuzz_target!(|data: &[u8]| {
-    microscope::fuzz_capture(data);
+    if let Ok(first) = file::read_budgeted(data, MAX_DECOMPRESSED_OBJECT_BYTES) {
+        let mut written = Vec::new();
+        if file::write(&first.capture, &mut written).is_ok() {
+            let again = file::read_budgeted(&written, MAX_DECOMPRESSED_OBJECT_BYTES)
+                .expect("a capture written reads back");
+            let mut written2 = Vec::new();
+            file::write(&again.capture, &mut written2).expect("canonical capture re-encodes");
+            let third = file::read_budgeted(&written2, MAX_DECOMPRESSED_OBJECT_BYTES)
+                .expect("canonical capture reads back");
+            assert!(
+                third.capture == again.capture,
+                "writing canonical capture changed it"
+            );
+        }
+    }
 
     if let Ok(reader) = ObjectReader::open_unverified(data) {
         for idx in 0..reader.parts().len().min(2) {

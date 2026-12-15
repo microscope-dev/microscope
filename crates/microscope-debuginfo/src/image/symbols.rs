@@ -443,7 +443,6 @@ impl<'a> Symbol<'a> {
         Some(self.range())
     }
 
-    #[cfg(any(test, feature = "fuzzing"))]
     pub(super) const fn range_end(self) -> ImageAddress {
         self.range().end
     }

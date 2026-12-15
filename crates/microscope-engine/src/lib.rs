@@ -215,115 +215,39 @@ pub fn signal_codes() -> impl Iterator<Item = u64> {
     backend::signal_codes()
 }
 
-#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_core_dump(data: &[u8]) {
     backend::fuzz_core_dump(data);
 }
 
-#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_image(data: &[u8]) {
     image::sample::fuzz(data);
 }
 
-#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_perf_records(data: &[u8]) {
     backend::perf::decode::fuzz(data);
 }
 
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_capture(data: &[u8]) {
-    capture::file::fuzz(data);
-}
-
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_cdp_message(data: &[u8]) {
-    backend::fuzz_cdp_message(data);
-}
-
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_debug_register_plan(data: &[u8]) {
-    backend::fuzz_debug_register_plan(data);
-}
-
-#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_dwarf_load(data: &[u8]) {
     debug_info::fuzz_dwarf_load(data);
 }
 
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_runtime_model(runtime: FuzzedRuntime, data: &[u8]) {
-    runtime_fuzz::fuzz(runtime, data);
-}
-
-#[cfg(feature = "fuzzing")]
-mod runtime_fuzz;
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub use runtime_fuzz::Runtime as FuzzedRuntime;
-
-#[cfg(all(feature = "fuzzing", target_arch = "x86_64"))]
-#[doc(hidden)]
-pub fn fuzz_jit_code(data: &[u8]) {
-    debug_info::fuzz_jit_code(data);
-}
-
-#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_elf_symbols(data: &[u8]) {
     debug_info::fuzz_elf_symbols(data);
 }
 
-#[cfg(all(feature = "fuzzing", target_arch = "x86_64"))]
-#[doc(hidden)]
-pub fn fuzz_dispatch(data: &[u8]) {
-    debug_info::fuzz_dispatch(data);
-}
-
-#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_gopclntab(data: &[u8]) {
     debug_info::fuzz_gopclntab(data);
 }
 
-#[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub fn fuzz_js_source_map(data: &[u8]) {
     debug_info::fuzz_js_source_map(data);
-}
-
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_disassembly(data: &[u8]) {
-    disassembly::fuzz(data);
-}
-
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_views(data: &[u8]) {
-    view::fuzz::hostile(data);
-}
-
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-#[allow(clippy::panic, reason = "a fuzz harness reports a bug by panicking")]
-pub fn fuzz_expression_parse(text: &str) {
-    if let Err(failure) = eval::syntax::check_invariants(text) {
-        panic!("{failure}");
-    }
-}
-
-#[cfg(feature = "fuzzing")]
-#[doc(hidden)]
-pub fn fuzz_dwarf_expression(data: &[u8]) {
-    debug_info::fuzz_dwarf_expression(data);
 }
 
 fn execution_end(event: DebuggerEvent, execution: ExecutionId) -> Option<Result<StopReason>> {

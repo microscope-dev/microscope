@@ -67,7 +67,6 @@ keywords = ["debugger", "dwarf", "linux", "ptrace"]
 categories = ["command-line-utilities", "development-tools::debugging"]
 
 [features]
-fuzzing = ["microscope-engine/fuzzing", "microscope-agent/fuzzing", "microscope-data/fuzzing", "microscope-sql/fuzzing"]
 system-alloc = ["microscope-engine/system-alloc"]
 self-probes = ["microscope-engine/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
 

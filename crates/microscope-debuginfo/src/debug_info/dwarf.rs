@@ -968,15 +968,14 @@ mod variables;
 
 pub(in crate::debug_info) use variables::{PathStep, array_byte_offset};
 
-#[cfg(feature = "fuzzing")]
-pub(super) fn fuzz_expression(data: &[u8]) {
-    variables::fuzz_expression(data);
+pub(super) fn fuzz_load(data: &[u8]) {
+    let _ = load_bytes(
+        Path::new("fuzz.elf"),
+        data,
+        crate::ModuleImageId::new(1),
+        &super::DebugFileSearch::default(),
+    );
 }
-
-#[cfg(feature = "fuzzing")]
-mod fuzz;
-#[cfg(feature = "fuzzing")]
-pub(super) use fuzz::fuzz_load;
 
 struct DwarfUnwindInfo {
     tables: Arc<crate::image::Image>,

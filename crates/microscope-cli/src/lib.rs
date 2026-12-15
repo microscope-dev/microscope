@@ -13,7 +13,8 @@
 
 mod args;
 mod cli;
-mod dap;
+#[doc(hidden)]
+pub mod dap;
 pub mod local_store;
 mod present;
 pub mod telemetry_cli;

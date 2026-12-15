@@ -1003,7 +1003,6 @@ impl<'a> ObjectReader<'a> {
         Self::open_inner(bytes, true, true)
     }
 
-    #[cfg(any(test, feature = "fuzzing"))]
     pub fn open_unverified(bytes: &'a [u8]) -> Result<Self, ObjectError> {
         Self::open_inner(bytes, true, false)
     }
@@ -1152,7 +1151,6 @@ impl<'a> ObjectReader<'a> {
         Ok(out)
     }
 
-    #[cfg(any(test, feature = "fuzzing"))]
     pub fn part_sections_unverified(
         &self,
         part_index: usize,

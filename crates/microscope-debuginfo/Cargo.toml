@@ -8,7 +8,6 @@ repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
 [features]
-fuzzing = ["microscope-data/fuzzing", "microscope-eval/fuzzing"]
 self-probes = ["microscope-core/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
 
 [lints]
@@ -41,11 +40,12 @@ gimli = "0.34"
 iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
 lzma-rs = "0.3"
 nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+object = { version = "0.39", default-features = false, features = ["read", "std"] }
 rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 microscope-data = { path = "../microscope-data", features = ["test-strategies"] }
 mimalloc = { version = "0.1", default-features = false }
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

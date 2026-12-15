@@ -569,7 +569,6 @@ fn decode_output(body: &[u8]) -> Result<Record<'_>, Malformed> {
     })
 }
 
-#[cfg(feature = "fuzzing")]
 pub fn fuzz(data: &[u8]) {
     let mut offset = 0;
 

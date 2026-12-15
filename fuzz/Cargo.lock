@@ -2405,6 +2405,8 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "microscope",
+ "microscope-cli",
+ "microscope-data",
  "serde",
  "serde_json",
  "thiserror",

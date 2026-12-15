@@ -1743,7 +1743,6 @@ fn extent(
     })
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
 #[allow(
     clippy::expect_used,
     reason = "a fuzz harness reports a bug by panicking"
@@ -1833,7 +1832,6 @@ pub(super) fn fuzz(data: &[u8]) {
     fuzz_lookups(&image, &symbols, data);
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
 #[allow(
     clippy::expect_used,
     reason = "a fuzz harness reports a bug by panicking"
@@ -1888,7 +1886,6 @@ fn fuzz_lookups(image: &crate::ModuleImage, symbols: &[SymbolInfo], data: &[u8])
     }
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
 #[allow(
     clippy::expect_used,
     reason = "a fuzz harness reports a bug by panicking"
@@ -1926,7 +1923,6 @@ fn assert_description(image: &crate::ModuleImage, symbols: &[SymbolInfo], addres
     }
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
 #[expect(
     clippy::indexing_slicing,
     reason = "a fuzz harness reports a bug by panicking"

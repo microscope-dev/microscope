@@ -1757,7 +1757,6 @@ pub fn encode_multipart_post(
 }
 
 /// Fuzz entry point for decoding untrusted telemetry section bytes.
-#[cfg(feature = "fuzzing")]
 pub fn fuzz_telemetry_sections(data: &[u8]) {
     let Ok(reader) = super::ObjectReader::open(data) else {
         return;

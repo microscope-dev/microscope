@@ -824,19 +824,6 @@ fn decode_in(text: &str, session: Session) -> Decoded {
     decode_in(inner, worker)
 }
 
-#[cfg(feature = "fuzzing")]
-pub(super) fn fuzz(data: &[u8]) {
-    let Ok(text) = std::str::from_utf8(data) else {
-        return;
-    };
-    let session = match decode(text) {
-        Decoded::Reply { session, .. }
-        | Decoded::Event { session, .. }
-        | Decoded::Malformed { session, .. } => session,
-    };
-    assert!(session.path().len() <= MAX_SESSION_DEPTH);
-}
-
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;

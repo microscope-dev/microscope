@@ -35,7 +35,7 @@ impl Tree {
         self.node(id).span
     }
 
-    #[cfg(any(test, feature = "fuzzing"))]
+    #[cfg(test)]
     pub fn check_spans(&self, text: &str) -> Result<(), String> {
         for (index, node) in self.nodes.iter().enumerate() {
             let span = node.span;
@@ -470,7 +470,7 @@ fn same_type(left: &TypeName, right: &TypeName) -> bool {
     left.base == right.base && left.pointers == right.pointers
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 fn balanced(text: &str) -> bool {
     let mut open = Vec::new();
     let mut quote = None;

@@ -17,179 +17,13 @@ serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.52", features = ["io-util", "rt"] }
 
-microscope = { path = "..", features = ["fuzzing"] }
-
-[[bin]]
-name = "expression-parse"
-path = "fuzz_targets/expression_parse.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "dwarf-expression"
-path = "fuzz_targets/dwarf_expression.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "cdp-message"
-path = "fuzz_targets/cdp_message.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "core-dump"
-path = "fuzz_targets/core_dump.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "debug-register-plan"
-path = "fuzz_targets/debug_register_plan.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "disassembly"
-path = "fuzz_targets/disassembly.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "elf-symbols"
-path = "fuzz_targets/elf_symbols.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "gopclntab"
-path = "fuzz_targets/gopclntab.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "dap-transport"
-path = "fuzz_targets/dap_transport.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "dap-request"
-path = "fuzz_targets/dap_request.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "views"
-path = "fuzz_targets/views.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "dispatch"
-path = "fuzz_targets/dispatch.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "image"
-path = "fuzz_targets/image.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "perf-records"
-path = "fuzz_targets/perf_records.rs"
-test = false
-doc = false
-bench = false
+microscope = { path = ".." }
+microscope-cli = { path = "../crates/microscope-cli" }
+microscope-data = { path = "../crates/microscope-data" }
 
 [[bin]]
 name = "capture"
 path = "fuzz_targets/capture.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "syscall-filter"
-path = "fuzz_targets/syscall_filter.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "js-source-map"
-path = "fuzz_targets/js_source_map.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "dwarf-load"
-path = "fuzz_targets/dwarf_load.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "jit-code"
-path = "fuzz_targets/jit_code.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "runtime-go"
-path = "fuzz_targets/runtime_go.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "runtime-tokio"
-path = "fuzz_targets/runtime_tokio.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "runtime-python"
-path = "fuzz_targets/runtime_python.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "runtime-node"
-path = "fuzz_targets/runtime_node.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "agent-input"
-path = "fuzz_targets/agent_input.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "sanitize"
-path = "fuzz_targets/sanitize.rs"
 test = false
 doc = false
 bench = false
@@ -202,6 +36,76 @@ doc = false
 bench = false
 
 [[bin]]
+name = "core-dump"
+path = "fuzz_targets/core_dump.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dap-transport"
+path = "fuzz_targets/dap_transport.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dwarf-load"
+path = "fuzz_targets/dwarf_load.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "elf-symbols"
+path = "fuzz_targets/elf_symbols.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "expression-parse"
+path = "fuzz_targets/expression_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gopclntab"
+path = "fuzz_targets/gopclntab.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "image"
+path = "fuzz_targets/image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "js-source-map"
+path = "fuzz_targets/js_source_map.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "perf-records"
+path = "fuzz_targets/perf_records.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize"
+path = "fuzz_targets/sanitize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "sql-parse"
 path = "fuzz_targets/sql_parse.rs"
 test = false
@@ -209,64 +113,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "telemetry-object"
-path = "fuzz_targets/telemetry_object.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "otlp-proto"
-path = "fuzz_targets/otlp_proto.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "otlp-json"
-path = "fuzz_targets/otlp_json.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "prom-remote-write"
-path = "fuzz_targets/prom_remote_write.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "prom-text"
-path = "fuzz_targets/prom_text.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "statsd"
-path = "fuzz_targets/statsd.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "cri-docker-logs"
-path = "fuzz_targets/cri_docker_logs.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "journald"
-path = "fuzz_targets/journald.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "kmsg"
-path = "fuzz_targets/kmsg.rs"
+name = "telemetry-ingest"
+path = "fuzz_targets/telemetry_ingest.rs"
 test = false
 doc = false
 bench = false

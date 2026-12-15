@@ -45,37 +45,22 @@ mod separate;
 pub mod v8;
 mod x86_64;
 
-#[cfg(feature = "fuzzing")]
-pub fn fuzz_dwarf_expression(data: &[u8]) {
-    dwarf::fuzz_expression(data);
-}
-
-#[cfg(all(feature = "fuzzing", target_arch = "x86_64"))]
-mod jit_fuzz;
-#[cfg(all(feature = "fuzzing", target_arch = "x86_64"))]
-pub use jit_fuzz::fuzz as fuzz_jit_code;
-
-#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
 pub fn fuzz_dwarf_load(data: &[u8]) {
     dwarf::fuzz_load(data);
 }
 
-#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
 pub fn fuzz_elf_symbols(data: &[u8]) {
     elf::fuzz(data);
 }
 
-#[cfg(all(feature = "fuzzing", target_arch = "x86_64"))]
-pub fn fuzz_dispatch(data: &[u8]) {
-    dispatch::fuzz(data);
-}
-
-#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
 pub fn fuzz_gopclntab(data: &[u8]) {
     gopclntab::fuzz(data);
 }
 
-#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
 pub fn fuzz_js_source_map(data: &[u8]) {
     js_source_map::fuzz(data);
 }

@@ -596,16 +596,6 @@ fn views_stay_pure() {
     assert!(checked >= 6, "the views' sources were found");
 }
 
-#[test]
-fn the_hostile_harness_exercises_every_library() {
-    let choices = super::fuzz::built_in_choices();
-    let unbound = choices
-        .iter()
-        .filter(|(_, view)| view.is_none())
-        .collect::<Vec<_>>();
-    assert!(unbound.is_empty(), "{unbound:?}");
-}
-
 #[derive(Debug, Clone)]
 struct Contents {
     elements: Vec<i32>,

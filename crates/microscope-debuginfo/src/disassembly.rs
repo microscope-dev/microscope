@@ -427,11 +427,6 @@ pub fn decoder_for(
     }
 }
 
-#[cfg(feature = "fuzzing")]
-pub fn fuzz(data: &[u8]) {
-    fuzz::run(data);
-}
-
 pub struct Engine<'a> {
     source: &'a mut dyn CodeSource,
     decoder: &'a mut dyn InstructionDecoder,
@@ -958,9 +953,7 @@ fn target_value(bytes: &[u8], byte_order: ByteOrder) -> Option<u64> {
     }
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 mod fake;
-#[cfg(any(test, feature = "fuzzing"))]
-mod fuzz;
 #[cfg(test)]
 mod tests;

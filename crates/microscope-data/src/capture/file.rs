@@ -5,9 +5,6 @@ use crate::object::{
     decode_tables_budgeted, encode_tables,
 };
 
-#[cfg(feature = "fuzzing")]
-const CAPTURE_DECODE_BUDGET_BYTES: usize = crate::object::MAX_DECOMPRESSED_OBJECT_BYTES;
-#[cfg(not(feature = "fuzzing"))]
 const CAPTURE_DECODE_BUDGET_BYTES: usize = 2 << 30;
 
 pub const FILE_MAGIC: [u8; 8] = OBJECT_MAGIC;
@@ -201,10 +198,10 @@ pub fn read_budgeted(bytes: &[u8], max_decompressed_bytes: usize) -> Result<Read
     })
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 #[allow(clippy::expect_used, reason = "a fuzz oracle panics on what it finds")]
 pub fn fuzz(data: &[u8]) {
-    let Ok(first) = read(data) else {
+    let Ok(first) = read_budgeted(data, crate::object::MAX_DECOMPRESSED_OBJECT_BYTES) else {
         return;
     };
 

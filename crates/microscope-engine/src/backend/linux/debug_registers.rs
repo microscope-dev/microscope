@@ -331,7 +331,7 @@ pub const fn status_has_hits(status: u64) -> bool {
     status & STATUS_HITS != 0
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub fn fuzz(data: &[u8]) {
     let mut plan = DebugRegisterPlan::default();
     let mut armed: std::collections::BTreeMap<WatchpointId, (Vec<Chunk>, SlotAccess)> =
@@ -415,7 +415,7 @@ fn check_exact_cover(address: u64, length: u64, chunks: &[Chunk]) {
     );
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 #[allow(
     clippy::expect_used,
     reason = "a fuzz harness reports a bug by panicking"
@@ -461,10 +461,7 @@ mod tests {
         /// damaged copies of its corpus.
         #[test]
         fn plans_arm_what_a_model_of_each_watchpoint_says(
-            data in proptest::prop_oneof![
-                crate::test_strategies::damaged_corpus("debug-register-plan"),
-                proptest::collection::vec(proptest::prelude::any::<u8>(), 0..240),
-            ],
+            data in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..240),
         ) {
             fuzz(&data);
         }

@@ -8,8 +8,6 @@
 pub mod bind;
 pub mod embedded;
 pub mod format;
-#[cfg(any(test, feature = "fuzzing"))]
-pub mod fuzz;
 pub mod kernel;
 pub mod pattern;
 pub mod run;
@@ -381,7 +379,7 @@ pub fn stands_for_container(types: &dyn TypeSource, mut ty: TypeReference) -> bo
     false
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub fn choose<S: Scope>(views: &ViewSet, ty: TypeReference, scope: &S) -> Choice<S::Step> {
     choose_among(&[views], ty, scope)
 }

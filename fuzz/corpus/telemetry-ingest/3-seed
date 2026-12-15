@@ -1,0 +1,1 @@
+http_requests_total{code="200"} 42

@@ -216,6 +216,7 @@ impl ErrorBody {
         }
     }
 
+    #[must_use]
     pub fn not_stopped() -> Self {
         Self {
             short: "notStopped".to_owned(),
@@ -223,6 +224,7 @@ impl ErrorBody {
         }
     }
 
+    #[must_use]
     pub fn cancelled() -> Self {
         Self {
             short: "cancelled".to_owned(),
@@ -522,6 +524,7 @@ pub struct ExceptionInfoArguments {
     pub thread_id: i64,
 }
 
+#[must_use]
 pub fn address(reference: &str) -> Option<u64> {
     let reference = reference.trim();
     reference
@@ -533,6 +536,7 @@ pub fn address(reference: &str) -> Option<u64> {
         )
 }
 
+#[must_use]
 pub fn offset(address: u64, offset: Option<i64>) -> Option<u64> {
     address.checked_add_signed(offset.unwrap_or(0))
 }

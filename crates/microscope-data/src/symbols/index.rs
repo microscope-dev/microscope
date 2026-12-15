@@ -467,7 +467,6 @@ impl SymbolIndex {
         Self::decode_inner(bytes, budget, true)
     }
 
-    #[cfg(any(test, feature = "fuzzing"))]
     pub fn decode_unverified_for_fuzz(
         bytes: &[u8],
         budget: &ParseBudget,
@@ -475,7 +474,6 @@ impl SymbolIndex {
         Self::decode_inner(bytes, budget, false)
     }
 
-    #[cfg(any(test, feature = "fuzzing"))]
     pub fn decode_body_for_fuzz(raw: &[u8], budget: &ParseBudget) -> Result<Self, SymbolError> {
         decode_body(raw, budget)
     }

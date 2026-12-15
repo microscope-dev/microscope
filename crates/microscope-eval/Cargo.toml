@@ -7,9 +7,6 @@ description = "Pure expression evaluator, type visualizers (.views), conditions,
 repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
-[features]
-fuzzing = []
-
 [lints]
 workspace = true
 

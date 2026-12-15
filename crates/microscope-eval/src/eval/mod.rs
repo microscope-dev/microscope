@@ -9,7 +9,7 @@
 pub mod bind;
 mod dynamic;
 pub mod error;
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub mod fake;
 pub mod interp;
 pub mod ir;

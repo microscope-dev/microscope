@@ -24,7 +24,6 @@ pub mod v8;
 mod validate;
 pub mod variables;
 
-#[cfg(any(test, feature = "fuzzing"))]
 pub mod sample;
 #[cfg(test)]
 mod tests;

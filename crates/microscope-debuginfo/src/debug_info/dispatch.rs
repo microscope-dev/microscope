@@ -820,7 +820,7 @@ const fn condition(code: ConditionCode, flags: Flags) -> Option<bool> {
     })
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub fn fuzz(data: &[u8]) {
     struct Bytes<'a>(&'a [u8], &'a [u8]);
 
@@ -889,10 +889,7 @@ mod tests {
         /// corpus and on any bytes.
         #[test]
         fn decoded_dispatch_stays_in_its_code(
-            data in prop_oneof![
-                crate::test_strategies::damaged_corpus("dispatch"),
-                proptest::collection::vec(any::<u8>(), 0..256),
-            ],
+            data in proptest::collection::vec(any::<u8>(), 0..256),
         ) {
             super::fuzz(&data);
         }

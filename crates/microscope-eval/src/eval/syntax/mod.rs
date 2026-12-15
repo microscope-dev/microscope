@@ -230,13 +230,13 @@ impl fmt::Display for Expression {
     }
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 pub fn check_invariants(text: &str) -> Result<(), String> {
     check_invariants_in(text, Dialect::Console)?;
     check_invariants_in(text, Dialect::View)
 }
 
-#[cfg(any(test, feature = "fuzzing"))]
+#[cfg(test)]
 fn check_invariants_in(text: &str, dialect: Dialect) -> Result<(), String> {
     let expression = match Expression::parse_in(text, dialect) {
         Ok(expression) => expression,
