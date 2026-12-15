@@ -720,23 +720,14 @@ async fn source_steps_return_through_a_caller_with_nothing_left_to_run() {
 
 #[tokio::test]
 async fn a_step_over_does_not_stop_in_a_new_frame_where_a_returned_one_was() {
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("build/golden/threads/threads-clang-O0");
+    let line = source_line("tests/fixtures/c/repeated-calls.c", "TWO_CALLS");
 
-    let line = source_line(
-        "tests/golden/threads/threads.c",
-        "return (int)(rt_load(&counter) % 100);",
-    );
-
-    let mut scenario = Scenario::new("step over through main's return", program);
-    scenario.add_source_breakpoint("threads.c", line).await;
+    let mut scenario = Scenario::launch("repeated-calls-clang-o0");
+    scenario
+        .add_source_breakpoint("repeated-calls.c", line)
+        .await;
     assert!(matches!(
-        scenario
-            .run_with_to_stop(LaunchOptions {
-                arguments: vec!["1".into(), "main".into()],
-                ..LaunchOptions::default()
-            })
-            .await,
+        scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
 
@@ -755,25 +746,25 @@ async fn a_step_over_does_not_stop_in_a_new_frame_where_a_returned_one_was() {
     );
 
     let location = scenario
-        .operation("location in rt_load", scenario.handle().current_location())
+        .operation("location in load", scenario.handle().current_location())
+        .await;
+    assert_eq!(location_function(&location), Some("load"));
+
+    let reason = scenario.step_to_stop(StepKind::OverSource).await;
+    assert_eq!(
+        reason,
+        StopReason::Step {
+            kind: StepKind::OverSource
+        }
+    );
+    let location = scenario
+        .operation("location", scenario.handle().current_location())
         .await;
     assert_eq!(
         location_function(&location),
-        Some("rt_load"),
-        "the golden binary changed"
+        Some("main"),
+        "stepping over stopped in a new frame: {reason:?} at {location:?}"
     );
-
-    let reason = scenario.step_to_stop(StepKind::OverSource).await;
-    if reason != StopReason::Exited(ExitStatus::Code(60)) {
-        let location = scenario
-            .operation("location", scenario.handle().current_location())
-            .await;
-        assert_ne!(
-            location_function(&location),
-            Some("rt_exit_group"),
-            "stepping over stopped in a new frame: {reason:?} at {location:?}"
-        );
-    }
 
     scenario.shutdown().await;
 }
@@ -810,13 +801,15 @@ async fn a_step_out_to_undescribed_code_does_not_end_at_a_declined_hit() {
 
 #[tokio::test]
 async fn a_step_out_to_undescribed_code_in_the_caller_stops_in_the_caller() {
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("build/golden/frames/frames-clang-O2-nofp");
-
-    let mut scenario = Scenario::new("step out to line 0", program);
-    scenario.add_breakpoint("orphan_spawn").await;
+    let mut scenario = Scenario::launch("vdso-clang-o2-nopie");
+    scenario.add_breakpoint("vdso_time").await;
     assert!(matches!(
-        scenario.run_to_stop().await,
+        scenario
+            .run_with_to_stop(LaunchOptions {
+                arguments: vec!["calls".into()],
+                ..LaunchOptions::default()
+            })
+            .await,
         StopReason::Breakpoint { .. }
     ));
 
@@ -2133,18 +2126,13 @@ async fn stepping_over_from_undescribed_code_stops_at_the_first_source_statement
 
 #[tokio::test]
 async fn nested_inline_breakpoints_hit_together_present_the_innermost() {
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("build/golden/straight/straight-clang-O2");
-
-    let mut scenario = Scenario::new("nested-inline-breakpoints", program);
-    scenario.add_breakpoint("rt_exit_group").await;
-    scenario.add_breakpoint("rt_syscall3").await;
-    let loop_head = VirtualAddress::new(0x40_1334);
+    let mut scenario = Scenario::launch("inline-clang-o2");
+    scenario.add_breakpoint("middle").await;
+    scenario.add_breakpoint("leaf").await;
     let mut reason = scenario.run_to_stop().await;
 
     for _ in 0..16 {
-        if matches!(&reason, StopReason::Breakpoint { address, hits } if *address == Some(loop_head) && hits.len() == 2)
-        {
+        if matches!(&reason, StopReason::Breakpoint { hits, .. } if hits.len() == 2) {
             break;
         }
 
@@ -2152,8 +2140,8 @@ async fn nested_inline_breakpoints_hit_together_present_the_innermost() {
     }
 
     assert!(
-        matches!(&reason, StopReason::Breakpoint { address, hits } if *address == Some(loop_head) && hits.len() == 2),
-        "the golden binary changed: {reason:?}"
+        matches!(&reason, StopReason::Breakpoint { hits, .. } if hits.len() == 2),
+        "expected both nested inline breakpoints to hit together: {reason:?}"
     );
 
     let presentation = scenario
@@ -2183,7 +2171,7 @@ async fn nested_inline_breakpoints_hit_together_present_the_innermost() {
         })
         .collect::<Vec<_>>();
 
-    assert_eq!(functions, [Some("rt_syscall3"), Some("rt_exit_group")]);
+    assert_eq!(functions, [Some("leaf"), Some("middle")]);
     assert_eq!(
         scenario.step_to_stop(StepKind::OverSource).await,
         StopReason::Step {

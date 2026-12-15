@@ -2839,10 +2839,7 @@ async fn text_running_into_an_unmapped_page_stops_at_the_page() {
 
 #[tokio::test]
 async fn a_variable_whose_location_wraps_the_address_space_is_unavailable() {
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("build/golden/straight/straight-clang-O0");
-
-    let mut scenario = Scenario::new("variables before a prologue", program);
+    let mut scenario = Scenario::launch("freestanding-entry-clang");
     let entry = scenario
         .run_with_to_stop(LaunchOptions {
             stop_at_entry: true,
@@ -2852,7 +2849,7 @@ async fn a_variable_whose_location_wraps_the_address_space_is_unavailable() {
 
     assert_eq!(entry, StopReason::Entry);
 
-    for _ in 0..4 {
+    for _ in 0..2 {
         scenario.step_to_stop(StepKind::Instruction).await;
     }
 
@@ -2866,23 +2863,23 @@ async fn a_variable_whose_location_wraps_the_address_space_is_unavailable() {
             .symbol
             .as_ref()
             .map(|symbol| (symbol.name.as_ref(), symbol.offset)),
-        Some(("rt_start", 0)),
-        "the golden binary changed"
+        Some(("main", 0)),
+        "expected to land on main+0 before the prologue"
     );
 
     let variables = scenario
         .operation("variables", scenario.handle().variables())
         .await;
 
-    let stack = variables
+    let seed = variables
         .variables
         .iter()
-        .find(|variable| variable.name.as_ref() == "stack")
-        .expect("rt_start's parameter");
+        .find(|variable| variable.name.as_ref() == "seed")
+        .expect("main's local variable");
 
     assert!(
-        matches!(stack.state, microscope::VariableState::Unavailable(_)),
-        "{stack:?}"
+        matches!(seed.state, microscope::VariableState::Unavailable(_)),
+        "{seed:?}"
     );
 
     scenario.shutdown().await;

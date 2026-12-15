@@ -14,7 +14,6 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::Duration;
@@ -963,36 +962,6 @@ struct Program {
 fn corpus() -> Result<Vec<Program>> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut programs = Vec::new();
-
-    let golden = root.join("build/golden");
-    let mut golden_programs = Vec::new();
-    for directory in std::fs::read_dir(&golden).with_context(|| {
-        format!(
-            "run `just build-test-programs` to build {}",
-            golden.display()
-        )
-    })? {
-        for file in std::fs::read_dir(directory?.path())? {
-            let path = file?.path();
-            let executable = std::fs::metadata(&path).is_ok_and(|metadata| {
-                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-            });
-            if executable {
-                golden_programs.push(path);
-            }
-        }
-    }
-
-    golden_programs.sort();
-
-    for path in golden_programs {
-        let Some(file) = path.file_name() else {
-            bail!("{} has no file name", path.display());
-        };
-
-        let name = format!("golden/{}", file.to_string_lossy());
-        programs.push(Program { name, path });
-    }
 
     let fixtures = [
         "containers-cpp-gcc-o2",

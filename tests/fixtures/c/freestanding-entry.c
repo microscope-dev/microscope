@@ -19,7 +19,8 @@ __asm__(".globl _start\n"
 static volatile long total;
 
 int main(void) {
-    total = 1; // FIRST_STATEMENT
+    long seed = 1; // FIRST_STATEMENT
+    total = seed;
     total += 2;
     return (int)total;
 }

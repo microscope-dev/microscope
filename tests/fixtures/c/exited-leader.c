@@ -13,11 +13,15 @@ static void *worker(void *unused) {
 
 
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
     pthread_t thread;
 
     if (pthread_create(&thread, NULL, worker, NULL) != 0) {
         return 2;
+    }
+    if (argc > 1) {
+        stop = 1;
     }
     pthread_exit(NULL);
 }

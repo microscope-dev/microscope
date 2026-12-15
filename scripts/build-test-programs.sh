@@ -2473,6 +2473,8 @@ build_fixture gcc "$c_fixtures_dir/freestanding-entry.c" "$output_dir/freestandi
     -O0 -g3 -static -nostdlib -fno-pie -no-pie -fno-stack-protector
 build_fixture gcc "$c_fixtures_dir/freestanding-entry.c" "$output_dir/freestanding-entry-bare" \
     -O0 -g3 -static -nostdlib -fno-pie -no-pie -fno-stack-protector -DBARE_ENTRY
+build_fixture clang "$c_fixtures_dir/freestanding-entry.c" "$output_dir/freestanding-entry-clang" \
+    -O0 -g3 -static -nostdlib -fno-pie -no-pie -fno-stack-protector
 build_fixture gcc "$c_fixtures_dir/unwind.c" "$output_dir/unwind-o0" \
     -O0 -g3 -fno-omit-frame-pointer -fPIE -pie
 build_fixture gcc "$c_fixtures_dir/unwind.c" "$output_dir/unwind-o2" \

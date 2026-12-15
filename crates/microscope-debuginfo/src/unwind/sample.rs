@@ -542,8 +542,8 @@ mod tests {
         fn new() -> Self {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
-                .join("build/golden/stores/stores-clang-O2");
-            let data = std::fs::read(&path).expect("build the golden programs");
+                .join("build/test-programs/pieces-clang-o2");
+            let data = std::fs::read(&path).expect("build the test programs");
             let info =
                 crate::debug_info::load_bytes(&path, &data).expect("load its debug information");
             let file = object::File::parse(&*data).expect("parse it");
@@ -580,7 +580,7 @@ mod tests {
                 }
             };
 
-            let body = after(symbol("work"), &|instruction| {
+            let body = after(symbol("split"), &|instruction| {
                 instruction.mnemonic() == Mnemonic::Mov
                     && instruction.op0_register() == Register::RBP
                     && instruction.op1_register() == Register::RSP
@@ -592,11 +592,12 @@ mod tests {
                 .expect("the frame's setup")
                 .next_ip();
             let epilogue = after(
-                after(symbol("work"), &pop(Register::RBX)),
+                after(symbol("split"), &pop(Register::RBX)),
                 &pop(Register::R14),
             );
-            let call = after(symbol("rt_thread_start"), &|instruction| {
+            let call = after(symbol("main"), &|instruction| {
                 instruction.mnemonic() == Mnemonic::Call
+                    && instruction.near_branch_target() == symbol("split")
             });
             let returns_to = instructions
                 .iter()
@@ -783,7 +784,10 @@ mod tests {
                 ],
                 &[7, 8, 0, work.returns_to],
             ),
-            (vec![rip, work.returns_to - 1], StackEnd::Complete)
+            (
+                vec![rip, work.returns_to - 1],
+                StackEnd::Truncated(Truncation::ChainEnded, Some(0))
+            )
         );
     }
 

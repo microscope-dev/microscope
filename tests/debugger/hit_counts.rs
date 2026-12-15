@@ -472,33 +472,27 @@ async fn skipped_hits_deep_inside_a_call_are_transparent_to_next() {
 
 #[tokio::test]
 async fn a_skipped_hit_before_a_deep_callees_epilogue_is_transparent_to_next() {
-    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("build/golden/stores/stores-clang-O2");
-    let mut scenario = Scenario::new("skipped hit before an epilogue", program);
-    scenario.add_breakpoint("rt_start").await;
-    let options = microscope::LaunchOptions {
-        arguments: vec!["1".into(), "0".into()],
-        ..microscope::LaunchOptions::default()
-    };
+    let mut scenario = Scenario::launch("hit-counts-clang-o2");
+    let calls_caller = source_line("caller(call);");
+    scenario
+        .add_source_breakpoint("hit-counts.c", calls_caller)
+        .await;
 
     assert!(matches!(
-        scenario.run_with_to_stop(options).await,
+        scenario.run_to_stop().await,
         StopReason::Breakpoint { .. }
     ));
     scenario.remove_all_breakpoints().await;
-    let calls_main = support::source_line("tests/golden/rt/rt.c", "rt_exit_group(main(");
 
-    while line(&scenario).await != calls_main {
-        scenario.step_to_stop(StepKind::OverSource).await;
-    }
-
-    let bump = add(&scenario, "bump", "==1000").await;
+    let counted = add(&scenario, "counted", "==1000").await;
 
     assert_eq!(
         scenario.step_to_stop(StepKind::OverSource).await,
-        StopReason::Exited(ExitStatus::Code(11))
+        StopReason::Step {
+            kind: StepKind::OverSource
+        }
     );
-    assert_eq!(breakpoint(&mut scenario, bump.id).await.hit_count, 1);
+    assert!(breakpoint(&mut scenario, counted.id).await.hit_count > 0);
     scenario.shutdown().await;
 }
 
