@@ -60,9 +60,9 @@ mod async_frames;
 pub use async_frames::resume_address;
 mod awaits;
 pub mod bpf;
-pub mod breakpoints;
+mod breakpoints;
 mod callers;
-pub mod catchpoints;
+mod catchpoints;
 #[allow(dead_code, reason = "until the Node controller drives the inspector")]
 mod cdp;
 mod classify;
@@ -92,42 +92,40 @@ mod libraries;
 mod lifecycle;
 mod loops;
 mod managed;
-pub mod memory;
-pub mod modules;
-pub mod native;
+mod memory;
+mod modules;
+mod native;
 mod new_task;
 mod node_launch;
 mod panic_release;
 pub mod perf;
 mod post_mortem;
 mod presentation;
-pub mod proc_status;
+mod proc_status;
 mod process_names;
 mod python_launch;
-pub mod reaped;
-#[cfg(debug_assertions)]
-pub mod recorded;
+pub(crate) mod reaped;
 mod returns;
 mod run_control;
-pub mod run_phase;
+mod run_phase;
 mod runtime_agents;
 mod runtime_steps;
 mod runtimes;
-pub mod session;
-pub mod signals;
+mod session;
+mod signals;
 mod stack_start;
 mod stack_watches;
 mod step_targets;
 mod stepping;
-pub mod sys;
+mod sys;
 pub mod syscalls;
-pub mod tls;
+mod tls;
 mod tracer;
-pub mod trap;
+mod trap;
 mod vdso;
 mod visualizers;
 mod wait_hub;
-pub mod watchpoints;
+mod watchpoints;
 mod writes;
 
 pub use follow::{Capacity, GroupNotice, Joined, Started, program_runtime};
@@ -1381,10 +1379,7 @@ pub fn spawn_controller(
     Ok((current, ControllerJoin::Hosted(hosting)))
 }
 
-#[cfg(debug_assertions)]
-type HostedEdge = recorded::Recorded<LinuxPtrace>;
-#[cfg(not(debug_assertions))]
-type HostedEdge = LinuxPtrace;
+pub(super) type HostedEdge = LinuxPtrace;
 
 fn hosted_controller(
     host: &tracer::HostContext<'_>,
@@ -1392,12 +1387,9 @@ fn hosted_controller(
     debug_info: DebugInfo,
     channels: ControllerChannels,
     program: watch::Sender<Arc<ModuleImage>>,
-) -> Controller<HostedEdge> {
+) -> Controller<LinuxPtrace> {
     record!("started for {}", executable.display_path.display());
     let membership = host.membership(channels.sender.clone());
-    #[cfg(debug_assertions)]
-    let ptrace = recorded::Recorded(LinuxPtrace::hosted(membership));
-    #[cfg(not(debug_assertions))]
     let ptrace = LinuxPtrace::hosted(membership);
     Controller::new(
         SessionLease::detached(),

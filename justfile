@@ -73,7 +73,7 @@ check *args:
             cargo check --quiet --workspace --exclude microscope --lib
         else
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-                cargo nextest run --profile check --workspace --exclude microscope --exclude microscope-sim \
+                cargo nextest run --profile check --workspace --exclude microscope \
                 --test-threads "$test_threads" --lib --status-level fail --final-status-level slow \
                 --failure-output immediate "$@"
         fi
@@ -98,7 +98,7 @@ verify:
     just web-e2e
     just docs
 
-# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 8..64, sim, bench-smoke, BPF.
+# Deep stress & nightly gate: verify + CPU-loaded stress, 10k proptests, fuzz replay, miri 8..64, bench-smoke, BPF.
 [group('core')]
 [script]
 stress:
@@ -111,7 +111,6 @@ stress:
     just miri-seeds "8..64"
     just web props
     just stress-load "3"
-    just sim sweep "30"
     just tool bench-smoke
     just audit-bin "debug"
     just test-bpf-if-installed
@@ -186,27 +185,6 @@ web *ARGS:
             ensure_deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vite --host "$cmd" "$@"
             ;;
         *) echo "usage: just web [dev|lint|test|watch|build|preview|e2e|props|bombadil|wasm|wasm-bench]" >&2; exit 2 ;;
-    esac
-
-# Deterministic simulator: `just sim [sweep SECONDS | replay SEED | shrink SEED]`.
-[group('focused')]
-[script]
-sim *ARGS:
-    cmd="${1:-sweep}"
-    if (( $# > 0 )); then shift; fi
-    ./scripts/golden.sh build
-    cargo build --quiet --profile sim --features sim --bin microscope-sim
-    case "$cmd" in
-        sweep)  MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim sweep --seconds "${1:-30}" ;;
-        replay) MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim replay "$@" ;;
-        shrink) MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim shrink "$@" ;;
-        *)
-            if [[ "$cmd" =~ ^[0-9]+$ ]]; then
-                MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" ./scripts/contained.sh ./target/sim/microscope-sim sweep --seconds "$cmd"
-            else
-                echo "usage: just sim [sweep SECONDS | replay SEED | shrink SEED]" >&2; exit 2
-            fi
-            ;;
     esac
 
 # Run a libFuzzer target (`just fuzz TARGET [args]`) or replay all corpora (`just fuzz replay`).
@@ -310,7 +288,6 @@ cache-push:
 
 [private]
 build-test-programs:
-    ./scripts/golden.sh build
     ./scripts/build-test-programs.sh
 
 [private]

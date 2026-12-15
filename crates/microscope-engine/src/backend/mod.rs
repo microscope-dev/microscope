@@ -20,7 +20,7 @@ pub use linux::RunningTls;
 pub use linux::bpf;
 pub use linux::perf;
 pub use linux::program_runtime;
-pub use linux::reaped;
+pub(crate) use linux::reaped;
 pub use linux::resume_address;
 pub use linux::syscalls as syscall_engines;
 pub use linux::trace_on_exec;

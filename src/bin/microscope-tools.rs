@@ -959,7 +959,7 @@ struct Program {
     path: PathBuf,
 }
 
-fn corpus() -> Result<Vec<Program>> {
+fn corpus() -> Vec<Program> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut programs = Vec::new();
 
@@ -998,7 +998,7 @@ fn corpus() -> Result<Vec<Program>> {
         path: root.join("target/bench/large/microscope"),
     });
 
-    Ok(programs)
+    programs
 }
 
 fn digest(path: &Path) -> Result<(String, u64)> {
@@ -1109,7 +1109,7 @@ fn callgrind(program: &Path) -> Result<u64> {
 }
 
 fn run_bench(args: &BenchArgs, sweep: &[usize]) -> Result<bool> {
-    let mut programs = corpus()?;
+    let mut programs = corpus();
 
     if !args.only.is_empty() {
         programs.retain(|program| args.only.iter().any(|only| program.name.contains(only)));

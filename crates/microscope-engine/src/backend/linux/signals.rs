@@ -309,3 +309,34 @@ impl WaitEvent {
         }
     }
 }
+
+impl fmt::Display for WaitEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Exited(pid, code) => write!(f, "{pid} exited {code}"),
+            Self::Signaled(pid, signal, core) => {
+                let core = if core { ", core dumped" } else { "" };
+                write!(f, "{pid} killed by {signal}{core}")
+            }
+            Self::Stopped(pid, signal) => write!(f, "{pid} stopped by {signal}"),
+            Self::PtraceEvent(pid, signal, event) => {
+                let name = match event {
+                    libc::PTRACE_EVENT_FORK => "FORK",
+                    libc::PTRACE_EVENT_VFORK => "VFORK",
+                    libc::PTRACE_EVENT_CLONE => "CLONE",
+                    libc::PTRACE_EVENT_EXEC => "EXEC",
+                    libc::PTRACE_EVENT_VFORK_DONE => "VFORK_DONE",
+                    libc::PTRACE_EVENT_EXIT => "EXIT",
+                    libc::PTRACE_EVENT_SECCOMP => "SECCOMP",
+                    libc::PTRACE_EVENT_STOP => "STOP",
+                    _ => {
+                        return write!(f, "{pid} stopped by ptrace event {event} with {signal}");
+                    }
+                };
+                write!(f, "{pid} stopped by PTRACE_EVENT_{name}")
+            }
+            Self::PtraceSyscall(pid) => write!(f, "{pid} stopped at syscall"),
+            Self::Continued(pid) => write!(f, "{pid} continued"),
+        }
+    }
+}

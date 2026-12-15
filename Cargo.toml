@@ -10,7 +10,6 @@ members = [
     "crates/microscope-engine",
     "crates/microscope-eval",
     "crates/microscope-runtimes",
-    "crates/microscope-sim",
     "crates/microscope-sql",
     "crates/microscope-test-strategies",
     "crates/microscope-tools",
@@ -26,7 +25,6 @@ default-members = [
     "crates/microscope-engine",
     "crates/microscope-eval",
     "crates/microscope-runtimes",
-    "crates/microscope-sim",
     "crates/microscope-sql",
     "crates/microscope-test-strategies",
     "crates/microscope-tools",
@@ -72,18 +70,12 @@ categories = ["command-line-utilities", "development-tools::debugging"]
 
 [features]
 fuzzing = ["microscope-engine/fuzzing", "microscope-agent/fuzzing", "microscope-data/fuzzing", "microscope-sql/fuzzing"]
-sim = ["dep:microscope-sim"]
 system-alloc = ["microscope-engine/system-alloc"]
 self-probes = ["microscope-engine/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
 
 [[bin]]
 name = "microscope-tools"
 path = "src/bin/microscope-tools.rs"
-
-[[bin]]
-name = "microscope-sim"
-path = "src/bin/microscope-sim.rs"
-required-features = ["sim"]
 
 [lints]
 workspace = true
@@ -96,7 +88,6 @@ microscope-cli = { path = "crates/microscope-cli" }
 microscope-data = { path = "crates/microscope-data" }
 microscope-engine = { path = "crates/microscope-engine" }
 microscope-probes = { path = "sdk/rust-probes" }
-microscope-sim = { path = "crates/microscope-sim", optional = true }
 microscope-sql = { path = "crates/microscope-sql" }
 microscope-tools = { path = "crates/microscope-tools" }
 aws-lc-rs = "1.19"
@@ -176,10 +167,6 @@ opt-level = 1
 debug = 0
 codegen-units = 256
 
-[profile.test.package.microscope-sim]
-opt-level = 1
-debug = 0
-
 [profile.test.package.microscope-sql]
 opt-level = 1
 debug = 0
@@ -218,8 +205,3 @@ panic = "abort"
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"
-
-[profile.sim]
-inherits = "release"
-debug-assertions = true
-overflow-checks = true

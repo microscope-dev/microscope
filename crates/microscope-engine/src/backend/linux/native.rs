@@ -1103,7 +1103,7 @@ pub fn wait_for(pid: Pid, options: libc::c_int) -> std::result::Result<Option<Wa
 
     #[cfg(debug_assertions)]
     match &event {
-        Ok(event) => record!("{}", super::recorded::Described(event)),
+        Ok(event) => record!("{event}"),
         Err(error) => record!("waitpid {pid} -> error {error}"),
     }
 

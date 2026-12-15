@@ -3,9 +3,6 @@
 
 pub use microscope_agent as agent;
 pub use microscope_engine::*;
-#[cfg(feature = "sim")]
-#[doc(hidden)]
-pub use microscope_sim::sim;
 pub use microscope_sql as sql;
 #[doc(hidden)]
 pub use microscope_tools as tools;

@@ -634,3 +634,509 @@ prop_state_machine! {
     #[test]
     fn every_lifecycle_request_is_answered_as_the_session_rules_say(sequential 1..32 => Session);
 }
+
+/// Randomized state machine over multi-thread `waitpid` / signal / `PTRACE_EVENT_CLONE` /
+/// `Interrupt` / exit interleavings against the real `Controller<FakeTrace>`.
+mod multi_thread {
+    use proptest::prelude::*;
+    use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
+
+    use super::super::lifecycle::{kill, reader, send};
+    use super::super::*;
+    use crate::{ThreadId, ThreadState};
+
+    const WORKER: Pid = Pid::from_raw(5001);
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ThreadSlot {
+        Leader,
+        Worker,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ThreadLifecycle {
+        /// Not yet created or already exited.
+        Absent,
+        /// `SIGSTOP` arrived before `PTRACE_EVENT_CLONE`.
+        EarlyStopped,
+        /// `PTRACE_EVENT_CLONE` arrived, waiting for initial `SIGSTOP`.
+        AwaitingInitialStop,
+        /// Live and running.
+        Running,
+        /// Stopped by a user signal or interrupt.
+        Stopped,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum MtStep {
+        CloneAnnounce,
+        WorkerEarlyStop,
+        WorkerInitialStop,
+        SignalStop(ThreadSlot),
+        Interrupt,
+        InterruptStop(ThreadSlot),
+        ContinueProcess,
+        ContinueAlone(ThreadSlot),
+        WorkerExitEvent,
+        ThreadExit(ThreadSlot),
+        Kill,
+        Sigkill(ThreadSlot),
+        Nothing,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ProcessPhase {
+        Live,
+        Killing,
+        Ended,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum RunMode {
+        Normal,
+        Alone,
+        Stopping,
+    }
+
+    #[derive(Debug, Clone)]
+    struct MtModel {
+        leader: ThreadLifecycle,
+        worker: ThreadLifecycle,
+        phase: ProcessPhase,
+        mode: RunMode,
+        worker_ever_cloned: bool,
+        worker_exit_event: bool,
+    }
+
+    impl MtModel {
+        const fn initial() -> Self {
+            Self {
+                leader: ThreadLifecycle::Running,
+                worker: ThreadLifecycle::Absent,
+                phase: ProcessPhase::Live,
+                mode: RunMode::Normal,
+                worker_ever_cloned: false,
+                worker_exit_event: false,
+            }
+        }
+
+        fn live_threads(&self) -> Vec<ThreadSlot> {
+            let mut out = Vec::new();
+            if matches!(
+                self.leader,
+                ThreadLifecycle::Running | ThreadLifecycle::Stopped
+            ) {
+                out.push(ThreadSlot::Leader);
+            }
+            if matches!(
+                self.worker,
+                ThreadLifecycle::AwaitingInitialStop
+                    | ThreadLifecycle::Running
+                    | ThreadLifecycle::Stopped
+            ) {
+                out.push(ThreadSlot::Worker);
+            }
+            out
+        }
+
+        fn any_running(&self) -> bool {
+            matches!(self.leader, ThreadLifecycle::Running)
+                || matches!(
+                    self.worker,
+                    ThreadLifecycle::Running | ThreadLifecycle::AwaitingInitialStop
+                )
+        }
+
+        fn all_stopped(&self) -> bool {
+            self.phase == ProcessPhase::Live
+                && !self.live_threads().is_empty()
+                && !self.any_running()
+        }
+
+        fn steps(&self) -> Vec<MtStep> {
+            if self.phase == ProcessPhase::Ended {
+                return vec![MtStep::Nothing];
+            }
+
+            let mut steps = Vec::new();
+
+            if self.phase == ProcessPhase::Killing {
+                if self.leader != ThreadLifecycle::Absent {
+                    steps.push(MtStep::Sigkill(ThreadSlot::Leader));
+                }
+                if !matches!(self.worker, ThreadLifecycle::Absent) {
+                    steps.push(MtStep::Sigkill(ThreadSlot::Worker));
+                }
+                if steps.is_empty() {
+                    steps.push(MtStep::Nothing);
+                }
+                return steps;
+            }
+
+            // Clone + out-of-order early-stop races.
+            if !self.worker_ever_cloned && self.leader == ThreadLifecycle::Running {
+                if self.worker == ThreadLifecycle::Absent {
+                    steps.push(MtStep::WorkerEarlyStop);
+                    steps.push(MtStep::CloneAnnounce);
+                } else if self.worker == ThreadLifecycle::EarlyStopped {
+                    steps.push(MtStep::CloneAnnounce);
+                }
+            }
+
+            if self.worker == ThreadLifecycle::AwaitingInitialStop {
+                steps.push(MtStep::WorkerInitialStop);
+            }
+
+            // Signal stops on any running thread.
+            if self.leader == ThreadLifecycle::Running {
+                steps.push(MtStep::SignalStop(ThreadSlot::Leader));
+                if self.worker == ThreadLifecycle::Absent {
+                    steps.push(MtStep::ThreadExit(ThreadSlot::Leader));
+                }
+            }
+            if self.worker == ThreadLifecycle::Running {
+                steps.push(MtStep::SignalStop(ThreadSlot::Worker));
+                if !self.worker_exit_event {
+                    steps.push(MtStep::WorkerExitEvent);
+                }
+                steps.push(MtStep::ThreadExit(ThreadSlot::Worker));
+            }
+
+            // Interrupts while running.
+            if self.mode != RunMode::Stopping && self.any_running() {
+                steps.push(MtStep::Interrupt);
+            }
+            if self.mode == RunMode::Stopping {
+                if self.leader == ThreadLifecycle::Running {
+                    steps.push(MtStep::InterruptStop(ThreadSlot::Leader));
+                }
+                if self.worker == ThreadLifecycle::Running {
+                    steps.push(MtStep::InterruptStop(ThreadSlot::Worker));
+                }
+            }
+
+            // Resumes when all-stopped.
+            if self.all_stopped() {
+                steps.push(MtStep::ContinueProcess);
+                if self.leader == ThreadLifecycle::Stopped {
+                    steps.push(MtStep::ContinueAlone(ThreadSlot::Leader));
+                }
+                if self.worker == ThreadLifecycle::Stopped {
+                    steps.push(MtStep::ContinueAlone(ThreadSlot::Worker));
+                }
+            }
+
+            steps.push(MtStep::Kill);
+            steps
+        }
+
+        const fn set_slot(&mut self, slot: ThreadSlot, state: ThreadLifecycle) {
+            match slot {
+                ThreadSlot::Leader => self.leader = state,
+                ThreadSlot::Worker => self.worker = state,
+            }
+        }
+
+        fn finish_stop_if_idle(&mut self) {
+            if !self.any_running() {
+                self.mode = RunMode::Normal;
+            }
+        }
+
+        fn apply(&mut self, step: MtStep) {
+            match step {
+                MtStep::Nothing => {}
+                MtStep::WorkerEarlyStop => self.worker = ThreadLifecycle::EarlyStopped,
+                MtStep::CloneAnnounce => {
+                    self.worker_ever_cloned = true;
+                    if self.worker == ThreadLifecycle::EarlyStopped {
+                        match self.mode {
+                            RunMode::Stopping => {
+                                self.leader = ThreadLifecycle::Stopped;
+                                self.worker = ThreadLifecycle::Stopped;
+                                self.finish_stop_if_idle();
+                            }
+                            RunMode::Alone => self.worker = ThreadLifecycle::Stopped,
+                            RunMode::Normal => self.worker = ThreadLifecycle::Running,
+                        }
+                    } else {
+                        if self.mode == RunMode::Stopping {
+                            self.leader = ThreadLifecycle::Stopped;
+                        }
+                        self.worker = ThreadLifecycle::AwaitingInitialStop;
+                    }
+                }
+                MtStep::WorkerInitialStop => {
+                    self.worker = if self.mode == RunMode::Normal {
+                        ThreadLifecycle::Running
+                    } else {
+                        ThreadLifecycle::Stopped
+                    };
+                    self.finish_stop_if_idle();
+                }
+                MtStep::SignalStop(slot) => {
+                    self.set_slot(slot, ThreadLifecycle::Stopped);
+                    if self.any_running() {
+                        self.mode = RunMode::Stopping;
+                    } else {
+                        self.finish_stop_if_idle();
+                    }
+                }
+                MtStep::Interrupt => self.mode = RunMode::Stopping,
+                MtStep::InterruptStop(slot) => {
+                    self.set_slot(slot, ThreadLifecycle::Stopped);
+                    self.finish_stop_if_idle();
+                }
+                MtStep::ContinueProcess => {
+                    self.mode = RunMode::Normal;
+                    if self.leader == ThreadLifecycle::Stopped {
+                        self.leader = ThreadLifecycle::Running;
+                    }
+                    if self.worker == ThreadLifecycle::Stopped {
+                        self.worker = ThreadLifecycle::Running;
+                    }
+                }
+                MtStep::ContinueAlone(slot) => {
+                    self.mode = RunMode::Alone;
+                    self.set_slot(slot, ThreadLifecycle::Running);
+                }
+                MtStep::WorkerExitEvent => self.worker_exit_event = true,
+                MtStep::ThreadExit(slot) => {
+                    self.set_slot(slot, ThreadLifecycle::Absent);
+                    if self.live_threads().is_empty() {
+                        self.mode = RunMode::Normal;
+                        self.phase = ProcessPhase::Ended;
+                    } else {
+                        self.finish_stop_if_idle();
+                    }
+                }
+                MtStep::Kill => {
+                    self.phase = ProcessPhase::Killing;
+                    self.mode = RunMode::Normal;
+                }
+                MtStep::Sigkill(slot) => {
+                    self.set_slot(slot, ThreadLifecycle::Absent);
+                    if self.leader == ThreadLifecycle::Absent
+                        && self.worker == ThreadLifecycle::Absent
+                    {
+                        self.phase = ProcessPhase::Ended;
+                    }
+                }
+            }
+        }
+    }
+
+    impl ReferenceStateMachine for MtModel {
+        type State = Self;
+        type Transition = MtStep;
+
+        fn init_state() -> BoxedStrategy<Self::State> {
+            Just(Self::initial()).boxed()
+        }
+
+        fn transitions(state: &Self::State) -> BoxedStrategy<Self::Transition> {
+            prop::sample::select(state.steps()).boxed()
+        }
+
+        fn preconditions(state: &Self::State, transition: &Self::Transition) -> bool {
+            state.steps().contains(transition)
+        }
+
+        fn apply(mut state: Self::State, transition: &Self::Transition) -> Self::State {
+            state.apply(*transition);
+            state
+        }
+    }
+
+    struct MtSession {
+        harness: WatchHarness,
+        leader: Pid,
+        kill_reply: Option<super::Reader>,
+    }
+
+    impl MtSession {
+        fn tid(&self, slot: ThreadSlot) -> Pid {
+            match slot {
+                ThreadSlot::Leader => self.leader,
+                ThreadSlot::Worker => WORKER,
+            }
+        }
+
+        fn continue_scope(&mut self, scope: ResumeScope, label: &str) {
+            let (reply, receiver) = tokio::sync::oneshot::channel();
+            let stop_id = self.harness.stop_id();
+            let _ = send(
+                &mut self.harness,
+                Request::Continue {
+                    process_id: process_id(self.leader),
+                    stop_id,
+                    scope,
+                    exception: ExceptionDisposition::Pass,
+                    reply,
+                },
+            );
+            let mut read = reader(receiver);
+            assert_eq!(read(), "ok", "{label} should succeed");
+        }
+
+        fn step(&mut self, step: MtStep) {
+            match step {
+                MtStep::Nothing => {}
+                MtStep::WorkerEarlyStop | MtStep::WorkerInitialStop => {
+                    self.harness.controller.handle_wait(WaitEvent::PtraceEvent(
+                        WORKER,
+                        Signal::SIGTRAP,
+                        libc::PTRACE_EVENT_STOP,
+                    ));
+                }
+                MtStep::CloneAnnounce => {
+                    self.harness
+                        .trace()
+                        .clone
+                        .replace(Some((WORKER, self.leader)));
+                    self.harness.controller.handle_wait(WaitEvent::PtraceEvent(
+                        self.leader,
+                        Signal::SIGTRAP,
+                        libc::PTRACE_EVENT_CLONE,
+                    ));
+                    self.harness.trace().clone.replace(None);
+                }
+                MtStep::SignalStop(slot) => {
+                    let pid = self.tid(slot);
+                    self.harness.trace().siginfo.borrow_mut().insert(
+                        pid,
+                        SignalMetadata {
+                            code: libc::SI_USER,
+                            sender: None,
+                            fault_address: None,
+                        },
+                    );
+                    self.harness
+                        .controller
+                        .handle_wait(WaitEvent::Stopped(pid, Signal::SIGUSR1));
+                }
+                MtStep::Interrupt => {
+                    let (reply, receiver) = tokio::sync::oneshot::channel();
+                    let _ = send(
+                        &mut self.harness,
+                        Request::Pause {
+                            process_id: process_id(self.leader),
+                            reply,
+                        },
+                    );
+                    let _ = reader(receiver);
+                }
+                MtStep::InterruptStop(slot) => {
+                    let pid = self.tid(slot);
+                    self.harness.controller.handle_wait(WaitEvent::PtraceEvent(
+                        pid,
+                        Signal::SIGTRAP,
+                        libc::PTRACE_EVENT_STOP,
+                    ));
+                }
+                MtStep::ContinueProcess => {
+                    self.continue_scope(
+                        ResumeScope::Process(process_id(self.leader)),
+                        "ContinueProcess",
+                    );
+                }
+                MtStep::ContinueAlone(slot) => {
+                    let tid = ThreadId::new(
+                        u64::try_from(self.tid(slot).as_raw()).expect("positive tid"),
+                    );
+                    self.continue_scope(ResumeScope::Thread(tid), "ContinueAlone");
+                }
+                MtStep::WorkerExitEvent => {
+                    self.harness.controller.handle_wait(WaitEvent::PtraceEvent(
+                        WORKER,
+                        Signal::SIGTRAP,
+                        libc::PTRACE_EVENT_EXIT,
+                    ));
+                }
+                MtStep::ThreadExit(slot) => {
+                    let pid = self.tid(slot);
+                    self.harness
+                        .controller
+                        .handle_wait(WaitEvent::Exited(pid, 0));
+                }
+                MtStep::Kill => {
+                    let (_, reply) = kill(&mut self.harness);
+                    self.kill_reply = Some(reply);
+                }
+                MtStep::Sigkill(slot) => {
+                    let pid = self.tid(slot);
+                    self.harness.controller.handle_wait(WaitEvent::Signaled(
+                        pid,
+                        Signal::SIGKILL,
+                        false,
+                    ));
+                }
+            }
+        }
+
+        fn check(&mut self, model: &MtModel, step: MtStep) {
+            let snap = self.harness.controller.snapshot();
+            if model.phase == ProcessPhase::Ended {
+                assert!(
+                    matches!(snap.inferior, InferiorState::Exited { .. }),
+                    "expected Exited after {step:?}, got {:?}",
+                    snap.inferior
+                );
+                if let Some(reply) = &mut self.kill_reply {
+                    assert_eq!(reply(), "ok", "kill reply after process end");
+                }
+            } else if model.all_stopped() {
+                assert!(
+                    matches!(snap.inferior, InferiorState::Stopped { .. }),
+                    "expected Stopped after {step:?}, got {:?} (model={model:?})",
+                    snap.inferior
+                );
+                assert!(
+                    snap.threads
+                        .iter()
+                        .all(|t| matches!(t.state, ThreadState::Stopped { .. })),
+                    "all live threads should be stopped after {step:?}: {:?}",
+                    snap.threads
+                );
+            } else if model.phase == ProcessPhase::Live {
+                assert!(
+                    matches!(snap.inferior, InferiorState::Running { .. }),
+                    "expected Running after {step:?}, got {:?} (model={model:?})",
+                    snap.inferior
+                );
+            }
+        }
+    }
+
+    impl StateMachineTest for MtSession {
+        type SystemUnderTest = Self;
+        type Reference = MtModel;
+
+        fn init_test(_model: &MtModel) -> Self {
+            let mut harness = watch_harness(1);
+            let leader = harness.threads[0];
+            harness.start_continue();
+            Self {
+                harness,
+                leader,
+                kill_reply: None,
+            }
+        }
+
+        fn apply(mut state: Self, model: &MtModel, step: MtStep) -> Self {
+            state.step(step);
+            state.check(model, step);
+            state
+        }
+    }
+
+    prop_state_machine! {
+        #![proptest_config(ProptestConfig {
+            cases: 512,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn multi_thread_waitpid_and_signal_races_preserve_controller_invariants(sequential 1..24 => MtSession);
+    }
+}

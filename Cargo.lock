@@ -2347,7 +2347,6 @@ dependencies = [
  "microscope-data",
  "microscope-engine",
  "microscope-probes",
- "microscope-sim",
  "microscope-sql",
  "microscope-test-strategies",
  "microscope-tools",
@@ -2614,26 +2613,6 @@ dependencies = [
  "thiserror",
  "twox-hash",
  "zerocopy",
-]
-
-[[package]]
-name = "microscope-sim"
-version = "0.1.0"
-dependencies = [
- "iced-x86",
- "microscope-core",
- "microscope-data",
- "microscope-debuginfo",
- "microscope-engine",
- "microscope-eval",
- "microscope-runtimes",
- "nix 0.31.3",
- "object",
- "rustix 1.1.5",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
 ]
 
 [[package]]
