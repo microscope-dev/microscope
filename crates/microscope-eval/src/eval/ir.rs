@@ -8,7 +8,7 @@ use super::syntax::Span;
 use super::syntax::ast::{BinaryOp, UnaryOp};
 use super::target::Register;
 use super::types::Ty;
-use crate::TypeReference;
+use crate::{ExpressionError, TypeReference};
 
 #[derive(Debug, Clone)]
 pub struct Program<O, S> {
@@ -109,7 +109,7 @@ impl<O, S> Node<O, S> {
         let any = |nodes: &[&Self]| nodes.iter().any(|node| node.mentions(test));
         match &self.op {
             Op::Object(object) | Op::Bound(object) => test(object),
-            Op::Task | Op::Register(_) | Op::Constant(_) => false,
+            Op::Task | Op::Register(_) | Op::Constant(_) | Op::Fail(_) => false,
             Op::Entry { base, key, .. } => base.mentions(test) || key.mentions(test),
             Op::Step { base, indices, .. } => {
                 base.mentions(test) || indices.iter().any(|index| index.mentions(test))
@@ -390,6 +390,9 @@ pub enum Op<O, S> {
     },
 
     Fit(Box<Node<O, S>>),
+
+    /// A `?:` branch that cannot be computed, which fails only if chosen.
+    Fail(ExpressionError),
 
     Assign {
         target: Box<Node<O, S>>,

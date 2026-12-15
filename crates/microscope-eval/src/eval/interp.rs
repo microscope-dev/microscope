@@ -487,6 +487,7 @@ impl<M: Machine> Interpreter<'_, M> {
                 }
             }
 
+            Op::Fail(error) => return Err(Halt::Error(error.clone())),
             Op::Choose {
                 condition,
                 then,

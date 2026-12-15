@@ -1885,8 +1885,17 @@ impl<'a, S: Scope> Binder<'a, S> {
             );
         }
 
-        let then = self.operand(then)?;
-        let otherwise = self.operand(otherwise)?;
+        // A branch that cannot be computed fails only when chosen, so the
+        // condition can guard it.
+        let (then, otherwise) = match (self.operand(then), self.operand(otherwise)) {
+            (Ok(then), Ok(otherwise)) => (then, otherwise),
+            (Err(error), Ok(otherwise)) => (self.failed(error, &otherwise)?, otherwise),
+            (Ok(then), Err(error)) => {
+                let otherwise = self.failed(error, &then)?;
+                (then, otherwise)
+            }
+            (Err(error), Err(_)) => return Err(error),
+        };
         let (then_category, otherwise_category) =
             (self.category(&then.ty), self.category(&otherwise.ty));
         let (then, otherwise, ty) = if then.ty == otherwise.ty {
@@ -1949,6 +1958,11 @@ impl<'a, S: Scope> Binder<'a, S> {
             ty,
             span,
         )
+    }
+
+    fn failed(&mut self, error: ExpressionError, other: &Bound<S>) -> BindResult<S> {
+        let span = error.span;
+        self.node(Op::Fail(error), other.ty.clone(), span)
     }
 
     fn dynamic_assignment(

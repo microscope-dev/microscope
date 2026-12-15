@@ -2308,6 +2308,8 @@ pub fn memory() -> World {
     world.variable("name", char_pointer, &hello.to_le_bytes());
     world.variable("buf", char_array, b"abc\0\0\0\0\0");
     world.variable("color", color, &2_u32.to_le_bytes());
+    let u256 = world.base("u256", E::Unsigned, 32);
+    world.variable("wide", u256, &[0; 32]);
     world.variable("sign", sign, &(-1_i32).to_le_bytes());
     world.variable("vp", void_pointer, &s_address.to_le_bytes());
     world.variable("ep", empty_pointer, &s_address.to_le_bytes());

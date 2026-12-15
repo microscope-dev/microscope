@@ -263,6 +263,12 @@ fn short_circuits_read_nothing_they_skip() {
         ("false && s.a > 0", "false : bool"),
         ("1 || s.b == 7", "true : bool"),
         ("0 ? s.a : 2", "2 : integer"),
+        ("0 ? wide : 2", "2 : integer"),
+        ("1 ? 2 : wide", "2 : integer"),
+        (
+            "1 ? wide : 2",
+            "error `wide` cannot be computed with: `u256` has 256 bits",
+        ),
         ("null_ptr != null && null_ptr->a > 0", "false : bool"),
         ("sizeof(s.b) + sizeof(s)", "24 : integer"),
         ("len(arr) + len(m)", "6 : integer"),
