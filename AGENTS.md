@@ -37,10 +37,14 @@ Focused commands: `just test [FILTER]`, `just web [dev|lint|test|e2e]`, `just fu
 ## Testing
 
 - Always ensure our feedback loops are as fast as possible.
-- Use a variety of testing techniques as appropriate for the task at hand and test in-depth (integration tests, e2e tests, user acceptance tests, fuzz tests, property tests, swarm tests, miri, loom, benchmarks, etc.).
-- Use unit tests sparingly
+- Test each behavior at one owning layer instead of re-testing it at every layer above:
+  - Pure parsers, codecs, SQL/eval logic, and state machines → fast `--lib` unit and property tests (`just check`), plus `fuzz/` targets only at untrusted-input boundaries.
+  - `ptrace` / signal / `ESRCH` / DR0–DR3 kernel races → `FakeTrace` + `session_model.rs` in `microscope-engine` (do not use mocks for happy-path debugger flows).
+  - Real DWARF/ELF/unwind and Python/Node/Tokio/Go semantics → real integration tests against real compilers and runtimes, batched per process/session. Scope multi-version matrices to version- or layout-sensitive tests.
+  - CLI, DAP, VS Code, and Web UI → thin protocol, formatting, wiring, and sandbox tests only; do not re-test engine semantics or backend HTTP validation rules in UI suites.
+- Keep tests honest and lean: exercise production entry points (no test-only `pub` leaks or Cargo features), avoid mirror oracles and tests of test helpers, and never duplicate what a proptest or external oracle already covers.
 - Run `just check` as you iterate, `just verify` before pushing or merging, and `just stress` when hunting concurrency/load bugs.
-- For exploratory browser property testing of the web UI, run `just web bombadil --target profiler|debugger|cloud --time-limit 60s` (`cloud` requires `just up` in `../services`).
+- Cloud web E2E specs require `../services` (`just up` there) and run via `just web e2e-cloud`; standalone `just web-e2e` runs local Chromium E2E without Docker.
 
 ## Style Guide
 
@@ -48,7 +52,7 @@ Focused commands: `just test [FILTER]`, `just web [dev|lint|test|e2e]`, `just fu
     - Explain *why* things are the way they are (invariants, subtle ordering, kernel/ABI/runtime quirks), and explain *how* only for genuinely complicated logic.
     - Prefer doc comments (`//!`, `///`, `/** ... */`) over inline comments where possible. Avoid trivial comments that restate the code.
     - Never leave load-bearing assumptions solely to comments or documentation. Systems and code must be correct by construction.
-- Keep files under 1500 lines (excluding tests) and ensure the code is logically organized so it's easy to consume later.
+- Keep source files under 1,500 lines and test files under 2,000 lines (enforced by `scripts/test-hygiene.sh`), organized so the code is easy to consume later.
 
 ## Code Map
 
@@ -60,12 +64,12 @@ Rust workspace (`src/` facade + `crates/microscope-*/`), plus a TypeScript web U
 - `crates/microscope-eval/src/`: expression language (parse in `syntax/`, bind, IR, interpret) + `view/` type visualizer DSL & built-in visualizers (`views/*.views`)
 - `crates/microscope-debuginfo/src/`: ELF, DWARF, gopclntab, CPython, V8, GDB JIT, perf maps, JS source maps (`debug_info/`), indexed/cached per-binary facts (`image/`), stack unwinding (`unwind/`)
 - `crates/microscope-runtimes/src/`: language runtimes (`go/`, `python/`, `node/`, `rust/`, `tokio/`, futures)
-- `crates/microscope-engine/src/`: ptrace tracer, run control, stepping, breakpoints/watchpoints, frames, memory, core dumps, BPF (`bpf/`), perf (`perf/`), CDP inspector, syscalls (`backend/linux/`), sampling profiler + profiler DST (`profiler/`), multi-process groups (`group.rs`)
+- `crates/microscope-engine/src/`: ptrace tracer, run control, stepping, breakpoints/watchpoints, frames, memory, core dumps, BPF (`bpf/`), perf (`perf/`), CDP inspector, syscalls (`backend/linux/`), sampling profiler (`profiler/`), multi-process groups (`group.rs`)
 - `crates/microscope-agent/src/`: remote machine agent, cloud, inventory, wire protocol
 - `crates/microscope-cli/src/`: CLI/REPL (`cli/`), Debug Adapter Protocol (`dap/`), shared formatting (`present/`)
 - `crates/microscope-tools/src/`: internal developer tools, unwind oracle, benchmarks (`src/bin/microscope-tools.rs`)
 - `src/`: thin root facade (`lib.rs`) + binaries (`microscope`, `microscope-tools`)
-- `web/src/` UI; `web/bombadil/` Bombadil browser property tests and cloud seed helpers (`seed.ts`)
+- `web/`: SolidJS TypeScript UI (`src/`), Vitest unit/browser suites (`test/`), Playwright E2E (`e2e/`)
 - `tests/`: grouped integration test binaries (`debugger`, `profiler`, `interfaces`, `dap`, `go`, `python`, `node`, `tokio`); `tests/fixtures/<lang>/` debuggee programs; `tests/support/` harness helpers
 - `fuzz/`, `bench/`: fuzz targets, benchmarks (Miri tests live in `crates/microscope-core/tests/` and `sdk/rust-probes`)
 - `sdk/`: in-process probe SDKs per language; `editors/`: VS Code and Neovim integrations; `docs/`: user docs (VitePress)

@@ -332,6 +332,7 @@ lint:
     cargo vet --locked
     ./scripts/unsafe-sites.sh
     ./scripts/test-sleeps.sh
+    ./scripts/test-hygiene.sh
     cargo fmt --check
     cargo clippy --all-targets --all-features -- -D warnings
     env -u RUSTFLAGS cargo clippy --quiet -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
@@ -504,6 +505,17 @@ fuzz-replay: build-test-programs
         [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
         mkdir -p "fuzz/corpus/$target"
         ASAN_OPTIONS="detect_leaks=$leaks" ./scripts/contained.sh cargo fuzz run "$target" -- -runs=0 -detect_leaks="$leaks"
+    done
+
+[private]
+[script]
+fuzz-nightly SECONDS="30": build-test-programs
+    cargo fuzz build
+    for target in $(cargo fuzz list); do
+        leaks=1
+        [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
+        mkdir -p "fuzz/corpus/$target"
+        ASAN_OPTIONS="detect_leaks=$leaks" ./scripts/contained.sh cargo fuzz run "$target" -- -max_total_time="$1" -detect_leaks="$leaks"
     done
 
 [private]

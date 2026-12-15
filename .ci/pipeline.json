@@ -39,6 +39,12 @@
       "kernel": "lts-6.12",
       "timeout_minutes": 45
     },
+    "fuzz": {
+      "run": "just fuzz-nightly 30",
+      "on": ["nightly"],
+      "kernel": "lts-6.12",
+      "timeout_minutes": 30
+    },
     "stress": {
       "run": "NEXTEST_PROFILE=ci just stress",
       "on": ["nightly"],
