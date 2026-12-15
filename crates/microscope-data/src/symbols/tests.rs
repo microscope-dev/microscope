@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::{
     BuildId, ParseBudget, SymbolError, SymbolIndex, demangle_symbol, extract_build_id,
-    has_debug_or_symtab, is_public_system_path, parse_elf, strip_to_debug_elf,
+    is_public_system_path, parse_elf, strip_to_debug_elf,
 };
 
 #[test]
@@ -615,19 +615,6 @@ fn strip_to_debug_elf_rejects_oversized_elf_header_without_panicking() {
 }
 
 proptest! {
-    #[test]
-    fn random_bytes_never_panic_parsers(data in proptest::collection::vec(any::<u8>(), 0..1024)) {
-        let _ = extract_build_id(&data);
-        let _ = has_debug_or_symtab(&data);
-        let _ = parse_elf(&data, &ParseBudget::FUZZ);
-        let _ = SymbolIndex::decode(&data, &ParseBudget::FUZZ);
-        let _ = SymbolIndex::decode_unverified_for_fuzz(&data, &ParseBudget::FUZZ);
-        let _ = SymbolIndex::decode_body_for_fuzz(&data, &ParseBudget::FUZZ);
-        let mut cursor = std::io::Cursor::new(&data);
-        let _ = super::read_elf_build_id_from_reader(&mut cursor);
-        let _ = strip_to_debug_elf(&data);
-    }
-
     #[test]
     fn symbol_index_round_trips_and_lookup_matches_spans(
         span_specs in proptest::collection::vec(

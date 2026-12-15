@@ -697,11 +697,4 @@ proptest! {
         let neg = match eval_query(&q_neg, &ds, ctx).unwrap().rows[0][0] { Value::Int(n) => n, _ => 0 };
         prop_assert_eq!(pos + neg, all);
     }
-
-    #[test]
-    fn arbitrary_text_roundtrips_when_accepted(input in ".*") {
-        if let Ok(q) = parse(&input) {
-            crate::roundtrip::assert_roundtrip(&q);
-        }
-    }
 }

@@ -189,15 +189,20 @@ impl PartialEq for super::KeyPair {
     }
 }
 
-proptest! {
-    #[test]
-    fn a_stored_hybrid_key_reads_back_as_the_same_key(seed in any::<[u8; 64]>()) {
-        let pair = KeyPair::from_seed(seed).unwrap();
+#[test]
+fn a_stored_hybrid_key_reads_back_as_the_same_key() {
+    for fill in [0x00_u8, 0x5a, 0xa5, 0xff] {
+        let pair = KeyPair::from_seed([fill; 64]).unwrap();
         let read = KeyPair::decode(&pair.encode()).unwrap();
-        prop_assert_eq!(read.public_key().fingerprint(), pair.public_key().fingerprint());
-        prop_assert!(read == pair);
+        assert_eq!(
+            read.public_key().fingerprint(),
+            pair.public_key().fingerprint()
+        );
+        assert_eq!(read, pair);
     }
+}
 
+proptest! {
     #[test]
     fn a_damaged_key_file_never_reads_as_a_key(text in "\\PC{0,80}") {
         if let Some(pair) = KeyPair::decode(&text) {

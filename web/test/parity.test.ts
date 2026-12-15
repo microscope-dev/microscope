@@ -73,7 +73,7 @@ describe("the wasm engine fails cleanly", () => {
   test("after a trap, by restarting the engine", async () => {
     const fresh = await createEngine(await readFile(wasm));
     // Past isize::MAX on wasm32, so sizing the input buffer panics, which traps mid-call.
-    const huge = new Uint8Array(2 ** 31);
+    const huge = { byteLength: 2 ** 31 } as Uint8Array;
     expect(() => fresh.open(0, { id: "huge", name: "huge" }, huge)).toThrow(/crashed.*restarted/u);
     const small = await readFile(path.join(fixtures, "shop-base.usprof"));
     expect(fresh.open(0, { id: "small", name: "small" }, small).chunks).toBeGreaterThan(0);

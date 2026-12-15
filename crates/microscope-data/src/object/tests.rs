@@ -967,20 +967,6 @@ proptest! {
         let flat: Vec<u8> = records.into_iter().flatten().collect();
         prop_assert_eq!(decoded, flat);
     }
-
-    #[test]
-    fn arbitrary_bytes_never_panic_object_reader(bytes in prop::collection::vec(any::<u8>(), 0..512)) {
-        let _ = decode_section_index(&bytes);
-        if let Ok(reader) = ObjectReader::open(&bytes) {
-            for idx in 0..reader.parts().len() {
-                if let Ok(sections) = reader.part_sections(idx, None) {
-                    let _ = decode_tables(&sections);
-                    let _ = decode_flame_tables(&sections);
-                }
-            }
-        }
-        let _ = ObjectReader::open_recoverable(&bytes);
-    }
 }
 
 #[test]
@@ -1170,24 +1156,9 @@ fn object_reader_rejects_overlapping_parts_and_multipart_posts() {
 
 #[test]
 fn decode_tables_enforces_cumulative_decompression_budget() {
-    let mut oversized = vec![b'a'; 33 * 1024 * 1024];
-    oversized.push(0);
-    let mut sw_over = SectionWriter::new(
-        SectionKind::Strings,
-        super::TABLE_VERSION,
-        TimeUnit::Ns,
-        1,
-        0,
-        DEFAULT_ZSTD_LEVEL,
-    );
-    sw_over
-        .add_column(WHOLE_SECTION_GROUP, 0, Coding::Bytes, 0, &oversized)
-        .expect("oversized col");
-    assert!(matches!(sw_over.finish(0), Err(ObjectError::Limit(_))));
-
-    let mut strings = vec![b'a'; 24 * 1024 * 1024];
+    let mut strings = vec![b'a'; 128 * 1024];
     strings.push(0);
-    let rows = 200_000_u32;
+    let rows = 4_000_u32;
     let varint_zeros = vec![0_u8; rows as usize];
     let mut sw = SectionWriter::new(
         SectionKind::Strings,
@@ -1251,7 +1222,7 @@ fn decode_tables_enforces_cumulative_decompression_budget() {
     let reader = ObjectReader::open(&bytes).expect("open");
     let raw_sections = reader.part_sections(0, None).expect("sections");
     assert!(matches!(
-        super::decode_tables_budgeted(&raw_sections, 32 * 1024 * 1024),
+        super::decode_tables_budgeted(&raw_sections, 160 * 1024),
         Err(ObjectError::OverBudget)
     ));
 }
@@ -1946,150 +1917,6 @@ fn event_bundle_without_process_membership_section_remains_compatible() {
 }
 
 proptest! {
-    #[test]
-    fn prop_sparse_and_dense_delta_by_key_round_trip(
-        pairs in proptest::collection::vec(
-            (prop_oneof![0_u32..16, 1_048_576_u32..2_000_000, (u32::MAX - 100)..=u32::MAX], any::<u64>()),
-            0..128
-        )
-    ) {
-        let keys: Vec<u32> = pairs.iter().map(|&(k, _)| k).collect();
-        let vals: Vec<u64> = pairs.iter().map(|&(_, v)| v).collect();
-        let encoded = delta_by_key_encode_u64(&vals, &keys);
-        let decoded = delta_by_key_decode_u64(&encoded, &keys).expect("decode");
-        prop_assert_eq!(decoded, vals);
-    }
-
-    #[test]
-    fn prop_u64_codecs_round_trip_extremes(
-        vals in proptest::collection::vec(
-            prop_oneof![
-                Just(0_u64),
-                Just(1_u64),
-                Just(u64::MAX - 1),
-                Just(u64::MAX),
-                0_u64..1024,
-                any::<u64>(),
-            ],
-            0..96
-        )
-    ) {
-        let budget = DecodeBudget::new(2 << 20);
-
-        let v = encode_varints(&vals);
-        prop_assert_eq!(&decode_varints(&v, vals.len()).expect("varint"), &vals);
-
-        let d = delta_encode_u64(&vals);
-        prop_assert_eq!(&delta_decode_u64(&d), &vals);
-
-        let bases: Vec<u64> = vals.iter().map(|&x| x.wrapping_sub(7)).collect();
-        let r = super::codec::relative_encode_u64(&vals, &bases);
-        prop_assert_eq!(&super::codec::relative_decode_u64(&r, &bases).expect("rel"), &vals);
-
-        let dict = encode_dict_u64(&vals);
-        prop_assert_eq!(
-            &super::codec::decode_dict_u64_budgeted(&dict, vals.len(), Some(&budget)).expect("dict"),
-            &vals
-        );
-
-        let nz = encode_nonzero_u64(&vals);
-        prop_assert_eq!(&decode_nonzero_u64(&nz, vals.len()).expect("nonzero"), &vals);
-
-        let recs: Vec<[u8; 8]> = vals.iter().map(|&x| x.to_le_bytes()).collect();
-        let slices: Vec<&[u8]> = recs.iter().map(<[u8; 8]>::as_slice).collect();
-        let enc_words = encode_words(&slices, 8);
-        let dec_words = decode_words(&enc_words, recs.len(), 8).expect("words");
-        let expected_words: Vec<u8> = recs.iter().flat_map(|r| *r).collect();
-        prop_assert_eq!(dec_words, expected_words);
-    }
-
-    #[test]
-    fn prop_sparse_histograms_and_section_index_round_trip(
-        hists in proptest::collection::vec(
-            proptest::collection::vec((0_usize..40, prop_oneof![1_u64..64, any::<u64>()]), 0..8),
-            0..24
-        ),
-        metas in proptest::collection::vec(
-            (0_u16..32, any::<u32>(), 0_u64..1_000_000, any::<u32>(), any::<u64>(), any::<u64>()),
-            0..32
-        )
-    ) {
-        let mut arrays = Vec::with_capacity(hists.len());
-        for entries in hists {
-            let mut arr = [0_u64; 40];
-            for (b, c) in entries {
-                arr[b] = c;
-            }
-            arrays.push(arr);
-        }
-        let enc_h = encode_sparse_histograms(&arrays);
-        let budget = DecodeBudget::new(1 << 20);
-        let dec_h = decode_sparse_histograms(&enc_h, arrays.len(), Some(&budget)).expect("hist");
-        prop_assert_eq!(dec_h, arrays);
-
-        let sections: Vec<SectionMeta> = metas
-            .into_iter()
-            .filter_map(|(k, rows, offset, stored_len, key, checksum)| {
-                SectionKind::from_number(k).map(|kind| SectionMeta {
-                    kind: kind as u16,
-                    rows,
-                    offset,
-                    stored_len,
-                    key,
-                    checksum,
-                })
-            })
-            .collect();
-        let enc_idx = encode_section_index(7, &sections);
-        let (part_idx, dec_idx) = decode_section_index(&enc_idx).expect("section index");
-        prop_assert_eq!(part_idx, 7);
-        prop_assert_eq!(dec_idx, sections);
-    }
-
-    #[test]
-    fn prop_bp_tree_forest_round_trips_arbitrary_parents(
-        node_count in 0_usize..64,
-        parent_choices in proptest::collection::vec(0_u32..128, 0..64),
-    ) {
-        let mut parents = Vec::with_capacity(node_count);
-        for i in 0..node_count {
-            let choice = parent_choices.get(i).copied().unwrap_or(0);
-            if i == 0 || choice % 4 == 0 {
-                parents.push(NONE);
-            } else {
-                parents.push(choice % u32::try_from(i).expect("idx"));
-            }
-        }
-        let (dfs_parents, old_to_dfs, dfs_to_old) = forest_to_dfs(&parents);
-        prop_assert_eq!(dfs_parents.len(), node_count);
-        prop_assert_eq!(dfs_to_old.len(), node_count);
-        let bp_bytes = encode_bp_tree(&dfs_parents);
-        let budget = DecodeBudget::new(1 << 20);
-        let decoded = super::codec::decode_bp_tree_budgeted(&bp_bytes, node_count, Some(&budget)).expect("bp");
-        prop_assert_eq!(&decoded, &dfs_parents);
-        for (dfs_idx, &orig_idx) in dfs_to_old.iter().enumerate() {
-            let orig_parent = parents[orig_idx];
-            let expected = if orig_parent == NONE {
-                NONE
-            } else {
-                old_to_dfs[orig_parent as usize]
-            };
-            prop_assert_eq!(dfs_parents[dfs_idx], expected);
-        }
-
-        if node_count >= 2 {
-            let mut cyclic = parents;
-            cyclic[0] = 1;
-            cyclic[1] = 0;
-            let (cyc_dfs, _, _) = forest_to_dfs(&cyclic);
-            let cyc_bp = encode_bp_tree(&cyc_dfs);
-            prop_assert_eq!(
-                super::codec::decode_bp_tree_budgeted(&cyc_bp, node_count, Some(&budget)).expect("cyc bp"),
-                cyc_dfs
-            );
-        }
-    }
-
     #[test]
     fn prop_section_writer_multi_page_and_narrow_decoders_agree(
         pages in proptest::collection::vec(

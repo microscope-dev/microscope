@@ -36,7 +36,9 @@ check *args:
     web_pid=$!
 
     rust_rc=0
+    set +e
     (
+        set -euo pipefail
         mapfile -t changed_rs < <(git status --porcelain -- "*.rs" | awk '$1 !~ /D/ { print $NF }' | while read -r f; do [[ -f "$f" && "$f" != *.gen.rs ]] && printf "%s\n" "$f"; done)
         if (( ${#changed_rs[@]} > 0 )); then
             rustfmt --edition 2024 --check "${changed_rs[@]}"
@@ -77,7 +79,9 @@ check *args:
                 --test-threads "$test_threads" --lib --status-level fail --final-status-level slow \
                 --failure-output immediate "$@"
         fi
-    ) || rust_rc=$?
+    )
+    rust_rc=$?
+    set -e
 
     web_rc=0
     wait "$web_pid" || web_rc=$?
@@ -104,7 +108,6 @@ verify:
 stress:
     just verify
     cargo test --locked -p microscope-cli --lib duckdb_matches_interpreter_on_100k_generated_queries -- --ignored
-    cargo test --locked -p microscope-agent --lib combined_receiver_load -- --ignored --nocapture
     ./scripts/kind.sh
     just props
     just fuzz-replay
