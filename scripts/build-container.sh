@@ -68,8 +68,8 @@ for elf in "$bundle/bin/microscope" "$bundle/lib"/*.so*; do
         fi
     done < <(readelf -dW "$elf" | awk '/\(NEEDED\)/ {gsub(/[\[\]]/, "", $NF); print $NF}')
 done
-if [[ "$(nm -D "$bundle/lib/libduckdb.so" | grep -c 'JemallocExtension' || true)" -eq 0 ]]; then
-    echo "error: $bundle/lib/libduckdb.so was built without JemallocExtension" >&2
+if ! nm -D --defined-only "$bundle/lib/libduckdb.so" | grep ' duckdb_je_malloc$' >/dev/null; then
+    echo "error: $bundle/lib/libduckdb.so was built without jemalloc" >&2
     exit 1
 fi
 echo "$bundle (dynamic glibc, $(ls "$bundle/lib" | wc -l) runtime libs)"
