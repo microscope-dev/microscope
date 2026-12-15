@@ -823,6 +823,10 @@ impl<'tokens> Parser<'tokens> {
         let global = self.eat(Punct::ColonColon);
         let mut segments = vec![self.segment(Separator::Colons)?];
         loop {
+            if dots && let Some(last) = segments.last_mut() {
+                self.instance(last);
+            }
+
             let separator = match self.peek_punct() {
                 Some(Punct::ColonColon) => Separator::Colons,
                 Some(Punct::Dot)
@@ -838,6 +842,49 @@ impl<'tokens> Parser<'tokens> {
         }
 
         Ok(Path { global, segments })
+    }
+
+    /// Zig names a generic instance by its call, as in `Pair(u32,[]const u8)`,
+    /// so a type path takes such a call before a `.` as the segment's name.
+    fn instance(&mut self, segment: &mut Segment) {
+        if self.peek_punct() != Some(Punct::OpenParen) || Builtin::parse(&segment.name).is_some() {
+            return;
+        }
+
+        let mut depth = 0_usize;
+        let mut offset = 0;
+        loop {
+            match self.peek_at(offset) {
+                TokenKind::Punct(Punct::OpenParen) => depth += 1,
+                TokenKind::Punct(Punct::CloseParen) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::End => return,
+                _ => {}
+            }
+            offset += 1;
+        }
+
+        if self.peek_at(offset + 1) != &TokenKind::Punct(Punct::Dot)
+            || !is_segment(self.peek_at(offset + 2))
+        {
+            return;
+        }
+
+        let close = self.token(self.position + offset).span;
+        let Some(text) = self
+            .text
+            .get(segment.span.start as usize..close.end as usize)
+        else {
+            return;
+        };
+
+        segment.name = text.replace(", ", ",");
+        segment.span = segment.span.to(close);
+        self.position += offset + 1;
     }
 
     /// Only absorb `.` into a path when `::` follows later (e.g. `pkg.sub::T`);
@@ -1020,7 +1067,9 @@ impl<'tokens> Parser<'tokens> {
             span: start.to(end),
         };
 
-        let certain = qualified || !is_bare(&ty);
+        let instance = matches!(&ty.base, TypeBase::Named(path)
+            if path.segments.iter().any(|segment| segment.name.ends_with(')')));
+        let certain = qualified || instance || !is_bare(&ty);
         Ok((ty, certain))
     }
 }
