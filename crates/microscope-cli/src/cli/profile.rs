@@ -23,14 +23,14 @@ pub(super) mod report;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum PresetArg {
-    /// 49 samples a second, copying as little stack as unwinds the program:
+    /// 49 samples a second, auto stack copy, off-CPU off, syscall counts, 1% CPU budget:
     /// safe in production.
     Prod,
 
-    /// 999 samples a second with a deep stack copy.
+    /// 999 samples a second with a deep stack copy, off-CPU on, and syscall counts.
     Dev,
 
-    /// 9999 samples a second.
+    /// 9999 samples a second, off-CPU on, and full syscall capture.
     Max,
 }
 
@@ -358,8 +358,8 @@ pub struct RecordArgs {
     /// How much of each system call to record, over the preset's: off;
     /// sampled, zero-privilege periodic sampling of blocking syscalls via
     /// /proc without stopping the program; counts, every call counted in the
-    /// kernel, with the failed and slow ones kept (prod); calls, every call
-    /// with its arguments and stack (dev); or full, also whole strings and the
+    /// kernel, with the failed and slow ones kept (prod, dev); calls, every
+    /// call with its arguments and stack; or full, also whole strings and the
     /// bytes behind pointers (max). Kernel tracing needs `CAP_BPF` and
     /// `CAP_PERFMON`; without them the preset's level records no calls and
     /// says why, unless --allow-stopping traces them with ptrace or
@@ -1043,6 +1043,12 @@ fn syscall_options(
         )
         .map_err(|error| anyhow::anyhow!("--syscall-filter: {error}"))?;
         syscalls.filter = Some((text.clone(), filter));
+        if args.syscalls.is_none()
+            && !matches!(args.preset, PresetArg::Prod)
+            && syscalls.level == SyscallLevel::Counts
+        {
+            syscalls.level = SyscallLevel::Calls;
+        }
     }
 
     syscalls.kept_per_second = config.syscall_cap.map(std::num::NonZeroU32::get);
@@ -2685,6 +2691,37 @@ fn cost(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     Ok(())
 }
 
+const HEAVY_SYSCALL_TRACE: u64 = 100_000;
+
+fn syscall_overhead_note(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
+    let streamed = matches!(profile.setting("syscalls"), Some("calls" | "full"));
+    let lost = profile.syscalls_lost();
+    let count = profile.syscall_count();
+    let overflowed = lost.overflowed > 0 || lost.dropped > 0;
+    if !(overflowed || (streamed && count >= HEAVY_SYSCALL_TRACE)) {
+        return Ok(());
+    }
+
+    if lost.overflowed > 0 {
+        writeln!(
+            out,
+            "Traced {} system calls ({} arrived while the ring was full); expect lower throughput \
+             and higher latency while recording. Use --syscalls counts or --syscalls off when \
+             measuring throughput.",
+            report::grouped(u128::from(count)),
+            report::grouped(u128::from(lost.overflowed)),
+        )?;
+    } else {
+        writeln!(
+            out,
+            "Traced {} system calls; expect lower throughput and higher latency while recording. \
+             Use --syscalls counts or --syscalls off when measuring throughput.",
+            report::grouped(u128::from(count)),
+        )?;
+    }
+    Ok(())
+}
+
 fn recording_notes(profile: &Profile) -> Vec<String> {
     let settings = profile.settings();
     let unwalked = profile
@@ -2985,6 +3022,7 @@ fn summary(
     coverage(profile, sample_count, unit, lost, out)?;
     pmu_summary(profile, unit, out)?;
     cost(profile, out)?;
+    syscall_overhead_note(profile, out)?;
     snapshots(profile, out)?;
 
     off_cpu(profile, out)?;
@@ -3918,5 +3956,31 @@ mod tests {
 
         let tight = base.with_settings(&[("ring pages", "32"), ("ring warning", "shrank")]);
         assert!(super::should_show_ring_warning(&tight));
+    }
+
+    #[test]
+    fn syscall_overhead_note_warns_on_overflow_or_heavy_stream() {
+        use microscope_data::capture::CaptureBuilder;
+        use microscope_data::capture::records::AccountKind;
+        use microscope_engine::profiler::Profile;
+
+        let quiet = Profile::of_stacks("nanoseconds", &[]).with_settings(&[("syscalls", "counts")]);
+        let mut out = Vec::new();
+        super::syscall_overhead_note(&quiet, &mut out).unwrap();
+        assert!(out.is_empty(), "quiet profile should not warn: {out:?}");
+
+        let mut builder = CaptureBuilder::new();
+        builder.setting("syscalls", "calls");
+        builder.count(AccountKind::SyscallsOverflowed as u32, 13_900_000);
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        let overflowed = Profile::from_bytes(&bytes).unwrap().profile;
+        super::syscall_overhead_note(&overflowed, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("13,900,000 arrived while the ring was full"),
+            "{text}"
+        );
+        assert!(text.contains("--syscalls counts"), "{text}");
     }
 }

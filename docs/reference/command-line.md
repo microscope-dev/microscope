@@ -310,9 +310,9 @@ microscope record [OPTIONS] [-- <PROGRAM>...]
 **Sampling**
 
 - `--preset <PRESET>`: How much to record, and what it may cost the program. Default: `dev`.
-  - `prod`: 49 samples a second, copying as little stack as unwinds the program: safe in production.
-  - `dev`: 999 samples a second with a deep stack copy.
-  - `max`: 9999 samples a second.
+  - `prod`: 49 samples a second, auto stack copy, off-CPU off, syscall counts, 1% CPU budget: safe in production.
+  - `dev`: 999 samples a second with a deep stack copy, off-CPU on, and syscall counts.
+  - `max`: 9999 samples a second, off-CPU on, and full syscall capture.
 - `--rate <HZ>`: Samples a second of each thread's CPU time, over the preset's.
 - `--event <EVENT>`: Sample these events instead of CPU time: cpu-clock, cycles, instructions, branch-misses, cache-misses, page-faults, minor-faults, major-faults, or topdown, which also counts the pipeline's Retiring, Bad Speculation, Frontend Bound, and Backend Bound slots, on AMD Zen 4/5 and Intel Ice Lake and later. May be repeated or separated by commas.
 - `--function <SYMBOL>`: Count calls of SYMBOL and sample their stacks, instead of CPU time.
@@ -325,7 +325,7 @@ microscope record [OPTIONS] [-- <PROGRAM>...]
 
 **System calls**
 
-- `--syscalls <LEVEL>`: How much of each system call to record, over the preset's: off; sampled, zero-privilege periodic sampling of blocking syscalls via /proc without stopping the program; counts, every call counted in the kernel, with the failed and slow ones kept (prod); calls, every call with its arguments and stack (dev); or full, also whole strings and the bytes behind pointers (max). Kernel tracing needs `CAP_BPF` and `CAP_PERFMON`; without them the preset's level records no calls and says why, unless --allow-stopping traces them with ptrace or --syscalls sampled samples them via /proc.
+- `--syscalls <LEVEL>`: How much of each system call to record, over the preset's: off; sampled, zero-privilege periodic sampling of blocking syscalls via /proc without stopping the program; counts, every call counted in the kernel, with the failed and slow ones kept (prod, dev); calls, every call with its arguments and stack; or full, also whole strings and the bytes behind pointers (max). Kernel tracing needs `CAP_BPF` and `CAP_PERFMON`; without them the preset's level records no calls and says why, unless --allow-stopping traces them with ptrace or --syscalls sampled samples them via /proc.
 - `--syscall-filter <FILTER>`: Keep only the system calls FILTER selects, expressions separated by spaces: `trace=%net,openat status=failed fd=3 signal=SIGTERM`.
 - `--print-syscalls`: Also print each system call to standard error as it returns, in the layout of `report --syscalls`. Needs --syscalls calls or full.
 - `--save-on-slow <DURATION>`: Save the window, or end the segment, when a system call takes at least DURATION, such as 100ms, as SIGUSR2 does.

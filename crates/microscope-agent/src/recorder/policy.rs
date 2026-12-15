@@ -428,13 +428,11 @@ pub fn build_record_options_for_cpus(
     }
     if allow_syscalls {
         options.syscalls.max_ring_bytes = bpf_ring_cap;
-        if let Some(bpf) = shared_bpf {
-            if preset != Preset::Production {
-                options.syscalls.kept_per_second = Some(AGENT_DEV_MAX_SYSCALL_CAP);
-            }
-            options.syscalls.shared_bpf = Some(bpf.clone());
-        } else if preset != Preset::Production {
+        if options.syscalls.level >= SyscallLevel::Calls {
             options.syscalls.kept_per_second = Some(AGENT_DEV_MAX_SYSCALL_CAP);
+        }
+        if let Some(bpf) = shared_bpf {
+            options.syscalls.shared_bpf = Some(bpf.clone());
         }
     } else {
         options.syscalls.level = SyscallLevel::Off;

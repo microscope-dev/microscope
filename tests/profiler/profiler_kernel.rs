@@ -206,7 +206,15 @@ fn samples_during_calls_and_calls_as_leaves_account_for_each_others_time() {
     let path = scratch.path().join("work.usprof");
     let output = Command::new(&launcher)
         .arg(crate::support::microscope_bin())
-        .args(["record", "--preset", "dev", "--kernel-stacks", "-o"])
+        .args([
+            "record",
+            "--preset",
+            "dev",
+            "--syscalls",
+            "calls",
+            "--kernel-stacks",
+            "-o",
+        ])
         .arg(&path)
         .arg("--")
         .arg(Scenario::fixture("syscalls"))

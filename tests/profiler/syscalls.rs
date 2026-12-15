@@ -1069,9 +1069,14 @@ mod bpf {
         let scratch = ScratchDir::new("syscalls-engines");
         let directory = scratch.path();
         let program = [mode];
-        let ptrace_code = recorded(directory, &["--allow-stopping"], &fixture(), &program);
+        let ptrace_code = recorded(
+            directory,
+            &["--allow-stopping", "--syscalls", "calls"],
+            &fixture(),
+            &program,
+        );
         let ptrace = log(directory, &[filter]);
-        let bpf_code = recorded(directory, &[], &fixture(), &program);
+        let bpf_code = recorded(directory, &["--syscalls", "calls"], &fixture(), &program);
         assert_eq!(ptrace_code, bpf_code, "exit codes differ");
         (ptrace, log(directory, &[filter]))
     }
@@ -1130,7 +1135,10 @@ mod bpf {
             directory
         };
 
-        let streamed = log(&record("streamed", &[]), &["trace=all"]);
+        let streamed = log(
+            &record("streamed", &["--syscalls", "calls"]),
+            &["trace=all"],
+        );
         assert!(
             streamed
                 .lines()
@@ -1179,7 +1187,12 @@ mod bpf {
     #[ignore = "needs CAP_BPF and CAP_PERFMON; run with just test-bpf"]
     fn handled_signals_keep_their_number_and_sender() {
         let directory = ScratchDir::new("syscalls-signal");
-        let code = recorded(directory.path(), &[], &fixture(), &["signal"]);
+        let code = recorded(
+            directory.path(),
+            &["--syscalls", "calls"],
+            &fixture(),
+            &["signal"],
+        );
         assert_eq!(code, Some(0));
         let trace = log(directory.path(), &["trace=kill"]);
         let kill = Regex::new(r"kill\((\d+), SIGUSR1\) = 0").expect("kill regex");
@@ -1202,7 +1215,12 @@ mod bpf {
     #[ignore = "needs CAP_BPF and CAP_PERFMON; run with just test-bpf"]
     fn an_ignored_signal_is_not_a_delivery() {
         let directory = ScratchDir::new("syscalls-ignored-signal");
-        let code = recorded(directory.path(), &[], &fixture(), &["signal-ignore"]);
+        let code = recorded(
+            directory.path(),
+            &["--syscalls", "calls"],
+            &fixture(),
+            &["signal-ignore"],
+        );
         assert_eq!(code, Some(0));
         let trace = log(directory.path(), &["trace=kill"]);
         assert!(trace.contains(", SIGUSR1) = 0"), "{trace}");
@@ -1224,7 +1242,7 @@ mod bpf {
             let program: &[&str] = if late_failure { &["late-failure"] } else { &[] };
             recorded(
                 directory.path(),
-                &[],
+                &["--syscalls", "calls"],
                 &Scenario::fixture("thread-exec"),
                 program,
             );
@@ -1282,9 +1300,9 @@ mod bpf {
         let filter = "trace=exit,exit_group,kill";
         let directory = ScratchDir::new("syscalls-group-exits");
         let arguments: &[&str] = if fentry {
-            &["--syscall-filter", filter]
+            &["--syscalls", "calls", "--syscall-filter", filter]
         } else {
-            &[]
+            &["--syscalls", "calls"]
         };
         let output = privileged()
             .args(["record", "-o", "trace.usprof"])
@@ -1446,7 +1464,7 @@ mod bpf {
     fn structured_group_exits_distinguish_threads_from_processes() {
         let directory = ScratchDir::new("syscalls-group-exit-kinds");
         let output = privileged()
-            .args(["record", "-o", "trace.usprof", "--"])
+            .args(["record", "--syscalls", "calls", "-o", "trace.usprof", "--"])
             .arg(fixture())
             .args(["group-exits", "parallel", "7", "1"])
             .current_dir(directory.path())
@@ -1494,7 +1512,7 @@ mod bpf {
     fn a_zombie_leader_does_not_end_its_running_workers_trace() {
         let directory = ScratchDir::new("syscalls-zombie-leader");
         let mut recording = privileged()
-            .args(["record", "-o", "trace.usprof", "--"])
+            .args(["record", "--syscalls", "calls", "-o", "trace.usprof", "--"])
             .arg(fixture())
             .arg("leader-waits")
             .current_dir(directory.path())
@@ -1554,7 +1572,7 @@ mod bpf {
         // Two runs interleave their threads as each was scheduled, so compare
         // each thread's own calls.
         let fentry = threads(&by("fentry", &["--syscall-filter", filter]));
-        let tracepoint = threads(&by("tp_btf", &[]));
+        let tracepoint = threads(&by("tp_btf", &["--syscalls", "calls"]));
         assert_eq!(
             fentry,
             tracepoint,
@@ -1576,7 +1594,7 @@ mod bpf {
             let scratch = ScratchDir::new("syscalls-noreturn");
             for (hook, arguments) in [
                 ("filtered", &["--syscall-filter", filter.as_str()][..]),
-                ("all", &[]),
+                ("all", &["--syscalls", "calls"]),
             ] {
                 let directory = below(&scratch, hook);
                 recorded(&directory, arguments, &fixture(), &[mode]);
@@ -1801,7 +1819,13 @@ mod bpf {
             2,
             100,
         );
-        let streamed = record_load(directory.path(), "dev.usprof", &[], 2, 100);
+        let streamed = record_load(
+            directory.path(),
+            "dev.usprof",
+            &["--syscalls", "calls"],
+            2,
+            100,
+        );
         assert_eq!(counted.setting("syscalls"), Some("counts"));
 
         let quick: Vec<_> = counted
@@ -1863,7 +1887,14 @@ mod bpf {
         let dev = record_load(
             directory.path(),
             "dev.usprof",
-            &["--preset", "dev", "--set", "record.syscall-cap=1"],
+            &[
+                "--preset",
+                "dev",
+                "--syscalls",
+                "calls",
+                "--set",
+                "record.syscall-cap=1",
+            ],
             3,
             100,
         );
@@ -2174,13 +2205,9 @@ mod bpf {
         let profile = microscope::profiler::Profile::read(&file)
             .expect("the capture reads")
             .profile;
+        assert_eq!(profile.setting("syscalls"), Some("counts"));
         assert_eq!(counted(&profile, "openat"), 2000);
         assert_eq!(counted(&profile, "read"), 2000);
-        let sites = sites(&profile);
-        assert!(
-            sites.keys().any(|site| site.contains("one_round")),
-            "{sites:#?}"
-        );
     }
 
     fn kept(profile: &microscope::profiler::Profile) -> BTreeMap<(String, &str, String), u64> {
@@ -2798,7 +2825,7 @@ mod bpf {
         let profile = record_fixture(
             directory.path(),
             "trace.usprof",
-            &["--set", "record.stack-bytes=8192"],
+            &["--syscalls", "calls", "--set", "record.stack-bytes=8192"],
             "syscall-load",
             &["1".to_owned(), rounds.to_string()],
         );
@@ -2855,7 +2882,15 @@ mod bpf {
         let pid = target.process_id().get().to_string();
         let mut running = Running::spawn(
             privileged()
-                .args(["record", "-o", "trace.usprof", "--attach", &pid])
+                .args([
+                    "record",
+                    "--syscalls",
+                    "calls",
+                    "-o",
+                    "trace.usprof",
+                    "--attach",
+                    &pid,
+                ])
                 .current_dir(directory.path()),
         );
         running.line(|line| line.contains(&format!("recording process {pid}")));
@@ -2978,7 +3013,7 @@ mod bpf {
         const INTERLEAVE: u64 = 0x5ca1_ab20;
         for (hook, arguments) in [
             ("fentry", &["--syscall-filter", "trace=getpgid"][..]),
-            ("tp_btf", &[]),
+            ("tp_btf", &["--syscalls", "calls"]),
         ] {
             let directory = ScratchDir::new("syscalls-interleaved");
             let code = recorded_with_env(
