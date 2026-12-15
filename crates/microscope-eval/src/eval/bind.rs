@@ -414,7 +414,7 @@ impl<'a, S: Scope> Binder<'a, S> {
                 self.size_constant(&ty, span)
             }
             NodeKind::SizeOf(SizeOf::Operand(operand)) => {
-                if let NodeKind::Name(path) = self.tree().kind(operand).clone()
+                if let Some(path) = self.dotted(operand)
                     && !Self::names_value(self.scope, &path)?
                 {
                     let name = TypeName {

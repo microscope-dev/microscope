@@ -456,6 +456,15 @@ async fn expressions_name_types_by_their_identities() {
                 ("sizeof(`Pair[string,int]`)", 24),
             ][..],
         ),
+        (
+            "generics-zig-o0",
+            "zig/generics.zig",
+            &[
+                ("sizeof(generics.Holder.Item)", 1),
+                ("sizeof(Holder.Item)", 1),
+                ("sizeof(generics.`Pair(u32,[]const u8)`.Entry)", 4),
+            ][..],
+        ),
     ] {
         let marker = if source.starts_with("cpp") {
             "templates stop here"
