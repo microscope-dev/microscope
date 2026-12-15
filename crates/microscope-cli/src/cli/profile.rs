@@ -1352,10 +1352,7 @@ fn report_losses(profile: &Profile) {
     }
     let records = profile.lost_records();
     if records > 0 {
-        eprintln!(
-            "microscope: the kernel dropped {} of mappings, thread names, and context switches",
-            plural(records, "record")
-        );
+        eprintln!("microscope: {}", lost_records_note(profile, records));
     }
     if let Some(behind) = behind(profile) {
         eprintln!("microscope: {behind}");
@@ -2693,6 +2690,24 @@ fn cost(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
 
 const HEAVY_SYSCALL_TRACE: u64 = 100_000;
 
+fn lost_records_note(profile: &Profile, records: u64) -> String {
+    let unsymbolized = profile.unsymbolized_frames();
+    let symbols = if unsymbolized == 0 {
+        "all frames were symbolized".to_owned()
+    } else {
+        format!("{} left unsymbolized", plural(unsymbolized, "frame"))
+    };
+    let detail = if profile.setting("off-CPU") == Some("on") {
+        format!("{symbols}; off-CPU totals may be low")
+    } else {
+        symbols
+    };
+    format!(
+        "the kernel dropped {} of mappings, thread names, and context switches ({detail})",
+        plural(records, "record")
+    )
+}
+
 fn syscall_overhead_note(profile: &Profile, out: &mut impl std::io::Write) -> Result<()> {
     let streamed = matches!(profile.setting("syscalls"), Some("calls" | "full"));
     let lost = profile.syscalls_lost();
@@ -3002,11 +3017,8 @@ fn summary(
     }
     let records = profile.lost_records();
     if records > 0 {
-        writeln!(
-            out,
-            "The kernel dropped {} of mappings, thread names, and context switches.",
-            plural(records, "record")
-        )?;
+        let note = lost_records_note(profile, records);
+        writeln!(out, "T{}.", &note[1..])?;
     }
     if should_show_ring_warning(profile)
         && let Some(warning) = profile.setting("ring warning")
@@ -3982,5 +3994,58 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("--syscalls counts"), "{text}");
+    }
+
+    #[test]
+    fn lost_records_note_reports_unsymbolized_frames_and_off_cpu_impact() {
+        use microscope_data::capture::CaptureBuilder;
+        use microscope_data::capture::builder::LineInput;
+        use microscope_data::capture::records::{FrameKind, NONE};
+        use microscope_engine::profiler::Profile;
+
+        let build = |unsymbolized: usize, off_cpu: bool| {
+            let mut builder = CaptureBuilder::new();
+            if off_cpu {
+                builder.setting("off-CPU", "on");
+            }
+            let module = builder.module("/bin/app", None, [0; 16], 0);
+            let sym = builder.frame(FrameKind::Native, module, 0x100, 0);
+            builder.symbolize(
+                sym,
+                module,
+                &[LineInput {
+                    function: "main",
+                    file: Some("main.go"),
+                    line: 1,
+                    column: 0,
+                    declared: None,
+                    role: 0,
+                }],
+            );
+            let _truncated = builder.frame(FrameKind::Truncated, NONE, 0, 0);
+            for index in 0..unsymbolized {
+                builder.frame(FrameKind::Native, NONE, 0x2000 + index as u64, 0);
+            }
+            let mut bytes = Vec::new();
+            microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+            Profile::from_bytes(&bytes).unwrap().profile
+        };
+
+        assert_eq!(
+            super::lost_records_note(&build(0, false), 42),
+            "the kernel dropped 42 records of mappings, thread names, and context switches (all frames were symbolized)"
+        );
+        assert_eq!(
+            super::lost_records_note(&build(0, true), 1),
+            "the kernel dropped 1 record of mappings, thread names, and context switches (all frames were symbolized; off-CPU totals may be low)"
+        );
+        assert_eq!(
+            super::lost_records_note(&build(2, false), 100),
+            "the kernel dropped 100 records of mappings, thread names, and context switches (2 frames left unsymbolized)"
+        );
+        assert_eq!(
+            super::lost_records_note(&build(1, true), 5),
+            "the kernel dropped 5 records of mappings, thread names, and context switches (1 frame left unsymbolized; off-CPU totals may be low)"
+        );
     }
 }

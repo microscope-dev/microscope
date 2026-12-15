@@ -1159,6 +1159,22 @@ impl Profile {
     }
 
     #[must_use]
+    pub fn unsymbolized_frames(&self) -> u64 {
+        let count = self
+            .capture
+            .frames
+            .iter()
+            .enumerate()
+            .filter(|&(index, frame)| {
+                frame.kind == crate::capture::records::FrameKind::Native as u8
+                    && u32::try_from(index)
+                        .is_ok_and(|index| self.capture.frame_lines(index).is_empty())
+            })
+            .count();
+        u64::try_from(count).unwrap_or(u64::MAX)
+    }
+
+    #[must_use]
     pub fn kept_share(&self) -> Option<(u64, u64)> {
         use crate::capture::records::AccountKind;
         let raised = self.capture.account(AccountKind::RaisedSamples as u32);
