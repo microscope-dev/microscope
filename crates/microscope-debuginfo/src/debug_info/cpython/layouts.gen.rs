@@ -10,7 +10,7 @@ use crate::image::python::{Constant, Field};
 pub(super) const GENERATED: &[Generated] = &[
     Generated {
         name: "3.12",
-        version: 0x030c_0df0,
+        version: 0x030c_0ff0,
         free_threaded: false,
         fields: &[
             (Field::RuntimeInterpretersHead, 40),
@@ -210,7 +210,7 @@ pub(super) const GENERATED: &[Generated] = &[
     },
     Generated {
         name: "3.13",
-        version: 0x030d_0df0,
+        version: 0x030d_10f0,
         free_threaded: false,
         fields: &[
             (Field::RuntimeInterpretersHead, 632),
@@ -415,7 +415,7 @@ pub(super) const GENERATED: &[Generated] = &[
     },
     Generated {
         name: "3.14",
-        version: 0x030e_04f0,
+        version: 0x030e_08f0,
         free_threaded: false,
         fields: &[
             (Field::RuntimeInterpretersHead, 808),
@@ -433,14 +433,14 @@ pub(super) const GENERATED: &[Generated] = &[
             (Field::ThreadNativeId, 160),
             (Field::DebugEvalBreaker, 24),
             (Field::DebugSupport, 304),
-            (Field::DebugEnabled, 8052),
+            (Field::DebugEnabled, 8076),
             (Field::DebugPending, 0),
             (Field::DebugScript, 4),
             (Field::DebugScriptSize, 512),
             (Field::InterpreterCevalGil, 16),
-            (Field::InterpreterGil, 7760),
-            (Field::InterpreterGilLocked, 7776),
-            (Field::InterpreterGilHolder, 7768),
+            (Field::InterpreterGil, 7784),
+            (Field::InterpreterGilLocked, 7800),
+            (Field::InterpreterGilHolder, 7792),
             (Field::FrameSize, 88),
             (Field::FramePrevious, 8),
             (Field::FrameExecutable, 0),
@@ -453,7 +453,7 @@ pub(super) const GENERATED: &[Generated] = &[
             (Field::FrameStackpointer, 64),
             (Field::ThreadAsyncioRunningTask, 872),
             (Field::ThreadAsyncioTasksHead, 880),
-            (Field::InterpreterAsyncioTasksHead, 10856),
+            (Field::InterpreterAsyncioTasksHead, 10880),
             (Field::LlistNext, 0),
             (Field::LlistPrev, 8),
             (Field::TaskState, 104),
@@ -491,13 +491,13 @@ pub(super) const GENERATED: &[Generated] = &[
             (Field::TypeMro, 344),
             (Field::TypeBase, 256),
             (Field::TypeSubclasses, 360),
-            (Field::InterpreterStaticTypes, 180216),
-            (Field::InterpreterStaticTypesEnd, 189816),
+            (Field::InterpreterStaticTypes, 180240),
+            (Field::InterpreterStaticTypesEnd, 189840),
             (Field::StaticTypeStateSize, 48),
             (Field::StaticTypeStateDict, 24),
             (Field::StaticTypeStateType, 0),
-            (Field::InterpreterStaticExtensionTypes, 189832),
-            (Field::InterpreterStaticExtensionTypesEnd, 190312),
+            (Field::InterpreterStaticExtensionTypes, 189856),
+            (Field::InterpreterStaticExtensionTypesEnd, 190336),
             (Field::TypeGetattro, 144),
             (Field::TypeDescrGet, 272),
             (Field::TypeDescrSet, 280),
@@ -642,7 +642,7 @@ pub(super) const GENERATED: &[Generated] = &[
     },
     Generated {
         name: "3.14t",
-        version: 0x030e_04f0,
+        version: 0x030e_08f0,
         free_threaded: true,
         fields: &[
             (Field::RuntimeInterpretersHead, 808),

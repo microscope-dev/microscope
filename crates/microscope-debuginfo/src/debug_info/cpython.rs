@@ -662,8 +662,6 @@ pub(super) fn assign_roles(
 mod tests {
     use super::*;
 
-    const V3_12_13: u32 = 0x030c_0df0;
-
     fn table(
         version: u32,
         free_threaded: bool,
@@ -709,10 +707,6 @@ mod tests {
         };
         let older = generated("3.14").expect("3.14 is in the matrix");
         let newer = generated("standalone-3.14").expect("standalone-3.14 is in the matrix");
-        assert_ne!(
-            older.field(Field::InterpreterStaticTypes),
-            newer.field(Field::InterpreterStaticTypes)
-        );
         assert_eq!(
             static_types("3.14"),
             older.field(Field::InterpreterStaticTypes)
@@ -720,6 +714,23 @@ mod tests {
         assert_eq!(
             static_types("standalone-3.14"),
             newer.field(Field::InterpreterStaticTypes)
+        );
+
+        let thread_size = |name| {
+            let (version, bytes) = table_of(name, schemas::V3_13);
+            let layout = describe(Some(&bytes), Some(version)).2.expect("a layout");
+            layout.field(Field::ThreadSize)
+        };
+        let py313 = generated("3.13").expect("3.13 is in the matrix");
+        let debian313 = generated("debian-3.13").expect("debian-3.13 is in the matrix");
+        assert_ne!(
+            py313.field(Field::ThreadSize),
+            debian313.field(Field::ThreadSize)
+        );
+        assert_eq!(thread_size("3.13"), py313.field(Field::ThreadSize));
+        assert_eq!(
+            thread_size("debian-3.13"),
+            debian313.field(Field::ThreadSize)
         );
 
         let (version, mut bytes) = table_of("3.14", schemas::V3_14);
@@ -808,7 +819,15 @@ mod tests {
 
     #[test]
     fn a_checked_312_release_is_read_by_its_generated_layout() {
-        for (raw, expected) in [(V3_12_13, "3.12.13"), (0x030c_0ef0, "3.12.14")] {
+        let checked = layouts::GENERATED
+            .iter()
+            .find(|generated| generated.name == "3.12")
+            .expect("3.12 is in the matrix");
+        for (raw, expected) in [
+            (0x030c_0df0, "3.12.13".to_string()),
+            (0x030c_0ef0, "3.12.14".to_string()),
+            (checked.version, PyVersion(checked.version).to_string()),
+        ] {
             let (version, flags, layout) = describe(Some(&[1, 0, 0, 0]), Some(raw));
             assert_eq!(version.to_string(), expected);
             assert_eq!(flags, GENERATED_TABLE);

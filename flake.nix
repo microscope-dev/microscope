@@ -2,11 +2,8 @@
   description = "microscope Linux debugger development environment";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-
-
-    nixpkgs-js.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    # Zig moves faster than the stable channel; pinned separately so bumping it never moves Node.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Zig moves faster than the main pin; pinned separately so bumping it never moves Node/DuckDB.
     nixpkgs-zig.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -20,14 +17,13 @@
     };
   };
 
-  outputs = { self, nixpkgs, nixpkgs-js, nixpkgs-zig, rust-overlay, advisory-db }:
+  outputs = { self, nixpkgs, nixpkgs-zig, rust-overlay, advisory-db }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
         inherit system;
         overlays = [ rust-overlay.overlays.default ];
       };
-      jsPkgs = import nixpkgs-js { inherit system; };
       # The supported Zig release. Fixtures, the std visualizers, and the DW_AT_producer
       # check in build-test-programs.sh all target exactly this version.
       zigVersion = "0.17.1";
@@ -82,7 +78,7 @@
 
 
       pkgsStatic = pkgs.pkgsStatic;
-      duckdbVersion = "1.5.2";
+      duckdbVersion = "1.5.5";
       duckdbGlibc = assert pkgs.duckdb.version == duckdbVersion; pkgs.duckdb;
       muslPicGccCc = pkgsStatic.stdenv.cc.cc.overrideAttrs (old: {
         configureFlags = (old.configureFlags or [ ]) ++ [
@@ -140,7 +136,17 @@
         exec ${musl64.stdenv.cc}/bin/x86_64-unknown-linux-musl-gcc "$@"
       '';
       muslClang = pkgs.writeShellScriptBin "musl-clang" ''
-        exec ${musl64.buildPackages.clang}/bin/x86_64-unknown-linux-musl-clang "$@"
+        exec ${pkgs.llvmPackages.clang-unwrapped}/bin/clang \
+          --target=x86_64-unknown-linux-musl \
+          -resource-dir=${pkgs.llvmPackages.clang-unwrapped.lib}/lib/clang/${pkgs.lib.versions.major pkgs.llvmPackages.clang-unwrapped.version} \
+          --gcc-toolchain=${pkgsStatic.stdenv.cc.cc} \
+          --unwindlib=none \
+          -B${pkgsStatic.stdenv.cc.bintools.bintools}/bin \
+          -B${pkgsStatic.musl}/lib \
+          -isystem ${pkgsStatic.musl.dev}/include \
+          -L${pkgsStatic.musl}/lib \
+          -L${pkgsStatic.stdenv.cc.cc.lib}/x86_64-unknown-linux-musl/lib \
+          "$@"
       '';
 
 
@@ -1090,8 +1096,8 @@
         jq
         pkg-config
         util-linux
-        jsPkgs.nodejs_24
-        jsPkgs.pnpm_12
+        nodejs_24
+        pnpm_12
       ];
 
       # Lean shell for Amp hosted cloud orbs and fast `just check` loops (~2.5 GiB).
@@ -1266,8 +1272,8 @@
           zig
           pkg-config
           util-linux
-          jsPkgs.nodejs_24
-          jsPkgs.pnpm_12
+          nodejs_24
+          pnpm_12
           xvfb
         ];
       };

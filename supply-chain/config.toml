@@ -365,7 +365,7 @@ version = "0.2.7"
 criteria = "safe-to-deploy"
 
 [[exemptions.duckdb]]
-version = "1.10502.0"
+version = "1.10505.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.dunce]]
@@ -773,7 +773,7 @@ version = "0.2.191"
 criteria = "safe-to-deploy"
 
 [[exemptions.libduckdb-sys]]
-version = "1.10502.0"
+version = "1.10505.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.libm]]

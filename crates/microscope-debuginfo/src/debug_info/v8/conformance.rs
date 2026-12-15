@@ -1321,7 +1321,7 @@ fn check_tasks(
         "22" => Some((0xb80, 0x288)),
         "24" | "debian-24" => Some((0xbc8, 0x280)),
         "26" => Some((0xc80, 0x288)),
-        "nixpkgs-24" => Some((0xb88, 0x278)),
+        "nixpkgs-24" => Some((0xbd0, 0x280)),
         _ => None,
     };
     if let Some(measured) = measured {
@@ -1385,11 +1385,13 @@ fn check_accessors(
             );
         }
         "24" | "nixpkgs-24" => {
-            let offset = if entry == "24" { 0x3270 } else { 0x3268 };
             let group = group.expect("IsolateGroup::default_isolate_group_");
             assert_eq!(
                 dispatch,
-                &Ok(Some(DispatchTable::Group { group, offset })),
+                &Ok(Some(DispatchTable::Group {
+                    group,
+                    offset: 0x3270
+                })),
                 "{entry}"
             );
             assert_eq!(

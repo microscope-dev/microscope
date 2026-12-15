@@ -386,6 +386,8 @@ pub(super) const X86_64: &[(u32, &str)] = &[
     (467, "open_tree_attr"),
     (468, "file_getattr"),
     (469, "file_setattr"),
+    (470, "listns"),
+    (471, "rseq_slice_yield"),
 ];
 
 pub(super) const X86_32: &[(u32, &str)] = &[
@@ -848,6 +850,8 @@ pub(super) const X86_32: &[(u32, &str)] = &[
     (467, "open_tree_attr"),
     (468, "file_getattr"),
     (469, "file_setattr"),
+    (470, "listns"),
+    (471, "rseq_slice_yield"),
 ];
 
 pub(super) const X32: &[(u32, &str)] = &[
@@ -1187,6 +1191,8 @@ pub(super) const X32: &[(u32, &str)] = &[
     (467, "open_tree_attr"),
     (468, "file_getattr"),
     (469, "file_setattr"),
+    (470, "listns"),
+    (471, "rseq_slice_yield"),
     (512, "rt_sigaction"),
     (513, "rt_sigreturn"),
     (514, "ioctl"),

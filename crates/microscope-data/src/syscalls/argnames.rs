@@ -533,6 +533,8 @@ pub const ARG_NAMES: &[(&str, &[&str])] = &[
         "file_setattr",
         &["dfd", "filename", "attr", "usize", "at_flags"],
     ),
+    ("listns", &["req", "ns_ids", "nr_ns_ids", "flags"]),
+    ("rseq_slice_yield", &[]),
     ("mmap", &["addr", "length", "prot", "flags", "fd", "offset"]),
     ("arch_prctl", &["code", "addr"]),
     ("modify_ldt", &["func", "ptr", "bytecount"]),

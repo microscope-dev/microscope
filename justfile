@@ -324,9 +324,11 @@ audit-bin PROFILE="release": (build-static PROFILE)
 [script]
 lint:
     ./scripts/advisory-db.sh >/dev/null
-    cargo deny --locked check --config deny.toml --disable-fetch -D warnings
+    cargo fetch --locked --quiet
+    cargo deny --frozen --config deny.toml check -D warnings
     for manifest in fuzz/Cargo.toml sdk/rust/Cargo.toml sdk/rust-probes/Cargo.toml; do
-        cargo deny --locked --manifest-path "$manifest" check --config deny.toml --disable-fetch -D warnings \
+        cargo fetch --locked --quiet --manifest-path "$manifest"
+        cargo deny --frozen --manifest-path "$manifest" --config deny.toml check -D warnings \
             --allow advisory-not-detected --allow unmatched-skip --allow unnecessary-skip --allow unused-wrapper
     done
     cargo vet --locked

@@ -772,6 +772,8 @@ const SIGNATURES: &[(&str, &str, &str)] = &[
     ("open_tree_attr", "dfd path x p z -> fd", ""),
     ("file_getattr", "dfd path p z F:at -> i", ""),
     ("file_setattr", "dfd path p z F:at -> i", ""),
+    ("listns", "p p z x -> i", ""),
+    ("rseq_slice_yield", " -> i", ""),
 ];
 
 const I386_DIFFERS: &[&str] = &[
