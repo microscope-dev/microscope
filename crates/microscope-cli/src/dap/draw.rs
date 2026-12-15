@@ -980,6 +980,9 @@ fn scalar_datum(scalar: &ScalarValue, type_info: Option<&TypeInfo>) -> Datum {
         ScalarValue::Unsigned(value) => Datum::Big {
             big: value.to_string(),
         },
+        ScalarValue::Wide { signed, bytes } => Datum::Big {
+            big: microscope_engine::wide_decimal(*signed, bytes),
+        },
         ScalarValue::Floating(value) => Datum::Float { f: float(*value) },
         ScalarValue::Complex { real, imaginary } => Datum::Record {
             members: vec![

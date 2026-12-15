@@ -1281,6 +1281,14 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
             }
         };
 
+        // Zig names odd-width integers, like u65, but gives only their storage size.
+        let bit_size = bit_size.or_else(|| {
+            name.strip_prefix(['i', 'u'])?
+                .parse::<u64>()
+                .ok()
+                .filter(|bits| *bits > 0 && *bits < byte_size.saturating_mul(8))
+        });
+
         let base = BaseType {
             name: Arc::clone(&name),
             base_name: Arc::clone(&name),

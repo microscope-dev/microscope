@@ -1178,12 +1178,50 @@ pub enum ScalarValue {
     Signed(i128),
     Unsigned(u128),
 
+    /// An integer too wide for 128 bits, as its little-endian bytes.
+    Wide {
+        signed: bool,
+        bytes: Arc<[u8]>,
+    },
+
     Floating(FloatValue),
 
     Complex {
         real: FloatValue,
         imaginary: FloatValue,
     },
+}
+
+/// Writes a wide integer's little-endian two's complement bytes in decimal.
+#[must_use]
+pub fn wide_decimal(signed: bool, bytes: &[u8]) -> String {
+    let negative = signed && bytes.last().is_some_and(|top| top & 0x80 != 0);
+    let mut magnitude = bytes.to_vec();
+    if negative {
+        let mut carry = true;
+        for byte in &mut magnitude {
+            (*byte, carry) = (!*byte).overflowing_add(u8::from(carry));
+        }
+    }
+
+    let mut digits = Vec::new();
+    while magnitude.iter().any(|byte| *byte != 0) {
+        let mut remainder = 0_u32;
+        for byte in magnitude.iter_mut().rev() {
+            let value = (remainder << 8) | u32::from(*byte);
+            *byte = u8::try_from(value / 10).unwrap_or(u8::MAX);
+            remainder = value % 10;
+        }
+        digits.push(char::from_digit(remainder, 10).unwrap_or('?'));
+    }
+
+    if digits.is_empty() {
+        digits.push('0');
+    }
+    if negative {
+        digits.push('-');
+    }
+    digits.iter().rev().collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

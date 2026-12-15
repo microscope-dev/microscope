@@ -162,7 +162,7 @@ pub use model::{
     VariableKind, VariableMalformedKind, VariableMalformedReason, VariableSnapshot, VariableState,
     VariableUnavailableReason, VariableValue, VariableValueSource, Variant, VariantDiscriminant,
     VariantSelection, VariantSelector, VariantStorageKind, ViewName, ViewProblem, VirtualAddress,
-    Visualizer, VisualizerReference,
+    Visualizer, VisualizerReference, wide_decimal,
 };
 pub use runtime_model::has_exception_hook;
 

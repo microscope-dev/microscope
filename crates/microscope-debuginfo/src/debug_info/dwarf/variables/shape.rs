@@ -4,14 +4,15 @@ use foldhash::{HashSet, HashSetExt};
 
 use crate::model::{ArrayDimension, ArrayOrdering, RuntimeDimension};
 use crate::{
-    BaseClass, BaseType, EnumerationOrigin, Enumerator, RecordMember, SliceWords, TypeId, TypeInfo,
-    TypeKind, TypeModifier, TypeReference, Variant, VariantDiscriminant, VariantSelection,
+    BaseClass, BaseType, BaseTypeEncoding, EnumerationOrigin, Enumerator, RecordMember, SliceWords,
+    TypeId, TypeInfo, TypeKind, TypeModifier, TypeReference, Variant, VariantDiscriminant,
+    VariantSelection,
 };
 
 use super::codec::integer_bit_width;
 use super::types::{TypeEntries, type_info_from};
 use super::variant::is_single_default_variant;
-use super::{MAX_SCALAR_BYTES, MAX_TYPE_RESOLUTION_DEPTH};
+use super::{MAX_INTEGER_BYTES, MAX_SCALAR_BYTES, MAX_TYPE_RESOLUTION_DEPTH};
 
 #[derive(Clone, Debug)]
 pub(super) enum ValueShape {
@@ -286,7 +287,11 @@ fn nested_value_shape(
                 ));
             }
 
-            if base.byte_size > MAX_SCALAR_BYTES {
+            let limit = match base.encoding {
+                BaseTypeEncoding::Signed | BaseTypeEncoding::Unsigned => MAX_INTEGER_BYTES,
+                _ => MAX_SCALAR_BYTES,
+            };
+            if base.byte_size > limit {
                 return Err(ValueShapeError::Unsupported(
                     format!("scalar type occupies {} bytes", base.byte_size).into(),
                 ));

@@ -35,6 +35,9 @@ fn rendered(kind: &str, value: &VariableValue) -> Option<String> {
         ("int", VariableValue::Scalar(ScalarValue::Signed(value))) => value.to_string(),
         ("int", VariableValue::Scalar(ScalarValue::Unsigned(value))) => value.to_string(),
         ("int", VariableValue::Enumeration { value, .. }) => integer(value),
+        ("int", VariableValue::Scalar(ScalarValue::Wide { signed, bytes })) => {
+            microscope::wide_decimal(*signed, bytes)
+        }
         ("bool", VariableValue::Scalar(ScalarValue::Boolean(value))) => value.to_string(),
         ("address", VariableValue::Address(address)) => format!("{:#x}", address.address.get()),
         ("f32", VariableValue::Scalar(ScalarValue::Floating(FloatValue::Binary32(bits)))) => {

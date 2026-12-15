@@ -18,6 +18,8 @@ const Fixture = struct {
     ptr: *const i32,
     flag: bool,
     real: f64,
+    wide: u256,
+    odd: i200,
 };
 
 const slice_items = [_]i32{ 7, 8, 9 };
@@ -37,6 +39,8 @@ pub fn main() void {
         .ptr = undefined,
         .flag = true,
         .real = 2.75,
+        .wide = (1 << 255) | 5,
+        .odd = -3,
     };
     f.ptr = &f.arr[2];
     std.debug.print("EXPECT\tf.small\tint\t{d}\n", .{f.small});
@@ -48,6 +52,8 @@ pub fn main() void {
     std.debug.print("EXPECT\tlen(f.slice)\tint\t{d}\n", .{f.slice.len});
     std.debug.print("EXPECT\t*f.ptr\tint\t{d}\n", .{f.ptr.*});
     std.debug.print("EXPECT\tf.flag\tbool\t{}\n", .{f.flag});
+    std.debug.print("EXPECT\tf.wide\tint\t{d}\n", .{f.wide});
+    std.debug.print("EXPECT\tf.odd\tint\t{d}\n", .{f.odd});
     std.debug.print("EXPECT\tf.real * 2\tf64\t0x{x}\n", .{@as(u64, @bitCast(f.real * 2))});
     barrier(&f);
     std.mem.doNotOptimizeAway(&f);

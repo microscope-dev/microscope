@@ -113,6 +113,7 @@ pub fn scalar(value: &ScalarValue, characters: Characters) -> String {
         ScalarValue::Unsigned(value) => {
             with_character(value.to_string(), u32::try_from(*value).ok())
         }
+        ScalarValue::Wide { signed, bytes } => microscope_core::wide_decimal(*signed, bytes),
         ScalarValue::Floating(value) => float(*value),
         ScalarValue::Complex { real, imaginary } => {
             let imaginary = float(*imaginary);

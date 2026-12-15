@@ -83,7 +83,7 @@ pub use model::{
     Variable, VariableInvalidReason, VariableKind, VariableMalformedKind, VariableMalformedReason,
     VariableSnapshot, VariableState, VariableUnavailableReason, VariableValue, VariableValueSource,
     Variant, VariantDiscriminant, VariantSelection, VariantSelector, VariantStorageKind, ViewName,
-    ViewProblem, VirtualAddress, Visualizer, VisualizerReference,
+    ViewProblem, VirtualAddress, Visualizer, VisualizerReference, wide_decimal,
 };
 pub use shared::{
     BreakpointSpec, CWord, DebugFileOptions, ExceptionFilter, ExpressionError, ExpressionErrorKind,

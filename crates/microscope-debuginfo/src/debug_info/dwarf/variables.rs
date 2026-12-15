@@ -84,6 +84,8 @@ mod variant;
 mod visibility;
 
 const MAX_SCALAR_BYTES: u64 = 16;
+/// Zig's widest integer, u65535.
+const MAX_INTEGER_BYTES: u64 = 8_192;
 const MAX_EVALUATION_ITERATIONS: u32 = 10_000;
 const MAX_EVALUATION_MEMORY_BYTES: usize = 1_024;
 const MAX_LOCATION_PIECES: usize = 64;

@@ -458,6 +458,9 @@ pub(super) fn decode_scalar(
     }
 
     match type_info.encoding {
+        BaseTypeEncoding::Signed | BaseTypeEncoding::Unsigned if bytes.len() > 16 => {
+            Ok(wide_integer(type_info, bytes, target.byte_order))
+        }
         BaseTypeEncoding::Boolean => {
             let bits = integer_bit_width(type_info).map_err(ScalarDecodeError::Malformed)?;
             let value = unsigned_value(bytes, target.byte_order)
@@ -507,6 +510,38 @@ pub(super) fn decode_scalar(
                 imaginary: decode_float(&part, imaginary, target)?,
             })
         }
+    }
+}
+
+/// Fills the bits above the integer's width with its sign, as Zig leaves
+/// them undefined.
+fn wide_integer(base: &BaseType, bytes: &[u8], byte_order: ByteOrder) -> ScalarValue {
+    let signed = base.encoding == BaseTypeEncoding::Signed;
+    let mut bytes = bytes.to_vec();
+    if byte_order == ByteOrder::Big {
+        bytes.reverse();
+    }
+
+    let storage = bytes.len().saturating_mul(8);
+    let bits = base
+        .bit_size
+        .and_then(|bits| usize::try_from(bits).ok())
+        .map_or(storage, |bits| bits.min(storage));
+    let sign = signed
+        && bits > 0
+        && bytes
+            .get((bits - 1) / 8)
+            .is_some_and(|byte| byte >> ((bits - 1) % 8) & 1 == 1);
+    for bit in bits..storage {
+        if let Some(byte) = bytes.get_mut(bit / 8) {
+            let mask = 1 << (bit % 8);
+            *byte = if sign { *byte | mask } else { *byte & !mask };
+        }
+    }
+
+    ScalarValue::Wide {
+        signed,
+        bytes: bytes.into(),
     }
 }
 
