@@ -14,12 +14,7 @@ use super::super::perf;
 use crate::image::python::{Constant, Field, PythonLayout};
 use crate::image::v8::{Constant as V8Constant, Field as V8Field, V8Layout};
 
-#[cfg(not(feature = "bpf-walk-timing"))]
 static OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/sampler.bpf.o"));
-
-#[cfg(feature = "bpf-walk-timing")]
-static OBJECT: &[u8] =
-    aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/sampler-timed.bpf.o"));
 
 const RECORD_PY_STACK: u32 = 9;
 
@@ -826,9 +821,6 @@ pub struct Sampler {
     threads: HashMap<MapData, u32, Bytes<THREAD_BYTES>>,
     lost: PerCpuArray<MapData, u64>,
 
-    #[cfg(feature = "bpf-walk-timing")]
-    walk_times: PerCpuArray<MapData, [u64; 6]>,
-
     _outputs: Vec<perf::Output>,
 
     known: BTreeMap<u32, BTreeSet<u32>>,
@@ -889,8 +881,6 @@ impl Sampler {
         let v8_layouts = V8Layouts(HashMap::try_from(take("V8_LAYOUTS")?).map_err(load_error)?);
         let threads = HashMap::try_from(take("THREADS")?).map_err(load_error)?;
         let lost = PerCpuArray::try_from(take("LOST")?).map_err(load_error)?;
-        #[cfg(feature = "bpf-walk-timing")]
-        let walk_times = PerCpuArray::try_from(take("V8_WALK_TIMES")?).map_err(load_error)?;
         let thin = Some(ThinMaps::take(&mut ebpf)?);
         let ids = outputs.iter().map(|output| output.id).collect();
         record!("python sampler: attached, {} outputs", outputs.len());
@@ -903,8 +893,6 @@ impl Sampler {
                 v8_layouts,
                 threads,
                 lost,
-                #[cfg(feature = "bpf-walk-timing")]
-                walk_times,
                 _outputs: outputs,
                 known: BTreeMap::new(),
             },
@@ -955,23 +943,6 @@ impl Sampler {
 
         self.layouts.forget(tgid);
         self.v8_layouts.forget(tgid);
-    }
-
-    #[cfg(feature = "bpf-walk-timing")]
-    pub fn walk_times(&self) -> Result<[u64; 6], SamplerError> {
-        let cpus = self.walk_times.get(&0, 0).map_err(load_error)?;
-        Ok(cpus
-            .iter()
-            .fold([0; 6], |[walks, ns, frames, most, full, full_ns], cpu| {
-                [
-                    walks.saturating_add(cpu[0]),
-                    ns.saturating_add(cpu[1]),
-                    frames.saturating_add(cpu[2]),
-                    most.max(cpu[3]),
-                    full.saturating_add(cpu[4]),
-                    full_ns.saturating_add(cpu[5]),
-                ]
-            }))
     }
 
     pub fn lost(&self) -> Result<u64, SamplerError> {

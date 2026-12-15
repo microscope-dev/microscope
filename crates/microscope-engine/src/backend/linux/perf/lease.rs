@@ -1,4 +1,4 @@
-//! Cross-process `fcntl` lock budget (`ring-lease` feature) for `perf_event` locked-memory quota.
+//! Cross-process `fcntl` lock budget (`MICROSCOPE_RING_LEASE_DIR`) for `perf_event` locked-memory quota.
 //!
 //! Partitions `perf_event_mlock_kb` * online CPUs + `RLIMIT_MEMLOCK` across concurrent test
 //! processes so parallel perf tests do not fail with `EPERM` from exhausting the user's mlock limit.
@@ -13,28 +13,9 @@ pub enum Wanted {
     Beside,
 }
 
-#[cfg(not(feature = "ring-lease"))]
-mod imp {
-    #[derive(Debug)]
-    pub struct Lease;
-
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "a test build's lease may be refused"
-    )]
-    pub const fn take(_bytes: usize, _wanted: super::Wanted) -> Option<Lease> {
-        Some(Lease)
-    }
-
-    pub const fn own(_bytes: usize) -> Option<Lease> {
-        None
-    }
-}
-
-#[cfg(feature = "ring-lease")]
 mod imp {
     use std::fs::File;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
     use std::time::{Duration, Instant};
@@ -43,6 +24,8 @@ mod imp {
     use nix::libc;
 
     use super::Wanted;
+
+    const ENV: &str = "MICROSCOPE_RING_LEASE_DIR";
 
     const SLOTS: usize = 256;
 
@@ -60,9 +43,25 @@ mod imp {
     /// Bytes of this process's own `RLIMIT_MEMLOCK` that leases hold.
     static OWN: AtomicUsize = AtomicUsize::new(0);
 
-    /// Takes `bytes` of this process's own locked-memory limit. The kernel charges rings past
-    /// the user's perf budget to that limit, so they map whatever other processes hold.
+    fn lease_dir() -> Option<&'static Path> {
+        static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+        DIR.get_or_init(|| {
+            std::env::var_os(ENV)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .as_deref()
+    }
+
+    /// Takes `bytes` of this process's own locked-memory limit when ring leasing is active.
+    /// The kernel charges rings past the user's perf budget to that limit, so they map whatever
+    /// other processes hold.
     pub fn own(bytes: usize) -> Option<Lease> {
+        lease_dir()?;
+        own_limit(bytes)
+    }
+
+    fn own_limit(bytes: usize) -> Option<Lease> {
         let (limit, _) =
             nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_MEMLOCK).ok()?;
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -98,10 +97,8 @@ mod imp {
     pub fn take(bytes: usize, wanted: Wanted) -> Option<Lease> {
         static POOL: OnceLock<Option<Pool>> = OnceLock::new();
         let pool = POOL.get_or_init(|| {
-            let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .join("target/ring-lease");
-            let pool = Pool::new(&directory, user_ring_bytes()?);
+            let directory = lease_dir()?;
+            let pool = Pool::new(directory, user_ring_bytes()?);
             #[cfg_attr(
                 not(debug_assertions),
                 expect(unused_variables, reason = "only recorded")
@@ -333,18 +330,18 @@ mod imp {
                 nix::sys::resource::getrlimit(nix::sys::resource::Resource::RLIMIT_MEMLOCK)
                     .expect("the limit");
             let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-            let half = own(limit / 2).expect("half the limit");
-            let rest = own(limit - limit / 2).expect("the other half");
-            assert!(own(1).is_none(), "the limit is held");
+            let half = own_limit(limit / 2).expect("half the limit");
+            let rest = own_limit(limit - limit / 2).expect("the other half");
+            assert!(own_limit(1).is_none(), "the limit is held");
 
             drop(rest);
             assert!(
-                own(limit - limit / 2 + 1).is_none(),
+                own_limit(limit - limit / 2 + 1).is_none(),
                 "only the other half is free"
             );
-            let again = own(limit - limit / 2).expect("the other half again");
+            let again = own_limit(limit - limit / 2).expect("the other half again");
             drop((half, again));
-            assert!(own(limit).is_some(), "all of it");
+            assert!(own_limit(limit).is_some(), "all of it");
         }
 
         #[test]

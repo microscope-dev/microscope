@@ -2,7 +2,7 @@
   "version": 1,
   "jobs": {
     "build": {
-      "run": "NEXTEST_PROFILE=ci just lint && NEXTEST_PROFILE=ci just web-test && NEXTEST_PROFILE=ci just miri && NEXTEST_PROFILE=ci just loom && NEXTEST_PROFILE=ci just docs && ./scripts/hermetic.sh cargo nextest archive --features tools,ring-lease,bpf-faults --archive-file target/nextest-archive.tar.zst",
+      "run": "NEXTEST_PROFILE=ci just lint && NEXTEST_PROFILE=ci just web-test && NEXTEST_PROFILE=ci just miri && NEXTEST_PROFILE=ci just loom && NEXTEST_PROFILE=ci just docs && ./scripts/hermetic.sh cargo nextest archive --archive-file target/nextest-archive.tar.zst",
       "on": ["push", "pull_request", "nightly"],
       "kernel": "lts-6.12",
       "timeout_minutes": 90,

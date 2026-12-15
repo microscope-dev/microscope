@@ -1059,7 +1059,6 @@ pub fn microscope_bin() -> PathBuf {
     )
 }
 
-#[cfg(feature = "tools")]
 pub fn microscope_tools_bin() -> PathBuf {
     std::env::var_os("CARGO_BIN_EXE_microscope-tools").map_or_else(
         || PathBuf::from(env!("CARGO_BIN_EXE_microscope-tools")),

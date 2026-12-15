@@ -9,9 +9,6 @@ publish = false
 
 [features]
 fuzzing = ["microscope-data/fuzzing", "microscope-eval/fuzzing"]
-sim = []
-testing = []
-tools = []
 self-probes = ["microscope-core/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
 
 [lints]

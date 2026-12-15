@@ -1871,9 +1871,6 @@ impl DebuggerHandle {
         &self,
         make: impl FnOnce(oneshot::Sender<Result<T>>) -> Request,
     ) -> Result<T> {
-        if let Some(delay) = microscope_core::test_delay::next_delay(1) {
-            tokio::time::sleep(delay).await;
-        }
         let (send, receive) = oneshot::channel();
 
         self.requests

@@ -28,13 +28,8 @@ use crate::syscalls::filter::CallSet;
 use crate::syscalls::stats::Folded;
 use crate::syscalls::{EventFlags, InFlight, Outcome, Pid, SyscallEvent, SyscallId, Tid};
 
-#[cfg(not(feature = "bpf-faults"))]
 pub(super) static OBJECT: &[u8] =
     aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/syscalls.bpf.o"));
-
-#[cfg(feature = "bpf-faults")]
-pub(super) static OBJECT: &[u8] =
-    aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/syscalls-faults.bpf.o"));
 
 const RAW_PROGRAMS: [(&str, &str); 3] = [
     ("sys_enter", "sys_enter"),
@@ -81,6 +76,7 @@ fn missing(name: &str) -> BpfError {
 fn load_object(btf: &Btf, rows: u32) -> Result<Ebpf, BpfError> {
     let cpus = u32::try_from(aya::util::nr_cpus().map_err(|(_, error)| load_error(error))?)
         .unwrap_or(u32::MAX);
+    let faults = u32::from(std::env::var_os("MICROSCOPE_BPF_FAULTS").is_some());
     EbpfLoader::new()
         .btf(Some(btf))
         .map_max_entries("EVENTS", cpus)
@@ -90,6 +86,7 @@ fn load_object(btf: &Btf, rows: u32) -> Result<Ebpf, BpfError> {
             &crate::backend::linux::bpf::loop_helper(),
             true,
         )
+        .override_global("enable_faults", &faults, true)
         .allow_unsupported_maps()
         .load(OBJECT)
         .map_err(load_error)

@@ -40,8 +40,6 @@ pub mod source_map;
 pub mod step_skip;
 pub mod suggest;
 pub mod sync;
-#[doc(hidden)]
-pub mod test_delay;
 pub mod timings;
 pub mod type_identity;
 

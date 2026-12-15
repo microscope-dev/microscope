@@ -4,8 +4,6 @@ set positional-arguments := true
 
 max_test_threads := "32"
 
-test_features := "tools,ring-lease,bpf-faults"
-
 decoding_fuzz_targets := "disassembly dispatch elf-symbols dwarf-load jit-code runtime-go runtime-tokio runtime-python runtime-node"
 
 js_files := "web/src web/test web/e2e web/bombadil web/*.ts web/*.json editors/vscode views/visualizers"
@@ -167,8 +165,8 @@ test *ARGS:
     ulimit -c 0
     test_threads="$(nproc)"
     if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
-    MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
-        ./scripts/nextest.sh --features {{test_features}} --test-threads "$test_threads" "$@"
+    MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+        ./scripts/nextest.sh --test-threads "$test_threads" "$@"
     if (( $# == 0 )); then
         CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
     fi
@@ -444,7 +442,7 @@ vet:
 
 [private]
 props CASES="10000" *ARGS: cache-warm
-    ulimit -c 0; test_threads="$(nproc)"; if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi; PROPTEST_CASES="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --features {{test_features}} --profile props --test-threads "$test_threads" --lib --bins "${@:2}"
+    ulimit -c 0; test_threads="$(nproc)"; if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi; PROPTEST_CASES="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --profile props --test-threads "$test_threads" --lib --bins "${@:2}"
 
 [private]
 [script]
@@ -456,7 +454,7 @@ test-bpf LAUNCHER="/run/wrappers/bin/microscope-bpf" *ARGS: build-test-programs
         exit 1
     fi
     ulimit -c 0
-    MICROSCOPE_BPF_LAUNCHER="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --features {{test_features}} --run-ignored only --test profiler --test python --test node -E 'test(/(^|::)bpf::/) | (binary(profiler) & test(/^profiler_kernel::/))' "${@:2}"
+    MICROSCOPE_BPF_LAUNCHER="$1" MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" ./scripts/nextest.sh --run-ignored only --test profiler --test python --test node -E 'test(/(^|::)bpf::/) | (binary(profiler) & test(/^profiler_kernel::/))' "${@:2}"
 
 [private]
 [script]
@@ -559,16 +557,14 @@ loom-mutants BOUND="3" *ARGS:
 [private]
 [script]
 cache-warm: build-test-programs
-    cargo build --quiet --profile test --features {{test_features}} --bin microscope-tools
+    cargo build --quiet --profile test --bin microscope-tools
     ./scripts/contained.sh ./target/debug/microscope-tools --cache target/image-cache warm build/test-programs build/golden
 
 [private]
 [script]
 stress-load COUNT="3" *ARGS: build-test-programs
-    cargo nextest run --features {{test_features}} --no-run
+    cargo nextest run --no-run
     cpus="$(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l)"
-    delay_seed="${MICROSCOPE_TEST_DELAY_SEED:-0x5eede57}"
-    echo "stress-load: MICROSCOPE_TEST_DELAY_SEED=${delay_seed} (replay with the same seed)" >&2
     ulimit -c 0
     quota_cmd=()
     if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope -p CPUQuota=50% -- true >/dev/null 2>&1; then
@@ -579,13 +575,13 @@ stress-load COUNT="3" *ARGS: build-test-programs
         trap 'kill "${burners[@]}" 2>/dev/null || true' EXIT
         for (( i = 0; i < cpus / 2; i++ )); do (while :; do :; done) & burners+=($!); done
     fi
-    MICROSCOPE_TEST_DELAY_SEED="$delay_seed" XDG_CONFIG_HOME="$PWD/target/test-config" \
+    MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
         "${quota_cmd[@]}" ./scripts/contained.sh setarch "$(uname -m)" \
-        cargo nextest run --features {{test_features}} --test-threads "$(( cpus * 2 ))" --stress-count "$1" "${@:2}"
+        cargo nextest run --test-threads "$(( cpus * 2 ))" --stress-count "$1" "${@:2}"
     if (( ${SOAK_MINUTES:-0} > 0 )); then
-        MICROSCOPE_TEST_DELAY_SEED="$delay_seed" MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \
-            XDG_CONFIG_HOME="$PWD/target/test-config" "${quota_cmd[@]}" ./scripts/contained.sh setarch "$(uname -m)" \
-            cargo nextest run --features {{test_features}} --profile soak --no-capture --run-ignored only --test tokio -E 'test(=soak::soak)'
+        MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \
+            MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" "${quota_cmd[@]}" ./scripts/contained.sh setarch "$(uname -m)" \
+            cargo nextest run --profile soak --no-capture --run-ignored only --test tokio -E 'test(=soak::soak)'
     fi
 
 [private]
@@ -746,11 +742,11 @@ web-bombadil *ARGS: web-build
 
 [private]
 timings *ARGS:
-    cargo run --quiet --profile test --features {{test_features}} --bin microscope-tools -- timings "$@"
+    cargo run --quiet --profile test --bin microscope-tools -- timings "$@"
 
 [private]
 unwind-oracle PROGRAM *ARGS:
-    cargo build --quiet --release --features tools --bin microscope-tools
+    cargo build --quiet --release --bin microscope-tools
     ./target/release/microscope-tools unwind-oracle "$@"
 
 [private]
@@ -767,37 +763,37 @@ compiler-matrix *ARGS:
 
 [private]
 dump PROGRAM *ARGS:
-    cargo run --quiet --profile test --features {{test_features}} --bin microscope-tools -- dump "$@"
+    cargo run --quiet --profile test --bin microscope-tools -- dump "$@"
 
 [private]
 bench *ARGS: build-test-programs
-    cargo build --quiet --release --features tools --bin microscope-tools
+    cargo build --quiet --release --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools bench "$@"
 
 [private]
 profile-overhead *ARGS: build-test-programs
-    cargo build --quiet --release --features tools --bin microscope-tools
+    cargo build --quiet --release --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools overhead "$@"
 
 [private]
 chunk-bench *ARGS:
-    cargo build --quiet --release --features tools --bin microscope-tools
+    cargo build --quiet --release --bin microscope-tools
     ./target/release/microscope-tools chunk-bench "$@"
 
 [private]
 bench-snapshots *ARGS:
-    cargo build --quiet --release --features tools --bin microscope-tools
+    cargo build --quiet --release --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools snapshot-pause "$@"
 
 [private]
 syscall-overhead LAUNCHER="/run/wrappers/bin/microscope-bpf" *ARGS: build-test-programs
     cargo build --quiet --release --bin microscope
-    cargo build --quiet --release --features tools --bin microscope-tools
+    cargo build --quiet --release --bin microscope-tools
     ./scripts/contained.sh ./target/release/microscope-tools syscall-overhead --launcher "$1" "${@:2}"
 
 [private]
 bench-smoke *ARGS:
-    cargo build --quiet --profile test --features {{test_features}} --bin microscope-tools
+    cargo build --quiet --profile test --bin microscope-tools
     ./scripts/contained.sh ./target/debug/microscope-tools bench-smoke --corpus "$MICROSCOPE_BENCH_CORPUS" --budgets bench/smoke.json "$@"
 
 large_commit := "d089093868eba621d618c059b9bb7374dd61c9fe"
@@ -821,7 +817,7 @@ bench-large:
 [private]
 [script]
 profile-instructions PROGRAM:
-    cargo build --quiet --profile profiling --features tools --bin microscope-tools
+    cargo build --quiet --profile profiling --bin microscope-tools
     out="$(mktemp)"
     trap 'rm -f "$out"' EXIT
     valgrind --tool=callgrind --callgrind-out-file="$out" ./target/profiling/microscope-tools load "$1" >/dev/null 2>&1
@@ -830,7 +826,7 @@ profile-instructions PROGRAM:
 [private]
 [script]
 profile-heap PROGRAM:
-    cargo build --quiet --profile profiling --features tools,system-alloc --bin microscope-tools
+    cargo build --quiet --profile profiling --features system-alloc --bin microscope-tools
     out="$(mktemp)"
     trap 'rm -f "$out"' EXIT
     valgrind --tool=dhat --dhat-out-file="$out" ./target/profiling/microscope-tools load "$1" >/dev/null 2>&1
@@ -838,7 +834,7 @@ profile-heap PROGRAM:
 
 [private]
 profile-counters PROGRAM:
-    cargo build --quiet --profile profiling --features tools --bin microscope-tools
+    cargo build --quiet --profile profiling --bin microscope-tools
     perf stat -e instructions:u,cycles:u,cache-references:u,cache-misses:u,branch-misses:u ./target/profiling/microscope-tools load "$1" >/dev/null
 
 [private]

@@ -7,10 +7,6 @@ description = "Developer benchmarking, measurement, and oracle tools for Microsc
 repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
-[features]
-bpf-faults = ["microscope-engine/bpf-faults"]
-ring-lease = ["microscope-engine/ring-lease"]
-
 [lints]
 workspace = true
 

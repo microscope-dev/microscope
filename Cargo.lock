@@ -2612,7 +2612,6 @@ dependencies = [
  "proptest",
  "serde_json",
  "thiserror",
- "tokio",
  "twox-hash",
  "zerocopy",
 ]

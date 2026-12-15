@@ -41,11 +41,11 @@
 #define EXAMPLE_SLOTS 16384
 #define DIRTY_WORDS (SLOTS / 64)
 
-#ifdef MICROSCOPE_FAULTS
 #define FAULT_SKIP_ENTRY 0x5ca1ab1e
 #define FAULT_SKIP_EXIT 0x5ca1ab1f
 #define FAULT_INTERLEAVE 0x5ca1ab20
-#endif
+
+const volatile u32 enable_faults = 0;
 
 #include "maps.bpf.h"
 
@@ -488,15 +488,13 @@ __noinline int send_call(u64 ids, u32 source, u64 kind_phase, s64 ret, u64 exite
 	}
 	if (off > SCRATCH)
 		off = SCRATCH;
-#ifdef MICROSCOPE_FAULTS
-	if (kind == RECORD_CALL && entry->nr == 121 && entry->args[1] == FAULT_INTERLEAVE) {
+	if (enable_faults && kind == RECORD_CALL && entry->nr == 121 && entry->args[1] == FAULT_INTERLEAVE) {
 		u32 another = claim();
 		struct scratch *other = scratch(another);
 		if (other)
 			other->call.nr = 39;
 		release(another);
 	}
-#endif
 	record->header.size = off;
 	int unsent = emit(buffer->data, off, wake_mark);
 	release(which);
@@ -791,10 +789,8 @@ int exit_finish(struct bpf_raw_tracepoint_args *ctx)
 static __always_inline int on_enter(void *ctx, const struct pt_regs *regs, u64 id, u32 tgid,
 				    u32 tid, const struct config *settings, int ending, int tail)
 {
-#ifdef MICROSCOPE_FAULTS
-	if (id == 121 && BPF_CORE_READ(regs, si) == FAULT_SKIP_ENTRY)
+	if (enable_faults && id == 121 && BPF_CORE_READ(regs, si) == FAULT_SKIP_ENTRY)
 		return 0;
-#endif
 	u8 flags = 0;
 	u8 abi = abi_of(id, &flags);
 	u32 nr = abi == ABI_X32 ? (id & ~X32_SYSCALL_BIT) : id;
@@ -891,10 +887,8 @@ static __always_inline int on_exit(void *ctx, const struct pt_regs *regs, s64 re
 				   u32 tid, const struct config *settings, int tail)
 {
 	u64 id = read_orig_ax(regs);
-#ifdef MICROSCOPE_FAULTS
-	if (id == 121 && BPF_CORE_READ(regs, si) == FAULT_SKIP_EXIT)
+	if (enable_faults && id == 121 && BPF_CORE_READ(regs, si) == FAULT_SKIP_EXIT)
 		return 0;
-#endif
 	u64 now = bpf_ktime_get_ns();
 
 	struct entry *found = bpf_task_storage_get(&ENTRIES, bpf_get_current_task_btf(), 0,

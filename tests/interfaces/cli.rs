@@ -19,7 +19,6 @@ const BASIC: &str = "build/test-programs/basic";
 const SEGV_CORE: &str = "build/test-programs/crash-gcc-o0-segv.core";
 const FRAMES_CORE: &str = "build/test-programs/frames-gcc-o0.core";
 
-#[cfg(feature = "tools")]
 #[test]
 fn tools_load_reports_failure_in_both_json_and_exit_status() {
     let scratch = support::ScratchDir::new("tools-load-failure");
@@ -35,7 +34,6 @@ fn tools_load_reports_failure_in_both_json_and_exit_status() {
     assert!(!output.status.success(), "{output:?}");
 }
 
-#[cfg(feature = "tools")]
 #[test]
 fn tools_fail_when_the_cache_cannot_keep_an_image() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -77,7 +75,6 @@ fn tools_fail_when_the_cache_cannot_keep_an_image() {
     );
 }
 
-#[cfg(feature = "tools")]
 #[test]
 fn bench_smoke_checks_the_nix_corpus_without_host_worker_or_cache_settings() {
     let scratch = support::ScratchDir::new("bench-smoke");

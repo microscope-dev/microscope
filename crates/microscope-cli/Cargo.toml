@@ -39,7 +39,6 @@ ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 jsonschema = { version = "0.58", default-features = false }
-microscope-data = { path = "../microscope-data", features = ["testing"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 rustc_apfloat = "=0.2.3"
 

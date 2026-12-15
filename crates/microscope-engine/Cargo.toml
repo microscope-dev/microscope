@@ -9,13 +9,8 @@ publish = false
 
 [features]
 fuzzing = ["microscope-data/fuzzing", "microscope-eval/fuzzing", "microscope-debuginfo/fuzzing", "microscope-runtimes/fuzzing"]
-sim = []
 system-alloc = ["microscope-core/system-alloc"]
-bpf-walk-timing = []
 self-probes = ["microscope-core/self-probes", "microscope-debuginfo/self-probes", "microscope-runtimes/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
-tools = []
-bpf-faults = []
-ring-lease = []
 
 [lints]
 workspace = true

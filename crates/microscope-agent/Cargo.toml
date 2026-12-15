@@ -44,7 +44,6 @@ ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 zstd = "0.14"
 
 [dev-dependencies]
-microscope-data = { path = "../microscope-data", features = ["testing"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 
 [lints]

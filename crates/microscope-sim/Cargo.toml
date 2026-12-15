@@ -7,10 +7,6 @@ description = "Deterministic simulation testing harness for Microscope's Linux d
 repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
-[features]
-bpf-faults = ["microscope-engine/bpf-faults"]
-ring-lease = ["microscope-engine/ring-lease"]
-
 [lints]
 workspace = true
 

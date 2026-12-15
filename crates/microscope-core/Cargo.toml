@@ -10,7 +10,6 @@ publish = false
 [features]
 system-alloc = []
 self-probes = ["microscope-probes/enabled", "microscope-data/self-probes"]
-tools = []
 
 [lints]
 workspace = true

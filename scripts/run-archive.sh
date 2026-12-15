@@ -66,6 +66,7 @@ fi
 
 export MIMALLOC_ALLOW_THP=0
 export MICROSCOPE_CACHE_DIR="$repo/target/image-cache"
+export MICROSCOPE_RING_LEASE_DIR="$repo/target/ring-lease"
 export XDG_CONFIG_HOME="$repo/target/test-config"
 
 # Extract outside /tmp: Debian node namespace tests mount a fresh tmpfs over /tmp,

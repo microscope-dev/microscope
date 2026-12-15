@@ -129,24 +129,6 @@ int thin_sample(struct bpf_perf_event_data *ctx)
 	return kept();
 }
 
-#ifdef MICROSCOPE_WALK_TIMING
-struct v8_walk_times {
-	u64 walks;
-	u64 ns;
-	u64 frames;
-	u64 most_ns;
-	u64 full_walks;
-	u64 full_ns;
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
-	__type(key, u32);
-	__type(value, struct v8_walk_times);
-} V8_WALK_TIMES SEC(".maps");
-#endif
-
 static __always_inline void lost_record(void)
 {
 	u32 zero = 0;
@@ -263,25 +245,7 @@ static __always_inline int v8_sample(struct bpf_perf_event_data *ctx, struct v8_
 			rip = 0;
 		}
 	}
-#ifdef MICROSCOPE_WALK_TIMING
-	u64 began = bpf_ktime_get_ns();
-#endif
 	v8_walk(layout, stack, rbp, rip);
-#ifdef MICROSCOPE_WALK_TIMING
-	u64 took = bpf_ktime_get_ns() - began;
-	struct v8_walk_times *times = bpf_map_lookup_elem(&V8_WALK_TIMES, &zero);
-	if (times) {
-		__sync_fetch_and_add(&times->walks, 1);
-		__sync_fetch_and_add(&times->ns, took);
-		__sync_fetch_and_add(&times->frames, header->frames);
-		if (took > times->most_ns)
-			times->most_ns = took;
-		if (header->frames >= V8_FRAMES) {
-			__sync_fetch_and_add(&times->full_walks, 1);
-			__sync_fetch_and_add(&times->full_ns, took);
-		}
-	}
-#endif
 
 	u32 frames = header->frames;
 	if (frames > V8_FRAMES)

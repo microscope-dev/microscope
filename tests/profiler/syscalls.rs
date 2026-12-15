@@ -1046,11 +1046,12 @@ mod bpf {
         command
     }
 
-    fn recorded(
+    fn recorded_with_env(
         directory: &Path,
         arguments: &[&str],
         program: &Path,
         program_arguments: &[&str],
+        extra_env: &[(&str, &str)],
     ) -> Option<i32> {
         let mut command = if arguments.contains(&"ptrace") {
             let mut command = super::microscope();
@@ -1059,6 +1060,9 @@ mod bpf {
         } else {
             privileged()
         };
+        for &(key, value) in extra_env {
+            command.env(key, value);
+        }
 
         let output = command
             .args(["record", "-o", "trace.usprof"])
@@ -1075,6 +1079,15 @@ mod bpf {
             text(&output.stderr)
         );
         output.status.code()
+    }
+
+    fn recorded(
+        directory: &Path,
+        arguments: &[&str],
+        program: &Path,
+        program_arguments: &[&str],
+    ) -> Option<i32> {
+        recorded_with_env(directory, arguments, program, program_arguments, &[])
     }
 
     fn below(scratch: &ScratchDir, name: &str) -> PathBuf {
@@ -2911,7 +2924,13 @@ mod bpf {
             ("tp_btf", &["--preset", "prod"]),
         ] {
             let directory = ScratchDir::new("syscalls-skipped");
-            let code = recorded(directory.path(), arguments, &fixture(), &["skipped"]);
+            let code = recorded_with_env(
+                directory.path(),
+                arguments,
+                &fixture(),
+                &["skipped"],
+                &[("MICROSCOPE_BPF_FAULTS", "1")],
+            );
             assert_eq!(code, Some(0), "{arguments:?}");
 
             let profile = read(directory.path());
@@ -2996,7 +3015,13 @@ mod bpf {
             ("tp_btf", &[]),
         ] {
             let directory = ScratchDir::new("syscalls-interleaved");
-            let code = recorded(directory.path(), arguments, &fixture(), &["interleaved"]);
+            let code = recorded_with_env(
+                directory.path(),
+                arguments,
+                &fixture(),
+                &["interleaved"],
+                &[("MICROSCOPE_BPF_FAULTS", "1")],
+            );
             assert_eq!(code, Some(0), "{arguments:?}");
 
             let profile = read(directory.path());
@@ -3026,7 +3051,6 @@ mod bpf {
         }
     }
 
-    #[cfg(feature = "tools")]
     #[test]
     #[ignore = "needs CAP_BPF and CAP_PERFMON; run with just test-bpf"]
     fn each_program_verifies_within_its_budget() {
