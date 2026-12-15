@@ -1752,6 +1752,11 @@ fn load_image(
         &statements,
         &mut function_metadata.code_instances,
     );
+    skip_zig_header_lines(
+        &statements,
+        &function_metadata.functions,
+        &mut function_metadata.code_instances,
+    );
 
     drop(phase);
 
@@ -5619,6 +5624,45 @@ fn refine_proved_prologue_entries(
         if super::x86_64::prove_prologue_prefix(bytes, raw_entry.get()).is_ok() {
             instance.breakpoint_entry = Some(BreakpointEntry {
                 address: candidate,
+                provenance: EntryProvenance::AnalyzedPrologue,
+            });
+        }
+    });
+}
+
+/// LLVM-built Zig ends the prologue before the argument spills, which stay on
+/// the `fn` line with other setup. Zig keeps body code off that line, so enter
+/// at the first statement on another line.
+fn skip_zig_header_lines(
+    rows: &StatementsByAddress<'_>,
+    functions: &[FunctionInfo],
+    instances: &mut [CodeInstanceInfo],
+) {
+    instances.par_iter_mut().for_each(|instance| {
+        let zig = functions
+            .get(instance.function.index())
+            .is_some_and(|function| function.language == SourceLanguage::Zig);
+        if !zig || !matches!(instance.kind, CodeInstanceKind::OutOfLine) {
+            return;
+        }
+
+        let Some(entry) = instance.breakpoint_entry.map(|entry| entry.address) else {
+            return;
+        };
+        let Some(range) = instance.ranges.iter().find(|range| range.contains(entry)) else {
+            return;
+        };
+        let Some(body) = first_distinct_source_statement(rows, *range, entry) else {
+            return;
+        };
+
+        let header = AddressRange {
+            start: entry,
+            end: body,
+        };
+        if rows.within(header).any(|row| row.flags.prologue_end()) {
+            instance.breakpoint_entry = Some(BreakpointEntry {
+                address: body,
                 provenance: EntryProvenance::AnalyzedPrologue,
             });
         }

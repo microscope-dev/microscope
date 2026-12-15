@@ -86,6 +86,17 @@ async fn check_fixture(fixture: &str, barrier: &str, optimized: bool) {
         .await;
     let caller: StackFrameId = trace.frames[1].id;
 
+    // A Zig function breakpoint stops in the body, where the arguments are stored.
+    let stop = &trace.frames[0];
+    let header = stop.function.as_ref().and_then(|f| f.declaration.as_ref());
+    assert!(
+        optimized
+            || !fixture.contains("-zig-")
+            || header
+                .is_none_or(|header| Some(header.line) != stop.source.as_ref().map(|s| s.line)),
+        "{fixture} stopped on its function's header: {stop:?}"
+    );
+
     scenario
         .operation("select caller", scenario.handle().select_frame(caller))
         .await;

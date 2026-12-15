@@ -484,7 +484,8 @@ fn add_instances(
 }
 
 /// Coroutine bodies beat DWARF prologue ends because `poll`'s prologue runs on
-/// every re-poll, whereas `CoroutineBody` fires only on `Unresumed`.
+/// every re-poll, whereas `CoroutineBody` fires only on `Unresumed`. Analyzed
+/// prologues replace DWARF prologue ends that stop short of the body.
 fn recommended_entries(
     instances: &[CodeInstanceInfo],
     code_ranges: &[Interval],
@@ -516,7 +517,14 @@ fn recommended_entries(
         .iter()
         .zip(prologues)
         .map(|(instance, prologues)| match instance.breakpoint_entry {
-            Some(entry) if entry.provenance == EntryProvenance::CoroutineBody => vec![entry],
+            Some(entry)
+                if matches!(
+                    entry.provenance,
+                    EntryProvenance::CoroutineBody | EntryProvenance::AnalyzedPrologue
+                ) =>
+            {
+                vec![entry]
+            }
             _ if !prologues.is_empty() => prologues,
             entry => entry.into_iter().collect(),
         })
