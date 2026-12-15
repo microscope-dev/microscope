@@ -1369,6 +1369,7 @@ def build_all() -> None:
                 wave_a.append(task(build_zig, ZIG_DIR / f"{base}.zig", OUT / f"{base}-zig-o2", *Z_FAST))
             wave_a.extend([
                 task(build_zig, ZIG_DIR / "generics.zig", OUT / "generics-zig-o0", *Z_DBG),
+                task(build_zig_self, ZIG_DIR / "generics.zig", OUT / "generics-zig-self-hosted", "-O", "Debug"),
                 task(build_zig, ZIG_DIR / "floats.zig", OUT / "floats-zig", "-O", "Debug"),
                 task(build_zig, ZIG_DIR / "globals.zig", OUT / "globals-zig-nopie", "-O", "Debug", "-fno-PIE", "-fno-omit-frame-pointer"),
                 task(build_zig, ZIG_DIR / "variables-threads.zig", OUT / "variables-threads-zig", *Z_DBG),

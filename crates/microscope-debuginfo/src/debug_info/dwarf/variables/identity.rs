@@ -665,7 +665,15 @@ impl<'data> TypeArenaBuilder<'_, 'data> {
                 let parsed = TypeName::parse(&info.name, NameSyntax::of(language));
                 let scopes = self.type_path(parts.die);
 
-                let path = if parsed.path.is_empty() {
+                // Zig names are fully qualified, and LLVM also nests a nested type's
+                // entry in its parent's, so the parent would repeat the path.
+                let path = if language == SourceLanguage::Zig {
+                    parsed
+                        .path
+                        .iter()
+                        .map(|segment| Arc::<str>::from(*segment))
+                        .collect()
+                } else if parsed.path.is_empty() {
                     scopes.path
                 } else {
                     scopes

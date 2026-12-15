@@ -3,8 +3,17 @@
 const std = @import("std");
 
 fn Pair(comptime K: type, comptime V: type) type {
-    return struct { key: K, val: V };
+    return struct {
+        pub const Entry = struct { key: K };
+        key: K,
+        val: V,
+    };
 }
+
+const Holder = struct {
+    pub const Item = struct { n: u8 };
+    item: Item,
+};
 
 noinline fn genericsTarget(
     list: *const std.ArrayList(u32),
@@ -31,6 +40,10 @@ pub fn main() u8 {
     list.append(allocator, 7) catch return 2;
     const pair = Pair(u32, []const u8){ .key = 1, .val = "val" };
     const ints = [_]i32{ 1, 2 };
+    const holder = Holder{ .item = .{ .n = 1 } };
+    const entry = Pair(u32, []const u8).Entry{ .key = 2 };
+    std.mem.doNotOptimizeAway(&holder);
+    std.mem.doNotOptimizeAway(&entry);
     const total = genericsTarget(&list, &pair, "hello", "zero", "cstr", &ints);
     return @intFromBool(total != 15);
 }

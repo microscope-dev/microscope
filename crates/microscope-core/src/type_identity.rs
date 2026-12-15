@@ -142,17 +142,18 @@ fn parse_zig(name: &str) -> Option<TypeName<'_>> {
         return None;
     }
 
-    let (qualified, arguments) = split_arguments(name, '(', ')', NameSyntax::Zig)?;
-    let mut segments = qualified.split('.').collect::<Vec<_>>();
-    let base = segments.pop()?;
+    let mut segments = split_top_level(name, ".", NameSyntax::Zig)?;
+    let (base, arguments) = split_arguments(segments.pop()?, '(', ')', NameSyntax::Zig)?;
+    let is_segment = |segment: &&str| {
+        split_arguments(segment, '(', ')', NameSyntax::Zig)
+            .is_some_and(|(base, _)| is_identifier(base))
+    };
 
-    (is_identifier(base) && segments.iter().all(|segment| is_identifier(segment))).then_some(
-        TypeName {
-            path: segments,
-            base,
-            arguments,
-        },
-    )
+    (is_identifier(base) && segments.iter().all(is_segment)).then_some(TypeName {
+        path: segments,
+        base,
+        arguments,
+    })
 }
 
 fn parse_odin(name: &str) -> Option<TypeName<'_>> {
@@ -1228,6 +1229,10 @@ mod tests {
         assert_eq!(
             parts("array_list.Aligned(u32,null)", Zig),
             (vec!["array_list"], "Aligned", Some(vec!["u32", "null"]))
+        );
+        assert_eq!(
+            parts("json.Value(.{ .a = 1.5 }).Entry", Zig),
+            (vec!["json", "Value(.{ .a = 1.5 })"], "Entry", None)
         );
         assert_eq!(
             parts("container_small_array::Small_Array(N:$$4,T:$int)", Odin),

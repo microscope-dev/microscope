@@ -298,88 +298,91 @@ async fn go_identities_come_from_kinds_and_instance_names() {
 #[tokio::test]
 async fn zig_identities_text_and_text_budgets_follow_zig_syntax() {
     use SourceLanguage::Zig;
-    let scenario =
-        stop_at_marker("generics-zig-o0", "zig/generics.zig", "generics stop here").await;
-    let image = scenario.handle().module_image();
-    let list = identity(spelled(&image, "array_list.Aligned(u32,null)"));
-    assert_eq!(list.language, Zig);
-    assert_eq!(list.origin, ArgumentOrigin::ParsedName);
-    assert_eq!(argument_names(&image, list), ["u32", "?null"]);
-    let pair = identity(only(&image, Zig, &["generics"], "Pair"));
-    assert_eq!(argument_names(&image, pair), ["u32", "[]const u8"]);
-    for (name, text) in [
-        ("[]const u8", true),
-        ("[:0]const u8", true),
-        ("[]const i32", false),
-    ] {
-        let slice = named(&image, name);
-        assert!(
-            matches!(slice.kind, TypeKind::Slice { text: found, .. } if found == text),
-            "{name}: {slice:?}"
+    for fixture in ["generics-zig-o0", "generics-zig-self-hosted"] {
+        let scenario = stop_at_marker(fixture, "zig/generics.zig", "generics stop here").await;
+        let image = scenario.handle().module_image();
+        let list = identity(spelled(&image, "array_list.Aligned(u32,null)"));
+        assert_eq!(list.language, Zig);
+        assert_eq!(list.origin, ArgumentOrigin::ParsedName);
+        assert_eq!(argument_names(&image, list), ["u32", "?null"]);
+        let pair = identity(only(&image, Zig, &["generics"], "Pair"));
+        assert_eq!(argument_names(&image, pair), ["u32", "[]const u8"]);
+        only(&image, Zig, &["generics", "Holder"], "Item");
+        only(&image, Zig, &["generics", "Pair(u32,[]const u8)"], "Entry");
+        for (name, text) in [
+            ("[]const u8", true),
+            ("[:0]const u8", true),
+            ("[]const i32", false),
+        ] {
+            let slice = named(&image, name);
+            assert!(
+                matches!(slice.kind, TypeKind::Slice { text: found, .. } if found == text),
+                "{name}: {slice:?}"
+            );
+        }
+
+        let variables = scenario
+            .operation("variables", scenario.handle().variables())
+            .await;
+
+        for (name, text) in [
+            ("text", Some(complete("hello"))),
+            ("terminated", Some(complete("zero"))),
+            (
+                "c_text",
+                Some(microscope::TextSummary {
+                    extent: Some(5),
+                    ..complete("cstr")
+                }),
+            ),
+            ("ints", None),
+        ] {
+            assert_eq!(text_of(&variables.variables, name), text, "{name}");
+        }
+
+        let full = inspect_text(&scenario, microscope::InspectionLimits::default()).await;
+        let VariableState::Available { text, .. } = &full.state else {
+            panic!("{full:?}");
+        };
+
+        assert_eq!(text.as_deref().cloned(), Some(complete("hello")));
+
+        let limits = microscope::InspectionLimits {
+            memory_bytes: full.usage.memory_bytes - 3,
+            ..microscope::InspectionLimits::default()
+        };
+
+        let tight = inspect_text(&scenario, limits).await;
+        assert_eq!(
+            tight.completion,
+            microscope::InspectionCompletion::Complete,
+            "{tight:?}"
         );
+
+        let VariableState::Available {
+            text: Some(text), ..
+        } = &tight.state
+        else {
+            panic!("{tight:?}");
+        };
+
+        assert_eq!(&*text.bytes, b"he", "{text:?}");
+        assert!(
+            matches!(
+                text.completion,
+                microscope::TextCompletion::Limited {
+                    length: Some(5),
+                    exhaustion: microscope::InspectionExhaustion {
+                        resource: microscope::InspectionLimit::MemoryBytes,
+                        ..
+                    },
+                }
+            ),
+            "{text:?}"
+        );
+
+        scenario.shutdown().await;
     }
-
-    let variables = scenario
-        .operation("variables", scenario.handle().variables())
-        .await;
-
-    for (name, text) in [
-        ("text", Some(complete("hello"))),
-        ("terminated", Some(complete("zero"))),
-        (
-            "c_text",
-            Some(microscope::TextSummary {
-                extent: Some(5),
-                ..complete("cstr")
-            }),
-        ),
-        ("ints", None),
-    ] {
-        assert_eq!(text_of(&variables.variables, name), text, "{name}");
-    }
-
-    let full = inspect_text(&scenario, microscope::InspectionLimits::default()).await;
-    let VariableState::Available { text, .. } = &full.state else {
-        panic!("{full:?}");
-    };
-
-    assert_eq!(text.as_deref().cloned(), Some(complete("hello")));
-
-    let limits = microscope::InspectionLimits {
-        memory_bytes: full.usage.memory_bytes - 3,
-        ..microscope::InspectionLimits::default()
-    };
-
-    let tight = inspect_text(&scenario, limits).await;
-    assert_eq!(
-        tight.completion,
-        microscope::InspectionCompletion::Complete,
-        "{tight:?}"
-    );
-
-    let VariableState::Available {
-        text: Some(text), ..
-    } = &tight.state
-    else {
-        panic!("{tight:?}");
-    };
-
-    assert_eq!(&*text.bytes, b"he", "{text:?}");
-    assert!(
-        matches!(
-            text.completion,
-            microscope::TextCompletion::Limited {
-                length: Some(5),
-                exhaustion: microscope::InspectionExhaustion {
-                    resource: microscope::InspectionLimit::MemoryBytes,
-                    ..
-                },
-            }
-        ),
-        "{text:?}"
-    );
-
-    scenario.shutdown().await;
 }
 
 async fn stop_at_marker(fixture: &str, source: &str, marker: &str) -> Scenario {
