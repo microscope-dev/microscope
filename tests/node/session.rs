@@ -344,12 +344,7 @@ fn the_matrix_is_every_build_the_dev_shell_provides() {
         .collect();
     known.sort();
 
-    for entry in &known {
-        assert!(
-            provided.contains(entry),
-            "expected Node build {entry} in MICROSCOPE_NODE ({provided:?})"
-        );
-    }
+    assert_eq!(provided, known);
     assert!(CORES.iter().all(|entry| MATRIX.contains(entry)));
     assert!(LINES.iter().all(|entry| MATRIX.contains(entry)));
 }

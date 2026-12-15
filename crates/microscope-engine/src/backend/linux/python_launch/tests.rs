@@ -52,8 +52,6 @@ fn only_cpython_3_12_and_3_13_are_bootstrapped() {
     for (build, bootstrapped) in [
         ("3.12", true),
         ("3.13", true),
-        ("3.13t", true),
-        ("ubuntu-3.12", true),
         ("debian-3.13", true),
         ("3.14", false),
         ("standalone-3.14", false),

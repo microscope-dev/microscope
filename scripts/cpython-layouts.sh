@@ -11,7 +11,7 @@ if [[ -z "${MICROSCOPE_CPYTHON:-}" ]]; then
 fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-output="${1:-$root/src/debug_info/cpython/layouts.gen.rs}"
+output="${1:-$root/crates/microscope-debuginfo/src/debug_info/cpython/layouts.gen.rs}"
 source_file="$root/scripts/cpython-layouts.c"
 
 shopt -s nullglob

@@ -8,7 +8,10 @@
     nixpkgs-js.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     # Zig moves faster than the stable channel; pinned separately so bumping it never moves Node.
     nixpkgs-zig.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    rust-overlay.url = "github:oxalica/rust-overlay";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
 
 
     advisory-db = {
@@ -138,15 +141,6 @@
       '';
       muslClang = pkgs.writeShellScriptBin "musl-clang" ''
         exec ${musl64.buildPackages.clang}/bin/x86_64-unknown-linux-musl-clang "$@"
-      '';
-      bombadil = pkgs.runCommand "bombadil-0.8.0" {
-        src = pkgs.fetchurl {
-          url = "https://github.com/antithesishq/bombadil/releases/download/v0.8.0/bombadil-x86_64-linux";
-          hash = "sha256-2dHSgyyyPIdHRKTyBSbSBkzoVxwx+OzQHd+OHETaSBQ=";
-        };
-      } ''
-        mkdir -p "$out/bin"
-        install -m755 "$src" "$out/bin/bombadil"
       '';
 
 
@@ -451,138 +445,9 @@
           ];
         }
       ];
-      ubuntuDebs = [
-        {
-          hash = "sha256-1FJom5ZghFNFpMPgXkrYLAgtVHTgQDG3qkfxptVhCm4=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/python3.12-minimal_3.12.3-1ubuntu0.17_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/p/python3.12/python3.12-minimal_3.12.3-1ubuntu0.17_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-1katcRK1rewhug4a8BXwSujKf179xhliJUfdZnPEwUs=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libpython3.12-minimal_3.12.3-1ubuntu0.17_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/p/python3.12/libpython3.12-minimal_3.12.3-1ubuntu0.17_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-RdP1MLofnW6HmtRrkgRvq6sT/lCoJFDk9lVXo7utFIk=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libpython3.12-stdlib_3.12.3-1ubuntu0.17_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/p/python3.12/libpython3.12-stdlib_3.12.3-1ubuntu0.17_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-wSPdq3dj5FGZ4htKyFRecF8goDFbmtpMI2tS+wiMThY=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libpython3.12-dev_3.12.3-1ubuntu0.17_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/p/python3.12/libpython3.12-dev_3.12.3-1ubuntu0.17_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-/1VX2ZtR92HEt8kjaLnMRVZe2hffm/nrSxNNCYJQCL4=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libc6_2.39-0ubuntu8.9_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/g/glibc/libc6_2.39-0ubuntu8.9_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-hLnPV1KynJ+SwnzUxLqbvMcLXM+bG1FUIaKK4jIS4nM=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/zlib1g_1.3.dfsg-3.1ubuntu2.2_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/z/zlib/zlib1g_1.3.dfsg-3.1ubuntu2.2_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-SUuOZy9yITDGvKanvEzDGkPKiRox1g2Gi/3WmaPCCxM=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libexpat1_2.6.1-2ubuntu0.6_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/e/expat/libexpat1_2.6.1-2ubuntu0.6_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-Y35qd0TeCM0zGkH079DSTm6pBkhD3qnRxsqHvbXwOKI=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libffi8_3.4.6-1build1_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/libf/libffi/libffi8_3.4.6-1build1_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-Nu4IsAse5QGLL84CiBt9LXPJtOMpkL3jOIQA2GxIEmo=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libbz2-1.0_1.0.8-5.1ubuntu0.1_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/b/bzip2/libbz2-1.0_1.0.8-5.1ubuntu0.1_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-0uq9Qcp30sLdnV1O9HjMy2T/3mJ5xHz0aZqFfUZ4WlI=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/liblzma5_5.6.1+really5.4.5-1ubuntu0.3_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/x/xz-utils/liblzma5_5.6.1+really5.4.5-1ubuntu0.3_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-IZ9Dsc2Dak2lUJONtf2pMWDSadOaTtzx8c5pikcNt5c=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libssl3t64_3.0.13-0ubuntu3.16_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/o/openssl/libssl3t64_3.0.13-0ubuntu3.16_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-sRkLtyNZ9fzEdAaqRgZer08coggIXFEiSlKwS+3AtLs=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libsqlite3-0_3.45.1-1ubuntu2.8_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/s/sqlite3/libsqlite3-0_3.45.1-1ubuntu2.8_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-fimS06efwFUU3FlmVY7pxmpyFKR+3yo2AXueJ3dShmU=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libuuid1_2.39.3-9ubuntu6.6_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/u/util-linux/libuuid1_2.39.3-9ubuntu6.6_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-V5yUiHVdHd1w9mSAyv0vaHdvaDFNFdnPS1RJ0N4PyWg=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libncursesw6_6.4+20240113-1ubuntu2.2_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/n/ncurses/libncursesw6_6.4+20240113-1ubuntu2.2_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-tnpt8r2rYdJz6r69IIu2o/sSYYo5CgZ+HuMFpAn/A9k=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/n/ncurses/libtinfo6_6.4+20240113-1ubuntu2.2_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-Vjl3oW3wO2EfUjnMHpoEJuhkefzGFrXJ4gDqMgYxGeU=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libreadline8t64_8.2-4build1_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/r/readline/libreadline8t64_8.2-4build1_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-lHR4XNbzmFEr+MMFw5AduxEVadzLb1gyACNzwKisWDI=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libcrypt1_4.4.36-4build1_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/libx/libxcrypt/libcrypt1_4.4.36-4build1_amd64.deb"
-          ];
-        }
-        {
-          hash = "sha256-qn+tvjO3i8+ZiFMYBAYBxVDCCJKVZbF5iR2aPMKqaM0=";
-          urls = [
-            "https://launchpad.net/ubuntu/+archive/primary/+files/libgcc-s1_14.2.0-4ubuntu2~24.04.1_amd64.deb"
-            "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_amd64.deb"
-          ];
-        }
-      ];
       cpython = pkgs.linkFarm "cpython" [
         { name = "3.12"; path = cpythonNumpy "3.12" pkgs.python312; }
         { name = "3.13"; path = cpythonNumpy "3.13" pkgs.python313; }
-        { name = "3.13t"; path = cpythonNixpkgs "3.13t" pkgs.python313FreeThreading; }
         { name = "3.14"; path = cpythonNumpy "3.14" pkgs.python314; }
         { name = "3.14t"; path = cpythonNixpkgs "3.14t" pkgs.python314FreeThreading; }
         {
@@ -601,8 +466,6 @@
             hash = "sha256-r9AgpIDOF2fWrBtW6XtZxsBvheOpWkL2muFG0loHaJ4=";
           };
         }
-
-
         {
           name = "standalone-3.14";
           path = cpythonStandalone {
@@ -612,7 +475,6 @@
           };
         }
         { name = "debian-3.13"; path = cpythonDistribution { version = "3.13"; debs = debianDebs; }; }
-        { name = "ubuntu-3.12"; path = cpythonDistribution { version = "3.12"; debs = ubuntuDebs; }; }
       ];
 
 
@@ -978,29 +840,11 @@
         }
       ];
       node26 = nodeOfficial { version = "26.12.1"; hash = "sha256-YXCy1HThxib0PP863BGN+f47VzJYpPw9hQyNvGsHm70="; };
-
-
-
-
-      nodeWithoutPostmortem = pkgs.runCommand "node-26-without-postmortem" {
-        dontStrip = true;
-        dontPatchELF = true;
-        dontFixup = true;
-      } ''
-        mkdir -p $out
-        LC_ALL=C sed 's/v8dbg_/v8nodb/g' ${node26}/node > $out/node
-        chmod +x $out/node
-        ! grep -q v8dbg_ $out/node
-      '';
       nodes = pkgs.linkFarm "node" [
         { name = "26"; path = node26; }
-        { name = "26-without-postmortem"; path = nodeWithoutPostmortem; }
         { name = "24"; path = nodeOfficial { version = "24.22.1"; hash = "sha256-bBcqmrZxj3uAH7WnvUhq8u5eMnWAhqBLhPzOKqdwleY="; }; }
-
         { name = "22"; path = nodeOfficial { version = "22.23.4"; hash = "sha256-GAW8015oFVWb0uuX20ONP9sOs6XmqXe3wbrcp2M36c4="; }; }
-        { name = "nixpkgs-26"; path = nodeNixpkgs "26" pkgs.nodejs_26; }
         { name = "nixpkgs-24"; path = nodeNixpkgs "24" pkgs.nodejs_24; }
-        { name = "nixpkgs-22"; path = nodeNixpkgs "22" pkgs.nodejs_22; }
         { name = "debian-24"; path = nodeDebian { version = "24"; debs = debianNodeDebs; }; }
       ];
 
@@ -1083,6 +927,81 @@
 
       gnatmake = pkgs.writeShellScriptBin "gnatmake" ''
         PATH=${pkgs.gnat15}/bin:$PATH exec gnatmake "$@"
+      '';
+
+      # Pre-built exotic DWARF gallery fixtures (Odin, Fortran, D, Nim, Ada) so
+      # `devShells.default` avoids shipping ~3 GiB of compilers while preserving
+      # full runtime execution and DWARF coverage in `gallery.rs` / `views.rs`.
+      galleryFixturesSrc = pkgs.lib.fileset.toSource {
+        root = ./tests/fixtures;
+        fileset = pkgs.lib.fileset.unions [
+          ./tests/fixtures/odin
+          ./tests/fixtures/fortran
+          ./tests/fixtures/d
+          ./tests/fixtures/nim
+          ./tests/fixtures/ada
+        ];
+      };
+      galleryFixtures = pkgs.runCommand "microscope-gallery-fixtures" {
+        src = galleryFixturesSrc;
+        nativeBuildInputs = [
+          pkgs.gcc
+          pkgs.clang
+          pkgs.odin
+          gfortran
+          ldc2
+          pkgs.nim
+          gnatmake
+          pkgs.nukeReferences
+          pkgs.removeReferencesTo
+        ];
+        hardeningDisable = [ "all" ];
+        dontStrip = true;
+        # Keep only actual runtime shared libraries; strip build-time compiler
+        # store paths embedded in DWARF `.debug_str` so the closure stays ~70 MiB
+        # instead of pulling in 4.8 GiB of compilers.
+        allowedReferences = [
+          pkgs.glibc
+          pkgs.gcc-unwrapped.lib
+          pkgs.gcc-unwrapped.libgcc
+          pkgs.gfortran15.cc.lib
+        ];
+      } ''
+        build=$(mktemp -d)
+        export HOME="$build/home" XDG_CACHE_HOME="$build/cache"
+        mkdir -p "$HOME" "$XDG_CACHE_HOME" "$out"
+        unset NIX_CFLAGS_COMPILE NIX_CFLAGS_COMPILE_FOR_BUILD
+
+        odin build "$src/odin/values.odin" -file -debug -vet -strict-style -o:none -out:"$out/values-odin-o0"
+        odin build "$src/odin/values.odin" -file -debug -vet -strict-style -o:speed -out:"$out/values-odin-o2"
+        odin build "$src/odin/containers.odin" -file -debug -vet -strict-style -o:none -out:"$out/containers-odin-o0"
+        odin build "$src/odin/containers.odin" -file -debug -vet -strict-style -o:speed -out:"$out/containers-odin-o2"
+
+        mkdir -p "$build/f0" "$build/f2"
+        gfortran -g -Wall -Werror -Wno-maybe-uninitialized -J "$build/f0" -O0 -o "$out/values-fortran-o0" "$src/fortran/values.f90"
+        gfortran -g -Wall -Werror -Wno-maybe-uninitialized -J "$build/f2" -O2 -o "$out/values-fortran-o2" "$src/fortran/values.f90"
+
+        ldc2 -g -w -O0 "-od=$build/d0" "-of=$out/values-d-o0" "$src/d/values.d"
+        ldc2 -g -w -O2 "-od=$build/d2" "-of=$out/values-d-o2" "$src/d/values.d"
+        ldc2 -g -w -O0 "-od=$build/dc0" "-of=$out/containers-d-o0" "$src/d/containers.d"
+        ldc2 -g -w -O2 "-od=$build/dc2" "-of=$out/containers-d-o2" "$src/d/containers.d"
+
+        nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \
+          --cc:gcc --opt:none "--nimcache:$build/nim0" "--out:$out/values-nim-gcc-o0" "$src/nim/values.nim"
+        nim c --skipUserCfg --skipParentCfg --hints:off --warningAsError:on --debugger:native \
+          --cc:clang --opt:speed "--nimcache:$build/nim2" "--out:$out/values-nim-clang-o2" "$src/nim/values.nim"
+
+        mkdir -p "$build/ada0" "$build/ada2"
+        (cd "$build/ada0" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O0 -o "$out/values-ada-o0" "$src/ada/values.adb")
+        (cd "$build/ada2" && gnatmake -q -g -gnat2022 -gnatwa -gnatwe -O2 -o "$out/values-ada-o2" "$src/ada/values.adb")
+
+        nuke-refs \
+          -e "${pkgs.glibc}" \
+          -e "${pkgs.gcc-unwrapped.lib}" \
+          -e "${pkgs.gcc-unwrapped.libgcc}" \
+          -e "${pkgs.gfortran15.cc.lib}" \
+          "$out"/*
+        remove-references-to -t "$src" -t "${pkgs.ldc.include}" "$out"/*
       '';
 
 
@@ -1225,6 +1144,7 @@
       default = pkgs.mkShell {
         NIX_HARDENING_ENABLE = "";
         MICROSCOPE_BENCH_CORPUS = "${benchCorpus}";
+        MICROSCOPE_GALLERY_FIXTURES = "${galleryFixtures}";
         MICROSCOPE_ZIG_VERSION = zigVersion;
 
 
@@ -1254,7 +1174,7 @@
         MICROSCOPE_FIXTURE_CRATES = "${tokioFixtureCrates}";
 
 
-        PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
+        PLAYWRIGHT_BROWSERS_PATH = "${chromiumOnly}";
         PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
         PLAYWRIGHT_DRIVER_VERSION = pkgs.playwright-driver.version;
         FONTCONFIG_FILE = pkgs.writeText "fonts.conf" ''
@@ -1341,29 +1261,20 @@
           (writeShellScriptBin "otel-fixture-python" ''
             exec ${python3.withPackages (p: [ p.opentelemetry-sdk p.opentelemetry-exporter-otlp-proto-http ])}/bin/python3 "$@"
           '')
-          jdk21_headless
-          maven
           kind
           kubectl
           zig
-          odin
-          gfortran
-          ldc2
-          nim
-          gnatmake
           pkg-config
           util-linux
           jsPkgs.nodejs_24
           jsPkgs.pnpm_12
-          bombadil
-
-
           xvfb
         ];
       };
     in {
       packages.${system} = {
         bench-corpus = benchCorpus;
+        gallery-fixtures = galleryFixtures;
         libduckdb-glibc = duckdbGlibc;
         libduckdb-static-musl = duckdbStaticMusl;
         musl-pic-libstdcxx = muslPicGccCc.lib;

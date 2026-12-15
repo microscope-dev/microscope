@@ -929,15 +929,7 @@ mod tests {
     #[test]
     fn every_build_places_the_current_isolate() {
         let root = std::env::var("MICROSCOPE_NODE").expect("MICROSCOPE_NODE; run in the dev shell");
-        for entry in [
-            "26",
-            "24",
-            "22",
-            "nixpkgs-26",
-            "nixpkgs-24",
-            "nixpkgs-22",
-            "debian-24",
-        ] {
+        for entry in ["26", "24", "22", "nixpkgs-24", "debian-24"] {
             let path = if entry == "debian-24" {
                 format!("{root}/debian-24/root/usr/lib/x86_64-linux-gnu/libnode.so.137")
             } else {

@@ -41,7 +41,7 @@ class Mirror(http.server.BaseHTTPRequestHandler):
 with http.server.HTTPServer(('127.0.0.1', 0), Mirror) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     env = dict(os.environ, OTEL_EXPORTER_OTLP_ENDPOINT=f'http://127.0.0.1:{server.server_port}')
-    for lang in ('python', 'node', 'go', 'java', 'rust'):
+    for lang in ('python', 'node', 'go', 'rust'):
         for count in ('10', '25', '7'):
             subprocess.run(['bash', Path(__file__).parent / lang / 'run.sh'], check=True,
                            env=dict(env, SDK_COUNT=count, OTEL_SERVICE_NAME=f'sdk-{lang}'))

@@ -20,6 +20,7 @@ keep=(
 
     MICROSCOPE_SWARM_STEPS MICROSCOPE_SWARM_SEED
     MICROSCOPE_RING_LEASE_DIR MICROSCOPE_BPF_FAULTS MICROSCOPE_SHELL
+    MICROSCOPE_E2E_SKIP_SERVICES MICROSCOPE_E2E_SOAK PLAYWRIGHT_FIREFOX
 
     NEXTEST_PROFILE
 
@@ -70,6 +71,13 @@ if [[ "$shell_attr" == "default" || "$shell_attr" == "full" || "$shell_attr" == 
         "$repo/bench/corpus/main.rs"
         "$repo/bench/corpus/main.go"
         "$repo/bench/corpus/main.zig"
+        "$repo/tests/fixtures/odin/values.odin"
+        "$repo/tests/fixtures/odin/containers.odin"
+        "$repo/tests/fixtures/fortran/values.f90"
+        "$repo/tests/fixtures/d/values.d"
+        "$repo/tests/fixtures/d/containers.d"
+        "$repo/tests/fixtures/nim/values.nim"
+        "$repo/tests/fixtures/ada/values.adb"
     )
 fi
 

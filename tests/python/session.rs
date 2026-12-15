@@ -625,10 +625,5 @@ fn the_matrix_is_every_interpreter_the_dev_shell_provides() {
     let mut matrix = MATRIX.map(str::to_owned).to_vec();
     matrix.sort();
 
-    for entry in &matrix {
-        assert!(
-            provided.contains(entry),
-            "expected Python build {entry} in MICROSCOPE_CPYTHON ({provided:?})"
-        );
-    }
+    assert_eq!(provided, matrix);
 }

@@ -1103,9 +1103,7 @@ pub(super) fn matrix() -> Vec<(&'static str, PathBuf, (u32, u32))> {
         ("26", (14, 6)),
         ("24", (13, 6)),
         ("22", (12, 4)),
-        ("nixpkgs-26", (14, 6)),
         ("nixpkgs-24", (13, 6)),
-        ("nixpkgs-22", (12, 4)),
         ("debian-24", (13, 6)),
     ]
     .into_iter()
@@ -1324,7 +1322,6 @@ fn check_tasks(
         "24" | "debian-24" => Some((0xbc8, 0x280)),
         "26" => Some((0xc80, 0x288)),
         "nixpkgs-24" => Some((0xb88, 0x278)),
-        "nixpkgs-26" => Some((0xbc8, 0x288)),
         _ => None,
     };
     if let Some(measured) = measured {
@@ -1379,8 +1376,8 @@ fn check_accessors(
             .map(|symbol| ImageAddress::new(symbol.address()))
     };
     match entry {
-        "22" | "nixpkgs-22" => assert_eq!(dispatch, &Ok(None), "{entry}"),
-        "26" | "nixpkgs-26" => {
+        "22" => assert_eq!(dispatch, &Ok(None), "{entry}"),
+        "26" => {
             assert_eq!(
                 dispatch,
                 &Ok(Some(DispatchTable::Isolate { offset: 0x268 })),

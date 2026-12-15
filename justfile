@@ -4,7 +4,7 @@ set positional-arguments := true
 
 max_test_threads := "32"
 decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse"
-js_files := "web/src web/test web/e2e web/bombadil web/*.ts web/*.json editors/vscode views/visualizers"
+js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 miri_seeds := "0..8"
 
@@ -108,6 +108,9 @@ verify:
 stress:
     just verify
     cargo test --locked -p microscope-cli --lib duckdb_matches_interpreter_on_100k_generated_queries -- --ignored
+    ulimit -c 0; MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+        ./scripts/nextest.sh --run-ignored only --test node --test go -E '(binary(node) & test(/^live::live_reads_under_/)) | (binary(go) & test(/_stress$/))'
+    MICROSCOPE_E2E_SOAK=1 just web-e2e e2e/soak.spec.ts
     ./scripts/kind.sh
     just props
     just fuzz-replay
@@ -157,7 +160,7 @@ test *ARGS:
         CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c
     fi
 
-# Web UI commands: `just web [dev|lint|test|watch|build|preview|e2e|props|bombadil|wasm|wasm-bench] [args]`.
+# Web UI commands: `just web [dev|lint|test|watch|build|preview|e2e|e2e-cloud|props|wasm|wasm-bench] [args]`.
 [group('focused')]
 [script]
 web *ARGS:
@@ -176,8 +179,8 @@ web *ARGS:
         build)      just web-build ;;
         preview)    just web-build; cd web && ./node_modules/.bin/vite preview --host "${1:-0.0.0.0}" --outDir ../build/web ;;
         e2e)        just web-e2e "$@" ;;
+        e2e-cloud)  MICROSCOPE_E2E_SKIP_SERVICES=0 just web-e2e "$@" ;;
         props)      ensure_deps; cd web && PROPTEST_CASES="${1:-10000}" ./node_modules/.bin/vitest run --project unit ;;
-        bombadil)   just web-build; cargo build --quiet --profile test --bin microscope; node web/bombadil/run.ts "$@" ;;
         wasm)       just wasm "$@" ;;
         wasm-bench)
             just wasm wasm
@@ -187,7 +190,7 @@ web *ARGS:
         0.0.0.0|127.0.0.1|localhost|*:*)
             ensure_deps; just wasm wasm-dev; cd web && ./node_modules/.bin/vite --host "$cmd" "$@"
             ;;
-        *) echo "usage: just web [dev|lint|test|watch|build|preview|e2e|props|bombadil|wasm|wasm-bench]" >&2; exit 2 ;;
+        *) echo "usage: just web [dev|lint|test|watch|build|preview|e2e|e2e-cloud|props|wasm|wasm-bench]" >&2; exit 2 ;;
     esac
 
 # Run a libFuzzer target (`just fuzz TARGET [args]`) or replay all corpora (`just fuzz replay`).
@@ -291,7 +294,7 @@ cache-push:
 
 [private]
 build-test-programs:
-    ./scripts/build-test-programs.sh
+    python3 ./scripts/build_fixtures.py
 
 [private]
 build-container PROFILE="release" *ARGS: web-build
@@ -400,7 +403,7 @@ miri-seeds SEEDS *ARGS: miri-prepare
 [script]
 cache-warm: build-test-programs
     cargo build --quiet --profile test --bin microscope-tools
-    ./scripts/contained.sh ./target/debug/microscope-tools --cache target/image-cache warm build/test-programs build/golden
+    ./scripts/contained.sh ./target/debug/microscope-tools --cache target/image-cache warm build/test-programs
 
 [private]
 [script]
@@ -481,6 +484,7 @@ web-test *ARGS: web-lint (wasm "wasm-dev")
 web-e2e *ARGS: web-build
     cargo build --quiet --profile test --bin microscope
     node web/bundle-size.ts
+    export MICROSCOPE_E2E_SKIP_SERVICES="${MICROSCOPE_E2E_SKIP_SERVICES:-1}"
     cd web && ./node_modules/.bin/playwright test "$@"
 
 [private]
