@@ -102,7 +102,7 @@ pub(crate) mod tools {
 #[cfg(test)]
 mod test_memory;
 #[cfg(test)]
-pub(crate) use microscope_test_strategies as test_strategies;
+pub(crate) use microscope_data::test_strategies;
 
 pub use disassembly::static_elf::{
     StaticDisassemblyTarget, disassemble_image, disassemble_inlined_symbol, static_module_snapshot,

@@ -64,6 +64,6 @@ tungstenite = { version = "0.29", default-features = false, features = ["handsha
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-microscope-test-strategies = { path = "../microscope-test-strategies" }
+microscope-data = { path = "../microscope-data", features = ["test-strategies"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 proptest-state-machine = "0.6"

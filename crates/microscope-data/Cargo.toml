@@ -13,6 +13,7 @@ categories = ["development-tools::profiling"]
 [features]
 fuzzing = []
 self-probes = ["microscope-probes/enabled"]
+test-strategies = ["dep:proptest"]
 
 [dependencies]
 cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
@@ -35,6 +36,7 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 nix = { version = "0.31", features = ["fs", "mman", "resource", "time", "user"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"], optional = true }
 rayon = "1.11"
 aws-lc-rs = "1.19"
 zerocopy = { version = "0.8", features = ["alloc", "derive", "simd"] }
@@ -44,7 +46,6 @@ zstd = "0.14"
 ruzstd = "0.9.1"
 
 [dev-dependencies]
-microscope-test-strategies = { path = "../microscope-test-strategies" }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 
 [lints]

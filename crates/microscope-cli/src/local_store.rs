@@ -14,9 +14,8 @@ use duckdb::{AccessMode, Config, Connection, params_from_iter, types::ValueRef};
 use microscope_agent::telemetry::normalizer::NormalizedBatch;
 use microscope_data::object::MetricSeriesRecord;
 use microscope_sql::{
-    AttributeRow, ColumnType, DUCKDB_SCHEMA_SQL, Dataset, DuckParam, EvalContext, HistogramRow,
-    Identity, LogRow, MetricRow, Plan, QueryResult, SeriesRow, Severity, SpanKind, SpanRow,
-    SpanStatus, Value, duckdb as sql_duckdb, eval_query,
+    ColumnType, DUCKDB_SCHEMA_SQL, Dataset, DuckParam, EvalContext, HistogramRow, Identity, Plan,
+    QueryResult, Severity, SpanKind, SpanStatus, Value, duckdb as sql_duckdb, eval_query,
 };
 
 /// Counts of rows inserted into `LocalStore` from one `NormalizedBatch`.
@@ -81,240 +80,6 @@ impl LocalStore {
     #[must_use]
     pub const fn connection(&self) -> &Connection {
         &self.conn
-    }
-
-    /// Inserts a full `Dataset` inside one transaction (used by tests and batch writers).
-    pub fn insert_dataset(&self, ds: &Dataset) -> Result<()> {
-        self.conn.execute_batch("BEGIN TRANSACTION")?;
-        let res = (|| -> Result<()> {
-            self.insert_logs(&ds.logs)?;
-            self.insert_spans(&ds.spans)?;
-            self.insert_metrics(&ds.metrics)?;
-            self.insert_histograms(&ds.histograms)?;
-            self.insert_series(&ds.series)?;
-            self.insert_attributes(&ds.attributes)?;
-            Ok(())
-        })();
-        match res {
-            Ok(()) => {
-                self.conn.execute_batch("COMMIT")?;
-                Ok(())
-            }
-            Err(err) => {
-                let _ = self.conn.execute_batch("ROLLBACK");
-                Err(err)
-            }
-        }
-    }
-
-    pub fn insert_logs(&self, rows: &[LogRow]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut stmt = self.conn.prepare(
-            "INSERT INTO logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), CAST(?::JSON AS MAP(VARCHAR, VARCHAR)))",
-        )?;
-        for r in rows {
-            let attrs_json = serde_json::to_string(&r.attrs)?;
-            let resource_json = serde_json::to_string(&r.resource)?;
-            stmt.execute(duckdb::params![
-                r.id.project,
-                r.id.service,
-                r.id.env,
-                r.id.version,
-                r.id.host,
-                r.id.process,
-                r.id.container,
-                r.id.namespace,
-                r.id.pod,
-                r.ts_ns,
-                r.observed_ts_ns,
-                r.severity,
-                r.body,
-                r.event,
-                microscope_sql::interp::format_trace_id(r.trace_id),
-                microscope_sql::interp::format_span_id(r.span_id),
-                r.pid,
-                r.tid,
-                attrs_json,
-                resource_json,
-            ])?;
-        }
-        Ok(())
-    }
-
-    pub fn insert_spans(&self, rows: &[SpanRow]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut stmt = self.conn.prepare(
-            "INSERT INTO spans VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), CAST(?::JSON AS MAP(VARCHAR, VARCHAR)))",
-        )?;
-        for r in rows {
-            let attrs_json = serde_json::to_string(&r.attrs)?;
-            let resource_json = serde_json::to_string(&r.resource)?;
-            stmt.execute(duckdb::params![
-                r.id.project,
-                r.id.service,
-                r.id.env,
-                r.id.version,
-                r.id.host,
-                r.id.process,
-                r.id.container,
-                r.id.namespace,
-                r.id.pod,
-                r.ts_ns,
-                r.duration_ns,
-                r.name,
-                r.kind,
-                r.status,
-                r.status_message,
-                microscope_sql::interp::format_trace_id(r.trace_id),
-                microscope_sql::interp::format_span_id(r.span_id),
-                microscope_sql::interp::format_span_id(r.parent_id),
-                r.pid,
-                r.tid,
-                attrs_json,
-                resource_json,
-            ])?;
-        }
-        Ok(())
-    }
-
-    pub fn insert_metrics(&self, rows: &[MetricRow]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut stmt = self.conn.prepare(
-            "INSERT INTO metric_points VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), ?, ?, ?)",
-        )?;
-        for (i, r) in rows.iter().enumerate() {
-            let labels_json = serde_json::to_string(&r.labels)?;
-            let series = (i as u64).wrapping_add(1);
-            stmt.execute(duckdb::params![
-                series,
-                r.id.project,
-                r.id.service,
-                r.id.env,
-                r.id.version,
-                r.id.host,
-                r.id.process,
-                r.id.container,
-                r.id.namespace,
-                r.id.pod,
-                r.name,
-                r.kind,
-                r.unit,
-                labels_json,
-                r.ts_ns,
-                r.value,
-                r.increase,
-            ])?;
-        }
-        Ok(())
-    }
-
-    pub fn insert_histograms(&self, rows: &[HistogramRow]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut stmt = self.conn.prepare(
-            "INSERT INTO metric_histograms VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), ?, ?, ?, ?, \
-             CAST(?::JSON AS DOUBLE[]), CAST(?::JSON AS UBIGINT[]), ?, ?, ?, \
-             CAST(?::JSON AS UBIGINT[]))",
-        )?;
-        for (i, r) in rows.iter().enumerate() {
-            let labels_json = serde_json::to_string(&r.labels)?;
-            let bounds_json = serde_json::to_string(&r.bounds)?;
-            let counts_json = serde_json::to_string(&r.counts_increase)?;
-            let neg_counts_json = serde_json::to_string(&r.negative_counts_increase)?;
-            let series = (i as u64).wrapping_add(1);
-            stmt.execute(duckdb::params![
-                series,
-                r.id.project,
-                r.id.service,
-                r.id.env,
-                r.id.version,
-                r.id.host,
-                r.id.process,
-                r.id.container,
-                r.id.namespace,
-                r.id.pod,
-                r.name,
-                r.unit,
-                labels_json,
-                r.ts_ns,
-                r.count,
-                r.sum,
-                r.scale,
-                bounds_json,
-                counts_json,
-                r.zero_count_increase,
-                r.positive_offset,
-                r.negative_offset,
-                neg_counts_json,
-            ])?;
-        }
-        Ok(())
-    }
-
-    pub fn insert_series(&self, rows: &[SeriesRow]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut stmt = self.conn.prepare(
-            "INSERT INTO metric_series VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, \
-             CAST('[]'::JSON AS DOUBLE[]), CAST(?::JSON AS MAP(VARCHAR, VARCHAR)), ?, ?)",
-        )?;
-        for (i, r) in rows.iter().enumerate() {
-            let labels_json = serde_json::to_string(&r.labels)?;
-            let series = (i as u64).wrapping_add(1);
-            stmt.execute(duckdb::params![
-                series,
-                r.id.project,
-                r.id.service,
-                r.id.env,
-                r.id.version,
-                r.id.host,
-                r.id.process,
-                r.id.container,
-                r.id.namespace,
-                r.id.pod,
-                r.name,
-                r.kind,
-                r.unit,
-                labels_json,
-                r.first_seen_ns,
-                r.last_seen_ns,
-            ])?;
-        }
-        Ok(())
-    }
-
-    pub fn insert_attributes(&self, rows: &[AttributeRow]) -> Result<()> {
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut stmt = self.conn.prepare(
-            "INSERT INTO attribute_keys VALUES (?, ?, ?, ?, ?, ?, CAST(?::JSON AS VARCHAR[]))",
-        )?;
-        for r in rows {
-            let examples_json = serde_json::to_string(&r.examples)?;
-            stmt.execute(duckdb::params![
-                r.project,
-                r.service,
-                r.signal.as_str(),
-                r.scope.as_str(),
-                r.key,
-                r.count,
-                examples_json,
-            ])?;
-        }
-        Ok(())
     }
 
     /// Deletes rows older than `cutoff_ns` and runs `CHECKPOINT` to reclaim internal blocks.
@@ -1199,26 +964,17 @@ fn duck_map_to_btree(raw: ValueRef<'_>) -> Result<BTreeMap<String, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use microscope_data::object::{
+        LogRecord, LogsChunk, MetricHistogramRecord, MetricPointRecord, MetricsChunk, SpanRecord,
+        TelemetryMeta, TracesChunk,
+    };
     use microscope_sql::{
-        AttrScope, CATALOG_QUERIES, Interval, PlanOptions, SignalKind, check, parse, plan,
-        quantile::EXPLICIT_HISTOGRAM_SCALE,
+        AttrScope, AttributeRow, CATALOG_QUERIES, Interval, LogRow, MetricRow, PlanOptions,
+        SeriesRow, SignalKind, SpanRow, check, parse, plan, quantile::EXPLICIT_HISTOGRAM_SCALE,
     };
 
     const NOW_NS: i64 = 1_796_990_400_000_000_000;
-
-    fn sample_id(service: &str, version: &str, host: &str, ns: &str, pod: &str) -> Identity {
-        Identity {
-            project: "prod".to_owned(),
-            service: service.to_owned(),
-            env: "prod".to_owned(),
-            version: version.to_owned(),
-            host: host.to_owned(),
-            process: service.to_owned(),
-            container: service.to_owned(),
-            namespace: ns.to_owned(),
-            pod: pod.to_owned(),
-        }
-    }
+    const DEFAULT_HOST: &str = "h1";
 
     fn hex_trace(hex: &str) -> [u8; 16] {
         let mut out = [0_u8; 16];
@@ -1228,193 +984,346 @@ mod tests {
         out
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn build_dataset() -> Dataset {
-        let mut ds = Dataset::default();
-        let trace_a = hex_trace("4bf92f3577b34da6a3ce929d0e0e4736");
-        let res_a = BTreeMap::from([("k8s.pod.name".to_owned(), "checkout-0".to_owned())]);
+    fn resource_for(host: &str, pod: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("host.name".to_owned(), host.to_owned()),
+            ("k8s.pod.name".to_owned(), pod.to_owned()),
+        ])
+    }
 
-        ds.logs.push(LogRow {
-            id: sample_id("checkout", "v2", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 5 * Interval::MINUTE,
-            observed_ts_ns: NOW_NS - 5 * Interval::MINUTE + 1_000,
-            severity: 17,
-            body: "Upstream connection refused while charging card".to_owned(),
-            event: String::new(),
+    #[allow(clippy::too_many_lines)]
+    fn sample_batch() -> NormalizedBatch {
+        let trace_a = hex_trace("4bf92f3577b34da6a3ce929d0e0e4736");
+        let res_checkout = resource_for("h1", "checkout-0");
+        let make_log = |service: &str,
+                        version: &str,
+                        ts_ns: i64,
+                        observed_ts_ns: i64,
+                        severity: u8,
+                        body: &str,
+                        event: &str,
+                        trace_id: [u8; 16],
+                        span_id: u64,
+                        pid: u32,
+                        tid: u32,
+                        attrs: BTreeMap<String, String>,
+                        resource: BTreeMap<String, String>| LogRecord {
+            ts_ns,
+            observed_ts_ns,
+            trace_id,
+            span_id,
+            pid,
+            tid,
+            severity,
+            severity_text: String::new(),
+            event: event.to_owned(),
+            body: body.to_owned(),
+            service: service.to_owned(),
+            env: "prod".to_owned(),
+            version: version.to_owned(),
+            process: service.to_owned(),
+            container: service.to_owned(),
+            namespace: "shop".to_owned(),
+            scope: String::new(),
+            resource,
+            attrs,
+        };
+
+        let logs = vec![
+            make_log(
+                "checkout",
+                "v2",
+                NOW_NS - 5 * Interval::MINUTE,
+                NOW_NS - 5 * Interval::MINUTE + 1_000,
+                17,
+                "Upstream connection refused while charging card",
+                "",
+                trace_a,
+                0x1111,
+                100,
+                101,
+                BTreeMap::from([("user.id".to_owned(), "8812".to_owned())]),
+                res_checkout.clone(),
+            ),
+            make_log(
+                "checkout",
+                "v1",
+                NOW_NS - 2 * Interval::HOUR,
+                NOW_NS - 2 * Interval::HOUR,
+                18,
+                "timeout waiting on inventory",
+                "",
+                [0; 16],
+                0,
+                100,
+                102,
+                BTreeMap::new(),
+                res_checkout.clone(),
+            ),
+            make_log(
+                "payments",
+                "v1",
+                NOW_NS - 10 * Interval::MINUTE,
+                NOW_NS - 10 * Interval::MINUTE,
+                13,
+                "retryable warning",
+                "",
+                trace_a,
+                0x2222,
+                200,
+                201,
+                BTreeMap::from([("user.id".to_owned(), "8812".to_owned())]),
+                resource_for("h2", "payments-0"),
+            ),
+            make_log(
+                "checkout",
+                "v2",
+                NOW_NS - 30 * Interval::MINUTE,
+                NOW_NS - 30 * Interval::MINUTE,
+                21,
+                "Killed process checkout",
+                "oom_kill",
+                [0; 16],
+                0,
+                100,
+                100,
+                BTreeMap::new(),
+                res_checkout.clone(),
+            ),
+            make_log(
+                "checkout",
+                "v2",
+                NOW_NS - 29 * Interval::MINUTE,
+                NOW_NS - 29 * Interval::MINUTE,
+                17,
+                "Container restarted",
+                "container_restart",
+                [0; 16],
+                0,
+                0,
+                0,
+                BTreeMap::from([("reason".to_owned(), "OOMKilled".to_owned())]),
+                res_checkout.clone(),
+            ),
+        ];
+
+        let mut spans: Vec<SpanRecord> = (0..105_i64)
+            .map(|i| {
+                let dur_ms = if i == 104 { 800 } else { 10 + (i % 100) };
+                SpanRecord {
+                    ts_ns: NOW_NS - (i + 1) * Interval::SECOND,
+                    duration_ns: u64::try_from(dur_ms * Interval::MILLISECOND).unwrap(),
+                    trace_id: trace_a,
+                    span_id: u64::try_from(i + 1).unwrap(),
+                    parent_span_id: 0,
+                    pid: 100,
+                    tid: 101,
+                    name: "POST /orders".to_owned(),
+                    kind: SpanKind::Server as u8,
+                    status: if i < 21 {
+                        SpanStatus::Error as u8
+                    } else {
+                        SpanStatus::Ok as u8
+                    },
+                    status_message: String::new(),
+                    service: "checkout".to_owned(),
+                    env: "prod".to_owned(),
+                    version: if i % 2 == 0 { "v2" } else { "v1" }.to_owned(),
+                    process: "checkout".to_owned(),
+                    container: "checkout".to_owned(),
+                    namespace: "shop".to_owned(),
+                    scope: String::new(),
+                    resource: res_checkout.clone(),
+                    attrs: BTreeMap::new(),
+                    events: Vec::new(),
+                    links: Vec::new(),
+                }
+            })
+            .collect();
+        spans.push(SpanRecord {
+            ts_ns: NOW_NS - 10 * Interval::SECOND,
+            duration_ns: u64::try_from(250 * Interval::MILLISECOND).unwrap(),
             trace_id: trace_a,
-            span_id: 0x1111,
+            span_id: 9001,
+            parent_span_id: 1,
             pid: 100,
             tid: 101,
-            attrs: BTreeMap::from([("user.id".to_owned(), "8812".to_owned())]),
-            resource: res_a.clone(),
-        });
-        ds.logs.push(LogRow {
-            id: sample_id("checkout", "v1", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 2 * Interval::HOUR,
-            observed_ts_ns: NOW_NS - 2 * Interval::HOUR,
-            severity: 18,
-            body: "timeout waiting on inventory".to_owned(),
-            event: String::new(),
-            trace_id: [0; 16],
-            span_id: 0,
-            pid: 100,
-            tid: 102,
-            attrs: BTreeMap::new(),
-            resource: res_a.clone(),
-        });
-        ds.logs.push(LogRow {
-            id: sample_id("payments", "v1", "h2", "shop", "payments-0"),
-            ts_ns: NOW_NS - 10 * Interval::MINUTE,
-            observed_ts_ns: NOW_NS - 10 * Interval::MINUTE,
-            severity: 13,
-            body: "retryable warning".to_owned(),
-            event: String::new(),
-            trace_id: trace_a,
-            span_id: 0x2222,
-            pid: 200,
-            tid: 201,
-            attrs: BTreeMap::from([("user.id".to_owned(), "8812".to_owned())]),
-            resource: BTreeMap::from([("k8s.pod.name".to_owned(), "payments-0".to_owned())]),
-        });
-        ds.logs.push(LogRow {
-            id: sample_id("checkout", "v2", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 30 * Interval::MINUTE,
-            observed_ts_ns: NOW_NS - 30 * Interval::MINUTE,
-            severity: 21,
-            body: "Killed process checkout".to_owned(),
-            event: "oom_kill".to_owned(),
-            trace_id: [0; 16],
-            span_id: 0,
-            pid: 100,
-            tid: 100,
-            attrs: BTreeMap::new(),
-            resource: res_a.clone(),
-        });
-        ds.logs.push(LogRow {
-            id: sample_id("checkout", "v2", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 29 * Interval::MINUTE,
-            observed_ts_ns: NOW_NS - 29 * Interval::MINUTE,
-            severity: 17,
-            body: "Container restarted".to_owned(),
-            event: "container_restart".to_owned(),
-            trace_id: [0; 16],
-            span_id: 0,
-            pid: 0,
-            tid: 0,
-            attrs: BTreeMap::from([("reason".to_owned(), "OOMKilled".to_owned())]),
-            resource: res_a,
-        });
-
-        for i in 0..105_i64 {
-            let is_err = i < 21;
-            let dur_ms = if i == 104 { 800 } else { 10 + (i % 100) };
-            let version = if i % 2 == 0 { "v2" } else { "v1" };
-            ds.spans.push(SpanRow {
-                id: sample_id("checkout", version, "h1", "shop", "checkout-0"),
-                ts_ns: NOW_NS - (i + 1) * Interval::SECOND,
-                duration_ns: dur_ms * Interval::MILLISECOND,
-                name: "POST /orders".to_owned(),
-                kind: SpanKind::Server as u8,
-                status: if is_err {
-                    SpanStatus::Error as u8
-                } else {
-                    SpanStatus::Ok as u8
-                },
-                status_message: String::new(),
-                trace_id: trace_a,
-                span_id: u64::try_from(i + 1).unwrap(),
-                parent_id: 0,
-                pid: 100,
-                tid: 101,
-                attrs: BTreeMap::new(),
-                resource: BTreeMap::from([("k8s.pod.name".to_owned(), "checkout-0".to_owned())]),
-            });
-        }
-        ds.spans.push(SpanRow {
-            id: sample_id("checkout", "v2", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 10 * Interval::SECOND,
-            duration_ns: 250 * Interval::MILLISECOND,
             name: "SELECT orders".to_owned(),
             kind: SpanKind::Client as u8,
             status: SpanStatus::Ok as u8,
             status_message: String::new(),
-            trace_id: trace_a,
-            span_id: 9001,
-            parent_id: 1,
-            pid: 100,
-            tid: 101,
+            service: "checkout".to_owned(),
+            env: "prod".to_owned(),
+            version: "v2".to_owned(),
+            process: "checkout".to_owned(),
+            container: "checkout".to_owned(),
+            namespace: "shop".to_owned(),
+            scope: String::new(),
+            resource: res_checkout,
             attrs: BTreeMap::from([("server.address".to_owned(), "postgres.shop.svc".to_owned())]),
-            resource: BTreeMap::from([("k8s.pod.name".to_owned(), "checkout-0".to_owned())]),
+            events: Vec::new(),
+            links: Vec::new(),
         });
 
-        ds.metrics.push(MetricRow {
-            id: sample_id("api", "v1", "h1", "shop", "api-0"),
-            ts_ns: NOW_NS - 30 * Interval::SECOND,
-            name: "http_requests_total".to_owned(),
-            kind: "counter".to_owned(),
-            unit: "1".to_owned(),
-            value: 120.0,
-            increase: 120.0,
-            labels: BTreeMap::from([("code".to_owned(), "200".to_owned())]),
-        });
-        ds.metrics.push(MetricRow {
-            id: sample_id("checkout", "v2", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 2 * Interval::MINUTE,
-            name: "container.memory.usage".to_owned(),
-            kind: "gauge".to_owned(),
-            unit: "By".to_owned(),
-            value: 768.0,
-            increase: 0.0,
-            labels: BTreeMap::new(),
-        });
-        ds.metrics.push(MetricRow {
-            id: sample_id("checkout", "v2", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 2 * Interval::MINUTE,
-            name: "container.memory.limit".to_owned(),
-            kind: "gauge".to_owned(),
-            unit: "By".to_owned(),
-            value: 1024.0,
-            increase: 0.0,
-            labels: BTreeMap::new(),
-        });
-        ds.metrics.push(MetricRow {
-            id: sample_id("checkout", "v2", "h1", "shop", "checkout-0"),
-            ts_ns: NOW_NS - 5 * Interval::MINUTE,
-            name: "container.cpu.throttled_time".to_owned(),
-            kind: "counter".to_owned(),
-            unit: "s".to_owned(),
-            value: 360.0,
-            increase: 360.0,
-            labels: BTreeMap::new(),
-        });
-        ds.metrics.push(MetricRow {
-            id: sample_id("postgres", "18", "db1", "data", "pg-0"),
-            ts_ns: NOW_NS - 20 * Interval::SECOND,
-            name: "pg_stat_activity_count".to_owned(),
-            kind: "gauge".to_owned(),
-            unit: "1".to_owned(),
-            value: 12.0,
-            increase: 0.0,
-            labels: BTreeMap::new(),
-        });
-        ds.metrics.push(MetricRow {
-            id: sample_id("postgres", "18", "db1", "data", "pg-0"),
-            ts_ns: NOW_NS - 5 * Interval::SECOND,
-            name: "pg_stat_activity_count".to_owned(),
-            kind: "gauge".to_owned(),
-            unit: "1".to_owned(),
-            value: 42.0,
-            increase: 0.0,
-            labels: BTreeMap::new(),
-        });
-
-        ds.histograms.push(HistogramRow {
-            id: sample_id("api", "v1", "h1", "shop", "api-0"),
-            ts_ns: NOW_NS - 30 * Interval::MINUTE,
-            name: "http.server.request.duration".to_owned(),
-            unit: "s".to_owned(),
-            count: 100,
-            sum: 25.0,
+        let make_series =
+            |id: u64,
+             metric: &str,
+             service: &str,
+             version: &str,
+             ns: &str,
+             host: &str,
+             pod: &str,
+             kind: &str,
+             unit: &str,
+             bounds: Vec<f64>,
+             attrs: BTreeMap<String, String>| MetricSeriesRecord {
+                series: id,
+                metric: metric.to_owned(),
+                service: service.to_owned(),
+                env: "prod".to_owned(),
+                version: version.to_owned(),
+                process: service.to_owned(),
+                container: service.to_owned(),
+                namespace: ns.to_owned(),
+                kind: kind.to_owned(),
+                unit: unit.to_owned(),
+                temporality: 2,
+                monotonic: kind == "counter",
+                bounds,
+                resource: resource_for(host, pod),
+                attrs,
+            };
+        let series = vec![
+            make_series(
+                1,
+                "http_requests_total",
+                "api",
+                "v1",
+                "shop",
+                "h1",
+                "api-0",
+                "counter",
+                "1",
+                Vec::new(),
+                BTreeMap::from([("code".to_owned(), "200".to_owned())]),
+            ),
+            make_series(
+                2,
+                "container.memory.usage",
+                "checkout",
+                "v2",
+                "shop",
+                "h1",
+                "checkout-0",
+                "gauge",
+                "By",
+                Vec::new(),
+                BTreeMap::new(),
+            ),
+            make_series(
+                3,
+                "container.memory.limit",
+                "checkout",
+                "v2",
+                "shop",
+                "h1",
+                "checkout-0",
+                "gauge",
+                "By",
+                Vec::new(),
+                BTreeMap::new(),
+            ),
+            make_series(
+                4,
+                "container.cpu.throttled_time",
+                "checkout",
+                "v2",
+                "shop",
+                "h1",
+                "checkout-0",
+                "counter",
+                "s",
+                Vec::new(),
+                BTreeMap::new(),
+            ),
+            make_series(
+                5,
+                "pg_stat_activity_count",
+                "postgres",
+                "18",
+                "data",
+                "db1",
+                "pg-0",
+                "gauge",
+                "1",
+                Vec::new(),
+                BTreeMap::new(),
+            ),
+            make_series(
+                6,
+                "http.server.request.duration",
+                "api",
+                "v1",
+                "shop",
+                "h1",
+                "api-0",
+                "histogram",
+                "s",
+                vec![0.1, 0.5, 1.0],
+                BTreeMap::new(),
+            ),
+        ];
+        let ms = |ns: i64| ns / 1_000_000;
+        let points = vec![
+            MetricPointRecord {
+                series: 1,
+                metric: "http_requests_total".to_owned(),
+                ts_ms: ms(NOW_NS - 30 * Interval::SECOND),
+                value: 120.0,
+                increase: 120.0,
+            },
+            MetricPointRecord {
+                series: 2,
+                metric: "container.memory.usage".to_owned(),
+                ts_ms: ms(NOW_NS - 2 * Interval::MINUTE),
+                value: 768.0,
+                increase: 0.0,
+            },
+            MetricPointRecord {
+                series: 3,
+                metric: "container.memory.limit".to_owned(),
+                ts_ms: ms(NOW_NS - 2 * Interval::MINUTE),
+                value: 1024.0,
+                increase: 0.0,
+            },
+            MetricPointRecord {
+                series: 4,
+                metric: "container.cpu.throttled_time".to_owned(),
+                ts_ms: ms(NOW_NS - 5 * Interval::MINUTE),
+                value: 360.0,
+                increase: 360.0,
+            },
+            MetricPointRecord {
+                series: 5,
+                metric: "pg_stat_activity_count".to_owned(),
+                ts_ms: ms(NOW_NS - 20 * Interval::SECOND),
+                value: 12.0,
+                increase: 0.0,
+            },
+            MetricPointRecord {
+                series: 5,
+                metric: "pg_stat_activity_count".to_owned(),
+                ts_ms: ms(NOW_NS - 5 * Interval::SECOND),
+                value: 42.0,
+                increase: 0.0,
+            },
+        ];
+        let histograms = vec![MetricHistogramRecord {
+            series: 6,
+            metric: "http.server.request.duration".to_owned(),
+            ts_ms: ms(NOW_NS - 30 * Interval::MINUTE),
+            count_increase: 100,
+            sum_increase: 25.0,
             scale: EXPLICIT_HISTOGRAM_SCALE,
             bounds: vec![0.1, 0.5, 1.0],
             counts_increase: vec![50, 40, 10, 0],
@@ -1422,30 +1331,270 @@ mod tests {
             positive_offset: 0,
             negative_offset: 0,
             negative_counts_increase: Vec::new(),
-            labels: BTreeMap::new(),
-        });
+        }];
 
-        ds.series.push(SeriesRow {
-            id: sample_id("postgres", "18", "db1", "data", "pg-0"),
-            name: "pg_stat_activity_count".to_owned(),
-            kind: "gauge".to_owned(),
-            unit: "1".to_owned(),
-            labels: BTreeMap::new(),
-            first_seen_ns: NOW_NS - Interval::DAY,
-            last_seen_ns: NOW_NS,
-        });
+        NormalizedBatch {
+            project: Some("prod".to_owned()),
+            logs: Some(LogsChunk {
+                meta: TelemetryMeta::default(),
+                records: logs,
+            }),
+            traces: Some(TracesChunk {
+                meta: TelemetryMeta::default(),
+                spans,
+            }),
+            metrics: Some(MetricsChunk {
+                meta: TelemetryMeta {
+                    start_ns: NOW_NS - Interval::DAY,
+                    end_ns: NOW_NS,
+                    ..TelemetryMeta::default()
+                },
+                series,
+                points,
+                histograms,
+            }),
+            restart_gap: None,
+        }
+    }
 
-        ds.attributes.push(AttributeRow {
-            project: "prod".to_owned(),
-            service: "checkout".to_owned(),
-            signal: SignalKind::Spans,
-            scope: AttrScope::Attrs,
-            key: "server.address".to_owned(),
-            count: 150,
-            examples: vec!["postgres.shop.svc".to_owned()],
-        });
+    /// Mirrors `LocalStore::ingest_batch` into an in-memory `Dataset` for differential checks.
+    #[allow(clippy::too_many_lines)]
+    fn dataset_from_batch(batch: &NormalizedBatch) -> Dataset {
+        type AttrAcc =
+            BTreeMap<(String, String, SignalKind, AttrScope, String), (u64, Vec<String>)>;
+        let project = batch.project.as_deref().unwrap_or("");
+        let mut ds = Dataset::default();
+        let mut attrs: AttrAcc = BTreeMap::new();
+        let mut record_map = |service: &str,
+                              signal: SignalKind,
+                              scope: AttrScope,
+                              map: &BTreeMap<String, String>| {
+            for (k, v) in map {
+                let entry = attrs
+                    .entry((
+                        project.to_owned(),
+                        service.to_owned(),
+                        signal,
+                        scope,
+                        k.clone(),
+                    ))
+                    .or_insert_with(|| (0, Vec::new()));
+                entry.0 = entry.0.saturating_add(1);
+                if entry.1.len() < 5 && !v.is_empty() && !entry.1.contains(v) {
+                    entry.1.push(v.clone());
+                }
+            }
+        };
+        let identity = |service: &str,
+                        env: &str,
+                        version: &str,
+                        process: &str,
+                        container: &str,
+                        namespace: &str,
+                        resource: &BTreeMap<String, String>| Identity {
+            project: project.to_owned(),
+            service: service.to_owned(),
+            env: env.to_owned(),
+            version: version.to_owned(),
+            host: resource
+                .get("host.name")
+                .map_or(DEFAULT_HOST, String::as_str)
+                .to_owned(),
+            process: process.to_owned(),
+            container: container.to_owned(),
+            namespace: namespace.to_owned(),
+            pod: resource
+                .get("k8s.pod.name")
+                .map_or("", String::as_str)
+                .to_owned(),
+        };
 
+        if let Some(logs) = &batch.logs {
+            for r in &logs.records {
+                record_map(&r.service, SignalKind::Logs, AttrScope::Attrs, &r.attrs);
+                record_map(
+                    &r.service,
+                    SignalKind::Logs,
+                    AttrScope::Resource,
+                    &r.resource,
+                );
+                ds.logs.push(LogRow {
+                    id: identity(
+                        &r.service,
+                        &r.env,
+                        &r.version,
+                        &r.process,
+                        &r.container,
+                        &r.namespace,
+                        &r.resource,
+                    ),
+                    ts_ns: r.ts_ns,
+                    observed_ts_ns: r.observed_ts_ns,
+                    severity: r.severity,
+                    body: r.body.clone(),
+                    event: r.event.clone(),
+                    trace_id: r.trace_id,
+                    span_id: r.span_id,
+                    pid: i64::from(r.pid),
+                    tid: i64::from(r.tid),
+                    attrs: r.attrs.clone(),
+                    resource: r.resource.clone(),
+                });
+            }
+        }
+        if let Some(traces) = &batch.traces {
+            for r in &traces.spans {
+                record_map(&r.service, SignalKind::Spans, AttrScope::Attrs, &r.attrs);
+                record_map(
+                    &r.service,
+                    SignalKind::Spans,
+                    AttrScope::Resource,
+                    &r.resource,
+                );
+                ds.spans.push(SpanRow {
+                    id: identity(
+                        &r.service,
+                        &r.env,
+                        &r.version,
+                        &r.process,
+                        &r.container,
+                        &r.namespace,
+                        &r.resource,
+                    ),
+                    ts_ns: r.ts_ns,
+                    duration_ns: i64::try_from(r.duration_ns).unwrap_or(i64::MAX),
+                    name: r.name.clone(),
+                    kind: r.kind,
+                    status: r.status,
+                    status_message: r.status_message.clone(),
+                    trace_id: r.trace_id,
+                    span_id: r.span_id,
+                    parent_id: r.parent_span_id,
+                    pid: i64::from(r.pid),
+                    tid: i64::from(r.tid),
+                    attrs: r.attrs.clone(),
+                    resource: r.resource.clone(),
+                });
+            }
+        }
+        if let Some(metrics) = &batch.metrics {
+            let by_id: BTreeMap<u64, &MetricSeriesRecord> =
+                metrics.series.iter().map(|s| (s.series, s)).collect();
+            let mut series_ts: BTreeMap<u64, (i64, i64)> = BTreeMap::new();
+            for p in &metrics.points {
+                let ts_ns = p.ts_ms.saturating_mul(1_000_000);
+                series_ts
+                    .entry(p.series)
+                    .and_modify(|(lo, hi)| {
+                        *lo = (*lo).min(ts_ns);
+                        *hi = (*hi).max(ts_ns);
+                    })
+                    .or_insert((ts_ns, ts_ns));
+                let s = by_id[&p.series];
+                ds.metrics.push(MetricRow {
+                    id: identity(
+                        &s.service,
+                        &s.env,
+                        &s.version,
+                        &s.process,
+                        &s.container,
+                        &s.namespace,
+                        &s.resource,
+                    ),
+                    ts_ns,
+                    name: p.metric.clone(),
+                    kind: s.kind.clone(),
+                    unit: s.unit.clone(),
+                    value: p.value,
+                    increase: p.increase,
+                    labels: s.attrs.clone(),
+                });
+            }
+            for h in &metrics.histograms {
+                let ts_ns = h.ts_ms.saturating_mul(1_000_000);
+                series_ts
+                    .entry(h.series)
+                    .and_modify(|(lo, hi)| {
+                        *lo = (*lo).min(ts_ns);
+                        *hi = (*hi).max(ts_ns);
+                    })
+                    .or_insert((ts_ns, ts_ns));
+                let s = by_id[&h.series];
+                ds.histograms.push(HistogramRow {
+                    id: identity(
+                        &s.service,
+                        &s.env,
+                        &s.version,
+                        &s.process,
+                        &s.container,
+                        &s.namespace,
+                        &s.resource,
+                    ),
+                    ts_ns,
+                    name: h.metric.clone(),
+                    unit: s.unit.clone(),
+                    count: i64::try_from(h.count_increase).unwrap(),
+                    sum: h.sum_increase,
+                    scale: h.scale,
+                    bounds: h.bounds.clone(),
+                    counts_increase: h.counts_increase.clone(),
+                    zero_count_increase: h.zero_count_increase,
+                    positive_offset: h.positive_offset,
+                    negative_offset: h.negative_offset,
+                    negative_counts_increase: h.negative_counts_increase.clone(),
+                    labels: s.attrs.clone(),
+                });
+            }
+            for s in &metrics.series {
+                record_map(&s.service, SignalKind::Metrics, AttrScope::Attrs, &s.attrs);
+                record_map(
+                    &s.service,
+                    SignalKind::Metrics,
+                    AttrScope::Resource,
+                    &s.resource,
+                );
+                let (first_seen_ns, last_seen_ns) = series_ts
+                    .get(&s.series)
+                    .copied()
+                    .unwrap_or((metrics.meta.start_ns, metrics.meta.end_ns));
+                ds.series.push(SeriesRow {
+                    id: identity(
+                        &s.service,
+                        &s.env,
+                        &s.version,
+                        &s.process,
+                        &s.container,
+                        &s.namespace,
+                        &s.resource,
+                    ),
+                    name: s.metric.clone(),
+                    kind: s.kind.clone(),
+                    unit: s.unit.clone(),
+                    labels: s.attrs.clone(),
+                    first_seen_ns,
+                    last_seen_ns,
+                });
+            }
+        }
+        for ((project, service, signal, scope, key), (count, examples)) in attrs {
+            ds.attributes.push(AttributeRow {
+                project,
+                service,
+                signal,
+                scope,
+                key,
+                count: i64::try_from(count).unwrap(),
+                examples,
+            });
+        }
         ds
+    }
+
+    fn seeded_store() -> (LocalStore, Dataset) {
+        let batch = sample_batch();
+        let store = LocalStore::open_in_memory().unwrap();
+        store.ingest_batch(&batch, DEFAULT_HOST).unwrap();
+        (store, dataset_from_batch(&batch))
     }
 
     fn rows_match(a: &[Vec<Value>], b: &[Vec<Value>]) -> bool {
@@ -1476,9 +1625,7 @@ mod tests {
 
     #[test]
     fn duckdb_matches_reference_interpreter_on_all_twenty_catalog_queries() {
-        let ds = build_dataset();
-        let store = LocalStore::open_in_memory().unwrap();
-        store.insert_dataset(&ds).unwrap();
+        let (store, ds) = seeded_store();
 
         for cq in CATALOG_QUERIES {
             let ast = parse(cq.sql).unwrap();
@@ -1524,9 +1671,7 @@ mod tests {
     }
 
     fn run_differential_batch(seed: u64, count: usize) {
-        let ds = build_dataset();
-        let store = LocalStore::open_in_memory().unwrap();
-        store.insert_dataset(&ds).unwrap();
+        let (store, ds) = seeded_store();
 
         for gq in microscope_sql::querygen::generate_queries(seed, count) {
             let ast = parse(&gq.sql)

@@ -66,7 +66,7 @@ pub use microscope_eval::{condition, eval, view, view_files};
 pub mod runtime_model;
 
 #[cfg(test)]
-pub(crate) use microscope_test_strategies as test_strategies;
+pub(crate) use microscope_data::test_strategies;
 
 pub mod protocol {
     pub use crate::ExceptionStops;

@@ -37,6 +37,7 @@ pub mod parser;
 pub mod plan;
 pub mod print;
 pub mod quantile;
+#[cfg(any(test, feature = "querygen"))]
 pub mod querygen;
 
 #[cfg(any(test, feature = "fuzzing"))]

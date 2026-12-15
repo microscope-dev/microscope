@@ -20,7 +20,7 @@ pub mod view;
 pub mod view_files;
 
 #[cfg(test)]
-pub(crate) use microscope_test_strategies as test_strategies;
+pub(crate) use microscope_data::test_strategies;
 
 pub use condition::{Condition, LogMessage, LogSegment};
 pub use eval::Evaluation;

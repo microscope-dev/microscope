@@ -9,6 +9,7 @@ publish = false
 
 [features]
 fuzzing = []
+querygen = []
 
 [lints]
 workspace = true

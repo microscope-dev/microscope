@@ -45,7 +45,7 @@ pub mod timings;
 pub mod type_identity;
 
 #[cfg(test)]
-pub(crate) use microscope_test_strategies as test_strategies;
+pub(crate) use microscope_data::test_strategies;
 
 pub use error::{Error, Result};
 pub use inspection::MAX_INSPECTION_LIMITS;

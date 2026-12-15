@@ -19,5 +19,5 @@ rustc_apfloat = "=0.2.3"
 wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
 
 [dev-dependencies]
-microscope-test-strategies = { path = "../microscope-test-strategies" }
+microscope-data = { path = "../microscope-data", features = ["test-strategies"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

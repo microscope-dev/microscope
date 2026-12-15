@@ -80,7 +80,7 @@ pub use microscope_data::{object, sanitize, symbols, syscalls, view as capture_v
 
 pub use backend::syscall_engines;
 #[cfg(test)]
-pub(crate) use microscope_test_strategies as test_strategies;
+pub(crate) use microscope_data::test_strategies;
 
 #[doc(hidden)]
 pub mod unsafe_parts {

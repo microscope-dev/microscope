@@ -2348,7 +2348,6 @@ dependencies = [
  "microscope-engine",
  "microscope-probes",
  "microscope-sql",
- "microscope-test-strategies",
  "microscope-tools",
  "mimalloc",
  "nix 0.31.3",
@@ -2453,7 +2452,6 @@ dependencies = [
  "foldhash 0.2.0",
  "microscope-data",
  "microscope-probes",
- "microscope-test-strategies",
  "mimalloc",
  "nix 0.31.3",
  "perf-event",
@@ -2478,7 +2476,6 @@ dependencies = [
  "gimli",
  "memchr",
  "microscope-probes",
- "microscope-test-strategies",
  "nix 0.31.3",
  "object",
  "proptest",
@@ -2512,7 +2509,6 @@ dependencies = [
  "microscope-data",
  "microscope-eval",
  "microscope-probes",
- "microscope-test-strategies",
  "mimalloc",
  "nix 0.31.3",
  "object",
@@ -2557,7 +2553,6 @@ dependencies = [
  "microscope-eval",
  "microscope-probes",
  "microscope-runtimes",
- "microscope-test-strategies",
  "mimalloc",
  "nix 0.31.3",
  "object",
@@ -2588,7 +2583,7 @@ name = "microscope-eval"
 version = "0.1.0"
 dependencies = [
  "microscope-core",
- "microscope-test-strategies",
+ "microscope-data",
  "proptest",
  "rustc_apfloat",
  "wasmi",
@@ -2603,9 +2598,9 @@ name = "microscope-runtimes"
 version = "0.1.0"
 dependencies = [
  "microscope-core",
+ "microscope-data",
  "microscope-debuginfo",
  "microscope-eval",
- "microscope-test-strategies",
  "nix 0.31.3",
  "object",
  "proptest",
@@ -2621,13 +2616,6 @@ version = "0.1.0"
 dependencies = [
  "proptest",
  "serde",
-]
-
-[[package]]
-name = "microscope-test-strategies"
-version = "0.1.0"
-dependencies = [
- "proptest",
 ]
 
 [[package]]

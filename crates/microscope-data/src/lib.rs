@@ -16,5 +16,5 @@ pub mod view;
 
 pub use model::{Architecture, ByteOrder, CodeRole, PointerWidth, TargetDescription};
 
-#[cfg(test)]
-use microscope_test_strategies as test_strategies;
+#[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-strategies")))]
+pub mod test_strategies;

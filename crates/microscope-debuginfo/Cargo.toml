@@ -46,6 +46,6 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-microscope-test-strategies = { path = "../microscope-test-strategies" }
+microscope-data = { path = "../microscope-data", features = ["test-strategies"] }
 mimalloc = { version = "0.1", default-features = false }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

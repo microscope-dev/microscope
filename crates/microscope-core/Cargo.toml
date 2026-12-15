@@ -35,5 +35,5 @@ perf-event = "0.4"
 rustc-demangle = "0.1"
 
 [dev-dependencies]
-microscope-test-strategies = { path = "../microscope-test-strategies" }
+microscope-data = { path = "../microscope-data", features = ["test-strategies"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
