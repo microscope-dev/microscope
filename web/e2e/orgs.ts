@@ -77,15 +77,6 @@ export async function projectByApi(
   return ((await made.json()) as { id: number }).id;
 }
 
-/** How many lines a table row header's name wraps onto. */
-export function linesOf(page: Page, rowHeader: string): Promise<number> {
-  return page.getByRole("rowheader", { name: rowHeader, exact: true }).evaluate((cell) => {
-    const range = document.createRange();
-    range.selectNodeContents(cell.firstChild ?? cell);
-    return new Set([...range.getClientRects()].map((rect) => Math.round(rect.top))).size;
-  });
-}
-
 /** Changes someone's role in an org through the API, as another owner would. */
 export async function roleByApi(
   owner: Page,

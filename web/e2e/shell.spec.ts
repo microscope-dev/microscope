@@ -1,35 +1,8 @@
 import type { Page } from "@playwright/test";
 
-import {
-  expect,
-  expectAccessible,
-  expectNoHorizontalOverflow,
-  signUp,
-  skipServices,
-  test,
-  unique,
-  VIEWPORTS,
-} from "./support";
+import { expect, expectAccessible, signUp, skipServices, test, unique, VIEWPORTS } from "./support";
 
 const nav = (page: Page) => page.getByRole("navigation", { name: "Products" });
-
-async function setTheme(page: Page, theme: "light" | "dark") {
-  await page.evaluate((each) => {
-    document.documentElement.dataset.theme = each;
-  }, theme);
-}
-
-async function checkLayouts(page: Page, origin: string, paths: readonly string[]) {
-  for (const path of paths) {
-    await page.goto(`${origin}${path}`);
-    await expect(page.locator("main h1")).toBeAttached();
-    for (const theme of ["light", "dark"] as const) {
-      await setTheme(page, theme);
-      await expectNoHorizontalOverflow(page);
-      await expectAccessible(page);
-    }
-  }
-}
 
 test.describe("local mode", () => {
   test("home sends you to the debugger and cloud pages are hidden", async ({ page, local }) => {
@@ -56,7 +29,6 @@ test.describe("local mode", () => {
       );
       await expect(page.getByText(/cloud/iu)).toHaveCount(0);
     }
-    await expectAccessible(page);
 
     // Local boards never offer hosted actions.
     await page.goto(`${local.origin}/app/dashboards`);
@@ -141,21 +113,6 @@ test.describe("local mode", () => {
     await expect(page.getByRole("heading", { name: "Start debugging" })).toBeVisible();
   });
 
-  for (const [name, viewport] of Object.entries(VIEWPORTS)) {
-    test(`${name} layout has no sideways scroll and passes axe in both themes`, async ({
-      page,
-      local,
-    }) => {
-      await page.setViewportSize(viewport);
-      await checkLayouts(page, local.origin, [
-        "/app/debug/start",
-        "/app/dashboards",
-        "/app/debug/s/local",
-        "/app/dashboards/local",
-      ]);
-    });
-  }
-
   test("phones get a drawer, a page title, and 44px tap targets", async ({ page, local }) => {
     await page.setViewportSize(VIEWPORTS.phone);
     await page.goto(`${local.origin}/app/debug/s/local`);
@@ -234,7 +191,6 @@ test.describe("cloud mode", () => {
 
     await page.goto(`${cloud.origin}/app/machines`);
     await expect(page.getByRole("heading", { name: "Machines" })).toBeVisible();
-    await expectAccessible(page);
 
     await page.goto(`${cloud.origin}/app/dashboards/live`);
     await expect(page.getByRole("button", { name: "Save as a copy…" })).toBeVisible();
@@ -273,21 +229,6 @@ test.describe("cloud mode", () => {
     await expect(page.getByLabel("Owner")).toHaveValue("0");
     await expect(live).toHaveAttribute("href", "/app/dashboards/live");
   });
-
-  for (const [name, viewport] of Object.entries(VIEWPORTS)) {
-    test(`${name} layout of cloud pages has no sideways scroll and passes axe`, async ({
-      page,
-      cloud,
-    }) => {
-      await page.setViewportSize(viewport);
-      await signUp(page, cloud.origin);
-      await checkLayouts(page, cloud.origin, [
-        "/app/dashboards",
-        "/app/machines",
-        "/app/dashboards/live",
-      ]);
-    });
-  }
 
   test("email links from services land on /app pages", async ({ page, cloud }) => {
     const start = await page.request.post(`${cloud.origin}/api/cli/login/start`, {

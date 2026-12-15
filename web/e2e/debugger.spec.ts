@@ -1,6 +1,6 @@
 import * as path from "node:path";
 
-import { expect, expectAccessible, localApp, root, test } from "./support";
+import { expect, localApp, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -35,7 +35,6 @@ test.describe("microscope web", () => {
       await expect(viewer.getByText("2 people watching")).toBeVisible();
       await expect(page.getByText("2 people watching")).toBeVisible();
       await expect(page.getByText(/Viewer \d+ joined/u)).toBeVisible();
-      await expectAccessible(page);
 
       await other.close();
       await expect(page.getByText("Only you")).toBeVisible();
@@ -51,6 +50,5 @@ test.describe("microscope web", () => {
     await local.stop();
     expect(local.running()).toBe(false);
     await expect(page.getByText(/Connection lost\. Reconnecting/u)).toBeVisible();
-    await expectAccessible(page);
   });
 });

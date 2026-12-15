@@ -4,16 +4,7 @@ import * as path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { watchErrors } from "./health";
-import {
-  capture,
-  expect,
-  expectAccessible,
-  expectNoHorizontalOverflow,
-  localApp,
-  root,
-  test,
-  VIEWPORTS,
-} from "./support";
+import { capture, expect, localApp, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 const HEAD = capture("shop-head.usprof");
@@ -96,7 +87,6 @@ test.describe("failure modes", () => {
       )
       .toBe(1);
     await expect(gaveUp).toHaveRole("alert");
-    await expectAccessible(page);
     expect(errors()).toEqual([]);
   });
 
@@ -127,7 +117,6 @@ test.describe("failure modes", () => {
       const alert = profile(page).getByRole("alert");
       await expect(alert).toContainText(why);
     }
-    await expectAccessible(page);
 
     await page.getByLabel("Open captures").setInputFiles(HEAD);
     await expect(profile(page).getByRole("listbox")).toBeVisible();
@@ -135,9 +124,7 @@ test.describe("failure modes", () => {
     expect(errors()).toEqual([]);
   });
 
-  test("a slow network shows the capture opening, then the dashboard, at any width", async ({
-    page,
-  }) => {
+  test("a slow network shows the capture opening, then the dashboard", async ({ page }) => {
     const errors = await watchErrors(page);
     const app = await localApp([HEAD]);
     try {
@@ -149,16 +136,10 @@ test.describe("failure modes", () => {
         await held;
         await route.continue();
       });
-      for (const viewport of [VIEWPORTS.phone, VIEWPORTS.desktop]) {
-        await page.setViewportSize(viewport);
-        await page.goto(app.control);
-        await expect(profile(page).getByText("Reading…")).toBeVisible();
-        await expectNoHorizontalOverflow(page);
-      }
-      await expectAccessible(page);
+      await page.goto(app.control);
+      await expect(profile(page).getByText("Reading…")).toBeVisible();
       release();
       await expect(profile(page).getByRole("listbox")).toBeVisible();
-      await expectNoHorizontalOverflow(page);
       expect(errors()).toEqual([]);
     } finally {
       await app.stop();
@@ -173,7 +154,6 @@ test.describe("failure modes", () => {
     await page.goto(`${local.origin}/app/debug/s/local`);
     const failed = page.getByRole("alert");
     await expect(failed).toContainText("This page did not load");
-    await expectAccessible(page);
     // Another page clears it.
     await page.getByRole("link", { name: "Dashboards" }).first().click();
     await expect(failed).toHaveCount(0);

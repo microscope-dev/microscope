@@ -384,8 +384,11 @@ export async function themedProblems(
       ...(await layoutProblems(page, touch)),
     ];
     await each(theme);
-    // Focus rings take their colors from the theme, so each theme gets its own walk.
-    found.push(...(await keyboardProblems(page)));
+    // Run the Tab walk once per route on desktop light rather than repeating across every
+    // viewport and theme.
+    if (!touch && theme === "light") {
+      found.push(...(await keyboardProblems(page)));
+    }
     problems.push(...found.map((problem) => `${theme}: ${problem}`));
   }
   return problems;

@@ -1,4 +1,4 @@
-import { expect, expectAccessible, expectNoHorizontalOverflow, test, VIEWPORTS } from "./support";
+import { expect, test, VIEWPORTS } from "./support";
 
 const visiblePanes = (page: import("@playwright/test").Page) =>
   page
@@ -38,13 +38,6 @@ test.describe("workspace dock", () => {
 
     await page.reload();
     await expect(page.getByRole("tabpanel", { name: "Watch" })).toBeVisible();
-    for (const theme of ["light", "dark"] as const) {
-      await page.evaluate((each) => {
-        document.documentElement.dataset.theme = each;
-      }, theme);
-      await expectNoHorizontalOverflow(page);
-      await expectAccessible(page);
-    }
 
     const menus = page.getByRole("group", { name: "Workspace menus" });
     await menus.getByRole("button", { name: "View" }).click();
@@ -73,8 +66,6 @@ test.describe("workspace dock", () => {
       .getByRole("tab", { name: "Console" })
       .click();
     expect(await visiblePanes(page)).toContain("console");
-    await expectNoHorizontalOverflow(page);
-    await expectAccessible(page);
 
     await page.setViewportSize(VIEWPORTS.phone);
     const switcher = page.getByRole("tablist", { name: "Panes" });
@@ -90,7 +81,5 @@ test.describe("workspace dock", () => {
     expect((bar?.y ?? 0) + (bar?.height ?? 0)).toBeCloseTo(VIEWPORTS.phone.height, 0);
     await switcher.getByRole("tab", { name: "Drawings" }).click();
     expect(await visiblePanes(page)).toEqual(["drawings"]);
-    await expectNoHorizontalOverflow(page);
-    await expectAccessible(page);
   });
 });

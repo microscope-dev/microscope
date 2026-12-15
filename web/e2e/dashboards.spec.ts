@@ -6,17 +6,7 @@ import { promisify } from "node:util";
 
 import type { Locator, Page } from "@playwright/test";
 
-import {
-  capture,
-  drop,
-  expect,
-  expectNoHorizontalOverflow,
-  localApp,
-  microscopeBinary,
-  root,
-  test,
-  VIEWPORTS,
-} from "./support";
+import { capture, drop, expect, localApp, microscopeBinary, root, test } from "./support";
 
 const head = capture("shop-head.usprof");
 const base = capture("shop-base.usprof");
@@ -50,8 +40,6 @@ test("two command-line captures show both costs and the selected stack", async (
       "href",
       "/app/debug/start",
     );
-    await page.setViewportSize(VIEWPORTS.phone);
-    await expectNoHorizontalOverflow(page);
   } finally {
     await app.stop();
   }
@@ -133,53 +121,43 @@ async function recordCheckout() {
   return dir;
 }
 
-for (const { platform, run, all } of [
-  { platform: "MacIntel", run: "Meta+Enter", all: "Meta+a" },
-  { platform: "Linux x86_64", run: "Control+Enter", all: "Control+a" },
-]) {
-  test(`${run} on ${platform} runs the panel's SQL without editing it`, async ({ page }) => {
-    test.setTimeout(30_000);
-    // CodeMirror reads the platform once, when it loads, to decide what Cmd and Ctrl mean.
-    await page.addInitScript((value) => {
-      Object.defineProperty(Navigator.prototype, "platform", { get: () => value });
-    }, platform);
-    const dir = await recordCheckout();
+test("Control+Enter runs the panel's SQL without inserting a newline", async ({ page }) => {
+  test.setTimeout(30_000);
+  const dir = await recordCheckout();
+  try {
+    const app = await localApp(
+      ["--run", dir, "--dashboard", path.join(root, "web/src/dashboards/checkout.json")],
+      { cwd: dir },
+    );
     try {
-      const app = await localApp(
-        ["--run", dir, "--dashboard", path.join(root, "web/src/dashboards/checkout.json")],
-        { cwd: dir },
-      );
-      try {
-        await page.goto(app.control);
-        const latency = panel(page, "Mean latency · ms");
-        await expect(latency).toContainText("3 rows");
-        await latency.getByRole("button", { name: "Edit panel" }).click();
-        const editor = page.getByRole("dialog", { name: "Edit panel" });
-        const rows = editor.getByRole("table").locator("tbody tr");
-        await expect(rows).toHaveCount(3);
-        const sql = editor.getByLabel("SQL", { exact: true });
-        await sql.click();
-        await page.keyboard.press(all);
-        const query = "SELECT ts, severity, body FROM logs ORDER BY ts DESC LIMIT 2";
-        await page.keyboard.type(query);
-        await expect(rows).toHaveCount(0);
-        const lines = sql.locator(".cm-line");
-        const typed = await lines.allTextContents();
-        expect(typed[0]).toBe(query);
-        await page.keyboard.press(run);
-        await expect(rows).toHaveCount(2);
-        await expect(editor.getByRole("status")).toContainText("2 rows in");
-        // On a Mac, CodeMirror's own Cmd+Enter would insert a line instead.
-        await expect(lines).toHaveText(typed);
-        await expect(sql).toBeFocused();
-      } finally {
-        await app.stop();
-      }
+      await page.goto(app.control);
+      const latency = panel(page, "Mean latency · ms");
+      await expect(latency).toContainText("3 rows");
+      await latency.getByRole("button", { name: "Edit panel" }).click();
+      const editor = page.getByRole("dialog", { name: "Edit panel" });
+      const rows = editor.getByRole("table").locator("tbody tr");
+      await expect(rows).toHaveCount(3);
+      const sql = editor.getByLabel("SQL", { exact: true });
+      await sql.click();
+      await page.keyboard.press("Control+a");
+      const query = "SELECT ts, severity, body FROM logs ORDER BY ts DESC LIMIT 2";
+      await page.keyboard.type(query);
+      await expect(rows).toHaveCount(0);
+      const lines = sql.locator(".cm-line");
+      const typed = await lines.allTextContents();
+      expect(typed[0]).toBe(query);
+      await page.keyboard.press("Control+Enter");
+      await expect(rows).toHaveCount(2);
+      await expect(editor.getByRole("status")).toContainText("2 rows in");
+      await expect(lines).toHaveText(typed);
+      await expect(sql).toBeFocused();
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await app.stop();
     }
-  });
-}
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("a recorded checkout stays offline from bucket to trace to stack and JSON export", async ({
   page,

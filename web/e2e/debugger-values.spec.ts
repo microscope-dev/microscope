@@ -2,7 +2,7 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, expectAccessible, localApp, root, test } from "./support";
+import { expect, localApp, root, test } from "./support";
 
 const records = path.join(root, "build", "test-programs", "records-c-gcc-o0");
 /** `global_record`, which `record` points at. Fixed, since the debugger turns off address randomization. */
@@ -39,7 +39,6 @@ test.describe("debugger values", () => {
       const signed = variables(page).getByRole("button", { name: /^signed_value = -7\./u });
       await expect(signed).toBeVisible();
       await expect(variables(page)).toContainText("unsigned_value");
-      await expectAccessible(page);
 
       await signed.dblclick();
       const box = page.getByRole("textbox", { name: "New value of signed_value" });
@@ -135,7 +134,6 @@ test.describe("debugger values", () => {
       await at.fill("no_such_thing");
       await at.press("Enter");
       await expect(page.getByRole("alert")).toContainText("no_such_thing");
-      await expectAccessible(page);
     } finally {
       await app.stop();
     }

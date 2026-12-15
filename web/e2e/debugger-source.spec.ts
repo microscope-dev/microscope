@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, expectAccessible, localApp, root, test } from "./support";
+import { expect, localApp, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 /** Where the test programs were built: their debug info names sources there, not in a worktree. */
@@ -60,7 +60,6 @@ test.describe("debugger source and breakpoints", () => {
       );
       await expect(page.getByRole("list", { name: "Breakpoints" })).toContainText("hit 1×");
       await expect(page).toHaveURL(/[?&]line=6(&|$)/u);
-      await expectAccessible(page);
 
       // It stops there again on the second call, then the program ends.
       await button(page, "Continue").click();
@@ -268,7 +267,6 @@ test.describe("debugger source and breakpoints", () => {
       await viewer.goto(link.toString());
       await expect(viewer.locator(".cm-line.ms-target")).toContainText("uint64_t second");
       await expect(viewer.locator(".ms-bp-bound")).toHaveCount(1);
-      await expectAccessible(viewer);
       await other.close();
     } finally {
       await app.stop();

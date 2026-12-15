@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, signedIn, test } from "./accounts";
 import { fleetOfOne } from "./agents";
-import { expectAccessible, expectNoHorizontalOverflow, skipServices, VIEWPORTS } from "./support";
+import { skipServices } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
@@ -20,18 +20,12 @@ test("a new account's Home says what is empty and every link goes where it says"
   auth,
 }) => {
   await signedIn(page, auth);
-  for (const viewport of [VIEWPORTS.desktop, VIEWPORTS.phone]) {
-    await page.setViewportSize(viewport);
-    await page.goto(`${auth.origin}/app`);
-    await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
-    await expect(panel(page, "Fleet")).toContainText("No machines are reporting yet");
-    await expect(panel(page, "Investigation sessions")).toContainText("No saved sessions yet");
-    await expect(panel(page, "Recently visited")).toContainText("show up here");
-    await expectNoHorizontalOverflow(page);
-    await expectAccessible(page);
-  }
+  await page.goto(`${auth.origin}/app`);
+  await expect(page.getByRole("heading", { name: "Home", level: 1 })).toBeVisible();
+  await expect(panel(page, "Fleet")).toContainText("No machines are reporting yet");
+  await expect(panel(page, "Investigation sessions")).toContainText("No saved sessions yet");
+  await expect(panel(page, "Recently visited")).toContainText("show up here");
 
-  await page.setViewportSize(VIEWPORTS.desktop);
   const follow = async (where: string, link: string, lands: RegExp) => {
     await page.goto(`${auth.origin}/app`);
     await panel(page, where).getByRole("link", { name: link, exact: true }).click();
@@ -49,7 +43,7 @@ test("Home leads into the live fleet, saved sessions, machines, and recent pages
   page,
   auth,
 }) => {
-  // This journey waits for three separate visit timers and audits both viewports.
+  // This journey waits for three separate visit timers.
   test.setTimeout(30_000);
   const { agent, machine, org } = await fleetOfOne(page, auth);
   try {
@@ -62,7 +56,6 @@ test("Home leads into the live fleet, saved sessions, machines, and recent pages
     // The live fleet, then a session started from it the way a person does. Staying on
     // each records it as a visit.
     let recorded = visitRecorded(page);
-    await page.setViewportSize(VIEWPORTS.desktop);
     await page.goto(`${auth.origin}/app`);
     const fleet = panel(page, "Fleet");
     await expect(fleet.getByRole("region", { name: `${orgName} fleet` })).toContainText(
@@ -90,13 +83,7 @@ test("Home leads into the live fleet, saved sessions, machines, and recent pages
 
     const sessions = page.getByRole("list", { name: "Investigation sessions" });
     await expect(sessions).toContainText(`Session ${session}`);
-    await expectAccessible(page);
 
-    await page.setViewportSize(VIEWPORTS.phone);
-    await expectNoHorizontalOverflow(page);
-    await expectAccessible(page);
-
-    await page.setViewportSize(VIEWPORTS.desktop);
     recorded = visitRecorded(page);
     await page.goto(`${auth.origin}/app/machines/${machine.id}`);
     expect((await recorded).status()).toBe(204);

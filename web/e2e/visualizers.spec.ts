@@ -14,7 +14,7 @@ import {
   toolbar,
   viewsDir,
 } from "./drawings";
-import { expect, expectAccessible, expectNoHorizontalOverflow, test, VIEWPORTS } from "./support";
+import { expect, test, VIEWPORTS } from "./support";
 
 const tab = (board: Locator, name: string) =>
   board.getByRole("group", { name: /^Renderers for /u }).getByRole("button", { name, exact: true });
@@ -68,7 +68,6 @@ test.describe("built-in visualizers", () => {
         }
       }
       await expect(board).toContainText("built-in");
-      await expectAccessible(page);
     } finally {
       await app.stop();
     }
@@ -328,7 +327,6 @@ test.describe("drawing any expression", () => {
           timeout: 1_000,
         });
       }).toPass();
-      await expectAccessible(page);
     } finally {
       await app.stop();
     }
@@ -511,17 +509,3 @@ test.describe("canvas visualizations", () => {
     }
   });
 });
-
-for (const [name, size] of Object.entries(VIEWPORTS)) {
-  test(`${name} Drawings pane has no sideways scroll`, async ({ page }) => {
-    await page.setViewportSize(size);
-    const app = await stopAt(page, "metrics", fixtureViews("c/metrics"), "metrics.c:119");
-    try {
-      await expect(visualization(page, "m")).toBeVisible();
-      await expectNoHorizontalOverflow(page);
-      await expectAccessible(page);
-    } finally {
-      await app.stop();
-    }
-  });
-}

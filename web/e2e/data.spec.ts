@@ -6,15 +6,8 @@ import * as path from "node:path";
 import type { Page } from "@playwright/test";
 
 import { type AuthApp, expect, signedIn, test } from "./accounts";
-import { join, linesOf, orgByApi, projectByApi, roleByApi, someoneElse } from "./orgs";
-import {
-  expectAccessible,
-  expectNoHorizontalOverflow,
-  microscopeBinary,
-  skipServices,
-  unique,
-  VIEWPORTS,
-} from "./support";
+import { join, orgByApi, projectByApi, roleByApi, someoneElse } from "./orgs";
+import { microscopeBinary, skipServices, unique } from "./support";
 
 test.skip(skipServices, "MICROSCOPE_E2E_SKIP_SERVICES=1 skips the tests that run services");
 
@@ -506,34 +499,3 @@ test("personal workspace has projects master-detail and personal settings", asyn
   await page.getByRole("tab", { name: "Storage" }).click();
   await expect(page.getByLabel("Sessions (days)")).toBeVisible();
 });
-
-for (const name of ["desktop", "phone"] as const) {
-  test(`${name}: every data tab fits and passes axe`, async ({ page, auth }) => {
-    await page.setViewportSize(VIEWPORTS[name]);
-    const { org } = await orgWithProject(page, auth);
-    await projectByApi(page, auth, org, "payments");
-    await page.request.post(`${auth.origin}/api/data/rules`, {
-      data: {
-        orgId: org,
-        kind: "image",
-        pattern: "registry.example/a-long-image-name:*",
-        action: "exclude",
-      },
-    });
-    for (const [tab, ready] of [
-      ["collection", "Routing rules"],
-      ["privacy", "Your rules"],
-      ["symbols", "Build coverage"],
-      ["storage", "Retention"],
-    ] as const) {
-      await page.goto(dataPage(auth, org, tab));
-      await expect(page.getByRole("region", { name: ready })).toBeVisible();
-      if (tab === "collection") {
-        expect(await linesOf(page, "payments")).toBe(1);
-        await expect(page.getByText("No machines are running yet")).toBeVisible();
-      }
-      await expectAccessible(page);
-      await expectNoHorizontalOverflow(page);
-    }
-  });
-}

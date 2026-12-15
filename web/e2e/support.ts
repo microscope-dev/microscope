@@ -354,15 +354,6 @@ export async function axeProblems(page: Page, rules?: readonly string[]): Promis
     .map((violation) => `${violation.id}: ${violation.nodes.map((node) => node.html).join(", ")}`);
 }
 
-/** The page never scrolls sideways at the current viewport. */
-export async function expectNoHorizontalOverflow(page: Page): Promise<void> {
-  const widths = await page.evaluate(() => ({
-    scroll: document.documentElement.scrollWidth,
-    inner: window.innerWidth,
-  }));
-  expect(widths.scroll, "page scrolls sideways").toBeLessThanOrEqual(widths.inner);
-}
-
 export const VIEWPORTS = {
   desktop: { width: 1440, height: 900 },
   tablet: { width: 820, height: 1180 },

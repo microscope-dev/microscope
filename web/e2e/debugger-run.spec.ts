@@ -4,15 +4,7 @@ import { createInterface } from "node:readline";
 
 import type { Page } from "@playwright/test";
 
-import {
-  expect,
-  expectAccessible,
-  expectNoHorizontalOverflow,
-  localApp,
-  root,
-  test,
-  VIEWPORTS,
-} from "./support";
+import { expect, localApp, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 
@@ -37,7 +29,6 @@ async function launchFromStartPage(page: Page, link: string, program: string, ar
 test.describe("debugger execution", () => {
   test("launch from the start page, step, and run to the end", async ({ page, local }) => {
     await launchFromStartPage(page, local.control, fixture("basic"));
-    await expectAccessible(page);
 
     await button(page, "Start").click();
     await expect(status(page)).toContainText("Stopped");
@@ -148,7 +139,6 @@ test.describe("debugger execution", () => {
       const row = page.getByRole("list", { name: "Processes" }).getByRole("button");
       await expect(row).toHaveCount(1);
       await expect(row).toContainText("attach");
-      await expectAccessible(page);
       await row.click();
 
       await expect(page).toHaveURL(/\/app\/debug\/s\/local(\?|$)/u);
@@ -193,17 +183,4 @@ test.describe("debugger execution", () => {
       await app.stop();
     }
   });
-
-  for (const [name, size] of Object.entries(VIEWPORTS)) {
-    test(`${name} start page and workspace have no sideways scroll`, async ({ page, local }) => {
-      await page.setViewportSize(size);
-      await page.goto(local.control);
-      await expectNoHorizontalOverflow(page);
-      await expectAccessible(page);
-      await page.goto(`${local.origin}/app/debug/s/local`);
-      await expect(status(page)).toContainText("No program loaded");
-      await expectNoHorizontalOverflow(page);
-      await expectAccessible(page);
-    });
-  }
 });
