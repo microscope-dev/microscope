@@ -8,7 +8,12 @@ import { expect, localApp, root, test } from "./support";
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 /** Where the test programs were built: their debug info names sources there, not in a worktree. */
 const built =
-  /^checkout=(.+)$/mu.exec(readFileSync(`${fixture("basic")}.command`, "utf8"))?.[1] ?? root;
+  /^checkout=(.+)$/mu.exec(
+    readFileSync(
+      path.join(root, "build", "test-programs", ".stamps", "build__test-programs__basic.stamp"),
+      "utf8",
+    ),
+  )?.[1] ?? root;
 const basicSource = path.join(built, "tests", "fixtures", "c", "basic.c");
 
 const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Run controls" });
