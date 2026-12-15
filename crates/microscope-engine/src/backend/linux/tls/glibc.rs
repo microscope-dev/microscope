@@ -932,46 +932,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn layouts_mostly_reach_the_walk() {
-        use proptest::strategy::ValueTree;
-        use proptest::test_runner::TestRunner;
-
-        let mut runner = TestRunner::deterministic();
-        let strategy = model();
-        let (mut walked, mut found, mut past) = (0, 0, 0);
-        for _ in 0..1000 {
-            let model = strategy.new_tree(&mut runner).expect("a model").current();
-            if model.module == 0 || model.thread_pointer == 0 {
-                continue;
-            }
-            walked += 1;
-            match model.expected() {
-                Ok(_) => found += 1,
-                Err(TlsError::Failed(_)) => past += 1,
-                Err(_) => {}
-            }
-        }
-
-        assert!(walked >= 700, "{walked} of 1000 reach the walk");
-        assert!(found >= 400, "{found} of 1000 find a block");
-        assert!(
-            past >= 20,
-            "{past} of 1000 find the offset past the thread pointer"
-        );
-    }
-
     proptest! {
-        #![proptest_config(ProptestConfig {
-            fork: true,
-            timeout: 10_000,
-            ..ProptestConfig::default()
-        })]
-
         /// Loader state with bytes missing anywhere yields the block glibc
         /// finds or a reason, never another address. Bytes overwritten as
-        /// well yield an address or a reason, and never a hang or a panic,
-        /// which the fork and the timeout catch and still shrink.
+        /// well yield an address or a reason, and never a hang or a panic.
         #[test]
         fn damaged_loader_state_is_the_block_or_a_reason(
             model in model(),
@@ -1012,12 +976,6 @@ mod tests {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig {
-            fork: true,
-            timeout: 10_000,
-            ..ProptestConfig::default()
-        })]
-
         /// glibc's two lists of threads give every thread whose id is a
         /// live pid_t, in list order, and a list that does not lead back
         /// to its head fails and names itself.

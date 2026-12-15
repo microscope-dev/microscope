@@ -17,8 +17,6 @@ pub(crate) use symbols::locate;
 mod inspect;
 mod segments;
 mod session;
-#[cfg(test)]
-mod sim;
 mod syscall_trace;
 pub use inspect::{InspectedCommand, InspectedModule, InspectedProcess, Inspection, TIME_BINS};
 mod symbols;

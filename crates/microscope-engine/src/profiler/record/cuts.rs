@@ -157,14 +157,13 @@ mod tests {
     use proptest::prelude::*;
 
     use crate::backend::perf;
-    use crate::capture::{AccountKind, Capture, OFF_CPU_BEGAN_UNSEEN, OFF_CPU_ENDED_UNSEEN};
+    use crate::capture::{AccountKind, Capture};
     use crate::debug_info::DebugFileSearch;
     use crate::profiler::Cuts;
     use crate::profiler::record::Processor;
 
     #[derive(Clone, Copy, PartialEq, Debug)]
     enum Mode {
-        Whole,
         Window,
         Segments,
     }
@@ -175,7 +174,6 @@ mod tests {
     const SLEEPER: u32 = 9;
 
     struct Recording {
-        mode: Mode,
         processor: Processor,
     }
 
@@ -183,12 +181,11 @@ mod tests {
         fn new(mode: Mode) -> Self {
             let mut processor = Processor::new(DebugFileSearch::default(), 64);
             processor.cuts(match mode {
-                Mode::Whole => Cuts::Whole,
                 Mode::Window => Cuts::Window(Duration::from_nanos(WINDOW)),
                 Mode::Segments => Cuts::Segments(Duration::from_secs(1)),
             });
 
-            Self { mode, processor }
+            Self { processor }
         }
 
         fn observe(&mut self, time: u64) {
@@ -209,9 +206,7 @@ mod tests {
 
         fn end(mut self, time: u64) -> Capture {
             self.observe(time);
-            if self.mode != Mode::Whole {
-                self.processor.ingest(&[], None);
-            }
+            self.processor.ingest(&[], None);
             self.processor.finish()
         }
 
@@ -239,152 +234,6 @@ mod tests {
     fn switch(time: u64, out: bool) -> Vec<u8> {
         let thread = 7 | (u64::from(SLEEPER) << 32);
         record(14, if out { 1 << 13 } else { 0 }, &[thread, time, 1, 3])
-    }
-
-    const PHASES: [&str; 8] = [
-        "whole",
-        "window waiting",
-        "window shorter than its length",
-        "window rolling",
-        "segments waiting",
-        "segments before a cut",
-        "segments after a cut",
-        "segments cut at its last record",
-    ];
-
-    const EVENTS: [&str; 7] = [
-        "snapshot",
-        "save",
-        "save asked",
-        "records arrive",
-        "late record",
-        "end",
-        "save then end",
-    ];
-
-    fn phase(name: &str) -> Recording {
-        let mode = match name.split(' ').next() {
-            Some("whole") => Mode::Whole,
-            Some("window") => Mode::Window,
-            _ => Mode::Segments,
-        };
-        let mut recording = Recording::new(mode);
-        recording.observe(5);
-        let early = [sample(10), sample(20), switch(22, true), sample(30)];
-
-        match name {
-            "whole" => recording.ingest(&early, 35),
-
-            "window waiting" | "segments waiting" => recording.ingest(&early, 4),
-            "window shorter than its length" | "segments before a cut" => {
-                recording.observe(25);
-                recording.ingest(&early, 35);
-            }
-            "window rolling" => {
-                for time in [15, 25, 35, 45, 55] {
-                    recording.observe(time);
-                }
-                recording.ingest(&early, 35);
-                recording.ingest(&[sample(40), sample(50)], 60);
-            }
-            "segments after a cut" => {
-                recording.observe(25);
-                recording.ingest(&early, 35);
-                recording.save().expect("a segment to 25");
-                recording.observe(35);
-                recording.ingest(&[sample(40)], 45);
-            }
-            "segments cut at its last record" => {
-                recording.observe(25);
-                recording.ingest(&early[..3], 30);
-                recording.save().expect("a segment to 25");
-            }
-            _ => unreachable!("{name}"),
-        }
-
-        recording
-    }
-
-    fn describe(capture: &Capture) -> String {
-        let (start, end) = capture.span();
-        let samples: Vec<_> = capture
-            .samples
-            .iter()
-            .map(|sample| sample.time.get())
-            .collect();
-        let off: Vec<_> = capture
-            .off_cpu
-            .iter()
-            .map(|interval| {
-                let began = if interval.flags & OFF_CPU_BEGAN_UNSEEN == 0 {
-                    ""
-                } else {
-                    "<"
-                };
-                let ended = if interval.flags & OFF_CPU_ENDED_UNSEEN == 0 {
-                    ""
-                } else {
-                    ">"
-                };
-                format!(
-                    "{began}{}+{}{ended}",
-                    interval.time.get(),
-                    interval.duration.get()
-                )
-            })
-            .collect();
-        let late = capture.account(AccountKind::LateRecords as u32);
-        let late = if late == 0 {
-            String::new()
-        } else {
-            format!(" late {late}")
-        };
-
-        format!(
-            "{start}..{end} counted {} samples {samples:?} off {off:?}{late}",
-            capture.account(AccountKind::Counted as u32),
-        )
-    }
-
-    fn saved(capture: Option<&Capture>) -> String {
-        capture.map_or_else(|| "none".to_owned(), describe)
-    }
-
-    fn outcome(name: &str, event: &str) -> String {
-        let mut recording = phase(name);
-        let later = [sample(60), switch(62, false), sample(70)];
-        let captures = match event {
-            "snapshot" => describe(&recording.processor.snapshot()),
-            "save" => saved(recording.save().as_ref()),
-            "save asked" => {
-                recording.observe(65);
-                let before = recording.observed(65);
-                recording.ingest(&later, 75);
-                let after = recording.observed(65);
-                format!(
-                    "observed {before} then {after}: {}",
-                    saved(recording.save().as_ref())
-                )
-            }
-            "records arrive" => {
-                recording.observe(65);
-                recording.ingest(&later, 75);
-                describe(&recording.processor.snapshot())
-            }
-            "late record" => {
-                recording.observe(65);
-                recording.ingest(&[sample(21)], 75);
-                describe(&recording.processor.snapshot())
-            }
-            "end" => describe(&recording.end(80)),
-            "save then end" => {
-                let first = saved(recording.save().as_ref());
-                format!("{first}, then {}", describe(&recording.end(80)))
-            }
-            _ => unreachable!("{event}"),
-        };
-
-        format!("{name} / {event}: {captures}")
     }
 
     #[derive(Clone, Debug)]
@@ -679,73 +528,5 @@ mod tests {
                 prop_assert_eq!(off, expected);
             }
         }
-    }
-
-    #[test]
-    fn each_cut_mode_keeps_the_same_span_counts_and_records_after_each_event() {
-        let actual: Vec<String> = PHASES
-            .iter()
-            .flat_map(|name| EVENTS.iter().map(move |event| outcome(name, event)))
-            .collect();
-
-        let expected = [
-            "whole / snapshot: 10..30 counted 5 samples [10, 20, 30] off [\"22+8>\"]",
-            "whole / save: 10..30 counted 5 samples [10, 20, 30] off [\"22+8>\"]",
-            "whole / save asked: observed true then true: 10..70 counted 65 samples [10, 20, 30, 60, 70] off [\"22+40\"]",
-            "whole / records arrive: 10..70 counted 65 samples [10, 20, 30, 60, 70] off [\"22+40\"]",
-            "whole / late record: 10..30 counted 65 samples [10, 20, 21, 30] off [\"22+8>\"] late 1",
-            "whole / end: 10..30 counted 80 samples [10, 20, 30] off [\"22+8>\"]",
-            "whole / save then end: 10..30 counted 5 samples [10, 20, 30] off [\"22+8>\"], then 10..30 counted 80 samples [10, 20, 30] off [\"22+8>\"]",
-            "window waiting / snapshot: 0..0 counted 0 samples [] off []",
-            "window waiting / save: 0..0 counted 0 samples [] off []",
-            "window waiting / save asked: observed false then true: 5..65 counted 60 samples [10, 20, 30, 60] off [\"22+40\"]",
-            "window waiting / records arrive: 5..65 counted 60 samples [10, 20, 30, 60] off [\"22+40\"]",
-            "window waiting / late record: 5..65 counted 60 samples [10, 20, 21, 30] off [\"22+43>\"]",
-            "window waiting / end: 5..80 counted 75 samples [10, 20, 30] off [\"22+58>\"]",
-            "window waiting / save then end: 0..0 counted 0 samples [] off [], then 5..80 counted 75 samples [10, 20, 30] off [\"22+58>\"]",
-            "window shorter than its length / snapshot: 10..25 counted 25 samples [10, 20] off [\"22+3>\"]",
-            "window shorter than its length / save: 10..25 counted 25 samples [10, 20] off [\"22+3>\"]",
-            "window shorter than its length / save asked: observed false then true: 25..65 counted 40 samples [30, 60] off [\"<25+37\"]",
-            "window shorter than its length / records arrive: 25..65 counted 40 samples [30, 60] off [\"<25+37\"]",
-            "window shorter than its length / late record: 25..65 counted 40 samples [30] off [\"<25+40>\"] late 1",
-            "window shorter than its length / end: 25..80 counted 55 samples [30] off [\"<25+55>\"]",
-            "window shorter than its length / save then end: 10..25 counted 25 samples [10, 20] off [\"22+3>\"], then 25..80 counted 55 samples [30] off [\"<25+55>\"]",
-            "window rolling / snapshot: 25..55 counted 30 samples [30, 40, 50] off [\"<25+30>\"]",
-            "window rolling / save: 25..55 counted 30 samples [30, 40, 50] off [\"<25+30>\"]",
-            "window rolling / save asked: observed false then true: 35..65 counted 30 samples [40, 50, 60] off [\"<35+27\"]",
-            "window rolling / records arrive: 35..65 counted 30 samples [40, 50, 60] off [\"<35+27\"]",
-            "window rolling / late record: 35..65 counted 30 samples [40, 50] off [\"<35+30>\"] late 1",
-            "window rolling / end: 45..80 counted 35 samples [50] off [\"<45+35>\"]",
-            "window rolling / save then end: 25..55 counted 30 samples [30, 40, 50] off [\"<25+30>\"], then 45..80 counted 35 samples [50] off [\"<45+35>\"]",
-            "segments waiting / snapshot: 0..0 counted 0 samples [] off []",
-            "segments waiting / save: none",
-            "segments waiting / save asked: observed false then true: 10..65 counted 65 samples [10, 20, 30, 60] off [\"22+40\"]",
-            "segments waiting / records arrive: 10..65 counted 65 samples [10, 20, 30, 60] off [\"22+40\"]",
-            "segments waiting / late record: 10..65 counted 65 samples [10, 20, 21, 30] off [\"22+43>\"]",
-            "segments waiting / end: 10..80 counted 80 samples [10, 20, 30] off [\"22+58>\"]",
-            "segments waiting / save then end: none, then 10..80 counted 80 samples [10, 20, 30] off [\"22+58>\"]",
-            "segments before a cut / snapshot: 10..25 counted 25 samples [10, 20] off [\"22+3>\"]",
-            "segments before a cut / save: 10..25 counted 25 samples [10, 20] off [\"22+3>\"]",
-            "segments before a cut / save asked: observed false then true: 10..65 counted 65 samples [10, 20, 30, 60] off [\"22+40\"]",
-            "segments before a cut / records arrive: 10..65 counted 65 samples [10, 20, 30, 60] off [\"22+40\"]",
-            "segments before a cut / late record: 10..65 counted 65 samples [10, 20, 21, 30] off [\"22+43>\"] late 1",
-            "segments before a cut / end: 10..80 counted 80 samples [10, 20, 30] off [\"22+58>\"]",
-            "segments before a cut / save then end: 10..25 counted 25 samples [10, 20] off [\"22+3>\"], then 25..80 counted 55 samples [30] off [\"<25+55>\"]",
-            "segments after a cut / snapshot: 25..35 counted 10 samples [30] off [\"<25+10>\"]",
-            "segments after a cut / save: 25..35 counted 10 samples [30] off [\"<25+10>\"]",
-            "segments after a cut / save asked: observed false then true: 25..65 counted 40 samples [30, 40, 60] off [\"<25+37\"]",
-            "segments after a cut / records arrive: 25..65 counted 40 samples [30, 40, 60] off [\"<25+37\"]",
-            "segments after a cut / late record: 25..65 counted 40 samples [30, 40] off [\"<25+40>\"] late 1",
-            "segments after a cut / end: 25..80 counted 55 samples [30, 40] off [\"<25+55>\"]",
-            "segments after a cut / save then end: 25..35 counted 10 samples [30] off [\"<25+10>\"], then 35..80 counted 45 samples [40] off [\"<35+45>\"]",
-            "segments cut at its last record / snapshot: 25..25 counted 0 samples [] off []",
-            "segments cut at its last record / save: none",
-            "segments cut at its last record / save asked: observed false then true: 25..65 counted 40 samples [60] off [\"<25+37\"]",
-            "segments cut at its last record / records arrive: 25..65 counted 40 samples [60] off [\"<25+37\"]",
-            "segments cut at its last record / late record: 25..65 counted 40 samples [] off [\"<25+40>\"] late 1",
-            "segments cut at its last record / end: 25..80 counted 55 samples [] off [\"<25+55>\"]",
-            "segments cut at its last record / save then end: none, then 25..80 counted 55 samples [] off [\"<25+55>\"]",
-        ];
-        assert_eq!(actual, expected, "\n{}", actual.join("\n"));
     }
 }

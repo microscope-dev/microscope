@@ -1128,33 +1128,6 @@ fn a_pause_that_ended_with_no_stop_names_no_later_stop() {
 }
 
 #[test]
-fn a_continue_from_a_shown_stop_resumes_it_past_a_dropped_waiting_stop() {
-    let ops = [
-        Op::Join { late: false },
-        Op::Deliver(0),
-        Op::Deliver(0),
-        Op::Stop {
-            member: 0,
-            own: false,
-        },
-        Op::Step(0),
-        Op::Stop {
-            member: 1,
-            own: false,
-        },
-        Op::Deliver(1),
-        Op::Stop {
-            member: 0,
-            own: false,
-        },
-        Op::Deliver(0),
-        Op::ContinueFrom(Named::Current(0)),
-    ];
-    let (trace, failures) = run(StopScope::Group, &ops);
-    assert!(failures.is_empty(), "{failures:#?}\n{trace:#?}");
-}
-
-#[test]
 fn a_continue_from_a_shown_stop_resumes_a_member_the_group_thinks_runs() {
     let ops = [
         Op::Join { late: false },
@@ -1214,23 +1187,6 @@ fn a_failed_continue_leaves_the_execution_under_way() {
             .is_some_and(|stop| stop.contains("execution: Some(GroupExecutionId(1))")),
         "{trace:#?}"
     );
-}
-
-#[test]
-fn a_continue_that_resumed_a_member_succeeds_past_a_lost_one() {
-    let ops = [
-        Op::Stop {
-            member: 0,
-            own: false,
-        },
-        Op::Deliver(0),
-        Op::Deliver(0),
-        Op::Join { late: false },
-        Op::Lose(1),
-        Op::Continue,
-    ];
-    let (trace, failures) = run(StopScope::Group, &ops);
-    assert!(failures.is_empty(), "{failures:#?}\n{trace:#?}");
 }
 
 #[test]

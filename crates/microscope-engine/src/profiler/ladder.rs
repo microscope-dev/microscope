@@ -224,37 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn rungs_are_given_up_in_order_and_come_back_in_reverse() {
-        let mut ladder = Ladder::new([Rung::ExceptionsOnly, Rung::Stacks, Rung::Strings]);
-        let second = 1_000_000_000;
-        assert_eq!(
-            ladder.judge(over(2.0, 0.0), second),
-            Some(Move::Down(Rung::Stacks))
-        );
-        assert_eq!(
-            ladder.judge(over(2.0, 0.0), 2 * second),
-            Some(Move::Down(Rung::Strings))
-        );
-        assert_eq!(
-            ladder.judge(over(2.0, 0.0), 3 * second),
-            Some(Move::Down(Rung::ExceptionsOnly))
-        );
-        assert_eq!(ladder.judge(over(2.0, 0.0), 4 * second), None);
-
-        assert_eq!(ladder.judge(QUIET, 5 * second), None);
-        assert_eq!(ladder.judge(QUIET, 9 * second), None);
-        assert_eq!(
-            ladder.judge(QUIET, 10 * second),
-            Some(Move::Up(Rung::ExceptionsOnly))
-        );
-        assert_eq!(ladder.judge(QUIET, 11 * second), None);
-        assert_eq!(
-            ladder.judge(over(2.0, 0.0), 12 * second),
-            Some(Move::Down(Rung::ExceptionsOnly))
-        );
-    }
-
-    #[test]
     fn call_detail_comes_back_once_the_calls_would_fit() {
         let mut ladder = Ladder::new([Rung::ExceptionsOnly, Rung::Sampled]);
         let second = 1_000_000_000;

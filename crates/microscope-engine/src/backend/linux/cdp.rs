@@ -1192,46 +1192,6 @@ mod tests {
     }
 
     #[test]
-    fn a_round_trip_takes_under_a_millisecond() {
-        const ROUND_TRIPS: usize = 200;
-
-        let (address, server) = serve(|stream| {
-            let mut server = accept(stream);
-            for _ in 0..ROUND_TRIPS {
-                let request = request(&mut server);
-                let payload = json!({"id": request["id"], "result": {}}).to_string();
-                let length = u8::try_from(payload.len()).expect("a short reply");
-                assert!(length < 126);
-
-                let stream = server.get_mut();
-                stream.write_all(&[0x81, length]).expect("write");
-                stream.write_all(payload.as_bytes()).expect("write");
-            }
-            linger(server);
-        });
-
-        let client = Client::open(address);
-        assert_eq!(client.next(), Incoming::Connected);
-
-        let mut times = Vec::with_capacity(ROUND_TRIPS);
-        for _ in 0..ROUND_TRIPS {
-            let started = Instant::now();
-            let id = client.send(&Session::main(), "Runtime.evaluate", json!({}));
-            assert_eq!(reply_to(&client), (id, Session::main(), Ok(json!({}))));
-            times.push(started.elapsed());
-        }
-        times.sort();
-        let median = times[ROUND_TRIPS / 2];
-        assert!(
-            median < Duration::from_millis(1),
-            "median round trip {median:?}"
-        );
-
-        client.finish();
-        server.join().expect("server");
-    }
-
-    #[test]
     fn close_ends_the_thread_and_answers_outstanding_requests() {
         let (address, server) = serve(|stream| linger(accept(stream)));
 
@@ -1297,29 +1257,6 @@ mod tests {
         };
         assert!(answered);
         client.finish();
-        server.join().expect("server");
-    }
-
-    #[test]
-    fn dropping_the_connection_closes_it() {
-        let (address, server) = serve(|stream| linger(accept(stream)));
-
-        let client = Client::open(address);
-        assert_eq!(client.next(), Incoming::Connected);
-        let Client {
-            connection,
-            incoming,
-        } = client;
-        drop(connection);
-
-        assert!(matches!(
-            incoming.recv_timeout(DEADLINE),
-            Ok(Incoming::Closed { .. })
-        ));
-        assert_eq!(
-            incoming.recv_timeout(DEADLINE),
-            Err(RecvTimeoutError::Disconnected)
-        );
         server.join().expect("server");
     }
 

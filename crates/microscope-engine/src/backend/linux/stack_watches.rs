@@ -53,17 +53,6 @@ impl StackMoves {
         self.movers.keys().chain(&self.returns).copied().collect()
     }
 
-    #[cfg(test)]
-    pub(super) fn begin(&mut self, thread: Pid, task: TaskId) {
-        self.moving.push(Move {
-            thread,
-            task,
-            returns_to: VirtualAddress::new(0),
-            stack: 0,
-            returned: false,
-        });
-    }
-
     pub(super) fn sets_aside(&self, task: Option<TaskWatch>) -> bool {
         task.is_some_and(|watch| {
             self.moving

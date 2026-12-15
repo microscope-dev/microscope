@@ -1,11 +1,550 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::Ordering;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
 
-use super::agents::{ENTRY, Session};
-use super::run_phase::OTHER;
 use super::*;
+use crate::runtime_model::{
+    AgentFailure, AgentRequestTicket, AgentRetirement, AgentRetirementProof, Arming, HookEvent,
+    HookPlace, PreparedAgentRequest, RuntimeAgent, RuntimeStop, RuntimeWrite, TargetProcessId,
+};
+
+const LEADER: Pid = Pid::from_raw(5000);
+const OTHER: Pid = Pid::from_raw(5001);
+const ENTRY: u64 = 0x60;
+const LIBRARY_BIAS: u64 = 0x7300_0000;
+const REPORT: u64 = LIBRARY_BIAS + 0x100;
+const CONTROL: u64 = LIBRARY_BIAS + 0x200;
+const SLOT: u64 = 0x9000;
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+fn log(log: &Log, entry: String) {
+    log.lock().expect("the log").push(entry);
+}
+
+#[derive(Default)]
+struct Kernel {
+    running: BTreeSet<Pid>,
+    stepping: BTreeSet<Pid>,
+    stop_requested: BTreeSet<Pid>,
+    interrupted: BTreeSet<Pid>,
+}
+
+struct Run {
+    harness: WatchHarness,
+    kernel: Kernel,
+    calls: Vec<String>,
+}
+
+impl Run {
+    fn new(harness: WatchHarness) -> Self {
+        Self {
+            harness,
+            kernel: Kernel::default(),
+            calls: Vec::new(),
+        }
+    }
+
+    fn take_calls(&mut self) {
+        for call in self.harness.trace().take_actions() {
+            let mut words = call.split(' ');
+            let verb = words.next().unwrap_or_default();
+            let pid = words
+                .next()
+                .and_then(|pid| pid.parse().ok())
+                .map(Pid::from_raw);
+            match (verb, pid) {
+                ("continue" | "continue_to_syscall", Some(pid)) => {
+                    self.kernel.running.insert(pid);
+                }
+                ("step", Some(pid)) => {
+                    self.kernel.running.insert(pid);
+                    self.kernel.stepping.insert(pid);
+                }
+                ("request_stop", Some(pid)) => {
+                    self.kernel.stop_requested.insert(pid);
+                }
+                ("interrupt", Some(pid)) => {
+                    self.kernel.interrupted.insert(pid);
+                }
+                ("read" | "write" | "write_word", _) => continue,
+                _ => {}
+            }
+            self.calls.push(call);
+        }
+    }
+
+    fn wait(&mut self, status: WaitEvent) {
+        let pid = status.pid();
+        self.kernel.running.remove(&pid);
+        self.kernel.stepping.remove(&pid);
+        self.kernel.interrupted.remove(&pid);
+        self.harness.controller.handle_wait(status);
+        self.take_calls();
+    }
+
+    fn program_stop(&mut self, status: WaitEvent) {
+        let pid = status.pid();
+        if self.kernel.stop_requested.remove(&pid) {
+            self.harness.trace().queued_stops.borrow_mut().insert(pid);
+        }
+        self.wait(status);
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.harness
+            .controller
+            .session
+            .inferior()
+            .is_some_and(|inferior| inferior.run.stop().is_some())
+    }
+
+    fn signal_info(&self, pid: Pid, code: i32) {
+        let mut registers = self.harness.trace().registers_of(pid);
+        registers[debug_registers::STATUS_REGISTER] = debug_registers::STATUS_IDLE;
+        self.harness
+            .trace()
+            .registers
+            .borrow_mut()
+            .insert(pid, registers);
+        let sender =
+            (code == libc::SI_TKILL).then(|| i32::try_from(std::process::id()).expect("pid fits"));
+        self.harness.trace().siginfo.borrow_mut().insert(
+            pid,
+            SignalMetadata {
+                code,
+                sender,
+                fault_address: None,
+            },
+        );
+    }
+
+    fn settle(&mut self) {
+        self.take_calls();
+        for _ in 0..64 {
+            let queued = self.harness.trace().unreaped.borrow_mut().pop_first();
+            let running = |set: &BTreeSet<Pid>, kernel: &Kernel| {
+                set.iter().copied().find(|pid| kernel.running.contains(pid))
+            };
+
+            if let Some((pid, status)) = queued {
+                if status == WaitEvent::Stopped(pid, Signal::SIGSTOP) {
+                    self.signal_info(pid, libc::SI_TKILL);
+                }
+                self.wait(status);
+            } else if let Some(pid) = self.kernel.stepping.first().copied() {
+                self.signal_info(pid, libc::TRAP_TRACE);
+                self.program_stop(WaitEvent::Stopped(pid, Signal::SIGTRAP));
+            } else if let Some(pid) = running(&self.kernel.stop_requested, &self.kernel) {
+                self.kernel.stop_requested.remove(&pid);
+                self.signal_info(pid, libc::SI_TKILL);
+                self.wait(WaitEvent::Stopped(pid, Signal::SIGSTOP));
+            } else if let Some(pid) = running(&self.kernel.interrupted, &self.kernel) {
+                self.wait(WaitEvent::PtraceEvent(
+                    pid,
+                    Signal::SIGTRAP,
+                    libc::PTRACE_EVENT_STOP,
+                ));
+            } else {
+                return;
+            }
+        }
+        panic!("the controller never settles: {:#?}", self.calls);
+    }
+
+    fn snapshot(&self) -> StateSnapshot {
+        self.harness.controller.snapshot()
+    }
+
+    fn stop_id(&self) -> StopId {
+        match self.snapshot().inferior {
+            InferiorState::Stopped { stop_id, .. } => stop_id,
+            _ => StopId::new(1),
+        }
+    }
+
+    fn process(&self) -> ProcessId {
+        match self.snapshot().inferior {
+            InferiorState::Stopped { process_id, .. }
+            | InferiorState::Running { process_id, .. }
+            | InferiorState::Exited { process_id, .. }
+            | InferiorState::Detached { process_id } => process_id,
+            InferiorState::NotStarted => process_id(LEADER),
+        }
+    }
+
+    fn pause(&mut self) -> Reader {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let process_id = self.process();
+        send(&mut self.harness, Request::Pause { process_id, reply });
+        reader(receiver)
+    }
+
+    fn resume(&mut self) -> Reader {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let process_id = self.process();
+        let stop_id = self.stop_id();
+        send(
+            &mut self.harness,
+            Request::Continue {
+                process_id,
+                stop_id,
+                scope: ResumeScope::Process(process_id),
+                exception: ExceptionDisposition::Pass,
+                reply,
+            },
+        );
+        reader(receiver)
+    }
+}
+
+#[derive(Debug)]
+struct ScriptedAgent {
+    log: Log,
+    entries: [ImageAddress; 1],
+    thread: Mutex<Option<crate::ThreadId>>,
+    refusal: Mutex<Option<Arc<str>>>,
+    pending: Arc<AtomicBool>,
+    generation: Mutex<u64>,
+    scripted: Mutex<u64>,
+}
+
+fn arming_sites(arming: &Arming<'_>) -> String {
+    arming
+        .breakpoints
+        .iter()
+        .map(|arm| arm.number.to_string())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+impl RuntimeAgent for ScriptedAgent {
+    fn library(&self) -> Vec<u8> {
+        b"hook".to_vec()
+    }
+
+    fn control_symbol(&self) -> &'static str {
+        "microscope_control"
+    }
+
+    fn entries(&self) -> &[ImageAddress] {
+        &self.entries
+    }
+
+    fn eligible_thread(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _preferred: Option<crate::ThreadId>,
+        _arming: &Arming<'_>,
+    ) -> std::result::Result<crate::ThreadId, AgentFailure> {
+        (*self.thread.lock().expect("the script")).ok_or(AgentFailure::NoThread)
+    }
+
+    fn script(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _library: &str,
+        generation: u64,
+        _process: TargetProcessId,
+        _arming: &Arming<'_>,
+    ) -> std::result::Result<String, Arc<str>> {
+        *self.scripted.lock().expect("the script") = generation;
+        Ok("source".to_owned())
+    }
+
+    fn inject(
+        &self,
+        _stop: &dyn RuntimeStop,
+        script: &str,
+        thread: crate::ThreadId,
+        arming: &Arming<'_>,
+    ) -> std::result::Result<PreparedAgentRequest, AgentFailure> {
+        let refusal = self.refusal.lock().expect("the script").clone();
+        if let Some(reason) = refusal {
+            log(&self.log, "inject refused".to_owned());
+            return Err(AgentFailure::Refused(reason));
+        }
+
+        log(
+            &self.log,
+            format!("inject {script} on {thread} [{}]", arming_sites(arming)),
+        );
+        *self.generation.lock().expect("the script") = *self.scripted.lock().expect("the script");
+        self.pending.store(true, Ordering::SeqCst);
+        Ok(PreparedAgentRequest {
+            writes: vec![RuntimeWrite {
+                address: VirtualAddress::new(SLOT),
+                expected: vec![0; 8],
+                bytes: 1_u64.to_le_bytes().to_vec(),
+            }],
+            ticket: Arc::new(Ticket {
+                log: Arc::clone(&self.log),
+                pending: Arc::clone(&self.pending),
+            }),
+            bootstrapped: false,
+        })
+    }
+
+    fn command(
+        &self,
+        _stop: &dyn RuntimeStop,
+        control: VirtualAddress,
+        previous: u64,
+        generation: u64,
+        arming: &Arming<'_>,
+    ) -> std::result::Result<Vec<RuntimeWrite>, Arc<str>> {
+        let refusal = self.refusal.lock().expect("the script").clone();
+        if let Some(reason) = refusal {
+            log(&self.log, "command refused".to_owned());
+            return Err(reason);
+        }
+
+        log(
+            &self.log,
+            format!(
+                "command {previous}->{generation} [{}]",
+                arming_sites(arming)
+            ),
+        );
+        *self.generation.lock().expect("the script") = generation;
+        Ok(vec![RuntimeWrite {
+            address: control,
+            expected: vec![0; 8],
+            bytes: generation.to_le_bytes().to_vec(),
+        }])
+    }
+
+    fn process_scope_required(&self) -> bool {
+        false
+    }
+}
+
+#[derive(Debug)]
+struct Ticket {
+    log: Log,
+    pending: Arc<AtomicBool>,
+}
+
+impl AgentRequestTicket for Ticket {
+    fn retire(
+        &self,
+        _stop: &dyn RuntimeStop,
+        proof: AgentRetirementProof,
+    ) -> std::result::Result<AgentRetirement, Arc<str>> {
+        let pending = self.pending.swap(false, Ordering::SeqCst);
+        let outcome = if pending {
+            "withdrawn"
+        } else if proof == AgentRetirementProof::Cancel {
+            self.pending.store(false, Ordering::SeqCst);
+            log(&self.log, format!("retire {proof:?}: unconfirmed"));
+            return Ok(AgentRetirement::Unconfirmed);
+        } else {
+            "retired"
+        };
+
+        log(&self.log, format!("retire {proof:?}: {outcome}"));
+        Ok(AgentRetirement::Retired(Vec::new()))
+    }
+}
+
+struct Session {
+    run: Run,
+    agent: Arc<ScriptedAgent>,
+    runtime: Arc<ScriptedRuntime>,
+}
+
+fn exported(id: u32, name: &str, address: u64) -> crate::SymbolInfo {
+    crate::SymbolInfo {
+        id: crate::SymbolId::new(id),
+        name: name.into(),
+        address: ImageAddress::new(address - LIBRARY_BIAS),
+        kind: crate::SymbolKind::Function,
+        binding: crate::SymbolBinding::Global,
+        exported: true,
+        extent: None,
+        storage: None,
+        role: crate::CodeRole::Ordinary,
+    }
+}
+
+impl Session {
+    fn new() -> Self {
+        let mut run = Run::new(watch_harness(2));
+        let agent = Arc::new(ScriptedAgent {
+            log: Arc::clone(&run.harness.trace().agent_log),
+            entries: [ImageAddress::new(ENTRY)],
+            thread: Mutex::new(Some(debug_thread_id(OTHER))),
+            refusal: Mutex::new(None),
+            pending: Arc::new(AtomicBool::new(false)),
+            generation: Mutex::new(0),
+            scripted: Mutex::new(0),
+        });
+        let runtime = scripted_runtime(
+            &run.harness,
+            ScriptedRuntime {
+                agent: Some(Arc::clone(&agent) as _),
+                internal: vec![HookPlace::Companion("microscope_report")],
+                ..ScriptedRuntime::default()
+            },
+        );
+
+        let library = PathBuf::from(AGENT_LIBRARY);
+        run.harness
+            .trace()
+            .libraries
+            .borrow_mut()
+            .insert(library.clone(), (crate::LoadBias::new(LIBRARY_BIAS), true));
+        run.harness.trace().library_symbols.borrow_mut().insert(
+            library,
+            vec![
+                exported(0, "microscope_report", REPORT),
+                exported(1, "microscope_control", CONTROL),
+            ],
+        );
+        run.harness
+            .controller
+            .refresh_libraries()
+            .expect("the agent's library loads");
+
+        let mut session = Self {
+            run,
+            agent,
+            runtime,
+        };
+        session.forget();
+        session
+    }
+
+    fn forget(&mut self) {
+        self.run.take_calls();
+        self.run.calls.clear();
+        self.run.harness.published();
+        self.agent.log.lock().expect("the log").clear();
+    }
+
+    fn add(&mut self, line: u64) -> Reader {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        send(
+            &mut self.run.harness,
+            Request::AddBreakpoint {
+                spec: BreakpointSpec::Source {
+                    path: "app.scripted".into(),
+                    line: crate::LineNumber::new(line).expect("a line"),
+                },
+                options: Box::default(),
+                reply,
+            },
+        );
+        self.run.settle();
+        reader(receiver)
+    }
+
+    fn remove(&mut self, id: u64) -> Reader {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        send(
+            &mut self.run.harness,
+            Request::RemoveBreakpoint {
+                id: BreakpointId::new(id),
+                reply,
+            },
+        );
+        self.run.settle();
+        reader(receiver)
+    }
+
+    fn resume(&mut self) -> Reader {
+        let mut resumed = self.run.resume();
+        self.run.settle();
+        let said = resumed();
+        Box::new(move || said.clone())
+    }
+
+    fn pause(&mut self) -> Reader {
+        let mut paused = self.run.pause();
+        self.run.settle();
+        let said = paused();
+        Box::new(move || said.clone())
+    }
+
+    fn resume_leader(&mut self) -> Reader {
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        let process_id = self.run.process();
+        let stop_id = self.run.stop_id();
+        send(
+            &mut self.run.harness,
+            Request::Continue {
+                process_id,
+                stop_id,
+                scope: ResumeScope::Thread(debug_thread_id(LEADER)),
+                exception: ExceptionDisposition::Pass,
+                reply,
+            },
+        );
+        self.run.settle();
+        reader(receiver)
+    }
+
+    fn report(&mut self, address: u64, event: HookEvent) {
+        if self.run.is_stopped() {
+            let _ = self.resume()();
+        }
+        self.runtime.reports(Ok(event));
+        self.run.harness.trace().set_pc(OTHER, address + 1);
+        self.run.signal_info(OTHER, libc::SI_KERNEL);
+        self.run
+            .program_stop(WaitEvent::Stopped(OTHER, Signal::SIGTRAP));
+        self.run.settle();
+    }
+
+    fn agent_reports(&mut self, failure: Option<&str>, stale: bool) {
+        self.agent.pending.store(false, Ordering::SeqCst);
+        let newest = *self.agent.generation.lock().expect("the script");
+        let generation = if stale {
+            newest.saturating_sub(1)
+        } else {
+            newest
+        };
+        let event = failure.map_or(HookEvent::Armed { generation }, |description| {
+            HookEvent::AgentFailed {
+                generation,
+                description: description.into(),
+            }
+        });
+        self.report(REPORT, event);
+    }
+
+    fn alarm(&mut self) {
+        let _ = self
+            .run
+            .harness
+            .controller
+            .agent_timeout(Instant::now() + Duration::from_secs(6));
+        self.run.settle();
+    }
+
+    fn detach(&mut self) -> Reader {
+        if let Some(inferior) = self.run.harness.controller.session.inferior_mut() {
+            inferior.origin = InferiorOrigin::Attached;
+        }
+        let (reply, receiver) = tokio::sync::oneshot::channel();
+        send(&mut self.run.harness, Request::Shutdown { reply });
+        self.run.settle();
+        reader(receiver)
+    }
+
+    fn exit(&mut self) {
+        for pid in [OTHER, LEADER] {
+            self.run
+                .harness
+                .controller
+                .handle_wait(WaitEvent::Exited(pid, 0));
+            self.run.take_calls();
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Step {

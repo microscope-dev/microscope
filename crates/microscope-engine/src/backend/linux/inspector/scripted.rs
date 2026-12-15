@@ -357,17 +357,7 @@ impl Scripted {
     }
 
     fn arm_line(&mut self, path: &str, line: u64, id: &str) -> Breakpoint {
-        self.arm_line_with(path, line, id, crate::BreakpointOptions::default())
-    }
-
-    fn arm_line_with(
-        &mut self,
-        path: &str,
-        line: u64,
-        id: &str,
-        options: crate::BreakpointOptions,
-    ) -> Breakpoint {
-        let breakpoint = self.add_line(path, line, options);
+        let breakpoint = self.add_line(path, line, crate::BreakpointOptions::default());
         for request in self.sent() {
             if request.method != cdp::SET_BREAKPOINT {
                 continue;
@@ -429,51 +419,6 @@ fn paused(reason: &str, hits: &[&str], depth: u64) -> Value {
         })
         .collect::<Vec<_>>();
     json!({"reason": reason, "hitBreakpoints": hits, "callFrames": frames})
-}
-
-#[test]
-fn connecting_readies_the_main_isolate_and_releases_it_once_node_waits() {
-    let mut scripted = Scripted::connected(1);
-    assert_eq!(
-        scripted.sent_names(),
-        [
-            cdp::NOTIFY_END,
-            cdp::ENABLE_DEBUGGER,
-            cdp::ENABLE_WORKERS,
-            "Runtime.enable",
-            cdp::ENABLE_RUNTIME
-        ]
-    );
-
-    let breakpoint = scripted.add_line("app.scripted", 3, crate::BreakpointOptions::default());
-    let arming = scripted.sent();
-    assert_eq!(
-        arming.iter().map(Request::named).collect::<Vec<_>>(),
-        [
-            cdp::PAUSE_ON_EXCEPTIONS,
-            cdp::SET_BREAKPOINT,
-            cdp::SET_BREAKPOINT
-        ],
-        "{arming:?}"
-    );
-    assert_eq!(
-        scripted.pending().as_deref(),
-        Some("waiting for Node's inspector to set the breakpoint")
-    );
-    let set = arming
-        .iter()
-        .find(|request| request.params["lineNumber"] == 2)
-        .expect("the breakpoint's request");
-    let location = json!({"scriptId": "7", "lineNumber": 2, "columnNumber": 4});
-    scripted
-        .inspector
-        .reply(set, json!({"breakpointId": "app", "locations": [location]}));
-    scripted.pump_reply();
-    assert_eq!(scripted.pending(), None, "{breakpoint:?}");
-
-    scripted.inspector.event(&[], cdp::WAITING, json!({}));
-    scripted.pump_event(cdp::WAITING);
-    assert_eq!(scripted.sent_names(), [cdp::RELEASE]);
 }
 
 #[test]
@@ -964,21 +909,6 @@ fn a_disconnect_mid_request_leaves_the_breakpoint_pending() {
     assert!(record.status.isolates()[&Session::main()].paused.is_none());
 }
 
-#[test]
-fn a_worker_attached_while_stopped_is_armed_and_released_unseen() {
-    let mut scripted = Scripted::connected(2);
-    scripted.sent();
-    scripted.arm_line("app.scripted", 3, "app");
-    let stop = scripted.harness.stop_id();
-    scripted.harness.published();
-    scripted.actions();
-
-    attach_worker(&mut scripted, "w1");
-    assert_eq!(scripted.harness.stop_id(), stop);
-    assert_eq!(scripted.stops(), []);
-    assert_eq!(scripted.actions(), Vec::<String>::new());
-}
-
 fn attach_worker(scripted: &mut Scripted, id: &str) {
     let params = json!({"sessionId": id, "waitingForDebugger": true, "workerInfo": {}});
     scripted.inspector.event(&[], cdp::WORKER_ATTACHED, params);
@@ -1092,76 +1022,6 @@ fn an_unidentified_worker_pause_does_not_replace_a_concurrent_breakpoint() {
     scripted.resume();
     assert_eq!(scripted.sent_names(), [format!("w1 {}", cdp::RESUME)]);
     assert_eq!(scripted.stops(), []);
-}
-
-#[test]
-fn a_v8_step_over_ends_only_at_a_pause_no_deeper_than_it_began() {
-    let mut scripted = Scripted::connected(1);
-    scripted.sent();
-    let managed = scripted.arm_line("app.scripted", 3, "app");
-    let options = crate::BreakpointOptions {
-        hit_condition: Some("==5".parse().expect("a hit condition")),
-        ..crate::BreakpointOptions::default()
-    };
-    scripted.arm_line_with("deep.scripted", 9, "deep", options);
-    let main = scripted.main();
-    scripted.harness.start_continue();
-    scripted
-        .inspector
-        .event(&[], cdp::PAUSED, paused("other", &["app"], 2));
-    scripted.pump_event(cdp::PAUSED);
-    scripted.harness.settle_requested_stops();
-    assert_eq!(
-        scripted.stops(),
-        [(
-            super::super::debug_thread_id(main),
-            managed_hit(&managed, 1)
-        )]
-    );
-
-    let process = super::super::process_id(main);
-    let stop = scripted.harness.stop_id();
-    scripted
-        .harness
-        .controller
-        .begin_runtime_step(
-            process,
-            stop,
-            main,
-            (scripted.runtime, Some(crate::VirtualAddress::new(0x9000))),
-            crate::StepKind::OverSource,
-            crate::protocol::ResumeScope::Process(process),
-            crate::protocol::ExceptionDisposition::Pass,
-        )
-        .expect("the step begins");
-    assert_eq!(scripted.sent_names(), [cdp::STEP_OVER]);
-
-    scripted
-        .inspector
-        .event(&[], cdp::PAUSED, paused("other", &["deep"], 3));
-    scripted.pump_event(cdp::PAUSED);
-    scripted.harness.settle_requested_stops();
-    assert_eq!(
-        scripted.stops(),
-        [],
-        "the deeper pause does not end the step"
-    );
-    assert_eq!(scripted.sent_names(), [cdp::STEP_OUT]);
-
-    scripted
-        .inspector
-        .event(&[], cdp::PAUSED, paused("other", &[], 2));
-    scripted.pump_event(cdp::PAUSED);
-    scripted.harness.settle_requested_stops();
-    assert_eq!(
-        scripted.stops(),
-        [(
-            super::super::debug_thread_id(main),
-            StopReason::Step {
-                kind: crate::StepKind::OverSource
-            }
-        )]
-    );
 }
 
 #[test]

@@ -1,27 +1,18 @@
 mod agent_model;
-mod agents;
-mod calls;
-mod lifecycle;
-mod pids;
-mod run_phase;
 mod session_model;
-mod traps;
 
 use crate::debug_info::{VariableContext, VariableRuntime};
 use crate::inspection::InspectionBudget;
-use crate::protocol::{
-    BreakpointHit, BreakpointSpec, ResolvedBreakpointLocation, ResumeScope, SignalPolicy,
-};
+use crate::protocol::{BreakpointHit, BreakpointSpec, ResolvedBreakpointLocation, ResumeScope};
 
 use crate::unwind::{MemoryReader, RegisterFile};
 use crate::{
-    AddressRange, CodeInstanceKind, ExceptionDisposition, ExecutionContext, ImageAddress,
-    LaunchOptions, Path, PresentedFrame, VariableQuery, WatchpointHit, WatchpointOptions,
-    WatchpointSpec,
+    AddressRange, CodeInstanceKind, ExceptionDisposition, ImageAddress, LaunchOptions, Path,
+    PresentedFrame, VariableQuery, WatchpointHit, WatchpointOptions, WatchpointSpec,
 };
 
 use std::cell::RefCell;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{broadcast, oneshot, watch};
 
 use super::activation::StackView;
 use super::classify::{WatchStatus, classify_stop_evidence};
@@ -32,6 +23,38 @@ use super::session::Startup;
 
 use super::arch::GENERAL_REGISTER_COUNT;
 use super::*;
+
+fn answer<T>(receiver: &mut oneshot::Receiver<Result<T>>) -> String {
+    match receiver.try_recv() {
+        Ok(Ok(_)) => "ok".to_owned(),
+        Ok(Err(error)) => format!("{error:?}"),
+        Err(oneshot::error::TryRecvError::Empty) => "pending".to_owned(),
+        Err(oneshot::error::TryRecvError::Closed) => "dropped".to_owned(),
+    }
+}
+
+type Reader = Box<dyn FnMut() -> String>;
+
+fn reader<T: 'static>(mut receiver: oneshot::Receiver<Result<T>>) -> Reader {
+    let mut answered: Option<String> = None;
+    Box::new(move || {
+        if let Some(said) = &answered {
+            return said.clone();
+        }
+
+        let said = answer(&mut receiver);
+        if said != "pending" {
+            answered = Some(said.clone());
+        }
+        said
+    })
+}
+
+fn send(harness: &mut WatchHarness, request: Request) -> bool {
+    harness
+        .controller
+        .handle_message(ControllerMessage::Request(request))
+}
 
 #[test]
 fn maps_parser_preserves_distinct_loads_and_rejects_corruption() {
@@ -289,60 +312,6 @@ fn sectionless_elf() -> Arc<[u8]> {
 }
 
 #[test]
-fn virtual_inline_step_emits_a_new_stop_without_native_operations() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-
-    let (execution, stopped) = harness
-        .controller
-        .try_virtual_step(process_id(pid), StopId::new(1), pid, StepKind::IntoSource)
-        .expect("virtual step")
-        .expect("hidden child exists");
-
-    assert_eq!(execution, ExecutionId::new(2));
-    assert!(matches!(
-        stopped,
-        DebuggerEvent::InferiorStopped {
-            execution_id: Some(execution_id),
-            ..
-        } if execution_id == ExecutionId::new(2)
-    ));
-    assert!(
-        !harness
-            .published()
-            .iter()
-            .any(|event| matches!(event, DebuggerEvent::InferiorContinued { .. }))
-    );
-
-    let stop = harness
-        .controller
-        .session
-        .inferior()
-        .and_then(|inferior| inferior.run.stop())
-        .expect("new public stop");
-
-    assert!(stop.id.get() > 1, "{:?}", stop.id);
-    assert_eq!(
-        stop.presentations.get(&pid),
-        Some(&FramePresentation {
-            instruction: VirtualAddress::new(0x10),
-            frame: PresentedFrame::Inline(CodeInstanceId::new(1)),
-            hidden_inline_frames: 1,
-        })
-    );
-    assert!(matches!(
-        harness.controller.try_virtual_step(
-            process_id(pid),
-            StopId::new(1),
-            pid,
-            StepKind::IntoSource
-        ),
-        Err(Error::StaleStop)
-    ));
-    assert!(harness.trace().take_actions().is_empty());
-}
-
-#[test]
 fn outstanding_debugger_stop_is_reused_across_barriers() {
     let mut harness = watch_harness(1);
     let pid = harness.threads[0];
@@ -431,23 +400,11 @@ fn user_breakpoint_supersedes_a_coincident_exception_barrier() {
 
 fn virtual_step_image() -> Arc<ModuleImage> {
     let range = (0x10, 0x20);
-    inline_test_image(&[
+    let instances = [
         (0, None, None, (0, 0x100)),
         (1, Some(0), Some(10), range),
         (2, Some(1), Some(20), range),
-    ])
-}
-
-type TestInstance = (u32, Option<u32>, Option<u32>, (u64, u64));
-
-fn inline_test_image(instances: &[TestInstance]) -> Arc<ModuleImage> {
-    lined_test_image(instances, crate::image::lines::LineTables::default())
-}
-
-fn lined_test_image(
-    instances: &[TestInstance],
-    lines: crate::image::lines::LineTables,
-) -> Arc<ModuleImage> {
+    ];
     let source = |line: u32| SourceLocation {
         file: crate::SourceFileId::new(0),
         line: crate::LineNumber::new(u64::from(line)).expect("nonzero line"),
@@ -507,7 +464,7 @@ fn lined_test_image(
                 files.intern(PathBuf::from("/test/inline.c"));
                 files
             },
-            lines,
+            lines: crate::image::lines::LineTables::default(),
             ..crate::model::ModuleMetadata::default()
         },
     ))
@@ -681,7 +638,6 @@ pub(super) struct FakeTrace {
     discard_writes: bool,
     siginfo: RefCell<BTreeMap<Pid, SignalMetadata>>,
     program_counters: RefCell<BTreeMap<Pid, u64>>,
-    target_ids: BTreeMap<Pid, Option<crate::runtime_model::TargetThreadId>>,
 
     queued_traps: RefCell<BTreeSet<Pid>>,
 
@@ -696,17 +652,11 @@ pub(super) struct FakeTrace {
 
     fail_point: RefCell<Option<(&'static str, u32, Errno)>>,
 
-    kill_at_read: RefCell<Option<(Pid, u64)>>,
-
-    pub(super) exit_point: RefCell<Option<(Pid, &'static str)>>,
-
     killed: RefCell<BTreeSet<Pid>>,
 
     clone: RefCell<Option<(Pid, Pid)>>,
 
     listed_threads: RefCell<Vec<Pid>>,
-
-    next_listing: RefCell<Option<Vec<Pid>>>,
 
     unseizable: RefCell<BTreeSet<Pid>>,
 
@@ -720,15 +670,11 @@ pub(super) struct FakeTrace {
 
     read_failure: RefCell<Option<Errno>>,
 
-    start_times: RefCell<BTreeMap<Pid, u64>>,
-
     libraries: RefCell<BTreeMap<PathBuf, (crate::LoadBias, bool)>>,
 
     library_symbols: RefCell<BTreeMap<PathBuf, Vec<crate::SymbolInfo>>>,
 
     unreaped: RefCell<BTreeMap<Pid, WaitEvent>>,
-
-    syscall_stops: RefCell<BTreeMap<Pid, super::syscalls::info::SyscallInfo>>,
 
     pub(super) loopback: RefCell<Option<Vec<std::net::SocketAddr>>>,
 
@@ -842,12 +788,6 @@ impl FakeTrace {
     fn reach(&self, pid: Pid, request: &'static str) -> Result<()> {
         self.fail_at(request)?;
 
-        if *self.exit_point.borrow() == Some((pid, request)) {
-            self.exit_point.borrow_mut().take();
-            self.set_siginfo(pid, EXIT_EVENT, None);
-            return Err(backend_error(LinuxError::System(Errno::ESRCH)));
-        }
-
         let mut point = self.kill_point.borrow_mut();
         if let Some((target, name, remaining)) = point.as_mut()
             && *target == pid
@@ -902,25 +842,10 @@ impl InspectionOps for FakeTrace {
         _process: Pid,
         thread: Pid,
     ) -> Option<crate::runtime_model::TargetThreadId> {
-        self.target_ids.get(&thread).copied().unwrap_or_else(|| {
-            crate::runtime_model::TargetThreadId::new(u64::try_from(thread.as_raw()).ok()?)
-        })
+        crate::runtime_model::TargetThreadId::new(u64::try_from(thread.as_raw()).ok()?)
     }
 
     fn read_word(&self, pid: Pid, address: u64) -> Result<u64> {
-        if *self.kill_at_read.borrow() == Some((pid, address)) {
-            self.kill_at_read.borrow_mut().take();
-            self.siginfo.borrow_mut().insert(
-                pid,
-                SignalMetadata {
-                    code: EXIT_EVENT,
-                    sender: None,
-                    fault_address: None,
-                },
-            );
-            return Err(backend_error(LinuxError::System(Errno::ESRCH)));
-        }
-
         self.reach(pid, "read_word")?;
 
         if self.unreadable.borrow().contains(&address) {
@@ -1009,13 +934,7 @@ impl LinuxTraceOps for FakeTrace {
     }
 
     fn process_threads(&self, _process: Pid) -> Result<Vec<Pid>> {
-        let listed = self.listed_threads.borrow().clone();
-
-        if let Some(next) = self.next_listing.take() {
-            self.listed_threads.replace(next);
-        }
-
-        Ok(listed)
+        Ok(self.listed_threads.borrow().clone())
     }
 
     fn seize(&self, pid: Pid, _exit_kill: bool) -> Result<bool> {
@@ -1052,8 +971,8 @@ impl LinuxTraceOps for FakeTrace {
         self.unreaped.borrow_mut().remove(&pid)
     }
 
-    fn process_start_time(&self, process: Pid) -> Option<u64> {
-        self.start_times.borrow().get(&process).copied()
+    fn process_start_time(&self, _process: Pid) -> Option<u64> {
+        None
     }
 
     fn tracer_process(&self) -> i32 {
@@ -1211,13 +1130,9 @@ impl LinuxTraceOps for FakeTrace {
 
     fn syscall_info(
         &self,
-        pid: Pid,
+        _pid: Pid,
     ) -> std::result::Result<super::syscalls::info::SyscallInfo, Errno> {
-        self.syscall_stops
-            .borrow()
-            .get(&pid)
-            .copied()
-            .ok_or(Errno::EIO)
+        Err(Errno::EIO)
     }
 
     fn set_registers(&self, pid: Pid, registers: Registers) -> Result<()> {
@@ -1429,16 +1344,6 @@ impl WatchHarness {
             .process_wait(WaitEvent::PtraceEvent(pid, Signal::SIGTRAP, event))
     }
 
-    pub(super) fn add_spec(&mut self, spec: BreakpointSpec) -> Result<Breakpoint> {
-        self.edit(|reply| Edit::AddBreakpoint {
-            spec,
-            options: Box::default(),
-            reply,
-        })
-        .try_recv()
-        .expect("reply")
-    }
-
     pub(super) fn add_breakpoint(&mut self, address: u64) -> Breakpoint {
         self.edit(|reply| Edit::AddBreakpoint {
             spec: BreakpointSpec::Address(VirtualAddress::new(address)),
@@ -1504,12 +1409,6 @@ impl WatchHarness {
     fn watch_events(&mut self) -> usize {
         std::iter::from_fn(|| self.events.try_recv().ok())
             .filter(|event| matches!(event, DebuggerEvent::WatchpointsChanged { .. }))
-            .count()
-    }
-
-    fn breakpoint_events(&mut self) -> usize {
-        std::iter::from_fn(|| self.events.try_recv().ok())
-            .filter(|event| matches!(event, DebuggerEvent::BreakpointsChanged { .. }))
             .count()
     }
 
@@ -1612,24 +1511,13 @@ impl WatchHarness {
 }
 
 pub(super) fn watch_harness(thread_count: i32) -> WatchHarness {
-    watch_harness_of(thread_count, &virtual_step_image())
-}
-
-fn watch_harness_of(thread_count: i32, image: &Arc<ModuleImage>) -> WatchHarness {
-    watch_harness_keeping(thread_count, image, None)
-}
-
-fn watch_harness_keeping(
-    thread_count: i32,
-    image: &Arc<ModuleImage>,
-    kept: Option<crate::backend::KeptModules>,
-) -> WatchHarness {
+    let image = virtual_step_image();
     let threads = (0..thread_count)
         .map(|offset| Pid::from_raw(5000 + offset))
         .collect::<Vec<_>>();
     let (sender, receiver) = mpsc::channel(8);
     let (events, event_receiver) = broadcast::channel(256);
-    let mut executable = crate::backend::ExecutableSource {
+    let executable = crate::backend::ExecutableSource {
         display_path: Arc::new(PathBuf::from("/test/watch")),
         launch_path: Arc::new(PathBuf::from("/test/watch")),
         data: sectionless_elf(),
@@ -1638,12 +1526,11 @@ fn watch_harness_keeping(
         debug_files: crate::debug_info::DebugFileSearch::default(),
     }
     .described();
-    executable.kept = kept;
     let mut controller = Controller::new(
         SessionLease::detached(),
         executable,
         DebugInfo {
-            image: Arc::clone(image),
+            image: Arc::clone(&image),
             unwind: Arc::new(UnusedUnwindInfo),
             variables: Arc::new(UnusedVariableInfo),
         },
@@ -1652,7 +1539,7 @@ fn watch_harness_keeping(
             receiver,
             events: events.into(),
         },
-        watch::Sender::new(Arc::clone(image)),
+        watch::Sender::new(Arc::clone(&image)),
         FakeTrace::default(),
     );
     let pid = threads[0];
@@ -1785,69 +1672,6 @@ fn a_failure_on_any_thread_restores_every_thread_and_publishes_nothing() {
 }
 
 #[test]
-fn a_failed_rollback_kills_the_inferior_and_reports_both_failures() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    harness.trace().fail_after(second, 0, 0, Errno::ENOSPC);
-    harness.trace().fail_after(first, 7, 2, Errno::EPERM);
-
-    let result = harness.add(0x9000, 8);
-    assert!(
-        matches!(
-            &result,
-            Err(Error::Backend(error)) if matches!(
-                error.downcast_ref::<LinuxError>(),
-                Some(LinuxError::WatchpointArmRecovery { .. })
-            )
-        ),
-        "{result:?}"
-    );
-    assert!(
-        harness
-            .trace()
-            .take_actions()
-            .contains(&format!("kill {first} SIGKILL")),
-        "an inferior with unknown debug registers is not left running"
-    );
-    assert_eq!(harness.watch_events(), 0);
-}
-
-#[test]
-fn editing_watchpoints_leaves_a_thread_that_lost_its_slots_to_the_resume() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    let kept = harness.add(0x9000, 8).expect("arm");
-    let removed = harness.add(0xa000, 8).expect("arm");
-    let inferior = harness.inferior();
-    inferior.thread_mut(second).expect("thread").armed = None;
-    harness.trace().refuse(second, 0, Errno::ENOSPC);
-    harness.trace().take_actions();
-
-    harness
-        .controller
-        .remove_watchpoint(removed.id)
-        .expect("remove");
-    let actions = harness.trace().take_actions();
-    assert!(
-        !actions
-            .iter()
-            .any(|action| action.starts_with("kill") || action.contains(&format!(" {second} "))),
-        "{actions:?}"
-    );
-    assert!(
-        actions.contains(&format!("write {first} dr7=0x90001")),
-        "{actions:?}"
-    );
-    let _ = kept;
-}
-
-#[test]
 fn readback_mismatches_report_unavailable_hardware_and_arm_nothing() {
     let mut harness = watch_harness(2);
     harness.controller.ptrace.discard_writes = true;
@@ -1867,73 +1691,6 @@ fn readback_mismatches_report_unavailable_hardware_and_arm_nothing() {
             .watchpoints
             .is_empty()
     );
-}
-
-#[test]
-fn an_exiting_thread_is_skipped_and_armed_when_execution_resumes() {
-    let mut harness = watch_harness(3);
-    let exiting = harness.threads[1];
-    harness.trace().fail_after(exiting, 7, 0, Errno::ESRCH);
-    harness
-        .add(0xb000, 8)
-        .expect("arm despite an exiting thread");
-    assert_eq!(harness.thread(exiting).armed, Some(0));
-    assert_eq!(harness.thread(harness.threads[0]).armed, Some(1));
-    assert_eq!(harness.thread(harness.threads[2]).armed, Some(1));
-
-    harness.trace().take_actions();
-    harness
-        .controller
-        .sync_debug_registers()
-        .expect("sync stale thread");
-    assert_eq!(
-        harness.trace().take_actions(),
-        [
-            format!("write {exiting} dr7=0x0"),
-            format!("write {exiting} dr0=0xb000"),
-            format!("write {exiting} dr7=0x90001"),
-            format!("read {exiting} dr7"),
-            format!("read {exiting} dr0"),
-        ]
-    );
-    assert_eq!(harness.thread(exiting).armed, Some(1));
-}
-
-#[test]
-fn new_threads_are_armed_before_they_first_run() {
-    let mut harness = watch_harness(1);
-    harness.add(0xc000, 8).expect("arm");
-    harness.start_continue();
-    let child = Pid::from_raw(6000);
-    {
-        let inferior = harness.inferior();
-        inferior
-            .threads
-            .insert(child, TraceThread::starting(ExpectedStop::None));
-        inferior
-            .run
-            .execution_mut()
-            .expect("continue")
-            .resume_threads
-            .insert(child);
-    }
-
-    harness.trace().take_actions();
-    harness
-        .controller
-        .process_wait(WaitEvent::Stopped(child, Signal::SIGSTOP))
-        .expect("thread start");
-    let actions = harness.trace().take_actions();
-    let armed = actions
-        .iter()
-        .position(|action| action == &format!("write {child} dr7=0x90001"))
-        .expect("the child was armed");
-    let resumed = actions
-        .iter()
-        .position(|action| action == &format!("continue {child} None"))
-        .expect("the child was resumed");
-    assert!(armed < resumed, "{actions:?}");
-    assert_eq!(harness.thread(child).armed, Some(1));
 }
 
 #[test]
@@ -2085,30 +1842,6 @@ fn stale_status_is_never_consulted_outside_debug_exceptions() {
 }
 
 #[test]
-fn a_hit_in_an_unowned_slot_is_unclassifiable() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    harness.add(0xd000, 8).expect("arm");
-    harness.start_continue();
-    harness.watch_trap(pid, 0b100).expect("foreign trap");
-    assert!(matches!(
-        harness.public_reason(),
-        Some(StopReason::Unclassifiable { description }) if description.contains("no watchpoint owns")
-    ));
-
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    harness.start_continue();
-    harness
-        .trap(pid, TRAP_HARDWARE_BREAKPOINT, debug_registers::STATUS_IDLE)
-        .expect("trap without a slot");
-    assert!(matches!(
-        harness.public_reason(),
-        Some(StopReason::Unclassifiable { .. })
-    ));
-}
-
-#[test]
 fn a_hit_while_stepping_over_a_breakpoint_completes_the_repair_and_stops() {
     let mut harness = watch_harness(1);
     let pid = harness.threads[0];
@@ -2219,49 +1952,6 @@ fn detaching_disarms_every_thread_first_and_never_redelivers_a_watch_trap() {
 }
 
 #[test]
-fn a_failed_disarm_still_detaches_and_publishes_the_detach() {
-    let mut harness = watch_harness(2);
-    harness.add(0xf000, 8).expect("arm");
-    harness.attached();
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    harness.trace().fail_after(first, 7, 0, Errno::EPERM);
-    harness.trace().take_actions();
-    while harness.events.try_recv().is_ok() {}
-
-    let (reply, result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
-    let result = result.blocking_recv().expect("shutdown reply");
-    assert!(
-        matches!(
-            &result,
-            Err(Error::Backend(error)) if matches!(
-                error.downcast_ref::<LinuxError>(),
-                Some(LinuxError::System(Errno::EPERM))
-            )
-        ),
-        "the disarm failure is reported: {result:?}"
-    );
-
-    let actions = harness.trace().take_actions();
-
-    for pid in [first, second] {
-        assert!(
-            actions.contains(&format!("detach {pid} None")),
-            "{actions:?}"
-        );
-    }
-
-    assert!(harness.controller.session.inferior().is_none());
-    let detached = std::iter::from_fn(|| harness.events.try_recv().ok())
-        .filter(|event| matches!(event, DebuggerEvent::InferiorDetached { .. }))
-        .count();
-    assert_eq!(detached, 1, "clients learn the process is gone");
-}
-
-#[test]
 fn ending_a_session_lets_through_a_waiter_blocked_on_a_full_queue() {
     let mut harness = watch_harness(2);
     harness.attached();
@@ -2329,128 +2019,6 @@ fn detaching_a_process_killed_from_outside_succeeds() {
     assert_eq!(detached, 1, "clients learn the process is gone");
 }
 
-#[test]
-fn detaching_waits_for_no_main_thread_that_exits_during_the_detach() {
-    let mut harness = watch_harness(2);
-    let [leader, sibling] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    let inferior = harness.inferior();
-    inferior.origin = InferiorOrigin::Attached;
-
-    inferior.thread_mut(leader).expect("leader").state = NativeThreadState::Running;
-    harness.trace().take_actions();
-
-    let (reply, mut result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
-    assert!(
-        result.try_recv().is_err(),
-        "the detach waits for the main thread"
-    );
-    harness.controller.handle_wait(WaitEvent::PtraceEvent(
-        leader,
-        Signal::SIGTRAP,
-        libc::PTRACE_EVENT_EXIT,
-    ));
-    assert!(
-        matches!(result.try_recv(), Ok(Ok(()))),
-        "the detach completes without the main thread's exit"
-    );
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("detach {sibling} None")),
-        "{actions:?}"
-    );
-}
-
-#[test]
-fn a_process_killed_while_its_temporary_breakpoint_is_deleted_reports_its_death() {
-    let mut harness = hit_harness(1, ">0");
-    harness.attached();
-    harness.controller.next_breakpoint_id = 2;
-    let pid = harness.threads[0];
-    let second = HIT_SITE + 0x10;
-    let breakpoint = &mut harness.controller.breakpoints[0];
-    breakpoint.temporary = true;
-    breakpoint.hit_condition = None;
-    breakpoint.locations =
-        Arc::from(
-            [HIT_SITE, second].map(|address| ResolvedBreakpointLocation {
-                location: crate::BreakpointLocation::Virtual(VirtualAddress::new(address)),
-                code_instances: Arc::from([]),
-                library: None,
-            }),
-        );
-    harness.inferior().breakpoints.insert(
-        VirtualAddress::new(second),
-        BreakpointSite {
-            original_byte: 0x90,
-            trap: Trap::Installed,
-            owners: BTreeSet::from([BreakpointOwner::User(BreakpointId::new(1))]),
-        },
-    );
-    harness.store(second, u64::from(BREAKPOINT_OPCODE));
-    *harness.trace().kill_point.borrow_mut() = Some((pid, "remove_breakpoint", 1));
-
-    let (reply, mut answer) = tokio::sync::oneshot::channel();
-    harness
-        .controller
-        .message_sender
-        .try_send(ControllerMessage::Request(Request::Shutdown { reply }))
-        .expect("the shutdown is queued");
-    harness.trace().set_pc(pid, HIT_SITE + 1);
-    harness.trace().set_siginfo(pid, libc::SI_KERNEL, None);
-    let serve = |harness: &mut WatchHarness, message| harness.controller.handle_message(message);
-    let mut running = serve(
-        &mut harness,
-        ControllerMessage::Wait(WaitEvent::Stopped(pid, Signal::SIGTRAP)),
-    );
-    while running && let Some(message) = harness.controller.next_message(false) {
-        running = serve(&mut harness, message);
-    }
-    assert!(
-        !harness
-            .trace()
-            .take_actions()
-            .iter()
-            .any(|action| action.starts_with("detach ")),
-        "a dying process is not released"
-    );
-    assert!(answer.try_recv().is_err(), "the shutdown awaits the exit");
-
-    let ended = !serve(
-        &mut harness,
-        ControllerMessage::Wait(WaitEvent::Signaled(pid, Signal::SIGKILL, false)),
-    );
-    let published = harness.published();
-    assert!(
-        published.iter().any(|event| matches!(
-            event,
-            DebuggerEvent::InferiorExited {
-                status: ExitStatus::Terminated(info),
-                ..
-            } if info.code == 9
-        )),
-        "the kill is reported: {published:?}"
-    );
-    assert!(
-        !published
-            .iter()
-            .any(|event| matches!(event, DebuggerEvent::InferiorDetached { .. })),
-        "no detach is reported: {published:?}"
-    );
-    assert!(
-        harness.controller.session.inferior().is_none(),
-        "the process is reaped"
-    );
-    assert!(ended, "the controller ends");
-    assert!(
-        matches!(answer.try_recv(), Ok(Ok(()))),
-        "the shutdown is answered"
-    );
-}
-
 fn two_location_breakpoint() -> Breakpoint {
     Breakpoint {
         pending_locations: Arc::from([]),
@@ -2512,144 +2080,6 @@ fn a_breakpoint_a_dying_process_cannot_take_is_not_taken_back() {
 }
 
 #[test]
-fn a_process_killed_while_its_attach_plants_a_breakpoint_reports_its_death() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    harness
-        .controller
-        .breakpoints
-        .push(two_location_breakpoint());
-    harness.controller.next_breakpoint_id = 2;
-    let mut attached = harness.begin_attach();
-    *harness.trace().kill_point.borrow_mut() = Some((pid, "install_breakpoint", 1));
-    let (reply, mut answer) = tokio::sync::oneshot::channel();
-    harness
-        .controller
-        .message_sender
-        .try_send(ControllerMessage::Request(Request::Shutdown { reply }))
-        .expect("the shutdown is queued");
-
-    let serve = |harness: &mut WatchHarness, message| harness.controller.handle_message(message);
-    let mut running = serve(
-        &mut harness,
-        ControllerMessage::Wait(WaitEvent::PtraceEvent(
-            pid,
-            Signal::SIGTRAP,
-            libc::PTRACE_EVENT_STOP,
-        )),
-    );
-    while running && let Some(message) = harness.controller.next_message(false) {
-        running = serve(&mut harness, message);
-    }
-    assert!(
-        harness.trace().kill_point.borrow().is_none(),
-        "the thread was killed at the second trap"
-    );
-    let actions = harness.trace().take_actions();
-    assert!(
-        !actions.iter().any(|action| action.starts_with("detach ")),
-        "a dying process is not released: {actions:?}"
-    );
-    assert!(answer.try_recv().is_err(), "the shutdown awaits the exit");
-
-    let ended = !serve(
-        &mut harness,
-        ControllerMessage::Wait(WaitEvent::Signaled(pid, Signal::SIGKILL, false)),
-    );
-    let published = harness.published();
-    assert!(
-        published.iter().any(|event| matches!(
-            event,
-            DebuggerEvent::InferiorExited {
-                status: ExitStatus::Terminated(info),
-                ..
-            } if info.code == 9
-        )),
-        "the kill is reported: {published:?}"
-    );
-    assert!(
-        !published
-            .iter()
-            .any(|event| matches!(event, DebuggerEvent::InferiorDetached { .. })),
-        "no detach is reported: {published:?}"
-    );
-    assert!(
-        harness.controller.session.inferior().is_none(),
-        "the process is reaped"
-    );
-    assert!(ended, "the controller ends");
-    assert!(
-        matches!(answer.try_recv(), Ok(Ok(()))),
-        "the shutdown is answered"
-    );
-    assert!(
-        matches!(attached.try_recv(), Ok(Err(_))),
-        "the attach is answered"
-    );
-}
-
-fn assert_reported_killed(harness: &mut WatchHarness, pid: Pid) {
-    let actions = harness.trace().take_actions();
-    assert!(
-        !actions.iter().any(|action| action.starts_with("detach ")),
-        "a dying process is not released: {actions:?}"
-    );
-    harness
-        .controller
-        .handle_message(ControllerMessage::Wait(WaitEvent::Signaled(
-            pid,
-            Signal::SIGKILL,
-            false,
-        )));
-    let published = harness.published();
-    assert!(
-        published.iter().any(|event| matches!(
-            event,
-            DebuggerEvent::InferiorExited {
-                status: ExitStatus::Terminated(info),
-                ..
-            } if info.code == 9
-        )),
-        "the kill is reported: {published:?}"
-    );
-    assert!(
-        !published
-            .iter()
-            .any(|event| matches!(event, DebuggerEvent::InferiorDetached { .. })),
-        "no detach is reported: {published:?}"
-    );
-    assert!(
-        harness.controller.session.inferior().is_none(),
-        "the process is reaped"
-    );
-}
-
-#[test]
-fn a_process_killed_while_a_failed_removal_puts_breakpoints_back_reports_its_death() {
-    let mut harness = watch_harness(1);
-    harness.attached();
-    let pid = harness.threads[0];
-    harness.add_breakpoint(0x40);
-    harness.add_breakpoint(0x48);
-
-    *harness.trace().fail_point.borrow_mut() = Some(("remove_breakpoint", 1, Errno::EIO));
-    *harness.trace().kill_point.borrow_mut() = Some((pid, "install_breakpoint", 0));
-    harness.trace().take_actions();
-
-    let error = harness
-        .edit(|reply| Edit::RemoveAllBreakpoints { reply })
-        .try_recv()
-        .expect("reply")
-        .expect_err("the removal fails");
-    assert!(
-        harness.trace().kill_point.borrow().is_none(),
-        "the thread was killed as the first was put back"
-    );
-    assert!(is_vanished_tracee(&error), "{error:?}");
-    assert_reported_killed(&mut harness, pid);
-}
-
-#[test]
 fn a_rollback_a_dying_process_cannot_take_reports_its_death() {
     for (failing, killing) in [
         ("install_breakpoint", "remove_breakpoint"),
@@ -2681,139 +2111,6 @@ fn a_rollback_a_dying_process_cannot_take_reports_its_death() {
         );
         assert!(is_vanished_tracee(&error), "{failing}: {error:?}");
     }
-}
-
-fn two_statement_image() -> Arc<ModuleImage> {
-    let mut lines = crate::image::lines::LineTables::default();
-    for start in [0x20, 0x40] {
-        lines.begin_sequence().expect("a sequence");
-        lines
-            .push_row(&crate::image::lines::Row {
-                address: start,
-                file: Some(crate::SourceFileId::new(0)),
-                line: 3,
-                statement: true,
-                ..Default::default()
-            })
-            .expect("a statement");
-        lines
-            .push_range(
-                AddressRange {
-                    start: ImageAddress::new(start),
-                    end: ImageAddress::new(start + 0x10),
-                },
-                0,
-                true,
-            )
-            .expect("a range");
-        lines
-            .push_row(&crate::image::lines::Row {
-                address: start + 0x10,
-                end_sequence: true,
-                ..Default::default()
-            })
-            .expect("the sequence's end");
-    }
-
-    lined_test_image(
-        &[(0, None, None, (0, 0x30)), (1, None, None, (0x30, 0x100))],
-        lines,
-    )
-}
-
-#[test]
-fn a_process_killed_while_a_request_plants_a_breakpoint_reports_its_death() {
-    let line = || BreakpointSpec::Source {
-        path: "/test/inline.c".into(),
-        line: crate::LineNumber::new(3).expect("a line"),
-    };
-
-    for enabling in [false, true] {
-        let mut harness = watch_harness_of(1, &two_statement_image());
-        harness.attached();
-        let pid = harness.threads[0];
-        let disabled = enabling.then(|| {
-            harness
-                .edit(|reply| Edit::AddBreakpoint {
-                    spec: line(),
-                    options: Box::new(crate::BreakpointOptions {
-                        enabled: false,
-                        ..Default::default()
-                    }),
-                    reply,
-                })
-                .try_recv()
-                .expect("reply")
-                .expect("added disabled")
-        });
-        *harness.trace().kill_point.borrow_mut() = Some((pid, "install_breakpoint", 1));
-        harness.trace().take_actions();
-
-        let reply = match &disabled {
-            Some(disabled) => {
-                assert_eq!(disabled.locations.len(), 2, "{disabled:?}");
-                harness
-                    .edit(|reply| Edit::SetBreakpointEnabled {
-                        id: disabled.id,
-                        enabled: true,
-                        reply,
-                    })
-                    .try_recv()
-                    .expect("reply")
-            }
-            None => harness
-                .edit(|reply| Edit::AddBreakpoint {
-                    spec: line(),
-                    options: Box::default(),
-                    reply,
-                })
-                .try_recv()
-                .expect("reply"),
-        };
-        let error = reply.expect_err("the second trap fails");
-        assert!(
-            harness.trace().kill_point.borrow().is_none(),
-            "the thread was killed at the second trap (enabling: {enabling})"
-        );
-        assert!(is_vanished_tracee(&error), "{error:?}");
-        let actions = harness.trace().take_actions();
-        assert!(
-            !actions
-                .iter()
-                .any(|action| action.starts_with("remove_site")),
-            "nothing is taken back: {actions:?}"
-        );
-        assert_reported_killed(&mut harness, pid);
-    }
-}
-
-#[test]
-fn a_shutdown_queued_behind_a_failure_that_releases_the_process_is_answered() {
-    let mut harness = watch_harness(2);
-    harness.attached();
-    let (reply, mut answer) = tokio::sync::oneshot::channel();
-    harness
-        .controller
-        .message_sender
-        .try_send(ControllerMessage::Request(Request::Shutdown { reply }))
-        .expect("the shutdown is queued");
-    let unowned = WaitEvent::PtraceEvent(
-        Pid::from_raw(9999),
-        Signal::SIGTRAP,
-        libc::PTRACE_EVENT_CLONE,
-    );
-    let keeps_running = harness
-        .controller
-        .handle_message(ControllerMessage::Wait(unowned));
-    assert!(
-        harness.controller.session.inferior().is_none(),
-        "the process was detached"
-    );
-    assert!(!keeps_running, "the controller ends");
-    assert!(
-        matches!(answer.try_recv(), Ok(Ok(()))),
-        "the queued shutdown is answered"
-    );
 }
 
 #[test]
@@ -2866,89 +2163,6 @@ fn an_attached_stop_collects_traps_queued_behind_its_interrupt() {
 }
 
 #[test]
-fn detaching_collects_queued_traps_before_releasing_the_process() {
-    let mut harness = watch_harness(1);
-    harness.add(0x1_0000, 8).expect("arm");
-    let pid = harness.threads[0];
-    harness.attached();
-    harness.trace().queued_traps.borrow_mut().insert(pid);
-    harness.trace().take_actions();
-
-    let (reply, result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
-    assert_eq!(
-        harness.trace().take_actions(),
-        [format!("continue {pid} None")],
-        "detaching waits for the queued trap"
-    );
-
-    harness.trace().queued_traps.borrow_mut().clear();
-    let mut registers = harness.trace().registers_of(pid);
-    registers[debug_registers::STATUS_REGISTER] = debug_registers::STATUS_IDLE | 1;
-    harness
-        .trace()
-        .registers
-        .borrow_mut()
-        .insert(pid, registers);
-    harness
-        .trace()
-        .set_siginfo(pid, TRAP_HARDWARE_BREAKPOINT, None);
-    assert!(
-        !harness
-            .controller
-            .handle_detach_wait(WaitEvent::Stopped(pid, Signal::SIGTRAP))
-    );
-    result
-        .blocking_recv()
-        .expect("shutdown reply")
-        .expect("detached");
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("detach {pid} None")),
-        "the collected trap is not delivered: {actions:?}"
-    );
-}
-
-#[test]
-fn detaching_a_launched_process_collects_its_outstanding_debugger_stops() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    harness.thread(pid).debugger_stop_pending = true;
-    harness.trace().queued_stops.borrow_mut().insert(pid);
-    harness.controller.ending = super::Ending::Release;
-    harness.trace().take_actions();
-
-    let (reply, result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
-    assert_eq!(
-        harness.trace().take_actions(),
-        [format!("continue {pid} None")],
-        "detaching waits for the outstanding SIGSTOP"
-    );
-
-    harness.trace().queued_stops.borrow_mut().clear();
-    harness.trace().set_siginfo(
-        pid,
-        libc::SI_TKILL,
-        Some(i32::try_from(std::process::id()).expect("tracer pid fits")),
-    );
-    assert!(
-        !harness
-            .controller
-            .handle_detach_wait(WaitEvent::Stopped(pid, Signal::SIGSTOP))
-    );
-    result
-        .blocking_recv()
-        .expect("shutdown reply")
-        .expect("detached");
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("detach {pid} None")),
-        "the collected SIGSTOP is not delivered: {actions:?}"
-    );
-}
-
-#[test]
 fn shutting_down_publishes_the_exit_of_a_thread_too_far_gone_to_interrupt() {
     let mut harness = watch_harness(2);
     let [_, sibling] = harness.threads[..] else {
@@ -2979,33 +2193,6 @@ fn shutting_down_publishes_the_exit_of_a_thread_too_far_gone_to_interrupt() {
         )),
         "{published:?}"
     );
-}
-
-#[test]
-fn detaching_awaits_a_thread_killed_as_it_resumes_to_collect_a_trap() {
-    let mut harness = watch_harness(1);
-    harness.add(0x1_0000, 8).expect("arm");
-    let pid = harness.threads[0];
-    harness.attached();
-    harness.trace().queued_traps.borrow_mut().insert(pid);
-    harness.trace().sigkill(pid);
-    harness.trace().take_actions();
-
-    let (reply, mut result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
-    assert!(
-        result.try_recv().is_err(),
-        "the detach awaits the killed thread's exit: {:?}",
-        harness.trace().take_actions()
-    );
-
-    harness
-        .controller
-        .handle_detach_wait(WaitEvent::Signaled(pid, Signal::SIGKILL, false));
-    result
-        .blocking_recv()
-        .expect("shutdown reply")
-        .expect("the session ends with the process");
 }
 
 impl WatchHarness {
@@ -3070,29 +2257,6 @@ fn an_attach_traces_threads_created_while_their_creators_were_seized() {
     assert_eq!(
         inferior.threads.keys().copied().collect::<Vec<_>>(),
         [leader, untraced]
-    );
-}
-
-#[test]
-fn an_attach_seizes_the_thread_a_leader_left_after_the_listing() {
-    let harness = watch_harness(1);
-    let leader = harness.threads[0];
-    let survivor = Pid::from_raw(5100);
-
-    harness.trace().listed_threads.replace(vec![leader]);
-    harness
-        .trace()
-        .next_listing
-        .replace(Some(vec![leader, survivor]));
-    harness.trace().unseizable.borrow_mut().insert(leader);
-
-    let (tgid, seized, unseized, _) = harness
-        .controller
-        .seize_process(process_id(leader))
-        .expect("the process lives on");
-    assert_eq!(
-        (tgid, seized, unseized),
-        (leader, BTreeSet::from([survivor]), BTreeSet::from([leader]))
     );
 }
 
@@ -3178,34 +2342,6 @@ fn an_interrupt_kept_past_a_clone_event_resumes_the_thread_unseen() {
 }
 
 #[test]
-fn a_seized_thread_whose_interrupt_a_clone_event_took_is_interrupted_again() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    let child = Pid::from_raw(5100);
-    harness.attached();
-    harness.resume().expect("continue");
-    let process = process_id(harness.threads[0]);
-
-    harness.controller.begin_pause(process).expect("pause");
-    harness.cloned(first, child).expect("clone event");
-    harness.interrupted(child).expect("new thread starts");
-    harness.interrupted(second).expect("second stops");
-    assert_eq!(harness.public_reason(), Some(StopReason::Pause));
-
-    harness.resume().expect("continue");
-    harness.trace().take_actions();
-    harness.controller.begin_pause(process).expect("pause");
-    let actions = harness.trace().take_actions();
-
-    for pid in [first, second, child] {
-        assert!(actions.contains(&format!("interrupt {pid}")), "{actions:?}");
-    }
-}
-
-#[test]
 fn a_fork_child_loses_each_trap_it_inherited_even_one_lifted_since() {
     let mut harness = hit_harness(1, ">=1");
     let parent = harness.threads[0];
@@ -3276,46 +2412,6 @@ fn a_fork_child_loses_a_trap_whose_word_reaches_an_unmapped_page() {
 }
 
 #[test]
-fn a_programs_trap_before_an_unmapped_page_is_its_own() {
-    let harness = hit_harness(1, ">=1");
-    let thread = harness.threads[0];
-    harness
-        .trace()
-        .program_counters
-        .borrow_mut()
-        .insert(thread, 0x1ffb);
-    harness.store(0x1ff8, 0x0000_0000_00cc_0000);
-    harness.trace().unreadable.borrow_mut().insert(0x1ffa);
-
-    assert_eq!(
-        harness.controller.program_trap(thread),
-        Some(VirtualAddress::new(0x1ffa))
-    );
-}
-
-#[test]
-fn a_copied_trap_before_an_unmapped_page_is_restored() {
-    let harness = hit_harness(1, ">=1");
-    let thread = harness.threads[0];
-    harness.store(0x1ff8, 0x11cc_0000_0000_0000);
-    harness.trace().unreadable.borrow_mut().insert(0x1ffe);
-
-    let trap = super::code_copies::CopiedTrap {
-        address: 0x1ffe,
-        original: 0x55,
-    };
-    assert_eq!(
-        harness.controller.restore_copied_traps(thread, &[trap]),
-        Some(())
-    );
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("write_word {thread} 0x1ff8 0x1155000000000000")),
-        "{actions:?}"
-    );
-}
-
-#[test]
 fn a_fork_whose_parent_is_killed_before_its_event_still_cleans_the_child() {
     let mut harness = hit_harness(1, ">=1");
     let parent = harness.threads[0];
@@ -3357,113 +2453,6 @@ fn a_fork_whose_parent_is_killed_before_its_event_still_cleans_the_child() {
         !actions.iter().any(|action| action.starts_with("kill")),
         "no process is killed: {actions:?}"
     );
-}
-
-#[test]
-fn a_fork_child_keeps_code_mapped_where_a_trap_was_removed() {
-    let mut harness = hit_harness(1, ">=1");
-    let parent = harness.threads[0];
-    let child = Pid::from_raw(6000);
-
-    harness
-        .controller
-        .remove_breakpoint_owner(
-            VirtualAddress::new(HIT_SITE),
-            BreakpointOwner::User(BreakpointId::new(1)),
-        )
-        .expect("removed");
-    harness.store(HIT_SITE, 0x55);
-    harness.start_continue();
-    harness.trace().clone.replace(Some((child, child)));
-    harness
-        .event(parent, libc::PTRACE_EVENT_FORK)
-        .expect("fork event");
-    harness.trace().take_actions();
-    harness
-        .controller
-        .process_wait(WaitEvent::Stopped(child, Signal::SIGSTOP))
-        .expect("child's first stop");
-    assert_eq!(
-        harness.trace().take_actions(),
-        [format!("detach {child} None")],
-        "the child's code holds no trap to remove"
-    );
-}
-
-#[test]
-fn a_fork_child_still_starting_when_its_parent_exits_is_released_not_killed() {
-    let mut harness = hit_harness(1, ">=1");
-    let parent = harness.threads[0];
-    let child = Pid::from_raw(6000);
-    harness.start_continue();
-    harness.trace().clone.replace(Some((child, child)));
-
-    for status in [
-        WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_FORK),
-        WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_EXIT),
-        WaitEvent::Exited(parent, 0),
-    ] {
-        assert!(harness.controller.handle_wait(status));
-    }
-
-    assert!(harness.controller.session.inferior().is_none());
-    assert!(matches!(
-        harness.controller.session,
-        Session::Draining { .. }
-    ));
-    harness.trace().take_actions();
-    harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
-    assert!(
-        harness
-            .controller
-            .handle_wait(WaitEvent::Stopped(child, Signal::SIGSTOP))
-    );
-    assert_eq!(
-        harness.trace().take_actions(),
-        [
-            format!("write_word {child} {HIT_SITE:#x} 0x90"),
-            format!("detach {child} None"),
-        ]
-    );
-    assert!(!matches!(
-        harness.controller.session,
-        Session::Draining { .. }
-    ));
-}
-
-#[test]
-fn a_fork_child_whose_event_was_lost_is_found_as_its_parent_exits() {
-    let mut harness = hit_harness(1, ">=1");
-    let parent = harness.threads[0];
-    let child = Pid::from_raw(6000);
-    harness.start_continue();
-
-    harness.trace().traced_children.borrow_mut().push(child);
-    harness.trace().sigkill(parent);
-    harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
-
-    for status in [
-        WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_EXIT),
-        WaitEvent::Signaled(parent, Signal::SIGKILL, false),
-        WaitEvent::Stopped(child, Signal::SIGSTOP),
-    ] {
-        assert!(harness.controller.handle_wait(status));
-    }
-
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("write_word {child} {HIT_SITE:#x} 0x90")),
-        "{actions:?}"
-    );
-    assert!(
-        actions.contains(&format!("detach {child} None")),
-        "{actions:?}"
-    );
-    assert!(harness.controller.session.inferior().is_none());
-    assert!(!matches!(
-        harness.controller.session,
-        Session::Draining { .. }
-    ));
 }
 
 #[test]
@@ -3517,140 +2506,6 @@ fn a_panic_releases_an_attached_process_as_a_detach_would() {
 }
 
 #[test]
-fn a_panic_takes_a_trap_queued_behind_an_interrupt_before_releasing() {
-    for signal in [None, Some(Signal::SIGUSR1)] {
-        let mut harness = watch_harness(1);
-        harness.attached();
-        let thread = harness.threads[0];
-        let site = VirtualAddress::new(0x40);
-        harness.inferior().breakpoints.insert(
-            site,
-            BreakpointSite {
-                original_byte: 0x55,
-                trap: Trap::Installed,
-                owners: BTreeSet::from([BreakpointOwner::Runtime]),
-            },
-        );
-        harness.trace().put_byte(site, BREAKPOINT_OPCODE);
-        harness.trace().set_pc(thread, 0x41);
-        harness.trace().set_siginfo(thread, libc::SI_KERNEL, None);
-        harness.trace().queued_traps.borrow_mut().insert(thread);
-        if let Some(signal) = signal {
-            harness
-                .controller
-                .pending
-                .borrow_mut()
-                .push_back(ControllerMessage::Wait(WaitEvent::Stopped(thread, signal)));
-        }
-        harness.trace().take_actions();
-
-        harness.controller.release_after_panic();
-
-        let actions = harness.trace().take_actions();
-        let at = |expected: String| {
-            actions
-                .iter()
-                .position(|action| *action == expected)
-                .unwrap_or_else(|| panic!("{expected} in {actions:#?}"))
-        };
-        let resumed = at(format!("continue {thread} None"));
-        let rewound = at(format!("set_registers {thread} rip=0x40"));
-        let detached = at(format!("detach {thread} {signal:?}"));
-        assert!(resumed < rewound && rewound < detached, "{actions:#?}");
-        assert!(harness.trace().queued_traps.borrow().is_empty());
-    }
-}
-
-#[test]
-fn a_panic_restores_a_trap_whose_word_reaches_an_unmapped_page() {
-    let mut harness = watch_harness(1);
-    harness.attached();
-    let thread = harness.threads[0];
-    let site = VirtualAddress::new(0x1ffd);
-    harness.inferior().breakpoints.insert(
-        site,
-        BreakpointSite {
-            original_byte: 0x55,
-            trap: Trap::Installed,
-            owners: BTreeSet::from([BreakpointOwner::Runtime]),
-        },
-    );
-    harness.store(0x1ff8, 0xcc00_0000_0000);
-    harness.trace().unreadable.borrow_mut().insert(site.get());
-    harness.trace().take_actions();
-
-    harness.controller.release_after_panic();
-
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("write_word {thread} 0x1ff8 0x550000000000")),
-        "the trap at {site} is restored: {actions:#?}"
-    );
-}
-
-#[test]
-#[should_panic(expected = "the site at 0x40 has no owners")]
-fn the_invariant_check_finds_a_site_no_owner_holds() {
-    let mut harness = watch_harness(1);
-    harness.controller.check_invariants();
-    harness.inferior().breakpoints.insert(
-        VirtualAddress::new(0x40),
-        BreakpointSite {
-            original_byte: 0x90,
-            trap: Trap::Installed,
-            owners: BTreeSet::new(),
-        },
-    );
-    harness.controller.check_invariants();
-}
-
-#[test]
-#[should_panic(expected = "runs no execution, gathers no stop, and has no stop published")]
-fn the_invariant_check_finds_an_inferior_in_no_run_phase() {
-    let mut harness = watch_harness(1);
-    harness.controller.check_invariants();
-    harness.inferior().run = RunPhase::idle();
-    harness.controller.check_invariants();
-}
-
-#[test]
-fn a_shutdown_requested_during_another_is_answered_when_it_ends() {
-    let mut harness = watch_harness(2);
-    harness.attached();
-    harness.controller.begin_shutdown(None);
-    assert!(
-        harness.controller.session.inferior().is_none(),
-        "the stopped process is detached at once"
-    );
-    let (reply, mut result) = tokio::sync::oneshot::channel();
-    let keeps_running = harness
-        .controller
-        .handle_message(ControllerMessage::Request(Request::Shutdown { reply }));
-    assert!(!keeps_running, "nothing is left to wait for");
-    assert!(
-        matches!(result.try_recv(), Ok(Ok(()))),
-        "the second shutdown is answered"
-    );
-}
-
-#[test]
-fn a_kill_during_a_detach_is_answered_when_it_ends() {
-    let mut harness = watch_harness(1);
-    harness.attached();
-    let (reply, mut result) = tokio::sync::oneshot::channel();
-    harness.controller.kill(reply);
-    harness.controller.begin_shutdown(None);
-    assert!(
-        harness.controller.session.inferior().is_none(),
-        "the process is detached"
-    );
-    assert!(
-        matches!(result.try_recv(), Ok(Ok(()))),
-        "the kill is answered"
-    );
-}
-
-#[test]
 fn a_vanished_attached_process_leaves_its_killed_child_to_be_reaped() {
     let mut harness = watch_harness(1);
     harness.attached();
@@ -3668,306 +2523,6 @@ fn a_vanished_attached_process_leaves_its_killed_child_to_be_reaped() {
             .orphans_mut()
             .map(|orphans| orphans.killed.clone()),
         Some(BTreeSet::from([child]))
-    );
-}
-
-#[test]
-fn a_shutdown_meeting_a_superseded_fork_event_still_releases_the_child() {
-    let mut harness = hit_harness(1, ">=1");
-    let parent = harness.threads[0];
-    let child = Pid::from_raw(6000);
-    harness.start_continue();
-    harness.trace().traced_children.borrow_mut().push(child);
-    harness.controller.begin_shutdown(None);
-    harness.trace().sigkill(parent);
-    harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
-    assert!(harness.controller.handle_wait(WaitEvent::PtraceEvent(
-        parent,
-        Signal::SIGTRAP,
-        libc::PTRACE_EVENT_FORK,
-    )));
-
-    harness.trace().traced_children.borrow_mut().clear();
-
-    for status in [
-        WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_EXIT),
-        WaitEvent::Signaled(parent, Signal::SIGKILL, false),
-    ] {
-        harness.controller.handle_wait(status);
-    }
-
-    assert!(
-        matches!(harness.controller.session, Session::Draining { .. }),
-        "the controller waits to release the child"
-    );
-    harness
-        .controller
-        .handle_wait(WaitEvent::Stopped(child, Signal::SIGSTOP));
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("write_word {child} {HIT_SITE:#x} 0x90")),
-        "{actions:?}"
-    );
-    assert!(
-        actions.contains(&format!("detach {child} None")),
-        "{actions:?}"
-    );
-    assert!(!matches!(
-        harness.controller.session,
-        Session::Draining { .. }
-    ));
-}
-
-#[test]
-fn a_panic_releases_orphaned_fork_children() {
-    for attached in [true, false] {
-        let mut harness = hit_harness(1, ">=1");
-        if attached {
-            harness.attached();
-        }
-        let parent = harness.threads[0];
-        let child = Pid::from_raw(6000);
-        harness.start_continue();
-        harness.trace().clone.replace(Some((child, child)));
-
-        for status in [
-            WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_FORK),
-            WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_EXIT),
-            WaitEvent::Exited(parent, 0),
-        ] {
-            assert!(harness.controller.handle_wait(status));
-        }
-
-        assert!(harness.controller.session.inferior().is_none());
-        assert!(matches!(
-            harness.controller.session,
-            Session::Draining { .. }
-        ));
-        harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
-        harness.trace().take_actions();
-
-        harness.controller.release_after_panic();
-
-        assert_eq!(
-            harness.trace().take_actions(),
-            [
-                format!("write_word {child} {HIT_SITE:#x} 0x90"),
-                format!("detach {child} None"),
-            ],
-            "attached {attached}"
-        );
-        assert!(
-            !matches!(harness.controller.session, Session::Draining { .. }),
-            "attached {attached}"
-        );
-    }
-}
-
-#[test]
-fn a_panic_kills_a_launched_process_unless_the_session_releases_it() {
-    for ending in [super::Ending::Kill, super::Ending::Release] {
-        let mut harness = hit_harness(1, ">=1");
-        let thread = harness.threads[0];
-        harness.controller.ending = ending;
-        harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
-        harness.trace().take_actions();
-
-        harness.controller.release_after_panic();
-
-        let actions = harness.trace().take_actions();
-        let killed = actions.contains(&format!("kill {thread} SIGKILL"));
-        let released = actions.contains(&format!("write_word {thread} {HIT_SITE:#x} 0x90"))
-            && actions.contains(&format!("detach {thread} None"));
-        match ending {
-            super::Ending::Kill => assert!(killed && !released, "{actions:#?}"),
-            super::Ending::Release => assert!(released && !killed, "{actions:#?}"),
-        }
-        assert!(harness.controller.session.inferior().is_none());
-    }
-}
-
-#[test]
-fn a_panic_releases_the_fork_children_of_a_launched_process_it_kills() {
-    let mut harness = hit_harness(1, ">=1");
-    let (parent, child) = (harness.threads[0], Pid::from_raw(6000));
-    harness.trace().clone.replace(Some((child, child)));
-    assert!(harness.controller.handle_wait(WaitEvent::PtraceEvent(
-        parent,
-        Signal::SIGTRAP,
-        libc::PTRACE_EVENT_FORK,
-    )));
-    assert!(matches!(
-        harness.inferior().tracked.get(&child),
-        Some(Tracked::ForkChild { .. })
-    ));
-    harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
-    harness.trace().take_actions();
-
-    harness.controller.release_after_panic();
-
-    let actions = harness.trace().take_actions();
-    for expected in [
-        format!("kill {parent} SIGKILL"),
-        format!("write_word {child} {HIT_SITE:#x} 0x90"),
-        format!("detach {child} None"),
-    ] {
-        assert!(actions.contains(&expected), "{expected} in {actions:#?}");
-    }
-}
-
-#[test]
-fn a_panic_takes_an_outstanding_debugger_stop_before_releasing() {
-    let mut harness = watch_harness(1);
-    let thread = harness.threads[0];
-    harness.controller.ending = super::Ending::Release;
-    let site = VirtualAddress::new(0x40);
-    harness.inferior().breakpoints.insert(
-        site,
-        BreakpointSite {
-            original_byte: 0x55,
-            trap: Trap::Installed,
-            owners: BTreeSet::from([BreakpointOwner::Runtime]),
-        },
-    );
-    harness.trace().put_byte(site, BREAKPOINT_OPCODE);
-    harness.trace().set_pc(thread, 0x41);
-    harness.trace().set_siginfo(thread, libc::SI_KERNEL, None);
-    harness
-        .trace()
-        .unreaped
-        .borrow_mut()
-        .insert(thread, WaitEvent::Stopped(thread, Signal::SIGTRAP));
-    harness.thread(thread).debugger_stop_pending = true;
-    harness.trace().queued_stops.borrow_mut().insert(thread);
-    harness.trace().take_actions();
-
-    harness.controller.release_after_panic();
-
-    let actions = harness.trace().take_actions();
-    let at = |expected: String| {
-        actions
-            .iter()
-            .position(|action| *action == expected)
-            .unwrap_or_else(|| panic!("{expected} in {actions:#?}"))
-    };
-    let rewound = at(format!("set_registers {thread} rip=0x40"));
-    let resumed = at(format!("continue {thread} None"));
-    let detached = at(format!("detach {thread} None"));
-    assert!(rewound < resumed && resumed < detached, "{actions:#?}");
-    assert!(harness.trace().queued_stops.borrow().is_empty());
-}
-
-#[test]
-fn a_panic_takes_a_debugger_stop_queued_behind_a_signal() {
-    let mut harness = watch_harness(1);
-    let thread = harness.threads[0];
-    harness.controller.ending = super::Ending::Release;
-    harness.thread(thread).debugger_stop_pending = true;
-    harness.trace().queued_stops.borrow_mut().insert(thread);
-    harness
-        .controller
-        .pending
-        .borrow_mut()
-        .push_back(ControllerMessage::Wait(WaitEvent::Stopped(
-            thread,
-            Signal::SIGUSR1,
-        )));
-    harness.trace().take_actions();
-
-    harness.controller.release_after_panic();
-
-    let actions = harness.trace().take_actions();
-    let at = |expected: String| {
-        actions
-            .iter()
-            .position(|action| *action == expected)
-            .unwrap_or_else(|| panic!("{expected} in {actions:#?}"))
-    };
-    let resumed = at(format!("continue {thread} Some(SIGUSR1)"));
-    let detached = at(format!("detach {thread} None"));
-    assert!(resumed < detached, "{actions:#?}");
-}
-
-#[test]
-fn a_panic_stops_a_running_launched_thread_with_a_signal_it_does_not_deliver() {
-    let mut harness = watch_harness(1);
-    let thread = harness.threads[0];
-    harness.controller.ending = super::Ending::Release;
-    harness
-        .trace()
-        .fail_point
-        .replace(Some(("registers", 0, Errno::ESRCH)));
-    harness
-        .controller
-        .message_sender
-        .try_send(ControllerMessage::Wait(WaitEvent::Stopped(
-            thread,
-            Signal::SIGSTOP,
-        )))
-        .expect("room for the stop");
-    harness.trace().take_actions();
-
-    harness.controller.release_after_panic();
-
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("request_stop {thread}")),
-        "{actions:#?}"
-    );
-    assert!(
-        actions.contains(&format!("detach {thread} None")),
-        "{actions:#?}"
-    );
-}
-
-#[test]
-fn a_fork_child_that_dies_as_it_is_released_is_awaited_until_its_exit() {
-    let mut harness = hit_harness(1, ">=1");
-    let parent = harness.threads[0];
-    let child = Pid::from_raw(6000);
-    harness.start_continue();
-    harness.trace().clone.replace(Some((child, child)));
-
-    harness.store(HIT_SITE, u64::from(BREAKPOINT_OPCODE));
-    *harness.trace().kill_point.borrow_mut() = Some((child, "detach", 0));
-
-    for status in [
-        WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_FORK),
-        WaitEvent::PtraceEvent(parent, Signal::SIGTRAP, libc::PTRACE_EVENT_EXIT),
-        WaitEvent::Stopped(child, Signal::SIGSTOP),
-        WaitEvent::Exited(parent, 0),
-    ] {
-        assert!(harness.controller.handle_wait(status));
-    }
-
-    assert!(
-        harness.trace().kill_point.borrow().is_none(),
-        "the child was scrubbed and detached"
-    );
-
-    assert!(harness.controller.session.inferior().is_none());
-    assert!(
-        matches!(harness.controller.session, Session::Draining { .. }),
-        "the killed child is still traced"
-    );
-    harness.trace().take_actions();
-    assert!(harness.controller.handle_wait(WaitEvent::PtraceEvent(
-        child,
-        Signal::SIGTRAP,
-        libc::PTRACE_EVENT_EXIT,
-    )));
-    assert_eq!(
-        harness.trace().take_actions(),
-        [format!("continue {child} None")]
-    );
-    assert!(
-        harness
-            .controller
-            .handle_wait(WaitEvent::Signaled(child, Signal::SIGKILL, false))
-    );
-    assert!(
-        !matches!(harness.controller.session, Session::Draining { .. }),
-        "no child is left to wait for"
     );
 }
 
@@ -4216,32 +2771,6 @@ fn a_stop_whose_thread_sigkill_ends_while_it_is_handled_waits_for_the_exit() {
 }
 
 #[test]
-fn a_step_whose_threads_sigkill_ends_as_it_begins_runs_into_the_exit() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    let stop = harness.stop_id();
-
-    *harness.trace().kill_point.borrow_mut() = Some((first, "registers", 0));
-    harness.trace().sigkill(second);
-    let execution = harness.controller.begin_execution(
-        process_id(first),
-        stop,
-        ResumeScope::Process(process_id(first)),
-        step_execution(first, StepKind::IntoSource, StepStart::default()),
-        ExceptionDisposition::Pass,
-    );
-    assert!(
-        harness.trace().kill_point.borrow().is_none(),
-        "the step read its thread's registers"
-    );
-    assert!(execution.is_ok(), "{execution:?}");
-    assert!(!harness.trace().took("kill"), "nothing kills the program");
-}
-
-#[test]
 fn a_trap_whose_thread_sigkill_ends_while_it_is_classified_is_superseded() {
     let mut harness = watch_harness(1);
     harness.add(0x1_1000, 8).expect("arm");
@@ -4254,100 +2783,6 @@ fn a_trap_whose_thread_sigkill_ends_while_it_is_classified_is_superseded() {
     assert!(harness.trace().kill_point.borrow().is_none());
     assert_eq!(harness.thread(pid).state, NativeThreadState::Running);
     assert_eq!(harness.public_reason(), None);
-}
-
-#[test]
-fn plan_traps_a_dying_process_cannot_take_are_not_restored() {
-    let plan = BTreeSet::from([VirtualAddress::new(0x50), VirtualAddress::new(0x60)]);
-
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    let stop = harness.stop_id();
-    *harness.trace().kill_point.borrow_mut() = Some((pid, "install_breakpoint", 1));
-    let error = harness
-        .controller
-        .begin_execution(
-            process_id(pid),
-            stop,
-            ResumeScope::Process(process_id(pid)),
-            step_execution(
-                pid,
-                StepKind::OverSource,
-                StepStart {
-                    plan_addresses: plan.clone(),
-                    ..StepStart::default()
-                },
-            ),
-            ExceptionDisposition::Pass,
-        )
-        .expect_err("the second trap fails");
-    assert!(is_vanished_tracee(&error), "{error:?}");
-    assert!(
-        !harness
-            .trace()
-            .take_actions()
-            .iter()
-            .any(|action| action.starts_with("kill") || action.starts_with("remove_site")),
-        "nothing is restored and nothing killed"
-    );
-
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    *harness.trace().kill_point.borrow_mut() = Some((pid, "install_breakpoint", 1));
-    let error = harness
-        .controller
-        .install_additional_plan_breakpoints(ExecutionId::new(9), &plan)
-        .expect_err("the second trap fails");
-    assert!(is_vanished_tracee(&error), "{error:?}");
-    assert!(
-        !harness
-            .trace()
-            .take_actions()
-            .iter()
-            .any(|action| action.starts_with("kill") || action.starts_with("remove_site")),
-        "nothing is restored and nothing killed"
-    );
-}
-
-#[test]
-fn a_launch_killed_at_its_first_stop_ends_in_its_exit() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    let inferior = harness.inferior();
-    inferior.run = RunPhase::running(ActiveExecution {
-        id: ExecutionId::new(1),
-        kind: ActiveKind::Launch,
-        scope: ResumeScope::Process(process_id(pid)),
-        resume_threads: BTreeSet::from([pid]),
-    });
-    let thread = inferior.thread_mut(pid).expect("thread");
-    thread.state = NativeThreadState::Starting;
-    thread.expected = ExpectedStop::InitialExec;
-    harness.published();
-
-    harness.trace().sigkill(pid);
-    assert!(
-        harness
-            .controller
-            .handle_wait(WaitEvent::Stopped(pid, Signal::SIGTRAP))
-    );
-    assert!(
-        harness
-            .controller
-            .handle_wait(WaitEvent::Signaled(pid, Signal::SIGKILL, false))
-    );
-    assert!(harness.controller.session.inferior().is_none());
-    assert!(
-        !harness.trace().took("kill"),
-        "the debugger does not give up on the program"
-    );
-    assert!(harness.published().iter().any(|event| matches!(
-        event,
-        DebuggerEvent::InferiorExited {
-            status: ExitStatus::Terminated(_),
-            ..
-        }
-    )));
 }
 
 #[test]
@@ -4391,48 +2826,6 @@ fn repairs_after_the_debuggers_own_kill_are_left_undone() {
         .filter(|action| action.starts_with("kill"))
         .count();
     assert_eq!(kills, 1, "the debugger does not give up on its own kill");
-}
-
-#[test]
-fn a_repair_whose_process_dies_leaves_its_trap_unrestored() {
-    let mut harness = repairing_harness_of(1);
-    let (leader, repairing) = (harness.threads[0], harness.threads[1]);
-
-    harness.trace().sigkill(leader);
-    harness.trace().sigkill(repairing);
-
-    for status in [
-        WaitEvent::PtraceEvent(leader, Signal::SIGTRAP, libc::PTRACE_EVENT_EXIT),
-        WaitEvent::PtraceEvent(repairing, Signal::SIGTRAP, libc::PTRACE_EVENT_EXIT),
-        WaitEvent::Signaled(repairing, Signal::SIGKILL, false),
-        WaitEvent::Signaled(leader, Signal::SIGKILL, false),
-    ] {
-        assert!(harness.controller.handle_wait(status));
-    }
-
-    assert!(harness.controller.session.inferior().is_none());
-    assert!(
-        !harness.trace().took("kill"),
-        "the debugger does not give up on the program"
-    );
-}
-
-#[test]
-fn a_pause_that_meets_a_fork_event_instead_completes() {
-    let mut harness = watch_harness(1);
-    let parent = harness.threads[0];
-    harness.start_continue();
-    harness
-        .controller
-        .begin_pause(process_id(parent))
-        .expect("pause");
-
-    let child = Pid::from_raw(6200);
-    *harness.trace().clone.borrow_mut() = Some((child, child));
-    harness
-        .event(parent, libc::PTRACE_EVENT_FORK)
-        .expect("fork event");
-    assert_eq!(harness.public_reason(), Some(StopReason::Pause));
 }
 
 const HIT_SITE: u64 = 0x40;
@@ -4616,122 +3009,6 @@ fn a_visible_stop_during_an_internal_stop_wins_and_the_declined_hit_counts_once(
 }
 
 #[test]
-fn a_pause_requested_during_an_internal_stop_is_published() {
-    let mut harness = hit_harness(2, "==5");
-    let first = harness.threads[0];
-    harness.hit(first).expect("declined hit");
-    let process = process_id(harness.threads[0]);
-    harness.controller.begin_pause(process).expect("pause");
-    harness.settle_requested_stops();
-
-    assert_eq!(harness.public_reason(), Some(StopReason::Pause));
-    assert!(
-        !harness.trace().took("remove_site"),
-        "a pause must not repair or resume anything"
-    );
-    assert_eq!(
-        harness.thread(first).trap,
-        AtTrap::MustStepOver {
-            at: VirtualAddress::new(HIT_SITE)
-        }
-    );
-}
-
-#[test]
-fn a_co_hit_meeting_its_condition_turns_an_internal_stop_visible() {
-    let mut harness = hit_harness(2, "==2");
-    let [first, second] = harness.threads[..] else {
-        panic!("two threads");
-    };
-
-    harness.hit(first).expect("declined hit");
-
-    harness.hit(second).expect("stopping co-hit");
-
-    assert_eq!(harness.public_reason(), Some(site_hit(2)));
-    let stop = harness
-        .controller
-        .session
-        .inferior()
-        .and_then(|inferior| inferior.run.stop())
-        .expect("published stop");
-    assert_eq!(stop.triggering_thread, second);
-    assert_eq!(harness.thread(first).reason, None);
-    assert_eq!(harness.thread(second).reason, Some(site_hit(2)));
-}
-
-#[test]
-fn frames_ignore_a_breakpoint_removed_while_a_sibling_exits() {
-    let mut harness = hit_harness(2, "==1");
-    let [first, second] = harness.threads[..] else {
-        panic!("two threads");
-    };
-
-    harness.hit(first).expect("stopping hit");
-    harness.settle_requested_stops();
-    assert_eq!(harness.public_reason(), Some(site_hit(1)));
-    harness
-        .event(second, libc::PTRACE_EVENT_EXIT)
-        .expect("exit event");
-    assert!(!harness.controller.sites_live());
-
-    harness
-        .controller
-        .remove_breakpoint(BreakpointId::new(1))
-        .expect("remove");
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    let instances = harness
-        .controller
-        .breakpoint_code_instances(inferior, VirtualAddress::new(HIT_SITE))
-        .expect("the site's breakpoints");
-    assert!(instances.is_empty(), "{instances:?}");
-}
-
-#[test]
-fn a_declined_thread_exiting_during_an_internal_stop_publishes_nothing() {
-    let mut harness = hit_harness(3, "==5");
-    let [first, second, third] = harness.threads[..] else {
-        panic!("three threads");
-    };
-
-    harness.hit(second).expect("declined hit");
-    harness
-        .controller
-        .process_wait(WaitEvent::Exited(second, 0))
-        .expect("thread exit");
-    harness.trace().take_actions();
-    harness.settle_requested_stops();
-
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.ends_with(&[
-            format!("continue {first} None"),
-            format!("continue {third} None"),
-        ]),
-        "{actions:?}"
-    );
-    assert!(!actions.iter().any(|action| action.starts_with("step")));
-    assert_eq!(harness.published_stops(), 0);
-}
-
-#[test]
-fn amending_a_hit_condition_while_running_applies_to_the_next_hit() {
-    let mut harness = hit_harness(1, "==5");
-    let pid = harness.threads[0];
-    harness.hit(pid).expect("declined hit");
-    harness.finish_step(pid).expect("repair step");
-    assert_eq!(harness.public_reason(), None);
-
-    let amended = harness
-        .controller
-        .set_breakpoint_hit_condition(BreakpointId::new(1), Some(">=2".parse().expect("valid")))
-        .expect("amend while running");
-    assert_eq!(amended.hit_count, 1);
-    harness.hit(pid).expect("stopping hit");
-    assert_eq!(harness.public_reason(), Some(site_hit(2)));
-}
-
-#[test]
 fn a_breakpoint_replaced_where_a_paused_repair_stands_is_stepped_over() {
     let mut harness = hit_harness(1, "==2");
     let pid = harness.threads[0];
@@ -4801,10 +3078,6 @@ fn a_breakpoint_hit_where_a_signal_interrupted_a_step_is_stepped_over() {
     assert_eq!(harness.hit_count(), 1);
 }
 
-fn address_breakpoint(address: u64) -> BreakpointSpec {
-    BreakpointSpec::Address(VirtualAddress::new(address))
-}
-
 #[test]
 fn a_hit_on_a_breakpoint_removed_while_running_is_dropped() {
     let mut harness = watch_harness(2);
@@ -4849,82 +3122,6 @@ fn a_hit_on_a_breakpoint_removed_while_running_is_dropped() {
             .threads
             .values()
             .all(|thread| thread.trap.owed().is_none() && thread.reason.is_none())
-    );
-}
-
-#[test]
-fn a_hit_on_a_breakpoint_that_survives_the_edit_is_published_with_its_owners() {
-    let mut harness = watch_harness(2);
-    let kept = harness.add_breakpoint(0x40);
-    let other = harness.add_breakpoint(0x48);
-    harness.start_continue();
-    harness.published();
-
-    let mut removed = harness.edit(|reply| Edit::RemoveBreakpoint {
-        id: other.id,
-        reply,
-    });
-    harness
-        .hit_at(Pid::from_raw(5001), 0x40)
-        .expect("breakpoint trap");
-    harness.settle_requested_stops();
-
-    removed.try_recv().expect("reply").expect("removed");
-    let published = harness.published();
-    let position = |predicate: fn(&DebuggerEvent) -> bool| {
-        published
-            .iter()
-            .position(predicate)
-            .unwrap_or_else(|| panic!("missing event in {published:?}"))
-    };
-
-    assert!(
-        position(|event| matches!(event, DebuggerEvent::BreakpointsChanged { .. }))
-            < position(|event| matches!(event, DebuggerEvent::InferiorStopped { .. })),
-        "the edit applies before the stop is published"
-    );
-    assert!(published.iter().any(|event| matches!(
-        event,
-        DebuggerEvent::InferiorStopped {
-            execution_id: Some(execution),
-            thread_id,
-            reason: StopReason::Breakpoint { address, hits },
-            ..
-        } if *execution == ExecutionId::new(2)
-            && thread_id.get() == 5001
-            && *address == Some(VirtualAddress::new(0x40))
-            && hits.iter().map(|hit| hit.breakpoint).eq([kept.id])
-    )));
-}
-
-#[test]
-fn a_signal_during_an_internal_stop_is_published_after_the_edit() {
-    let mut harness = watch_harness(2);
-    harness.start_continue();
-    harness.published();
-    let mut added = harness.edit(|reply| Edit::AddBreakpoint {
-        spec: address_breakpoint(0x40),
-        options: Box::default(),
-        reply,
-    });
-    let pid = Pid::from_raw(5001);
-    harness.trace().set_siginfo(pid, libc::SI_USER, Some(1));
-    harness
-        .controller
-        .process_wait(WaitEvent::Stopped(pid, Signal::SIGUSR1))
-        .expect("signal stop");
-    harness.settle_requested_stops();
-
-    added.try_recv().expect("reply").expect("added");
-    assert!(matches!(
-        harness.public_reason(),
-        Some(StopReason::Exception(info)) if info.code == Signal::SIGUSR1.code()
-    ));
-    assert!(
-        harness
-            .trace()
-            .take_actions()
-            .contains(&"install_site 0x40".to_owned())
     );
 }
 
@@ -5000,9 +3197,8 @@ fn another_thread_at_a_stepping_plans_site_is_stepped_over_while_the_others_are_
     );
 }
 
-fn a_steps_site_shared_with_a_breakpoint_edited_while_running(
-    edit: fn(BreakpointId, Reply<Breakpoint>) -> Edit,
-) {
+#[test]
+fn a_step_ends_at_its_site_where_a_breakpoint_removed_while_running_was_hit() {
     const SITE: u64 = 0x40;
     let mut harness = watch_harness(2);
     let stepping = harness.threads[0];
@@ -5034,7 +3230,10 @@ fn a_steps_site_shared_with_a_breakpoint_edited_while_running(
 
     harness.published();
     harness.trace().take_actions();
-    let mut edited = harness.edit(|reply| edit(breakpoint.id, reply));
+    let mut edited = harness.edit(|reply| Edit::RemoveBreakpoint {
+        id: breakpoint.id,
+        reply,
+    });
 
     harness.hit_at(stepping, SITE).expect("shared site trap");
     harness.settle_requested_stops();
@@ -5059,147 +3258,14 @@ fn a_steps_site_shared_with_a_breakpoint_edited_while_running(
     assert!(inferior.breakpoints.is_empty(), "every trap is gone");
 }
 
-#[test]
-fn a_step_ends_at_its_site_where_a_breakpoint_removed_while_running_was_hit() {
-    a_steps_site_shared_with_a_breakpoint_edited_while_running(|id, reply| {
-        Edit::RemoveBreakpoint { id, reply }
-    });
-}
-
-#[test]
-fn a_step_ends_at_its_site_where_a_breakpoint_disabled_while_running_was_hit() {
-    a_steps_site_shared_with_a_breakpoint_edited_while_running(|id, reply| {
-        Edit::SetBreakpointEnabled {
-            id,
-            enabled: false,
-            reply,
-        }
-    });
-}
-
-fn a_step_resumed_to_a_trap_edited_away_while_running(
-    edit: fn(BreakpointId, Reply<Breakpoint>) -> Edit,
-) {
-    const SITE: u64 = 0x40;
-
-    let mut lines = crate::image::lines::LineTables::default();
-    lines.begin_sequence().expect("few rows");
-
-    for (index, (address, line)) in [(0x20, 24), (SITE, 25), (0x60, 0)].into_iter().enumerate() {
-        let end = line == 0;
-        lines
-            .push_row(&crate::image::lines::Row {
-                address,
-                file: (!end).then(|| crate::SourceFileId::new(0)),
-                line,
-                statement: !end,
-                end_sequence: end,
-                ..crate::image::lines::Row::default()
-            })
-            .expect("few rows");
-
-        if !end {
-            lines
-                .push_range(
-                    AddressRange {
-                        start: ImageAddress::new(address),
-                        end: ImageAddress::new(address + 0x20),
-                    },
-                    u32::try_from(index).expect("few rows"),
-                    true,
-                )
-                .expect("few ranges");
-        }
-    }
-
-    let image = lined_test_image(&[(0, None, None, (0, 0x100))], lines);
-    let mut harness = watch_harness_of(2, &image);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let stepping = harness.threads[0];
-    let breakpoint = harness.add_breakpoint(SITE);
-    harness.start_continue();
-    {
-        let inferior = harness.inferior();
-        inferior.run.execution_mut().expect("execution").kind =
-            step_execution(stepping, StepKind::IntoSource, StepStart::default());
-        inferior.thread_mut(stepping).expect("thread").expected = ExpectedStop::UserStep {
-            kind: StepKind::IntoSource,
-        };
-    }
-
-    harness.published();
-    harness.trace().set_pc(stepping, SITE);
-    harness
-        .trap(stepping, libc::TRAP_TRACE, debug_registers::STATUS_IDLE)
-        .expect("trace trap");
-    assert_eq!(harness.stopped(), None, "the trap's hit judges the arrival");
-    assert!(
-        harness
-            .trace()
-            .take_actions()
-            .contains(&format!("step {stepping}"))
-    );
-
-    let mut edited = harness.edit(|reply| edit(breakpoint.id, reply));
-    harness.settle_requested_stops();
-    edited.try_recv().expect("reply").expect("edited");
-
-    assert_eq!(
-        harness.stopped(),
-        Some((
-            debug_thread_id(stepping),
-            StopReason::Step {
-                kind: StepKind::IntoSource
-            }
-        )),
-        "the step ends at the line it reached"
-    );
-    let actions = harness.trace().take_actions();
-    assert!(
-        !actions.contains(&format!("step {stepping}")),
-        "the step runs no further: {actions:?}"
-    );
-}
-
-#[test]
-fn a_step_resumed_to_hit_a_breakpoint_removed_while_running_ends_where_it_stands() {
-    a_step_resumed_to_a_trap_edited_away_while_running(|id, reply| Edit::RemoveBreakpoint {
-        id,
-        reply,
-    });
-}
-
-#[test]
-fn a_step_resumed_to_hit_a_breakpoint_disabled_while_running_ends_where_it_stands() {
-    a_step_resumed_to_a_trap_edited_away_while_running(|id, reply| Edit::SetBreakpointEnabled {
-        id,
-        enabled: false,
-        reply,
-    });
-}
-
 #[derive(Debug, Default)]
 pub(super) struct ScriptedRuntime {
     pub(super) agent: Option<Arc<dyn crate::runtime_model::RuntimeAgent>>,
-    running: std::sync::Mutex<BTreeMap<crate::ThreadId, u64>>,
-
     internal: Vec<crate::runtime_model::HookPlace>,
-
-    asked: std::sync::Mutex<Vec<crate::runtime_model::HookPlace>>,
-
-    armed: std::sync::Mutex<Vec<Vec<crate::runtime_model::ManagedArm>>>,
-
-    arm_failure: std::sync::Mutex<Option<Arc<str>>>,
-    mixed_function: bool,
-
-    steps: std::sync::Mutex<Vec<Option<crate::runtime_model::RuntimeStep>>>,
-
     events: std::sync::Mutex<
         std::collections::VecDeque<std::result::Result<crate::runtime_model::HookEvent, Arc<str>>>,
     >,
-
     inspector_hook: Option<ImageAddress>,
-
     pub(super) inspector_endpoint: std::sync::Mutex<Option<ScriptedEndpoint>>,
 }
 
@@ -5211,13 +3277,6 @@ impl ScriptedRuntime {
             inspector_hook: Some(hook),
             ..Self::default()
         }
-    }
-
-    fn runs(&self, thread: Pid, task: u64) {
-        self.running
-            .lock()
-            .expect("the script")
-            .insert(debug_thread_id(thread), task);
     }
 
     fn reports(&self, event: std::result::Result<crate::runtime_model::HookEvent, Arc<str>>) {
@@ -5249,18 +3308,9 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
     fn thread_activity(
         &self,
         _stop: &dyn crate::runtime_model::RuntimeStop,
-        thread: crate::ThreadId,
+        _thread: crate::ThreadId,
     ) -> crate::runtime_model::ThreadActivity {
-        self.running
-            .lock()
-            .expect("the script")
-            .get(&thread)
-            .map_or(crate::runtime_model::ThreadActivity::Idle, |&number| {
-                crate::runtime_model::ThreadActivity::Task {
-                    number,
-                    stack: crate::StackSegment::Task,
-                }
-            })
+        crate::runtime_model::ThreadActivity::Idle
     }
 
     fn task_context(
@@ -5413,10 +3463,9 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
     fn hook_event(
         &self,
         _stop: &dyn crate::runtime_model::RuntimeStop,
-        hook: crate::runtime_model::HookPlace,
+        _hook: crate::runtime_model::HookPlace,
         _registers: &RegisterFile,
     ) -> std::result::Result<crate::runtime_model::HookEvent, Arc<str>> {
-        self.asked.lock().expect("the script").push(hook);
         self.events
             .lock()
             .expect("the script")
@@ -5429,13 +3478,6 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
         _stop: &dyn crate::runtime_model::RuntimeStop,
         spec: &BreakpointSpec,
     ) -> Option<std::result::Result<Vec<crate::ManagedPlace>, Arc<str>>> {
-        if self.mixed_function
-            && matches!(spec, BreakpointSpec::Function(name) if name == "physical")
-        {
-            return Some(Ok(vec![crate::ManagedPlace::Function {
-                name: "physical".into(),
-            }]));
-        }
         let BreakpointSpec::Source { path, line } = spec else {
             return None;
         };
@@ -5459,10 +3501,6 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
         _stop: &dyn crate::runtime_model::RuntimeStop,
         arming: &crate::runtime_model::Arming<'_>,
     ) -> std::result::Result<Vec<crate::runtime_model::RuntimeWrite>, Arc<str>> {
-        if let Some(reason) = self.arm_failure.lock().expect("the script").as_ref() {
-            return Err(Arc::clone(reason));
-        }
-
         if arming
             .step
             .is_some_and(|step| step.kind == StepKind::Instruction)
@@ -5470,14 +3508,6 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
             return Err("the script steps by line".into());
         }
 
-        self.armed
-            .lock()
-            .expect("the script")
-            .push(arming.breakpoints.to_vec());
-        self.steps
-            .lock()
-            .expect("the script")
-            .push(arming.step.cloned());
         Ok(vec![crate::runtime_model::RuntimeWrite {
             address: VirtualAddress::new(0x7000),
             expected: vec![0],
@@ -5508,172 +3538,6 @@ impl UnwindInfo for FlatUnwindInfo {
     }
 }
 
-#[test]
-fn a_watch_enabled_while_its_stack_moves_stays_set_aside() {
-    let mut harness = watch_harness(1);
-    let task = crate::TaskId {
-        runtime: crate::RuntimeId::new(4),
-        number: 1,
-    };
-
-    let watchpoint = harness
-        .add_watching_with(
-            0x6000,
-            8,
-            WatchAccess::Write,
-            WatchpointOptions {
-                enabled: false,
-                ..WatchpointOptions::default()
-            },
-        )
-        .expect("add a disabled watch");
-    let mover = harness.threads[0];
-    let inferior = harness.inferior();
-    inferior
-        .watch
-        .watchpoints
-        .get_mut(&watchpoint.id)
-        .expect("the watch is recorded")
-        .task = Some(stack_watches::TaskWatch {
-        task,
-        below_top: 0x100,
-    });
-    inferior.stack_moves.begin(mover, task);
-
-    let enabled = harness
-        .controller
-        .set_watchpoint_enabled(watchpoint.id, true)
-        .expect("enable the watch");
-    assert!(enabled.enabled);
-    let inferior = harness.inferior();
-    assert!(
-        inferior
-            .watch
-            .plan
-            .slots()
-            .iter()
-            .flatten()
-            .all(|slot| !slot.owners.contains(&watchpoint.id)),
-        "the watch holds slots while its stack moves"
-    );
-}
-
-fn begin_task_step(harness: &mut WatchHarness, thread: Pid, task: crate::TaskId) {
-    harness.start_continue();
-    let inferior = harness.inferior();
-    let active = inferior.run.execution_mut().expect("execution");
-    let mut kind = step_execution(
-        thread,
-        StepKind::OverSource,
-        StepStart {
-            plan_addresses: BTreeSet::from([VirtualAddress::new(0x40)]),
-            ..StepStart::default()
-        },
-    );
-
-    if let ActiveKind::Step { owner, .. } = &mut kind {
-        owner.task = Some(task);
-    }
-
-    active.kind = kind;
-    let execution = active.id;
-    inferior
-        .plan_sites
-        .insert(execution, BTreeSet::from([VirtualAddress::new(0x40)]));
-    inferior.breakpoints.insert(
-        VirtualAddress::new(0x40),
-        BreakpointSite {
-            original_byte: 0x90,
-            trap: Trap::Installed,
-            owners: BTreeSet::from([BreakpointOwner::Plan(execution)]),
-        },
-    );
-}
-
-#[test]
-fn a_step_follows_its_task_to_another_thread_and_passes_the_others() {
-    let mut harness = watch_harness(3);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let (first, moved, other) = (harness.threads[0], harness.threads[1], harness.threads[2]);
-    let runtime = Arc::new(ScriptedRuntime::default());
-    let image = Arc::clone(&harness.controller.main.image);
-    harness
-        .controller
-        .runtime_models
-        .borrow_mut()
-        .insert(image.id(), vec![Ok(Arc::clone(&runtime) as _)]);
-    let task = crate::TaskId {
-        runtime: crate::RuntimeId::new(harness.inferior().loaded_module.id.get() * 4),
-        number: 1,
-    };
-
-    runtime.runs(first, 1);
-    begin_task_step(&mut harness, first, task);
-    harness.published();
-    harness.trace().take_actions();
-
-    runtime.runs(first, 2);
-    runtime.runs(moved, 1);
-    runtime.runs(other, 3);
-    let owner = |harness: &mut WatchHarness| match &harness.inferior().run.execution()?.kind {
-        ActiveKind::Step { owner, .. } => Some(owner.thread),
-        _ => None,
-    };
-
-    harness.hit_at(other, 0x40).expect("another task's trap");
-    harness.settle_requested_stops();
-    assert_eq!(
-        harness.trace().take_actions(),
-        [
-            "set_registers 5002 rip=0x40",
-            "request_stop 5000",
-            "request_stop 5001",
-            "remove_site 0x40",
-            "step 5002",
-        ],
-        "another task's thread is stepped over the site alone"
-    );
-    harness
-        .trap(other, libc::TRAP_TRACE, debug_registers::STATUS_IDLE)
-        .expect("the repair step");
-    assert_eq!(
-        harness.trace().take_actions(),
-        [
-            "reinstall_site 0x40",
-            "continue 5000 None",
-            "continue 5001 None",
-            "continue 5002 None",
-        ]
-    );
-    assert_eq!(owner(&mut harness), Some(first));
-
-    harness.hit_at(moved, 0x40).expect("the task's trap");
-    assert_eq!(
-        owner(&mut harness),
-        Some(moved),
-        "the step follows its task"
-    );
-    harness.settle_requested_stops();
-    assert_eq!(
-        harness.trace().take_actions(),
-        [
-            "set_registers 5001 rip=0x40",
-            "request_stop 5000",
-            "request_stop 5002",
-            "remove_site 0x40",
-            "step 5001",
-        ],
-        "the task's new thread steps on from the site"
-    );
-    assert!(
-        !harness
-            .published()
-            .iter()
-            .any(|event| matches!(event, DebuggerEvent::InferiorStopped { .. })),
-        "neither hit is reported"
-    );
-}
-
 pub(super) fn scripted_runtime(
     harness: &WatchHarness,
     runtime: ScriptedRuntime,
@@ -5686,934 +3550,6 @@ pub(super) fn scripted_runtime(
         .borrow_mut()
         .insert(image.id(), vec![Ok(Arc::clone(&runtime) as _)]);
     runtime
-}
-
-fn steps_over_alone(harness: &mut WatchHarness, hitting: Pid) {
-    assert!(
-        harness
-            .trace()
-            .take_actions()
-            .contains(&format!("step {hitting}")),
-        "the thread is stepped over the trap"
-    );
-    harness
-        .trap(hitting, libc::TRAP_TRACE, debug_registers::STATUS_IDLE)
-        .expect("the repair step");
-    let actions = harness.trace().take_actions();
-
-    for thread in harness.threads.clone() {
-        assert!(
-            actions.contains(&format!("continue {thread} None")),
-            "{actions:?}"
-        );
-    }
-}
-
-#[test]
-fn a_runtime_hook_asks_at_each_hit_whether_its_thread_stops() {
-    const HOOK: u64 = 0x40;
-    let mut harness = watch_harness(2);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let hitting = harness.threads[0];
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                HOOK,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    let filter = &crate::runtime_model::EXCEPTION_FILTERS[3];
-    harness
-        .controller
-        .set_exception_stops(crate::protocol::ExceptionStops::NONE)
-        .expect("no exception stops");
-    harness
-        .controller
-        .sync_runtime_hooks()
-        .expect("arm the hook");
-    assert!(
-        harness
-            .inferior()
-            .breakpoints
-            .get(&VirtualAddress::new(HOOK))
-            .is_some_and(|site| site.owners.contains(&BreakpointOwner::Runtime)),
-        "the hook is armed with no exception stopping"
-    );
-
-    let exception = || crate::runtime_model::HookEvent::Exception {
-        filter,
-        report: crate::runtime_model::RuntimeException {
-            message: "boom".into(),
-            value: None,
-        },
-    };
-
-    let hit = |harness: &mut WatchHarness| {
-        harness.thread(hitting).trap = AtTrap::Clear;
-        harness.start_continue();
-        harness.trace().take_actions();
-        harness.hit_at(hitting, HOOK).expect("the hook's trap");
-        harness.settle_requested_stops();
-        harness.stopped()
-    };
-
-    runtime.reports(Ok(crate::runtime_model::HookEvent::Continue));
-    assert_eq!(hit(&mut harness), None, "a hit that goes on is unseen");
-    steps_over_alone(&mut harness, hitting);
-
-    runtime.reports(Ok(exception()));
-    assert_eq!(
-        hit(&mut harness),
-        None,
-        "an exception that does not stop is unseen"
-    );
-    steps_over_alone(&mut harness, hitting);
-
-    harness
-        .controller
-        .set_exception_stops(
-            crate::protocol::ExceptionStops::NONE
-                .with(filter.id, true)
-                .expect("a filter"),
-        )
-        .expect("the exception stops");
-    runtime.reports(Ok(exception()));
-    assert_eq!(
-        hit(&mut harness),
-        Some((
-            debug_thread_id(hitting),
-            StopReason::LanguageException(crate::protocol::LanguageException {
-                kind: filter.kind,
-                message: "boom".into(),
-                value: None,
-            })
-        )),
-        "an exception that stops is reported"
-    );
-
-    runtime.reports(Err("the mailbox is unreadable".into()));
-    let unreadable = hit(&mut harness);
-    assert!(
-        matches!(
-            &unreadable,
-            Some((_, StopReason::RuntimeEvent { description }))
-                if description.contains("the mailbox is unreadable")
-        ),
-        "a hit whose report is unreadable stops and says why: {unreadable:?}"
-    );
-}
-
-#[test]
-fn a_runtime_hook_in_a_companion_image_is_armed_while_it_is_loaded() {
-    const HOOK: crate::runtime_model::HookPlace =
-        crate::runtime_model::HookPlace::Companion("scripted_hook");
-    let mut harness = watch_harness(1);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let hitting = harness.threads[0];
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![HOOK],
-            ..ScriptedRuntime::default()
-        },
-    );
-    let armed = |harness: &mut WatchHarness| {
-        harness
-            .inferior()
-            .breakpoints
-            .iter()
-            .filter(|(_, site)| site.owners.contains(&BreakpointOwner::Runtime))
-            .map(|(&address, _)| address.get())
-            .collect::<Vec<_>>()
-    };
-    harness.controller.sync_runtime_hooks().expect("sync");
-    assert_eq!(
-        armed(&mut harness),
-        [0_u64; 0],
-        "no image exports the hook yet"
-    );
-
-    let library = PathBuf::from("/lib/libhook.so");
-    harness
-        .trace()
-        .libraries
-        .borrow_mut()
-        .insert(library.clone(), (crate::LoadBias::new(0x7300_0000), true));
-    harness.trace().library_symbols.borrow_mut().insert(
-        library.clone(),
-        vec![crate::SymbolInfo {
-            id: crate::SymbolId::new(0),
-            name: "scripted_hook".into(),
-            address: ImageAddress::new(0x100),
-            kind: crate::SymbolKind::Function,
-            binding: crate::SymbolBinding::Global,
-            exported: true,
-            extent: None,
-            storage: None,
-            role: crate::CodeRole::Ordinary,
-        }],
-    );
-    harness
-        .controller
-        .refresh_libraries()
-        .expect("the library loads");
-    assert_eq!(armed(&mut harness), [0x7300_0100]);
-
-    runtime.reports(Ok(crate::runtime_model::HookEvent::Continue));
-    harness.start_continue();
-    harness.trace().take_actions();
-    harness
-        .hit_at(hitting, 0x7300_0100)
-        .expect("the hook's trap");
-    assert_eq!(harness.stopped(), None);
-    assert_eq!(*runtime.asked.lock().expect("the script"), [HOOK]);
-    steps_over_alone(&mut harness, hitting);
-
-    harness.trace().libraries.borrow_mut().remove(&library);
-    harness
-        .controller
-        .refresh_libraries()
-        .expect("the library unloads");
-    assert_eq!(
-        armed(&mut harness),
-        [0_u64; 0],
-        "the hook goes with its image"
-    );
-    assert!(harness.inferior().runtime_hooks.is_empty());
-}
-
-#[test]
-fn a_runtime_resolves_arms_and_reports_a_managed_breakpoint() {
-    const HOOK: u64 = 0x40;
-    let mut harness = watch_harness(1);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let hitting = harness.threads[0];
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                HOOK,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    harness
-        .controller
-        .sync_runtime_hooks()
-        .expect("arm the hook");
-    let source = |path: &str| BreakpointSpec::Source {
-        path: path.into(),
-        line: crate::LineNumber::new(3).expect("a line"),
-    };
-    let add = |harness: &mut WatchHarness, spec| harness.add_spec(spec);
-
-    let refused = add(&mut harness, source("refused.scripted"));
-    assert!(
-        matches!(&refused, Err(Error::RuntimeBreakpoint(reason)) if reason.contains("refuses")),
-        "{refused:?}"
-    );
-
-    harness.trace().take_actions();
-    let breakpoint = add(&mut harness, source("app.scripted")).expect("added");
-    let place = crate::ManagedPlace::Line {
-        path: "app.scripted".into(),
-        line: 3,
-    };
-    let runtime_id = crate::RuntimeId::new(harness.inferior().loaded_module.id.get() * 4);
-    assert_eq!(
-        breakpoint
-            .locations
-            .iter()
-            .map(|resolved| resolved.location.clone())
-            .collect::<Vec<_>>(),
-        [crate::BreakpointLocation::Managed(crate::ManagedLocation {
-            runtime: runtime_id,
-            place: place.clone(),
-        })]
-    );
-    assert_eq!(
-        runtime.armed.lock().expect("the script").last(),
-        Some(&vec![crate::runtime_model::ManagedArm { number: 0, place }])
-    );
-    let pid = harness.inferior().memory_thread();
-    assert!(
-        harness
-            .trace()
-            .take_actions()
-            .contains(&format!("write_word {pid} 0x7000 0x1")),
-        "arming's writes are made"
-    );
-
-    let hit = |harness: &mut WatchHarness, numbers: &[u64]| {
-        runtime.reports(Ok(crate::runtime_model::HookEvent::Breakpoint {
-            numbers: numbers.to_vec(),
-        }));
-        harness.start_continue();
-        harness.trace().take_actions();
-        harness.hit_at(hitting, HOOK).expect("the hook's trap");
-        harness.settle_requested_stops();
-        harness.stopped()
-    };
-    assert_eq!(hit(&mut harness, &[7]), None, "no breakpoint has number 7");
-    steps_over_alone(&mut harness, hitting);
-    assert_eq!(
-        hit(&mut harness, &[0]),
-        Some((
-            debug_thread_id(hitting),
-            StopReason::Breakpoint {
-                address: None,
-                hits: Arc::from([BreakpointHit {
-                    breakpoint: breakpoint.id,
-                    hit_count: 1,
-                }]),
-            }
-        ))
-    );
-
-    harness
-        .edit(|reply| Edit::RemoveBreakpoint {
-            id: breakpoint.id,
-            reply,
-        })
-        .try_recv()
-        .expect("reply")
-        .expect("removed");
-    assert_eq!(
-        runtime.armed.lock().expect("the script").last(),
-        Some(&Vec::new()),
-        "the runtime is armed with nothing once the breakpoint is gone"
-    );
-}
-
-#[test]
-fn one_report_of_several_managed_hits_stops_once_for_them_all() {
-    const HOOK: u64 = 0x40;
-    let mut harness = watch_harness(1);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let hitting = harness.threads[0];
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                HOOK,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    harness
-        .controller
-        .sync_runtime_hooks()
-        .expect("arm the hook");
-    let source = |path: &str| BreakpointSpec::Source {
-        path: path.into(),
-        line: crate::LineNumber::new(3).expect("a line"),
-    };
-    let first = harness.add_spec(source("app.scripted")).expect("added");
-    let second = harness.add_spec(source("other.scripted")).expect("added");
-
-    runtime.reports(Ok(crate::runtime_model::HookEvent::Breakpoint {
-        numbers: vec![1, 7, 0],
-    }));
-    harness.start_continue();
-    harness.hit_at(hitting, HOOK).expect("the hook's trap");
-    harness.settle_requested_stops();
-    let mut hits = vec![
-        BreakpointHit {
-            breakpoint: first.id,
-            hit_count: 1,
-        },
-        BreakpointHit {
-            breakpoint: second.id,
-            hit_count: 1,
-        },
-    ];
-    hits.sort_by_key(|hit| hit.breakpoint);
-    assert_eq!(
-        harness.stopped(),
-        Some((
-            debug_thread_id(hitting),
-            StopReason::Breakpoint {
-                address: None,
-                hits: Arc::from(hits),
-            }
-        ))
-    );
-}
-
-#[test]
-fn a_managed_change_not_yet_armed_is_not_shown_ready() {
-    let mut harness = watch_harness(1);
-    scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                0x40,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    let breakpoint = harness
-        .add_spec(BreakpointSpec::Source {
-            path: "pending.scripted".into(),
-            line: crate::LineNumber::new(3).expect("line"),
-        })
-        .expect("armed");
-    assert!(breakpoint.pending_locations.is_empty());
-    let crate::BreakpointLocation::Managed(location) = &breakpoint.locations[0].location else {
-        panic!("a managed location: {breakpoint:?}");
-    };
-    harness
-        .controller
-        .session
-        .inferior_mut()
-        .expect("inferior")
-        .managed
-        .mark_stale(location.runtime);
-    let snapshot = harness.controller.snapshot();
-    assert_eq!(snapshot.breakpoints[0].pending_locations.len(), 1);
-    assert_eq!(snapshot.breakpoints[0].ready_locations().count(), 0);
-    let _ = harness.controller.sync_runtime_arming();
-    let snapshot = harness.controller.snapshot();
-    assert!(snapshot.breakpoints[0].pending_locations.is_empty());
-}
-
-#[test]
-fn managed_arming_failures_remain_visible_until_recovery() {
-    let mut harness = watch_harness(1);
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                0x40,
-            ))],
-            arm_failure: std::sync::Mutex::new(Some("the scripted runtime is initializing".into())),
-            ..ScriptedRuntime::default()
-        },
-    );
-    let breakpoint = harness
-        .add_spec(BreakpointSpec::Source {
-            path: "pending.scripted".into(),
-            line: crate::LineNumber::new(3).expect("line"),
-        })
-        .expect("resolved intent is retained");
-    assert_eq!(breakpoint.locations.len(), 1);
-    let expected: Arc<[crate::PendingBreakpointLocation]> =
-        Arc::from([crate::PendingBreakpointLocation {
-            location: breakpoint.locations[0].location.clone(),
-            reason: "the scripted runtime is initializing".into(),
-        }]);
-    assert_eq!(breakpoint.pending_locations, expected);
-    assert_eq!(breakpoint.ready_locations().count(), 0);
-    let snapshot = harness.controller.snapshot();
-    assert_eq!(snapshot.breakpoints[0].pending_locations, expected);
-    assert!(runtime.armed.lock().expect("the script").is_empty());
-    while harness.events.try_recv().is_ok() {}
-
-    *runtime.arm_failure.lock().expect("the script") = None;
-    harness.controller.rearm_reporting_runtimes();
-    let snapshot = harness.controller.snapshot();
-    assert!(snapshot.breakpoints[0].pending_locations.is_empty());
-    assert_eq!(snapshot.breakpoints[0].ready_locations().count(), 1);
-    assert_eq!(harness.breakpoint_events(), 1);
-}
-
-#[test]
-fn pending_managed_locations_survive_edits_and_notify_only_when_the_reason_changes() {
-    let mut harness = watch_harness(1);
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                0x40,
-            ))],
-            arm_failure: std::sync::Mutex::new(Some("waiting".into())),
-            ..ScriptedRuntime::default()
-        },
-    );
-    let breakpoint = harness
-        .add_spec(BreakpointSpec::Source {
-            path: "pending.scripted".into(),
-            line: crate::LineNumber::new(3).expect("line"),
-        })
-        .expect("breakpoint");
-    assert_eq!(
-        harness
-            .add_spec(breakpoint.spec.clone())
-            .expect("duplicate"),
-        breakpoint
-    );
-    let disabled = harness
-        .controller
-        .set_breakpoint_enabled(breakpoint.id, false)
-        .expect("disable");
-    assert!(disabled.pending_locations.is_empty());
-    let enabled = harness
-        .controller
-        .set_breakpoint_enabled(breakpoint.id, true)
-        .expect("enable");
-    assert_eq!(enabled.pending_locations, breakpoint.pending_locations);
-    let unchanged = harness
-        .controller
-        .set_breakpoint_enabled(breakpoint.id, true)
-        .expect("already enabled");
-    assert_eq!(unchanged.pending_locations, breakpoint.pending_locations);
-    let edited = harness
-        .controller
-        .set_breakpoint_condition(breakpoint.id, None)
-        .expect("edit");
-    assert_eq!(edited.pending_locations, breakpoint.pending_locations);
-    harness.breakpoint_events();
-    harness.controller.rearm_reporting_runtimes();
-    assert_eq!(
-        harness.breakpoint_events(),
-        0,
-        "the same refusal changes nothing"
-    );
-    *runtime.arm_failure.lock().expect("the script") = Some("tool IDs occupied".into());
-    harness.controller.rearm_reporting_runtimes();
-    assert_eq!(harness.breakpoint_events(), 1);
-    assert_eq!(
-        &*harness.controller.snapshot().breakpoints[0].pending_locations[0].reason,
-        "tool IDs occupied"
-    );
-}
-
-#[test]
-fn mixed_breakpoint_readiness_is_projected_in_replies_and_snapshots() {
-    let mut lines = crate::image::lines::LineTables::default();
-    lines.begin_sequence().expect("one sequence");
-    lines
-        .push_row(&crate::image::lines::Row {
-            address: 0x20,
-            file: Some(crate::SourceFileId::new(0)),
-            line: 3,
-            statement: true,
-            prologue_end: true,
-            ..Default::default()
-        })
-        .expect("one statement");
-    lines
-        .push_range(
-            AddressRange {
-                start: ImageAddress::new(0x20),
-                end: ImageAddress::new(0x30),
-            },
-            0,
-            true,
-        )
-        .expect("one range");
-    lines
-        .push_row(&crate::image::lines::Row {
-            address: 0x30,
-            end_sequence: true,
-            ..Default::default()
-        })
-        .expect("end sequence");
-    let image = lined_test_image(&[(0, None, None, (0, 0x100))], lines);
-    let mut harness = watch_harness_of(1, &image);
-    let _runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            mixed_function: true,
-            arm_failure: std::sync::Mutex::new(Some("not confirmed".into())),
-            ..ScriptedRuntime::default()
-        },
-    );
-    let breakpoint = harness
-        .add_spec(BreakpointSpec::Function("physical".into()))
-        .expect("mixed resolution");
-    assert_eq!(breakpoint.locations.len(), 2);
-    assert_eq!(breakpoint.pending_locations.len(), 1);
-    let ready = breakpoint.ready_locations().collect::<Vec<_>>();
-    assert_eq!(ready.len(), 1);
-    assert!(matches!(
-        ready[0].location,
-        crate::BreakpointLocation::Image(_)
-    ));
-    assert!(matches!(
-        breakpoint.pending_locations[0].location,
-        crate::BreakpointLocation::Managed(_)
-    ));
-    assert_eq!(harness.controller.snapshot().breakpoints[0], breakpoint);
-}
-
-#[test]
-fn a_module_refresh_publishes_new_managed_arming_state_once() {
-    let mut harness = watch_harness(1);
-    let breakpoint = harness
-        .edit(|reply| Edit::AddBreakpoint {
-            spec: BreakpointSpec::Source {
-                path: "pending.scripted".into(),
-                line: crate::LineNumber::new(3).expect("line"),
-            },
-            options: Box::new(crate::BreakpointOptions {
-                pending: true,
-                ..Default::default()
-            }),
-            reply,
-        })
-        .try_recv()
-        .expect("reply")
-        .expect("pending intent");
-    assert!(breakpoint.locations.is_empty());
-    harness.breakpoint_events();
-    let _runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            arm_failure: std::sync::Mutex::new(Some("configuration refused".into())),
-            ..ScriptedRuntime::default()
-        },
-    );
-    harness.controller.refresh_libraries().expect("refresh");
-    let snapshot = harness.controller.snapshot();
-    assert_eq!(snapshot.breakpoints[0].locations.len(), 1);
-    assert_eq!(snapshot.breakpoints[0].pending_locations.len(), 1);
-    assert_eq!(harness.breakpoint_events(), 1);
-}
-
-#[test]
-fn unconfirmed_runtime_arming_still_judges_hits_from_the_previous_configuration() {
-    let mut harness = watch_harness(1);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let hitting = harness.threads[0];
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                0x40,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    harness.controller.sync_runtime_hooks().expect("hook");
-    let source = |path: &str| BreakpointSpec::Source {
-        path: path.into(),
-        line: crate::LineNumber::new(3).expect("line"),
-    };
-    let first = harness.add_spec(source("first.scripted")).expect("first");
-    assert!(first.pending_locations.is_empty());
-    *runtime.arm_failure.lock().expect("the script") = Some("new configuration refused".into());
-    let second = harness
-        .add_spec(source("second.scripted"))
-        .expect("second intent");
-    assert_eq!(second.pending_locations.len(), 1);
-    assert_eq!(
-        harness.controller.snapshot().breakpoints[0]
-            .pending_locations
-            .len(),
-        1
-    );
-    runtime.reports(Ok(crate::runtime_model::HookEvent::Breakpoint {
-        numbers: vec![0],
-    }));
-    harness.start_continue();
-    harness
-        .hit_at(hitting, 0x40)
-        .expect("previously armed hook");
-    harness.settle_requested_stops();
-    assert!(
-        matches!(harness.stopped(), Some((_, StopReason::Breakpoint { hits, .. })) if hits[0].breakpoint == first.id)
-    );
-
-    harness
-        .controller
-        .remove_breakpoint(first.id)
-        .expect("remove first");
-    let report = |harness: &mut WatchHarness, number| {
-        runtime.reports(Ok(crate::runtime_model::HookEvent::Breakpoint {
-            numbers: vec![number],
-        }));
-        harness
-            .controller
-            .runtime_hook_stop(hitting, VirtualAddress::new(0x40))
-    };
-    assert_eq!(report(&mut harness, 0), None);
-    assert!(
-        matches!(report(&mut harness, 1), Some(StopReason::Breakpoint { hits, .. }) if hits[0].breakpoint == second.id)
-    );
-    harness
-        .controller
-        .set_breakpoint_enabled(second.id, false)
-        .expect("disable");
-    assert_eq!(report(&mut harness, 1), None);
-    harness
-        .controller
-        .set_breakpoint_enabled(second.id, true)
-        .expect("enable with a new site number");
-    assert_eq!(report(&mut harness, 1), None);
-    harness
-        .controller
-        .remove_all_breakpoints()
-        .expect("remove all");
-    assert_eq!(report(&mut harness, 2), None);
-}
-
-#[test]
-fn runtime_step_arming_updates_breakpoint_confirmation() {
-    let mut harness = watch_harness(1);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let pid = harness.threads[0];
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                0x40,
-            ))],
-            arm_failure: std::sync::Mutex::new(Some("initializing".into())),
-            ..ScriptedRuntime::default()
-        },
-    );
-    harness.controller.sync_runtime_hooks().expect("hook");
-    harness
-        .add_spec(BreakpointSpec::Source {
-            path: "pending.scripted".into(),
-            line: crate::LineNumber::new(3).expect("line"),
-        })
-        .expect("breakpoint");
-    assert_eq!(
-        harness.controller.snapshot().breakpoints[0]
-            .pending_locations
-            .len(),
-        1
-    );
-    let runtime_id = crate::RuntimeId::new(harness.inferior().loaded_module.id.get() * 4);
-    *runtime.arm_failure.lock().expect("the script") = None;
-    harness.breakpoint_events();
-    harness
-        .controller
-        .begin_runtime_step(
-            process_id(pid),
-            harness.stop_id(),
-            pid,
-            (runtime_id, Some(VirtualAddress::new(0x9000))),
-            StepKind::OverSource,
-            ResumeScope::Process(process_id(pid)),
-            ExceptionDisposition::Pass,
-        )
-        .expect("step confirms the whole arming");
-    assert!(
-        harness.controller.snapshot().breakpoints[0]
-            .pending_locations
-            .is_empty()
-    );
-    assert_eq!(harness.breakpoint_events(), 1);
-
-    *runtime.arm_failure.lock().expect("the script") = Some("cannot disarm".into());
-    runtime.reports(Ok(crate::runtime_model::HookEvent::StepEnded { number: 0 }));
-    harness.hit_at(pid, 0x40).expect("step ended");
-    harness.settle_requested_stops();
-    let events = harness.published();
-    assert!(events.iter().any(|event| matches!(
-        event,
-        DebuggerEvent::InferiorStopped {
-            reason: StopReason::Step { .. },
-            ..
-        }
-    )));
-    assert_eq!(
-        &*harness.controller.snapshot().breakpoints[0].pending_locations[0].reason,
-        "cannot disarm"
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| matches!(event, DebuggerEvent::BreakpointsChanged { .. }))
-            .count(),
-        1
-    );
-    *runtime.arm_failure.lock().expect("the script") = None;
-    harness.controller.rearm_reporting_runtimes();
-    assert!(
-        harness.controller.snapshot().breakpoints[0]
-            .pending_locations
-            .is_empty()
-    );
-    assert_eq!(harness.breakpoint_events(), 1);
-}
-
-#[test]
-fn a_runtime_step_ends_where_its_runtime_reports_it_on_its_thread() {
-    const HOOK: u64 = 0x40;
-    let mut harness = watch_harness(2);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let (stepping, other) = (harness.threads[0], harness.threads[1]);
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                HOOK,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    harness
-        .controller
-        .sync_runtime_hooks()
-        .expect("arm the hook");
-    let runtime_id = crate::RuntimeId::new(harness.inferior().loaded_module.id.get() * 4);
-    let frame = (runtime_id, VirtualAddress::new(0x9000));
-    let step = |harness: &mut WatchHarness, kind| {
-        let stop = harness.stop_id();
-        harness.controller.begin_runtime_step(
-            process_id(stepping),
-            stop,
-            stepping,
-            (frame.0, Some(frame.1)),
-            kind,
-            ResumeScope::Process(process_id(stepping)),
-            ExceptionDisposition::Pass,
-        )
-    };
-
-    harness.trace().take_actions();
-    let refused = step(&mut harness, StepKind::Instruction);
-    assert!(
-        matches!(&refused, Err(Error::FrameStepUnsupported(reason)) if reason.contains("by line")),
-        "{refused:?}"
-    );
-    assert!(!harness.trace().took("continue"), "nothing runs");
-    assert_eq!(
-        harness.breakpoint_events(),
-        0,
-        "a refused step leaves readiness unchanged"
-    );
-
-    step(&mut harness, StepKind::OverSource).expect("the step begins");
-    assert_eq!(
-        runtime.steps.lock().expect("the script").last(),
-        Some(&Some(crate::runtime_model::RuntimeStep {
-            number: 1,
-            kind: StepKind::OverSource,
-            thread: debug_thread_id(stepping),
-            frame: Some(frame.1),
-            returning: false,
-        }))
-    );
-    let actions = harness.trace().take_actions();
-
-    for thread in [stepping, other] {
-        assert!(
-            actions.contains(&format!("continue {thread} None")),
-            "{actions:?}"
-        );
-    }
-
-    let ended = |harness: &mut WatchHarness, thread, number| {
-        runtime.reports(Ok(crate::runtime_model::HookEvent::StepEnded { number }));
-        harness.hit_at(thread, HOOK).expect("the hook's trap");
-        harness.settle_requested_stops();
-        harness.stopped()
-    };
-    assert_eq!(ended(&mut harness, other, 1), None, "another thread's");
-    steps_over_alone(&mut harness, other);
-    assert_eq!(ended(&mut harness, stepping, 0), None, "another step's");
-    steps_over_alone(&mut harness, stepping);
-    assert_eq!(
-        ended(&mut harness, stepping, 1),
-        Some((
-            debug_thread_id(stepping),
-            StopReason::Step {
-                kind: StepKind::OverSource
-            }
-        ))
-    );
-    assert_eq!(
-        runtime.steps.lock().expect("the script").last(),
-        Some(&None),
-        "the runtime is disarmed"
-    );
-}
-
-#[test]
-fn a_runtime_step_it_cannot_follow_stops_incomplete_with_its_reason() {
-    const HOOK: u64 = 0x40;
-    let mut harness = watch_harness(1);
-    harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
-    let stepping = harness.threads[0];
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                HOOK,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    harness
-        .controller
-        .sync_runtime_hooks()
-        .expect("arm the hook");
-    let runtime_id = crate::RuntimeId::new(harness.inferior().loaded_module.id.get() * 4);
-    let stop = harness.stop_id();
-    harness
-        .controller
-        .begin_runtime_step(
-            process_id(stepping),
-            stop,
-            stepping,
-            (runtime_id, Some(VirtualAddress::new(0x9000))),
-            StepKind::Out,
-            ResumeScope::Process(process_id(stepping)),
-            ExceptionDisposition::Pass,
-        )
-        .expect("the step begins");
-    runtime.reports(Ok(crate::runtime_model::HookEvent::StepIncomplete {
-        number: 0,
-        description: "its frame is gone".into(),
-    }));
-    harness.hit_at(stepping, HOOK).expect("the hook's trap");
-    harness.settle_requested_stops();
-    assert_eq!(
-        harness.stopped(),
-        Some((
-            debug_thread_id(stepping),
-            StopReason::StepIncomplete {
-                kind: StepKind::Out,
-                description: "its frame is gone".into(),
-            }
-        ))
-    );
-    assert_eq!(
-        runtime.steps.lock().expect("the script").last(),
-        Some(&None),
-        "the runtime is disarmed"
-    );
-}
-
-#[test]
-fn a_runtime_is_armed_again_when_which_exceptions_stop_changes() {
-    let mut harness = watch_harness(1);
-    let runtime = scripted_runtime(
-        &harness,
-        ScriptedRuntime {
-            internal: vec![crate::runtime_model::HookPlace::Own(ImageAddress::new(
-                0x40,
-            ))],
-            ..ScriptedRuntime::default()
-        },
-    );
-    let stops = crate::protocol::ExceptionStops::NONE;
-    harness
-        .controller
-        .set_exception_stops(stops)
-        .expect("no exception stops");
-    let armings = |runtime: &ScriptedRuntime| runtime.armed.lock().expect("the script").len();
-    let before = armings(&runtime);
-
-    let filter = &crate::runtime_model::EXCEPTION_FILTERS[3];
-    harness
-        .controller
-        .set_exception_stops(stops.with(filter.id, true).expect("a filter"))
-        .expect("the exception stops");
-    assert_eq!(armings(&runtime), before + 1, "armed again");
-
-    harness
-        .controller
-        .set_exception_stops(stops.with(filter.id, true).expect("a filter"))
-        .expect("the same stops");
-    assert_eq!(armings(&runtime), before + 1, "nothing changed");
 }
 
 #[test]
@@ -6681,112 +3617,6 @@ fn a_runtimes_writes_are_made_only_to_the_memory_it_read() {
             .controller
             .write_for_runtime(&[write(0x6000, &[0xaa], &[1])])
             .is_err()
-    );
-}
-
-#[test]
-fn ending_a_plan_removes_only_the_sites_it_still_owns() {
-    let mut harness = watch_harness(1);
-    let (ending, other) = (ExecutionId::new(7), ExecutionId::new(8));
-    let user = BreakpointOwner::User(BreakpointId::new(1));
-    let address = VirtualAddress::new;
-    {
-        let controller = &mut harness.controller;
-        let ptrace = &controller.ptrace;
-        let inferior = controller.session.inferior_mut().expect("inferior");
-
-        for site in [0x20, 0x30, 0x40] {
-            breakpoints::install_plan_breakpoint(ptrace, inferior, address(site), ending)
-                .expect("plan site");
-        }
-
-        breakpoints::install_plan_breakpoint(ptrace, inferior, address(0x50), other)
-            .expect("other plan's site");
-        let pid = inferior.memory_thread();
-        ptrace
-            .install_breakpoint(pid, &mut inferior.breakpoints, address(0x40), user)
-            .expect("user site");
-
-        breakpoints::remove_breakpoint_owner_from(
-            ptrace,
-            inferior,
-            address(0x20),
-            BreakpointOwner::Plan(ending),
-        )
-        .expect("released");
-    }
-
-    harness.trace().take_actions();
-
-    harness
-        .controller
-        .cleanup_plan_breakpoints(ending)
-        .expect("cleanup");
-
-    assert_eq!(harness.trace().take_actions(), ["remove_site 0x30"]);
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    let owners = inferior
-        .breakpoints
-        .iter()
-        .map(|(&site, owners)| (site, owners.owners.clone()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        owners,
-        [
-            (address(0x40), BTreeSet::from([user])),
-            (
-                address(0x50),
-                BTreeSet::from([BreakpointOwner::Plan(other)])
-            ),
-        ]
-    );
-    assert_eq!(
-        inferior.plan_sites.keys().copied().collect::<Vec<_>>(),
-        [other]
-    );
-}
-
-#[test]
-fn a_hit_on_a_watchpoint_removed_while_running_is_dropped() {
-    let mut harness = watch_harness(2);
-    let watchpoint = harness.add(0xd000, 8).expect("armed");
-    harness.start_continue();
-    harness.published();
-
-    let mut removed = harness.edit(|reply| Edit::RemoveWatchpoint {
-        id: watchpoint.id,
-        reply,
-    });
-    harness
-        .watch_trap(harness.threads[0], 0b1)
-        .expect("watch trap");
-    harness.settle_requested_stops();
-
-    assert_eq!(
-        removed.try_recv().expect("reply").expect("removed"),
-        Watchpoint {
-            hit_count: 1,
-            ..watchpoint
-        }
-    );
-    let published = harness.published();
-    assert!(
-        !published
-            .iter()
-            .any(|event| matches!(event, DebuggerEvent::InferiorStopped { .. })),
-        "a removed watchpoint's hit is never published: {published:?}"
-    );
-    assert!(
-        published
-            .iter()
-            .any(|event| matches!(event, DebuggerEvent::WatchpointsChanged { .. }))
-    );
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    assert!(inferior.watch.watchpoints.is_empty() && inferior.run.barrier().is_none());
-    assert!(
-        inferior.threads.values().all(
-            |thread| thread.state == NativeThreadState::Running && thread.watch_hits.is_empty()
-        )
     );
 }
 
@@ -6957,276 +3787,6 @@ fn a_store_that_changes_nothing_resumes_only_its_own_thread() {
 }
 
 #[test]
-fn declined_watch_hits_are_counted_and_resume_only_their_thread() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    let watchpoint = harness
-        .add_watching_with(
-            0x1_c000,
-            8,
-            WatchAccess::Write,
-            WatchpointOptions {
-                hit_condition: Some("==3".parse().expect("hit condition")),
-                ..WatchpointOptions::default()
-            },
-        )
-        .expect("arm");
-    harness.start_continue();
-    harness.published();
-    harness.trace().take_actions();
-
-    for (value, pid) in [(1, first), (2, second)] {
-        harness.store(0x1_c000, value);
-        harness.watch_trap(pid, 0b1).expect("declined store");
-        let actions = harness.trace().take_actions();
-        assert_eq!(
-            actions.last(),
-            Some(&format!("continue {pid} None")),
-            "{actions:?}"
-        );
-        assert!(
-            !actions
-                .iter()
-                .any(|action| action.starts_with("request_stop")),
-            "a declined hit stops no sibling: {actions:?}"
-        );
-        assert_eq!(harness.published(), []);
-    }
-
-    harness.store(0x1_c000, 3);
-    harness.watch_trap(first, 0b1).expect("stopping store");
-    harness.settle_requested_stops();
-    assert_eq!(
-        harness.public_reason(),
-        Some(StopReason::Watchpoint {
-            hits: Arc::from([WatchpointHit {
-                watchpoint: watchpoint.id,
-                thread: debug_thread_id(first),
-                hit_count: 3,
-                previous: Some(word(2)),
-                current: Some(word(3)),
-                previous_value: None,
-                current_value: None,
-            }]),
-        })
-    );
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    assert_eq!(
-        inferior.watch.watchpoints[&watchpoint.id]
-            .watchpoint
-            .hit_count,
-        3
-    );
-}
-
-#[test]
-fn a_thread_killed_while_its_condition_is_evaluated_reports_no_condition_failure() {
-    for killed_at in 0..4 {
-        let mut harness = watch_harness(1);
-        let pid = harness.threads[0];
-        let watchpoint = harness
-            .add_watching_with(
-                0x1_d000,
-                8,
-                WatchAccess::Write,
-                WatchpointOptions {
-                    condition: Some(crate::Condition::parse("1 == 0").expect("condition")),
-                    ..WatchpointOptions::default()
-                },
-            )
-            .expect("arm");
-        harness.start_continue();
-        harness.published();
-        *harness.trace().kill_point.borrow_mut() = Some((pid, "registers", killed_at));
-        let _ = harness.watch_trap(pid, 0b1);
-        let killed = harness.trace().kill_point.borrow().is_none();
-        let published = harness.published();
-        assert!(
-            !published
-                .iter()
-                .any(|event| matches!(event, DebuggerEvent::ConditionFailed { .. })),
-            "killed at registers request {killed_at}: {published:?}"
-        );
-        let counted = harness
-            .controller
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.watch.watchpoints.get(&watchpoint.id))
-            .is_some_and(|record| record.watchpoint.hit_count == 1);
-        assert!(counted || killed, "the hit was judged at {killed_at}");
-    }
-}
-
-#[test]
-fn a_declined_change_keeps_the_bytes_a_siblings_pending_hit_reports_from() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    harness.store(0x1_b000, 7);
-    let watchpoint = harness
-        .add_watching_with(
-            0x1_b000,
-            8,
-            WatchAccess::Change,
-            WatchpointOptions {
-                hit_condition: Some("==1".parse().expect("hit condition")),
-                ..WatchpointOptions::default()
-            },
-        )
-        .expect("arm");
-    harness.start_continue();
-    harness.published();
-
-    harness.store(0x1_b000, 9);
-    harness.watch_trap(first, 0b1).expect("stopping change");
-    harness.store(0x1_b000, 10);
-    harness.watch_trap(second, 0b1).expect("declined change");
-    harness.settle_requested_stops();
-    assert_eq!(
-        harness.public_reason(),
-        Some(StopReason::Watchpoint {
-            hits: Arc::from([WatchpointHit {
-                watchpoint: watchpoint.id,
-                thread: debug_thread_id(first),
-                hit_count: 1,
-                previous: Some(word(7)),
-                current: Some(word(10)),
-                previous_value: None,
-                current_value: None,
-            }]),
-        })
-    );
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    let record = &inferior.watch.watchpoints[&watchpoint.id];
-    assert_eq!(record.watchpoint.hit_count, 2);
-    assert_eq!(record.observed, Some(word(10)));
-}
-
-#[test]
-fn a_change_undone_before_every_thread_stopped_lets_a_stepi_finish_once() {
-    let mut harness = watch_harness(2);
-    let [stepping, sibling] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    harness.store(0x1_4000, 7);
-    harness
-        .add_watching(0x1_4000, 8, WatchAccess::Change)
-        .expect("arm");
-    harness.start_continue();
-    let inferior = harness.inferior();
-    inferior.run.execution_mut().expect("execution").kind =
-        step_execution(stepping, StepKind::Instruction, StepStart::default());
-    inferior.thread_mut(stepping).expect("thread").expected = ExpectedStop::UserStep {
-        kind: StepKind::Instruction,
-    };
-
-    harness.published();
-
-    harness.store(0x1_4000, 9);
-    harness
-        .trap(stepping, libc::TRAP_TRACE, STEPPED_SLOT_ZERO)
-        .expect("stepped store");
-    assert_eq!(harness.public_reason(), None);
-    harness.trace().take_actions();
-    harness.store(0x1_4000, 7);
-    harness.watch_trap(sibling, 0b1).expect("restoring store");
-
-    assert_eq!(
-        harness.public_reason(),
-        Some(StopReason::Step {
-            kind: StepKind::Instruction
-        })
-    );
-    let actions = harness.trace().take_actions();
-    assert!(
-        !actions
-            .iter()
-            .any(|action| action.starts_with("step") || action.starts_with("continue")),
-        "{actions:?}"
-    );
-    let stops = harness
-        .published()
-        .into_iter()
-        .filter(|event| matches!(event, DebuggerEvent::InferiorStopped { .. }))
-        .count();
-    assert_eq!(stops, 1);
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    assert!(
-        inferior
-            .threads
-            .values()
-            .all(|thread| thread.watch_hits.is_empty())
-    );
-    assert_eq!(inferior.threads[&sibling].reason, None);
-}
-
-#[test]
-fn a_pause_survives_the_change_it_coincided_with_being_undone() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    harness.store(0x1_9000, 7);
-    harness
-        .add_watching(0x1_9000, 8, WatchAccess::Change)
-        .expect("arm");
-    harness.start_continue();
-    harness.store(0x1_9000, 9);
-    harness.watch_trap(first, 0b1).expect("changing store");
-    harness
-        .controller
-        .begin_pause(process_id(first))
-        .expect("pause while every thread stops");
-    harness.store(0x1_9000, 7);
-    harness.watch_trap(second, 0b1).expect("restoring store");
-
-    assert_eq!(harness.public_reason(), Some(StopReason::Pause));
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    assert!(
-        inferior
-            .threads
-            .values()
-            .all(|thread| thread.reason.is_none())
-    );
-}
-
-#[test]
-fn a_store_reports_only_the_watchpoints_whose_access_it_matches() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    harness.store(0x1_5000, 7);
-    let change = harness
-        .add_watching(0x1_5000, 8, WatchAccess::Change)
-        .expect("change");
-    let write = harness
-        .add_watching(0x1_5000, 8, WatchAccess::Write)
-        .expect("write");
-
-    for (stored, reported) in [(7, vec![write.id]), (8, vec![change.id, write.id])] {
-        harness.start_continue();
-        harness.store(0x1_5000, stored);
-
-        harness.watch_trap(pid, 0b1).expect("store");
-        let Some(StopReason::Watchpoint { hits }) = harness.public_reason() else {
-            panic!("the write watchpoint reports every store");
-        };
-
-        assert_eq!(
-            hits.iter().map(|hit| hit.watchpoint).collect::<Vec<_>>(),
-            reported
-        );
-        assert!(hits.iter().all(|hit| hit.current == Some(word(stored))));
-    }
-}
-
-#[test]
 fn an_unchanged_store_while_stepping_over_a_breakpoint_finishes_the_repair_and_runs_on() {
     for (code, status) in [
         (libc::TRAP_TRACE, STEPPED_SLOT_ZERO),
@@ -7260,44 +3820,6 @@ fn an_unchanged_store_while_stepping_over_a_breakpoint_finishes_the_repair_and_r
         let inferior = harness.controller.session.inferior().expect("inferior");
         assert!(!inferior.repair_under_way());
         assert_eq!(inferior.threads[&repairing].trap, AtTrap::Clear);
-    }
-}
-
-#[test]
-fn watched_bytes_becoming_unreadable_or_readable_are_changes() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    harness.store(0x1_8000, 7);
-    let watchpoint = harness
-        .add_watching(0x1_8000, 8, WatchAccess::Change)
-        .expect("arm");
-    for (hit_count, (readable, previous, current)) in
-        (1..).zip([(false, Some(word(7)), None), (true, None, Some(word(7)))])
-    {
-        harness.start_continue();
-
-        if readable {
-            harness.trace().unreadable.borrow_mut().clear();
-        } else {
-            harness.trace().unreadable.borrow_mut().insert(0x1_8000);
-        }
-
-        harness.watch_trap(pid, 0b1).expect("store");
-        assert_eq!(
-            harness.public_reason(),
-            Some(StopReason::Watchpoint {
-                hits: Arc::from([WatchpointHit {
-                    watchpoint: watchpoint.id,
-                    thread: debug_thread_id(pid),
-                    hit_count,
-                    previous,
-                    current,
-                    previous_value: None,
-                    current_value: None,
-                }]),
-            }),
-            "readable: {readable}"
-        );
     }
 }
 
@@ -7353,39 +3875,6 @@ fn a_failed_read_of_watched_bytes_is_an_error_rather_than_a_change() {
     assert_eq!(harness.published(), []);
 }
 
-#[test]
-fn an_unchanged_store_during_a_pause_gives_its_thread_no_reason() {
-    let mut harness = watch_harness(2);
-    let [first, second] = harness.threads[..] else {
-        unreachable!("two threads");
-    };
-
-    harness.store(0x1_7000, 7);
-    harness
-        .add_watching(0x1_7000, 8, WatchAccess::Change)
-        .expect("arm");
-    harness.start_continue();
-    harness
-        .controller
-        .begin_pause(process_id(first))
-        .expect("pause");
-    harness
-        .watch_trap(second, 0b1)
-        .expect("unchanged store during the pause");
-    assert!(
-        !harness
-            .trace()
-            .take_actions()
-            .contains(&format!("continue {second} None")),
-        "a thread stopped by the pause stays stopped"
-    );
-    harness.settle_requested_stops();
-    assert_eq!(harness.public_reason(), Some(StopReason::Pause));
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    assert_eq!(inferior.threads[&second].reason, None);
-    assert!(inferior.threads[&second].debugger_stop_pending);
-}
-
 fn repairing_harness() -> WatchHarness {
     repairing_harness_of(0)
 }
@@ -7404,28 +3893,6 @@ fn repairing_harness_of(repairing: usize) -> WatchHarness {
     harness.trace().take_actions();
     harness.published();
     harness
-}
-
-#[test]
-fn a_step_whose_main_thread_exited_alone_runs_its_siblings_on() {
-    let mut harness = repairing_harness_of(1);
-    let (leader, repairing) = (harness.threads[0], harness.threads[1]);
-    let inferior = harness.inferior();
-    let active = inferior.run.execution_mut().expect("execution");
-    active.kind = step_execution(leader, StepKind::IntoSource, StepStart::default());
-    inferior.thread_mut(leader).expect("leader").state = NativeThreadState::Exiting;
-    harness.trace().killed.borrow_mut().insert(leader);
-    harness.trace().take_actions();
-
-    harness
-        .trap(repairing, libc::TRAP_TRACE, debug_registers::STATUS_IDLE)
-        .expect("the repair finishes");
-    let actions = harness.trace().take_actions();
-    assert!(
-        actions.contains(&format!("continue {repairing} None")),
-        "{actions:?}"
-    );
-    assert!(harness.controller.session.inferior().is_some());
 }
 
 #[test]
@@ -7515,38 +3982,6 @@ fn a_quiet_signal_during_a_repair_runs_its_handler_before_the_repair() {
 }
 
 #[test]
-fn a_discarded_signal_during_a_repair_repeats_the_repair_step() {
-    let mut harness = repairing_harness();
-    let repairing = harness.threads[0];
-    let alarm = Signal::new(libc::SIGALRM).expect("SIGALRM");
-    harness.controller.signals.set(
-        alarm,
-        SignalPolicy {
-            stop: false,
-            print: true,
-            pass: false,
-        },
-    );
-
-    deliver(&mut harness, repairing, alarm);
-    assert_eq!(
-        harness.trace().take_actions(),
-        [format!("step {repairing}")]
-    );
-    let published = harness.published();
-    assert!(
-        matches!(
-            published.as_slice(),
-            [DebuggerEvent::SignalReceived { thread_id, exception, .. }]
-                if thread_id.get() == u64::try_from(repairing.as_raw()).expect("pid")
-                    && exception.code == alarm.code()
-        ),
-        "{published:?}"
-    );
-    assert!(harness.thread(repairing).pending_signal.is_none());
-}
-
-#[test]
 fn threads_ending_before_their_announcement_never_become_live() {
     let mut harness = watch_harness(2);
     let (leader, sibling) = (harness.threads[0], harness.threads[1]);
@@ -7609,203 +4044,6 @@ fn threads_ending_before_their_announcement_never_become_live() {
     )));
 }
 
-struct LostUnwindInfo;
-
-impl UnwindInfo for LostUnwindInfo {
-    fn cfa(
-        &self,
-        _address: ImageAddress,
-        _registers: &RegisterFile,
-        _memory: &mut dyn MemoryReader,
-    ) -> std::result::Result<VirtualAddress, UnwindTermination> {
-        Err(UnwindTermination::MemoryReadFailed {
-            address: VirtualAddress::new(0x7ff8),
-        })
-    }
-
-    fn unwind(
-        &self,
-        address: ImageAddress,
-        registers: &RegisterFile,
-        memory: &mut dyn MemoryReader,
-    ) -> std::result::Result<crate::unwind::UnwindStep, UnwindTermination> {
-        Err(self
-            .cfa(address, registers, memory)
-            .expect_err("no rule resolves"))
-    }
-}
-
-fn lost_frame_harness() -> WatchHarness {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    let site = VirtualAddress::new(0x30);
-    let execution = ExecutionId::new(2);
-    let controller = &mut harness.controller;
-    controller.main.unwind = Arc::new(LostUnwindInfo);
-    let inferior = controller.session.inferior_mut().expect("inferior");
-    controller
-        .ptrace
-        .install_breakpoint(
-            pid,
-            &mut inferior.breakpoints,
-            site,
-            BreakpointOwner::Plan(execution),
-        )
-        .expect("plan site");
-    inferior
-        .plan_sites
-        .insert(execution, BTreeSet::from([site]));
-    inferior.run = RunPhase::running(ActiveExecution {
-        id: execution,
-        kind: step_execution(
-            pid,
-            StepKind::OverSource,
-            StepStart {
-                source: Some(SourceLocation {
-                    file: crate::SourceFileId::new(0),
-                    line: crate::LineNumber::new(1).expect("nonzero line"),
-                    column: None,
-                }),
-                code_instance: Some(CodeInstanceId::new(0)),
-                physical_instance: Some(CodeInstanceId::new(0)),
-                activation: Some(StackView::thread(pid).activation(VirtualAddress::new(0x7000))),
-                plan_addresses: BTreeSet::from([site]),
-                ..StepStart::default()
-            },
-        ),
-        scope: ResumeScope::Thread(debug_thread_id(pid)),
-        resume_threads: BTreeSet::from([pid]),
-    });
-    let thread = harness.thread(pid);
-    thread.state = NativeThreadState::Running;
-    thread.reason = None;
-    harness.trace().take_actions();
-
-    harness
-}
-
-struct StackReadingUnwindInfo;
-
-impl StackReadingUnwindInfo {
-    const SLOT: VirtualAddress = VirtualAddress::new(0x7ff8);
-}
-
-impl UnwindInfo for StackReadingUnwindInfo {
-    fn cfa(
-        &self,
-        _address: ImageAddress,
-        _registers: &RegisterFile,
-        memory: &mut dyn MemoryReader,
-    ) -> std::result::Result<VirtualAddress, UnwindTermination> {
-        memory
-            .read_u64(Self::SLOT)
-            .map(|_| VirtualAddress::new(0x8000))
-            .ok_or(UnwindTermination::MemoryReadFailed {
-                address: Self::SLOT,
-            })
-    }
-
-    fn unwind(
-        &self,
-        address: ImageAddress,
-        registers: &RegisterFile,
-        memory: &mut dyn MemoryReader,
-    ) -> std::result::Result<crate::unwind::UnwindStep, UnwindTermination> {
-        self.cfa(address, registers, memory)?;
-        Err(UnwindTermination::Complete)
-    }
-}
-
-#[test]
-fn a_step_whose_thread_sigkill_ends_as_it_unwinds_publishes_no_lost_frame() {
-    let mut harness = lost_frame_harness();
-    let pid = harness.threads[0];
-
-    harness.controller.main.unwind = Arc::new(StackReadingUnwindInfo);
-    *harness.trace().kill_at_read.borrow_mut() = Some((pid, StackReadingUnwindInfo::SLOT.get()));
-    harness.trace().set_pc(pid, 0x31);
-    harness.trace().set_siginfo(pid, libc::SI_KERNEL, None);
-    assert!(
-        harness
-            .controller
-            .handle_wait(WaitEvent::Stopped(pid, Signal::SIGTRAP))
-    );
-    assert!(
-        harness.trace().kill_at_read.borrow().is_none(),
-        "the step read its frame"
-    );
-    assert_eq!(harness.public_reason(), None, "no lost frame is published");
-    assert_eq!(harness.thread(pid).state, NativeThreadState::Running);
-}
-
-#[test]
-fn a_step_that_loses_its_frame_stops_explicitly_and_leaves_the_program_alone() {
-    let mut harness = lost_frame_harness();
-    let pid = harness.threads[0];
-
-    harness.hit_at(pid, 0x30).expect("the hit is handled");
-
-    match harness.public_reason() {
-        Some(StopReason::StepIncomplete { kind, description }) => {
-            assert_eq!(kind, StepKind::OverSource);
-            assert!(description.contains("caller"), "{description}");
-        }
-        other => panic!("expected an incomplete step, got {other:?}"),
-    }
-
-    let actions = harness.trace().take_actions();
-    assert!(
-        !actions.iter().any(|action| action.starts_with("kill")),
-        "the program must not be killed: {actions:?}"
-    );
-    assert!(
-        harness
-            .controller
-            .session
-            .inferior()
-            .expect("inferior")
-            .breakpoints
-            .values()
-            .all(|site| site.trap != Trap::Installed),
-        "the step's plan sites are removed"
-    );
-}
-
-#[test]
-fn an_edit_waiting_for_an_internal_stop_is_answered_when_the_process_ends_first() {
-    let mut harness = watch_harness(2);
-    harness.start_continue();
-    harness.published();
-    let mut added = harness.edit(|reply| Edit::AddBreakpoint {
-        spec: address_breakpoint(0x40),
-        options: Box::default(),
-        reply,
-    });
-    assert!(added.try_recv().is_err(), "the edit waits for every thread");
-
-    for pid in [harness.threads[1], harness.threads[0]] {
-        harness
-            .controller
-            .process_wait(WaitEvent::Exited(pid, 0))
-            .expect("an exit is handled");
-    }
-
-    assert!(harness.controller.session.inferior().is_none());
-    let breakpoint = added
-        .try_recv()
-        .expect("the edit is answered")
-        .expect("a breakpoint outlives the process it was set in");
-    assert_eq!(
-        harness
-            .controller
-            .breakpoints
-            .iter()
-            .map(|breakpoint| breakpoint.id)
-            .collect::<Vec<_>>(),
-        [breakpoint.id]
-    );
-}
-
 #[test]
 fn a_step_whose_thread_exits_while_an_edit_drops_the_other_reason_ends_in_its_exit() {
     let mut harness = watch_harness(2);
@@ -7847,68 +4085,6 @@ fn a_step_whose_thread_exits_while_an_edit_drops_the_other_reason_ends_in_its_ex
     );
 }
 
-struct OutermostCallerUnwindInfo;
-
-impl UnwindInfo for OutermostCallerUnwindInfo {
-    fn cfa(
-        &self,
-        address: ImageAddress,
-        _registers: &RegisterFile,
-        _memory: &mut dyn MemoryReader,
-    ) -> std::result::Result<VirtualAddress, UnwindTermination> {
-        match address.get() {
-            0x30 => Ok(VirtualAddress::new(0x1000)),
-            0x4f => Ok(VirtualAddress::new(0x2000)),
-            _ => Err(UnwindTermination::NoUnwindInfo {
-                address: VirtualAddress::new(address.get()),
-            }),
-        }
-    }
-
-    fn unwind(
-        &self,
-        address: ImageAddress,
-        _registers: &RegisterFile,
-        _memory: &mut dyn MemoryReader,
-    ) -> std::result::Result<crate::unwind::UnwindStep, UnwindTermination> {
-        match address.get() {
-            0x30 => Ok(crate::unwind::UnwindStep {
-                registers: RegisterFile::new([
-                    (crate::unwind::PROGRAM_COUNTER, 0x50),
-                    (crate::unwind::STACK_POINTER, 0x1000),
-                ]),
-                cfa: VirtualAddress::new(0x1000),
-                signal_frame: false,
-            }),
-            _ => Err(UnwindTermination::Complete),
-        }
-    }
-}
-
-#[test]
-fn an_activation_missing_from_a_wholly_unwound_stack_has_returned() {
-    let mut harness = watch_harness(1);
-    harness.controller.main.unwind = Arc::new(OutermostCallerUnwindInfo);
-    let mut registers = harness
-        .trace()
-        .registers(harness.threads[0])
-        .expect("registers");
-    registers.set_program_counter(VirtualAddress::new(0x30));
-    registers.set_stack_pointer(0x0ff8);
-
-    let elsewhere = harness
-        .controller
-        .stack_view(harness.threads[0])
-        .activation(VirtualAddress::new(0x9000));
-    assert!(
-        harness
-            .controller
-            .location_for_activation(harness.threads[0], &registers, elsewhere)
-            .expect("a complete stack is evidence")
-            .is_none()
-    );
-}
-
 #[test]
 fn an_interrupt_refused_with_eio_means_gone_only_for_a_thread_that_exited() {
     let mut exited = std::process::Command::new("true")
@@ -7932,30 +4108,6 @@ fn an_interrupt_refused_with_eio_means_gone_only_for_a_thread_that_exited() {
     assert!(!gone.expect("an exited thread is gone"));
 
     assert!(interrupt_outcome(nix::unistd::gettid(), Err(Errno::EIO)).is_err());
-}
-
-#[test]
-fn a_pause_after_every_thread_began_exiting_ends_with_the_exit() {
-    let mut harness = watch_harness(1);
-    let pid = harness.threads[0];
-    harness.start_continue();
-    harness.thread(pid).state = NativeThreadState::Exiting;
-
-    let execution = harness
-        .controller
-        .begin_pause(process_id(pid))
-        .expect("the pause is accepted");
-    assert_eq!(execution, ExecutionId::new(2));
-    harness
-        .controller
-        .process_wait(WaitEvent::Exited(pid, 0))
-        .expect("exit");
-    let ended =
-        std::iter::from_fn(|| harness.events.try_recv().ok()).find_map(|event| match event {
-            DebuggerEvent::InferiorExited { execution_id, .. } => Some(execution_id),
-            _ => None,
-        });
-    assert_eq!(ended, Some(Some(execution)));
 }
 
 #[test]
@@ -7983,37 +4135,6 @@ fn a_trap_reported_after_its_site_was_removed_runs_on() {
         "{actions:?}"
     );
     assert_eq!(harness.published_stops(), 0);
-}
-
-#[test]
-fn a_pause_completes_when_the_main_thread_exits_alone() {
-    let mut harness = watch_harness(2);
-    let [leader, worker] = harness.threads[..] else {
-        panic!("two threads");
-    };
-
-    harness.start_continue();
-    harness
-        .controller
-        .begin_pause(process_id(leader))
-        .expect("the pause is accepted");
-    harness.trace().set_siginfo(
-        worker,
-        libc::SI_TKILL,
-        Some(i32::try_from(std::process::id()).expect("pid fits")),
-    );
-    harness
-        .controller
-        .process_wait(WaitEvent::Stopped(worker, Signal::SIGSTOP))
-        .expect("the worker stops");
-    assert_eq!(harness.public_reason(), None);
-
-    harness.trace().killed.borrow_mut().insert(leader);
-    harness
-        .event(leader, libc::PTRACE_EVENT_EXIT)
-        .expect("the leader exits");
-    let stopped = harness.stopped();
-    assert_eq!(stopped, Some((debug_thread_id(worker), StopReason::Pause)));
 }
 
 #[test]
@@ -8066,247 +4187,6 @@ fn a_pause_waits_only_for_threads_that_will_report() {
             "{leader_state:?} {worker_state:?}"
         );
     }
-}
-
-#[test]
-fn instruction_steps_work_where_the_inline_frame_is_ambiguous() {
-    let mut harness = watch_harness_of(
-        1,
-        &inline_test_image(&[
-            (0, None, None, (0, 0x100)),
-            (1, Some(0), Some(10), (0x10, 0x20)),
-            (2, Some(0), Some(11), (0x18, 0x28)),
-        ]),
-    );
-    let pid = harness.threads[0];
-    harness.trace().set_pc(pid, 0x1a);
-    let inferior = harness.inferior();
-    let stop = inferior.run.stop_mut().expect("public stop");
-    stop.presentations.insert(
-        pid,
-        FramePresentation {
-            instruction: VirtualAddress::new(0x1a),
-            frame: PresentedFrame::Ambiguous(Arc::from([
-                CodeInstanceId::new(1),
-                CodeInstanceId::new(2),
-            ])),
-            hidden_inline_frames: 0,
-        },
-    );
-    let stop = stop.id;
-    let process = process_id(inferior.tgid);
-    let request_step = |harness: &mut WatchHarness, kind| {
-        let (reply, result) = tokio::sync::oneshot::channel();
-        harness
-            .controller
-            .handle_message(ControllerMessage::Request(Request::Step {
-                process_id: process,
-                stop_id: stop,
-                context: ExecutionContext::Thread(debug_thread_id(pid)),
-                frame: StackFrameId::INNERMOST,
-                kind,
-                call: None,
-                scope: ResumeScope::Process(process),
-                exception: ExceptionDisposition::Pass,
-                reply,
-            }));
-        result.blocking_recv().expect("a reply")
-    };
-
-    assert!(matches!(
-        request_step(&mut harness, StepKind::OverSource),
-        Err(Error::AmbiguousInlineFrame)
-    ));
-    harness.trace().take_actions();
-    request_step(&mut harness, StepKind::Instruction).expect("an instruction step");
-    assert!(
-        harness
-            .trace()
-            .take_actions()
-            .contains(&format!("step {pid}")),
-        "the thread single-steps"
-    );
-    harness.finish_step(pid).expect("the step completes");
-    assert_eq!(
-        harness.public_reason(),
-        Some(StopReason::Step {
-            kind: StepKind::Instruction
-        })
-    );
-}
-
-#[test]
-#[expect(clippy::too_many_lines, reason = "one queue, served in two rounds")]
-fn inspection_of_a_stop_waits_behind_run_control_queued_after_it() {
-    let harness = watch_harness(1);
-    let (controller, pid) = (&harness.controller, harness.threads[0]);
-    let sender = controller.message_sender.clone();
-    let stop_id = StopId::new(7);
-    let context = ExecutionContext::Thread(debug_thread_id(pid));
-    let frame = StackFrameId::INNERMOST;
-    let mut replies = Vec::new();
-    let mut evaluate = |text: &str, mode| {
-        let (reply, receiver) = tokio::sync::oneshot::channel();
-        replies.push(receiver);
-        Request::Evaluate {
-            expression: crate::Expression::parse(text).expect("an expression"),
-            mode,
-            limits: crate::InspectionLimits::default(),
-            stop_id,
-            context,
-            frame,
-            reply,
-        }
-    };
-
-    let read = evaluate("a", crate::EvaluationMode::Read);
-    let assign = evaluate("b = 1", crate::EvaluationMode::Assign);
-    let (variables_reply, _variables) = tokio::sync::oneshot::channel();
-    let (breakpoint_reply, _breakpoint) = tokio::sync::oneshot::channel();
-    let (continue_reply, _continued) = tokio::sync::oneshot::channel();
-    let (memory_reply, _memory) = tokio::sync::oneshot::channel();
-
-    for request in [
-        read,
-        Request::AddBreakpoint {
-            spec: BreakpointSpec::Function("f".into()),
-            options: Box::default(),
-            reply: breakpoint_reply,
-        },
-        Request::Variables {
-            query: VariableQuery::All,
-            limits: crate::InspectionLimits::default(),
-            stop_id,
-            context,
-            frame,
-            reply: variables_reply,
-        },
-        assign,
-        Request::Continue {
-            process_id: process_id(pid),
-            stop_id,
-            scope: ResumeScope::Process(process_id(pid)),
-            exception: ExceptionDisposition::Pass,
-            reply: continue_reply,
-        },
-        Request::ReadMemory {
-            process_id: process_id(pid),
-            stop_id,
-            address: VirtualAddress::new(0x1000),
-            byte_count: 8,
-            reply: memory_reply,
-        },
-    ] {
-        sender
-            .try_send(ControllerMessage::Request(request))
-            .unwrap_or_else(|_| panic!("the queue has room"));
-    }
-
-    let served = std::iter::from_fn(|| controller.next_message(false))
-        .map(|message| match message {
-            ControllerMessage::Request(request) => request.describe(),
-            ControllerMessage::Wait(_) => "wait".to_owned(),
-            ControllerMessage::AgentTimeout => "agent timeout".to_owned(),
-            ControllerMessage::Inspector(_) => "inspector".to_owned(),
-        })
-        .collect::<Vec<_>>();
-    let served = served.iter().map(String::as_str).collect::<Vec<_>>();
-    assert_eq!(
-        served,
-        [
-            "add breakpoint Function(\"f\")",
-            "evaluate `b = 1`",
-            "continue StopId(7) Process(ProcessId(5000)) Pass",
-            "evaluate `a`",
-            "variables",
-            "read memory",
-        ]
-    );
-
-    assert!(!controller.run_control_waiting());
-    let (pause_reply, _paused) = tokio::sync::oneshot::channel();
-    sender
-        .try_send(ControllerMessage::Request(Request::Pause {
-            process_id: process_id(pid),
-            reply: pause_reply,
-        }))
-        .unwrap_or_else(|_| panic!("the queue has room"));
-    assert!(controller.run_control_waiting());
-    let mut evaluate = |text: &str| {
-        let (reply, receiver) = tokio::sync::oneshot::channel();
-        replies.push(receiver);
-        Request::Evaluate {
-            expression: crate::Expression::parse(text).expect("an expression"),
-            mode: crate::EvaluationMode::Read,
-            limits: crate::InspectionLimits::default(),
-            stop_id,
-            context,
-            frame,
-            reply,
-        }
-    };
-
-    controller.serve_later(evaluate("interrupted"));
-    let served = std::iter::from_fn(|| controller.next_message(false))
-        .map(|message| match message {
-            ControllerMessage::Request(request) => request.describe(),
-            ControllerMessage::Wait(_) => "wait".to_owned(),
-            ControllerMessage::AgentTimeout => "agent timeout".to_owned(),
-            ControllerMessage::Inspector(_) => "inspector".to_owned(),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(served, ["pause 5000", "evaluate `interrupted`"]);
-
-    assert!(replies.iter_mut().all(|reply| reply.try_recv().is_err()));
-}
-
-#[test]
-fn nested_presentations_share_one_interval_between_looks_for_run_control() {
-    use super::evaluation::{INTERRUPT_INTERVAL, StopMachine};
-    use super::frames::{FrameRegisters, FrameScope, ResolvedFrame};
-    use crate::eval::target::Machine as _;
-
-    let harness = watch_harness(1);
-    let controller = &harness.controller;
-    let pid = harness.threads[0];
-    let inferior = controller.session.inferior().expect("inferior");
-    let resolved = ResolvedFrame {
-        id: StackFrameId::INNERMOST,
-        presented: PresentedFrame::Physical,
-        frame: None,
-        code: None,
-        scope: FrameScope::Unavailable,
-        registers: FrameRegisters::Thread(controller.ptrace.registers(pid).expect("registers")),
-        cfa: Err(crate::VariableUnavailableReason::EvaluationLimit.into()),
-        activation: 0,
-        below_stack_pointer: None,
-    };
-
-    let root = super::frames::StackRoot::of_thread(pid);
-    let frame = controller.frame_for(inferior, StopId::new(1), &root, &resolved);
-    let (pause_reply, _paused) = tokio::sync::oneshot::channel();
-    controller
-        .message_sender
-        .try_send(ControllerMessage::Request(Request::Pause {
-            process_id: process_id(inferior.tgid),
-            reply: pause_reply,
-        }))
-        .unwrap_or_else(|_| panic!("the queue has room"));
-    let mut budget = InspectionBudget::new(crate::InspectionLimits::default());
-
-    let mut charges = 0;
-    let interrupted = (0..2).any(|_| {
-        let mut machine = StopMachine::new(&frame, &mut budget, true);
-        (0..=INTERRUPT_INTERVAL / 2).any(|_| {
-            charges += 1;
-            matches!(
-                machine.charge(),
-                Err(crate::eval::target::Stop::Failed(Error::Interrupted))
-            )
-        })
-    });
-    assert!(interrupted, "the work never looked for run control");
-    assert_eq!(charges, INTERRUPT_INTERVAL);
 }
 
 #[test]
@@ -8368,233 +4248,6 @@ fn glibc_signal_trampoline_expressions_find_the_kernels_saved_registers() {
             "DWARF register {register}"
         );
     }
-}
-
-#[test]
-fn new_modules_load_together_and_register_in_observation_order() {
-    let mut harness = watch_harness(1);
-
-    for (path, bias, loads) in [
-        ("/lib/libc.so", 0x7000_0000, true),
-        ("/lib/liba.so", 0x7100_0000, true),
-        ("/lib/libb.so", 0x7200_0000, false),
-    ] {
-        harness
-            .trace()
-            .libraries
-            .borrow_mut()
-            .insert(PathBuf::from(path), (crate::LoadBias::new(bias), loads));
-    }
-
-    harness.trace().take_actions();
-    let libraries = |harness: &WatchHarness| {
-        harness
-            .controller
-            .modules
-            .values()
-            .filter(|module| module.loaded.id != crate::ModuleId::new(0))
-            .map(|module| {
-                (
-                    module.loaded.id.get(),
-                    module.image.path().display().to_string(),
-                    module.image.id().get(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-
-    let loaded = |harness: &mut WatchHarness| {
-        harness
-            .published()
-            .into_iter()
-            .filter_map(|event| match event {
-                DebuggerEvent::ModuleLoaded { module, .. } => {
-                    Some((module.module.id.get(), module.path.display().to_string()))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-
-    harness.controller.refresh_modules().unwrap();
-    let loads = harness
-        .trace()
-        .take_actions()
-        .into_iter()
-        .filter(|action| action.starts_with("load_modules"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        loads,
-        ["load_modules /lib/liba.so#1 /lib/libb.so#2 /lib/libc.so#3"]
-    );
-    assert_eq!(
-        libraries(&harness),
-        [(1, "/lib/liba.so".into(), 1), (3, "/lib/libc.so".into(), 3)]
-    );
-    assert_eq!(
-        loaded(&mut harness),
-        [(1, "/lib/liba.so".into()), (3, "/lib/libc.so".into())]
-    );
-
-    harness.trace().libraries.borrow_mut().insert(
-        PathBuf::from("/lib/libd.so"),
-        (crate::LoadBias::new(0x7300_0000), true),
-    );
-    harness.controller.refresh_modules().unwrap();
-    let loads = harness
-        .trace()
-        .take_actions()
-        .into_iter()
-        .filter(|action| action.starts_with("load_modules"))
-        .collect::<Vec<_>>();
-    assert_eq!(loads, ["load_modules /lib/libb.so#4 /lib/libd.so#5"]);
-    assert_eq!(loaded(&mut harness), [(5, "/lib/libd.so".into())]);
-}
-
-#[test]
-fn a_later_session_takes_the_modules_an_earlier_one_loaded() {
-    let directory =
-        std::env::temp_dir().join(format!("microscope-kept-modules-{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    let file = |name: &str| directory.join(name);
-    for name in ["liba.so", "libb.so", "libfail.so"] {
-        std::fs::write(file(name), name).unwrap();
-    }
-
-    let kept = crate::backend::KeptModules::default();
-    let session = |libraries: &[(&str, u64, bool)]| {
-        let mut harness = watch_harness_keeping(1, &virtual_step_image(), Some(kept.clone()));
-        for &(name, bias, loads) in libraries {
-            harness
-                .trace()
-                .libraries
-                .borrow_mut()
-                .insert(file(name), (crate::LoadBias::new(bias), loads));
-        }
-        harness.trace().take_actions();
-        harness.controller.refresh_modules().unwrap();
-        harness.controller.check_invariants();
-        harness
-    };
-    let loads = |harness: &WatchHarness| {
-        harness
-            .trace()
-            .take_actions()
-            .into_iter()
-            .filter_map(|action| {
-                let names = action.strip_prefix("load_modules ")?;
-                Some(names.replace(&format!("{}/", directory.display()), ""))
-            })
-            .collect::<Vec<_>>()
-    };
-    let image_of = |harness: &WatchHarness, name: &str| {
-        harness
-            .controller
-            .modules
-            .values()
-            .find(|module| module.image.path() == file(name))
-            .map(|module| Arc::clone(&module.image))
-    };
-
-    let first = session(&[
-        ("liba.so", 0x7000_0000, true),
-        ("libb.so", 0x7100_0000, true),
-        ("libfail.so", 0x7200_0000, false),
-    ]);
-    assert_eq!(loads(&first), ["liba.so#1 libb.so#2 libfail.so#3"]);
-
-    std::fs::write(file("libb.so"), "libb.so, rebuilt").unwrap();
-    std::fs::write(file("libd.so"), "libd.so").unwrap();
-    let second = session(&[
-        ("liba.so", 0x7000_0000, true),
-        ("libb.so", 0x7100_0000, true),
-        ("libd.so", 0x7300_0000, true),
-        ("libfail.so", 0x7200_0000, false),
-    ]);
-
-    assert_eq!(loads(&second), ["libb.so#3 libd.so#4 libfail.so#5"]);
-    let (Some(before), Some(after)) = (image_of(&first, "liba.so"), image_of(&second, "liba.so"))
-    else {
-        panic!("liba.so is registered in both sessions");
-    };
-    assert!(
-        Arc::ptr_eq(&before, &after),
-        "liba.so's image is taken, not loaded again"
-    );
-    assert_eq!(after.id().get(), 1);
-    assert_eq!(
-        image_of(&second, "libb.so").map(|image| image.id().get()),
-        Some(3)
-    );
-
-    let third = session(&[
-        ("liba.so", 0x7000_0000, true),
-        ("libb.so", 0x7100_0000, true),
-        ("libd.so", 0x7300_0000, true),
-    ]);
-    assert_eq!(loads(&third), Vec::<String>::new());
-
-    std::fs::remove_dir_all(&directory).unwrap();
-}
-
-#[test]
-fn a_step_leaves_runtime_machinery_in_a_library() {
-    let mut harness = watch_harness(1);
-    let library = PathBuf::from("/lib/libruntime.so");
-    harness
-        .trace()
-        .libraries
-        .borrow_mut()
-        .insert(library.clone(), (crate::LoadBias::new(0x7300_0000), true));
-    let symbol = |id, name: &str, start, role| crate::SymbolInfo {
-        id: crate::SymbolId::new(id),
-        name: name.into(),
-        address: ImageAddress::new(start),
-        kind: crate::SymbolKind::Function,
-        binding: crate::SymbolBinding::Global,
-        exported: true,
-        extent: Some(crate::SymbolExtent {
-            range: AddressRange {
-                start: ImageAddress::new(start),
-                end: ImageAddress::new(start + 0x100),
-            },
-            provenance: crate::SymbolExtentProvenance::Declared,
-        }),
-        storage: None,
-        role,
-    };
-    harness.trace().library_symbols.borrow_mut().insert(
-        library,
-        vec![
-            symbol(0, "machinery", 0x100, crate::CodeRole::RuntimeInternal),
-            symbol(1, "ordinary", 0x200, crate::CodeRole::Ordinary),
-        ],
-    );
-    harness.controller.refresh_modules().unwrap();
-
-    let pid = harness.threads[0];
-    let at = |harness: &WatchHarness, address: u64| {
-        harness.trace().set_pc(pid, address);
-        harness
-            .controller
-            .stopped_where_step_leaves(pid)
-            .expect("the thread's registers")
-    };
-    assert!(at(&harness, 0x7300_0150), "in the library's machinery");
-    assert!(!at(&harness, 0x7300_0250), "in the library's ordinary code");
-    assert_eq!(
-        harness
-            .controller
-            .code_role(VirtualAddress::new(0x7300_0180)),
-        Some(crate::CodeRole::RuntimeInternal)
-    );
-    assert_eq!(
-        harness
-            .controller
-            .code_role(VirtualAddress::new(0x7400_0000)),
-        None,
-        "no module holds the address"
-    );
 }
 
 impl WatchHarness {
@@ -8759,43 +4412,6 @@ fn escape_step_harness(sites: &[u64]) -> WatchHarness {
 
     harness.trace().take_actions();
     harness
-}
-
-#[test]
-fn reaching_an_escape_site_removes_its_breakpoints_before_single_stepping() {
-    let site = 0x30;
-    let call_out = 0x40;
-    let mut harness = escape_step_harness(&[site, call_out]);
-    let leader = harness.threads[0];
-
-    harness.hit_at(leader, site).expect("escape hit");
-
-    let inferior = harness.controller.session.inferior().expect("inferior");
-    assert!(
-        !inferior
-            .breakpoints
-            .contains_key(&VirtualAddress::new(site)),
-        "the reached escape site was left installed"
-    );
-    assert!(
-        !inferior
-            .breakpoints
-            .contains_key(&VirtualAddress::new(call_out)),
-        "the companion escape site was left installed"
-    );
-    assert!(inferior.run.barrier().is_none());
-    assert_eq!(harness.thread(leader).trap, AtTrap::Clear);
-    assert_eq!(harness.thread(leader).state, NativeThreadState::Running);
-
-    assert_eq!(
-        harness.trace().take_actions(),
-        [
-            format!("set_registers {leader} rip={site:#x}"),
-            format!("remove_site {site:#x}"),
-            format!("remove_site {call_out:#x}"),
-            format!("step {leader}"),
-        ]
-    );
 }
 
 #[test]

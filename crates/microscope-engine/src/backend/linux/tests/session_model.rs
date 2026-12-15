@@ -1,10 +1,63 @@
 use proptest::prelude::*;
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
+use tokio::sync::oneshot;
 
-use super::lifecycle::{
-    ATTACHED, CHILD, LAUNCHED, Reader, attach, idle, kill, launch, reader, send, shutdown,
-};
 use super::*;
+
+const ATTACHED: Pid = Pid::from_raw(4000);
+const LAUNCHED: Pid = Pid::from_raw(7000);
+const CHILD: Pid = Pid::from_raw(6000);
+
+fn launch(harness: &mut WatchHarness) -> (bool, Reader) {
+    let (reply, receiver) = oneshot::channel();
+    let running = send(
+        harness,
+        Request::Launch {
+            options: Box::default(),
+            reply,
+        },
+    );
+    (running, reader(receiver))
+}
+
+fn attach(harness: &mut WatchHarness) -> (bool, Reader) {
+    let (reply, receiver) = oneshot::channel();
+    harness.trace().listed_threads.replace(vec![ATTACHED]);
+    let running = send(
+        harness,
+        Request::Attach {
+            process_id: process_id(ATTACHED),
+            observe: false,
+            reply,
+        },
+    );
+    (running, reader(receiver))
+}
+
+fn kill(harness: &mut WatchHarness) -> (bool, Reader) {
+    let (reply, receiver) = oneshot::channel();
+    let running = send(harness, Request::Kill { reply });
+    (running, reader(receiver))
+}
+
+fn shutdown(harness: &mut WatchHarness) -> (bool, Reader) {
+    let (reply, receiver) = oneshot::channel();
+    let running = send(harness, Request::Shutdown { reply });
+    (running, reader(receiver))
+}
+
+fn idle() -> WatchHarness {
+    let mut harness = watch_harness(1);
+    let pid = harness.threads[0];
+    let (_, mut killed) = kill(&mut harness);
+    harness
+        .controller
+        .handle_wait(WaitEvent::Signaled(pid, Signal::SIGKILL, false));
+    assert_eq!(killed(), "ok", "the setup's kill");
+    harness.trace().take_actions();
+    harness.published();
+    harness
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -641,8 +694,8 @@ mod multi_thread {
     use proptest::prelude::*;
     use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state_machine};
 
-    use super::super::lifecycle::{kill, reader, send};
     use super::super::*;
+    use super::kill;
     use crate::{ThreadId, ThreadState};
 
     const WORKER: Pid = Pid::from_raw(5001);
