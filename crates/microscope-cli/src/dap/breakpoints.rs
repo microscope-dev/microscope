@@ -540,6 +540,7 @@ mod tests {
         apply(&mut breakpoints, &file, vec![line(4)]);
         let core = |id: u64| microscope_engine::Breakpoint {
             pending_locations: std::sync::Arc::from([]),
+            pending_reason: None,
             id: BreakpointId::new(id),
             spec: microscope_engine::BreakpointSpec::Function("f".to_owned()),
             locations: std::sync::Arc::from([]),
@@ -600,6 +601,7 @@ mod tests {
                 .keys()
                 .map(|&id| microscope_engine::Breakpoint {
                     pending_locations: std::sync::Arc::from([]),
+                    pending_reason: None,
                     id,
                     spec: microscope_engine::BreakpointSpec::Function("f".to_owned()),
                     locations: std::sync::Arc::from([]),

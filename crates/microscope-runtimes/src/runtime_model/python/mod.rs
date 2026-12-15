@@ -811,6 +811,21 @@ impl RuntimeModel for PythonRuntime {
         Some(Ok(vec![place]))
     }
 
+    fn breakpoint_problem(&self, spec: &crate::BreakpointSpec) -> Option<Arc<str>> {
+        let is_python = match spec {
+            crate::BreakpointSpec::Source { path, .. } => {
+                path.extension().is_some_and(|extension| extension == "py")
+            }
+            crate::BreakpointSpec::Function(name) => name
+                .strip_prefix("py:")
+                .is_some_and(|rest| !rest.starts_with(':')),
+            _ => false,
+        };
+        is_python
+            .then(|| self.reading.as_ref().err().cloned())
+            .flatten()
+    }
+
     fn internal_hooks(&self) -> &[super::HookPlace] {
         &[super::HookPlace::Companion(hook::SYMBOL)]
     }

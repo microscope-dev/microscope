@@ -1313,3 +1313,57 @@ fn exited_process_samples_resolve_from_cached_proven_code_objects() {
     assert_eq!(end, None);
     assert_eq!(found(&post_exit), found(&live));
 }
+
+#[test]
+fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
+    use crate::runtime_model::RuntimeModel;
+
+    let reason: Arc<str> =
+        "the Python frames cannot be read: CPython 3.16.0 is not supported".into();
+    let model = super::PythonRuntime {
+        free_threaded: false,
+        entries: Vec::new(),
+        evaluation: Vec::new(),
+        version: crate::image::python::PyVersion(0x0310_00f0),
+        reading: Err(Arc::clone(&reason)),
+    };
+
+    let py_line = crate::BreakpointSpec::Source {
+        path: "app.py".into(),
+        line: crate::LineNumber::new(10).expect("line"),
+    };
+    let c_line = crate::BreakpointSpec::Source {
+        path: "app.c".into(),
+        line: crate::LineNumber::new(10).expect("line"),
+    };
+    assert_eq!(model.breakpoint_problem(&py_line).as_ref(), Some(&reason));
+    assert_eq!(model.breakpoint_problem(&c_line), None);
+    assert_eq!(
+        model
+            .breakpoint_problem(&crate::BreakpointSpec::Function("py:work".to_owned()))
+            .as_ref(),
+        Some(&reason)
+    );
+
+    let process = Process::new(layout());
+    let bootstrapped_unreadable = super::PythonRuntime {
+        version: crate::image::python::PyVersion(0x030c_00b3),
+        reading: Err(Arc::clone(&reason)),
+        ..model
+    };
+    let refused = crate::runtime_model::RuntimeAgent::eligible_thread(
+        &bootstrapped_unreadable,
+        &process.memory,
+        None,
+        &crate::runtime_model::Arming {
+            breakpoints: &[],
+            step: None,
+            assignment: None,
+            exceptions: crate::ExceptionStops::default(),
+        },
+    );
+    assert!(
+        matches!(refused, Err(crate::runtime_model::AgentFailure::Unavailable(ref text)) if text == &reason),
+        "{refused:?}"
+    );
+}

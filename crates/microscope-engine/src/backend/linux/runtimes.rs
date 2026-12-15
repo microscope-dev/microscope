@@ -318,7 +318,7 @@ impl<P: InspectionOps> Controller<P> {
         })
     }
 
-    fn bind_runtimes(
+    pub(super) fn bind_runtimes(
         &self,
         image: &Arc<ModuleImage>,
     ) -> Vec<std::result::Result<Arc<dyn RuntimeModel>, runtime_model::Unbound>> {

@@ -179,7 +179,36 @@ impl<P: InspectionOps> Controller<P> {
         if shown.pending_locations.as_ref() != pending.as_slice() {
             shown.pending_locations = pending.into();
         }
+        shown.pending_reason = if breakpoint.enabled
+            && breakpoint.locations.is_empty()
+            && shown.pending_locations.is_empty()
+        {
+            self.pending_runtime_reason(&breakpoint.spec)
+        } else {
+            None
+        };
         shown
+    }
+
+    fn pending_runtime_reason(&self, spec: &BreakpointSpec) -> Option<Arc<str>> {
+        let images: Vec<Arc<crate::ModuleImage>> = self.session.inferior().map_or_else(
+            || vec![Arc::clone(&self.main.image)],
+            |inferior| {
+                self.loaded_images(inferior)
+                    .map(|(_, image)| Arc::clone(image))
+                    .collect()
+            },
+        );
+        for image in &images {
+            for runtime in self.bind_runtimes(image) {
+                if let Ok(model) = runtime
+                    && let Some(reason) = model.breakpoint_problem(spec)
+                {
+                    return Some(reason);
+                }
+            }
+        }
+        None
     }
 
     pub fn breakpoint_snapshot(&self) -> Arc<[Breakpoint]> {
@@ -293,6 +322,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             spec,
             locations,
             pending_locations: Arc::from([]),
+            pending_reason: None,
             hit_condition: None,
             condition: None,
             log_message: None,
@@ -480,6 +510,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let mut breakpoint = breakpoint;
         breakpoint.pending_locations = Arc::from([]);
+        breakpoint.pending_reason = None;
         Ok(breakpoint)
     }
 
@@ -631,6 +662,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .into_iter()
             .map(|mut breakpoint| {
                 breakpoint.pending_locations = Arc::from([]);
+                breakpoint.pending_reason = None;
                 breakpoint
             })
             .collect();

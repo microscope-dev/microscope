@@ -133,9 +133,11 @@ except Exception:
     pass
 
 
-del _sys.modules['sitecustomize']
+_microscope_self = _sys.modules.pop('sitecustomize', None)
 try:
     import sitecustomize  # noqa: E402, F401
 except ImportError as _error:
+    if _microscope_self is not None:
+        _sys.modules.setdefault('sitecustomize', _microscope_self)
     if _error.name != 'sitecustomize':
         raise

@@ -349,6 +349,7 @@ impl RuntimeAgent for PythonRuntime {
         if let Some(reason) = self.agent_refused() {
             return Err(AgentFailure::Refused(reason.into()));
         }
+        self.reading()?;
         if self.bootstrapped() {
             if arming.step.is_some_and(|step| step.returning) {
                 return Err(AgentFailure::Refused(

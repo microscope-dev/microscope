@@ -886,6 +886,11 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
         None
     }
 
+    fn breakpoint_problem(&self, spec: &crate::BreakpointSpec) -> Option<Arc<str>> {
+        let _ = spec;
+        None
+    }
+
     fn arm(
         &self,
         stop: &dyn RuntimeStop,

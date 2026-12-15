@@ -3551,6 +3551,7 @@ mod tests {
                 location,
                 reason: "the runtime's tool IDs are occupied".into(),
             }]),
+            pending_reason: None,
             hit_condition: None,
             condition: None,
             log_message: None,
@@ -3564,6 +3565,21 @@ mod tests {
         assert!(!shown.contains("until a module"), "{shown}");
         let table = super::breakpoints(&[(&breakpoint, Vec::new())], renderer);
         assert!(table.contains("tool IDs are occupied"), "{table}");
+
+        let reason_only = microscope_engine::Breakpoint {
+            locations: Arc::from([]),
+            pending_locations: Arc::from([]),
+            pending_reason: Some(
+                "the Python frames cannot be read: CPython 3.16.0 is not supported".into(),
+            ),
+            ..breakpoint.clone()
+        };
+        let shown_reason = super::breakpoint(&reason_only, &[], renderer);
+        assert!(
+            shown_reason.contains("CPython 3.16.0 is not supported"),
+            "{shown_reason}"
+        );
+        assert!(!shown_reason.contains("until a module"), "{shown_reason}");
 
         let location = BreakpointLocation::Virtual(VirtualAddress::new(0x1234));
         let native = microscope_engine::ResolvedBreakpointLocation {

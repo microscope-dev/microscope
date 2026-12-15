@@ -4,7 +4,10 @@ use microscope_engine::Breakpoint;
 
 pub fn pending_message(breakpoint: &Breakpoint) -> Option<String> {
     if breakpoint.pending_locations.is_empty() {
-        return None;
+        return breakpoint
+            .pending_reason
+            .as_deref()
+            .map(|reason| format!("pending: {reason}"));
     }
     let reasons = breakpoint
         .pending_locations

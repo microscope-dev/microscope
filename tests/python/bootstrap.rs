@@ -5,6 +5,41 @@ use crate::support::python;
 
 const FIXTURE: &str = "bootstrap.py";
 
+#[test]
+fn launch_sitecustomize_does_not_fail_when_interpreter_has_no_own_sitecustomize() {
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-sitecustomize-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    std::fs::write(
+        dir.join("sitecustomize.py"),
+        include_str!("../../crates/microscope-runtimes/src/runtime_model/python/launch.py"),
+    )
+    .expect("write sitecustomize");
+
+    // standalone-3.14 has no distro sitecustomize.py, matching uv's builds.
+    let python = python::interpreter("standalone-3.14");
+    let output = std::process::Command::new(&python)
+        .env("PYTHONPATH", &dir)
+        .args(["-c", "import sys; print(sys.version_info[:2])"])
+        .output()
+        .expect("run standalone python");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        output.status.success(),
+        "status={:?} stderr={}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains("KeyError") && !stderr.contains("Error in sitecustomize"),
+        "unexpected sitecustomize error on stderr: {stderr}"
+    );
+}
+
 #[tokio::test]
 async fn a_launch_bootstrap_is_invisible_and_takes_breakpoints_as_the_program_runs() {
     for interpreter in ["3.12", "3.13"] {

@@ -1805,6 +1805,7 @@ fn stale_status_is_never_consulted_outside_debug_exceptions() {
     );
     harness.controller.breakpoints.push(Breakpoint {
         pending_locations: Arc::from([]),
+        pending_reason: None,
         id: BreakpointId::new(1),
         spec: BreakpointSpec::Address(VirtualAddress::new(0x40)),
         locations: Arc::from([]),
@@ -2022,6 +2023,7 @@ fn detaching_a_process_killed_from_outside_succeeds() {
 fn two_location_breakpoint() -> Breakpoint {
     Breakpoint {
         pending_locations: Arc::from([]),
+        pending_reason: None,
         id: BreakpointId::new(1),
         spec: BreakpointSpec::Address(VirtualAddress::new(HIT_SITE)),
         locations: Arc::from([HIT_SITE, HIT_SITE + 0x10].map(|address| {
@@ -2834,6 +2836,7 @@ fn hit_harness(thread_count: i32, hit_condition: &str) -> WatchHarness {
     let mut harness = watch_harness(thread_count);
     harness.controller.breakpoints.push(Breakpoint {
         pending_locations: Arc::from([]),
+        pending_reason: None,
         id: BreakpointId::new(1),
         spec: BreakpointSpec::Address(VirtualAddress::new(HIT_SITE)),
         locations: Arc::from([ResolvedBreakpointLocation {

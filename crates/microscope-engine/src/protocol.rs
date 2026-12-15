@@ -331,6 +331,8 @@ pub struct Breakpoint {
 
     pub pending_locations: Arc<[PendingBreakpointLocation]>,
 
+    pub pending_reason: Option<Arc<str>>,
+
     pub hit_condition: Option<HitCondition>,
 
     pub condition: Option<crate::Condition>,

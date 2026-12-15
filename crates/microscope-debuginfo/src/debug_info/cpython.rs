@@ -240,6 +240,8 @@ fn describe(
 
         let layout = if version.minor() >= 13 {
             Err(format!("CPython {version} has no offsets table in its .PyRuntime section").into())
+        } else if version.major() == 3 && version.minor() == 12 && version.is_final() {
+            generated_minor(version, false)
         } else {
             generated_exactly(version, false)
         };
@@ -404,6 +406,27 @@ fn from_table(
         layout.set_field(field, offset);
     }
 
+    Ok(layout)
+}
+
+/// Matches a final CPython 3.12 release (which predates `_Py_DebugOffsets`)
+/// against the checked 3.12 generated layout, preferring an exact patch match.
+fn generated_minor(version: PyVersion, free_threaded: bool) -> Result<PythonLayout, Arc<str>> {
+    if let Ok(exact) = generated_exactly(version, free_threaded) {
+        return Ok(exact);
+    }
+
+    let mut matching = layouts::GENERATED.iter().filter(|generated| {
+        PyVersion(generated.version).minor() == version.minor()
+            && generated.free_threaded == free_threaded
+    });
+    let Some(first) = matching.next() else {
+        return generated_exactly(version, free_threaded);
+    };
+    let layout = first.layout();
+    if matching.any(|other| other.layout() != layout) {
+        return generated_exactly(version, free_threaded);
+    }
     Ok(layout)
 }
 
@@ -746,7 +769,7 @@ mod tests {
             Ok(_) => panic!("{symbol:x?} was read"),
         };
 
-        assert!(refused(None, Some(0x030c_01f0)).contains("CPython 3.12.1 is not a release"));
+        assert!(refused(None, Some(0x030c_00b3)).contains("CPython 3.12.0b3 is not a release"));
         assert!(refused(None, Some(0x030b_04f0)).contains("3.11.4 is not supported"));
         assert!(refused(None, Some(0x020c_0df0)).contains("2.12.13 is not supported"));
         assert!(refused(None, Some(0x030d_02f0)).contains("has no offsets table"));
@@ -785,11 +808,13 @@ mod tests {
 
     #[test]
     fn a_checked_312_release_is_read_by_its_generated_layout() {
-        let (version, flags, layout) = describe(Some(&[1, 0, 0, 0]), Some(V3_12_13));
-        assert_eq!(version.to_string(), "3.12.13");
-        assert_eq!(flags, GENERATED_TABLE);
-        let layout = validated(version, false, layout.expect("a layout")).expect("valid");
-        assert!(layout.has(Field::CframeCurrentFrame));
+        for (raw, expected) in [(V3_12_13, "3.12.13"), (0x030c_0ef0, "3.12.14")] {
+            let (version, flags, layout) = describe(Some(&[1, 0, 0, 0]), Some(raw));
+            assert_eq!(version.to_string(), expected);
+            assert_eq!(flags, GENERATED_TABLE);
+            let layout = validated(version, false, layout.expect("a layout")).expect("valid");
+            assert!(layout.has(Field::CframeCurrentFrame));
+        }
     }
 
     #[test]

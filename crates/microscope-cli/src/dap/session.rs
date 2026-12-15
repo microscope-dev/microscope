@@ -3380,6 +3380,7 @@ mod tests {
                 location,
                 reason: "waiting for a runtime acknowledgement".into(),
             }]),
+            pending_reason: None,
             hit_condition: None,
             condition: None,
             log_message: None,
