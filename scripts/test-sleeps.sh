@@ -34,7 +34,7 @@ deadline web/e2e/support.ts                           const timer = setTimeout((
 deadline editors/vscode/test/uat.js                   timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT);
 poll     editors/vscode/test/uat.js                   const poll = () => (predicate() ? resolve() : setTimeout(poll, 20));
 workload tests/fixtures/telemetry/combined_load.py    time.sleep(max(0, deadline - time.monotonic()))
-workload sdk/rust-probes/src/probes/tests.rs          std::thread::sleep(std::time::Duration::from_millis(1200));
+workload sdk/rust-probes/src/probes/tests.rs          std::thread::sleep(std::time::Duration::from_millis(5));
 poll     crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_millis(25));
 workload crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_millis(200));
 workload crates/microscope-agent/src/recorder/tests.rs   thread::sleep(Duration::from_millis(400));

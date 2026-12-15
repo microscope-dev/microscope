@@ -4,7 +4,7 @@ mod allocator {
     use std::alloc::{GlobalAlloc, Layout};
     use std::sync::atomic::{AtomicPtr, Ordering};
 
-    use microscope::timings::alloc::{
+    use microscope_core::timings::alloc::{
         Allocated, Counting, PEAK_GRANULARITY, start_totals, stop_totals, thread_counts, totals,
     };
 
@@ -270,7 +270,7 @@ mod ring {
     use std::ptr::NonNull;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use microscope::unsafe_parts::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
+    use microscope_core::ring::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
 
     struct Kernel {
         base: NonNull<u8>,

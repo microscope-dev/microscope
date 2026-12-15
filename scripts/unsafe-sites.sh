@@ -10,7 +10,9 @@ allowed=(
   crates/microscope-engine/src/backend/linux/sys.rs                # pre_exec, raw ptrace requests, tgkill
   crates/microscope-engine/src/backend/linux/perf/sys.rs           # perf_event_open, its ioctls and mapping
   crates/microscope-engine/src/backend/linux/syscalls/ptrace.rs    # the SIGURG handler
+  crates/microscope-core/src/ring.rs                               # perf ring shared memory
   crates/microscope-core/src/timings/alloc.rs                      # the counting allocator
+  crates/microscope-core/tests/miri.rs                             # the tests of the files above
   crates/microscope-cli/src/cli/syscalls.rs   # localtime_r
   crates/microscope-cli/src/cli/config.rs     # remove_var before any thread starts
   crates/microscope-cli/src/lib.rs            # the same, and mimalloc option before threads start
@@ -18,7 +20,6 @@ allowed=(
   src/bin/microscope-tools.rs             # mimalloc's option before any thread starts
   crates/microscope-data/src/image/backing.rs  # mapping image cache entries
   crates/microscope-wasm/src/exports.rs   # #[no_mangle] wasm exports; no unsafe operations
-  tests/miri.rs                           # the tests of the files above
   tests/support/memory_cap.rs             # the tests' capped allocator
   tests/support/mod.rs                    # tgkill
 )

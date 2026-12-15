@@ -1,9 +1,10 @@
 #![allow(unsafe_code, reason = "perf events are system calls and shared memory")]
 
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use nix::libc;
+
+pub use microscope_core::ring::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -489,12 +490,10 @@ impl Ring {
 
         Ok(Self {
             fd,
-            memory: std::sync::Mutex::new(RingMemory {
-                base,
-                data: page,
-                size: pages * page,
-                owner: Owner::Mapping { length },
-                untrusted: 0,
+            // SAFETY: `base` came from `mmap` of `fd` with `length = (pages + 1) * page`,
+            // `pages * page` is a power of two, and `RingMemory` owns unmapping it.
+            memory: std::sync::Mutex::new(unsafe {
+                RingMemory::from_mapping(base, page, pages * page, length)
             }),
         })
     }
@@ -508,7 +507,7 @@ impl Ring {
         self.memory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .size
+            .size()
     }
 
     pub fn drain(&self, out: &mut Vec<u8>) -> usize {
@@ -531,136 +530,6 @@ impl Ring {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .untrusted()
-    }
-}
-
-#[derive(Debug)]
-pub struct RingMemory {
-    base: std::ptr::NonNull<u8>,
-
-    data: usize,
-    size: usize,
-    owner: Owner,
-
-    untrusted: u64,
-}
-
-#[derive(Debug)]
-enum Owner {
-    Mapping { length: usize },
-
-    Heap(std::ptr::NonNull<[AtomicU64]>),
-}
-
-#[expect(
-    clippy::non_send_fields_in_send_ty,
-    reason = "the owner's pointer is the ring's own memory, as `base` is"
-)]
-// SAFETY: the memory belongs to the ring alone, and every access to it
-// from this side goes through `&mut self`.
-unsafe impl Send for RingMemory {}
-
-pub const DATA_HEAD: usize = 1024;
-
-pub const DATA_TAIL: usize = 1032;
-
-pub const HEAP_DATA: usize = DATA_TAIL + 8;
-
-impl RingMemory {
-    #[doc(hidden)]
-    #[must_use]
-    pub fn heap(size: usize) -> (Self, std::ptr::NonNull<u8>) {
-        assert!(size.is_power_of_two(), "a ring holds a power of two");
-        let words = (HEAP_DATA + size).div_ceil(8);
-        let block: Box<[AtomicU64]> = (0..words).map(|_| AtomicU64::new(0)).collect();
-        let block = std::ptr::NonNull::from(Box::leak(block));
-        let base = block.cast::<u8>();
-        let memory = Self {
-            base,
-            data: HEAP_DATA,
-            size,
-            owner: Owner::Heap(block),
-            untrusted: 0,
-        };
-
-        (memory, base)
-    }
-
-    #[expect(
-        clippy::cast_ptr_alignment,
-        reason = "the metadata is page or word aligned, and its words at multiples of eight"
-    )]
-    const fn word(&self, offset: usize) -> &AtomicU64 {
-        // SAFETY: the metadata is the ring's for its life, the word is
-        // aligned, and the kernel accesses it atomically too.
-        unsafe { AtomicU64::from_ptr(self.base.as_ptr().add(offset).cast::<u64>()) }
-    }
-
-    #[cfg(test)]
-    fn unread(&self) -> u64 {
-        let head = self.word(DATA_HEAD).load(Ordering::Acquire);
-        head.wrapping_sub(self.word(DATA_TAIL).load(Ordering::Relaxed))
-    }
-
-    pub fn drain(&mut self, out: &mut Vec<u8>) -> usize {
-        let head = self.word(DATA_HEAD).load(Ordering::Acquire);
-        let tail = self.word(DATA_TAIL).load(Ordering::Relaxed);
-        let size = self.size;
-        let available = usize::try_from(head.wrapping_sub(tail)).unwrap_or(usize::MAX);
-        if available == 0 {
-            return 0;
-        }
-
-        if available > size {
-            // The kernel lapped `data_tail` or reported an impossible span; discard rather than
-            // reading torn bytes and advance `data_tail` to resync.
-            self.untrusted += 1;
-            self.word(DATA_TAIL).store(head, Ordering::Release);
-            return 0;
-        }
-
-        let Ok(start) = usize::try_from(tail % size as u64) else {
-            return 0;
-        };
-
-        let first = available.min(size - start);
-        out.reserve(available);
-
-        // SAFETY: [tail, head) lies inside the data, which the kernel does
-        // not write until the tail passes it; the destination has the
-        // capacity just reserved, and the two never overlap.
-        unsafe {
-            let data = self.base.as_ptr().add(self.data);
-            let destination = out.as_mut_ptr().add(out.len());
-            std::ptr::copy_nonoverlapping(data.add(start), destination, first);
-            std::ptr::copy_nonoverlapping(data, destination.add(first), available - first);
-            out.set_len(out.len() + available);
-        }
-
-        self.word(DATA_TAIL).store(head, Ordering::Release);
-        available
-    }
-
-    #[must_use]
-    pub const fn untrusted(&self) -> u64 {
-        self.untrusted
-    }
-}
-
-impl Drop for RingMemory {
-    fn drop(&mut self) {
-        match self.owner {
-            // SAFETY: the mapping was made with this address and length
-            // and is unmapped once, here.
-            Owner::Mapping { length } => unsafe {
-                libc::munmap(self.base.as_ptr().cast(), length);
-            },
-            // SAFETY: the block was leaked from a box and is taken back
-            // once, here.
-            Owner::Heap(block) => unsafe {
-                drop(Box::from_raw(block.as_ptr()));
-            },
-        }
     }
 }
 

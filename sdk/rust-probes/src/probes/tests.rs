@@ -410,15 +410,17 @@ fn a_call_begun_while_the_thread_keeps_one_is_dropped_and_counted() {
 }
 
 #[test]
-fn an_exiting_program_waits_for_a_live_recorder_past_a_second() {
+fn an_exiting_program_waits_for_a_live_recorder_to_flush() {
+    const _: () = assert!(abi::STALE_NANOSECONDS > 1_000_000_000);
     let _serial = listen();
     CONTROL.heartbeat.store(u64::MAX, Ordering::Relaxed);
     CONTROL.flushed.store(0, Ordering::Release);
+    CONTROL.timeout.store(200, Ordering::Relaxed);
 
     let flushing = AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
-            std::thread::sleep(std::time::Duration::from_millis(1200));
+            std::thread::sleep(std::time::Duration::from_millis(5));
             flushing.store(true, Ordering::Release);
             CONTROL.flushed.store(1, Ordering::Release);
         });
@@ -426,5 +428,6 @@ fn an_exiting_program_waits_for_a_live_recorder_past_a_second() {
         assert!(flushing.load(Ordering::Acquire));
     });
 
+    CONTROL.timeout.store(0, Ordering::Relaxed);
     assert_eq!(CONTROL.exiting.swap(0, Ordering::Relaxed), 1);
 }

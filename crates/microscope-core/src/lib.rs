@@ -34,6 +34,8 @@ pub mod flight_recorder;
 pub mod inspection;
 pub mod model;
 pub mod pool;
+#[doc(hidden)]
+pub mod ring;
 pub mod rust_names;
 pub mod shared;
 pub mod source_map;
