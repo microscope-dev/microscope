@@ -132,7 +132,7 @@ impl Target {
         match kind(&first)? {
             Kind::Program => Ok(Self::Launch(Launch {
                 program: first,
-                arguments: rest,
+                arguments: rest.strip_prefix(&["--".into()]).unwrap_or(&rest).to_vec(),
                 cwd: given.cwd,
                 environment: given.environment,
                 stop_at_entry: given.stop_at_entry,
@@ -353,7 +353,12 @@ mod tests {
         );
 
         let launched = Target::detect(Given {
-            target: vec![program.clone().into(), "--flag".into(), "x".into()],
+            target: vec![
+                program.clone().into(),
+                "--".into(),
+                "--flag".into(),
+                "x".into(),
+            ],
             cwd: Some("/tmp".into()),
             environment: vec![("A".into(), "1".into())],
             stop_at_entry: true,

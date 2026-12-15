@@ -177,7 +177,7 @@ Common forms:
 
 ```text
 microscope web                        choose what to debug in the page
-microscope web PROGRAM [ARGS...]      debug a program
+microscope web PROGRAM [--] [ARGS...] debug a program
 microscope web --attach PID|NAME      attach to a running process
 microscope web CORE [PROGRAM]         inspect a core dump
 microscope web A.usprof [B.usprof]    explore a capture, or compare two
