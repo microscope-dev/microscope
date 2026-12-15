@@ -2424,7 +2424,6 @@ dependencies = [
  "microscope-eval",
  "serde_json",
  "thiserror",
- "tokio",
  "twox-hash",
  "zerocopy",
 ]

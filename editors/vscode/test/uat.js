@@ -101,7 +101,8 @@ async function answer(command, predicate = () => true) {
 function within(description, promise) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT); // sleep-ok: deadline
+    // sleep-ok: deadline
+    timer = setTimeout(() => reject(new Error(`timed out waiting for ${description}`)), TIMEOUT);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
@@ -110,7 +111,8 @@ function until(description, predicate) {
   return within(
     description,
     new Promise((resolve) => {
-      const poll = () => (predicate() ? resolve() : setTimeout(poll, 20)); // sleep-ok: poll
+      // sleep-ok: poll
+      const poll = () => (predicate() ? resolve() : setTimeout(poll, 20));
       poll();
     }),
   );

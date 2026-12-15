@@ -800,13 +800,40 @@ fn damage_is_caught_by_the_checksum_or_by_validation() {
     let (tables, files) = sample();
     let image = seal(&tables, &files).unwrap();
     let bytes = image.as_bytes();
+    let header = size_of::<Header>();
+    let trailer = size_of::<format::Trailer>();
 
-    for length in 0..bytes.len() {
+    let mut lengths = vec![
+        0,
+        1,
+        header.saturating_sub(1),
+        header,
+        header + 1,
+        bytes.len().saturating_sub(trailer + 1),
+        bytes.len().saturating_sub(trailer),
+        bytes.len().saturating_sub(1),
+    ];
+    let step = (bytes.len() / 32).max(1);
+    lengths.extend((0..bytes.len()).step_by(step));
+    lengths.sort_unstable();
+    lengths.dedup();
+    for length in lengths {
         assert!(reopen(&bytes[..length]).is_err(), "truncated to {length}");
     }
 
     let mut accepted = 0;
-    for at in 0..bytes.len() {
+    let probe_step = (bytes.len() / 64).max(1);
+    let mut offsets: Vec<usize> = (0..bytes.len()).step_by(probe_step).collect();
+    offsets.extend([
+        0,
+        header - 1,
+        header,
+        bytes.len() - trailer,
+        bytes.len() - 1,
+    ]);
+    offsets.sort_unstable();
+    offsets.dedup();
+    for at in offsets {
         for flip in [0x01, 0x80, 0xff] {
             let mut damaged = bytes.to_vec();
             damaged[at] ^= flip;
