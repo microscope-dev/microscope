@@ -32,7 +32,7 @@ pub use abi::{
 };
 pub use decode::{DecodeError, Record, SampledStack, decode, encode_call, fold, process_end};
 pub use loaded::verified_instructions;
-pub use probe::{Attachment, BpfError, Missing, Probe, fdinfo};
+pub use probe::{Attachment, BpfError, Missing, Probe, fdinfo, setcap_command};
 
 use abi::{CONFIG_STREAM, CONFIG_THREAD_STATS, COUNTED_NS};
 use decode::lost_stack;
@@ -1984,6 +1984,8 @@ mod tests {
         let message = probe.check().expect_err("unprivileged").to_string();
         assert!(message.contains("has neither"), "{message}");
         assert!(message.contains("--allow-stopping"), "{message}");
+        assert!(message.contains(&setcap_command()), "{message}");
+        assert!(!message.contains("microscope-bpf"), "{message}");
 
         let offered = Probe {
             token: Some("/sys/fs/bpf".into()),
@@ -2013,6 +2015,27 @@ mod tests {
 
         assert!(old.check().expect_err("old").to_string().contains("5.15"));
         assert_eq!(version("7.2.5-200.fc44.x86_64"), Some((7, 2)));
+    }
+
+    #[test]
+    fn setcap_command_formats_and_quotes_binary_paths() {
+        use std::path::Path;
+        assert_eq!(
+            probe::setcap_command_for(Some(Path::new("/usr/local/bin/microscope"))),
+            "sudo setcap cap_bpf,cap_perfmon+ep /usr/local/bin/microscope"
+        );
+        assert_eq!(
+            probe::setcap_command_for(Some(Path::new("/tmp/my tools/microscope"))),
+            "sudo setcap cap_bpf,cap_perfmon+ep '/tmp/my tools/microscope'"
+        );
+        assert_eq!(
+            probe::setcap_command_for(Some(Path::new("/tmp/a'b/microscope"))),
+            "sudo setcap cap_bpf,cap_perfmon+ep '/tmp/a'\\''b/microscope'"
+        );
+        assert_eq!(
+            probe::setcap_command_for(None),
+            "sudo setcap cap_bpf,cap_perfmon+ep microscope"
+        );
     }
 
     #[test]

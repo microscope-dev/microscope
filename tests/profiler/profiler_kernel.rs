@@ -18,7 +18,9 @@ fn kernel_sampling_without_privileges_explains_how_to_enable_it() {
         return;
     }
     let scratch = ScratchDir::new("profiler-kernel-denied");
-    let output = Command::new(crate::support::microscope_bin())
+    let bin = crate::support::microscope_bin();
+    let expected_exe = std::fs::canonicalize(&bin).unwrap_or_else(|_| bin.clone());
+    let output = Command::new(&bin)
         .args([
             "record",
             "--kernel-stacks",
@@ -38,6 +40,14 @@ fn kernel_sampling_without_privileges_explains_how_to_enable_it() {
         message.contains("perf_event_paranoid") || message.contains("CAP_BPF"),
         "{message}"
     );
+    assert!(
+        message.contains(&format!(
+            "sudo setcap cap_bpf,cap_perfmon+ep {}",
+            expected_exe.display()
+        )),
+        "{message}"
+    );
+    assert!(!message.contains("microscope-bpf"), "{message}");
     assert!(!scratch.path().join("denied.usprof").exists());
 }
 

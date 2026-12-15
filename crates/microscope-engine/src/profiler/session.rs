@@ -1072,7 +1072,10 @@ fn interpreted_frames(options: &RecordOptions, program: &Path) -> String {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RecordNote {
     /// Default unprivileged recording turned syscalls off without BPF privileges.
-    SyscallsUnavailable { why: String },
+    SyscallsUnavailable {
+        why: String,
+        needs_capabilities: bool,
+    },
     /// Syscalls could not run alongside stopping snapshots without BPF privileges.
     SyscallsBesideSnapshots { why: String },
     /// Syscalls fell back to ptrace because `--allow-stopping` was enabled.
@@ -1091,7 +1094,18 @@ impl RecordNote {
 impl std::fmt::Display for RecordNote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::SyscallsUnavailable { why } => write!(
+            Self::SyscallsUnavailable {
+                why,
+                needs_capabilities: true,
+            } => write!(
+                f,
+                "system calls not recorded ({why}); run `{}` or use --allow-stopping or --syscalls off",
+                crate::backend::syscall_engines::bpf::setcap_command()
+            ),
+            Self::SyscallsUnavailable {
+                why,
+                needs_capabilities: false,
+            } => write!(
                 f,
                 "system calls not recorded ({why}); use --allow-stopping or --syscalls off"
             ),
@@ -2681,5 +2695,25 @@ mod tests {
                 rate: 999,
             }
         );
+    }
+
+    #[test]
+    fn syscalls_unavailable_note_prints_setcap_only_when_privileges_missing() {
+        let missing_caps = super::RecordNote::SyscallsUnavailable {
+            why: "this process has neither CAP_BPF nor CAP_PERFMON".into(),
+            needs_capabilities: true,
+        }
+        .to_string();
+        assert!(
+            missing_caps.contains(&crate::backend::syscall_engines::bpf::setcap_command()),
+            "{missing_caps}"
+        );
+
+        let missing_btf = super::RecordNote::SyscallsUnavailable {
+            why: "the kernel's BTF, /sys/kernel/btf/vmlinux, is missing".into(),
+            needs_capabilities: false,
+        }
+        .to_string();
+        assert!(!missing_btf.contains("setcap"), "{missing_btf}");
     }
 }

@@ -220,9 +220,13 @@ impl SyscallOptions {
         }
 
         let why = format!("{missing}");
+        let needs_capabilities = matches!(missing, bpf::Missing::Privileges(_));
         self.level = SyscallLevel::Off;
         self.unavailable = Some(why.clone());
-        Ok(Some(super::RecordNote::SyscallsUnavailable { why }))
+        Ok(Some(super::RecordNote::SyscallsUnavailable {
+            why,
+            needs_capabilities,
+        }))
     }
 
     /// Returns the syscall set to intercept, adding `fds::followed` whenever a

@@ -20,14 +20,40 @@ pub enum BpfError {
     Mappings(super::super::super::perf::OpenError),
 }
 
-const REMEDY: &str =
-    "  microscope uses eBPF so it never stops or slows the traced program, and it will
-  not fall back to ptrace on its own. To continue, one of:
-    - run it from a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON
-    - on NixOS or system-manager, import microscope's bpf module and run through
-      /run/wrappers/bin/microscope-bpf (docs/profiling.md#give-microscope-the-bpf-privileges)
-    - record with --allow-stopping, which traces them with ptrace and stops the
-      program at each chosen call; never in production";
+/// Formats the `sudo setcap` command for the running binary.
+#[must_use]
+pub fn setcap_command() -> String {
+    setcap_command_for(std::env::current_exe().ok().as_deref())
+}
+
+pub(super) fn setcap_command_for(exe: Option<&std::path::Path>) -> String {
+    let path = exe.map_or_else(
+        || "microscope".to_owned(),
+        |path| shell_quote(&path.to_string_lossy()),
+    );
+    format!("sudo setcap cap_bpf,cap_perfmon+ep {path}")
+}
+
+fn shell_quote(value: &str) -> String {
+    if !value.is_empty()
+        && value.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b'@' | b':')
+        })
+    {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+fn privilege_remedy() -> String {
+    let setcap = setcap_command();
+    format!(
+        "  Grant capabilities once:\n    \
+         {setcap}\n  \
+         Or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON, or pass \
+         --allow-stopping to trace with ptrace (stops the program; never in production)."
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Missing {
@@ -179,7 +205,7 @@ impl Probe {
                         path.display()
                     )
                 });
-                format!("\n{REMEDY}{token}")
+                format!("\n{}{token}", privilege_remedy())
             }
             Missing::Lockdown => "\n  BPF programs may not read kernel memory. Boot with \
                                   lockdown=integrity or none, or record with --allow-stopping \

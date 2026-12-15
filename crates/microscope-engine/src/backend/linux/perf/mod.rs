@@ -692,7 +692,12 @@ pub struct EventOptions {
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     #[error(
-        "the kernel does not let this user sample the program (perf_event_paranoid is {paranoid}): {error}; kernel sampling needs CAP_PERFMON (or CAP_SYS_ADMIN), or a lower kernel.perf_event_paranoid setting"
+        "the kernel does not let this user sample the program (perf_event_paranoid is {paranoid}): {error}\n  \
+         Grant profiling capabilities once:\n    \
+         {}\n  \
+         Add cap_sys_ptrace if attaching to another user's process or using --snapshots.\n  \
+         Or lower kernel.perf_event_paranoid, or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON.",
+        super::syscalls::bpf::setcap_command()
     )]
     Denied {
         paranoid: String,
@@ -3260,6 +3265,17 @@ mod tests {
             let shown = format!("{:#}", anyhow::Error::from(error));
             assert_eq!(shown.matches("Invalid argument").count(), 1, "{shown}");
         }
+
+        let denied = OpenError::Denied {
+            paranoid: "4".into(),
+            error: std::io::Error::from_raw_os_error(libc::EACCES),
+        }
+        .to_string();
+        assert!(
+            denied.contains(&super::super::syscalls::bpf::setcap_command()),
+            "{denied}"
+        );
+        assert!(denied.contains("cap_sys_ptrace"), "{denied}");
     }
 
     #[test]

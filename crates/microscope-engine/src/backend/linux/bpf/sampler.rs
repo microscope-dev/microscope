@@ -741,15 +741,6 @@ fn load_error(error: impl std::fmt::Display) -> SamplerError {
     SamplerError::Load(error.to_string())
 }
 
-const REMEDY: &str =
-    "  The BPF engine reads each thread's Python and JavaScript frames in the kernel as each sample is
-  taken, which needs both. To continue, one of:
-    - run microscope from a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON
-    - on NixOS or system-manager, import microscope's bpf module and run through
-      /run/wrappers/bin/microscope-bpf (docs/profiling.md#give-microscope-the-bpf-privileges)
-    - record with --snapshots 10ms, which reads them as the program runs and needs
-      no privilege";
-
 /// Linux `PROC_PID_INIT_INO`: the fixed inode number of the initial PID namespace in `nsfs`.
 const INITIAL_PID_NAMESPACE: u64 = 0xefff_fffc;
 
@@ -780,9 +771,10 @@ pub fn unwalkable() -> Option<String> {
     super::super::syscalls::bpf::Probe::read()
         .lacks_privileges()
         .map(|missing| {
+            let setcap = super::super::syscalls::bpf::setcap_command();
             format!(
-                "this process {missing}, which naming them needs; record with --snapshots 10ms \
-                 to read them as the program runs"
+                "this process {missing}, which naming them needs; run `{setcap}` or record with \
+                 --snapshots 10ms to read them as the program runs"
             )
         })
 }
@@ -938,7 +930,14 @@ impl Thin {
         super::super::syscalls::bpf::Probe::read()
             .lacks_privileges()
             .map(|missing| {
-                format!("keeping a share of samples needs CAP_BPF and CAP_PERFMON, and this process {missing}")
+                let setcap = super::super::syscalls::bpf::setcap_command();
+                format!(
+                    "keeping a share of samples needs CAP_BPF and CAP_PERFMON, and this process \
+                     {missing}.\n  \
+                     Grant capabilities once:\n    \
+                     {setcap}\n  \
+                     Or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON."
+                )
             })
     }
 
@@ -1057,16 +1056,22 @@ impl Sampler {
         check_namespace()?;
         let probe = super::super::syscalls::bpf::Probe::read();
         if let Some(missing) = probe.lacks_privileges() {
+            let setcap = super::super::syscalls::bpf::setcap_command();
             if kernel {
                 return Err(SamplerError::Unavailable(format!(
-                    "--kernel-stacks needs CAP_BPF and CAP_PERFMON to capture syscall attribution; this \
-                     process {missing}. Run through /run/wrappers/bin/microscope-bpf or a unit \
-                     with AmbientCapabilities=CAP_BPF CAP_PERFMON"
+                    "--kernel-stacks needs CAP_BPF and CAP_PERFMON, and this process {missing}.\n  \
+                     Grant capabilities once:\n    \
+                     {setcap}\n  \
+                     Or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON."
                 )));
             }
             return Err(SamplerError::Unavailable(format!(
                 "walking Python and JavaScript frames with BPF needs CAP_BPF and CAP_PERFMON, \
-                 and this process {missing}.\n{REMEDY}"
+                 and this process {missing}.\n  \
+                 Grant capabilities once:\n    \
+                 {setcap}\n  \
+                 Or run in a unit with AmbientCapabilities=CAP_BPF CAP_PERFMON, or pass \
+                 --snapshots 10ms to read frames without privilege."
             )));
         }
 
