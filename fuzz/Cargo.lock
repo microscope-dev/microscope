@@ -2104,6 +2104,7 @@ dependencies = [
  "microscope-probes",
  "nix",
  "object",
+ "prost",
  "rayon",
  "regex",
  "rustc-demangle",
