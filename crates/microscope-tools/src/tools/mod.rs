@@ -7,6 +7,7 @@ pub mod syscall_overhead;
 pub mod unwind_oracle;
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 
@@ -112,6 +113,56 @@ pub fn warm(paths: &[PathBuf]) -> anyhow::Result<Warmed> {
     }
 
     Ok(warmed)
+}
+
+pub fn cache_cutoff(cache_dir: &Path) -> std::io::Result<SystemTime> {
+    std::fs::create_dir_all(cache_dir)?;
+    let sentinel = cache_dir.join(format!(".warm-cutoff.{}", std::process::id()));
+    let _ = std::fs::remove_file(&sentinel);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&sentinel)?;
+    let cutoff = file.metadata().and_then(|metadata| metadata.modified());
+    drop(file);
+    let _ = std::fs::remove_file(&sentinel);
+    cutoff
+}
+
+pub fn prune_stale_cache_entries(cache_dir: &Path, cutoff: SystemTime) -> std::io::Result<usize> {
+    let mut pruned = 0;
+    for entry in std::fs::read_dir(cache_dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path
+            .extension()
+            .is_some_and(|ext| ext == "msimg" || ext == "mssym")
+        {
+            continue;
+        }
+
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if modified < cutoff {
+            match std::fs::remove_file(&path) {
+                Ok(()) => pruned += 1,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    Ok(pruned)
 }
 
 fn collect_modules(path: &Path, modules: &mut Vec<PathBuf>) -> std::io::Result<()> {

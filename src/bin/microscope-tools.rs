@@ -395,10 +395,11 @@ fn run(args: Args) -> Result<bool> {
             Ok(measured.outcome.is_ok() && measured.unkept_in_cache.is_none())
         }
         Tool::Warm { paths } => {
-            if args.cache.is_none() {
+            let Some(cache_dir) = args.cache.as_deref() else {
                 bail!("warm needs --cache DIR");
-            }
+            };
 
+            let cutoff = microscope::tools::cache_cutoff(cache_dir)?;
             let warmed = microscope::tools::warm(&paths)?;
 
             for (path, error) in &warmed.failed {
@@ -412,11 +413,25 @@ fn run(args: Args) -> Result<bool> {
                 );
             }
 
-            println!(
-                "{} modules in the image cache, {} that do not load",
-                warmed.loaded,
-                warmed.failed.len()
-            );
+            let pruned = if warmed.failed.is_empty() && warmed.loaded > 0 {
+                microscope::tools::prune_stale_cache_entries(cache_dir, cutoff)?
+            } else {
+                0
+            };
+
+            if pruned > 0 {
+                println!(
+                    "{} modules in the image cache, {} that do not load, {pruned} stale entries pruned",
+                    warmed.loaded,
+                    warmed.failed.len()
+                );
+            } else {
+                println!(
+                    "{} modules in the image cache, {} that do not load",
+                    warmed.loaded,
+                    warmed.failed.len()
+                );
+            }
             Ok(warmed.unkept.is_empty())
         }
 
