@@ -13,13 +13,14 @@ fn sources_digest(manifest: &Path, out: &Path) {
     // Only inputs that affect cached image/debug-info serialization invalidate
     // the image cache digest.
     let roots = [
-        "../../Cargo.lock",
+        "Cargo.toml",
+        "../microscope-core/Cargo.toml",
         "../microscope-core/src/demangle.rs",
         "../microscope-core/src/demangle",
         "../microscope-core/src/source_map.rs",
         "../microscope-core/src/type_identity.rs",
         "../microscope-core/src/type_identity",
-        "../microscope-runtimes/src/runtime_model",
+        "../microscope-data/src/image",
         "src/cache.rs",
         "src/cache",
         "src/debug_info",
@@ -68,13 +69,16 @@ fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, String)>) {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            collect(root, &path, files);
-        } else if let Ok(relative) = path.strip_prefix(root) {
-            files.push((
-                relative.to_string_lossy().into_owned(),
-                path.to_string_lossy().into_owned(),
-            ));
+        if let Ok(relative) = path.strip_prefix(root) {
+            println!("cargo::rerun-if-changed={}", relative.display());
+            if path.is_dir() {
+                collect(root, &path, files);
+            } else {
+                files.push((
+                    relative.to_string_lossy().into_owned(),
+                    path.to_string_lossy().into_owned(),
+                ));
+            }
         }
     }
 }
