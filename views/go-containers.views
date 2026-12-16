@@ -1,17 +1,9 @@
 microscope-views 1
 
-
-
-
-
-
 view go `container/list`.List {
     show sequence(len) for e in list(len == 0 ? null : root.next, p => p->next == &root ? null : p->next)
         => e->Value
 }
-
-
-
 
 view go `math/big`.Int {
     let words = len(abs)

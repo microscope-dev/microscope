@@ -1,8 +1,5 @@
 // @ts-check
 
-
-
-
 microscope.live((canvas, input) => {
   const context = canvas.getContext("2d");
   if (context === null) {
@@ -13,7 +10,6 @@ microscope.live((canvas, input) => {
   let zoom = 1;
   /** @type {number | null} */
   let hovered = null;
-
 
   function place(bone) {
     const unit = (Math.min(canvas.width, canvas.height) / 5) * zoom;

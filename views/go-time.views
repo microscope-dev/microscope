@@ -1,25 +1,12 @@
 microscope-views 1
 
-
-
-
-
 view go time.Duration {
     show value((i64)self)
     format self as duration(ns)
 }
 
-
-
-
-
-
-
-
-
 view go time.Time {
     let monotonic = wall >> 63 != 0
-
 
     let seconds = monotonic ? 59453308800 + (wall << 1 >> 31) : ext
     let unix = (seconds - 62135596800) * 1000000000 + (wall & 0x3fffffff)
@@ -32,9 +19,6 @@ view go time.Time {
     format wall as time(ns)
     format monotonic as duration(ns)
 }
-
-
-
 
 view go time.Location {
     show if len(name) == 0 && &self == &global(`time.localLoc`) {

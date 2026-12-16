@@ -1,15 +1,5 @@
 microscope-views 1
 
-
-
-
-
-
-
-
-
-
-
 view d AssociativeArray(K, V) {
     let table = (u64*)ptr
     let words = (u32*)ptr
@@ -24,8 +14,6 @@ view d AssociativeArray(K, V) {
         => *(K*)bucket[2 * i + 1] : *(V*)(bucket[2 * i + 1] + value_offset)
     field buckets = buckets
 }
-
-
 
 view d std.array.Appender(string) {
     show if _data != 0 { value(_data->arr) } else { empty("") }

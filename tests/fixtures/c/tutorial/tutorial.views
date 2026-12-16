@@ -1,12 +1,10 @@
 microscope-views 1
 
-
 view c intvec {
     check n <= cap
     show sequence(n) for i in range(n) => data[i]
     field capacity = cap
 }
-
 
 view c value {
     show match kind {
@@ -16,14 +14,10 @@ view c value {
     }
 }
 
-
 view c run_queue {
     show sequence(nr) for n in list(&tasks, p => p->next) if n != &tasks
         => container_of(n, task, run_node)->pid
 }
-
-
-
 
 view c tree {
     show sequence(count) for at in kernel("tree", root, offsetof(node, child), offsetof(node, sibling))

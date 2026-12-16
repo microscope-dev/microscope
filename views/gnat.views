@@ -1,12 +1,5 @@
 microscope-views 1
 
-
-
-
-
-
-
-
 view ada ada__strings__unbounded__unbounded_string {
     let shared = (i32*)reference
     check shared[2] >= 0 && shared[2] <= shared[0]

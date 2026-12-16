@@ -1,17 +1,9 @@
 microscope-views 1
 
-
-
-
-
-
-
 view zig `[]u8` {
     show sequence(len(self)) for i in range(len(self)) => self[i]
     format self as utf8
 }
-
-
 
 view zig array_list.Aligned(u8, _) {
     check len(items) <= capacity
@@ -39,14 +31,9 @@ view zig array_list.AlignedManaged(T, _) {
     field capacity = capacity
 }
 
-
 view zig hash_map.HashMap(K, V, _, _) {
     show value(unmanaged)
 }
-
-
-
-
 
 view zig hash_map.Custom(K, void, _, _) {
     type Header = typeof(self).Header
@@ -66,9 +53,6 @@ view zig hash_map.Custom(K, V, _, _) {
         => header->keys[i] : header->values[i]
 }
 
-
-
-
 view zig array_hash_map.Custom(K, void, _, _) {
     type Data = arg(typeof(entries), 0)
     let keys = (K*)(entries.bytes + entries.capacity * offsetof(Data, key))
@@ -84,14 +68,12 @@ view zig array_hash_map.Custom(K, V, _, _) {
     show map(entries.len) for i in range(entries.len) => keys[i] : values[i]
 }
 
-
 view zig deque.Deque(T) {
     let capacity = len(buffer)
     check self.len <= capacity && (capacity == 0 || head < capacity)
     show sequence(self.len) for i in range(self.len) => buffer[(head + i) % capacity]
     field capacity = capacity
 }
-
 
 view zig priority_queue.PriorityQueue(T, _, _) {
     check len(items) <= cap
@@ -102,8 +84,6 @@ view zig priority_queue.PriorityQueue(T, _, _) {
 view zig buf_set.BufSet {
     show value(hash_map)
 }
-
-
 
 view zig bit_set.Integer(N) {
     let mask = mask or bits
@@ -128,7 +108,6 @@ view zig bit_set.DynamicManaged {
 view zig atomic.Value(T) {
     show value(raw)
 }
-
 
 view zig Io.Writer.Allocating {
     check writer.end <= len(writer.buffer)

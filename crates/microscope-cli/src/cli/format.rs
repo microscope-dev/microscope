@@ -3458,12 +3458,14 @@ mod tests {
 
     #[test]
     fn built_in_view_rejections_remain_informational() {
+        let built_in = microscope_engine::built_in_views()
+            .into_iter()
+            .next()
+            .expect("a built-in view");
         let mut check = view_check_examples();
         for ty in Arc::make_mut(&mut check.types) {
             for candidate in Arc::make_mut(&mut ty.candidates) {
-                let view = Arc::make_mut(&mut candidate.view);
-                view.source = "rust-std.views".into();
-                view.line = 13;
+                candidate.view = Arc::clone(&built_in);
             }
         }
         assert!(!view_check(&check, Renderer::new(false)).1);

@@ -1,22 +1,11 @@
 microscope-views 1
 
-
-
-
-
-
-
-
 view c++ std::basic_string<C, _, _> {
     let local = _M_dataplus._M_p == &_M_local_buf[0]
     check local ? _M_string_length < len(_M_local_buf) : _M_string_length <= _M_allocated_capacity
     show text(_M_dataplus._M_p, _M_string_length)
     field capacity = local ? len(_M_local_buf) - 1 : _M_allocated_capacity
 }
-
-
-
-
 
 view c++ std::basic_string<C, _, _> {
     let characters = _M_dataplus._M_p
@@ -31,7 +20,6 @@ view c++ std::basic_string_view<C, _> {
     show text(_M_str, _M_len)
 }
 
-
 view c++ std::vector<T, _> {
     let begin = _M_impl._M_start
     let end = _M_impl._M_finish
@@ -41,7 +29,6 @@ view c++ std::vector<T, _> {
     field capacity = storage_end - begin
 }
 
-
 view c++ std::array<T, 0> {
     show sequence(0) for i in range(0) => i
 }
@@ -50,15 +37,10 @@ view c++ std::array<T, N> {
     show sequence(N) for i in range(N) => _M_elems[i]
 }
 
-
-
 view c++ std::span<T, E> {
     let size = _M_extent._M_extent_value or E
     show sequence(size) for i in range(size) => _M_ptr[i]
 }
-
-
-
 
 view c++ std::map<K, V, _, _> {
     type Value = arg(typeof(_M_t), 1)
@@ -92,8 +74,6 @@ view c++ std::multiset<K, _, _> {
         => *(Value*)&((Node*)x)->_M_storage
 }
 
-
-
 view c++ std::unordered_map<K, V, _, _, _> {
     type Value = arg(typeof(_M_h), 1)
     type Node = arg(typeof(_M_h._M_alloc._M_obj), 0)
@@ -122,8 +102,6 @@ view c++ std::unordered_multiset<K, _, _, _> {
         => *(Value*)&((Node*)x)->_M_storage
 }
 
-
-
 view c++ std::list<T, _> {
     type Node = std::_List_node<T> or std::__cxx1998::_List_node<T>
     let sentinel = &_M_impl._M_node
@@ -132,7 +110,6 @@ view c++ std::list<T, _> {
         => *(T*)&((Node*)x)->_M_storage
 }
 
-
 view c++ std::list<T, _> {
     type Node = std::_List_node<T> or std::__cxx1998::_List_node<T>
     let sentinel = &_M_impl._M_node
@@ -140,14 +117,11 @@ view c++ std::list<T, _> {
         => *(T*)&((Node*)x)->_M_storage
 }
 
-
 view c++ std::forward_list<T, _> {
     type Node = std::_Fwd_list_node<T> or std::__cxx1998::_Fwd_list_node<T>
     show sequence(_) for x in list(_M_impl._M_head._M_next, n => n->_M_next)
         => *(T*)&((Node*)x)->_M_storage
 }
-
-
 
 view c++ std::deque<T, _> {
     let start = _M_impl._M_start
@@ -161,8 +135,6 @@ view c++ std::deque<T, _> {
     show sequence(size) for i in range(size) => nodes[(skipped + i) / block][(skipped + i) % block]
 }
 
-
-
 view c++ std::unique_ptr<T, _> {
     check sizeof(T) > 0
     type Pointer = arg(typeof(_M_t._M_t), 0)
@@ -170,8 +142,6 @@ view c++ std::unique_ptr<T, _> {
     let pointer = ((Head)_M_t._M_t)._M_head_impl
     show if pointer == 0 { empty("nullptr") } else { value(*pointer) }
 }
-
-
 
 view c++ std::shared_ptr<T> {
     check sizeof(T) > 0
@@ -181,7 +151,6 @@ view c++ std::shared_ptr<T> {
     field strong = strong
     field weak = counts == 0 ? 0 : counts->_M_weak_count - (strong > 0 ? 1 : 0)
 }
-
 
 view c++ std::weak_ptr<T> {
     check sizeof(T) > 0
@@ -202,8 +171,6 @@ view c++ std::optional<T> {
     show if _M_payload._M_engaged { value(_M_payload._M_payload._M_value) } else { empty("nullopt") }
 }
 
-
-
 view c++ std::variant {
     type Index = typeof(_M_index)
     show if _M_index == (Index)-1 {
@@ -212,9 +179,6 @@ view c++ std::variant {
         dynamic(&_M_u, arg(typeof(self), _M_index))
     }
 }
-
-
-
 
 view c++ std::tuple<> {
     show record {}
@@ -287,15 +251,9 @@ view c++ std::tuple<A, B, C, D, E, F> {
     }
 }
 
-
-
-
 view c++ std::pair<A, B> {
     show tuple { first = first, second = second }
 }
-
-
-
 
 view c++ std::stack<T, _> {
     show value(c)
@@ -309,8 +267,6 @@ view c++ std::priority_queue<T, _, _> {
     show value(c)
 }
 
-
-
 view c++ std::vector<bool, _> {
     let words = _M_impl._M_start._M_p
     let bits = sizeof(*words) * 8
@@ -321,9 +277,6 @@ view c++ std::vector<bool, _> {
         => (words[at / bits] >> (at % bits) & 1) != 0
     field capacity = (_M_impl._M_end_of_storage - words) * bits
 }
-
-
-
 
 view c++ std::bitset<N> {
     let words = (u64*)&_M_w
@@ -337,7 +290,6 @@ view c++ std::initializer_list<T> {
     show sequence(_M_len) for i in range(_M_len) => _M_array[i]
 }
 
-
 view c++ std::flat_map<K, V, _, _, _> {
     let keys = _M_cont.keys._M_impl._M_start
     let values = _M_cont.values._M_impl._M_start
@@ -350,9 +302,6 @@ view c++ std::flat_set<K, _, _> {
     let keys = _M_cont._M_impl._M_start
     show sequence(_M_cont._M_impl._M_finish - keys) for i in range(_M_cont._M_impl._M_finish - keys) => keys[i]
 }
-
-
-
 
 view c++ std::chrono::duration<_, std::ratio<1, 1000000000>> {
     show value(__r)
@@ -384,8 +333,6 @@ view c++ std::chrono::duration<_, std::ratio<3600, 1>> {
     format self as duration(s)
 }
 
-
-
 view c++ std::chrono::time_point<std::chrono::system_clock, std::chrono::duration<_, std::ratio<1, 1000000000>>> {
     show value(__d.__r)
     format self as time(ns)
@@ -394,8 +341,6 @@ view c++ std::chrono::time_point<std::chrono::system_clock, std::chrono::duratio
 view c++ std::chrono::time_point<_, _> {
     show value(__d)
 }
-
-
 
 view c++ std::atomic<T> {
     let held = _M_i or _M_base._M_i or _M_b._M_p or _M_fp
@@ -414,12 +359,9 @@ view c++ std::filesystem::path {
     show value(_M_pathname)
 }
 
-
-
 view c++ std::function<_> {
     show if _M_manager == null { empty("empty") } else { value(_M_invoker) }
 }
-
 
 view c++ std::mutex {
     show value(_M_mutex)
@@ -429,11 +371,9 @@ view c++ std::recursive_mutex {
     show value(_M_mutex)
 }
 
-
 view c++ std::thread::id {
     show if _M_thread == 0 { empty("no thread") } else { value(_M_thread) }
 }
-
 
 view c++ std::any {
     show if _M_manager == null { empty("empty") } else { value(_M_manager) }

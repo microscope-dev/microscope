@@ -1,7 +1,5 @@
 microscope-views 1
 
-
-
 view c point {
     format x as hex
 }

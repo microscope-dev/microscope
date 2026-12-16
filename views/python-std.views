@@ -1,16 +1,8 @@
 microscope-views 1
 
-
-
-
-
-
-
 view python enum::Enum {
     show record { name = self._name_, value = self._value_ }
 }
-
-
 
 view python fractions::Fraction {
     show if self._denominator == 1 {
@@ -21,9 +13,6 @@ view python fractions::Fraction {
     field numerator = self._numerator
     field denominator = self._denominator
 }
-
-
-
 
 view python pathlib::**::PurePath {
     show value(self._str)
