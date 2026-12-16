@@ -292,12 +292,13 @@ pub fn record_watched(
 
     let perf::Launched {
         pid,
-        events,
+        mut events,
         exit,
         killer,
         executed,
         gate,
     } = launched?;
+    apply_queue_limit(&mut events, &options);
     if let Some(why) = unwalked {
         options.walk = Walk::Unable(why);
     }
@@ -393,10 +394,7 @@ pub fn record_attached(
 ) -> Result<Attachment, RecordError> {
     let _span = crate::span!("record attached");
     let mut options = resolved(options)?;
-    let program = PathBuf::from(format!("/proc/{pid}/exe"));
-    let bias = perf::program_bias(pid);
-    let (source, breakpoint) =
-        perf_source(&program, &options.source, bias, options.function_period)?;
+    let (program, source, breakpoint) = attached_perf_source(pid, &options)?;
     let watched = watch.every != Duration::MAX;
     let mut processor = processor(&options, breakpoint, !watched);
     let (stack_bytes, stack_copy) = stack_copy(&mut processor, &program, Some(pid), options.stack);
@@ -417,8 +415,12 @@ pub fn record_attached(
     }
 
     let held = options.kernel_stacks || options.walk.tried();
-    let perf::Attached { events, process } = perf::attach(pid, &events, options.max_events, held)?;
+    let perf::Attached {
+        mut events,
+        process,
+    } = perf::attach(pid, &events, options.max_events, held)?;
     register_perf_events(&mut processor, &events, &options);
+    apply_queue_limit(&mut events, &options);
     let pmu = perf::PmuCounters::open_for_process(pid, !options.kernel_stacks, options.topdown);
     let mut unwalked = None;
     let mut walker = Walker::beside(&events, &mut processor, &options, &mut unwalked)?;
@@ -524,9 +526,7 @@ fn record_attached_many_mode(
         );
     };
     let mut options = resolved(options)?;
-    let program = PathBuf::from(format!("/proc/{lead_pid}/exe"));
-    let (source, breakpoint) =
-        perf_source(&program, &options.source, None, options.function_period)?;
+    let (program, source, breakpoint) = attached_perf_source(lead_pid, &options)?;
     let watched = watch.every != Duration::MAX;
     let mut processor = processor(&options, breakpoint, !watched);
     if !follow_descendants {
@@ -562,9 +562,7 @@ fn record_attached_many_mode(
     let perf::AttachedMany { mut events, wake } =
         perf::attach_many(pids, follow_descendants, &events, options.max_events, held)?;
     register_perf_events(&mut processor, &events, &options);
-    if let Some(limit) = options.max_queue_bytes {
-        events.set_queue_bytes(limit);
-    }
+    apply_queue_limit(&mut events, &options);
     let mut unwalked = None;
     let mut walker = Walker::beside(&events, &mut processor, &options, &mut unwalked)?;
     if let Some(why) = unwalked {
@@ -636,6 +634,11 @@ fn record_attached_many_mode(
         );
     });
     processor.collection_cpu(events.reader_cpu());
+    if !stopped {
+        for &pid in pids {
+            processor.exited(Pid::new(pid));
+        }
+    }
 
     let mut capture = processor.finish();
     if let Some(syscalls) = syscalls {
@@ -2221,6 +2224,23 @@ fn perf_event_source(
     }
 }
 
+fn apply_queue_limit(events: &mut perf::Events, options: &RecordOptions) {
+    if let Some(limit) = options.max_queue_bytes {
+        events.set_queue_bytes(limit);
+    }
+}
+
+fn attached_perf_source(
+    pid: u32,
+    options: &RecordOptions,
+) -> Result<(PathBuf, perf::Source, Option<Calls>), RecordError> {
+    let program = PathBuf::from(format!("/proc/{pid}/exe"));
+    let bias = perf::program_bias(pid);
+    let (source, breakpoint) =
+        perf_source(&program, &options.source, bias, options.function_period)?;
+    Ok((program, source, breakpoint))
+}
+
 fn perf_source(
     program: &Path,
     source: &SampleSource,
@@ -2715,5 +2735,29 @@ mod tests {
         }
         .to_string();
         assert!(!missing_btf.contains("setcap"), "{missing_btf}");
+    }
+
+    #[test]
+    fn attached_perf_source_applies_live_program_bias_for_function_breakpoints() {
+        use super::super::{RecordOptions, SampleSource};
+
+        let pid = std::process::id();
+        let Some(live_bias) = super::perf::program_bias(pid) else {
+            return;
+        };
+        let options = RecordOptions {
+            source: SampleSource::Function {
+                symbol: "main".into(),
+            },
+            ..RecordOptions::default()
+        };
+        let (_program, source, calls) = super::attached_perf_source(pid, &options)
+            .expect("resolve main in current test binary");
+        let calls = calls.expect("breakpoint plan");
+        assert_eq!(calls.bias, live_bias);
+        assert!(matches!(
+            source,
+            super::perf::Source::Breakpoint { address, .. } if address == calls.loaded().get()
+        ));
     }
 }
