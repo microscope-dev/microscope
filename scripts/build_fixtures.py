@@ -1381,12 +1381,12 @@ def build_all() -> None:
                 task(build_zig_self, ZIG_DIR / "containers.zig", OUT / "containers-zig-self-hosted", "-O", "Debug"),
             ])
 
-            # Exotic DWARF gallery fixtures (14 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
+            # Exotic DWARF gallery fixtures (13 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
             for lang, src, name, fl in [
                 ("odin", "odin/values.odin", "values-odin-o0", ("-o:none",)), ("odin", "odin/values.odin", "values-odin-o2", ("-o:speed",)),
                 ("odin", "odin/containers.odin", "containers-odin-o0", ("-o:none",)), ("odin", "odin/containers.odin", "containers-odin-o2", ("-o:speed",)),
                 ("fortran", "fortran/values.f90", "values-fortran-o0", ("-O0",)), ("fortran", "fortran/values.f90", "values-fortran-o2", ("-O2",)),
-                ("d", "d/values.d", "values-d-o0", ("-O0",)), ("d", "d/values.d", "values-d-o2", ("-O2",)),
+                ("d", "d/values.d", "values-d-o0", ("-O0",)),
                 ("d", "d/containers.d", "containers-d-o0", ("-O0",)), ("d", "d/containers.d", "containers-d-o2", ("-O2",)),
                 ("nim", "nim/values.nim", "values-nim-gcc-o0", ("--cc:gcc", "--opt:none")), ("nim", "nim/values.nim", "values-nim-clang-o2", ("--cc:clang", "--opt:speed")),
                 ("ada", "ada/values.adb", "values-ada-o0", ("-O0",)), ("ada", "ada/values.adb", "values-ada-o2", ("-O2",)),

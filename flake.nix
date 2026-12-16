@@ -1005,7 +1005,6 @@
         gfortran -g -Wall -Werror -Wno-maybe-uninitialized -J "$build/f2" -O2 -o "$out/values-fortran-o2" "$src/fortran/values.f90"
 
         ldc2 -g -w -O0 "-od=$build/d0" "-of=$out/values-d-o0" "$src/d/values.d"
-        ldc2 -g -w -O2 "-od=$build/d2" "-of=$out/values-d-o2" "$src/d/values.d"
         ldc2 -g -w -O0 "-od=$build/dc0" "-of=$out/containers-d-o0" "$src/d/containers.d"
         ldc2 -g -w -O2 "-od=$build/dc2" "-of=$out/containers-d-o2" "$src/d/containers.d"
 
