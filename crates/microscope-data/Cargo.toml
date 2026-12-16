@@ -3,7 +3,7 @@ name = "microscope-data"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Microscope's recorded data: captures, their analysis, and system call models"
+description = "Compatibility facade re-exporting Microscope's capture, syscall, sanitize, and symbol crates"
 repository = "https://github.com/microscope-dev/microscope"
 readme = "../../README.md"
 publish = false
@@ -11,42 +11,17 @@ keywords = ["profiler", "observability"]
 categories = ["development-tools::profiling"]
 
 [features]
-self-probes = ["microscope-primitives/self-probes", "microscope-probes/enabled"]
+self-probes = ["microscope-primitives/self-probes", "microscope-capture/self-probes"]
 test-strategies = ["microscope-primitives/test-strategies"]
 
 [dependencies]
-foldhash = "0.2"
-memchr = "2.8"
+microscope-capture = { path = "../microscope-capture" }
 microscope-primitives = { path = "../microscope-primitives" }
-microscope-probes = { path = "../../sdk/rust-probes" }
-regex = "1.13"
-serde = { version = "1.0", features = ["derive", "rc"] }
-serde_json = "1.0"
-thiserror = "2.0"
-twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
-zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+microscope-syscalls = { path = "../microscope-syscalls" }
 
-# The browser build (crates/microscope-wasm) reads captures only, so it leaves out the OS-bound
-# modules and swaps C zstd for a pure-Rust decoder. Native builds keep C zstd for speed.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-aws-lc-rs = "1.19"
-cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
-gimli = "0.34"
-nix = { version = "0.31", features = ["fs", "mman", "resource", "time", "user"] }
-object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
-prost = "0.14"
-rayon = "1.11"
-rustc-demangle = "0.1"
-zerocopy = { version = "0.8", features = ["alloc", "derive", "simd"] }
-zstd = "0.14"
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-ruzstd = "0.9.1"
-
-[dev-dependencies]
-microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+microscope-sanitize = { path = "../microscope-sanitize" }
+microscope-symbols = { path = "../microscope-symbols" }
 
 [lints]
 workspace = true

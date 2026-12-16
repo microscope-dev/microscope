@@ -1,0 +1,25 @@
+[package]
+name = "microscope-syscalls"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Linux syscall ABI tables, filter compiler, fd/process trackers, and strace presenter"
+repository = "https://github.com/microscope-dev/microscope"
+readme = "../../README.md"
+publish = false
+
+[dependencies]
+microscope-primitives = { path = "../microscope-primitives" }
+regex = "1.13"
+serde = { version = "1.0", features = ["derive", "rc"] }
+thiserror = "2.0"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+nix = { version = "0.31", default-features = false }
+
+[dev-dependencies]
+microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+
+[lints]
+workspace = true

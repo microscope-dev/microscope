@@ -34,7 +34,7 @@ done
 
 while IFS= read -r -d '' file; do
   [[ -f "$file" ]] || continue
-  grep -q 'unsafe_code' "$file" || continue
+  grep -v 'forbid(unsafe_code)' "$file" | grep -q 'unsafe_code' || continue
   if [[ " ${allowed[*]} " != *" $file "* ]]; then
     echo "error: $file allows unsafe code; keep it in the files scripts/unsafe-sites.sh lists" >&2
     failed=1

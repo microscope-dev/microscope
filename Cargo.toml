@@ -3,6 +3,7 @@ cargo-features = ["profile-rustflags"]
 [workspace]
 members = [
     "crates/microscope-agent",
+    "crates/microscope-capture",
     "crates/microscope-cli",
     "crates/microscope-core",
     "crates/microscope-data",
@@ -12,13 +13,17 @@ members = [
     "crates/microscope-infra",
     "crates/microscope-primitives",
     "crates/microscope-runtimes",
+    "crates/microscope-sanitize",
     "crates/microscope-sql",
+    "crates/microscope-symbols",
+    "crates/microscope-syscalls",
     "crates/microscope-tools",
     "crates/microscope-wasm",
 ]
 default-members = [
     ".",
     "crates/microscope-agent",
+    "crates/microscope-capture",
     "crates/microscope-cli",
     "crates/microscope-core",
     "crates/microscope-data",
@@ -28,7 +33,10 @@ default-members = [
     "crates/microscope-infra",
     "crates/microscope-primitives",
     "crates/microscope-runtimes",
+    "crates/microscope-sanitize",
     "crates/microscope-sql",
+    "crates/microscope-symbols",
+    "crates/microscope-syscalls",
     "crates/microscope-tools",
     "crates/microscope-wasm",
 ]
@@ -184,6 +192,22 @@ opt-level = 0
 debug = 0
 
 [profile.test.package.microscope-data]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-capture]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-sanitize]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-symbols]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-syscalls]
 opt-level = 1
 debug = 0
 

@@ -2213,6 +2213,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "microscope-capture"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "flate2",
+ "foldhash 0.2.0",
+ "memchr",
+ "microscope-primitives",
+ "microscope-probes",
+ "microscope-syscalls",
+ "proptest",
+ "prost",
+ "ruzstd",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "twox-hash",
+ "zerocopy",
+ "zstd",
+]
+
+[[package]]
 name = "microscope-cli"
 version = "0.1.0"
 dependencies = [
@@ -2267,28 +2289,11 @@ dependencies = [
 name = "microscope-data"
 version = "0.1.0"
 dependencies = [
- "aws-lc-rs",
- "cpp_demangle",
- "flate2",
- "foldhash 0.2.0",
- "gimli",
- "memchr",
+ "microscope-capture",
  "microscope-primitives",
- "microscope-probes",
- "nix 0.31.3",
- "object",
- "proptest",
- "prost",
- "rayon",
- "regex",
- "rustc-demangle",
- "ruzstd",
- "serde",
- "serde_json",
- "thiserror",
- "twox-hash",
- "zerocopy",
- "zstd",
+ "microscope-sanitize",
+ "microscope-symbols",
+ "microscope-syscalls",
 ]
 
 [[package]]
@@ -2419,12 +2424,60 @@ dependencies = [
 ]
 
 [[package]]
+name = "microscope-sanitize"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "foldhash 0.2.0",
+ "memchr",
+ "microscope-capture",
+ "microscope-primitives",
+ "microscope-syscalls",
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zerocopy",
+]
+
+[[package]]
 name = "microscope-sql"
 version = "0.1.0"
 dependencies = [
  "microscope-primitives",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "microscope-symbols"
+version = "0.1.0"
+dependencies = [
+ "cpp_demangle",
+ "flate2",
+ "foldhash 0.2.0",
+ "gimli",
+ "object",
+ "proptest",
+ "rayon",
+ "rustc-demangle",
+ "serde",
+ "thiserror",
+ "twox-hash",
+ "zstd",
+]
+
+[[package]]
+name = "microscope-syscalls"
+version = "0.1.0"
+dependencies = [
+ "microscope-primitives",
+ "nix 0.31.3",
+ "proptest",
+ "regex",
+ "serde",
+ "thiserror",
 ]
 
 [[package]]

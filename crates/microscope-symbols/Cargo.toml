@@ -1,0 +1,29 @@
+[package]
+name = "microscope-symbols"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Safe ELF/DWARF symbol extraction and USCOPESY compact symbol index format"
+repository = "https://github.com/microscope-dev/microscope"
+readme = "../../README.md"
+publish = false
+
+[dependencies]
+cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+foldhash = "0.2"
+gimli = "0.34"
+object = { version = "0.39", default-features = false, features = ["read", "std"] }
+rayon = "1.11"
+rustc-demangle = "0.1"
+serde = { version = "1.0", features = ["derive", "rc"] }
+thiserror = "2.0"
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
+zstd = "0.14"
+
+[dev-dependencies]
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+
+[lints]
+workspace = true

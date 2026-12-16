@@ -17,10 +17,9 @@ declare -A allow_lines=(
     ["tests/debugger/values.rs"]=2613
     ["crates/microscope-eval/src/eval/fake.rs"]=2443
     ["tests/debugger/stepping.rs"]=2439
-    ["crates/microscope-data/src/analysis/tests.rs"]=2388
+    ["crates/microscope-capture/src/analysis/tests.rs"]=2388
     ["tests/debugger/watchpoints.rs"]=2299
     ["tests/debugger/post_mortem.rs"]=2208
-    ["crates/microscope-data/src/object/tests.rs"]=2090
 )
 
 failed=0
