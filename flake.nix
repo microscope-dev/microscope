@@ -261,6 +261,16 @@
 
 
 
+      # patchelf 0.19 lays a non-PIE binary out wrongly when one run moves both
+      # its interpreter and its dynamic section: the loader finds .dynamic on a
+      # read-only page and crashes before main. Moving the dynamic section first
+      # avoids that, and running the result fails the build on any bad layout.
+      setInterpreterAndRpath = { interpreter, rpath, binary }: ''
+        patchelf --set-rpath ${rpath} ${binary}
+        patchelf --set-interpreter ${interpreter} ${binary}
+        ${binary} --version
+      '';
+
       cpythonStandalone = { binary, url, hash }: pkgs.runCommand "cpython-${binary}" {
         src = pkgs.fetchurl { inherit url hash; };
         nativeBuildInputs = [ pkgs.gnutar pkgs.gzip pkgs.patchelf ];
@@ -308,7 +318,11 @@
           rm -rf "$unpack"
         done
         libdirs=$out/root/usr/lib/x86_64-linux-gnu
-        patchelf --set-interpreter $out/root/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 --set-rpath $libdirs $out/root/usr/bin/python${version}
+        ${setInterpreterAndRpath {
+          interpreter = "$libdirs/ld-linux-x86-64.so.2";
+          rpath = "$libdirs";
+          binary = "$out/root/usr/bin/python${version}";
+        }}
         # A library's own dependencies are searched only in its RUNPATH, so each
         # library in the root names the root's directory, not the host's.
         find $out/root/usr/lib/x86_64-linux-gnu -maxdepth 1 -name '*.so*' -type f ! -name 'ld-linux*' -exec patchelf --set-rpath $libdirs {} \;
@@ -511,8 +525,11 @@
       } ''
         mkdir -p $out/release
         tar xJf $src -C $out/release --strip-components=1 node-v${version}-linux-x64/bin/node node-v${version}-linux-x64/include
-        patchelf --set-interpreter ${pkgs.glibc}/lib/ld-linux-x86-64.so.2 \
-          --set-rpath ${pkgs.glibc}/lib:${pkgs.stdenv.cc.cc.lib}/lib $out/release/bin/node
+        ${setInterpreterAndRpath {
+          interpreter = "${pkgs.glibc}/lib/ld-linux-x86-64.so.2";
+          rpath = "${pkgs.glibc}/lib:${pkgs.stdenv.cc.cc.lib}/lib";
+          binary = "$out/release/bin/node";
+        }}
         ln -s release/bin/node $out/node
         ln -s release/include/node $out/include
       '';
