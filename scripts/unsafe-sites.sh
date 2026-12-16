@@ -14,7 +14,7 @@ allowed=(
   crates/microscope-infra/src/timings/alloc.rs                     # the counting allocator
   crates/microscope-infra/tests/miri.rs                            # the tests of the files above
   crates/microscope-cli/src/cli/syscalls.rs   # localtime_r
-  crates/microscope-cli/src/cli/config.rs     # remove_var before any thread starts
+  crates/microscope-cli/src/cli/config/files.rs # remove_var before any thread starts
   crates/microscope-cli/src/lib.rs            # the same, and mimalloc option before threads start
   src/main.rs                                 # the global allocator
   src/bin/microscope-tools.rs             # mimalloc's option before any thread starts

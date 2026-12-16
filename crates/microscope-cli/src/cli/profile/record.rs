@@ -1,0 +1,738 @@
+use std::io::IsTerminal as _;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use microscope_engine::profiler::budget::Budget;
+use microscope_engine::profiler::{
+    Cuts, GapReason, Preset, ProbeSelection, Profile, RecordOptions, SampleSource, Save, StackCopy,
+    Stopping, SyscallLevel, SyscallOptions, Watch,
+};
+
+use super::super::config::{Files as ConfigFiles, Percent, RecordConfig};
+use super::super::format::plural;
+use super::super::terminal::ColorChoice;
+use super::args::{
+    EventArg, OnOff, PresetArg, RecordArgs, Repeat, ReportArgs, SymbolizeArgs, SymbolsArg,
+};
+use super::calls;
+use super::render::ordinary_report;
+use super::summary::{lost_records_note, recording_notes};
+
+pub fn run_symbolize(args: &SymbolizeArgs) -> std::process::ExitCode {
+    match symbolize(args) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn symbolize(args: &SymbolizeArgs) -> Result<()> {
+    let output = args.output.as_ref().unwrap_or(&args.file);
+    let read =
+        Profile::read(&args.file).with_context(|| format!("reading {}", args.file.display()))?;
+    anyhow::ensure!(
+        !read.truncated,
+        "{} was cut short; symbolizing would keep only its complete part",
+        args.file.display()
+    );
+    let mut profile = read.profile;
+    let found = profile.symbolize(&microscope_engine::DebugFileOptions {
+        directories: args.debug_files.debug_directories.clone(),
+        debuginfod: args.debug_files.debuginfod,
+        ..microscope_engine::DebugFileOptions::default()
+    });
+    if found.is_empty() {
+        eprintln!("note: every frame of {} has its lines", args.file.display());
+    }
+
+    for module in &found {
+        match &module.source {
+            Ok(source) => eprintln!(
+                "{}: {} from {}",
+                module.module,
+                plural(module.frames, "frame"),
+                source.display()
+            ),
+            Err(why) => eprintln!(
+                "{}: could not be symbolized, so its addresses stay: {why}",
+                module.module
+            ),
+        }
+    }
+
+    profile
+        .write(output)
+        .with_context(|| format!("writing {}", output.display()))
+}
+
+pub fn symbolize_here(profile: &mut Profile, out: &mut impl std::io::Write) -> Result<()> {
+    let _span = microscope_engine::span!("report symbolize");
+    for module in profile.symbolize(&microscope_engine::DebugFileOptions::default()) {
+        if let Err(why) = &module.source {
+            writeln!(
+                out,
+                "note: {} could not be symbolized, so its addresses stay: {why}",
+                module.module
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn run_record(args: &RecordArgs, color: Option<ColorChoice>) -> std::process::ExitCode {
+    match record(args, color.unwrap_or_default()) {
+        Ok(code) => std::process::ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(error) => super::super::failed(&error),
+    }
+}
+
+fn record_config(args: &RecordArgs) -> Result<RecordConfig> {
+    let config = ConfigFiles::read_user_config(&args.settings.user_file(), &args.settings.set)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    Ok(config.record)
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "maps all RecordArgs CLI flags into RecordOptions"
+)]
+fn options(args: &RecordArgs, config: &RecordConfig, color: ColorChoice) -> Result<RecordOptions> {
+    let mut options = RecordOptions::preset(match args.preset {
+        PresetArg::Prod => Preset::Production,
+        PresetArg::Dev => Preset::Development,
+        PresetArg::Max => Preset::Maximum,
+    });
+    options.kernel_stacks = args.kernel_stacks;
+    options.topdown = args.event.contains(&EventArg::Topdown);
+
+    let sampled = args.sampled_events();
+    let explicit_sampled = args.has_explicit_sampled_event();
+    anyhow::ensure!(
+        args.period.is_none() || args.function.is_some() || !sampled.is_empty(),
+        "--period counts occurrences of an --event or calls of a --function: give one"
+    );
+
+    if let Some(percent) = config.budget.map(Percent::get) {
+        options.budget = (percent > 0.0).then_some(Budget {
+            cpu: percent / 100.0,
+            ..Budget::PRODUCTION
+        });
+    }
+
+    let rate = args.rate.unwrap_or_else(|| match args.preset {
+        PresetArg::Prod => Preset::Production.rate(),
+        PresetArg::Dev => Preset::Development.rate(),
+        PresetArg::Max => Preset::Maximum.rate(),
+    });
+
+    if let Some(symbol) = &args.function {
+        options.source = SampleSource::Function {
+            symbol: symbol.clone(),
+        };
+    } else if let Some((&primary, rest)) = sampled.split_first() {
+        options.source = if primary == microscope_engine::profiler::ProfileEvent::CpuClock
+            && args.period.is_none()
+        {
+            SampleSource::Clock { rate }
+        } else {
+            SampleSource::Event {
+                event: primary,
+                period: args.period,
+                rate,
+            }
+        };
+        options.extra_events = rest.to_vec();
+        options.fallback_to_clock =
+            !explicit_sampled && primary == microscope_engine::profiler::ProfileEvent::Cycles;
+    } else if options.budget.is_none() && !options.kernel_stacks {
+        // Default CPU profiling opportunistically uses hardware `cycles`
+        // (enabling AMD IBS / Intel PEBS) and falls back cleanly to
+        // `cpu-clock` when hardware PMU access is unavailable.
+        options.source = SampleSource::Event {
+            event: microscope_engine::profiler::ProfileEvent::Cycles,
+            period: None,
+            rate,
+        };
+        options.fallback_to_clock = true;
+    } else {
+        options.source = SampleSource::Clock { rate };
+    }
+
+    if let (Some(period), Some(_)) = (args.period, &args.function) {
+        options.function_period = period;
+    }
+
+    if let Some(bytes) = config.stack_bytes {
+        options.stack = StackCopy::Bytes(bytes.get());
+    }
+
+    if let Some(off_cpu) = args.off_cpu {
+        options.off_cpu = matches!(off_cpu, OnOff::On);
+    }
+
+    // Dynamic CPU budgeting (`Pacer`) starts at the preset's nominal rate and
+    // adapts to observed recorder CPU, so we do not statically clamp the rate
+    // down by total host CPU count upfront.
+
+    options.snapshots = args.snapshots;
+    if args.allow_stopping {
+        anyhow::ensure!(
+            !matches!(args.preset, PresetArg::Prod),
+            "--allow-stopping lets microscope stop the program, which --preset prod never does"
+        );
+        options.stopping = Stopping::Allowed;
+    }
+
+    if let Some(window) = args.window {
+        options.cuts = Cuts::Window(window);
+    }
+
+    options.cpus.clone_from(&args.cpu);
+    syscall_options(args, config, color, &mut options.syscalls)?;
+    let notes = options.resolve()?;
+    let hide_unprivileged_syscalls = !std::io::stderr().is_terminal();
+    for note in notes {
+        if hide_unprivileged_syscalls && note.is_unprivileged_default_fallback() {
+            continue;
+        }
+        eprintln!("microscope: {note}");
+    }
+
+    if args.continuous.is_some() {
+        anyhow::ensure!(
+            !config.segment.0.is_zero(),
+            "[record] segment is no time: give a duration longer than 0"
+        );
+        options.cuts = Cuts::Segments(config.segment.0);
+    }
+
+    if options.syscalls.save_on.any() {
+        anyhow::ensure!(
+            options.cuts != Cuts::Whole,
+            "--save-on-slow and --save-on-errno save a window or end a segment: give --window or --continuous"
+        );
+        anyhow::ensure!(
+            options.syscalls.level != SyscallLevel::Off,
+            "--save-on-slow and --save-on-errno need system calls, which this recording does not keep"
+        );
+    }
+
+    options.probes = match args.probes.as_str() {
+        "all" => ProbeSelection::All,
+        "off" => ProbeSelection::Off,
+        names => ProbeSelection::Named(names.split(',').map(str::to_owned).collect()),
+    };
+
+    options.probe_timeout = config.probe_timeout.0;
+    options.symbols_later = matches!(args.symbolize, SymbolsArg::Later);
+    Ok(options)
+}
+
+fn syscall_options(
+    args: &RecordArgs,
+    config: &RecordConfig,
+    color: ColorChoice,
+    syscalls: &mut SyscallOptions,
+) -> Result<()> {
+    let explicit_syscall_flag = args.syscalls.is_some()
+        || args.syscall_filter.is_some()
+        || args.save_on_slow.is_some()
+        || args.save_on_errno.is_some()
+        || args.print_syscalls;
+
+    if let Some(level) = args.syscalls {
+        syscalls.level = level;
+        syscalls.asked = true;
+    } else if !args.event.is_empty() && !explicit_syscall_flag {
+        // Explicit `--event` recordings focus on hardware/fault counters rather
+        // than syscall tracing; keep syscalls off unless explicitly requested.
+        syscalls.level = SyscallLevel::Off;
+    } else if let Some(level) = config.syscalls.level() {
+        syscalls.level = if matches!(args.preset, PresetArg::Prod) && level > SyscallLevel::Counts {
+            SyscallLevel::Counts
+        } else {
+            level
+        };
+    }
+
+    if let Some(text) = &args.syscall_filter {
+        let expressions: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+        let filter = microscope_engine::syscalls::Filter::parse(
+            &expressions,
+            &crate::present::syscalls::signal_named,
+        )
+        .map_err(|error| anyhow::anyhow!("--syscall-filter: {error}"))?;
+        syscalls.filter = Some((text.clone(), filter));
+        if args.syscalls.is_none()
+            && !matches!(args.preset, PresetArg::Prod)
+            && syscalls.level == SyscallLevel::Counts
+        {
+            syscalls.level = SyscallLevel::Calls;
+        }
+    }
+
+    syscalls.kept_per_second = config.syscall_cap.map(std::num::NonZeroU32::get);
+    syscalls.save_on.slow = args.save_on_slow;
+    if let Some(names) = &args.save_on_errno {
+        for name in names.split(',') {
+            let errno = crate::present::syscalls::errno_named(name)
+                .ok_or_else(|| anyhow::anyhow!("--save-on-errno: {name} is not an errno"))?;
+            syscalls.save_on.errnos.push(errno);
+        }
+    }
+
+    if args.print_syscalls {
+        anyhow::ensure!(
+            syscalls.level >= SyscallLevel::Calls,
+            "--print-syscalls shows each call, which --syscalls {} does not keep: give --syscalls calls",
+            syscalls.level
+        );
+        let renderer = super::super::terminal::Renderer::new(
+            super::super::Renderers::detect(color, false)
+                .stderr()
+                .is_colored(),
+        );
+        let lines = std::sync::Mutex::new(calls::Lines::new(None, None, renderer));
+        syscalls.print = Some(microscope_engine::profiler::Printer(Arc::new(
+            move |event| {
+                let mut lines = lines
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(line) = lines.line(event, true) {
+                    eprintln!("{line}");
+                }
+            },
+        )));
+    }
+
+    syscalls
+        .check()
+        .map_err(|error| anyhow::anyhow!("--syscalls: {error}"))
+}
+
+fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
+    let config = record_config(args)?;
+    let options = options(args, &config, color)?;
+    let attached = args
+        .attach
+        .as_deref()
+        .map(|target| {
+            let process = super::super::session::attached(target)?;
+            u32::try_from(process.get())
+                .map_err(|_| anyhow::anyhow!("process {process} is not a Linux process id"))
+        })
+        .transpose()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let trigger = Arc::new(AtomicBool::new(false));
+    let repeated = args.repeat.is_some_and(|repeat| repeat != Repeat::Times(1));
+
+    handle_signals(
+        (attached.is_some() || repeated).then(|| Arc::clone(&stop)),
+        Arc::clone(&trigger),
+    )?;
+
+    let continuous = match &args.continuous {
+        Some(directory) => {
+            std::fs::create_dir_all(directory)
+                .with_context(|| format!("creating {}", directory.display()))?;
+            eprintln!(
+                "microscope: writing a segment every {} s to {}, keeping {} s",
+                config.segment.0.as_secs_f64(),
+                directory.display(),
+                config.keep.0.as_secs_f64()
+            );
+            Some((directory.as_path(), config.keep.0))
+        }
+        None => None,
+    };
+
+    let mut saves = 0;
+
+    let mut save = |profile: Profile| save_cut(&profile, continuous, &args.output, &mut saves);
+
+    if let Cuts::Window(window) = options.cuts {
+        status_line(format_args!(
+            "microscope: keeping the last {:.3} s; `kill -USR2 {}` saves it",
+            window.as_secs_f64(),
+            std::process::id()
+        ));
+    }
+
+    let mut announce = attached;
+    let mut duration = args.duration;
+    let mut watch = Watch {
+        every: Duration::MAX,
+        publish: &mut |_| {
+            if let Some(pid) = announce.take() {
+                status_line(format_args!(
+                    "microscope: recording process {pid}; Ctrl-C ends the recording and leaves it running"
+                ));
+            }
+            if let Some(duration) = duration.take() {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    std::thread::sleep(duration);
+                    stop.store(true, Ordering::Relaxed);
+                });
+            }
+        },
+        stop: &stop,
+        save: (options.cuts != Cuts::Whole).then_some(Save {
+            trigger: &trigger,
+            to: &mut save,
+        }),
+    };
+
+    let (profile, code, run_count) = if let Some(pid) = attached {
+        let attachment = microscope_engine::profiler::record_attached(pid, &options, &mut watch)?;
+        (attachment.profile, 0, 1)
+    } else {
+        record_launched(args, &options, &mut watch, &stop, repeated)?
+    };
+
+    write_record_output(args, &profile, continuous, run_count)?;
+    Ok(code)
+}
+
+fn write_record_output(
+    args: &RecordArgs,
+    profile: &Profile,
+    continuous: Option<(&std::path::Path, Duration)>,
+    run_count: u32,
+) -> Result<()> {
+    if let Some((directory, keep)) = continuous {
+        let path = profile
+            .write_segment(directory, keep)
+            .with_context(|| format!("writing a segment to {}", directory.display()))?;
+        eprintln!(
+            "microscope: recorded the last segment to {}",
+            path.display()
+        );
+    } else {
+        let _span = microscope_engine::span!("record write");
+        profile
+            .write(&args.output)
+            .with_context(|| format!("writing {}", args.output.display()))?;
+        let precision_suffix = profile
+            .setting("precision")
+            .filter(|&p| p != "exact")
+            .map(|p| format!(" ({p})"))
+            .unwrap_or_default();
+        if run_count > 1 {
+            eprintln!(
+                "microscope: recorded {} samples{precision_suffix} across {run_count} runs to {}",
+                profile.samples(),
+                args.output.display()
+            );
+        } else {
+            eprintln!(
+                "microscope: recorded {} samples{precision_suffix} to {}",
+                profile.samples(),
+                args.output.display()
+            );
+        }
+    }
+
+    report_losses(profile);
+    calls::brief(profile, &mut std::io::stderr().lock())?;
+
+    if args.report {
+        let mut out = std::io::stdout().lock();
+        let default_args = ReportArgs::default_for(args.output.clone());
+        if profile.symbols_later() {
+            let mut view = profile.clone();
+            symbolize_here(&mut view, &mut out)?;
+            ordinary_report(&view, &default_args, &mut out)?;
+        } else {
+            ordinary_report(profile, &default_args, &mut out)?;
+        }
+    }
+
+    Ok(())
+}
+
+fn record_launched(
+    args: &RecordArgs,
+    options: &RecordOptions,
+    watch: &mut Watch<'_>,
+    stop: &AtomicBool,
+    repeated: bool,
+) -> Result<(Profile, i32, u32)> {
+    let (program, arguments) = (args.command.split_first())
+        .ok_or_else(|| anyhow::anyhow!("profile needs a program to record, or --attach"))?;
+    let build_command = || {
+        let mut command = Command::new(program);
+        command.args(arguments);
+        for var in &args.env {
+            command.env(&var.key, &var.value);
+        }
+        command
+    };
+
+    if !repeated {
+        let recording =
+            microscope_engine::profiler::record_watched(build_command(), options, watch)?;
+        return Ok((recording.profile, recording.status.code().unwrap_or(1), 1));
+    }
+
+    // Defer symbolization until after all iterations are merged so DWARF debug
+    // information is loaded once instead of N times.
+    let mut run_options = options.clone();
+    let defer_symbols = !options.symbols_later;
+    if defer_symbols {
+        run_options.symbols_later = true;
+    }
+
+    let started = std::time::Instant::now();
+    let mut runs = Vec::new();
+    let code = loop {
+        let recording =
+            microscope_engine::profiler::record_watched(build_command(), &run_options, watch)?;
+        let code = recording.status.code().unwrap_or(1);
+        runs.push(recording.profile);
+        if code != 0 || stop.load(Ordering::Relaxed) {
+            break code;
+        }
+        let enough = match args.repeat {
+            Some(Repeat::Times(times)) => runs.len() >= times as usize,
+            Some(Repeat::For(duration)) => started.elapsed() >= duration,
+            None => true,
+        };
+        if enough {
+            break code;
+        }
+    };
+
+    let run_count = u32::try_from(runs.len()).unwrap_or(u32::MAX);
+    let mut profile = Profile::merge_runs(&runs).context("merging repeated runs")?;
+    if defer_symbols {
+        profile.symbolize(&microscope_engine::DebugFileOptions::default());
+    }
+    Ok((profile, code, run_count))
+}
+
+fn status_line(args: std::fmt::Arguments<'_>) {
+    let line = format!("{args}\n");
+    let _ = std::io::Write::write_all(&mut std::io::stderr().lock(), line.as_bytes());
+}
+
+fn save_cut(
+    profile: &Profile,
+    continuous: Option<(&std::path::Path, Duration)>,
+    output: &std::path::Path,
+    saves: &mut u32,
+) {
+    let why = profile
+        .setting("trigger")
+        .map(|reason| format!("{reason}: "))
+        .unwrap_or_default();
+    if let Some((directory, keep)) = continuous {
+        match profile.write_segment(directory, keep) {
+            Ok(path) if !why.is_empty() => {
+                eprintln!("microscope: {why}ended the segment {}", path.display());
+            }
+            Ok(_) => {}
+            Err(error) => status_line(format_args!(
+                "microscope: writing a segment to {} failed: {error}",
+                directory.display()
+            )),
+        }
+
+        return;
+    }
+
+    *saves += 1;
+    let path = numbered(output, *saves);
+    match profile.write(&path) {
+        Ok(()) => status_line(format_args!(
+            "microscope: {why}saved {} samples of the window to {}",
+            profile.samples(),
+            path.display()
+        )),
+        Err(error) => status_line(format_args!(
+            "microscope: writing {} failed: {error}",
+            path.display()
+        )),
+    }
+}
+
+/// Show ring-shrink warnings only when records were actually lost or when
+/// rings shrank below 64 pages (256 KiB/CPU). Standard unprivileged Linux
+/// hosts cap rings at 128 pages (512 KiB/CPU) under default
+/// `perf_event_mlock_kb`, which is ample when nothing was dropped.
+pub(super) fn should_show_ring_warning(profile: &Profile) -> bool {
+    if profile.lost_samples() > 0 || profile.lost_records() > 0 {
+        return true;
+    }
+    profile
+        .setting("ring pages")
+        .and_then(|pages| pages.parse::<usize>().ok())
+        .is_none_or(|pages| pages < 64)
+}
+
+pub(super) fn report_losses(profile: &Profile) {
+    if should_show_ring_warning(profile)
+        && let Some(warning) = profile.setting("ring warning")
+    {
+        eprintln!("microscope: {warning}");
+    }
+    if let Some(dropped) = profile.dropped_samples() {
+        eprintln!("microscope: {dropped}");
+    }
+    let records = profile.lost_records();
+    if records > 0 {
+        eprintln!("microscope: {}", lost_records_note(profile, records));
+    }
+    if let Some(behind) = behind(profile) {
+        eprintln!("microscope: {behind}");
+    }
+    for (_, problem) in profile.probe_problems() {
+        eprintln!("microscope: {problem}");
+    }
+    for note in recording_notes(profile) {
+        eprintln!("microscope: {note}");
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "seconds and percentages need no more precision than f64's"
+)]
+pub(super) fn behind(profile: &Profile) -> Option<String> {
+    let shortened = profile.shortened_stacks();
+    let short = (shortened > 0).then(|| {
+        format!(
+            "{} kept only the top of their stack copy while microscope caught up on the \
+             samples it had read, so where the program kept no frame pointers they end sooner",
+            plural(shortened, "sample")
+        )
+    });
+    let gaps = profile.paused(GapReason::Behind);
+    if gaps.is_empty() {
+        return short;
+    }
+
+    let (start, end) = profile.span();
+    let span = u64::try_from(end - start).unwrap_or(0).max(1);
+    let off: u64 = gaps
+        .iter()
+        .map(|(start, end)| u64::try_from(end - start).unwrap_or(0))
+        .sum();
+    let off = format!(
+        "sampling was off for {:.3} s of the {:.3} s recorded ({:.0}%), {}, while microscope \
+         caught up on the samples it had read; a lower --rate or [record] stack-bytes keeps more",
+        off as f64 / 1e9,
+        span as f64 / 1e9,
+        off as f64 * 100.0 / span as f64,
+        match gaps.len() {
+            1 => "once".to_owned(),
+            times => format!("{times} times"),
+        }
+    );
+    Some(match short {
+        Some(short) => format!("{short}; {off}"),
+        None => off,
+    })
+}
+
+pub fn duration(text: &str) -> Result<Duration, String> {
+    let split = text
+        .find(|c: char| c.is_ascii_alphabetic())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let scale = match unit {
+        "ns" => 1e-9,
+        "us" => 1e-6,
+        "ms" => 1e-3,
+        "" | "s" => 1.0,
+        "m" => 60.0,
+        "h" => 3600.0,
+        "d" => 86400.0,
+        _ => {
+            return Err(format!(
+                "{text} is not a duration, such as 250ms, 30s, 5m, or 24h"
+            ));
+        }
+    };
+
+    let number: f64 = number
+        .parse()
+        .map_err(|_| format!("{text} is not a duration, such as 250ms, 30s, 5m, or 24h"))?;
+    Duration::try_from_secs_f64(number * scale).map_err(|error| format!("{text}: {error}"))
+}
+
+pub(super) fn positive_duration(text: &str) -> Result<Duration, String> {
+    let duration = duration(text)?;
+    if duration.is_zero() {
+        return Err(format!("{text} is no time: give a duration longer than 0"));
+    }
+
+    Ok(duration)
+}
+
+fn numbered(path: &std::path::Path, number: u32) -> PathBuf {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = path.extension().map_or_else(
+        || format!("{stem}-{number}"),
+        |extension| format!("{stem}-{number}.{}", extension.to_string_lossy()),
+    );
+    path.with_file_name(name)
+}
+
+pub(super) fn handle_signals(
+    stop: Option<Arc<AtomicBool>>,
+    trigger: Arc<AtomicBool>,
+) -> Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (installed, ready) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let handled = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .build()
+            .and_then(|runtime| {
+                let signals = runtime.block_on(async {
+                    Ok::<_, std::io::Error>((
+                        signal(SignalKind::interrupt())?,
+                        signal(SignalKind::user_defined2())?,
+                    ))
+                })?;
+                Ok((runtime, signals))
+            });
+
+        let (runtime, (mut interrupts, mut triggers)) = match handled {
+            Ok(handled) => handled,
+            Err(error) => {
+                let _ = installed.send(Err(error));
+                return;
+            }
+        };
+
+        let _ = installed.send(Ok(()));
+
+        runtime.block_on(async {
+            loop {
+                tokio::select! {
+                    Some(()) = interrupts.recv() => {
+                        if let Some(stop) = &stop {
+                            stop.store(true, Ordering::Relaxed);
+                        }
+                    }
+                    Some(()) = triggers.recv() => trigger.store(true, Ordering::Relaxed),
+                    else => break,
+                }
+            }
+        });
+    });
+
+    ready
+        .recv()
+        .context("starting a signal handler")?
+        .context("handling signals")
+}

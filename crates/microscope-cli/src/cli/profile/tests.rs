@@ -1,0 +1,357 @@
+use std::time::Duration;
+
+#[test]
+fn durations_read_in_each_unit_and_bare_numbers_are_seconds() {
+    for (text, seconds) in [
+        ("250ms", 0.25),
+        ("1.5", 1.5),
+        ("2m", 120.0),
+        ("7d", 604_800.0),
+        ("10us", 0.000_01),
+        ("40ns", 0.000_000_04),
+    ] {
+        assert_eq!(
+            super::duration(text),
+            Ok(Duration::from_secs_f64(seconds)),
+            "{text}"
+        );
+    }
+
+    for wrong in ["soon", "5x", "", "ms", "-1s"] {
+        assert!(super::duration(wrong).is_err(), "{wrong}");
+    }
+
+    assert!(super::positive_duration("0s").is_err());
+    assert!(super::positive_duration("1ms").is_ok());
+}
+
+#[test]
+fn exhausted_stack_copies_suggest_copying_more_until_perf_cannot() {
+    use microscope_engine::profiler::MOST_STACK_COPY;
+    let frame_pointers = "-C force-frame-pointers=yes / -fno-omit-frame-pointer";
+
+    assert_eq!(super::stack_copy_hint(0, 512), None);
+
+    let small = super::stack_copy_hint(1, 4096).unwrap();
+    assert!(
+        small.starts_with(
+            "1 stack ran out of copied stack (4096 bytes); record with --set record.stack-bytes=8192 "
+        ),
+        "{small}"
+    );
+    assert!(small.contains(frame_pointers), "{small}");
+
+    let capped = super::stack_copy_hint(3, MOST_STACK_COPY - 1).unwrap();
+    assert!(
+        capped.contains(&format!("record.stack-bytes={MOST_STACK_COPY} ")),
+        "{capped}"
+    );
+
+    let most = super::stack_copy_hint(2, MOST_STACK_COPY).unwrap();
+    assert!(
+        most.starts_with(&format!(
+            "2 stacks ran out of copied stack ({MOST_STACK_COPY} bytes), the most perf copies; "
+        )),
+        "{most}"
+    );
+    assert!(
+        !most.contains("stack-bytes"),
+        "nothing larger to suggest: {most}"
+    );
+    assert!(most.contains(frame_pointers), "{most}");
+}
+
+#[test]
+fn env_var_parser_validates_key_value_pairs() {
+    let simple: super::EnvVar = "FOO=bar".parse().unwrap();
+    assert_eq!(simple.key, "FOO");
+    assert_eq!(simple.value, "bar");
+
+    let with_equals: super::EnvVar = "FLAGS=a=1,b=2".parse().unwrap();
+    assert_eq!(with_equals.key, "FLAGS");
+    assert_eq!(with_equals.value, "a=1,b=2");
+
+    let empty_val: super::EnvVar = "EMPTY=".parse().unwrap();
+    assert_eq!(empty_val.key, "EMPTY");
+    assert_eq!(empty_val.value, "");
+
+    for bad in ["NOEQUALS", "=missing_key", "", "BAD\0=1", "OK=bad\0"] {
+        assert!(bad.parse::<super::EnvVar>().is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn display_program_uses_basename_and_unwraps_exec_wrappers() {
+    use microscope_engine::profiler::Profile;
+
+    let base = Profile::of_stacks("nanoseconds", &[]);
+    assert_eq!(super::display_program(&base), "the program");
+
+    let long_path = base.with_settings(&[(
+        "program",
+        "target/x86_64-unknown-linux-gnu/profiling/build/rcore-ops/abc/out/ops_bench-123",
+    )]);
+    assert_eq!(super::display_program(&long_path), "ops_bench-123");
+
+    let wrapped = base.with_settings(&[("program", "/usr/bin/env"), ("executed", "ops_bench")]);
+    assert_eq!(super::display_program(&wrapped), "ops_bench");
+}
+
+#[test]
+fn ring_warning_shown_only_when_dropped_or_below_threshold() {
+    use microscope_engine::profiler::Profile;
+
+    let base = Profile::of_stacks("nanoseconds", &[]);
+    let ample = base.with_settings(&[("ring pages", "128"), ("ring warning", "shrank")]);
+    assert!(!super::should_show_ring_warning(&ample));
+
+    let tight = base.with_settings(&[("ring pages", "32"), ("ring warning", "shrank")]);
+    assert!(super::should_show_ring_warning(&tight));
+}
+
+#[test]
+fn syscall_overhead_note_warns_on_overflow_or_heavy_stream() {
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::records::AccountKind;
+    use microscope_engine::profiler::Profile;
+
+    let quiet = Profile::of_stacks("nanoseconds", &[]).with_settings(&[("syscalls", "counts")]);
+    let mut out = Vec::new();
+    super::syscall_overhead_note(&quiet, &mut out).unwrap();
+    assert!(out.is_empty(), "quiet profile should not warn: {out:?}");
+
+    let mut builder = CaptureBuilder::new();
+    builder.setting("syscalls", "calls");
+    builder.count(AccountKind::SyscallsOverflowed as u32, 13_900_000);
+    let mut bytes = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+    let overflowed = Profile::from_bytes(&bytes).unwrap().profile;
+    super::syscall_overhead_note(&overflowed, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains("13,900,000 arrived while the ring was full"),
+        "{text}"
+    );
+    assert!(text.contains("--syscalls counts"), "{text}");
+}
+
+#[test]
+fn lost_records_note_reports_unsymbolized_frames_and_off_cpu_impact() {
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::builder::LineInput;
+    use microscope_data::capture::records::{FrameKind, NONE};
+    use microscope_engine::profiler::Profile;
+
+    let build = |unsymbolized: usize, off_cpu: bool| {
+        let mut builder = CaptureBuilder::new();
+        if off_cpu {
+            builder.setting("off-CPU", "on");
+        }
+        let module = builder.module("/bin/app", None, [0; 16], 0);
+        let sym = builder.frame(FrameKind::Native, module, 0x100, 0);
+        builder.symbolize(
+            sym,
+            module,
+            &[LineInput {
+                function: "main",
+                file: Some("main.go"),
+                line: 1,
+                column: 0,
+                declared: None,
+                role: 0,
+            }],
+        );
+        let _truncated = builder.frame(FrameKind::Truncated, NONE, 0, 0);
+        for index in 0..unsymbolized {
+            builder.frame(FrameKind::Native, NONE, 0x2000 + index as u64, 0);
+        }
+        let mut bytes = Vec::new();
+        microscope_data::capture::file::write(&builder.finish(), &mut bytes).unwrap();
+        Profile::from_bytes(&bytes).unwrap().profile
+    };
+
+    assert_eq!(
+        super::lost_records_note(&build(0, false), 42),
+        "the kernel dropped 42 records of mappings, thread names, and context switches (all frames were symbolized)"
+    );
+    assert_eq!(
+        super::lost_records_note(&build(0, true), 1),
+        "the kernel dropped 1 record of mappings, thread names, and context switches (all frames were symbolized; off-CPU totals may be low)"
+    );
+    assert_eq!(
+        super::lost_records_note(&build(2, false), 100),
+        "the kernel dropped 100 records of mappings, thread names, and context switches (2 frames left unsymbolized)"
+    );
+    assert_eq!(
+        super::lost_records_note(&build(1, true), 5),
+        "the kernel dropped 5 records of mappings, thread names, and context switches (1 frame left unsymbolized; off-CPU totals may be low)"
+    );
+}
+
+#[test]
+fn report_pprof_writes_decodable_gzip_protobuf() {
+    use clap::Parser as _;
+    use microscope_data::capture::CaptureBuilder;
+    use microscope_data::capture::builder::LineInput;
+    use microscope_data::capture::records::{FrameKind, NONE};
+    use microscope_data::model::{Pid, Tid};
+
+    let mut builder = CaptureBuilder::new();
+    builder.setting("weight", "nanoseconds");
+    let module = builder.module("/bin/app", None, [0; 16], 0x1000);
+    let pid = Pid::new(42);
+    let proc_row = builder.process(pid, 0);
+    builder.process_name(proc_row, "app");
+    let thread = builder.thread(pid, Tid::new(43), 0);
+    builder.thread_name(thread, "main");
+    let frame = builder.frame(FrameKind::Native, module, 0x100, 0);
+    builder.symbolize(
+        frame,
+        module,
+        &[LineInput {
+            function: "work",
+            file: Some("app.go"),
+            line: 7,
+            column: 0,
+            declared: None,
+            role: 0,
+        }],
+    );
+    let stack = builder.stack(&[frame]);
+    builder.sample(thread, 100, 1_000_000, stack, NONE);
+
+    let dir =
+        std::env::temp_dir().join(format!("microscope-pprof-cli-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let input = dir.join("in.usprof");
+    let output = dir.join("out.pb.gz");
+    let mut raw = Vec::new();
+    microscope_data::capture::file::write(&builder.finish(), &mut raw).unwrap();
+    std::fs::write(&input, raw).unwrap();
+
+    let parsed = crate::args::Args::try_parse_from([
+        "microscope",
+        "report",
+        "--pprof",
+        output.to_str().unwrap(),
+        input.to_str().unwrap(),
+    ])
+    .expect("parse report --pprof");
+    let crate::args::Tool::Report(report_args) = parsed.tool else {
+        panic!("expected report subcommand");
+    };
+    let mut stdout = Vec::new();
+    super::report(
+        &report_args,
+        crate::cli::terminal::ColorChoice::Never,
+        &mut stdout,
+    )
+    .expect("export pprof");
+    assert!(stdout.is_empty(), "file export should not write to stdout");
+
+    let gz = std::fs::read(&output).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let pprof = microscope_data::capture::pprof::decode_gz(&gz).unwrap();
+    assert_eq!(pprof.sample.len(), 1);
+    assert_eq!(pprof.sample[0].value, vec![1, 1_000_000]);
+    assert!(pprof.string_table.iter().any(|s| s == "work"));
+}
+
+#[test]
+fn record_args_sampled_events_selects_cycles_for_topdown_and_preserves_explicit_cpu_clock() {
+    use clap::Parser as _;
+    use microscope_engine::profiler::ProfileEvent;
+
+    #[derive(clap::Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        args: super::RecordArgs,
+    }
+
+    #[derive(clap::Parser)]
+    struct ReportWrapper {
+        #[command(flatten)]
+        args: super::ReportArgs,
+    }
+
+    let parse = |argv: &[&str]| {
+        Wrapper::try_parse_from(argv)
+            .expect("valid record args")
+            .args
+    };
+
+    let topdown = parse(&["microscope", "--event", "topdown", "--", "true"]);
+    assert_eq!(topdown.sampled_events(), vec![ProfileEvent::Cycles]);
+    assert!(!topdown.has_explicit_sampled_event());
+
+    let clock_topdown = parse(&["microscope", "--event", "cpu-clock,topdown", "--", "true"]);
+    assert_eq!(clock_topdown.sampled_events(), vec![ProfileEvent::CpuClock]);
+    assert!(clock_topdown.has_explicit_sampled_event());
+
+    let cycles_topdown = parse(&["microscope", "--event", "cycles,topdown", "--", "true"]);
+    assert_eq!(cycles_topdown.sampled_events(), vec![ProfileEvent::Cycles]);
+    assert!(cycles_topdown.has_explicit_sampled_event());
+
+    let plain = parse(&["microscope", "--", "true"]);
+    assert!(plain.sampled_events().is_empty());
+    assert!(!plain.has_explicit_sampled_event());
+
+    let exact = ReportWrapper::try_parse_from(["microscope", "a.usprof", "--exact-symbols"])
+        .expect("parse --exact-symbols");
+    assert!(exact.args.exact_symbols);
+    let alias = ReportWrapper::try_parse_from(["microscope", "a.usprof", "--no-normalize-symbols"])
+        .expect("parse --no-normalize-symbols");
+    assert!(alias.args.exact_symbols);
+}
+
+#[test]
+fn pmu_summary_and_diff_render_topdown_l2_and_omit_when_absent() {
+    use microscope_engine::profiler::{Profile, pmu_keys};
+
+    let base = Profile::of_stacks("cycles", &[]).with_settings(&[
+        (pmu_keys::TOPDOWN_RETIRING, "29.10"),
+        (pmu_keys::TOPDOWN_BAD_SPECULATION, "2.50"),
+        (pmu_keys::TOPDOWN_FRONTEND_BOUND, "4.60"),
+        (pmu_keys::TOPDOWN_BACKEND_BOUND, "63.80"),
+        (pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, "49.20"),
+        (pmu_keys::TOPDOWN_BACKEND_CPU_BOUND, "14.60"),
+    ]);
+    let after = Profile::of_stacks("cycles", &[]).with_settings(&[
+        (pmu_keys::TOPDOWN_RETIRING, "40.00"),
+        (pmu_keys::TOPDOWN_BAD_SPECULATION, "2.00"),
+        (pmu_keys::TOPDOWN_FRONTEND_BOUND, "5.00"),
+        (pmu_keys::TOPDOWN_BACKEND_BOUND, "53.00"),
+        (pmu_keys::TOPDOWN_BACKEND_MEMORY_BOUND, "35.00"),
+        (pmu_keys::TOPDOWN_BACKEND_CPU_BOUND, "18.00"),
+    ]);
+
+    let mut single = Vec::new();
+    super::pmu_summary(&base, "cycles", &mut single).expect("summary");
+    let single_text = String::from_utf8(single).expect("utf8");
+    assert!(
+        single_text.contains(
+            "TopDown L1: Retiring 29.1%, Bad Speculation 2.5%, Frontend Bound 4.6%, Backend Bound 63.8% (Memory 49.2%, Core 14.6%)"
+        ),
+        "{single_text}"
+    );
+
+    let mut diff = Vec::new();
+    super::pmu_diff_summary(&base, &after, None, &mut diff).expect("diff summary");
+    let diff_text = String::from_utf8(diff).expect("utf8");
+    assert!(
+        diff_text.contains("Backend 63.8% → 53.0% (Memory 49.2% → 35.0%, Core 14.6% → 18.0%)"),
+        "{diff_text}"
+    );
+
+    // Graceful omission when L2 counters are absent.
+    let l1_only = Profile::of_stacks("cycles", &[]).with_settings(&[
+        (pmu_keys::TOPDOWN_RETIRING, "40.00"),
+        (pmu_keys::TOPDOWN_BAD_SPECULATION, "2.00"),
+        (pmu_keys::TOPDOWN_FRONTEND_BOUND, "5.00"),
+        (pmu_keys::TOPDOWN_BACKEND_BOUND, "53.00"),
+    ]);
+    let mut l1_out = Vec::new();
+    super::pmu_summary(&l1_only, "cycles", &mut l1_out).expect("l1 summary");
+    let l1_text = String::from_utf8(l1_out).expect("utf8");
+    assert!(!l1_text.contains("Memory"), "{l1_text}");
+}
