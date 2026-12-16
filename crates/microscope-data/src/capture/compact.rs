@@ -113,6 +113,10 @@ impl Pool<'_> {
             .push(self.from.string(id))
             .map_or(NONE, |id| id.0)
     }
+
+    fn put(&mut self, text: &str) -> u32 {
+        self.strings.push(text).map_or(NONE, |id| id.0)
+    }
 }
 
 struct Compactor<'a> {
@@ -273,7 +277,14 @@ impl Compactor<'_> {
     fn identities(&mut self, to: &mut Capture) {
         let from = self.from;
         for setting in &from.settings {
-            let key = self.strings.copy(setting.key.get()).into();
+            let raw_key = from.string(setting.key.get());
+            let key =
+                match super::remap_process_setting_key(raw_key, &self.maps.processes, false) {
+                    super::SettingKeyAction::Keep => self.strings.copy(setting.key.get()),
+                    super::SettingKeyAction::Rename(renamed) => self.strings.put(&renamed),
+                    super::SettingKeyAction::Drop => continue,
+                }
+                .into();
             let value = self.strings.copy(setting.value.get()).into();
             to.settings.push(Setting { key, value });
         }

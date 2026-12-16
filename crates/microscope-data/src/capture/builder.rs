@@ -876,9 +876,9 @@ impl CaptureBuilder {
     }
 
     pub fn absorb(&mut self, capture: &Capture) -> Remap {
-        self.absorb_settings(capture);
         let mut map = Remap::default();
         self.absorb_identities(capture, &mut map);
+        self.absorb_settings(capture, &map);
         self.absorb_code(capture, &mut map);
         self.absorb_rows(capture, &map);
         map
@@ -892,19 +892,26 @@ impl CaptureBuilder {
         }
     }
 
-    fn absorb_settings(&mut self, capture: &Capture) {
+    fn absorb_settings(&mut self, capture: &Capture, map: &Remap) {
         for setting in &capture.settings {
             let key = capture.string(setting.key.get());
             let value = capture.string(setting.value.get());
+            let target_key = match super::remap_process_setting_key(key, &map.processes, false) {
+                super::SettingKeyAction::Keep => std::borrow::Cow::Borrowed(key),
+                super::SettingKeyAction::Rename(renamed) => std::borrow::Cow::Owned(renamed),
+                super::SettingKeyAction::Drop => continue,
+            };
 
-            let keep_existing = match (key, self.settings.get(key)) {
+            let keep_existing = match (target_key.as_ref(), self.settings.get(target_key.as_ref()))
+            {
                 ("start", Some(existing)) => existing.parse::<i64>().ok() <= value.parse().ok(),
                 ("end", Some(existing)) => existing.parse::<i64>().ok() >= value.parse().ok(),
+                ("program" | "pid" | "command" | "arguments" | "argv", Some(_)) => true,
                 _ => false,
             };
 
             if !keep_existing {
-                self.setting(key, value);
+                self.setting(&target_key, value);
             }
         }
     }

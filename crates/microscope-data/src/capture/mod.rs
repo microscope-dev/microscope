@@ -17,6 +17,35 @@ use crate::object::SharedSymbols;
 pub use builder::CaptureBuilder;
 pub use records::*;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SettingKeyAction {
+    Keep,
+    Drop,
+    Rename(String),
+}
+
+pub(crate) fn remap_process_setting_key(
+    key: &str,
+    proc_map: &[u32],
+    drop_unindexed: bool,
+) -> SettingKeyAction {
+    if drop_unindexed && matches!(key, "program" | "pid" | "arguments" | "argv" | "command") {
+        return SettingKeyAction::Drop;
+    }
+    for prefix in ["arguments ", "argv ", "command "] {
+        if let Some(rest) = key.strip_prefix(prefix) {
+            if let Ok(old_idx) = rest.parse::<u32>() {
+                let mapped = proc_map.get(old_idx as usize).copied().unwrap_or(NONE);
+                if mapped != NONE {
+                    return SettingKeyAction::Rename(format!("{prefix}{mapped}"));
+                }
+            }
+            return SettingKeyAction::Drop;
+        }
+    }
+    SettingKeyAction::Keep
+}
+
 /// Normalized, table-oriented recording of samples, off-CPU intervals, zones,
 /// tasks, and syscalls.
 ///

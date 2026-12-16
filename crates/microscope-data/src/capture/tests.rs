@@ -579,3 +579,60 @@ fn multi_event_samples_round_trip_and_filter_by_event() {
     assert_eq!(keys.name(q2.rows[0].key), "cache_bound");
     assert_eq!(q2.rows[0].own, 92);
 }
+
+#[test]
+fn absorb_remaps_indexed_process_settings_and_preserves_unindexed() {
+    let mut first = CaptureBuilder::new();
+    let p0 = first.process(Pid::new(100), 10);
+    first.setting("program", "/bin/first");
+    first.setting("command", "/bin/first --a");
+    first.setting(&format!("command {p0}"), "/bin/first --a");
+    first.setting(&format!("arguments {p0}"), "--a");
+    first.setting(&format!("argv {p0}"), "[\"/bin/first\",\"--a\"]");
+    let first = first.finish();
+
+    let mut second = CaptureBuilder::new();
+    let q0 = second.process(Pid::new(200), 20);
+    second.setting("program", "/bin/second");
+    second.setting("command", "/bin/second --b");
+    second.setting(&format!("command {q0}"), "/bin/second --b");
+    second.setting(&format!("arguments {q0}"), "--b");
+    second.setting(&format!("argv {q0}"), "[\"/bin/second\",\"--b\"]");
+    let second = second.finish();
+
+    let mut merged = CaptureBuilder::new();
+    merged.absorb(&first);
+    merged.absorb(&second);
+    let merged = merged.finish();
+
+    assert_eq!(merged.processes.len(), 2);
+    assert_eq!(merged.setting("program"), Some("/bin/first"));
+    assert_eq!(merged.setting("command"), Some("/bin/first --a"));
+    assert_eq!(merged.setting("command 0"), Some("/bin/first --a"));
+    assert_eq!(merged.setting("arguments 0"), Some("--a"));
+    assert_eq!(merged.setting("argv 0"), Some("[\"/bin/first\",\"--a\"]"));
+    assert_eq!(merged.setting("command 1"), Some("/bin/second --b"));
+    assert_eq!(merged.setting("arguments 1"), Some("--b"));
+    assert_eq!(merged.setting("argv 1"), Some("[\"/bin/second\",\"--b\"]"));
+}
+
+#[test]
+fn compact_remaps_and_drops_indexed_process_settings() {
+    let mut builder = CaptureBuilder::new();
+    let p0 = builder.process(Pid::new(100), 10);
+    builder.process_exit(Pid::new(100), 20);
+    let p1 = builder.process(Pid::new(200), 50);
+    builder.setting("program", "/bin/root");
+    builder.setting(&format!("command {p0}"), "/bin/pruned");
+    builder.setting(&format!("command {p1}"), "/bin/kept");
+    builder.setting(&format!("arguments {p1}"), "--kept");
+    let capture = builder.finish();
+
+    let compacted = capture.compact((40, 100));
+    assert_eq!(compacted.processes.len(), 1);
+    assert_eq!(compacted.processes[0].pid.get(), 200);
+    assert_eq!(compacted.setting("program"), Some("/bin/root"));
+    assert_eq!(compacted.setting("command 0"), Some("/bin/kept"));
+    assert_eq!(compacted.setting("arguments 0"), Some("--kept"));
+    assert_eq!(compacted.setting("command 1"), None);
+}
