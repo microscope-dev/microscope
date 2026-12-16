@@ -45,6 +45,7 @@ check *args:
         fi
         ./scripts/unsafe-sites.sh
         ./scripts/test-sleeps.sh
+        ./scripts/arch-hygiene.sh
         ulimit -c 0
         test_threads="$(nproc)"
         if (( test_threads > {{max_test_threads}} )); then test_threads={{max_test_threads}}; fi
@@ -335,6 +336,7 @@ lint:
     ./scripts/unsafe-sites.sh
     ./scripts/test-sleeps.sh
     ./scripts/test-hygiene.sh
+    ./scripts/arch-hygiene.sh
     cargo fmt --check
     cargo clippy --all-targets --all-features -- -D warnings
     env -u RUSTFLAGS cargo clippy --quiet -p microscope-primitives -p microscope-syscalls -p microscope-capture -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
