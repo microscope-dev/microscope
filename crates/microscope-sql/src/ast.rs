@@ -1,7 +1,5 @@
 //! AST for Microscope SQL.
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 
 /// Byte/line/column location in a query string.
@@ -25,59 +23,7 @@ impl Span {
     }
 }
 
-/// Logical tables exposed by Microscope SQL.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TableName {
-    Logs,
-    Spans,
-    Metrics,
-    Histograms,
-    Series,
-    Attributes,
-}
-
-impl TableName {
-    pub const ALL: &'static [Self] = &[
-        Self::Logs,
-        Self::Spans,
-        Self::Metrics,
-        Self::Histograms,
-        Self::Series,
-        Self::Attributes,
-    ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Logs => "logs",
-            Self::Spans => "spans",
-            Self::Metrics => "metrics",
-            Self::Histograms => "histograms",
-            Self::Series => "series",
-            Self::Attributes => "attributes",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(name: &str) -> Option<Self> {
-        match name.to_ascii_lowercase().as_str() {
-            "logs" => Some(Self::Logs),
-            "spans" => Some(Self::Spans),
-            "metrics" => Some(Self::Metrics),
-            "histograms" => Some(Self::Histograms),
-            "series" => Some(Self::Series),
-            "attributes" => Some(Self::Attributes),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for TableName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
+pub use microscope_primitives::TableName;
 
 /// Top-level `SELECT` query.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

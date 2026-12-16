@@ -27,7 +27,7 @@
 )]
 
 pub mod ast;
-pub mod catalog;
+pub use microscope_primitives::catalog;
 pub mod check;
 pub mod duckdb;
 pub mod error;

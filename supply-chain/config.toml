@@ -13,7 +13,7 @@ url = "https://raw.githubusercontent.com/mozilla/supply-chain/main/audits.toml"
 [policy.cpp_demangle]
 audit-as-crates-io = true
 
-[policy.microscope-data]
+[policy.microscope-primitives]
 dependency-criteria = { proptest = "safe-to-run" }
 
 [[exemptions.ahash]]

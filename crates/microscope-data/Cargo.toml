@@ -11,12 +11,13 @@ keywords = ["profiler", "observability"]
 categories = ["development-tools::profiling"]
 
 [features]
-self-probes = ["microscope-probes/enabled"]
-test-strategies = ["dep:proptest"]
+self-probes = ["microscope-primitives/self-probes", "microscope-probes/enabled"]
+test-strategies = ["microscope-primitives/test-strategies"]
 
 [dependencies]
 foldhash = "0.2"
 memchr = "2.8"
+microscope-primitives = { path = "../microscope-primitives" }
 microscope-probes = { path = "../../sdk/rust-probes" }
 regex = "1.13"
 serde = { version = "1.0", features = ["derive", "rc"] }
@@ -35,7 +36,6 @@ gimli = "0.34"
 nix = { version = "0.31", features = ["fs", "mman", "resource", "time", "user"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 prost = "0.14"
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"], optional = true }
 rayon = "1.11"
 rustc-demangle = "0.1"
 zerocopy = { version = "0.8", features = ["alloc", "derive", "simd"] }
@@ -45,6 +45,7 @@ zstd = "0.14"
 ruzstd = "0.9.1"
 
 [dev-dependencies]
+microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 
 [lints]

@@ -2279,6 +2279,7 @@ dependencies = [
  "foldhash 0.2.0",
  "gimli",
  "memchr",
+ "microscope-primitives",
  "microscope-probes",
  "nix 0.31.3",
  "object",
@@ -2374,6 +2375,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "microscope-primitives"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "memchr",
+ "microscope-probes",
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "microscope-probes"
 version = "0.1.0"
 
@@ -2397,6 +2409,7 @@ dependencies = [
 name = "microscope-sql"
 version = "0.1.0"
 dependencies = [
+ "microscope-primitives",
  "proptest",
  "serde",
 ]
@@ -2426,8 +2439,8 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "microscope-data",
+ "microscope-primitives",
  "microscope-probes",
- "microscope-sql",
  "serde",
  "serde_json",
  "thiserror",

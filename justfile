@@ -21,7 +21,7 @@ check *args:
         if [[ ! -f web/node_modules/.modules.yaml || web/pnpm-lock.yaml -nt web/node_modules/.modules.yaml ]]; then
             (cd web && pnpm install --frozen-lockfile --silent)
         fi
-        if [[ ! -f web/generated/microscope.wasm ]] || [[ -n "$(find crates/microscope-data/src crates/microscope-sql/src crates/microscope-wasm/src -newer web/generated/microscope.wasm -print -quit 2>/dev/null)" ]]; then
+        if [[ ! -f web/generated/microscope.wasm ]] || [[ -n "$(find crates/microscope-primitives/src crates/microscope-data/src crates/microscope-wasm/src -newer web/generated/microscope.wasm -print -quit 2>/dev/null)" ]]; then
             unset RUSTFLAGS
             cargo build --quiet --locked -p microscope-wasm --target wasm32-unknown-unknown --profile wasm-dev
             mkdir -p web/generated
@@ -337,7 +337,7 @@ lint:
     ./scripts/test-hygiene.sh
     cargo fmt --check
     cargo clippy --all-targets --all-features -- -D warnings
-    env -u RUSTFLAGS cargo clippy --quiet -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
+    env -u RUSTFLAGS cargo clippy --quiet -p microscope-primitives -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
     cargo check --quiet --manifest-path fuzz/Cargo.toml
     cargo fmt --check --manifest-path sdk/rust-probes/Cargo.toml
     CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo clippy --quiet --manifest-path sdk/rust-probes/Cargo.toml --all-targets --features c -- -D warnings

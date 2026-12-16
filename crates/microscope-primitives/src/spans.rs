@@ -47,6 +47,6 @@ impl Drop for Span {
 #[doc(hidden)]
 macro_rules! span {
     ($name:literal) => {
-        $crate::spans::span($name, ::microscope_probes::zone!($name))
+        $crate::spans::span($name, $crate::microscope_probes::zone!($name))
     };
 }

@@ -200,7 +200,7 @@ impl Engine {
         let request: Request = serde_json::from_slice(request)
             .map_err(|error| EngineError::invalid(format!("bad query: {error}")))?;
         if request.method == "sqlCatalog" {
-            let schema = microscope_sql::catalog::schema_output::<Value>(None, Vec::new());
+            let schema = microscope_primitives::catalog::schema_output::<Value>(None, Vec::new());
             let json = serde_json::to_vec(&schema)
                 .map_err(|error| EngineError::failed(format!("encode catalog: {error}")))?;
             return Ok(Answer {

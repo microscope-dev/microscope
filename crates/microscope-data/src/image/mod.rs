@@ -8,7 +8,7 @@ pub mod backing;
 pub mod container;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod format;
-pub mod strings;
+pub use microscope_primitives::strings;
 #[cfg(not(target_arch = "wasm32"))]
 mod validate;
 
@@ -20,11 +20,7 @@ pub use strings::{StrId, Strings, StringsBuilder, valid_pool, valid_reference};
 #[cfg(not(target_arch = "wasm32"))]
 pub use validate::{ImageError, Limits};
 
-/// Sentinel index for absent optional row or string references.
-///
-/// Reserving `u32::MAX` keeps `MAX_ROWS` strictly below `2^32` so every valid
-/// index is distinct from `NONE`.
-pub const NONE: u32 = u32::MAX;
+pub use microscope_primitives::NONE;
 
 pub const MAX_ROWS: u64 = NONE as u64;
 

@@ -2096,6 +2096,7 @@ dependencies = [
  "foldhash 0.2.0",
  "gimli",
  "memchr",
+ "microscope-primitives",
  "microscope-probes",
  "nix",
  "object",
@@ -2198,6 +2199,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "microscope-primitives"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "memchr",
+ "microscope-probes",
+ "serde",
+]
+
+[[package]]
 name = "microscope-probes"
 version = "0.1.0"
 
@@ -2218,6 +2229,7 @@ dependencies = [
 name = "microscope-sql"
 version = "0.1.0"
 dependencies = [
+ "microscope-primitives",
  "serde",
 ]
 
