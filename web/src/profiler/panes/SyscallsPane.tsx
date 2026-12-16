@@ -28,7 +28,7 @@ export interface SyscallSummaryAnswer {
   errors: number;
   counted: boolean;
   engine: string | null;
-  lost: { dropped: number; unseen: number; capped: number; overflowed: number };
+  lost: { dropped: number; unseen: number; capped: number; overflowed: number; skipped: number };
   rows: SyscallRow[];
 }
 
@@ -79,7 +79,7 @@ export const SYSCALL_COLUMNS: readonly Column<SyscallRow>[] = [
 
 /** Calls that the recorder lost, said plainly, or null when it lost none. */
 export function lostCalls(lost: SyscallSummaryAnswer["lost"]): string | null {
-  const total = lost.dropped + lost.unseen + lost.capped + lost.overflowed;
+  const total = lost.dropped + lost.unseen + lost.capped + lost.overflowed + lost.skipped;
   return total > 0 ? `${total.toLocaleString("en-US")} calls were lost while recording` : null;
 }
 

@@ -321,3 +321,24 @@ fn hosted_timeline_focus_transform_excludes_filtered_lanes() {
         .unwrap();
     assert_eq!(focused["lanes"].as_array().unwrap().len(), 1);
 }
+
+#[test]
+fn syscall_losses_includes_skipped_in_summary_and_syscall_summary() {
+    let mut builder = CaptureBuilder::new();
+    builder.count(crate::capture::AccountKind::SyscallsSkipped as u32, 7);
+    let view = CaptureView::new(
+        Arc::new(builder.finish()),
+        "capture:skipped".into(),
+        "skipped.usprof".into(),
+        None,
+    );
+    let (summary, _) = view
+        .answer("profile", json!({}), AnswerOptions::default())
+        .expect("summary");
+    assert_eq!(summary["syscallsLost"]["skipped"], json!(7));
+
+    let (syscalls, _) = view
+        .answer("syscallSummary", json!({}), AnswerOptions::default())
+        .expect("syscall summary");
+    assert_eq!(syscalls["lost"]["skipped"], json!(7));
+}
