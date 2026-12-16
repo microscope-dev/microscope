@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::memory::{MemoryAccessError, holding_word, patch_byte, remove_site_owner};
-use super::native::{InspectionOps, LinuxTraceOps, is_vanished_tracee};
+use super::native::{InspectionOps, LinuxTraceOps, PtraceOps, is_vanished_tracee};
 use super::trap::{Lift, Trap, TrapEvent};
 use super::{BREAKPOINT_OPCODE, BreakpointOwner, Controller, Inferior, LinuxError, backend_error};
 
@@ -1202,7 +1202,7 @@ fn site_span(sites: &[InstalledSite]) -> Option<(&[InstalledSite], u64, u64)> {
     Some((sites, first.get(), last.get() + 1))
 }
 
-pub fn memory_byte(ptrace: &impl LinuxTraceOps, pid: Pid, address: u64) -> Result<Option<u8>> {
+pub fn memory_byte(ptrace: &impl InspectionOps, pid: Pid, address: u64) -> Result<Option<u8>> {
     let (word, offset) = holding_word(address);
     match ptrace.read_memory_word(pid, word) {
         Ok(word) => Ok(Some(*offset.of(&mut word.to_ne_bytes()))),
@@ -1466,7 +1466,7 @@ pub fn managed_locations(breakpoint: &Breakpoint) -> impl Iterator<Item = &Manag
 }
 
 pub fn install_plan_breakpoint(
-    ptrace: &dyn LinuxTraceOps,
+    ptrace: &dyn PtraceOps,
     inferior: &mut Inferior,
     address: VirtualAddress,
     execution: ExecutionId,
@@ -1491,7 +1491,7 @@ pub fn install_plan_breakpoint(
 }
 
 pub fn install_logical_breakpoint(
-    ptrace: &dyn LinuxTraceOps,
+    ptrace: &dyn PtraceOps,
     inferior: &mut Inferior,
     breakpoint: &Breakpoint,
 ) -> Result<()> {
@@ -1567,7 +1567,7 @@ pub fn install_logical_breakpoint(
 }
 
 pub fn remove_logical_breakpoint(
-    ptrace: &dyn LinuxTraceOps,
+    ptrace: &dyn PtraceOps,
     inferior: &mut Inferior,
     breakpoint: &Breakpoint,
 ) -> Result<()> {
@@ -1620,7 +1620,7 @@ pub fn remove_logical_breakpoint(
     Ok(())
 }
 
-pub fn lift_all_traps(ptrace: &dyn LinuxTraceOps, inferior: &mut Inferior) -> Result<()> {
+pub fn lift_all_traps(ptrace: &dyn PtraceOps, inferior: &mut Inferior) -> Result<()> {
     let pid = inferior.memory_thread();
     let installed: Vec<_> = inferior
         .breakpoints
@@ -1641,7 +1641,7 @@ pub fn lift_all_traps(ptrace: &dyn LinuxTraceOps, inferior: &mut Inferior) -> Re
     Ok(())
 }
 
-pub fn reinstall_all_traps(ptrace: &dyn LinuxTraceOps, inferior: &mut Inferior) -> Result<()> {
+pub fn reinstall_all_traps(ptrace: &dyn PtraceOps, inferior: &mut Inferior) -> Result<()> {
     let pid = inferior.memory_thread();
     let lifted: Vec<_> = inferior
         .breakpoints
@@ -1680,7 +1680,7 @@ pub fn forget_removed_site(
 }
 
 pub fn remove_breakpoint_owner_from(
-    ptrace: &dyn LinuxTraceOps,
+    ptrace: &dyn PtraceOps,
     inferior: &mut Inferior,
     address: VirtualAddress,
     owner: BreakpointOwner,

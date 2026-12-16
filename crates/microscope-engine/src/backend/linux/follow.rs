@@ -13,7 +13,7 @@ use nix::libc;
 use nix::unistd::Pid;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use super::native::{LinuxPtrace, LinuxTraceOps};
+use super::native::{LinuxPtrace, LinuxTraceOps, PtraceOps};
 use super::signals::{Signal, WaitEvent};
 use super::tracer::{HostContext, Hosted, Hosting};
 use super::{Controller, Executable, Start, process_id};

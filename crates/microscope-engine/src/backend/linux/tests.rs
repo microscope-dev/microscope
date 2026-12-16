@@ -18,7 +18,9 @@ use super::activation::StackView;
 use super::classify::{WatchStatus, classify_stop_evidence};
 use super::memory::{MemoryAccessError, read_logical_memory_with};
 use super::modules::{ModuleMapping, parse_maps};
-use super::native::{InspectionOps, LinuxTraceOps, interrupt_outcome, queued_in_status};
+use super::native::{
+    InspectionOps, ProcessDiscovery, PtraceOps, RuntimeEnvOps, interrupt_outcome, queued_in_status,
+};
 use super::session::Startup;
 
 use super::arch::GENERAL_REGISTER_COUNT;
@@ -893,50 +895,7 @@ impl InspectionOps for FakeTrace {
     }
 }
 
-impl LinuxTraceOps for FakeTrace {
-    fn agent_files(
-        &self,
-        pid: Pid,
-        _library: &[u8],
-    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
-        let files = LoggedFiles {
-            log: Arc::clone(&self.agent_log),
-        };
-        files.log(format!("create files in {pid}"));
-        Ok(Box::new(files))
-    }
-
-    fn loopback_listeners(
-        &self,
-        _pid: Pid,
-    ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
-        self.loopback
-            .borrow()
-            .clone()
-            .ok_or_else(|| "this target has no sockets".into())
-    }
-
-    fn spawn(&self, _executable: &Path, _options: LaunchOptions) -> Result<Pid> {
-        self.record("spawn".to_owned());
-        Ok(Pid::from_raw(7000))
-    }
-
-    fn spawn_waiter(
-        &self,
-        _process: Pid,
-        _messages: mpsc::Sender<ControllerMessage>,
-    ) -> Result<Waiter> {
-        Ok(Waiter::external())
-    }
-
-    fn traced_children(&self, _process: Pid, _thread: Pid) -> Vec<Pid> {
-        self.traced_children.borrow().clone()
-    }
-
-    fn process_threads(&self, _process: Pid) -> Result<Vec<Pid>> {
-        Ok(self.listed_threads.borrow().clone())
-    }
-
+impl PtraceOps for FakeTrace {
     fn seize(&self, pid: Pid, _exit_kill: bool) -> Result<bool> {
         self.record(format!("seize {pid}"));
         Ok(!self.unseizable.borrow().contains(&pid))
@@ -969,115 +928,6 @@ impl LinuxTraceOps for FakeTrace {
 
     fn poll_status(&self, pid: Pid) -> Option<WaitEvent> {
         self.unreaped.borrow_mut().remove(&pid)
-    }
-
-    fn process_start_time(&self, _process: Pid) -> Option<u64> {
-        None
-    }
-
-    fn tracer_process(&self) -> i32 {
-        i32::try_from(std::process::id()).expect("pid fits")
-    }
-
-    fn allocate_stop_id(&self) -> Result<StopId> {
-        allocate_stop_id()
-    }
-
-    fn identify_module(&self, mapping: &ModuleMapping) -> Option<(PathBuf, crate::LoadBias)> {
-        let libraries = self.libraries.borrow();
-        let (bias, _) = libraries.get(&mapping.path)?;
-        Some((mapping.path.clone(), *bias))
-    }
-
-    fn module_mappings(&self, _pid: Pid) -> Result<super::modules::ProcessMappings> {
-        Ok(super::modules::ProcessMappings {
-            files: self
-                .libraries
-                .borrow()
-                .iter()
-                .enumerate()
-                .map(|(index, (path, (bias, _)))| ModuleMapping {
-                    path: path.clone(),
-                    inode: 100 + index as u64,
-                    start: bias.get(),
-                    file_offset: 0,
-                    deleted: false,
-                    executable: true,
-                })
-                .collect(),
-            headers: Vec::new(),
-            vdso: None,
-            anonymous_code: Vec::new(),
-            file_code: Vec::new(),
-        })
-    }
-
-    fn load_modules(
-        &self,
-        modules: &[(PathBuf, crate::ModuleImageId)],
-        _search: &crate::debug_info::DebugFileSearch,
-    ) -> Vec<Result<DebugInfo>> {
-        let names = modules
-            .iter()
-            .map(|(path, id)| format!("{}#{}", path.display(), id.get()))
-            .collect::<Vec<_>>();
-        self.record(format!("load_modules {}", names.join(" ")));
-        modules
-            .iter()
-            .map(|(path, id)| {
-                let loads = self
-                    .libraries
-                    .borrow()
-                    .get(path)
-                    .is_some_and(|(_, loads)| *loads);
-                if !loads {
-                    return Err(backend_error(LinuxError::System(Errno::ENOEXEC)));
-                }
-
-                let tables = crate::model::seal(
-                    crate::TargetDescription::X86_64,
-                    AddressRange {
-                        start: ImageAddress::new(0),
-                        end: ImageAddress::new(0x1000),
-                    },
-                    crate::model::ModuleMetadata {
-                        symbols: self
-                            .library_symbols
-                            .borrow()
-                            .get(path)
-                            .cloned()
-                            .unwrap_or_default(),
-                        ..crate::model::ModuleMetadata::default()
-                    },
-                )
-                .unwrap();
-                let binding = crate::model::Binding {
-                    path: Arc::new(path.clone()),
-                    debug_path: None,
-                    id: *id,
-                };
-
-                Ok(DebugInfo {
-                    image: Arc::new(ModuleImage::bind(&binding, Arc::new(tables)).unwrap()),
-                    unwind: Arc::new(UnusedUnwindInfo),
-                    variables: Arc::new(UnusedVariableInfo),
-                })
-            })
-            .collect()
-    }
-
-    fn thread_group_id(&self, pid: Pid) -> Result<Pid> {
-        Ok(self.clone.borrow().map_or(pid, |(_, tgid)| tgid))
-    }
-
-    fn load_bias(
-        &self,
-        _pid: Pid,
-        _executable: &Path,
-        _image_base: u64,
-        _identity: FileIdentity,
-    ) -> Result<crate::LoadBias> {
-        Ok(crate::LoadBias::default())
     }
 
     fn write_word(&self, pid: Pid, address: u64, value: u64) -> Result<()> {
@@ -1308,6 +1158,162 @@ impl LinuxTraceOps for FakeTrace {
         self.record(format!("remove_site {address}"));
         self.put_byte(address, 0x90);
         Ok(sites.remove(&address).expect("known site"))
+    }
+}
+
+impl ProcessDiscovery for FakeTrace {
+    fn spawn(&self, _executable: &Path, _options: LaunchOptions) -> Result<Pid> {
+        self.record("spawn".to_owned());
+        Ok(Pid::from_raw(7000))
+    }
+
+    fn spawn_waiter(
+        &self,
+        _process: Pid,
+        _messages: mpsc::Sender<ControllerMessage>,
+    ) -> Result<Waiter> {
+        Ok(Waiter::external())
+    }
+
+    fn traced_children(&self, _process: Pid, _thread: Pid) -> Vec<Pid> {
+        self.traced_children.borrow().clone()
+    }
+
+    fn process_threads(&self, _process: Pid) -> Result<Vec<Pid>> {
+        Ok(self.listed_threads.borrow().clone())
+    }
+
+    fn process_start_time(&self, _process: Pid) -> Option<u64> {
+        None
+    }
+
+    fn tracer_process(&self) -> i32 {
+        i32::try_from(std::process::id()).expect("pid fits")
+    }
+
+    fn allocate_stop_id(&self) -> Result<StopId> {
+        allocate_stop_id()
+    }
+
+    fn identify_module(&self, mapping: &ModuleMapping) -> Option<(PathBuf, crate::LoadBias)> {
+        let libraries = self.libraries.borrow();
+        let (bias, _) = libraries.get(&mapping.path)?;
+        Some((mapping.path.clone(), *bias))
+    }
+
+    fn module_mappings(&self, _pid: Pid) -> Result<super::modules::ProcessMappings> {
+        Ok(super::modules::ProcessMappings {
+            files: self
+                .libraries
+                .borrow()
+                .iter()
+                .enumerate()
+                .map(|(index, (path, (bias, _)))| ModuleMapping {
+                    path: path.clone(),
+                    inode: 100 + index as u64,
+                    start: bias.get(),
+                    file_offset: 0,
+                    deleted: false,
+                    executable: true,
+                })
+                .collect(),
+            headers: Vec::new(),
+            vdso: None,
+            anonymous_code: Vec::new(),
+            file_code: Vec::new(),
+        })
+    }
+
+    fn load_modules(
+        &self,
+        modules: &[(PathBuf, crate::ModuleImageId)],
+        _search: &crate::debug_info::DebugFileSearch,
+    ) -> Vec<Result<DebugInfo>> {
+        let names = modules
+            .iter()
+            .map(|(path, id)| format!("{}#{}", path.display(), id.get()))
+            .collect::<Vec<_>>();
+        self.record(format!("load_modules {}", names.join(" ")));
+        modules
+            .iter()
+            .map(|(path, id)| {
+                let loads = self
+                    .libraries
+                    .borrow()
+                    .get(path)
+                    .is_some_and(|(_, loads)| *loads);
+                if !loads {
+                    return Err(backend_error(LinuxError::System(Errno::ENOEXEC)));
+                }
+
+                let tables = crate::model::seal(
+                    crate::TargetDescription::X86_64,
+                    AddressRange {
+                        start: ImageAddress::new(0),
+                        end: ImageAddress::new(0x1000),
+                    },
+                    crate::model::ModuleMetadata {
+                        symbols: self
+                            .library_symbols
+                            .borrow()
+                            .get(path)
+                            .cloned()
+                            .unwrap_or_default(),
+                        ..crate::model::ModuleMetadata::default()
+                    },
+                )
+                .unwrap();
+                let binding = crate::model::Binding {
+                    path: Arc::new(path.clone()),
+                    debug_path: None,
+                    id: *id,
+                };
+
+                Ok(DebugInfo {
+                    image: Arc::new(ModuleImage::bind(&binding, Arc::new(tables)).unwrap()),
+                    unwind: Arc::new(UnusedUnwindInfo),
+                    variables: Arc::new(UnusedVariableInfo),
+                })
+            })
+            .collect()
+    }
+
+    fn thread_group_id(&self, pid: Pid) -> Result<Pid> {
+        Ok(self.clone.borrow().map_or(pid, |(_, tgid)| tgid))
+    }
+
+    fn load_bias(
+        &self,
+        _pid: Pid,
+        _executable: &Path,
+        _image_base: u64,
+        _identity: FileIdentity,
+    ) -> Result<crate::LoadBias> {
+        Ok(crate::LoadBias::default())
+    }
+}
+
+impl RuntimeEnvOps for FakeTrace {
+    fn agent_files(
+        &self,
+        pid: Pid,
+        _library: &[u8],
+    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
+        let files = LoggedFiles {
+            log: Arc::clone(&self.agent_log),
+        };
+        files.log(format!("create files in {pid}"));
+        Ok(Box::new(files))
+    }
+
+    fn loopback_listeners(
+        &self,
+        _pid: Pid,
+    ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
+        self.loopback
+            .borrow()
+            .clone()
+            .ok_or_else(|| "this target has no sockets".into())
     }
 }
 

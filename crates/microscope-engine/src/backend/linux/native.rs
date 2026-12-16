@@ -136,79 +136,8 @@ pub trait InspectionOps {
     }
 }
 
-pub trait LinuxTraceOps: InspectionOps {
-    fn agent_files(
-        &self,
-        _pid: Pid,
-        _library: &[u8],
-    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
-        Err("this target does not support runtime agent files".into())
-    }
-
-    fn spawn(&self, executable: &Path, options: LaunchOptions) -> Result<Pid>;
-
-    fn python_launch(
-        &self,
-        executable: &Path,
-        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
-        follows: bool,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        let _ = (executable, environment, follows);
-        Ok(None)
-    }
-
-    fn node_launch(
-        &self,
-        executable: &Path,
-        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
-        follows: bool,
-        tracer: u32,
-    ) -> std::result::Result<Option<super::node_launch::NodeLaunch>, Arc<str>> {
-        let _ = (executable, environment, follows, tracer);
-        Ok(None)
-    }
-
-    fn open_inspector_signal(
-        &self,
-        pid: Pid,
-        native_handler: u64,
-        interrupted: &mut Option<super::PendingSignal>,
-    ) -> std::result::Result<bool, Arc<str>> {
-        let _ = (pid, native_handler, interrupted);
-        Err("model gap: this target cannot prove and activate Node's native signal handler".into())
-    }
-
-    fn loopback_listeners(
-        &self,
-        pid: Pid,
-    ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
-        let _ = pid;
-        Err("this target has no sockets".into())
-    }
-
-    fn python_join(
-        &self,
-        executable: &Path,
-        pid: Pid,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        let _ = (executable, pid);
-        Ok(None)
-    }
-
-    fn spawn_waiter(
-        &self,
-        process: Pid,
-        messages: mpsc::Sender<ControllerMessage>,
-    ) -> Result<Waiter>;
-
-    fn process_threads(&self, process: Pid) -> Result<Vec<Pid>>;
-
-    fn traced_children(&self, process: Pid, thread: Pid) -> Vec<Pid>;
-
-    fn thread_name(&self, _process: Pid, _thread: Pid) -> Option<Arc<str>> {
-        None
-    }
-
+/// Low-level `ptrace` control, register/memory writes, debug registers, and software breakpoints.
+pub trait PtraceOps: InspectionOps {
     fn seize(&self, pid: Pid, exit_kill: bool) -> Result<bool>;
 
     fn interrupt(&self, pid: Pid) -> Result<bool>;
@@ -223,38 +152,6 @@ pub trait LinuxTraceOps: InspectionOps {
 
     fn poll_status(&self, _pid: Pid) -> Option<WaitEvent> {
         None
-    }
-
-    fn thread_group_id(&self, pid: Pid) -> Result<Pid>;
-
-    fn process_start_time(&self, process: Pid) -> Option<u64>;
-
-    fn tracer_process(&self) -> i32;
-
-    fn allocate_stop_id(&self) -> Result<StopId>;
-
-    fn identify_module(&self, mapping: &ModuleMapping) -> Option<(PathBuf, crate::LoadBias)>;
-
-    fn load_modules(
-        &self,
-        modules: &[(PathBuf, crate::ModuleImageId)],
-        search: &crate::debug_info::DebugFileSearch,
-    ) -> Vec<Result<DebugInfo>>;
-    fn load_bias(
-        &self,
-        pid: Pid,
-        executable: &Path,
-        image_base: u64,
-        identity: FileIdentity,
-    ) -> Result<crate::LoadBias>;
-    fn module_mappings(&self, _pid: Pid) -> Result<ProcessMappings> {
-        Ok(ProcessMappings::default())
-    }
-
-    fn process_program(&self, _pid: Pid) -> Result<ProcessProgram> {
-        Err(backend_error(LinuxError::UnsupportedExec(
-            "the inferior replaced its program, which this tracer cannot read".to_owned(),
-        )))
     }
 
     fn write_word(&self, pid: Pid, address: u64, value: u64) -> Result<()>;
@@ -356,6 +253,122 @@ pub trait LinuxTraceOps: InspectionOps {
         )
     }
 }
+
+/// Process spawning, `/proc` thread and mapping discovery, and debuginfo module loading.
+pub trait ProcessDiscovery {
+    fn spawn(&self, executable: &Path, options: LaunchOptions) -> Result<Pid>;
+
+    fn spawn_waiter(
+        &self,
+        process: Pid,
+        messages: mpsc::Sender<ControllerMessage>,
+    ) -> Result<Waiter>;
+
+    fn process_threads(&self, process: Pid) -> Result<Vec<Pid>>;
+
+    fn traced_children(&self, process: Pid, thread: Pid) -> Vec<Pid>;
+
+    fn thread_name(&self, _process: Pid, _thread: Pid) -> Option<Arc<str>> {
+        None
+    }
+
+    fn thread_group_id(&self, pid: Pid) -> Result<Pid>;
+
+    fn process_start_time(&self, process: Pid) -> Option<u64>;
+
+    fn tracer_process(&self) -> i32;
+
+    fn allocate_stop_id(&self) -> Result<StopId>;
+
+    fn identify_module(&self, mapping: &ModuleMapping) -> Option<(PathBuf, crate::LoadBias)>;
+
+    fn load_modules(
+        &self,
+        modules: &[(PathBuf, crate::ModuleImageId)],
+        search: &crate::debug_info::DebugFileSearch,
+    ) -> Vec<Result<DebugInfo>>;
+    fn load_bias(
+        &self,
+        pid: Pid,
+        executable: &Path,
+        image_base: u64,
+        identity: FileIdentity,
+    ) -> Result<crate::LoadBias>;
+    fn module_mappings(&self, _pid: Pid) -> Result<ProcessMappings> {
+        Ok(ProcessMappings::default())
+    }
+
+    fn process_program(&self, _pid: Pid) -> Result<ProcessProgram> {
+        Err(backend_error(LinuxError::UnsupportedExec(
+            "the inferior replaced its program, which this tracer cannot read".to_owned(),
+        )))
+    }
+}
+
+/// Managed-runtime launch environment and live inspector/agent hooks.
+pub trait RuntimeEnvOps {
+    fn agent_files(
+        &self,
+        _pid: Pid,
+        _library: &[u8],
+    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
+        Err("this target does not support runtime agent files".into())
+    }
+
+    fn python_launch(
+        &self,
+        executable: &Path,
+        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+        follows: bool,
+    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
+        let _ = (executable, environment, follows);
+        Ok(None)
+    }
+
+    fn node_launch(
+        &self,
+        executable: &Path,
+        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+        follows: bool,
+        tracer: u32,
+    ) -> std::result::Result<Option<super::node_launch::NodeLaunch>, Arc<str>> {
+        let _ = (executable, environment, follows, tracer);
+        Ok(None)
+    }
+
+    fn open_inspector_signal(
+        &self,
+        pid: Pid,
+        native_handler: u64,
+        interrupted: &mut Option<super::PendingSignal>,
+    ) -> std::result::Result<bool, Arc<str>> {
+        let _ = (pid, native_handler, interrupted);
+        Err("model gap: this target cannot prove and activate Node's native signal handler".into())
+    }
+
+    fn loopback_listeners(
+        &self,
+        pid: Pid,
+    ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
+        let _ = pid;
+        Err("this target has no sockets".into())
+    }
+
+    fn python_join(
+        &self,
+        executable: &Path,
+        pid: Pid,
+    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
+        let _ = (executable, pid);
+        Ok(None)
+    }
+}
+
+/// Composite capability bound for live traced targets (`LinuxPtrace` and `FakeTrace`).
+pub trait LiveTraceOps: InspectionOps + PtraceOps + ProcessDiscovery + RuntimeEnvOps {}
+impl<T: InspectionOps + PtraceOps + ProcessDiscovery + RuntimeEnvOps + ?Sized> LiveTraceOps for T {}
+
+pub use LiveTraceOps as LinuxTraceOps;
 
 /// Live `ptrace` handle pinned to the OS thread that created it (`!Send` plus runtime checks)
 /// because Linux rejects `ptrace` calls from any thread other than the tracee's tracer.
@@ -513,66 +526,7 @@ impl InspectionOps for LinuxPtrace {
     }
 }
 
-impl LinuxTraceOps for LinuxPtrace {
-    fn agent_files(
-        &self,
-        pid: Pid,
-        library: &[u8],
-    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
-        self.assert_owner_thread();
-        super::agent_files::create(pid, library)
-    }
-
-    fn spawn_waiter(
-        &self,
-        process: Pid,
-        messages: mpsc::Sender<ControllerMessage>,
-    ) -> Result<Waiter> {
-        self.assert_owner_thread();
-        if let Some(hub) = &self.hub {
-            hub.edge().start(process);
-            return Ok(Waiter {
-                thread: None,
-                hub: Some(hub.edge().clone()),
-            });
-        }
-
-        let waiter = spawn_waiter(messages)?;
-        *self.waiter.borrow_mut() = waiter
-            .thread
-            .as_ref()
-            .map(|thread| thread.handle.thread().clone());
-
-        Ok(waiter)
-    }
-
-    fn process_threads(&self, process: Pid) -> Result<Vec<Pid>> {
-        self.assert_owner_thread();
-        process_threads(process)
-    }
-
-    fn traced_children(&self, process: Pid, thread: Pid) -> Vec<Pid> {
-        self.assert_owner_thread();
-
-        let tracer = nix::unistd::gettid();
-        let Ok(children) = fs::read_to_string(format!("/proc/{process}/task/{thread}/children"))
-        else {
-            return Vec::new();
-        };
-
-        children
-            .split_whitespace()
-            .filter_map(|child| child.parse().ok().map(Pid::from_raw))
-            .filter(|&child| tracer_of(child) == Some(tracer))
-            .collect()
-    }
-
-    fn thread_name(&self, process: Pid, thread: Pid) -> Option<Arc<str>> {
-        let name = fs::read_to_string(format!("/proc/{process}/task/{thread}/comm")).ok()?;
-        let name = name.strip_suffix('\n').unwrap_or(&name);
-        (!name.is_empty()).then(|| Arc::from(name))
-    }
-
+impl PtraceOps for LinuxPtrace {
     fn seize(&self, pid: Pid, exit_kill: bool) -> Result<bool> {
         self.assert_owner_thread();
         match ptrace::seize(pid, trace_options(exit_kill)) {
@@ -636,140 +590,6 @@ impl LinuxTraceOps for LinuxPtrace {
                 Err(error) => return Err(error),
             }
         }
-    }
-
-    fn thread_group_id(&self, pid: Pid) -> Result<Pid> {
-        self.assert_owner_thread();
-        thread_group_id(pid)
-    }
-
-    fn process_start_time(&self, process: Pid) -> Option<u64> {
-        crate::backend::process_start_time(process.as_raw())
-    }
-
-    fn tracer_process(&self) -> i32 {
-        i32::try_from(std::process::id()).unwrap_or(i32::MAX)
-    }
-
-    fn allocate_stop_id(&self) -> Result<StopId> {
-        allocate_stop_id()
-    }
-
-    fn identify_module(&self, mapping: &ModuleMapping) -> Option<(PathBuf, crate::LoadBias)> {
-        identify_mapped_module(mapping)
-    }
-
-    fn load_modules(
-        &self,
-        modules: &[(PathBuf, crate::ModuleImageId)],
-        search: &crate::debug_info::DebugFileSearch,
-    ) -> Vec<Result<DebugInfo>> {
-        crate::debug_info::load_modules(modules, search)
-    }
-
-    fn load_bias(
-        &self,
-        pid: Pid,
-        executable: &Path,
-        image_base: u64,
-        identity: FileIdentity,
-    ) -> Result<crate::LoadBias> {
-        self.assert_owner_thread();
-        load_bias(pid, executable, image_base, identity)
-    }
-
-    fn process_program(&self, pid: Pid) -> Result<ProcessProgram> {
-        self.assert_owner_thread();
-        process_program(pid)
-    }
-
-    fn module_mappings(&self, pid: Pid) -> Result<ProcessMappings> {
-        self.assert_owner_thread();
-        let mut mappings = process_mappings_in(&read_maps(pid)?)?;
-        in_process_root(pid, &mut mappings.files);
-        in_process_root(pid, &mut mappings.headers);
-
-        Ok(mappings)
-    }
-
-    fn python_launch(
-        &self,
-        executable: &Path,
-        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
-        follows: bool,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        super::python_launch::PythonLaunch::prepare(executable, environment, follows)
-    }
-
-    fn node_launch(
-        &self,
-        executable: &Path,
-        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
-        follows: bool,
-        tracer: u32,
-    ) -> std::result::Result<Option<super::node_launch::NodeLaunch>, Arc<str>> {
-        super::node_launch::NodeLaunch::prepare(executable, environment, follows, tracer)
-    }
-
-    fn loopback_listeners(
-        &self,
-        pid: Pid,
-    ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
-        super::inspector::loopback_listeners(pid)
-    }
-
-    fn open_inspector_signal(
-        &self,
-        pid: Pid,
-        native_handler: u64,
-        interrupted: &mut Option<super::PendingSignal>,
-    ) -> std::result::Result<bool, Arc<str>> {
-        self.assert_owner_thread();
-        signal_action::open_inspector(self, pid, native_handler, interrupted)
-            .map_err(|error| error.to_string().into())
-    }
-
-    fn python_join(
-        &self,
-        executable: &Path,
-        pid: Pid,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        super::python_launch::PythonLaunch::join(executable, pid)
-    }
-
-    fn spawn(&self, executable: &Path, options: LaunchOptions) -> Result<Pid> {
-        self.assert_owner_thread();
-        let mut command = ProcessCommand::new(executable);
-        command.args(options.arguments);
-        for (name, value) in options.environment {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
-        }
-
-        if let Some(directory) = options.working_directory {
-            command.current_dir(directory);
-        }
-
-        if let Some(stdin) = options.stdin {
-            command.stdin(stdin);
-        }
-
-        if let Some(stdout) = options.stdout {
-            command.stdout(stdout);
-        }
-
-        if let Some(stderr) = options.stderr {
-            command.stderr(stderr);
-        }
-
-        trace_child(&mut command);
-        let child = command.spawn()?;
-
-        Ok(Pid::from_raw(
-            i32::try_from(child.id()).map_err(|_| Error::AddressOverflow)?,
-        ))
     }
 
     fn write_word(&self, pid: Pid, address: u64, value: u64) -> Result<()> {
@@ -892,6 +712,203 @@ impl LinuxTraceOps for LinuxPtrace {
             debug_register_offset(index),
             libc::c_long::from_ne_bytes(value.to_ne_bytes()),
         )
+    }
+}
+
+impl ProcessDiscovery for LinuxPtrace {
+    fn spawn_waiter(
+        &self,
+        process: Pid,
+        messages: mpsc::Sender<ControllerMessage>,
+    ) -> Result<Waiter> {
+        self.assert_owner_thread();
+        if let Some(hub) = &self.hub {
+            hub.edge().start(process);
+            return Ok(Waiter {
+                thread: None,
+                hub: Some(hub.edge().clone()),
+            });
+        }
+
+        let waiter = spawn_waiter(messages)?;
+        *self.waiter.borrow_mut() = waiter
+            .thread
+            .as_ref()
+            .map(|thread| thread.handle.thread().clone());
+
+        Ok(waiter)
+    }
+
+    fn process_threads(&self, process: Pid) -> Result<Vec<Pid>> {
+        self.assert_owner_thread();
+        process_threads(process)
+    }
+
+    fn traced_children(&self, process: Pid, thread: Pid) -> Vec<Pid> {
+        self.assert_owner_thread();
+
+        let tracer = nix::unistd::gettid();
+        let Ok(children) = fs::read_to_string(format!("/proc/{process}/task/{thread}/children"))
+        else {
+            return Vec::new();
+        };
+
+        children
+            .split_whitespace()
+            .filter_map(|child| child.parse().ok().map(Pid::from_raw))
+            .filter(|&child| tracer_of(child) == Some(tracer))
+            .collect()
+    }
+
+    fn thread_name(&self, process: Pid, thread: Pid) -> Option<Arc<str>> {
+        let name = fs::read_to_string(format!("/proc/{process}/task/{thread}/comm")).ok()?;
+        let name = name.strip_suffix('\n').unwrap_or(&name);
+        (!name.is_empty()).then(|| Arc::from(name))
+    }
+
+    fn thread_group_id(&self, pid: Pid) -> Result<Pid> {
+        self.assert_owner_thread();
+        thread_group_id(pid)
+    }
+
+    fn process_start_time(&self, process: Pid) -> Option<u64> {
+        crate::backend::process_start_time(process.as_raw())
+    }
+
+    fn tracer_process(&self) -> i32 {
+        i32::try_from(std::process::id()).unwrap_or(i32::MAX)
+    }
+
+    fn allocate_stop_id(&self) -> Result<StopId> {
+        allocate_stop_id()
+    }
+
+    fn identify_module(&self, mapping: &ModuleMapping) -> Option<(PathBuf, crate::LoadBias)> {
+        identify_mapped_module(mapping)
+    }
+
+    fn load_modules(
+        &self,
+        modules: &[(PathBuf, crate::ModuleImageId)],
+        search: &crate::debug_info::DebugFileSearch,
+    ) -> Vec<Result<DebugInfo>> {
+        crate::debug_info::load_modules(modules, search)
+    }
+
+    fn load_bias(
+        &self,
+        pid: Pid,
+        executable: &Path,
+        image_base: u64,
+        identity: FileIdentity,
+    ) -> Result<crate::LoadBias> {
+        self.assert_owner_thread();
+        load_bias(pid, executable, image_base, identity)
+    }
+
+    fn process_program(&self, pid: Pid) -> Result<ProcessProgram> {
+        self.assert_owner_thread();
+        process_program(pid)
+    }
+
+    fn module_mappings(&self, pid: Pid) -> Result<ProcessMappings> {
+        self.assert_owner_thread();
+        let mut mappings = process_mappings_in(&read_maps(pid)?)?;
+        in_process_root(pid, &mut mappings.files);
+        in_process_root(pid, &mut mappings.headers);
+
+        Ok(mappings)
+    }
+
+    fn spawn(&self, executable: &Path, options: LaunchOptions) -> Result<Pid> {
+        self.assert_owner_thread();
+        let mut command = ProcessCommand::new(executable);
+        command.args(options.arguments);
+        for (name, value) in options.environment {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+
+        if let Some(directory) = options.working_directory {
+            command.current_dir(directory);
+        }
+
+        if let Some(stdin) = options.stdin {
+            command.stdin(stdin);
+        }
+
+        if let Some(stdout) = options.stdout {
+            command.stdout(stdout);
+        }
+
+        if let Some(stderr) = options.stderr {
+            command.stderr(stderr);
+        }
+
+        trace_child(&mut command);
+        let child = command.spawn()?;
+
+        Ok(Pid::from_raw(
+            i32::try_from(child.id()).map_err(|_| Error::AddressOverflow)?,
+        ))
+    }
+}
+
+impl RuntimeEnvOps for LinuxPtrace {
+    fn agent_files(
+        &self,
+        pid: Pid,
+        library: &[u8],
+    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
+        self.assert_owner_thread();
+        super::agent_files::create(pid, library)
+    }
+
+    fn python_launch(
+        &self,
+        executable: &Path,
+        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+        follows: bool,
+    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
+        super::python_launch::PythonLaunch::prepare(executable, environment, follows)
+    }
+
+    fn node_launch(
+        &self,
+        executable: &Path,
+        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+        follows: bool,
+        tracer: u32,
+    ) -> std::result::Result<Option<super::node_launch::NodeLaunch>, Arc<str>> {
+        super::node_launch::NodeLaunch::prepare(executable, environment, follows, tracer)
+    }
+
+    fn loopback_listeners(
+        &self,
+        pid: Pid,
+    ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
+        super::inspector::loopback_listeners(pid)
+    }
+
+    fn open_inspector_signal(
+        &self,
+        pid: Pid,
+        native_handler: u64,
+        interrupted: &mut Option<super::PendingSignal>,
+    ) -> std::result::Result<bool, Arc<str>> {
+        self.assert_owner_thread();
+        signal_action::open_inspector(self, pid, native_handler, interrupted)
+            .map_err(|error| error.to_string().into())
+    }
+
+    fn python_join(
+        &self,
+        executable: &Path,
+        pid: Pid,
+    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
+        super::python_launch::PythonLaunch::join(executable, pid)
     }
 }
 

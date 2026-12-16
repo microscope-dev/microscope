@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use nix::unistd::Pid;
 
-use super::{InspectionOps, LinuxPtrace, LinuxTraceOps};
+use super::{InspectionOps, LinuxPtrace, PtraceOps};
 use crate::backend::linux::{Signal, WaitEvent};
 use crate::{Error, Result};
 

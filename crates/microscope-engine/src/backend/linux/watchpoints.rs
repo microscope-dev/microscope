@@ -24,7 +24,7 @@ use crate::{
 use super::debug_registers::{DebugRegisterPlan, SlotAccess};
 use super::frames::{StackRoot, frame_lookup_address};
 use super::memory::read_logical_memory;
-use super::native::{InspectionOps, LinuxTraceOps, is_vanished_tracee};
+use super::native::{InspectionOps, LinuxTraceOps, PtraceOps, is_vanished_tracee};
 use super::{
     Controller, Inferior, LinuxError, NativeThreadState, WatchRecord, backend_error, debug_pid,
     debug_thread_id, validate_image_current,
@@ -1247,7 +1247,7 @@ fn arm_error(pid: Pid, failure: &ArmFailure) -> Error {
 }
 
 fn program_debug_registers(
-    ptrace: &dyn LinuxTraceOps,
+    ptrace: &dyn PtraceOps,
     pid: Pid,
     plan: &DebugRegisterPlan,
 ) -> std::result::Result<(), ArmFailure> {
