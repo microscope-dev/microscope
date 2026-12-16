@@ -89,6 +89,15 @@ impl<P: InspectionOps> Controller<P> {
             return;
         };
 
+        self.views.evict_module(id);
+        let image = module.loaded.image;
+        if !self.modules.values().any(|m| m.loaded.image == image) {
+            self.runtime_models.get_mut().remove(&image);
+            self.landing_pad_cache
+                .get_mut()
+                .retain(|&(cached_image, _), _| cached_image != image);
+        }
+
         self.bump_revision();
         let _ = self.events.send(DebuggerEvent::ModuleUnloaded {
             revision: self.revision,
@@ -777,5 +786,95 @@ mod tests {
 
         assert!(harness.controller.code_copies.is_empty());
         assert!(harness.controller.mapped_modules.is_empty());
+    }
+
+    #[test]
+    fn unregister_module_evicts_view_runtime_and_landing_pad_caches() {
+        let mut harness = watch_harness(1);
+        let main = harness
+            .controller
+            .modules
+            .get(&harness.controller.main.id)
+            .expect("main module");
+        let shared_image = main.loaded.image;
+        let dyn_id = crate::ModuleId::new(77);
+        let dyn_image = crate::ModuleImageId::new(777);
+        let dyn_module = RuntimeModule {
+            loaded: LoadedModule {
+                id: dyn_id,
+                image: dyn_image,
+                load_bias: LoadBias::new(0x10_0000),
+                window: None,
+            },
+            image: Arc::clone(&main.image),
+            unwind: Arc::clone(&main.unwind),
+            variables: Arc::clone(&main.variables),
+            tls: None,
+        };
+        harness.controller.modules.insert(dyn_id, dyn_module);
+
+        let ty = crate::TypeReference {
+            image: dyn_image,
+            id: crate::TypeId::new(1),
+        };
+        let _ = harness.controller.view_choice(ty);
+        assert_eq!(
+            harness.controller.views.cached_choice_keys(),
+            vec![(dyn_id, ty)]
+        );
+
+        harness
+            .controller
+            .runtime_models
+            .get_mut()
+            .insert(dyn_image, Vec::new());
+        harness
+            .controller
+            .runtime_models
+            .get_mut()
+            .insert(shared_image, Vec::new());
+        harness
+            .controller
+            .landing_pad_cache
+            .get_mut()
+            .insert((dyn_image, ImageAddress::new(0x100)), Arc::from([]));
+        harness
+            .controller
+            .landing_pad_cache
+            .get_mut()
+            .insert((shared_image, ImageAddress::new(0x200)), Arc::from([]));
+
+        harness.controller.unregister_module(dyn_id);
+
+        assert!(harness.controller.views.cached_choice_keys().is_empty());
+        assert!(
+            !harness
+                .controller
+                .runtime_models
+                .borrow()
+                .contains_key(&dyn_image)
+        );
+        assert!(
+            !harness
+                .controller
+                .landing_pad_cache
+                .borrow()
+                .contains_key(&(dyn_image, ImageAddress::new(0x100)))
+        );
+        // Main module's image caches remain intact.
+        assert!(
+            harness
+                .controller
+                .runtime_models
+                .borrow()
+                .contains_key(&shared_image)
+        );
+        assert!(
+            harness
+                .controller
+                .landing_pad_cache
+                .borrow()
+                .contains_key(&(shared_image, ImageAddress::new(0x200)))
+        );
     }
 }

@@ -44,7 +44,7 @@ pub(super) struct Views {
     pub(super) set: Arc<ViewSet>,
     pub(super) enabled: bool,
 
-    choices: RefCell<BTreeMap<TypeReference, Arc<Choice<StopStep>>>>,
+    choices: RefCell<BTreeMap<(crate::ModuleId, TypeReference), Arc<Choice<StopStep>>>>,
 
     classes: RefCell<ClassChoices>,
     scans: RefCell<Scans>,
@@ -99,6 +99,17 @@ impl Views {
         self.set = set;
         self.choices.get_mut().clear();
         self.forget_scans();
+    }
+
+    pub(super) fn evict_module(&mut self, id: crate::ModuleId) {
+        self.choices
+            .get_mut()
+            .retain(|&(module, _), _| module != id);
+    }
+
+    #[cfg(test)]
+    pub(super) fn cached_choice_keys(&self) -> Vec<(crate::ModuleId, TypeReference)> {
+        self.choices.borrow().keys().copied().collect()
     }
 
     pub(super) fn forget_scans(&self) {
@@ -442,7 +453,11 @@ fn drawing_bindings(choice: &Choice<StopStep>) -> Vec<crate::VisualizerBinding> 
 
 impl<P: InspectionOps> Controller<P> {
     pub(super) fn view_choice(&self, ty: TypeReference) -> Arc<Choice<StopStep>> {
-        if let Some(choice) = self.views.choices.borrow().get(&ty) {
+        let Some(module) = self.module_of(ty) else {
+            return Arc::new(Choice::default());
+        };
+        let key = (module.loaded.id, ty);
+        if let Some(choice) = self.views.choices.borrow().get(&key) {
             return Arc::clone(choice);
         }
 
@@ -451,23 +466,21 @@ impl<P: InspectionOps> Controller<P> {
         self.views
             .choices
             .borrow_mut()
-            .insert(ty, Arc::new(Choice::default()));
+            .insert(key, Arc::new(Choice::default()));
 
-        let choice = Arc::new(self.module_of(ty).map_or_else(Choice::default, |module| {
-            crate::view::choose_among(
-                &[&self.views.set, module.image.views(), &ViewSet::built_in()],
-                ty,
-                &ModuleScope {
-                    controller: self,
-                    module,
-                },
-            )
-        }));
+        let choice = Arc::new(crate::view::choose_among(
+            &[&self.views.set, module.image.views(), &ViewSet::built_in()],
+            ty,
+            &ModuleScope {
+                controller: self,
+                module,
+            },
+        ));
 
         self.views
             .choices
             .borrow_mut()
-            .insert(ty, Arc::clone(&choice));
+            .insert(key, Arc::clone(&choice));
 
         choice
     }
