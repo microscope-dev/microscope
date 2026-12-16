@@ -1,9 +1,14 @@
 pub mod breakpoints;
+pub mod command_specs;
 pub mod complete;
 mod completing;
 pub mod debug_information;
+pub mod format;
 pub mod frames;
+pub mod ptype;
 pub mod syscalls;
+pub mod terminal;
+pub mod value;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -17,7 +22,7 @@ use microscope_engine::{
     VariableSnapshot, VariableState, VariableValue, VariableValueSource, VirtualAddress,
 };
 
-use crate::cli::value::summary;
+use value::summary;
 
 pub const PAGE: u32 = 256;
 

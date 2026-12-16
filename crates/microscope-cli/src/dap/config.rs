@@ -339,7 +339,7 @@ fn common(
         };
 
         for action in &actions {
-            crate::cli::commands::apply_signal_action(&mut policy, action)
+            crate::present::command_specs::apply_signal_action(&mut policy, action)
                 .map_err(|error| format!("invalid {what} at signals.{name}: {error}"))?;
         }
 

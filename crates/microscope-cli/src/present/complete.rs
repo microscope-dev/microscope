@@ -14,7 +14,7 @@ pub async fn candidates(
     let mut candidates = Vec::new();
     match completing {
         Completing::Name { first: false } if command == "info" => {
-            for subcommand in crate::cli::commands::INFO_SUBCOMMANDS {
+            for subcommand in super::command_specs::INFO_SUBCOMMANDS {
                 candidates.push((subcommand.to_owned(), "value"));
             }
         }
@@ -27,7 +27,7 @@ pub async fn candidates(
         }
         Completing::Name { first } => {
             if first {
-                for spec in crate::cli::commands::COMMANDS {
+                for spec in super::command_specs::COMMANDS {
                     candidates.push((spec.name.to_owned(), "keyword"));
                 }
             }

@@ -1160,7 +1160,7 @@ impl Session {
             return Ok(());
         };
 
-        for warning in crate::cli::format::core_module_warnings(core) {
+        for warning in crate::present::format::core_module_warnings(core) {
             self.client.important(format!("warning: {warning}")).await?;
         }
 
@@ -1863,10 +1863,10 @@ impl Session {
         };
 
         self.client
-            .console(crate::cli::format::program_changed(
+            .console(crate::present::format::program_changed(
                 process,
                 program,
-                crate::cli::terminal::Renderer::new(false),
+                crate::present::terminal::Renderer::new(false),
             ))
             .await
     }
@@ -1897,10 +1897,10 @@ impl Session {
                 ..
             } => {
                 self.client
-                    .console(crate::cli::format::signal_received(
+                    .console(crate::present::format::signal_received(
                         thread_id,
                         &exception,
-                        crate::cli::terminal::Renderer::new(false),
+                        crate::present::terminal::Renderer::new(false),
                     ))
                     .await?;
             }
@@ -1908,10 +1908,10 @@ impl Session {
                 process_id, child, ..
             } => {
                 self.client
-                    .console(crate::cli::format::child_released(
+                    .console(crate::present::format::child_released(
                         process_id,
                         child,
-                        crate::cli::terminal::Renderer::new(false),
+                        crate::present::terminal::Renderer::new(false),
                     ))
                     .await?;
             }
@@ -1923,7 +1923,7 @@ impl Session {
             DebuggerEvent::BreakpointsChanged { .. } => self.sync_breakpoints().await?,
             DebuggerEvent::LogMessage { parts, .. } => {
                 self.client
-                    .console(crate::cli::format::log_message(&parts))
+                    .console(crate::present::format::log_message(&parts))
                     .await?;
             }
             DebuggerEvent::ConditionFailed { owner, error, .. } => {
@@ -2075,8 +2075,8 @@ impl Session {
                             .map(|entry| {
                                 format!(
                                     "the watch on {} ended: {}",
-                                    crate::cli::format::watch_subject(&entry.watchpoint),
-                                    crate::cli::format::invalidation_text(entry.reason)
+                                    crate::present::format::watch_subject(&entry.watchpoint),
+                                    crate::present::format::invalidation_text(entry.reason)
                                 )
                             })
                             .collect::<Vec<_>>()
@@ -2741,7 +2741,7 @@ impl Session {
 
             for (_, actions) in target.signals.iter().filter(|(signal, _)| *signal == code) {
                 for action in actions {
-                    crate::cli::commands::apply_signal_action(&mut policy, action)
+                    crate::present::command_specs::apply_signal_action(&mut policy, action)
                         .map_err(|error| ErrorBody::new(error.to_string()))?;
                 }
             }
@@ -3308,16 +3308,17 @@ impl breakpoints::Debugger for Session {
                     line,
                 }
             }
-            (_, Key::Function(name)) => match crate::cli::commands::parse_breakpoint_location(name)
-            {
-                Ok(Some(spec)) => spec,
-                Ok(None) => {
-                    return failed(format!(
-                        "'{name}' is not a function, 0xaddress, file:line, or file:function"
-                    ));
+            (_, Key::Function(name)) => {
+                match crate::present::command_specs::parse_breakpoint_location(name) {
+                    Ok(Some(spec)) => spec,
+                    Ok(None) => {
+                        return failed(format!(
+                            "'{name}' is not a function, 0xaddress, file:line, or file:function"
+                        ));
+                    }
+                    Err(error) => return failed(format!("{error:#}")),
                 }
-                Err(error) => return failed(format!("{error:#}")),
-            },
+            }
             (_, Key::Instruction(address)) => {
                 BreakpointSpec::Address(VirtualAddress::new(*address))
             }

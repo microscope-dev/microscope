@@ -216,7 +216,7 @@ impl Session {
                 "id": self.thread_ids.placeholder()?,
                 "name": format!(
                     "{} not shown; maxTasks lists {}",
-                    crate::cli::format::plural(omitted as u64, &noun),
+                    crate::present::format::plural(omitted as u64, &noun),
                     listing.max_tasks
                 ),
             }));
@@ -244,7 +244,7 @@ impl Session {
                     ))
                 })
                 .unwrap_or_default();
-            let labels = crate::cli::format::task_labels(task)
+            let labels = crate::present::format::task_labels(task)
                 .map(|labels| format!(" {labels}"))
                 .unwrap_or_default();
             return format!("[{}] {what}{callback}{labels}", task.id.number);
@@ -253,13 +253,13 @@ impl Session {
             .backtrace(stop, ExecutionContext::Task(task.id))
             .await
             .ok()
-            .and_then(|trace| crate::cli::format::task_function(task, &trace))
+            .and_then(|trace| crate::present::format::task_function(task, &trace))
             .unwrap_or_else(|| "?".to_owned());
         let detail = stopped
             .or_else(|| task.detail.as_deref().map(str::to_owned))
             .map(|detail| format!(" — {detail}"))
             .unwrap_or_default();
-        let labels = crate::cli::format::task_labels(task)
+        let labels = crate::present::format::task_labels(task)
             .map(|labels| format!(" {labels}"))
             .unwrap_or_default();
         let thread = task
@@ -313,7 +313,7 @@ impl Session {
             if switches && segment != Some(frame.segment) {
                 segment = Some(frame.segment);
                 entries.push(Err(
-                    crate::cli::format::stack_label(frame.segment).to_owned()
+                    crate::present::format::stack_label(frame.segment).to_owned()
                 ));
             }
 
@@ -857,7 +857,7 @@ impl Session {
         let expression = arguments.expression.trim();
         let repl = arguments.context.as_deref() == Some("repl");
         let command = repl
-            .then(|| crate::cli::commands::line_command(expression))
+            .then(|| crate::present::command_specs::line_command(expression))
             .flatten();
         let parsed = match (microscope::Expression::parse(expression), command) {
             (Ok(parsed), _) => parsed,
@@ -978,8 +978,8 @@ impl Session {
             .map_err(|error| ErrorBody::new(format!("{error:#}")))?
             .ok_or_else(|| ErrorBody::new(format!("'{line}' is not a command")))?;
 
-        if crate::cli::commands::line_command(line)
-            .is_some_and(|(spec, _)| spec.command == crate::cli::commands::Command::Set)
+        if crate::present::command_specs::line_command(line)
+            .is_some_and(|(spec, _)| spec.command == crate::present::command_specs::Command::Set)
         {
             self.forget_reads();
             self.invalidate_values().await;
@@ -1302,7 +1302,7 @@ fn expression_failure(
     console: bool,
 ) -> ErrorBody {
     if console {
-        ErrorBody::new(crate::cli::format::expression_error(text, failure))
+        ErrorBody::new(crate::present::format::expression_error(text, failure))
     } else {
         error(microscope::Error::Expression(failure.clone()))
     }

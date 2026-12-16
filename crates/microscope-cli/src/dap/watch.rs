@@ -459,8 +459,8 @@ impl Session {
                 self.client
                     .console(format!(
                         "data breakpoint {id} on {} was removed: {}",
-                        crate::cli::format::watch_subject(&entry.watchpoint),
-                        crate::cli::format::invalidation_text(entry.reason)
+                        crate::present::format::watch_subject(&entry.watchpoint),
+                        crate::present::format::invalidation_text(entry.reason)
                     ))
                     .await?;
             }
@@ -488,11 +488,11 @@ impl Session {
                     .find(|watchpoint| watchpoint.id == hit.watchpoint);
                 let subject = watchpoint.map_or_else(
                     || format!("watchpoint {}", hit.watchpoint),
-                    crate::cli::format::watch_subject,
+                    crate::present::format::watch_subject,
                 );
                 let type_info = watchpoint.and_then(|watchpoint| watchpoint.type_info.as_ref());
                 let (previous, current) =
-                    crate::cli::value::hit_values(hit, type_info, Some(&image));
+                    crate::present::value::hit_values(hit, type_info, Some(&image));
 
                 if hit.changed() {
                     format!("{subject} changed from {previous} to {current}")

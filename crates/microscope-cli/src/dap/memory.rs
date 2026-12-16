@@ -171,12 +171,12 @@ impl Session {
                 .into(),
         );
         let text = match &instruction.content {
-            InstructionContent::Decoded(decoded) => crate::cli::format::instruction_text(
+            InstructionContent::Decoded(decoded) => crate::present::format::instruction_text(
                 decoded,
                 Some(instruction.address) == program_counter,
                 module,
                 modules,
-                crate::cli::terminal::Renderer::new(false),
+                crate::present::terminal::Renderer::new(false),
             ),
             InstructionContent::Invalid => "(bad)".to_owned(),
             InstructionContent::Truncated => "(truncated)".to_owned(),

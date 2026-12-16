@@ -2,7 +2,7 @@ use microscope_engine::{RegisterValue, StopContext};
 use serde_json::{Map, Value, json};
 
 use super::handles::{Exhausted, Location, References, Variables};
-use crate::cli::format::register_bytes;
+use crate::present::format::register_bytes;
 use crate::present::{Expand, Row};
 
 #[derive(Debug, Clone, Copy, Default)]

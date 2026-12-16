@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use microscope_engine::{Backtrace, CodeRole, FrameKind, ModuleImage, StackFrame, StackSegment};
 
-use crate::cli::format;
+use super::format;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FramePlace {

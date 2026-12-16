@@ -10,7 +10,6 @@ mod highlight;
 pub mod profile;
 #[cfg(test)]
 mod profile_tests;
-mod ptype;
 pub mod query;
 mod repl;
 #[cfg(test)]
@@ -19,9 +18,8 @@ mod saved;
 pub mod session;
 mod stops;
 pub mod symbols;
-pub mod terminal;
 pub mod upload;
-pub mod value;
+pub use crate::present::{terminal, value};
 
 use std::ffi::OsString;
 use std::fmt::Display;
