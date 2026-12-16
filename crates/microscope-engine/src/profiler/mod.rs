@@ -12,11 +12,12 @@ pub mod ladder;
 mod probes;
 mod record;
 
-mod inspect;
 mod segments;
 mod session;
 mod syscall_trace;
-pub use inspect::{InspectedCommand, InspectedModule, InspectedProcess, Inspection, TIME_BINS};
+pub use crate::analysis::inspect::{
+    InspectedCommand, InspectedModule, InspectedProcess, Inspection, TIME_BINS,
+};
 mod symbols;
 mod syscalls;
 pub use syscalls::{RecordedEvent, RecordedSyscalls, SyscallFrame, SyscallPlace};

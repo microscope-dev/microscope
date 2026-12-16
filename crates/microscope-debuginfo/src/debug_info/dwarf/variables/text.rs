@@ -202,422 +202,435 @@ impl Stopped {
     }
 }
 
-impl DwarfVariableInfo {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a value's type, shape, place, and the frame reading it"
-    )]
-    pub(super) fn text_summary(
-        &self,
-        type_id: TypeId,
-        shape: &ValueShape,
-        value: &VariableValue,
-        storage: &ValueStorage,
-        context_address: Option<ImageAddress>,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Option<TextSummary> {
-        let mut reader = TextReader { runtime, budget };
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a value's type, shape, place, and the frame reading it"
+)]
+pub(super) fn text_summary(
+    var_info: &DwarfVariableInfo,
+    type_id: TypeId,
+    shape: &ValueShape,
+    value: &VariableValue,
+    storage: &ValueStorage,
+    context_address: Option<ImageAddress>,
+    runtime: &mut dyn VariableRuntime,
+    budget: &mut InspectionBudget,
+) -> Option<TextSummary> {
+    let mut reader = TextReader { runtime, budget };
 
-        match (shape, value) {
-            (
-                ValueShape::Indirection {
-                    target: Some(target),
-                    ..
-                },
-                VariableValue::Address(address),
-            ) if address.address.get() != 0 && self.is_sentinel_text(type_id) => {
-                Some(reader.c_string(address.address, 1, self.target.byte_order))
-            }
+    match (shape, value) {
+        (
+            ValueShape::Indirection {
+                target: Some(target),
+                ..
+            },
+            VariableValue::Address(address),
+        ) if address.address.get() != 0 && is_sentinel_text(var_info, type_id) => {
+            Some(reader.c_string(address.address, 1, var_info.target.byte_order))
+        }
 
-            (
-                ValueShape::Indirection {
-                    target: Some(target),
-                    ..
-                },
-                VariableValue::Address(address),
-            ) if address.address.get() != 0 && self.character_width(*target).is_some() => {
-                let width = self.character_width(*target)?;
-                Some(reader.c_string(address.address, width, self.target.byte_order))
-            }
+        (
+            ValueShape::Indirection {
+                target: Some(target),
+                ..
+            },
+            VariableValue::Address(address),
+        ) if address.address.get() != 0 && character_width(var_info, *target).is_some() => {
+            let width = character_width(var_info, *target)?;
+            Some(reader.c_string(address.address, width, var_info.target.byte_order))
+        }
 
-            (
-                ValueShape::Array {
-                    element,
-                    dimensions,
-                    ..
-                },
-                _,
-            ) if dimensions.len() == 1 && self.character_width(*element).is_some() => {
-                let width = self.character_width(*element)?;
-                let count = usize::try_from(dimensions.first()?.count).ok()?;
-                let shown = count.min(TextSummary::MAX_BYTES);
-                let mut bytes = match reader.storage_bytes(storage, 0, shown.checked_mul(width)?)? {
-                    Ok(bytes) => bytes,
-                    Err(stopped) => return Some(stopped.summary(None)),
-                };
+        (
+            ValueShape::Array {
+                element,
+                dimensions,
+                ..
+            },
+            _,
+        ) if dimensions.len() == 1 && character_width(var_info, *element).is_some() => {
+            let width = character_width(var_info, *element)?;
+            let count = usize::try_from(dimensions.first()?.count).ok()?;
+            let shown = count.min(TextSummary::MAX_BYTES);
+            let mut bytes = match reader.storage_bytes(storage, 0, shown.checked_mul(width)?)? {
+                Ok(bytes) => bytes,
+                Err(stopped) => return Some(stopped.summary(None)),
+            };
 
-                let terminated = bytes
-                    .chunks_exact(width)
-                    .position(|unit| unit.iter().all(|byte| *byte == 0));
-                let end = terminated.map_or(bytes.len(), |units| units * width);
+            let terminated = bytes
+                .chunks_exact(width)
+                .position(|unit| unit.iter().all(|byte| *byte == 0));
+            let end = terminated.map_or(bytes.len(), |units| units * width);
 
-                let extent = terminated.map(|units| ((units + 1) * width) as u64);
-                bytes.truncate(end);
-                Some(TextSummary {
-                    extent,
-                    ..text(
-                        bytes,
-                        width,
-                        self.target.byte_order,
-                        if terminated.is_none() && count > TextSummary::MAX_BYTES {
-                            TextCompletion::Truncated { length: None }
-                        } else {
-                            TextCompletion::Complete
-                        },
-                    )
-                })
-            }
-            (ValueShape::Slice { text: true, .. }, VariableValue::Slice { length, .. }) => {
-                self.counted_slice_text(&mut reader, storage, *length, shape)
-            }
+            let extent = terminated.map(|units| ((units + 1) * width) as u64);
+            bytes.truncate(end);
+            Some(TextSummary {
+                extent,
+                ..text(
+                    bytes,
+                    width,
+                    var_info.target.byte_order,
+                    if terminated.is_none() && count > TextSummary::MAX_BYTES {
+                        TextCompletion::Truncated { length: None }
+                    } else {
+                        TextCompletion::Complete
+                    },
+                )
+            })
+        }
+        (ValueShape::Slice { text: true, .. }, VariableValue::Slice { length, .. }) => {
+            counted_slice_text(var_info, &mut reader, storage, *length, shape)
+        }
 
-            (
+        (
+            ValueShape::Record {
+                record, members, ..
+            },
+            _,
+        ) => record_text(var_info, *record, members, storage, &mut reader),
+        (
+            ValueShape::Indirection {
+                target: Some(target),
+                ..
+            },
+            VariableValue::Address(address),
+        ) if address.address.get() != 0 => {
+            let storage = ValueStorage::Memory(address.address);
+            match var_info.value_shape(*target).ok()? {
                 ValueShape::Record {
                     record, members, ..
-                },
-                _,
-            ) => self.record_text(*record, members, storage, &mut reader),
-            (
-                ValueShape::Indirection {
-                    target: Some(target),
-                    ..
-                },
-                VariableValue::Address(address),
-            ) if address.address.get() != 0 => {
-                let storage = ValueStorage::Memory(address.address);
-                match self.value_shape(*target).ok()? {
-                    ValueShape::Record {
-                        record, members, ..
-                    } => self.record_text(record, &members, &storage, &mut reader),
-                    shape @ ValueShape::Slice {
-                        text: true, words, ..
-                    } => {
-                        let length =
-                            match self.read_word(&storage, self.word(words.length), &mut reader)? {
-                                Ok(length) => length,
-                                Err(stopped) => return Some(stopped.summary(None)),
-                            };
-                        self.counted_slice_text(&mut reader, &storage, length, &shape)
-                    }
-                    shape @ ValueShape::RuntimeArray { .. } => self.runtime_array_text(
+                } => record_text(var_info, record, &members, &storage, &mut reader),
+                shape @ ValueShape::Slice {
+                    text: true, words, ..
+                } => {
+                    let length = match read_word(
+                        var_info,
+                        &storage,
+                        word(var_info, words.length),
+                        &mut reader,
+                    )? {
+                        Ok(length) => length,
+                        Err(stopped) => return Some(stopped.summary(None)),
+                    };
+                    counted_slice_text(var_info, &mut reader, &storage, length, &shape)
+                }
+                shape @ ValueShape::RuntimeArray { .. } => {
+                    super::runtime_array::runtime_array_text(
+                        var_info,
                         *target,
                         &shape,
                         &storage,
                         context_address,
                         reader.runtime,
                         reader.budget,
-                    ),
-                    _ => None,
-                }
-            }
-            _ => None,
-        }
-    }
-
-    pub(super) fn text_location(
-        &self,
-        type_id: TypeId,
-        shape: &ValueShape,
-        value: &VariableValue,
-        storage: &ValueStorage,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> std::result::Result<Option<TextLocation>, VariableUnavailableReason> {
-        let mut reader = TextReader { runtime, budget };
-
-        let found = match (shape, value) {
-            (
-                ValueShape::Indirection {
-                    target: Some(target),
-                    ..
-                },
-                VariableValue::Address(address),
-            ) if self.is_character(*target) || self.is_sentinel_text(type_id) => {
-                if address.address.get() == 0 {
-                    return Err(VariableUnavailableReason::ValueAccess(
-                        ValueAccessUnavailableReason::NullPointer,
-                    ));
-                }
-
-                Some(Ok((address.address, None)))
-            }
-
-            (
-                ValueShape::Slice {
-                    text: true, words, ..
-                },
-                VariableValue::Slice { length, .. },
-            ) if self.slice_width(shape) == 1 => self
-                .read_pointer(storage, self.word(words.data), &mut reader)
-                .map(|address| address.map(|address| (address, Some(*length)))),
-            (
-                ValueShape::Record {
-                    record, members, ..
-                },
-                _,
-            ) => self
-                .string_parts(*record, members)
-                .and_then(|(pointer, length)| {
-                    let address = match self.read_pointer(storage, pointer, &mut reader)? {
-                        Ok(address) => address,
-                        Err(stopped) => return Some(Err(stopped)),
-                    };
-
-                    Some(
-                        self.read_word(storage, length, &mut reader)?
-                            .map(|length| (address, Some(length))),
                     )
-                }),
-            _ => None,
-        };
-
-        match found {
-            None => Ok(None),
-            Some(Ok((address, length))) => Ok(Some(TextLocation { address, length })),
-            Some(Err(Stopped::Unreadable(address))) => {
-                Err(VariableUnavailableReason::MemoryInaccessible {
-                    address,
-                    requested: 1,
-                    completed: 0,
-                    next_address: address,
-                })
-            }
-            Some(Err(Stopped::Limited(exhaustion))) => {
-                Err(VariableUnavailableReason::InspectionLimit(exhaustion))
-            }
-        }
-    }
-
-    fn record_text(
-        &self,
-        record: TypeId,
-        members: &[RecordMember],
-        storage: &ValueStorage,
-        reader: &mut TextReader<'_>,
-    ) -> Option<TextSummary> {
-        let (pointer, length) = self.string_parts(record, members)?;
-        let address = match self.read_pointer(storage, pointer, reader)? {
-            Ok(address) => address,
-            Err(stopped) => return Some(stopped.summary(None)),
-        };
-
-        let length = match self.read_word(storage, length, reader)? {
-            Ok(length) => length,
-            Err(stopped) => return Some(stopped.summary(None)),
-        };
-
-        Some(reader.counted_text(address, length, 1, self.target.byte_order))
-    }
-
-    fn slice_width(&self, slice: &ValueShape) -> usize {
-        let ValueShape::Slice { element, .. } = slice else {
-            return 1;
-        };
-
-        self.value_shape(*element)
-            .ok()
-            .and_then(|shape| shape.scalar().map(|base| base.byte_size))
-            .filter(|size| matches!(size, 2 | 4))
-            .and_then(|size| usize::try_from(size).ok())
-            .unwrap_or(1)
-    }
-
-    fn counted_slice_text(
-        &self,
-        reader: &mut TextReader<'_>,
-        storage: &ValueStorage,
-        length: u64,
-        slice: &ValueShape,
-    ) -> Option<TextSummary> {
-        let ValueShape::Slice { words, .. } = slice else {
-            return None;
-        };
-
-        let address = match self.read_pointer(storage, self.word(words.data), reader)? {
-            Ok(address) => address,
-            Err(stopped) => return Some(stopped.summary(Some(length))),
-        };
-
-        let text = reader.counted_text(
-            address,
-            length,
-            self.slice_width(slice),
-            self.target.byte_order,
-        );
-        Some(self.slice_text(text, slice))
-    }
-
-    fn slice_text(&self, mut text: TextSummary, slice: &ValueShape) -> TextSummary {
-        let ValueShape::Slice { element, .. } = slice else {
-            return text;
-        };
-
-        let c_characters = self.value_shape(*element).is_ok_and(|shape| {
-            shape.scalar().is_some_and(|base| {
-                base.byte_size == 1
-                    && matches!(
-                        base.encoding,
-                        BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter
-                    )
-            })
-        });
-        if c_characters
-            && text.completion == TextCompletion::Complete
-            && let Some((0, rest)) = text.bytes.split_last()
-        {
-            text.bytes = rest.into();
-        }
-
-        text
-    }
-
-    fn is_character(&self, id: TypeId) -> bool {
-        self.character_width(id) == Some(1)
-    }
-
-    fn character_width(&self, id: TypeId) -> Option<usize> {
-        let base = self.value_shape(id).ok()?.scalar()?.clone();
-        let width = usize::try_from(base.byte_size).ok()?;
-        if matches!(
-            base.encoding,
-            BaseTypeEncoding::SignedCharacter | BaseTypeEncoding::UnsignedCharacter
-        ) {
-            return matches!(width, 1 | 2 | 4).then_some(width);
-        }
-
-        if !matches!(
-            base.encoding,
-            BaseTypeEncoding::Signed | BaseTypeEncoding::Unsigned
-        ) {
-            return None;
-        }
-
-        let mut current = id;
-
-        for _ in 0..MAX_STRING_DEPTH {
-            let info = self.type_info(current).ok()?;
-            match &info.kind {
-                TypeKind::Named {
-                    target: Some(target),
-                    ..
-                } => {
-                    let named = match info.name.as_ref() {
-                        "wchar_t" | "char32_t" => 4,
-                        "char16_t" => 2,
-                        _ => 0,
-                    };
-
-                    if named != 0 {
-                        return (named == width).then_some(width);
-                    }
-
-                    current = target.id;
                 }
-                TypeKind::Modified { target, .. } => current = target.id,
-                _ => return None,
+                _ => None,
             }
         }
-
-        None
+        _ => None,
     }
+}
 
-    fn is_sentinel_text(&self, id: TypeId) -> bool {
-        let mut current = id;
+pub(super) fn text_location(
+    var_info: &DwarfVariableInfo,
+    type_id: TypeId,
+    shape: &ValueShape,
+    value: &VariableValue,
+    storage: &ValueStorage,
+    runtime: &mut dyn VariableRuntime,
+    budget: &mut InspectionBudget,
+) -> std::result::Result<Option<TextLocation>, VariableUnavailableReason> {
+    let mut reader = TextReader { runtime, budget };
 
-        for _ in 0..MAX_STRING_DEPTH {
-            let Ok(info) = self.type_info(current) else {
-                return false;
+    let found = match (shape, value) {
+        (
+            ValueShape::Indirection {
+                target: Some(target),
+                ..
+            },
+            VariableValue::Address(address),
+        ) if is_character(var_info, *target) || is_sentinel_text(var_info, type_id) => {
+            if address.address.get() == 0 {
+                return Err(VariableUnavailableReason::ValueAccess(
+                    ValueAccessUnavailableReason::NullPointer,
+                ));
+            }
+
+            Some(Ok((address.address, None)))
+        }
+
+        (
+            ValueShape::Slice {
+                text: true, words, ..
+            },
+            VariableValue::Slice { length, .. },
+        ) if slice_width(var_info, shape) == 1 => {
+            read_pointer(var_info, storage, word(var_info, words.data), &mut reader)
+                .map(|address| address.map(|address| (address, Some(*length))))
+        }
+        (
+            ValueShape::Record {
+                record, members, ..
+            },
+            _,
+        ) => string_parts(var_info, *record, members).and_then(|(pointer, length)| {
+            let address = match read_pointer(var_info, storage, pointer, &mut reader)? {
+                Ok(address) => address,
+                Err(stopped) => return Some(Err(stopped)),
             };
 
-            match &info.kind {
-                TypeKind::Modified { target, .. }
-                | TypeKind::Named {
-                    target: Some(target),
-                    ..
-                } => current = target.id,
-                TypeKind::Pointer {
-                    target: Some(target),
-                    ..
-                } => {
-                    let named = match info.identity.as_ref().map(|identity| identity.language) {
-                        Some(SourceLanguage::Zig) => info.name.starts_with("[*:0]"),
-                        Some(SourceLanguage::Odin) => info.name.as_ref() == "cstring",
-                        _ => false,
-                    };
+            Some(
+                read_word(var_info, storage, length, &mut reader)?
+                    .map(|length| (address, Some(length))),
+            )
+        }),
+        _ => None,
+    };
 
-                    return named
-                        && self.value_shape(target.id).is_ok_and(|shape| {
-                            shape.scalar().is_some_and(|base| {
-                                base.byte_size == 1 && base.encoding == BaseTypeEncoding::Unsigned
-                            })
-                        });
-                }
-                _ => return false,
-            }
+    match found {
+        None => Ok(None),
+        Some(Ok((address, length))) => Ok(Some(TextLocation { address, length })),
+        Some(Err(Stopped::Unreadable(address))) => {
+            Err(VariableUnavailableReason::MemoryInaccessible {
+                address,
+                requested: 1,
+                completed: 0,
+                next_address: address,
+            })
         }
-
-        false
-    }
-
-    fn string_parts(&self, record: TypeId, members: &[RecordMember]) -> Option<(u64, u64)> {
-        let go = self.type_info(record).ok()?.identity.as_ref()?.go?;
-        if go.kind != GoKind::String {
-            return None;
+        Some(Err(Stopped::Limited(exhaustion))) => {
+            Err(VariableUnavailableReason::InspectionLimit(exhaustion))
         }
-
-        Some((
-            member_offset(members, "str")?,
-            member_offset(members, "len")?,
-        ))
     }
+}
 
-    pub(super) const fn pointer_bytes(&self) -> usize {
-        self.target.pointer_width.bytes() as usize
-    }
+fn record_text(
+    var_info: &DwarfVariableInfo,
+    record: TypeId,
+    members: &[RecordMember],
+    storage: &ValueStorage,
+    reader: &mut TextReader<'_>,
+) -> Option<TextSummary> {
+    let (pointer, length) = string_parts(var_info, record, members)?;
+    let address = match read_pointer(var_info, storage, pointer, reader)? {
+        Ok(address) => address,
+        Err(stopped) => return Some(stopped.summary(None)),
+    };
 
-    fn word(&self, index: u8) -> u64 {
-        u64::from(index) * self.pointer_bytes() as u64
-    }
+    let length = match read_word(var_info, storage, length, reader)? {
+        Ok(length) => length,
+        Err(stopped) => return Some(stopped.summary(None)),
+    };
 
-    fn read_pointer(
-        &self,
-        storage: &ValueStorage,
-        offset: u64,
-        reader: &mut TextReader<'_>,
-    ) -> Option<Result<VirtualAddress, Stopped>> {
-        let size = self.pointer_bytes();
-        Some(match reader.storage_bytes(storage, offset, size)? {
-            Ok(raw) => Ok(decode_address(&raw, size as u64, self.target).ok()?),
-            Err(stopped) => Err(stopped),
+    Some(reader.counted_text(address, length, 1, var_info.target.byte_order))
+}
+
+fn slice_width(var_info: &DwarfVariableInfo, slice: &ValueShape) -> usize {
+    let ValueShape::Slice { element, .. } = slice else {
+        return 1;
+    };
+
+    var_info
+        .value_shape(*element)
+        .ok()
+        .and_then(|shape| shape.scalar().map(|base| base.byte_size))
+        .filter(|size| matches!(size, 2 | 4))
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(1)
+}
+
+fn counted_slice_text(
+    var_info: &DwarfVariableInfo,
+    reader: &mut TextReader<'_>,
+    storage: &ValueStorage,
+    length: u64,
+    slice: &ValueShape,
+) -> Option<TextSummary> {
+    let ValueShape::Slice { words, .. } = slice else {
+        return None;
+    };
+
+    let address = match read_pointer(var_info, storage, word(var_info, words.data), reader)? {
+        Ok(address) => address,
+        Err(stopped) => return Some(stopped.summary(Some(length))),
+    };
+
+    let text = reader.counted_text(
+        address,
+        length,
+        slice_width(var_info, slice),
+        var_info.target.byte_order,
+    );
+    Some(slice_text(var_info, text, slice))
+}
+
+fn slice_text(
+    var_info: &DwarfVariableInfo,
+    mut text: TextSummary,
+    slice: &ValueShape,
+) -> TextSummary {
+    let ValueShape::Slice { element, .. } = slice else {
+        return text;
+    };
+
+    let c_characters = var_info.value_shape(*element).is_ok_and(|shape| {
+        shape.scalar().is_some_and(|base| {
+            base.byte_size == 1
+                && matches!(
+                    base.encoding,
+                    BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter
+                )
         })
+    });
+    if c_characters
+        && text.completion == TextCompletion::Complete
+        && let Some((0, rest)) = text.bytes.split_last()
+    {
+        text.bytes = rest.into();
     }
 
-    fn read_word(
-        &self,
-        storage: &ValueStorage,
-        offset: u64,
-        reader: &mut TextReader<'_>,
-    ) -> Option<Result<u64, Stopped>> {
-        Some(
-            match reader.storage_bytes(storage, offset, self.pointer_bytes())? {
-                Ok(raw) => {
-                    Ok(u64::try_from(unsigned_value(&raw, self.target.byte_order).ok()?).ok()?)
-                }
-                Err(stopped) => Err(stopped),
-            },
-        )
+    text
+}
+
+fn is_character(var_info: &DwarfVariableInfo, id: TypeId) -> bool {
+    character_width(var_info, id) == Some(1)
+}
+
+fn character_width(var_info: &DwarfVariableInfo, id: TypeId) -> Option<usize> {
+    let base = var_info.value_shape(id).ok()?.scalar()?.clone();
+    let width = usize::try_from(base.byte_size).ok()?;
+    if matches!(
+        base.encoding,
+        BaseTypeEncoding::SignedCharacter | BaseTypeEncoding::UnsignedCharacter
+    ) {
+        return matches!(width, 1 | 2 | 4).then_some(width);
     }
+
+    if !matches!(
+        base.encoding,
+        BaseTypeEncoding::Signed | BaseTypeEncoding::Unsigned
+    ) {
+        return None;
+    }
+
+    let mut current = id;
+
+    for _ in 0..MAX_STRING_DEPTH {
+        let info = var_info.type_info(current).ok()?;
+        match &info.kind {
+            TypeKind::Named {
+                target: Some(target),
+                ..
+            } => {
+                let named = match info.name.as_ref() {
+                    "wchar_t" | "char32_t" => 4,
+                    "char16_t" => 2,
+                    _ => 0,
+                };
+
+                if named != 0 {
+                    return (named == width).then_some(width);
+                }
+
+                current = target.id;
+            }
+            TypeKind::Modified { target, .. } => current = target.id,
+            _ => return None,
+        }
+    }
+
+    None
+}
+
+fn is_sentinel_text(var_info: &DwarfVariableInfo, id: TypeId) -> bool {
+    let mut current = id;
+
+    for _ in 0..MAX_STRING_DEPTH {
+        let Ok(info) = var_info.type_info(current) else {
+            return false;
+        };
+
+        match &info.kind {
+            TypeKind::Modified { target, .. }
+            | TypeKind::Named {
+                target: Some(target),
+                ..
+            } => current = target.id,
+            TypeKind::Pointer {
+                target: Some(target),
+                ..
+            } => {
+                let named = match info.identity.as_ref().map(|identity| identity.language) {
+                    Some(SourceLanguage::Zig) => info.name.starts_with("[*:0]"),
+                    Some(SourceLanguage::Odin) => info.name.as_ref() == "cstring",
+                    _ => false,
+                };
+
+                return named
+                    && var_info.value_shape(target.id).is_ok_and(|shape| {
+                        shape.scalar().is_some_and(|base| {
+                            base.byte_size == 1 && base.encoding == BaseTypeEncoding::Unsigned
+                        })
+                    });
+            }
+            _ => return false,
+        }
+    }
+
+    false
+}
+
+fn string_parts(
+    var_info: &DwarfVariableInfo,
+    record: TypeId,
+    members: &[RecordMember],
+) -> Option<(u64, u64)> {
+    let go = var_info.type_info(record).ok()?.identity.as_ref()?.go?;
+    if go.kind != GoKind::String {
+        return None;
+    }
+
+    Some((
+        member_offset(members, "str")?,
+        member_offset(members, "len")?,
+    ))
+}
+
+pub(super) const fn pointer_bytes(var_info: &DwarfVariableInfo) -> usize {
+    var_info.target.pointer_width.bytes() as usize
+}
+
+fn word(var_info: &DwarfVariableInfo, index: u8) -> u64 {
+    u64::from(index) * pointer_bytes(var_info) as u64
+}
+
+fn read_pointer(
+    var_info: &DwarfVariableInfo,
+    storage: &ValueStorage,
+    offset: u64,
+    reader: &mut TextReader<'_>,
+) -> Option<Result<VirtualAddress, Stopped>> {
+    let size = pointer_bytes(var_info);
+    Some(match reader.storage_bytes(storage, offset, size)? {
+        Ok(raw) => Ok(decode_address(&raw, size as u64, var_info.target).ok()?),
+        Err(stopped) => Err(stopped),
+    })
+}
+
+fn read_word(
+    var_info: &DwarfVariableInfo,
+    storage: &ValueStorage,
+    offset: u64,
+    reader: &mut TextReader<'_>,
+) -> Option<Result<u64, Stopped>> {
+    Some(
+        match reader.storage_bytes(storage, offset, pointer_bytes(var_info))? {
+            Ok(raw) => {
+                Ok(u64::try_from(unsigned_value(&raw, var_info.target.byte_order).ok()?).ok()?)
+            }
+            Err(stopped) => Err(stopped),
+        },
+    )
 }
 
 fn member_offset(members: &[RecordMember], name: &str) -> Option<u64> {

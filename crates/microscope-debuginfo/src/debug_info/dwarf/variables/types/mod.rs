@@ -942,7 +942,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
             .or_else(|| (address_class == 0).then_some(u64::from(unit.encoding().address_size)));
         let named = explicit_name.is_some();
         let slice_layout = if entry.tag() == gimli::DW_TAG_structure_type {
-            self.slice_layout(&entry, key, explicit_name.as_deref())
+            helpers::slice_layout(self, &entry, key, explicit_name.as_deref())
         } else {
             None
         };
@@ -1099,7 +1099,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
 }
 
 mod arrays;
-mod helpers;
+pub(super) mod helpers;
 mod records;
 mod resolve;
 

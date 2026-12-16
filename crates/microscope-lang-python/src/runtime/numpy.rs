@@ -197,263 +197,271 @@ fn element(number: i32, order: u8) -> Element {
     }
 }
 
-impl Values<'_, '_> {
-    pub(super) fn array(&self, head: &Head<'_, '_>) -> Result<Array, Problem> {
-        let address = head.address();
-        let reader = &self.reader;
-        let header = reader.offset(Field::ObjectSize)?;
-        let bad = || malformed(address, "numpy array");
-        let word = |at: u64| head.bytes(address.wrapping_add(header + at), 8);
-        let le = |bytes: Vec<u8>| -> Result<u64, Problem> {
-            Ok(u64::from_le_bytes(bytes.try_into().map_err(|_| bad())?))
-        };
+pub(super) fn array(values: &Values<'_, '_>, head: &Head<'_, '_>) -> Result<Array, Problem> {
+    let address = head.address();
+    let reader = &values.reader;
+    let header = reader.offset(Field::ObjectSize)?;
+    let bad = || malformed(address, "numpy array");
+    let word = |at: u64| head.bytes(address.wrapping_add(header + at), 8);
+    let le = |bytes: Vec<u8>| -> Result<u64, Problem> {
+        Ok(u64::from_le_bytes(bytes.try_into().map_err(|_| bad())?))
+    };
 
-        let data = VirtualAddress::new(le(word(DATA)?)?);
-        let axes = head.bytes(address.wrapping_add(header + AXES), 4)?;
-        let axes = u32::from_le_bytes(axes.try_into().map_err(|_| bad())?);
-        let axes = u64::from(axes);
-        if axes > MAX_AXES {
-            return Err(bad());
+    let data = VirtualAddress::new(le(word(DATA)?)?);
+    let axes = head.bytes(address.wrapping_add(header + AXES), 4)?;
+    let axes = u32::from_le_bytes(axes.try_into().map_err(|_| bad())?);
+    let axes = u64::from(axes);
+    if axes > MAX_AXES {
+        return Err(bad());
+    }
+
+    let numbers = |pointer: u64| -> Result<Vec<i64>, Problem> {
+        if axes == 0 {
+            return Ok(Vec::new());
         }
 
-        let numbers = |pointer: u64| -> Result<Vec<i64>, Problem> {
-            if axes == 0 {
-                return Ok(Vec::new());
-            }
-
-            Ok(reader
-                .bytes(VirtualAddress::new(pointer), axes * 8)?
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|number| i64::from_le_bytes(*number))
-                .collect())
-        };
-        let shape = numbers(le(word(SHAPE)?)?)?
-            .into_iter()
-            .map(|length| u64::try_from(length).map_err(|_| bad()))
-            .collect::<Result<Vec<u64>, Problem>>()?;
-        let strides = numbers(le(word(STRIDES)?)?)?;
-        if shape
+        Ok(reader
+            .bytes(VirtualAddress::new(pointer), axes * 8)?
+            .as_chunks::<8>()
+            .0
             .iter()
-            .try_fold(1_u64, |count, length| count.checked_mul(*length))
-            .is_none()
-        {
-            return Err(bad());
+            .map(|number| i64::from_le_bytes(*number))
+            .collect())
+    };
+    let shape = numbers(le(word(SHAPE)?)?)?
+        .into_iter()
+        .map(|length| u64::try_from(length).map_err(|_| bad()))
+        .collect::<Result<Vec<u64>, Problem>>()?;
+    let strides = numbers(le(word(STRIDES)?)?)?;
+    if shape
+        .iter()
+        .try_fold(1_u64, |count, length| count.checked_mul(*length))
+        .is_none()
+    {
+        return Err(bad());
+    }
+
+    let dtype = VirtualAddress::new(le(word(DTYPE)?)?);
+    let number_at = usize::try_from(TYPE_NUMBER - BYTE_ORDER).map_err(|_| bad())?;
+    let described = reader.bytes(
+        dtype.wrapping_add(header + BYTE_ORDER),
+        TYPE_NUMBER - BYTE_ORDER + 4,
+    )?;
+    let order = described.first().copied().ok_or_else(bad)?;
+    let number = described
+        .get(number_at..)
+        .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+        .map(i32::from_le_bytes)
+        .ok_or_else(bad)?;
+
+    debug_assert_eq!(
+        shape.len() as u64,
+        axes,
+        "the shape read of the array at virtual {address:#x} is not its axes'",
+    );
+    debug_assert_eq!(
+        strides.len() as u64,
+        axes,
+        "the strides read of the array at virtual {address:#x} are not its axes'",
+    );
+    Ok(Array {
+        data,
+        shape,
+        strides,
+        element: element(number, order),
+    })
+}
+
+fn number(
+    values: &Values<'_, '_>,
+    at: VirtualAddress,
+    element: ArrayElement,
+) -> Result<Number, Problem> {
+    let size = match element {
+        ArrayElement::Bool => 1,
+        ArrayElement::Number(kind) => kind.size(),
+    };
+    debug_assert!(
+        (1..=8).contains(&size),
+        "an element at virtual {at:#x} is {size} bytes, not a word or less",
+    );
+    let bytes = values.reader.bytes(at, size)?;
+    let mut word = [0; 8];
+    word.get_mut(..bytes.len())
+        .ok_or_else(|| malformed(at, "number"))?
+        .copy_from_slice(&bytes);
+    let bits = u64::from_le_bytes(word);
+
+    let signed = |width: u64| {
+        let shift = 64 - width * 8;
+        Number::Signed((bits << shift).cast_signed() >> shift)
+    };
+
+    Ok(match element {
+        ArrayElement::Bool => Number::Bool(bits != 0),
+        ArrayElement::Number(
+            kind @ (NumberKind::I8 | NumberKind::I16 | NumberKind::I32 | NumberKind::I64),
+        ) => signed(kind.size()),
+        ArrayElement::Number(
+            NumberKind::U8 | NumberKind::U16 | NumberKind::U32 | NumberKind::U64,
+        ) => Number::Unsigned(bits),
+        ArrayElement::Number(NumberKind::F32) => Number::F32(f32::from_bits(
+            u32::try_from(bits).map_err(|_| malformed(at, "number"))?,
+        )),
+        ArrayElement::Number(NumberKind::F64) => Number::F64(f64::from_bits(bits)),
+    })
+}
+
+pub(super) fn array_text(values: &Values<'_, '_>, array: &Array, summary: &mut Summary) -> String {
+    match array.element {
+        Element::Read(element, name) => {
+            let elements = nested(values, array, element, 0, summary);
+            format!("array({elements}, dtype={name})")
         }
-
-        let dtype = VirtualAddress::new(le(word(DTYPE)?)?);
-        let number_at = usize::try_from(TYPE_NUMBER - BYTE_ORDER).map_err(|_| bad())?;
-        let described = reader.bytes(
-            dtype.wrapping_add(header + BYTE_ORDER),
-            TYPE_NUMBER - BYTE_ORDER + 4,
-        )?;
-        let order = described.first().copied().ok_or_else(bad)?;
-        let number = described
-            .get(number_at..)
-            .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
-            .map(i32::from_le_bytes)
-            .ok_or_else(bad)?;
-
-        debug_assert_eq!(
-            shape.len() as u64,
-            axes,
-            "the shape read of the array at virtual {address:#x} is not its axes'",
-        );
-        debug_assert_eq!(
-            strides.len() as u64,
-            axes,
-            "the strides read of the array at virtual {address:#x} are not its axes'",
-        );
-        Ok(Array {
-            data,
-            shape,
-            strides,
-            element: element(number, order),
-        })
-    }
-
-    fn number(&self, at: VirtualAddress, element: ArrayElement) -> Result<Number, Problem> {
-        let size = match element {
-            ArrayElement::Bool => 1,
-            ArrayElement::Number(kind) => kind.size(),
-        };
-        debug_assert!(
-            (1..=8).contains(&size),
-            "an element at virtual {at:#x} is {size} bytes, not a word or less",
-        );
-        let bytes = self.reader.bytes(at, size)?;
-        let mut word = [0; 8];
-        word.get_mut(..bytes.len())
-            .ok_or_else(|| malformed(at, "number"))?
-            .copy_from_slice(&bytes);
-        let bits = u64::from_le_bytes(word);
-
-        let signed = |width: u64| {
-            let shift = 64 - width * 8;
-            Number::Signed((bits << shift).cast_signed() >> shift)
-        };
-
-        Ok(match element {
-            ArrayElement::Bool => Number::Bool(bits != 0),
-            ArrayElement::Number(
-                kind @ (NumberKind::I8 | NumberKind::I16 | NumberKind::I32 | NumberKind::I64),
-            ) => signed(kind.size()),
-            ArrayElement::Number(
-                NumberKind::U8 | NumberKind::U16 | NumberKind::U32 | NumberKind::U64,
-            ) => Number::Unsigned(bits),
-            ArrayElement::Number(NumberKind::F32) => Number::F32(f32::from_bits(
-                u32::try_from(bits).map_err(|_| malformed(at, "number"))?,
-            )),
-            ArrayElement::Number(NumberKind::F64) => Number::F64(f64::from_bits(bits)),
-        })
-    }
-
-    pub(super) fn array_text(&self, array: &Array, summary: &mut Summary) -> String {
-        match array.element {
-            Element::Read(element, name) => {
-                let elements = self.nested(array, element, 0, summary);
-                format!("array({elements}, dtype={name})")
-            }
-            Element::Unread(ref name, why) => {
-                note(summary, why.to_owned());
-                let shape: Vec<String> = array.shape.iter().map(u64::to_string).collect();
-                let shape = match shape.as_slice() {
-                    [one] => format!("({one},)"),
-                    shape => format!("({})", shape.join(", ")),
-                };
-                format!("<numpy.ndarray of shape {shape}, dtype {name}>")
-            }
+        Element::Unread(ref name, why) => {
+            note(summary, why.to_owned());
+            let shape: Vec<String> = array.shape.iter().map(u64::to_string).collect();
+            let shape = match shape.as_slice() {
+                [one] => format!("({one},)"),
+                shape => format!("({})", shape.join(", ")),
+            };
+            format!("<numpy.ndarray of shape {shape}, dtype {name}>")
         }
     }
+}
 
-    fn nested(
-        &self,
-        array: &Array,
-        element: ArrayElement,
-        depth: usize,
-        summary: &mut Summary,
-    ) -> String {
-        let Some(&length) = array.shape.first() else {
-            return self.element_text(array.data, element, summary);
-        };
+fn nested(
+    values: &Values<'_, '_>,
+    array: &Array,
+    element: ArrayElement,
+    depth: usize,
+    summary: &mut Summary,
+) -> String {
+    let Some(&length) = array.shape.first() else {
+        return element_text(values, array.data, element, summary);
+    };
 
-        if depth >= SUMMARY_DEPTH {
+    if depth >= SUMMARY_DEPTH {
+        note(
+            summary,
+            format!("a summary nests {SUMMARY_DEPTH} containers deep"),
+        );
+        return "...".to_owned();
+    }
+
+    summary.objects += 1;
+    let shown = length.min(SUMMARY_ITEMS);
+    let mut texts = Vec::new();
+    for index in 0..shown {
+        if summary.objects >= SUMMARY_OBJECTS || values.budget.exhaustion().is_some() {
             note(
                 summary,
-                format!("a summary nests {SUMMARY_DEPTH} containers deep"),
-            );
-            return "...".to_owned();
-        }
-
-        summary.objects += 1;
-        let shown = length.min(SUMMARY_ITEMS);
-        let mut texts = Vec::new();
-        for index in 0..shown {
-            if summary.objects >= SUMMARY_OBJECTS || self.budget.exhaustion().is_some() {
-                note(
-                    summary,
-                    format!("a summary shows {SUMMARY_OBJECTS} objects"),
-                );
-                texts.push("...".to_owned());
-                return format!("[{}]", texts.join(", "));
-            }
-
-            texts.push(self.nested(&array.row(index), element, depth + 1, summary));
-        }
-
-        if shown < length {
-            note(
-                summary,
-                format!("a summary shows {SUMMARY_ITEMS} items of each container"),
+                format!("a summary shows {SUMMARY_OBJECTS} objects"),
             );
             texts.push("...".to_owned());
+            return format!("[{}]", texts.join(", "));
         }
 
-        format!("[{}]", texts.join(", "))
+        texts.push(nested(
+            values,
+            &array.row(index),
+            element,
+            depth + 1,
+            summary,
+        ));
     }
 
-    fn element_text(
-        &self,
-        at: VirtualAddress,
-        element: ArrayElement,
-        summary: &mut Summary,
-    ) -> String {
-        summary.objects += 1;
-        match self.number(at, element) {
-            Ok(number) => number.text(),
-            Err(problem) => {
-                note(summary, problem.to_string());
-                "...".to_owned()
+    if shown < length {
+        note(
+            summary,
+            format!("a summary shows {SUMMARY_ITEMS} items of each container"),
+        );
+        texts.push("...".to_owned());
+    }
+
+    format!("[{}]", texts.join(", "))
+}
+
+fn element_text(
+    values: &Values<'_, '_>,
+    at: VirtualAddress,
+    element: ArrayElement,
+    summary: &mut Summary,
+) -> String {
+    summary.objects += 1;
+    match number(values, at, element) {
+        Ok(number) => number.text(),
+        Err(problem) => {
+            note(summary, problem.to_string());
+            "...".to_owned()
+        }
+    }
+}
+
+pub(super) fn array_children(
+    values: &Values<'_, '_>,
+    (object, class): (VirtualAddress, &Class),
+    array: &Array,
+    part: &[u64],
+    range: std::ops::Range<u64>,
+) -> Result<Vec<InterpretedChild>, Problem> {
+    let array = array
+        .part(part)
+        .ok_or_else(|| malformed(object, "numpy array"))?;
+    let (Some(&length), Element::Read(element, name)) =
+        (array.shape.first(), array.element.clone())
+    else {
+        return Err(format!("the object at {object:#x} holds no items").into());
+    };
+
+    let end = range.end.min(length);
+    let start = range.start.min(end);
+    let mut children = Vec::new();
+
+    for index in start..end {
+        let row = array.row(index);
+        let slot = if row.shape.is_empty() {
+            match number(values, row.data, element) {
+                Ok(number) => InterpretedSlot::Number(InterpretedNumber {
+                    address: row.data,
+                    summary: number.text().into(),
+                    value: number.scalar(),
+                    element,
+                    module: Some("numpy".into()),
+                    type_name: name.into(),
+                }),
+                Err(problem) => values.failed(problem),
             }
-        }
-    }
-
-    pub(super) fn array_children(
-        &self,
-        (object, class): (VirtualAddress, &Class),
-        array: &Array,
-        part: &[u64],
-        range: std::ops::Range<u64>,
-    ) -> Result<Vec<InterpretedChild>, Problem> {
-        let array = array
-            .part(part)
-            .ok_or_else(|| malformed(object, "numpy array"))?;
-        let (Some(&length), Element::Read(element, name)) =
-            (array.shape.first(), array.element.clone())
-        else {
-            return Err(format!("the object at {object:#x} holds no items").into());
+        } else {
+            let mut summary = Summary {
+                objects: 1,
+                within: vec![object],
+                problem: None,
+            };
+            let text = array_text(values, &row, &mut summary);
+            InterpretedSlot::Value(InterpretedValue {
+                object: super::handle(object),
+                address: Some(object),
+                class: super::handle(class.address),
+                module: class.module.clone(),
+                type_name: Arc::clone(&class.name),
+                kind: row.kind(),
+                attributes: 0,
+                summary: text.into(),
+                detail: None,
+                problem: summary.problem,
+                part: part.iter().copied().chain([index]).collect(),
+                array: row.interpreted(),
+            })
         };
 
-        let end = range.end.min(length);
-        let start = range.start.min(end);
-        let mut children = Vec::new();
-
-        for index in start..end {
-            let row = array.row(index);
-            let slot = if row.shape.is_empty() {
-                match self.number(row.data, element) {
-                    Ok(number) => InterpretedSlot::Number(InterpretedNumber {
-                        address: row.data,
-                        summary: number.text().into(),
-                        value: number.scalar(),
-                        element,
-                        module: Some("numpy".into()),
-                        type_name: name.into(),
-                    }),
-                    Err(problem) => self.failed(problem),
-                }
-            } else {
-                let mut summary = Summary {
-                    objects: 1,
-                    within: vec![object],
-                    problem: None,
-                };
-                let text = self.array_text(&row, &mut summary);
-                InterpretedSlot::Value(InterpretedValue {
-                    object: super::handle(object),
-                    address: Some(object),
-                    class: super::handle(class.address),
-                    module: class.module.clone(),
-                    type_name: Arc::clone(&class.name),
-                    kind: row.kind(),
-                    attributes: 0,
-                    summary: text.into(),
-                    detail: None,
-                    problem: summary.problem,
-                    part: part.iter().copied().chain([index]).collect(),
-                    array: row.interpreted(),
-                })
-            };
-
-            children.push(InterpretedChild::Element(slot));
-        }
-
-        debug_assert_eq!(
-            children.len() as u64,
-            end - start,
-            "the elements of the array at virtual {object:#x} are not its {start}..{end}",
-        );
-        Ok(children)
+        children.push(InterpretedChild::Element(slot));
     }
+
+    debug_assert_eq!(
+        children.len() as u64,
+        end - start,
+        "the elements of the array at virtual {object:#x} are not its {start}..{end}",
+    );
+    Ok(children)
 }

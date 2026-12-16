@@ -10,7 +10,7 @@ pub(super) mod pauses;
 mod protocol;
 mod quiescence;
 #[cfg(test)]
-mod scripted;
+mod scripted_tests;
 pub(super) mod steps;
 pub(super) mod teardown;
 

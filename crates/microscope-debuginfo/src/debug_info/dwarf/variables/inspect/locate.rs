@@ -232,7 +232,7 @@ impl DwarfVariableInfo {
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
     ) -> std::result::Result<DecodedSlice, EvaluateError> {
-        let pointer_bytes = self.pointer_bytes();
+        let pointer_bytes = super::super::text::pointer_bytes(self);
 
         let word_count = byte_size / pointer_bytes as u64;
         if !byte_size.is_multiple_of(pointer_bytes as u64)
@@ -833,9 +833,9 @@ impl DwarfVariableInfo {
                 PathStep::RuntimeArrayIndex { array } => {
                     let shape = attempt!(self.value_shape(*array).map_err(EvaluateError::from));
 
-                    match attempt!(
-                        self.resolve_runtime_array(&shape, &storage, address, runtime, budget)
-                    ) {
+                    match attempt!(super::super::runtime_array::resolve_runtime_array(
+                        self, &shape, &storage, address, runtime, budget
+                    )) {
                         Resolved::Elements {
                             data,
                             dimensions,

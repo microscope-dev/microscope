@@ -139,10 +139,11 @@ impl DwarfVariableInfo {
                 )?),
             };
 
-            let unresolved_shape = match self.generic_type(ty, None, None, runtime, budget)? {
-                Generic::Unresolved(_, reason) => Some(reason),
-                Generic::Plain | Generic::Resolved(_) => None,
-            };
+            let unresolved_shape =
+                match super::generic::generic_type(self, ty, None, None, runtime, budget)? {
+                    Generic::Unresolved(_, reason) => Some(reason),
+                    Generic::Plain | Generic::Resolved(_) => None,
+                };
 
             returned.push(ReturnedValue {
                 name: result.name().into(),

@@ -78,148 +78,155 @@ pub(super) fn element_offset(
     Ok(offset)
 }
 
-impl DwarfVariableInfo {
-    pub(super) fn runtime_array_text(
-        &self,
-        type_id: TypeId,
-        shape: &ValueShape,
-        storage: &ValueStorage,
-        address: Option<ImageAddress>,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Option<TextSummary> {
-        let Ok(Resolved::Elements {
-            data,
-            dimensions,
-            strides,
-        }) = self.resolve_runtime_array(shape, storage, address, runtime, budget)
-        else {
-            return None;
-        };
+pub(super) fn runtime_array_text(
+    var_info: &DwarfVariableInfo,
+    type_id: TypeId,
+    shape: &ValueShape,
+    storage: &ValueStorage,
+    address: Option<ImageAddress>,
+    runtime: &mut dyn VariableRuntime,
+    budget: &mut InspectionBudget,
+) -> Option<TextSummary> {
+    let Ok(Resolved::Elements {
+        data,
+        dimensions,
+        strides,
+    }) = resolve_runtime_array(var_info, shape, storage, address, runtime, budget)
+    else {
+        return None;
+    };
 
-        let placement = Resolved::placement(&dimensions, &strides)?;
-        self.resolved_text(type_id, shape, &data, &placement, runtime, budget)
+    let placement = Resolved::placement(&dimensions, &strides)?;
+    resolved_text(var_info, type_id, shape, &data, &placement, runtime, budget)
+}
+
+pub(super) fn resolved_text(
+    var_info: &DwarfVariableInfo,
+    type_id: TypeId,
+    shape: &ValueShape,
+    data: &ValueStorage,
+    placement: &ArrayPlacement,
+    runtime: &mut dyn VariableRuntime,
+    budget: &mut InspectionBudget,
+) -> Option<TextSummary> {
+    let ValueShape::RuntimeArray {
+        element,
+        element_size,
+        ordering,
+        ..
+    } = shape
+    else {
+        return None;
+    };
+
+    let [dimension] = placement.dimensions.as_ref() else {
+        return None;
+    };
+
+    if i64::try_from(*element_size).ok() != placement.strides.first().copied() {
+        return None;
     }
 
-    pub(super) fn resolved_text(
-        &self,
-        type_id: TypeId,
-        shape: &ValueShape,
-        data: &ValueStorage,
-        placement: &ArrayPlacement,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Option<TextSummary> {
-        let ValueShape::RuntimeArray {
-            element,
-            element_size,
-            ordering,
-            ..
-        } = shape
-        else {
-            return None;
-        };
+    let contiguous = ValueShape::Array {
+        element: *element,
+        dimensions: Arc::clone(&placement.dimensions),
+        ordering: *ordering,
+        byte_size: dimension.count.saturating_mul(*element_size),
+    };
 
-        let [dimension] = placement.dimensions.as_ref() else {
-            return None;
-        };
+    let value = VariableValue::Array {
+        dimensions: Arc::clone(&placement.dimensions),
+    };
 
-        if i64::try_from(*element_size).ok() != placement.strides.first().copied() {
-            return None;
-        }
+    super::text::text_summary(
+        var_info,
+        type_id,
+        &contiguous,
+        &value,
+        data,
+        None,
+        runtime,
+        budget,
+    )
+}
 
-        let contiguous = ValueShape::Array {
-            element: *element,
-            dimensions: Arc::clone(&placement.dimensions),
-            ordering: *ordering,
-            byte_size: dimension.count.saturating_mul(*element_size),
-        };
+pub(super) fn resolve_runtime_array(
+    var_info: &DwarfVariableInfo,
+    shape: &ValueShape,
+    storage: &ValueStorage,
+    address: Option<ImageAddress>,
+    runtime: &mut dyn VariableRuntime,
+    budget: &mut InspectionBudget,
+) -> Result<Resolved, EvaluateError> {
+    let ValueShape::RuntimeArray {
+        array,
+        element_size,
+        dimensions,
+        ordering,
+        ..
+    } = shape
+    else {
+        return Err(EvaluateError::Fatal(
+            "only arrays bounded at run time resolve here".into(),
+        ));
+    };
 
-        let value = VariableValue::Array {
-            dimensions: Arc::clone(&placement.dimensions),
-        };
+    let object = match storage {
+        ValueStorage::Memory(address) => Some(*address),
+        _ => None,
+    };
 
-        self.text_summary(type_id, &contiguous, &value, data, None, runtime, budget)
-    }
-
-    pub(super) fn resolve_runtime_array(
-        &self,
-        shape: &ValueShape,
-        storage: &ValueStorage,
-        address: Option<ImageAddress>,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<Resolved, EvaluateError> {
-        let ValueShape::RuntimeArray {
-            array,
-            element_size,
-            dimensions,
-            ordering,
-            ..
-        } = shape
-        else {
-            return Err(EvaluateError::Fatal(
-                "only arrays bounded at run time resolve here".into(),
-            ));
-        };
-
-        let object = match storage {
-            ValueStorage::Memory(address) => Some(*address),
-            _ => None,
-        };
-
-        let frame_base_location = address
-            .and_then(|address| self.catalog().function_at(address))
-            .and_then(|function| function.objects().next())
-            .map_or(Metadata::Absent(MetadataAbsence::NoFrameBase), |object| {
-                object.frame_base()
-            });
-        let mut cache = FrameBaseCache::Empty;
-        let mut frame_base = FrameBase::Lazy(FrameBaseContext {
-            location: &frame_base_location,
-            tables: self.locations(),
-            address,
-            cache: &mut cache,
+    let frame_base_location = address
+        .and_then(|address| var_info.catalog().function_at(address))
+        .and_then(|function| function.objects().next())
+        .map_or(Metadata::Absent(MetadataAbsence::NoFrameBase), |object| {
+            object.frame_base()
         });
-        let mut parts = Parts {
-            info: self,
-            array: *array,
-            object,
-            address,
-            frame_base: &mut frame_base,
-        };
+    let mut cache = FrameBaseCache::Empty;
+    let mut frame_base = FrameBase::Lazy(FrameBaseContext {
+        location: &frame_base_location,
+        tables: var_info.locations(),
+        address,
+        cache: &mut cache,
+    });
+    let mut parts = Parts {
+        info: var_info,
+        array: *array,
+        object,
+        address,
+        frame_base: &mut frame_base,
+    };
 
-        for (child, absent) in [
-            (LayoutChild::Allocated, Resolved::NotAllocated),
-            (LayoutChild::Associated, Resolved::NotAssociated),
-        ] {
-            if parts.value(child, runtime, budget)? == Some(0) {
-                return Ok(absent);
-            }
+    for (child, absent) in [
+        (LayoutChild::Allocated, Resolved::NotAllocated),
+        (LayoutChild::Associated, Resolved::NotAssociated),
+    ] {
+        if parts.value(child, runtime, budget)? == Some(0) {
+            return Ok(absent);
         }
-
-        let data = parts
-            .value(LayoutChild::DataLocation, runtime, budget)?
-            .map_or_else(
-                || storage.clone(),
-                |data| ValueStorage::Memory(VirtualAddress::new(data)),
-            );
-        let mut bounds = Vec::with_capacity(dimensions.len());
-        let mut strides = Vec::with_capacity(dimensions.len());
-
-        for (index, dimension) in dimensions.iter().enumerate() {
-            let (bound, stride) = parts.dimension(index, *dimension, runtime, budget)?;
-            bounds.push(bound);
-            strides.push(stride);
-        }
-
-        let strides = adjacent_strides(&bounds, &strides, *ordering, *element_size)?;
-        Ok(Resolved::Elements {
-            data,
-            dimensions: bounds,
-            strides,
-        })
     }
+
+    let data = parts
+        .value(LayoutChild::DataLocation, runtime, budget)?
+        .map_or_else(
+            || storage.clone(),
+            |data| ValueStorage::Memory(VirtualAddress::new(data)),
+        );
+    let mut bounds = Vec::with_capacity(dimensions.len());
+    let mut strides = Vec::with_capacity(dimensions.len());
+
+    for (index, dimension) in dimensions.iter().enumerate() {
+        let (bound, stride) = parts.dimension(index, *dimension, runtime, budget)?;
+        bounds.push(bound);
+        strides.push(stride);
+    }
+
+    let strides = adjacent_strides(&bounds, &strides, *ordering, *element_size)?;
+    Ok(Resolved::Elements {
+        data,
+        dimensions: bounds,
+        strides,
+    })
 }
 
 struct Parts<'info, 'frame, 'base> {

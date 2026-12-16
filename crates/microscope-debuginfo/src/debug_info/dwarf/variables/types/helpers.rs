@@ -6,32 +6,31 @@ use super::{
     unsigned_constant,
 };
 
-impl TypeArenaBuilder<'_, '_> {
-    pub(super) fn slice_element(
-        &mut self,
-        layout: SliceLayout,
-        data: Option<DieKey>,
-    ) -> std::result::Result<TypeReference, Arc<str>> {
-        if let SliceLayout::RustBytes(bytes) = layout {
-            let array = crate::debug_info::dwarf::variables::unit_at(self.units, bytes.unit)
-                .entry(gimli::UnitOffset(bytes.offset))
-                .map_err(malformed)?;
-            return self
-                .type_reference(bytes.unit, array.attr_value(gimli::DW_AT_type))?
-                .ok_or_else(|| "string type's bytes have no type".into());
-        }
-
-        let pointer = self.canonical_type_key(data.ok_or("slice data member has no type")?)?;
-        let entry = crate::debug_info::dwarf::variables::unit_at(self.units, pointer.unit)
-            .entry(gimli::UnitOffset(pointer.offset))
+pub(super) fn slice_element(
+    builder: &mut TypeArenaBuilder<'_, '_>,
+    layout: SliceLayout,
+    data: Option<DieKey>,
+) -> std::result::Result<TypeReference, Arc<str>> {
+    if let SliceLayout::RustBytes(bytes) = layout {
+        let array = crate::debug_info::dwarf::variables::unit_at(builder.units, bytes.unit)
+            .entry(gimli::UnitOffset(bytes.offset))
             .map_err(malformed)?;
-        if entry.tag() != gimli::DW_TAG_pointer_type {
-            return Err("slice data member is not a typed pointer".into());
-        }
-
-        self.type_reference(pointer.unit, entry.attr_value(gimli::DW_AT_type))?
-            .ok_or_else(|| "slice data member is not a typed pointer".into())
+        return builder
+            .type_reference(bytes.unit, array.attr_value(gimli::DW_AT_type))?
+            .ok_or_else(|| "string type's bytes have no type".into());
     }
+
+    let pointer = builder.canonical_type_key(data.ok_or("slice data member has no type")?)?;
+    let entry = crate::debug_info::dwarf::variables::unit_at(builder.units, pointer.unit)
+        .entry(gimli::UnitOffset(pointer.offset))
+        .map_err(malformed)?;
+    if entry.tag() != gimli::DW_TAG_pointer_type {
+        return Err("slice data member is not a typed pointer".into());
+    }
+
+    builder
+        .type_reference(pointer.unit, entry.attr_value(gimli::DW_AT_type))?
+        .ok_or_else(|| "slice data member is not a typed pointer".into())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,326 +105,336 @@ impl SliceLayout {
     }
 }
 
-impl<'data> TypeArenaBuilder<'_, 'data> {
-    pub(super) fn slice_layout(
-        &self,
-        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
-        key: DieKey,
-        name: Option<&str>,
-    ) -> Option<SliceLayout> {
-        match self.language(key.unit) {
-            SourceLanguage::Go => Self::go_kind(entry)
-                .map_or_else(
-                    || name.is_some_and(|name| name.starts_with("[]")),
-                    |kind| kind == GoKind::Slice,
-                )
-                .then_some(SliceLayout::Go),
-            SourceLanguage::Zig => name
-                .is_some_and(|name| name.starts_with("[]") || name.starts_with("[:"))
-                .then_some(SliceLayout::Zig),
-            SourceLanguage::Odin => match name? {
-                "string" => Some(SliceLayout::Odin),
-                name if name.starts_with("[]") => Some(SliceLayout::Odin),
-                name if name.starts_with("[dynamic]") => Some(SliceLayout::OdinDynamic),
-                _ => None,
-            },
-            SourceLanguage::D => {
-                let name = name?;
-                if !(name.ends_with("[]") || matches!(name, "string" | "wstring" | "dstring")) {
-                    return None;
-                }
-
-                let members = self.member_types(entry, key.unit)?;
-                let [(length, _), (pointer, _)] = members.as_slice() else {
-                    return None;
-                };
-
-                (length.as_ref() == "length" && pointer.as_ref() == "ptr").then_some(SliceLayout::D)
-            }
-            SourceLanguage::Rust if !self.context.type_scopes.contains_key(&key) => {
-                let members = self.member_types(entry, key.unit)?;
-                let [(first, data), (second, _)] = members.as_slice() else {
-                    return None;
-                };
-
-                if first.as_ref() != "data_ptr" || second.as_ref() != "length" {
-                    return None;
-                }
-
-                let data = (*data)?;
-                if !self.points_to_unsized(data) {
-                    return Some(SliceLayout::Rust);
-                }
-
-                self.string_bytes(data).map(SliceLayout::RustBytes)
-            }
+pub(super) fn slice_layout<'data>(
+    builder: &TypeArenaBuilder<'_, 'data>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    key: DieKey,
+    name: Option<&str>,
+) -> Option<SliceLayout> {
+    match builder.language(key.unit) {
+        SourceLanguage::Go => TypeArenaBuilder::go_kind(entry)
+            .map_or_else(
+                || name.is_some_and(|name| name.starts_with("[]")),
+                |kind| kind == GoKind::Slice,
+            )
+            .then_some(SliceLayout::Go),
+        SourceLanguage::Zig => name
+            .is_some_and(|name| name.starts_with("[]") || name.starts_with("[:"))
+            .then_some(SliceLayout::Zig),
+        SourceLanguage::Odin => match name? {
+            "string" => Some(SliceLayout::Odin),
+            name if name.starts_with("[]") => Some(SliceLayout::Odin),
+            name if name.starts_with("[dynamic]") => Some(SliceLayout::OdinDynamic),
             _ => None,
-        }
-    }
-
-    pub(super) fn member_types(
-        &self,
-        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
-        unit_index: usize,
-    ) -> Option<Vec<(Arc<str>, Option<DieKey>)>> {
-        let unit = self.units.get(unit_index)?;
-        let mut members = Vec::new();
-        let mut children = self.children(unit_index, entry.offset()).ok()?;
-
-        while let Some(child) = children.next_child().ok()? {
-            if child.tag() != gimli::DW_TAG_member {
-                continue;
-            }
-
-            if members.len() >= MAX_RECORD_CHILDREN {
+        },
+        SourceLanguage::D => {
+            let name = name?;
+            if !(name.ends_with("[]") || matches!(name, "string" | "wstring" | "dstring")) {
                 return None;
             }
 
-            let name = copy_name(self.dwarf, unit, child).ok()??;
-            let target = die_reference_with_signatures(
-                child.attr_value(gimli::DW_AT_type),
-                unit_index,
-                self.units,
-                self.type_signatures,
-            )
-            .ok()?;
-            members.push((name, target));
-        }
-
-        Some(members)
-    }
-
-    pub(super) fn points_to_unsized(&self, pointer: DieKey) -> bool {
-        const MAX_DEPTH: usize = 16;
-        let target = |key: DieKey| -> Option<(
-            gimli::DebuggingInformationEntry<Reader<'data>>,
-            Option<DieKey>,
-        )> {
-            let unit = self.units.get(key.unit)?;
-            let entry = unit.entry(gimli::UnitOffset(key.offset)).ok()?;
-            let target = die_reference_with_signatures(
-                entry.attr_value(gimli::DW_AT_type),
-                key.unit,
-                self.units,
-                self.type_signatures,
-            )
-            .ok()?;
-            Some((entry, target))
-        };
-
-        let Some((pointer_entry, Some(mut current))) = target(pointer) else {
-            return true;
-        };
-
-        if pointer_entry.tag() != gimli::DW_TAG_pointer_type {
-            return true;
-        }
-
-        for _ in 0..MAX_DEPTH {
-            let Some((entry, next)) = target(current) else {
-                return true;
+            let members = member_types(builder, entry, key.unit)?;
+            let [(length, _), (pointer, _)] = members.as_slice() else {
+                return None;
             };
 
-            match entry.tag() {
-                gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type => {
-                    match next {
-                        Some(next) => current = next,
-                        None => return false,
-                    }
-                }
-                gimli::DW_TAG_array_type => return self.array_is_unsized(current),
-                gimli::DW_TAG_structure_type => {
-                    if self.tail_overruns(&entry, current.unit) {
-                        return true;
-                    }
-
-                    let Some(members) = self.member_types(&entry, current.unit) else {
-                        return true;
-                    };
-
-                    match members.last() {
-                        Some((_, Some(last))) => current = *last,
-                        Some((_, None)) => return true,
-                        None => return false,
-                    }
-                }
-                _ => return false,
-            }
+            (length.as_ref() == "length" && pointer.as_ref() == "ptr").then_some(SliceLayout::D)
         }
+        SourceLanguage::Rust if !builder.context.type_scopes.contains_key(&key) => {
+            let members = member_types(builder, entry, key.unit)?;
+            let [(first, data), (second, _)] = members.as_slice() else {
+                return None;
+            };
 
-        true
-    }
-
-    pub(super) fn tail_overruns(
-        &self,
-        entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
-        unit_index: usize,
-    ) -> bool {
-        let Some(size) = entry
-            .attr(gimli::DW_AT_byte_size)
-            .and_then(gimli::Attribute::udata_value)
-        else {
-            return false;
-        };
-
-        let Ok(mut children) = self.children(unit_index, entry.offset()) else {
-            return false;
-        };
-
-        let mut last = None;
-
-        while let Ok(Some(child)) = children.next_child() {
-            if child.tag() != gimli::DW_TAG_member {
-                continue;
-            }
-
-            let offset = child
-                .attr(gimli::DW_AT_data_member_location)
-                .and_then(gimli::Attribute::udata_value);
-            let target = die_reference_with_signatures(
-                child.attr_value(gimli::DW_AT_type),
-                unit_index,
-                self.units,
-                self.type_signatures,
-            )
-            .ok()
-            .flatten();
-            last = Some((offset, target));
-        }
-
-        let Some((Some(offset), Some(target))) = last else {
-            return false;
-        };
-
-        self.die_byte_size(target)
-            .and_then(|member| offset.checked_add(member))
-            .is_some_and(|end| end > size)
-    }
-
-    pub(super) fn die_byte_size(&self, mut key: DieKey) -> Option<u64> {
-        const MAX_DEPTH: usize = 16;
-
-        for _ in 0..MAX_DEPTH {
-            let entry = self
-                .units
-                .get(key.unit)?
-                .entry(gimli::UnitOffset(key.offset))
-                .ok()?;
-            if let Some(size) = entry
-                .attr(gimli::DW_AT_byte_size)
-                .and_then(gimli::Attribute::udata_value)
-            {
-                return Some(size);
-            }
-
-            if !matches!(
-                entry.tag(),
-                gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type
-            ) {
+            if first.as_ref() != "data_ptr" || second.as_ref() != "length" {
                 return None;
             }
 
-            key = die_reference_with_signatures(
-                entry.attr_value(gimli::DW_AT_type),
-                key.unit,
-                self.units,
-                self.type_signatures,
-            )
-            .ok()??;
+            let data = (*data)?;
+            if !points_to_unsized(builder, data) {
+                return Some(SliceLayout::Rust);
+            }
+
+            string_bytes(builder, data).map(SliceLayout::RustBytes)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn member_types<'data>(
+    builder: &TypeArenaBuilder<'_, 'data>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    unit_index: usize,
+) -> Option<Vec<(Arc<str>, Option<DieKey>)>> {
+    let unit = builder.units.get(unit_index)?;
+    let mut members = Vec::new();
+    let mut children = builder.children(unit_index, entry.offset()).ok()?;
+
+    while let Some(child) = children.next_child().ok()? {
+        if child.tag() != gimli::DW_TAG_member {
+            continue;
         }
 
-        None
+        if members.len() >= MAX_RECORD_CHILDREN {
+            return None;
+        }
+
+        let name = copy_name(builder.dwarf, unit, child).ok()??;
+        let target = die_reference_with_signatures(
+            child.attr_value(gimli::DW_AT_type),
+            unit_index,
+            builder.units,
+            builder.type_signatures,
+        )
+        .ok()?;
+        members.push((name, target));
     }
 
-    pub(super) fn string_bytes(&self, pointer: DieKey) -> Option<DieKey> {
-        const MAX_DEPTH: usize = 16;
-        let entry = |key: DieKey| {
-            self.units
-                .get(key.unit)?
-                .entry(gimli::UnitOffset(key.offset))
-                .ok()
+    Some(members)
+}
+
+pub(super) fn points_to_unsized<'data>(
+    builder: &TypeArenaBuilder<'_, 'data>,
+    pointer: DieKey,
+) -> bool {
+    const MAX_DEPTH: usize = 16;
+    let target = |key: DieKey| -> Option<(
+        gimli::DebuggingInformationEntry<Reader<'data>>,
+        Option<DieKey>,
+    )> {
+        let unit = builder.units.get(key.unit)?;
+        let entry = unit.entry(gimli::UnitOffset(key.offset)).ok()?;
+        let target = die_reference_with_signatures(
+            entry.attr_value(gimli::DW_AT_type),
+            key.unit,
+            builder.units,
+            builder.type_signatures,
+        )
+        .ok()?;
+        Some((entry, target))
+    };
+
+    let Some((pointer_entry, Some(mut current))) = target(pointer) else {
+        return true;
+    };
+
+    if pointer_entry.tag() != gimli::DW_TAG_pointer_type {
+        return true;
+    }
+
+    for _ in 0..MAX_DEPTH {
+        let Some((entry, next)) = target(current) else {
+            return true;
         };
 
-        let target = |entry: &gimli::DebuggingInformationEntry<Reader<'data>>, unit| {
-            die_reference_with_signatures(
-                entry.attr_value(gimli::DW_AT_type),
-                unit,
-                self.units,
-                self.type_signatures,
-            )
+        match entry.tag() {
+            gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type => {
+                match next {
+                    Some(next) => current = next,
+                    None => return false,
+                }
+            }
+            gimli::DW_TAG_array_type => return array_is_unsized(builder, current),
+            gimli::DW_TAG_structure_type => {
+                if tail_overruns(builder, &entry, current.unit) {
+                    return true;
+                }
+
+                let Some(members) = member_types(builder, &entry, current.unit) else {
+                    return true;
+                };
+
+                match members.last() {
+                    Some((_, Some(last))) => current = *last,
+                    Some((_, None)) => return true,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+
+    true
+}
+
+pub(super) fn tail_overruns<'data>(
+    builder: &TypeArenaBuilder<'_, 'data>,
+    entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
+    unit_index: usize,
+) -> bool {
+    let Some(size) = entry
+        .attr(gimli::DW_AT_byte_size)
+        .and_then(gimli::Attribute::udata_value)
+    else {
+        return false;
+    };
+
+    let Ok(mut children) = builder.children(unit_index, entry.offset()) else {
+        return false;
+    };
+
+    let mut last = None;
+
+    while let Ok(Some(child)) = children.next_child() {
+        if child.tag() != gimli::DW_TAG_member {
+            continue;
+        }
+
+        let offset = child
+            .attr(gimli::DW_AT_data_member_location)
+            .and_then(gimli::Attribute::udata_value);
+        let target = die_reference_with_signatures(
+            child.attr_value(gimli::DW_AT_type),
+            unit_index,
+            builder.units,
+            builder.type_signatures,
+        )
+        .ok()
+        .flatten();
+        last = Some((offset, target));
+    }
+
+    let Some((Some(offset), Some(target))) = last else {
+        return false;
+    };
+
+    die_byte_size(builder, target)
+        .and_then(|member| offset.checked_add(member))
+        .is_some_and(|end| end > size)
+}
+
+pub(super) fn die_byte_size(builder: &TypeArenaBuilder<'_, '_>, mut key: DieKey) -> Option<u64> {
+    const MAX_DEPTH: usize = 16;
+
+    for _ in 0..MAX_DEPTH {
+        let entry = builder
+            .units
+            .get(key.unit)?
+            .entry(gimli::UnitOffset(key.offset))
+            .ok()?;
+        if let Some(size) = entry
+            .attr(gimli::DW_AT_byte_size)
+            .and_then(gimli::Attribute::udata_value)
+        {
+            return Some(size);
+        }
+
+        if !matches!(
+            entry.tag(),
+            gimli::DW_TAG_typedef | gimli::DW_TAG_const_type | gimli::DW_TAG_volatile_type
+        ) {
+            return None;
+        }
+
+        key = die_reference_with_signatures(
+            entry.attr_value(gimli::DW_AT_type),
+            key.unit,
+            builder.units,
+            builder.type_signatures,
+        )
+        .ok()??;
+    }
+
+    None
+}
+
+pub(super) fn string_bytes<'data>(
+    builder: &TypeArenaBuilder<'_, 'data>,
+    pointer: DieKey,
+) -> Option<DieKey> {
+    const MAX_DEPTH: usize = 16;
+    let entry = |key: DieKey| {
+        builder
+            .units
+            .get(key.unit)?
+            .entry(gimli::UnitOffset(key.offset))
             .ok()
-            .flatten()
-        };
+    };
 
-        let pointer_entry = entry(pointer)?;
-        let mut current = target(&pointer_entry, pointer.unit)?;
-        let mut wrapped = false;
+    let target = |entry: &gimli::DebuggingInformationEntry<Reader<'data>>, unit| {
+        die_reference_with_signatures(
+            entry.attr_value(gimli::DW_AT_type),
+            unit,
+            builder.units,
+            builder.type_signatures,
+        )
+        .ok()
+        .flatten()
+    };
 
-        for _ in 0..MAX_DEPTH {
-            let current_entry = entry(current)?;
+    let pointer_entry = entry(pointer)?;
+    let mut current = target(&pointer_entry, pointer.unit)?;
+    let mut wrapped = false;
 
-            match current_entry.tag() {
-                gimli::DW_TAG_structure_type => {
-                    let mut children = self.children(current.unit, current_entry.offset()).ok()?;
-                    let mut only = None;
+    for _ in 0..MAX_DEPTH {
+        let current_entry = entry(current)?;
 
-                    while let Ok(Some(child)) = children.next_child() {
-                        if child.tag() != gimli::DW_TAG_member {
-                            continue;
-                        }
+        match current_entry.tag() {
+            gimli::DW_TAG_structure_type => {
+                let mut children = builder
+                    .children(current.unit, current_entry.offset())
+                    .ok()?;
+                let mut only = None;
 
-                        if only.is_some() {
-                            return None;
-                        }
-
-                        let at_start = child
-                            .attr(gimli::DW_AT_data_member_location)
-                            .and_then(gimli::Attribute::udata_value)
-                            == Some(0);
-                        only = Some((at_start, target(child, current.unit)));
+                while let Ok(Some(child)) = children.next_child() {
+                    if child.tag() != gimli::DW_TAG_member {
+                        continue;
                     }
 
-                    let (at_start, member_type) = only?;
-                    if !at_start {
+                    if only.is_some() {
                         return None;
                     }
 
-                    current = member_type?;
-                    wrapped = true;
+                    let at_start = child
+                        .attr(gimli::DW_AT_data_member_location)
+                        .and_then(gimli::Attribute::udata_value)
+                        == Some(0);
+                    only = Some((at_start, target(child, current.unit)));
                 }
-                gimli::DW_TAG_array_type if wrapped && self.array_is_unsized(current) => {
-                    let element = entry(target(&current_entry, current.unit)?)?;
-                    let byte = element.tag() == gimli::DW_TAG_base_type
-                        && element
-                            .attr(gimli::DW_AT_byte_size)
-                            .and_then(gimli::Attribute::udata_value)
-                            == Some(1);
 
-                    return byte.then_some(current);
+                let (at_start, member_type) = only?;
+                if !at_start {
+                    return None;
                 }
-                _ => return None,
+
+                current = member_type?;
+                wrapped = true;
             }
-        }
+            gimli::DW_TAG_array_type if wrapped && array_is_unsized(builder, current) => {
+                let element = entry(target(&current_entry, current.unit)?)?;
+                let byte = element.tag() == gimli::DW_TAG_base_type
+                    && element
+                        .attr(gimli::DW_AT_byte_size)
+                        .and_then(gimli::Attribute::udata_value)
+                        == Some(1);
 
-        None
+                return byte.then_some(current);
+            }
+            _ => return None,
+        }
     }
 
-    pub(in crate::debug_info::dwarf::variables) fn array_is_unsized(&self, array: DieKey) -> bool {
-        let Ok(mut children) = self.children(array.unit, gimli::UnitOffset(array.offset)) else {
+    None
+}
+
+pub(in crate::debug_info::dwarf::variables) fn array_is_unsized(
+    builder: &TypeArenaBuilder<'_, '_>,
+    array: DieKey,
+) -> bool {
+    let Ok(mut children) = builder.children(array.unit, gimli::UnitOffset(array.offset)) else {
+        return true;
+    };
+
+    while let Ok(Some(child)) = children.next_child() {
+        if child.tag() == gimli::DW_TAG_subrange_type
+            && child.attr(gimli::DW_AT_count).is_none()
+            && child.attr(gimli::DW_AT_upper_bound).is_none()
+        {
             return true;
-        };
-
-        while let Ok(Some(child)) = children.next_child() {
-            if child.tag() == gimli::DW_TAG_subrange_type
-                && child.attr(gimli::DW_AT_count).is_none()
-                && child.attr(gimli::DW_AT_upper_bound).is_none()
-            {
-                return true;
-            }
         }
-
-        false
     }
+
+    false
 }
 
 pub(super) fn default_lower_bound(

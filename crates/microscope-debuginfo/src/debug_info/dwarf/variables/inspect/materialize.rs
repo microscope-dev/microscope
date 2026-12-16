@@ -70,17 +70,17 @@ impl DwarfVariableInfo {
         if let VariableState::Available { value, text, .. } = &mut state
             && !matches!(shape, ValueShape::RuntimeArray { .. })
         {
-            *text = self
-                .text_summary(
-                    type_id,
-                    shape,
-                    value,
-                    storage,
-                    context.address,
-                    runtime,
-                    budget,
-                )
-                .map(Arc::new);
+            *text = super::super::text::text_summary(
+                self,
+                type_id,
+                shape,
+                value,
+                storage,
+                context.address,
+                runtime,
+                budget,
+            )
+            .map(Arc::new);
         }
 
         self.constrain_dereference(&mut state, shape);
@@ -337,7 +337,8 @@ impl DwarfVariableInfo {
                 )
             }
             ValueShape::RuntimeArray { .. } => {
-                let resolved = match self.resolve_runtime_array(
+                let resolved = match super::super::runtime_array::resolve_runtime_array(
+                    self,
                     shape,
                     storage,
                     context.address,
@@ -398,9 +399,10 @@ impl DwarfVariableInfo {
                     dimensions: Arc::clone(&placement.dimensions),
                 };
 
-                let text = self
-                    .resolved_text(type_id, shape, &data, &placement, runtime, budget)
-                    .map(Arc::new);
+                let text = super::super::runtime_array::resolved_text(
+                    self, type_id, shape, &data, &placement, runtime, budget,
+                )
+                .map(Arc::new);
                 let mut reference = Self::child_reference(&data, context, type_id, total, None);
                 Arc::make_mut(&mut reference).placement = Some(Arc::new(placement));
 
@@ -1041,12 +1043,18 @@ impl DwarfVariableInfo {
             (None, TypeResolution::Resolved(id)) => id,
         };
 
-        let (type_id, unresolved_shape) =
-            match self.generic_type(type_id, variable.instance(), address, runtime, budget)? {
-                Generic::Plain => (type_id, None),
-                Generic::Resolved(argument) => (argument, None),
-                Generic::Unresolved(shape, reason) => (shape, Some(reason)),
-            };
+        let (type_id, unresolved_shape) = match super::super::generic::generic_type(
+            self,
+            type_id,
+            variable.instance(),
+            address,
+            runtime,
+            budget,
+        )? {
+            Generic::Plain => (type_id, None),
+            Generic::Resolved(argument) => (argument, None),
+            Generic::Unresolved(shape, reason) => (shape, Some(reason)),
+        };
         let type_info = match self.type_info(type_id) {
             Ok(info) => info.clone(),
             Err(description) => return Ok(data_object(variable, None, invalid(description))),

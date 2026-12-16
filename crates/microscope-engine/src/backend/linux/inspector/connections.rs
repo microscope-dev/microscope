@@ -8,7 +8,7 @@ use super::super::tests::{
     FlatUnwindInfo, ScriptedRuntime, WatchHarness, scripted_runtime, watch_harness,
 };
 use super::InspectorMessage;
-use super::scripted::FakeInspector;
+use super::scripted_tests::FakeInspector;
 use crate::backend::ControllerMessage;
 use crate::protocol::BreakpointSpec;
 use crate::{ImageAddress, RuntimeId};

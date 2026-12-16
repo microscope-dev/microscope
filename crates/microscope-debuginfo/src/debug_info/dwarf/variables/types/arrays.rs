@@ -1019,7 +1019,7 @@ impl<'data> TypeArenaBuilder<'_, 'data> {
                 .ok_or("slice descriptor layout names a word past its members")
         };
         let data = field(words.data)?.3;
-        let element = self.slice_element(layout, data)?;
+        let element = super::helpers::slice_element(self, layout, data)?;
         let counts = [Some(words.length), words.capacity];
 
         for word in counts.into_iter().flatten() {

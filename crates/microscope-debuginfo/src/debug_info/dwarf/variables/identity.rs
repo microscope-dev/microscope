@@ -527,7 +527,7 @@ impl<'data> TypeArenaBuilder<'_, 'data> {
             .get(target.unit)
             .and_then(|unit| unit.entry(gimli::UnitOffset(target.offset)).ok())
             .is_some_and(|array| array.tag() == gimli::DW_TAG_array_type)
-            && self.array_is_unsized(target)
+            && super::types::helpers::array_is_unsized(self, target)
     }
 
     fn template_value(

@@ -419,7 +419,7 @@ impl Values<'_, '_> {
                 },
                 _ => return Err(malformed(object, "object")),
             };
-            return self.array_children((object, class), array, part, range);
+            return super::numpy::array_children(self, (object, class), array, part, range);
         }
 
         let (class, base) = match read {
@@ -520,7 +520,7 @@ impl Values<'_, '_> {
                 ref class,
                 value: Library::Array(ref array),
                 ..
-            } => self.array_children((object, class), array, &[], range),
+            } => super::numpy::array_children(self, (object, class), array, &[], range),
             Object::Library {
                 value: Library::OrderedDict { dict, first },
                 ..

@@ -352,7 +352,7 @@ impl Values<'_, '_> {
                 name: pointer(Field::TimeZoneName)?,
             },
             LibraryType::Decimal => Library::Decimal(self.decimal(head)?),
-            LibraryType::NdArray => Library::Array(self.array(head)?),
+            LibraryType::NdArray => Library::Array(super::numpy::array(self, head)?),
         };
 
         let name = reader.c_string(VirtualAddress::new(reader.field_word(ty, Field::TypeName)?))?;
@@ -614,7 +614,7 @@ impl Values<'_, '_> {
                 exponent,
                 words,
             }) => format!("Decimal('{}')", scientific(*flags, *exponent, words)),
-            Library::Array(array) => self.array_text(array, summary),
+            Library::Array(array) => super::numpy::array_text(self, array, summary),
             Library::Decimal(Decimal::Large { digits }) => {
                 note(
                     summary,

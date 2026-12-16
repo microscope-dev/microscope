@@ -681,7 +681,8 @@ impl DwarfVariableInfo {
 
         let mut frame_base = FrameBaseCache::Empty;
         let resumption = self.function_at(address).and_then(|function| {
-            self.resumption(
+            coroutine::resumption(
+                self,
                 function,
                 address,
                 selected,
@@ -734,8 +735,15 @@ impl DwarfVariableInfo {
         budget: &mut InspectionBudget,
     ) -> Option<microscope_core::VirtualAddress> {
         let mut frame_base = FrameBaseCache::Empty;
-        self.resolve_captured_future(address, selected, runtime, &mut frame_base, budget)
-            .map(|(future, _)| future)
+        coroutine::resolve_captured_future(
+            self,
+            address,
+            selected,
+            runtime,
+            &mut frame_base,
+            budget,
+        )
+        .map(|(future, _)| future)
     }
 
     pub fn global_object(&self, id: GlobalVariableId) -> Result<ObjectKey> {
@@ -771,16 +779,18 @@ impl DwarfVariableInfo {
             }
         };
 
-        let ty = match self.generic_type(ty, variable.instance(), address, runtime, budget)? {
-            generic::Generic::Resolved(argument) => argument,
-            generic::Generic::Unresolved(shape, _) => shape,
-            generic::Generic::Plain => ty,
-        };
+        let ty =
+            match generic::generic_type(self, ty, variable.instance(), address, runtime, budget)? {
+                generic::Generic::Resolved(argument) => argument,
+                generic::Generic::Unresolved(shape, _) => shape,
+                generic::Generic::Plain => ty,
+            };
 
         match self.located_data_object(variable, address, runtime, &mut frame_base, budget) {
             Ok(storage) => {
                 let resumption = address.and_then(|address| {
-                    self.resumption(
+                    coroutine::resumption(
+                        self,
                         self.function_at(address)?,
                         address,
                         variable.instance(),
@@ -879,9 +889,10 @@ impl DwarfVariableInfo {
             return Ok(Ok(None));
         };
 
-        Ok(self
-            .text_location(at.ty, &shape, &value, &at.storage, runtime, budget)
-            .map_err(VariableState::Unavailable))
+        Ok(
+            text::text_location(self, at.ty, &shape, &value, &at.storage, runtime, budget)
+                .map_err(VariableState::Unavailable),
+        )
     }
 
     pub fn materialize(

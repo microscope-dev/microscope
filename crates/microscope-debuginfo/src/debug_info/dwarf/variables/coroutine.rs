@@ -38,114 +38,112 @@ pub(super) struct Resumption<'a> {
     locations: super::location::LocationTables<'a>,
 }
 
-impl DwarfVariableInfo {
-    pub(super) fn resumption(
-        &self,
-        function: VariableFunction<'_>,
-        address: ImageAddress,
-        selected: Option<CodeInstanceId>,
-        runtime: &mut dyn VariableRuntime,
-        frame_base: &mut FrameBaseCache,
-        budget: &mut InspectionBudget,
-    ) -> Option<Resumption<'_>> {
-        let parameter = function.objects().find_map(|object| {
-            (object.instance() == selected && self.visible_at(object, address)).then_some(())?;
-            Some((object, object.coroutine()?))
-        });
-        let (object, ty) = match parameter {
-            Some((future, ty)) => match self
-                .located_data_object(future, Some(address), runtime, frame_base, budget)
-                .ok()?
-            {
-                ValueStorage::Memory(object) => (object, ty),
-                _ => return None,
-            },
-            None => self.resolve_captured_future(address, selected, runtime, frame_base, budget)?,
+pub(super) fn resumption<'a>(
+    var_info: &'a DwarfVariableInfo,
+    function: VariableFunction<'_>,
+    address: ImageAddress,
+    selected: Option<CodeInstanceId>,
+    runtime: &mut dyn VariableRuntime,
+    frame_base: &mut FrameBaseCache,
+    budget: &mut InspectionBudget,
+) -> Option<Resumption<'a>> {
+    let parameter = function.objects().find_map(|object| {
+        (object.instance() == selected && var_info.visible_at(object, address)).then_some(())?;
+        Some((object, object.coroutine()?))
+    });
+    let (object, ty) = match parameter {
+        Some((future, ty)) => match var_info
+            .located_data_object(future, Some(address), runtime, frame_base, budget)
+            .ok()?
+        {
+            ValueStorage::Memory(object) => (object, ty),
+            _ => return None,
+        },
+        None => resolve_captured_future(var_info, address, selected, runtime, frame_base, budget)?,
+    };
+    let coroutine = var_info.types.coroutine(ty)?.ok()?;
+    let size = var_info.type_info(ty).ok()?.byte_size?;
+
+    let state_size = usize::try_from(coroutine.state.size).ok()?;
+    budget.consume_memory(state_size).ok()?;
+    let raw = runtime
+        .read_memory(
+            VirtualAddress::new(object.get().checked_add(coroutine.state.offset)?),
+            state_size,
+        )
+        .ok()?;
+
+    let value = u64::try_from(unsigned_value(&raw, var_info.target.byte_order).ok()?).ok()?;
+    let state = coroutine.states.iter().find(|state| state.value == value)?;
+
+    matches!(state.kind, CoroutineStateKind::Suspended { .. }).then_some(Resumption {
+        object,
+        size,
+        state,
+        address,
+        resumes: var_info.resumes(),
+        locations: var_info.locations(),
+    })
+}
+
+pub(super) fn resolve_captured_future(
+    var_info: &DwarfVariableInfo,
+    address: ImageAddress,
+    selected: Option<CodeInstanceId>,
+    runtime: &mut dyn VariableRuntime,
+    frame_base: &mut FrameBaseCache,
+    budget: &mut InspectionBudget,
+) -> Option<(VirtualAddress, TypeId)> {
+    let functions = FunctionView::new(var_info.types.tables());
+    let instance = match selected {
+        Some(instance) => instance,
+        None => functions
+            .instances_containing(address)
+            .filter(|instance| instance.is_out_of_line())
+            .min_by_key(|instance| instance.id())?
+            .id(),
+    };
+    let ty = functions
+        .function(functions.instance(instance)?.function())?
+        .coroutine()?;
+    let coroutine = var_info.types.coroutine(ty)?.ok()?;
+    let types = var_info.types.view();
+    let mut futures = BTreeSet::new();
+
+    for capture in coroutine.captures.iter() {
+        let (Some(name), RecordMemberLayout::ByteOffset(offset)) =
+            (capture.name.as_deref(), capture.layout)
+        else {
+            continue;
         };
-        let coroutine = self.types.coroutine(ty)?.ok()?;
-        let size = self.type_info(ty).ok()?.byte_size?;
 
-        let state_size = usize::try_from(coroutine.state.size).ok()?;
-        budget.consume_memory(state_size).ok()?;
-        let raw = runtime
-            .read_memory(
-                VirtualAddress::new(object.get().checked_add(coroutine.state.offset)?),
-                state_size,
-            )
-            .ok()?;
-
-        let value = u64::try_from(unsigned_value(&raw, self.target.byte_order).ok()?).ok()?;
-        let state = coroutine.states.iter().find(|state| state.value == value)?;
-
-        matches!(state.kind, CoroutineStateKind::Suspended { .. }).then_some(Resumption {
-            object,
-            size,
-            state,
-            address,
-            resumes: self.resumes(),
-            locations: self.locations(),
-        })
-    }
-
-    pub(super) fn resolve_captured_future(
-        &self,
-        address: ImageAddress,
-        selected: Option<CodeInstanceId>,
-        runtime: &mut dyn VariableRuntime,
-        frame_base: &mut FrameBaseCache,
-        budget: &mut InspectionBudget,
-    ) -> Option<(VirtualAddress, TypeId)> {
-        let functions = FunctionView::new(self.types.tables());
-        let instance = match selected {
-            Some(instance) => instance,
-            None => functions
-                .instances_containing(address)
-                .filter(|instance| instance.is_out_of_line())
-                .min_by_key(|instance| instance.id())?
-                .id(),
+        let Ok(object) = var_info.find_visible_object(address, selected, name, true) else {
+            continue;
         };
-        let ty = functions
-            .function(functions.instance(instance)?.function())?
-            .coroutine()?;
-        let coroutine = self.types.coroutine(ty)?.ok()?;
-        let types = self.types.view();
-        let mut futures = BTreeSet::new();
 
-        for capture in coroutine.captures.iter() {
-            let (Some(name), RecordMemberLayout::ByteOffset(offset)) =
-                (capture.name.as_deref(), capture.layout)
-            else {
-                continue;
-            };
+        let TypeResolution::Resolved(object_ty) = object.type_info() else {
+            continue;
+        };
 
-            let Ok(object) = self.find_visible_object(address, selected, name, true) else {
-                continue;
-            };
-
-            let TypeResolution::Resolved(object_ty) = object.type_info() else {
-                continue;
-            };
-
-            let same_type = object_ty == capture.type_ref.id
-                || types
-                    .class(object_ty)
-                    .zip(types.class(capture.type_ref.id))
-                    .is_some_and(|(left, right)| left == right);
-            if same_type
-                && let Ok(ValueStorage::Memory(at)) =
-                    self.located_data_object(object, Some(address), runtime, frame_base, budget)
-                && let Some(future) = at.get().checked_sub(offset)
-            {
-                futures.insert(future);
-            }
+        let same_type = object_ty == capture.type_ref.id
+            || types
+                .class(object_ty)
+                .zip(types.class(capture.type_ref.id))
+                .is_some_and(|(left, right)| left == right);
+        if same_type
+            && let Ok(ValueStorage::Memory(at)) =
+                var_info.located_data_object(object, Some(address), runtime, frame_base, budget)
+            && let Some(future) = at.get().checked_sub(offset)
+        {
+            futures.insert(future);
         }
-
-        let [future] = futures.into_iter().collect::<Vec<_>>()[..] else {
-            return None;
-        };
-
-        Some((VirtualAddress::new(future), ty))
     }
+
+    let [future] = futures.into_iter().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+
+    Some((VirtualAddress::new(future), ty))
 }
 
 #[cfg(target_arch = "x86_64")]
