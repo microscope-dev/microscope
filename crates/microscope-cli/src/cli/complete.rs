@@ -72,12 +72,20 @@ impl Cli {
             });
 
         Context {
-            aliases: self.settings.config.aliases.keys().cloned().collect(),
+            aliases: self
+                .session
+                .settings
+                .config
+                .aliases
+                .keys()
+                .cloned()
+                .collect(),
             functions: code.functions,
             files: code.files,
             breakpoints,
             watchpoints,
             displays: self
+                .ui
                 .displays
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -101,6 +109,7 @@ impl Cli {
         };
 
         let cached = self
+            .ui
             .completion_code
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -112,6 +121,7 @@ impl Cli {
 
         let code = self.code_names(modules).await;
         *self
+            .ui
             .completion_code
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(code.clone());
@@ -126,6 +136,7 @@ impl Cli {
         ),
     ) -> Arc<[String]> {
         let cached = self
+            .ui
             .completion_names
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -147,6 +158,7 @@ impl Cli {
         );
 
         *self
+            .ui
             .completion_names
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Names {
@@ -162,7 +174,7 @@ impl Cli {
         let mut files = std::collections::BTreeSet::new();
         let mut globals = std::collections::BTreeSet::new();
 
-        for image in self.loaded_images().await {
+        for image in self.session.loaded_images().await {
             for function in image.functions() {
                 functions.insert(function.name().to_string());
             }

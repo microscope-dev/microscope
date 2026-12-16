@@ -214,40 +214,72 @@ impl LaunchSettings {
     }
 }
 
-pub struct Cli {
+/// Shared stateful debugger command session used by both the interactive
+/// terminal [`Cli`] and the DAP debug console.
+pub struct CommandSession {
     selected: std::sync::Mutex<Selected>,
-
     group: Option<group::Group>,
-    renderers: Renderers,
-    settings: Settings,
+    pub(super) renderers: Renderers,
+    pub(super) settings: Settings,
     syntax: AssemblySyntax,
-    launch: LaunchSettings,
     views: std::sync::Mutex<ViewSources>,
+    exceptions: std::sync::Mutex<microscope_engine::ExceptionStops>,
+    runtime_frames: std::sync::atomic::AtomicBool,
+    highlights: std::sync::Mutex<Highlights>,
+    profiling: std::sync::Mutex<Box<profile::Profiling>>,
+}
 
+/// Terminal- and REPL-only UI state owned exclusively by [`Cli`].
+struct ReplUi {
+    launch: LaunchSettings,
     kept: std::sync::OnceLock<std::sync::Mutex<saved::Kept>>,
-
     columns: std::sync::atomic::AtomicUsize,
     rows: std::sync::atomic::AtomicUsize,
-
-    exceptions: std::sync::Mutex<microscope_engine::ExceptionStops>,
-
-    runtime_frames: std::sync::atomic::AtomicBool,
-
     displays: std::sync::Mutex<stops::Displays>,
-
     changes: std::sync::Mutex<stops::Changes>,
-
     completion_code: std::sync::Mutex<Option<complete::Code>>,
     completion_names: std::sync::Mutex<Option<complete::Names>>,
-
-    highlights: std::sync::Mutex<Highlights>,
-
-    profiling: std::sync::Mutex<Box<profile::Profiling>>,
-
     unfollowed_exec: std::sync::atomic::AtomicBool,
-
     /// Scripted commands print their outcome as JSON objects.
     json: std::sync::atomic::AtomicBool,
+}
+
+impl ReplUi {
+    fn new(launch: LaunchSettings) -> Self {
+        Self {
+            launch,
+            kept: std::sync::OnceLock::new(),
+            columns: std::sync::atomic::AtomicUsize::new(0),
+            rows: std::sync::atomic::AtomicUsize::new(0),
+            displays: std::sync::Mutex::default(),
+            changes: std::sync::Mutex::default(),
+            completion_code: std::sync::Mutex::default(),
+            completion_names: std::sync::Mutex::default(),
+            unfollowed_exec: std::sync::atomic::AtomicBool::new(false),
+            json: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    fn columns(&self) -> usize {
+        match self.columns.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => 80,
+            columns => columns,
+        }
+    }
+
+    fn keeps_breakpoints(&self) -> bool {
+        self.kept.get().is_some_and(|kept| {
+            !kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .blocked
+        })
+    }
+}
+
+pub struct Cli {
+    session: CommandSession,
+    ui: ReplUi,
 }
 
 struct Selected {
@@ -266,13 +298,8 @@ struct ViewSources {
     discovered: Vec<microscope_engine::view_files::ViewFile>,
 }
 
-impl Cli {
-    pub fn new(
-        debugger: DebuggerHandle,
-        renderers: Renderers,
-        settings: Settings,
-        launch: LaunchSettings,
-    ) -> Self {
+impl CommandSession {
+    pub fn new(debugger: DebuggerHandle, renderers: Renderers, settings: Settings) -> Self {
         let runtime_frames = settings.config.backtrace.runtime == config::RuntimeFrames::Show;
 
         Self {
@@ -284,24 +311,14 @@ impl Cli {
             renderers,
             syntax: settings.config.disassembly.syntax.into(),
             settings,
-            launch,
             views: std::sync::Mutex::new(ViewSources {
                 session: Vec::new(),
                 discovered: Vec::new(),
             }),
-            kept: std::sync::OnceLock::new(),
-            columns: std::sync::atomic::AtomicUsize::new(0),
-            rows: std::sync::atomic::AtomicUsize::new(0),
             exceptions: std::sync::Mutex::default(),
             runtime_frames: std::sync::atomic::AtomicBool::new(runtime_frames),
-            displays: std::sync::Mutex::default(),
-            changes: std::sync::Mutex::default(),
             highlights: std::sync::Mutex::default(),
-            completion_code: std::sync::Mutex::default(),
-            completion_names: std::sync::Mutex::default(),
             profiling: std::sync::Mutex::default(),
-            unfollowed_exec: std::sync::atomic::AtomicBool::new(false),
-            json: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -336,88 +353,13 @@ impl Cli {
             .member
     }
 
-    pub async fn live_process(&self) -> Option<microscope_engine::ProcessId> {
-        self.debugger()
-            .snapshot()
-            .await
-            .ok()?
-            .inferior
-            .live_process()
-    }
-
-    pub fn set_dimensions(&self, columns: usize, rows: usize) {
-        self.columns
-            .store(columns, std::sync::atomic::Ordering::Relaxed);
-        self.rows.store(rows, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    async fn show(&self, output: &str) -> Result<()> {
-        let rows = self.rows.load(std::sync::atomic::Ordering::Relaxed);
-        let columns = self.columns().max(1);
-
-        let pager = match self.settings.config.ui.pager.as_str() {
-            "never" => None,
-            "auto" => Some(
-                std::env::var("PAGER")
-                    .ok()
-                    .filter(|pager| !pager.trim().is_empty())
-                    .unwrap_or_else(|| "less -FRX".to_owned()),
-            ),
-            command => Some(command.to_owned()),
-        };
-
-        let tall = rows != 0
-            && output
-                .split('\n')
-                .map(|line| {
-                    terminal::plain(line)
-                        .chars()
-                        .count()
-                        .div_ceil(columns)
-                        .max(1)
-                })
-                .sum::<usize>()
-                >= rows;
-
-        let Some(pager) = pager.filter(|_| tall) else {
-            return Ok(emit(output)?);
-        };
-
-        let text = format!("{output}\n");
-        let shown = tokio::task::spawn_blocking(move || page(&pager, &text)).await?;
-        if matches!(shown, Ok(true)) {
-            return Ok(());
-        }
-
-        self.warn("the pager could not run; set [ui] pager, or PAGER");
-        Ok(emit(output)?)
-    }
-
-    pub fn columns(&self) -> usize {
-        match self.columns.load(std::sync::atomic::Ordering::Relaxed) {
-            0 => 80,
-            columns => columns,
-        }
-    }
-
     pub async fn load_view_sources(
         &self,
         directory: &crate::views::ViewsDir,
         paths: &[PathBuf],
     ) -> Vec<String> {
-        let (mut discovered, mut warnings) = directory.discover();
-        let (user, errors) = microscope_engine::view_files::discover_user();
-        discovered.extend(user);
-        warnings.extend(errors);
-        let mut session = Vec::new();
-
-        for path in paths {
-            match microscope_engine::view_files::read(path) {
-                Ok(file) => session.insert(0, file),
-                Err(error) => warnings.push(error),
-            }
-        }
-
+        let (session, discovered, warnings) =
+            crate::views::load_into(&self.debugger(), directory, paths).await;
         {
             let mut views = self
                 .views
@@ -426,15 +368,6 @@ impl Cli {
             views.discovered = discovered;
             views.session = session;
         }
-
-        warnings.extend(self.reload_views().await);
-
-        warnings.extend(
-            microscope_engine::embedded_view_errors(&self.debugger().module_image())
-                .into_iter()
-                .map(|error| error.to_string()),
-        );
-
         warnings
     }
 
@@ -473,18 +406,23 @@ impl Cli {
         warnings
     }
 
-    pub async fn load_views(&self, project_root: &std::path::Path, paths: &[PathBuf]) -> bool {
-        let warnings = self
-            .load_view_sources(&crate::views::ViewsDir::project(project_root), paths)
-            .await;
-        for warning in &warnings {
-            self.warn(&format!("views: {warning}"));
-        }
-
-        warnings.is_empty()
+    pub async fn live_process(&self) -> Option<microscope_engine::ProcessId> {
+        self.debugger()
+            .snapshot()
+            .await
+            .ok()?
+            .inferior
+            .live_process()
     }
 
-    async fn reload_views(&self) -> Vec<String> {
+    pub(super) fn warn(&self, message: &str) {
+        eprintln!(
+            "{}: {message}",
+            self.renderers.stderr().paint(Role::Warning, "warning")
+        );
+    }
+
+    pub(super) async fn reload_views(&self) -> Vec<String> {
         let sources = {
             let views = self
                 .views
@@ -498,34 +436,106 @@ impl Cli {
                 .collect::<Vec<_>>()
         };
 
-        let mut kernels = Vec::<microscope_engine::view_files::KernelFile>::new();
+        crate::views::apply_to(&self.debugger(), &sources).await
+    }
+}
 
-        for kernel in sources.iter().flat_map(|file| &file.kernels) {
-            if !kernels.iter().any(|loaded| loaded.path == kernel.path) {
-                kernels.push(kernel.clone());
-            }
+impl Cli {
+    pub fn new(
+        debugger: DebuggerHandle,
+        renderers: Renderers,
+        settings: Settings,
+        launch: LaunchSettings,
+    ) -> Self {
+        Self {
+            session: CommandSession::new(debugger, renderers, settings),
+            ui: ReplUi::new(launch),
+        }
+    }
+
+    #[must_use]
+    pub fn with_group(
+        mut self,
+        group: microscope_engine::GroupHandle,
+        source_paths: microscope_engine::SourcePathMap,
+    ) -> Self {
+        self.session = self.session.with_group(group, source_paths);
+        self
+    }
+
+    pub(super) fn debugger(&self) -> DebuggerHandle {
+        self.session.debugger()
+    }
+
+    pub async fn live_process(&self) -> Option<microscope_engine::ProcessId> {
+        self.session.live_process().await
+    }
+
+    pub fn set_dimensions(&self, columns: usize, rows: usize) {
+        self.ui
+            .columns
+            .store(columns, std::sync::atomic::Ordering::Relaxed);
+        self.ui
+            .rows
+            .store(rows, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    async fn show(&self, output: &str) -> Result<()> {
+        let rows = self.ui.rows.load(std::sync::atomic::Ordering::Relaxed);
+        let columns = self.columns().max(1);
+
+        let pager = match self.session.settings.config.ui.pager.as_str() {
+            "never" => None,
+            "auto" => Some(
+                std::env::var("PAGER")
+                    .ok()
+                    .filter(|pager| !pager.trim().is_empty())
+                    .unwrap_or_else(|| "less -FRX".to_owned()),
+            ),
+            command => Some(command.to_owned()),
+        };
+
+        let tall = rows != 0
+            && output
+                .split('\n')
+                .map(|line| {
+                    terminal::plain(line)
+                        .chars()
+                        .count()
+                        .div_ceil(columns)
+                        .max(1)
+                })
+                .sum::<usize>()
+                >= rows;
+
+        let Some(pager) = pager.filter(|_| tall) else {
+            return Ok(emit(output)?);
+        };
+
+        let text = format!("{output}\n");
+        let shown = tokio::task::spawn_blocking(move || page(&pager, &text)).await?;
+        if matches!(shown, Ok(true)) {
+            return Ok(());
         }
 
-        let files = sources
-            .iter()
-            .map(|file| (file.name.as_str(), file.text.as_str()))
-            .collect::<Vec<_>>();
-        let mut renderers = Vec::<microscope_engine::view_files::RendererFile>::new();
+        self.warn("the pager could not run; set [ui] pager, or PAGER");
+        Ok(emit(output)?)
+    }
 
-        for renderer in sources.iter().flat_map(|file| &file.renderers) {
-            if !renderers.iter().any(|loaded| loaded.path == renderer.path) {
-                renderers.push(renderer.clone());
-            }
+    pub fn columns(&self) -> usize {
+        self.ui.columns()
+    }
+
+    pub async fn load_views(&self, project_root: &std::path::Path, paths: &[PathBuf]) -> bool {
+        let warnings = self
+            .session
+            .load_view_sources(&crate::views::ViewsDir::project(project_root), paths)
+            .await;
+        for warning in &warnings {
+            self.warn(&format!("views: {warning}"));
         }
 
-        match self
-            .debugger()
-            .load_views(&files, &kernels, &renderers)
-            .await
-        {
-            Ok(errors) => errors.iter().map(ToString::to_string).collect(),
-            Err(error) => vec![error.to_string()],
-        }
+        warnings.is_empty()
     }
 
     pub async fn run(
@@ -546,7 +556,7 @@ impl Cli {
                     result?;
 
                     if session_batch
-                        && self.unfollowed_exec.load(std::sync::atomic::Ordering::Relaxed)
+                        && self.ui.unfollowed_exec.load(std::sync::atomic::Ordering::Relaxed)
                     {
                         bail!(
                             "the inferior replaced its program with another, which microscope \
@@ -554,7 +564,7 @@ impl Cli {
                         );
                     }
 
-                    let group = self.group.as_ref().map(|group| &group.handle);
+                    let group = self.session.group.as_ref().map(|group| &group.handle);
                     if session_batch && group.is_some_and(microscope_engine::GroupHandle::missed_a_process)
                     {
                         bail!(
@@ -581,7 +591,7 @@ impl Cli {
     }
 
     async fn interrupt(&self) {
-        let paused = match &self.group {
+        let paused = match &self.session.group {
             Some(group) => match self.debugger().pause().await {
                 Err(Error::NotRunning | Error::AlreadyStopped) => {
                     group.handle.pause_all().await.map(|_| StopReason::Pause)
@@ -598,22 +608,25 @@ impl Cli {
 
     async fn run_inputs(&self, args: &Session) -> Result<()> {
         microscope_engine::timings::mark("ready");
-        self.json
+        self.ui
+            .json
             .store(args.json, std::sync::atomic::Ordering::Relaxed);
         self.announce(args)?;
 
-        for warning in self.debug_information_warnings().await {
+        for warning in self.session.debug_information_warnings().await {
             self.warn(&warning);
         }
 
-        self.load_views(&self.settings.root, &args.views).await;
+        self.load_views(&self.session.settings.root, &args.views)
+            .await;
         self.apply_signal_settings().await?;
 
-        if self.settings.config.step.runtime == config::StepRuntime::Enter {
+        if self.session.settings.config.step.runtime == config::StepRuntime::Enter {
             self.debugger().set_step_into_runtime(true).await?;
         }
-        if !self.settings.config.step.skip.is_empty() {
-            let skips = microscope_engine::StepSkips::parse(&self.settings.config.step.skip)?;
+        if !self.session.settings.config.step.skip.is_empty() {
+            let skips =
+                microscope_engine::StepSkips::parse(&self.session.settings.config.step.skip)?;
             self.debugger().set_step_skips(skips).await?;
         }
 
@@ -621,7 +634,7 @@ impl Cli {
             && io::stdin().is_terminal()
             && io::stdout().is_terminal()
             && self.debugger().core_dump().is_none()
-            && self.settings.config.breakpoints.save
+            && self.session.settings.config.breakpoints.save
         {
             self.restore_breakpoints(&args.source_paths).await;
         }
@@ -655,7 +668,7 @@ impl Cli {
 
         if !args.batch {
             if io::stdin().is_terminal() && io::stdout().is_terminal() {
-                let confirm = self.settings.config.ui.confirm_quit
+                let confirm = self.session.settings.config.ui.confirm_quit
                     && args.attached().is_none()
                     && self.debugger().core_dump().is_none();
                 return repl::run(self, confirm).await;
@@ -672,7 +685,7 @@ impl Cli {
     }
 
     async fn apply_signal_settings(&self) -> Result<()> {
-        for (name, actions) in &self.settings.config.signals {
+        for (name, actions) in &self.session.settings.config.signals {
             let Some(code) = microscope_engine::signal_named(name) else {
                 bail!("unknown signal '{name}' in [signals]");
             };
@@ -689,7 +702,7 @@ impl Cli {
     }
 
     fn announce(&self, args: &Session) -> Result<()> {
-        let stdout = self.renderers.stdout();
+        let stdout = self.session.renderers.stdout();
 
         if let Some(core) = self.debugger().core_dump() {
             if !args.batch {
@@ -754,7 +767,7 @@ impl Cli {
         label: impl Display,
         on_error: OnError,
     ) -> Result<bool> {
-        if self.json.load(std::sync::atomic::Ordering::Relaxed) {
+        if self.ui.json.load(std::sync::atomic::Ordering::Relaxed) {
             return self
                 .run_scripted_json(line)
                 .await
@@ -834,7 +847,7 @@ impl Cli {
                 Ok(true)
             }
             Control::ClearScreen => {
-                if !self.renderers.stdout_control {
+                if !self.session.renderers.stdout_control {
                     bail!("cannot clear screen: stdout is not an ANSI terminal");
                 }
 
@@ -848,8 +861,8 @@ impl Cli {
     }
 
     async fn restore_breakpoints(&self, source_paths: &microscope_engine::SourcePathMap) {
-        let path = saved::path(&self.settings.root);
-        let shown = self.renderers.stderr().path(&path);
+        let path = saved::path(&self.session.settings.root);
+        let shown = self.session.renderers.stderr().path(&path);
         let mut kept = saved::Kept {
             path: path.clone(),
             source_paths: source_paths.clone(),
@@ -894,9 +907,14 @@ impl Cli {
                 let mut displays = 0;
 
                 for display in &contents.displays {
-                    match self.layout(commands::Command::Print, &display.format) {
+                    match self.session.layout(
+                        commands::Command::Print,
+                        &display.format,
+                        self.columns(),
+                    ) {
                         Ok(_) => {
-                            self.displays
+                            self.ui
+                                .displays
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                                 .add(&display.format, &display.expression);
@@ -919,14 +937,17 @@ impl Cli {
                 if !restored.is_empty() {
                     let _ = emit(&format!(
                         "{} {}",
-                        self.renderers.stdout().paint(Role::Success, "restored"),
+                        self.session
+                            .renderers
+                            .stdout()
+                            .paint(Role::Success, "restored"),
                         restored.join(" and ")
                     ));
                 }
             }
         }
 
-        let _ = self.kept.set(std::sync::Mutex::new(kept));
+        let _ = self.ui.kept.set(std::sync::Mutex::new(kept));
     }
 
     async fn restore_breakpoint(
@@ -977,13 +998,13 @@ impl Cli {
             return None;
         }
 
-        let placed = self.placed(breakpoint).await;
+        let placed = self.session.placed(breakpoint).await;
         let (path, line) = placed.first()?.source.clone()?;
         saved::line_text(source_paths, &path, line.get())
     }
 
     async fn save_breakpoints(&self) {
-        let Some(kept) = self.kept.get() else {
+        let Some(kept) = self.ui.kept.get() else {
             return;
         };
 
@@ -999,7 +1020,7 @@ impl Cli {
             return;
         };
 
-        let root = &self.settings.root;
+        let root = &self.session.settings.root;
         let source_paths = kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1045,6 +1066,7 @@ impl Cli {
             let contents = saved::Contents {
                 breakpoints: entries,
                 displays: self
+                    .ui
                     .displays
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1075,31 +1097,19 @@ impl Cli {
 
         self.warn(&format!(
             "cannot save breakpoints to {}: {error}; none are saved for the rest of the session",
-            self.renderers.stderr().path(&path)
+            self.session.renderers.stderr().path(&path)
         ));
-    }
-
-    fn keeps_breakpoints(&self) -> bool {
-        self.kept.get().is_some_and(|kept| {
-            !kept
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .blocked
-        })
     }
 
     fn report_error(&self, error: &anyhow::Error) {
         eprintln!(
             "{}: {error:#}",
-            self.renderers.stderr().paint(Role::Error, "error")
+            self.session.renderers.stderr().paint(Role::Error, "error")
         );
     }
 
     fn warn(&self, message: &str) {
-        eprintln!(
-            "{}: {message}",
-            self.renderers.stderr().paint(Role::Warning, "warning")
-        );
+        self.session.warn(message);
     }
 }
 

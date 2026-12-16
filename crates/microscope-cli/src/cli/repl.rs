@@ -106,7 +106,7 @@ async fn entered_line(
     let command = if entered.is_empty() {
         last_repeatable.clone().unwrap_or_default()
     } else {
-        let expanded = cli.expand_alias(entered);
+        let expanded = cli.session.expand_alias(entered);
         let repeatable = expanded
             .as_deref()
             .unwrap_or(entered)
@@ -133,9 +133,9 @@ async fn entered_line(
 pub async fn run(cli: &Cli, confirm: bool) -> Result<()> {
     let (input_sender, mut inputs) = tokio::sync::mpsc::channel(1);
     let (ack_sender, acknowledgements) = mpsc::channel::<Reply>();
-    let renderers = cli.renderers.clone();
+    let renderers = cli.session.renderers.clone();
     let prompt = cli.prompt();
-    let history_size = cli.settings.config.history.size;
+    let history_size = cli.session.settings.config.history.size;
     let context = Arc::new(cli.completion_context().await);
     let editor = thread::Builder::new()
         .name("microscope-line-editor".to_owned())
@@ -163,7 +163,7 @@ pub async fn run(cli: &Cli, confirm: bool) -> Result<()> {
                 Some(input) => input,
                 None => break,
             },
-            notice = cli.next_group_notice() => {
+            notice = cli.session.next_group_notice() => {
                 if at_prompt
                     && let Some(line) = notice
                 {
@@ -248,7 +248,7 @@ async fn run_line(cli: &Cli, line: &str) -> Next {
 }
 
 fn quits(cli: &Cli, line: &str) -> bool {
-    let expanded = cli.expand_alias(line);
+    let expanded = cli.session.expand_alias(line);
     expanded
         .as_deref()
         .unwrap_or(line)

@@ -113,6 +113,75 @@ impl ViewsDir {
     }
 }
 
+/// Applies already-read `.views` files and their sidecars to a debugger handle.
+pub async fn apply_to(
+    debugger: &microscope_engine::DebuggerHandle,
+    sources: &[view_files::ViewFile],
+) -> Vec<String> {
+    let mut kernels = Vec::<view_files::KernelFile>::new();
+    for kernel in sources.iter().flat_map(|file| &file.kernels) {
+        if !kernels.iter().any(|loaded| loaded.path == kernel.path) {
+            kernels.push(kernel.clone());
+        }
+    }
+
+    let files = sources
+        .iter()
+        .map(|file| (file.name.as_str(), file.text.as_str()))
+        .collect::<Vec<_>>();
+
+    let mut renderers = Vec::<view_files::RendererFile>::new();
+    for renderer in sources.iter().flat_map(|file| &file.renderers) {
+        if !renderers.iter().any(|loaded| loaded.path == renderer.path) {
+            renderers.push(renderer.clone());
+        }
+    }
+
+    match debugger.load_views(&files, &kernels, &renderers).await {
+        Ok(errors) => errors.iter().map(ToString::to_string).collect(),
+        Err(error) => vec![error.to_string()],
+    }
+}
+
+/// Discovers project, user, and explicit `.views` files, loads them into
+/// `debugger`, and returns `(session_files, discovered_files, warnings)`.
+pub async fn load_into(
+    debugger: &microscope_engine::DebuggerHandle,
+    directory: &ViewsDir,
+    paths: &[PathBuf],
+) -> (
+    Vec<view_files::ViewFile>,
+    Vec<view_files::ViewFile>,
+    Vec<String>,
+) {
+    let (mut discovered, mut warnings) = directory.discover();
+    let (user, errors) = view_files::discover_user();
+    discovered.extend(user);
+    warnings.extend(errors);
+
+    let mut session = Vec::new();
+    for path in paths {
+        match view_files::read(path) {
+            Ok(file) => session.insert(0, file),
+            Err(error) => warnings.push(error),
+        }
+    }
+
+    let sources = session
+        .iter()
+        .chain(&discovered)
+        .cloned()
+        .collect::<Vec<_>>();
+    warnings.extend(apply_to(debugger, &sources).await);
+    warnings.extend(
+        microscope_engine::embedded_view_errors(&debugger.module_image())
+            .into_iter()
+            .map(|error| error.to_string()),
+    );
+
+    (session, discovered, warnings)
+}
+
 fn read(directory: &File, name: &Path, limit: usize, remaining: &mut usize) -> io::Result<Vec<u8>> {
     if name.file_name() != Some(name.as_os_str()) || *remaining == 0 {
         return Err(io::Error::other(

@@ -9,7 +9,7 @@ use tokio::sync::broadcast::{self, error::RecvError, error::TryRecvError};
 
 use super::commands::{RunLines, join_lines};
 use super::terminal::Role;
-use super::{Cli, Selected, format};
+use super::{Cli, CommandSession, Selected, format};
 
 pub struct Group {
     pub handle: GroupHandle,
@@ -36,7 +36,7 @@ pub enum Start {
     Continue,
 }
 
-impl Cli {
+impl CommandSession {
     pub(super) fn select_member(&self, number: MemberNumber) -> Result<()> {
         let group = self
             .group
@@ -106,36 +106,6 @@ impl Cli {
             renderer.paint(Role::Success, "detached"),
             renderer.paint(Role::Metadata, format!("[{number}]"))
         ))
-    }
-
-    pub(super) fn prompt(&self) -> String {
-        let prompt = &self.settings.config.ui.prompt;
-        let Some(group) = &self.group else {
-            return prompt.clone();
-        };
-        if group.handle.members().len() < 2 {
-            return prompt.clone();
-        }
-
-        let member = format!("[{}]", self.selected_member());
-        prompt.trim_end().strip_suffix(')').map_or_else(
-            || format!("{member} {prompt}"),
-            |start| format!("{start} {member}){}", &prompt[prompt.trim_end().len()..]),
-        )
-    }
-
-    pub(super) async fn run_program(&self, start: Start) -> Result<String> {
-        if self.group.is_some() {
-            return Box::pin(self.run_group(start)).await;
-        }
-        let debugger = self.debugger();
-        match start {
-            Start::Launch => {
-                self.execute_until_stop(debugger.run_with(self.launch.options()))
-                    .await
-            }
-            Start::Continue => self.execute_until_stop(debugger.resume()).await,
-        }
     }
 
     /// Waits until the group event stream catches up to a single-member stop or exit.
@@ -227,15 +197,86 @@ impl Cli {
         Ok(())
     }
 
+    fn earlier_notices(&self, events: &mut broadcast::Receiver<GroupEvent>, lines: &mut RunLines) {
+        loop {
+            match events.try_recv() {
+                Ok(event) => {
+                    if let Some(line) = self.group_notice(&event) {
+                        lines.push(line);
+                    }
+                }
+                Err(TryRecvError::Lagged(missed)) => {
+                    lines.push(missed_warning(missed, self.renderers.stdout()));
+                }
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+            }
+        }
+    }
+
+    pub(super) async fn next_group_notice(&self) -> Option<String> {
+        let Some(group) = self.group.as_ref() else {
+            return std::future::pending().await;
+        };
+        let mut events = group.events.lock().await;
+        match events.recv().await {
+            Ok(event) => self.group_notice(&event),
+            Err(RecvError::Lagged(missed)) => Some(missed_warning(missed, self.renderers.stdout())),
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
+    }
+
+    pub(super) fn group_notice(&self, event: &GroupEvent) -> Option<String> {
+        let group = self.group.as_ref()?;
+        format::group_event(event, &group.handle.members(), self.renderers.stdout())
+    }
+}
+
+impl Cli {
+    pub(super) fn prompt(&self) -> String {
+        let prompt = &self.session.settings.config.ui.prompt;
+        let Some(group) = &self.session.group else {
+            return prompt.clone();
+        };
+        if group.handle.members().len() < 2 {
+            return prompt.clone();
+        }
+
+        let member = format!("[{}]", self.session.selected_member());
+        prompt.trim_end().strip_suffix(')').map_or_else(
+            || format!("{member} {prompt}"),
+            |start| format!("{start} {member}){}", &prompt[prompt.trim_end().len()..]),
+        )
+    }
+
+    pub(super) async fn run_program(&self, start: Start) -> Result<String> {
+        if self.session.group.is_some() {
+            return Box::pin(self.run_group(start)).await;
+        }
+        let debugger = self.debugger();
+        match start {
+            Start::Launch => {
+                self.session
+                    .execute_until_stop(debugger.run_with(self.ui.launch.options()), Some(&self.ui))
+                    .await
+            }
+            Start::Continue => {
+                self.session
+                    .execute_until_stop(debugger.resume(), Some(&self.ui))
+                    .await
+            }
+        }
+    }
+
     pub(super) async fn run_group(&self, start: Start) -> Result<String> {
         let group = self
+            .session
             .group
             .as_ref()
             .ok_or_else(|| anyhow!("the session debugs one process"))?;
         let mut events = group.events.lock().await;
-        let renderer = self.renderers.stdout();
+        let renderer = self.session.renderers.stdout();
         let mut lines = RunLines::default();
-        self.earlier_notices(&mut events, &mut lines);
+        self.session.earlier_notices(&mut events, &mut lines);
         let mut member_events = MemberEvents::of(&group.handle);
 
         let before = group.handle.last_stop();
@@ -247,7 +288,7 @@ impl Cli {
                 group
                     .handle
                     .root()
-                    .launch_with(self.launch.options())
+                    .launch_with(self.ui.launch.options())
                     .await?;
                 None
             }
@@ -329,22 +370,6 @@ impl Cli {
         Ok(join_lines(&lines, &stop))
     }
 
-    fn earlier_notices(&self, events: &mut broadcast::Receiver<GroupEvent>, lines: &mut RunLines) {
-        loop {
-            match events.try_recv() {
-                Ok(event) => {
-                    if let Some(line) = self.group_notice(&event) {
-                        lines.push(line);
-                    }
-                }
-                Err(TryRecvError::Lagged(missed)) => {
-                    lines.push(missed_warning(missed, self.renderers.stdout()));
-                }
-                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-            }
-        }
-    }
-
     async fn group_stop(
         &self,
         group: &GroupHandle,
@@ -352,10 +377,13 @@ impl Cli {
         reason: StopReason,
         elapsed: std::time::Duration,
     ) -> Result<String> {
-        let renderer = self.renderers.stdout();
-        self.select_member(member)?;
+        let renderer = self.session.renderers.stdout();
+        self.session.select_member(member)?;
         let reason = group_reason(group, member, reason);
-        let stop = self.stop_report(&reason, elapsed).await;
+        let stop = self
+            .session
+            .stop_report(&reason, elapsed, Some(&self.ui))
+            .await;
         let members = group.members();
         let stop = match members.iter().find(|candidate| candidate.number == member) {
             Some(stopped) if members.len() > 1 && !matches!(reason, StopReason::Exited(_)) => {
@@ -364,23 +392,6 @@ impl Cli {
             _ => stop,
         };
         Ok(stop)
-    }
-
-    pub(super) async fn next_group_notice(&self) -> Option<String> {
-        let Some(group) = self.group.as_ref() else {
-            return std::future::pending().await;
-        };
-        let mut events = group.events.lock().await;
-        match events.recv().await {
-            Ok(event) => self.group_notice(&event),
-            Err(RecvError::Lagged(missed)) => Some(missed_warning(missed, self.renderers.stdout())),
-            Err(RecvError::Closed) => std::future::pending().await,
-        }
-    }
-
-    pub(super) fn group_notice(&self, event: &GroupEvent) -> Option<String> {
-        let group = self.group.as_ref()?;
-        format::group_event(event, &group.handle.members(), self.renderers.stdout())
     }
 }
 
@@ -631,7 +642,7 @@ mod tests {
             });
             #[expect(clippy::disallowed_types, reason = "held only across a receive")]
             let received = tokio::sync::Mutex::new(received);
-            cli.group.as_mut().expect("a group session").events = received;
+            cli.session.group.as_mut().expect("a group session").events = received;
 
             Self {
                 cli,
@@ -665,7 +676,7 @@ mod tests {
         }
 
         async fn unread_stops(&self) -> Vec<GroupEvent> {
-            let group = self.cli.group.as_ref().expect("a group session");
+            let group = self.cli.session.group.as_ref().expect("a group session");
             let mut events = group.events.lock().await;
             std::iter::from_fn(|| events.try_recv().ok())
                 .filter(ends_a_run)
@@ -816,9 +827,12 @@ mod tests {
                 .expect("send an event");
         }
 
-        let notice = tokio::time::timeout(Duration::from_secs(5), session.cli.next_group_notice())
-            .await
-            .expect("a notice");
+        let notice = tokio::time::timeout(
+            Duration::from_secs(5),
+            session.cli.session.next_group_notice(),
+        )
+        .await
+        .expect("a notice");
         assert!(
             notice.as_ref().is_some_and(|line| line.contains("missed")),
             "{notice:?}"

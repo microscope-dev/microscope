@@ -27,7 +27,7 @@ use super::run::{News, Run, Stop};
 use super::signals::Selection;
 use super::sources::source_json;
 use super::threads::ThreadHandles;
-use crate::cli::{Cli, LaunchSettings, Renderers};
+use crate::cli::{CommandSession, Renderers};
 
 const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -332,7 +332,7 @@ struct Target {
         Arc<[microscope_engine::syscalls::SyscallId]>,
         microscope_engine::CatchpointId,
     )>,
-    console: Cli,
+    console: CommandSession,
     syntax: microscope_engine::AssemblySyntax,
     images: HashMap<ModuleId, Arc<ModuleImage>>,
 
@@ -920,12 +920,7 @@ impl Session {
         let renderers = Renderers::console(self.support().ansi, root.clone());
         let mut settings = crate::cli::config::Settings::defaults(root);
         settings.config.disassembly.syntax = syntax.into();
-        let console = Cli::new(
-            handle.clone(),
-            renderers,
-            settings,
-            LaunchSettings::default(),
-        );
+        let console = CommandSession::new(handle.clone(), renderers, settings);
         let default_policies = step_settings(&handle, step_into_runtime, step_skips).await?;
         let group_events = match &owner {
             Owner::Group { group, .. } => Some(group.subscribe()),
@@ -2948,7 +2943,7 @@ impl Session {
             })
     }
 
-    pub(super) fn console(&self) -> Result<&Cli, ErrorBody> {
+    pub(super) fn console(&self) -> Result<&CommandSession, ErrorBody> {
         self.phase
             .target()
             .map(|target| &target.console)

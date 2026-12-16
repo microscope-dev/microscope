@@ -12,7 +12,7 @@ use super::commands::{Command, CommandSpec};
 use super::config::Section;
 use super::format;
 use super::terminal::{Role, plain};
-use super::{Cli, value};
+use super::{Cli, CommandSession, ReplUi, value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Display {
@@ -137,10 +137,17 @@ const fn section_name(section: Section) -> &'static str {
     }
 }
 
-impl Cli {
-    pub(super) async fn stop_report(&self, reason: &StopReason, elapsed: Duration) -> String {
-        if matches!(reason, StopReason::Exec { followed: false }) {
-            self.unfollowed_exec
+impl CommandSession {
+    pub(super) async fn stop_report(
+        &self,
+        reason: &StopReason,
+        elapsed: Duration,
+        ui: Option<&ReplUi>,
+    ) -> String {
+        if matches!(reason, StopReason::Exec { followed: false })
+            && let Some(ui) = ui
+        {
+            ui.unfollowed_exec
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
@@ -226,7 +233,7 @@ impl Cli {
         }
 
         if in_code(reason) {
-            let sections = self.sections(true).await;
+            let sections = self.sections(true, ui).await;
             if !sections.is_empty() {
                 output.push('\n');
                 output.push_str(&sections);
@@ -288,7 +295,7 @@ impl Cli {
         lines
     }
 
-    pub(super) async fn sections(&self, at_stop: bool) -> String {
+    pub(super) async fn sections(&self, at_stop: bool, ui: Option<&ReplUi>) -> String {
         let renderer = self.renderers.stdout();
         let stop = &self.settings.config.stop;
         let variables = if stop.highlight_changes || stop.show.contains(&Section::Locals) {
@@ -320,12 +327,15 @@ impl Cli {
             let part = match section {
                 Section::Source => self.source_section(at_stop).await,
                 Section::Locals => match &variables {
-                    Some(Ok(variables)) => Ok(self.locals_section(variables, activation)),
+                    Some(Ok(variables)) => Ok(self.locals_section(variables, activation, ui)),
                     Some(Err(error)) => Err(anyhow::anyhow!("{error}")),
                     None => Ok(String::new()),
                 },
-                Section::Displays => Ok(self.displays_section(activation).await),
-                Section::Registers => self.registers_section(activation).await,
+                Section::Displays => Ok(match ui {
+                    Some(ui) => self.displays_section(activation, ui).await,
+                    None => String::new(),
+                }),
+                Section::Registers => self.registers_section(activation, ui).await,
                 Section::Disassembly => self.disassembly_section().await,
                 Section::Backtrace => {
                     self.backtrace(
@@ -376,9 +386,17 @@ impl Cli {
         })
     }
 
-    fn changed(&self, activation: Option<&Activation>, name: &str, line: &str) -> bool {
+    fn changed(
+        ui: Option<&ReplUi>,
+        activation: Option<&Activation>,
+        name: &str,
+        line: &str,
+    ) -> bool {
+        let Some(ui) = ui else {
+            return false;
+        };
         activation.is_some_and(|activation| {
-            self.changes
+            ui.changes
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .changed(activation, name, &plain(line))
@@ -399,14 +417,15 @@ impl Cli {
         &self,
         variables: &microscope_engine::VariableSnapshot,
         activation: Option<&Activation>,
+        ui: Option<&ReplUi>,
     ) -> String {
         value::variables_marked(variables, self.renderers.stdout(), &mut |name, line| {
-            self.changed(activation, name, line)
+            Self::changed(ui, activation, name, line)
         })
     }
 
-    async fn displays_section(&self, activation: Option<&Activation>) -> String {
-        let displays = self
+    async fn displays_section(&self, activation: Option<&Activation>, ui: &ReplUi) -> String {
+        let displays = ui
             .displays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -415,7 +434,7 @@ impl Cli {
 
         let mut lines = Vec::with_capacity(displays.len());
         for display in &displays {
-            lines.push(self.display_line(display, activation).await);
+            lines.push(self.display_line(display, activation, ui).await);
         }
 
         lines.join("\n")
@@ -425,11 +444,13 @@ impl Cli {
         &self,
         display: &Display,
         activation: Option<&Activation>,
+        ui: &ReplUi,
     ) -> String {
         let renderer = self.renderers.stdout();
         let id = renderer.paint(Role::Metadata, format!("{}:", display.id));
+        let columns = ui.columns();
 
-        let shown = match self.layout(Command::Print, &display.format) {
+        let shown = match self.layout(Command::Print, &display.format, columns) {
             Ok(layout) => self.print(&display.expression, layout, renderer).await,
             Err(error) => Err(error),
         };
@@ -445,12 +466,12 @@ impl Cli {
         };
 
         let name = format!("display {}", display.id);
-        if !self.changed(activation, &name, &line) {
+        if !Self::changed(Some(ui), activation, &name, &line) {
             return format!("{id} {line}");
         }
 
         if renderer.is_colored()
-            && let Ok(layout) = self.layout(Command::Print, &display.format)
+            && let Ok(layout) = self.layout(Command::Print, &display.format, columns)
             && let Ok(changed) = self
                 .print(&display.expression, layout, renderer.changed())
                 .await
@@ -461,7 +482,11 @@ impl Cli {
         format!("{id} {}*", plain(&line))
     }
 
-    async fn registers_section(&self, activation: Option<&Activation>) -> Result<String> {
+    async fn registers_section(
+        &self,
+        activation: Option<&Activation>,
+        ui: Option<&ReplUi>,
+    ) -> Result<String> {
         let renderer = self.renderers.stdout();
         let registers = self.debugger().registers().await?;
         let text = format::registers(&registers, renderer);
@@ -472,7 +497,7 @@ impl Cli {
             .enumerate()
             .map(|(index, (line, register))| {
                 if register.bytes.is_none()
-                    || !self.changed(activation, &register.register.name, line)
+                    || !Self::changed(ui, activation, &register.register.name, line)
                 {
                     return line.to_owned();
                 }
@@ -511,16 +536,19 @@ impl Cli {
         self.render_disassembly(&disassembly, marked).await
     }
 
-    pub(super) async fn context(&self) -> Result<String> {
+    pub(super) async fn context(&self, ui: Option<&ReplUi>) -> Result<String> {
         if self.debugger().snapshot().await?.stop_id.is_none() {
             anyhow::bail!("the program is not stopped");
         }
 
-        Ok(self.sections(false).await)
+        Ok(self.sections(false, ui).await)
     }
+}
 
+impl Cli {
     pub(super) async fn add_display(&self, format: &str, expression: &str) -> Result<String> {
-        self.layout(Command::Print, format)?;
+        self.session
+            .layout(Command::Print, format, self.columns())?;
 
         if expression.is_empty() {
             anyhow::bail!("display takes an expression; `display` alone lists them");
@@ -529,6 +557,7 @@ impl Cli {
         microscope_engine::Expression::parse(expression)
             .map_err(|error| anyhow::anyhow!(format::expression_error(expression, &error)))?;
         let display = self
+            .ui
             .displays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -540,20 +569,27 @@ impl Cli {
             .await
             .is_ok_and(|snapshot| snapshot.stop_id.is_some());
         if stopped {
-            return Ok(self.display_line(&display, None).await);
+            return Ok(self.session.display_line(&display, None, &self.ui).await);
         }
 
         Ok(format!(
             "{} {}: {}",
-            self.renderers.stdout().paint(Role::Success, "display"),
-            self.renderers.stdout().paint(Role::Metadata, display.id),
+            self.session
+                .renderers
+                .stdout()
+                .paint(Role::Success, "display"),
+            self.session
+                .renderers
+                .stdout()
+                .paint(Role::Metadata, display.id),
             display.command()
         ))
     }
 
     pub(super) fn list_displays(&self) -> String {
-        let renderer = self.renderers.stdout();
+        let renderer = self.session.renderers.stdout();
         let displays = self
+            .ui
             .displays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -578,6 +614,7 @@ impl Cli {
 
     pub(super) fn undisplay(&self, words: &[&str], spec: &CommandSpec) -> Result<String> {
         let mut displays = self
+            .ui
             .displays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -587,7 +624,10 @@ impl Cli {
 
         Ok(format!(
             "{} {}",
-            self.renderers.stdout().paint(Role::Success, "removed"),
+            self.session
+                .renderers
+                .stdout()
+                .paint(Role::Success, "removed"),
             format::plural(removed as u64, "display")
         ))
     }

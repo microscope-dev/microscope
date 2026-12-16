@@ -18,7 +18,7 @@ use super::format::{self, plural};
 use super::group::Start;
 use super::terminal::{Renderer, Role};
 use super::value;
-use super::{Cli, Control};
+use super::{Cli, CommandSession, Control, ReplUi};
 
 const DEFAULT_HEX_DUMP_BYTES: u64 = 64;
 
@@ -33,7 +33,7 @@ const DISASSEMBLY_CONTEXT_AFTER: u32 = 16;
 
 pub use crate::present::command_specs::*;
 
-impl Cli {
+impl CommandSession {
     pub(super) fn expand_alias(&self, line: &str) -> Option<String> {
         let word = line.split_whitespace().next()?;
         let expansion = self.settings.config.aliases.get(word)?;
@@ -45,8 +45,8 @@ impl Cli {
         })
     }
 
-    pub(super) async fn execute(&self, line: &str) -> Result<Control> {
-        match self.execute_inner(line).await {
+    async fn map_not_running<T>(&self, result: Result<T>) -> Result<T> {
+        match result {
             Err(error)
                 if matches!(
                     error.downcast_ref::<microscope_engine::Error>(),
@@ -82,10 +82,15 @@ impl Cli {
     }
 
     #[expect(clippy::too_many_lines, reason = "one arm per command")]
-    async fn execute_inner(&self, line: &str) -> Result<Control> {
-        let expanded = self.expand_alias(line);
-        let line = expanded.as_deref().unwrap_or(line);
-        let (spec, format, rest, arguments) = command_line(line)?;
+    async fn execute_shared(
+        &self,
+        line: &str,
+        spec: &'static CommandSpec,
+        format: &str,
+        rest: &str,
+        arguments: &[&str],
+        ui: Option<&ReplUi>,
+    ) -> Result<String> {
         let first = arguments.first().copied();
         let required = |index: usize| {
             arguments
@@ -93,26 +98,32 @@ impl Cli {
                 .copied()
                 .ok_or_else(|| spec.usage_error())
         };
+        let columns = ui.map_or(80, ReplUi::columns);
         let renderer = self.renderers.stdout();
         let debugger = &self.debugger();
 
-        let output = match spec.command {
+        Ok(match spec.command {
             Command::Break | Command::Tbreak => {
-                self.add_breakpoint(rest, spec.command == Command::Tbreak, spec)
-                    .await?
+                self.add_breakpoint(
+                    rest,
+                    spec.command == Command::Tbreak,
+                    spec,
+                    ui.is_some_and(ReplUi::keeps_breakpoints),
+                )
+                .await?
             }
             Command::Rbreak => self.rbreak(rest).await?,
-            Command::Save => match arguments.as_slice() {
+            Command::Save => match arguments {
                 ["breakpoints", file] => self.save_breakpoint_commands(file).await?,
                 _ => return Err(spec.usage_error()),
             },
             Command::Breakpoints => self.list_breakpoints().await?,
-            Command::Info => self.info(&arguments, rest, spec).await?,
-            Command::Handle => self.handle_signal(&arguments).await?,
-            Command::Catch => self.catch(&arguments, rest, spec).await?,
-            Command::Delete => self.delete(&arguments, false, spec).await?,
-            Command::Enable => self.set_enabled(&arguments, true, spec).await?,
-            Command::Disable => self.set_enabled(&arguments, false, spec).await?,
+            Command::Info => self.info(arguments, rest, spec, columns).await?,
+            Command::Handle => self.handle_signal(arguments).await?,
+            Command::Catch => self.catch(arguments, rest, spec).await?,
+            Command::Delete => self.delete(arguments, false, spec).await?,
+            Command::Enable => self.set_enabled(arguments, true, spec).await?,
+            Command::Disable => self.set_enabled(arguments, false, spec).await?,
             Command::Ignore => {
                 let (id, count) = (required(0)?, required(1)?);
                 self.ignore(id, count, spec).await?
@@ -125,40 +136,25 @@ impl Cli {
                 let condition = arguments.get(1..).unwrap_or_default();
                 self.condition(required(0)?, condition, spec).await?
             }
-            Command::Watch => self.watch_stores(&arguments, spec).await?,
-            Command::AccessWatch => self.watch(&arguments, WatchAccess::ReadWrite, spec).await?,
-            Command::ReadWatch => self.watch(&arguments, WatchAccess::Read, spec).await?,
+            Command::Watch => self.watch_stores(arguments, spec).await?,
+            Command::AccessWatch => self.watch(arguments, WatchAccess::ReadWrite, spec).await?,
+            Command::ReadWatch => self.watch(arguments, WatchAccess::Read, spec).await?,
             Command::Watchpoints => self.list_watchpoints().await?,
-            Command::Unwatch => self.delete(&arguments, true, spec).await?,
-            Command::Run => self.run_program(Start::Launch).await?,
-            Command::Continue => self.run_program(Start::Continue).await?,
+            Command::Unwatch => self.delete(arguments, true, spec).await?,
             Command::Print | Command::Pp => {
-                let layout = self.layout(spec.command, format)?;
+                let layout = self.layout(spec.command, format, columns)?;
                 if first.is_some() {
                     self.print(rest, layout, renderer).await?
                 } else {
                     self.print_locals(layout).await?
                 }
             }
-            Command::Display if first.is_none() && format.is_empty() => self.list_displays(),
-            Command::Display => self.add_display(format, rest).await?,
-            Command::Undisplay => self.undisplay(&arguments, spec)?,
             Command::Whatis => self.whatis(rest).await?,
             Command::Ptype => self.ptype(format, rest).await?,
             Command::Globals => self.globals(first).await?,
-            Command::Views => self.views(&arguments).await?,
+            Command::Views => self.views(arguments).await?,
             Command::Set => self.set(rest, spec).await?,
-            Command::Stepi => self.step(StepKind::Instruction).await?,
-            Command::Nexti => self.step(StepKind::OverInstruction).await?,
-            Command::Step => match first {
-                None => self.step(StepKind::IntoSource).await?,
-                Some(noun) if names_a_task(noun) => self.step(StepKind::IntoNewTask).await?,
-                Some(call) => self.step_into_call(call).await?,
-            },
-            Command::Next => self.step(StepKind::OverSource).await?,
-            Command::Finish => self.step(StepKind::Out).await?,
-            Command::Advance => self.advance(required(0)?, spec).await?,
-            Command::Jump => self.jump(required(0)?, spec).await?,
+            Command::Jump => self.jump(required(0)?, spec, ui).await?,
             Command::Examine => {
                 let address = parse_address(required(0)?)?;
                 let byte_count = parse_memory_byte_count(arguments.get(1).copied(), spec)?;
@@ -171,9 +167,8 @@ impl Cli {
                 self.source_listing(&self.source_context().await?, true)
                     .await
             }
-            Command::Context => self.context().await?,
-            Command::Edit => self.edit().await?,
-            Command::Backtrace => match arguments.as_slice() {
+            Command::Context => self.context(ui).await?,
+            Command::Backtrace => match arguments {
                 [] => self.backtrace(None, self.shows_runtime_frames()).await?,
                 ["-r"] => self.backtrace(None, true).await?,
                 _ => return Err(spec.usage_error()),
@@ -182,23 +177,35 @@ impl Cli {
                 self.frame(parse_frame_target(spec, first)?).await?
             }
             Command::Registers => {
-                format::registers_filtered(&debugger.registers().await?, &arguments, renderer)
+                format::registers_filtered(&debugger.registers().await?, arguments, renderer)
                     .map_err(|error| anyhow!("{error}"))?
             }
             Command::Threads => format::threads(&debugger.snapshot().await?, renderer),
             Command::Thread => self.select_thread(required(0)?).await?,
             Command::Processes => self.processes()?,
             Command::Process => self.process(required(0)?).await?,
-            Command::Detach => self.detach_member(&arguments, spec).await?,
-            Command::Tasks => self.tasks(line, &arguments, spec).await?,
-            Command::Task => self.task(line, &arguments).await?,
-            Command::Profile => self.profile(&arguments).await?,
-            Command::Clear => return Ok(Control::ClearScreen),
+            Command::Detach => self.detach_member(arguments, spec).await?,
+            Command::Tasks => self.tasks(line, arguments, spec).await?,
+            Command::Task => self.task(line, arguments, ui).await?,
+            Command::Profile => self.profile(arguments).await?,
             Command::Help => self.help(first)?,
-            Command::Quit => return Ok(Control::Quit),
-        };
-
-        Ok(Control::Continue(output))
+            Command::Run
+            | Command::Continue
+            | Command::Step
+            | Command::Next
+            | Command::Stepi
+            | Command::Nexti
+            | Command::Finish
+            | Command::Advance
+            | Command::Display
+            | Command::Undisplay
+            | Command::Edit
+            | Command::Clear
+            | Command::Quit => bail!(
+                "`{}` is not available in the debug console; use the debugger's controls",
+                spec.name
+            ),
+        })
     }
 
     fn help(&self, command: Option<&str>) -> Result<String> {
@@ -212,23 +219,34 @@ impl Cli {
         })
     }
 
-    async fn advance(&self, location: &str, spec: &CommandSpec) -> Result<String> {
+    async fn advance(
+        &self,
+        location: &str,
+        spec: &CommandSpec,
+        ui: Option<&ReplUi>,
+    ) -> Result<String> {
         let location = parse_breakpoint_location(location)?.ok_or_else(|| spec.usage_error())?;
-        self.execute_until_stop(self.debugger().advance(location))
+        self.execute_until_stop(self.debugger().advance(location), ui)
             .await
     }
 
-    async fn jump(&self, written: &str, spec: &CommandSpec) -> Result<String> {
+    async fn jump(&self, written: &str, spec: &CommandSpec, ui: Option<&ReplUi>) -> Result<String> {
         let location = match frame_line(written)? {
             Some(line) => self.frame_source(line).await?,
             None => parse_breakpoint_location(written)?.ok_or_else(|| spec.usage_error())?,
         };
 
-        self.execute_until_stop(self.debugger().jump(location))
+        self.execute_until_stop(self.debugger().jump(location), ui)
             .await
     }
 
-    async fn info(&self, arguments: &[&str], rest: &str, spec: &CommandSpec) -> Result<String> {
+    async fn info(
+        &self,
+        arguments: &[&str],
+        rest: &str,
+        spec: &CommandSpec,
+        columns: usize,
+    ) -> Result<String> {
         let renderer = self.renderers.stdout();
         let debugger = &self.debugger();
 
@@ -252,7 +270,7 @@ impl Cli {
             ),
             ("signals" | "handle", None) => self.list_signals().await?,
             ("locals", None) => {
-                let layout = self.layout(Command::Print, "")?;
+                let layout = self.layout(Command::Print, "", columns)?;
                 self.print_locals(layout).await?
             }
             ("modules" | "sharedlibrary" | "shared", None) => self.list_modules().await?,
@@ -320,13 +338,23 @@ impl Cli {
             )));
         }
 
-        match self.execute(line).await? {
-            Control::Continue(output) => Ok(Some(output)),
-            Control::ClearScreen | Control::Quit => bail!(
+        let expanded = self.expand_alias(line);
+        let line = expanded.as_deref().unwrap_or(line);
+        let (spec, format, rest, arguments) = command_line(line)?;
+        if !in_console(spec.command) {
+            bail!(
                 "`{}` is not available in the debug console; use the debugger's controls",
                 spec.name
-            ),
+            );
         }
+
+        let output = self
+            .map_not_running(
+                self.execute_shared(line, spec, format, rest, &arguments, None)
+                    .await,
+            )
+            .await?;
+        Ok(Some(output))
     }
 
     async fn address(&self, symbol: &str) -> Result<String> {
@@ -420,6 +448,7 @@ impl Cli {
         line: &str,
         temporary: bool,
         spec: &CommandSpec,
+        keeps_breakpoints: bool,
     ) -> Result<String> {
         let parsed = parse_break(line, spec)?;
 
@@ -492,7 +521,7 @@ impl Cli {
             }
         }
 
-        if address && !temporary && self.keeps_breakpoints() {
+        if address && !temporary && keeps_breakpoints {
             let _ = write!(
                 output,
                 "\n{}",
@@ -1264,7 +1293,7 @@ impl Cli {
         Ok(lines.join("\n"))
     }
 
-    async fn task(&self, line: &str, arguments: &[&str]) -> Result<String> {
+    async fn task(&self, line: &str, arguments: &[&str], ui: Option<&ReplUi>) -> Result<String> {
         let name = line_command(line).map_or("task", |(_, name)| name);
         let renderer = self.renderers.stdout();
         let (tasks, _) = self.task_list().await?;
@@ -1330,7 +1359,18 @@ impl Cli {
         let snapshot = self.debugger().snapshot().await?;
         self.debugger().select_context(id).await?;
 
-        let output = Box::pin(self.execute(command)).await;
+        let expanded = self.expand_alias(command);
+        let expanded = expanded.as_deref().unwrap_or(command);
+        let output = match command_line(expanded) {
+            Ok((spec, format, rest, arguments)) => {
+                self.map_not_running(
+                    Box::pin(self.execute_shared(expanded, spec, format, rest, &arguments, ui))
+                        .await,
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
         if let Some(previous) = snapshot.selected {
             self.debugger().select_context(previous).await?;
             if let Some(frame) = snapshot
@@ -1341,10 +1381,7 @@ impl Cli {
             }
         }
 
-        match output? {
-            Control::Continue(output) => Ok(output),
-            _ => bail!("{name} {number} can only run commands that inspect"),
-        }
+        output
     }
 
     async fn source_images(
@@ -1367,8 +1404,10 @@ impl Cli {
         Ok(images)
     }
 
-    async fn step(&self, kind: StepKind) -> Result<String> {
-        let mut output = self.execute_until_stop(self.debugger().step(kind)).await?;
+    async fn step(&self, kind: StepKind, ui: Option<&ReplUi>) -> Result<String> {
+        let mut output = self
+            .execute_until_stop(self.debugger().step(kind), ui)
+            .await?;
 
         if kind == StepKind::Out
             && let Ok(snapshot) = self.debugger().variables().await
@@ -1386,7 +1425,7 @@ impl Cli {
         Ok(output)
     }
 
-    async fn step_into_call(&self, call: &str) -> Result<String> {
+    async fn step_into_call(&self, call: &str, ui: Option<&ReplUi>) -> Result<String> {
         let targets = self.debugger().step_targets().await?;
 
         let target = if let Some(address) = call.strip_prefix('*') {
@@ -1410,13 +1449,14 @@ impl Cli {
                 })?
         };
 
-        self.execute_until_stop(self.debugger().step_into(target.call))
+        self.execute_until_stop(self.debugger().step_into(target.call), ui)
             .await
     }
 
     pub(super) async fn execute_until_stop(
         &self,
         execution: impl std::future::Future<Output = microscope_engine::Result<StopReason>>,
+        ui: Option<&ReplUi>,
     ) -> Result<String> {
         let debugger = self.debugger();
         let mut events = debugger.subscribe();
@@ -1440,7 +1480,7 @@ impl Cli {
             lines.record(&debugger, Ok(event), self.renderers.stdout());
         }
         let lines = lines.finish(self.renderers.stdout()).await;
-        let stop = self.stop_report(&reason, elapsed).await;
+        let stop = self.stop_report(&reason, elapsed, ui).await;
 
         Ok(join_lines(&lines, &stop))
     }
@@ -1517,7 +1557,12 @@ impl Cli {
         Ok(format::watchpoint_set(&watchpoint, self.renderers.stdout()))
     }
 
-    pub(super) fn layout(&self, command: Command, format: &str) -> Result<value::Layout> {
+    pub(super) fn layout(
+        &self,
+        command: Command,
+        format: &str,
+        columns: usize,
+    ) -> Result<value::Layout> {
         let print = &self.settings.config.print;
         let has = |letter| format.contains(letter);
         if has('p') && has('l') {
@@ -1530,7 +1575,7 @@ impl Cli {
 
         let width = match print.width {
             super::config::Width::Columns(columns) => usize::from(columns),
-            super::config::Width::Terminal => self.columns(),
+            super::config::Width::Terminal => columns,
         };
 
         Ok(value::Layout {
@@ -3017,6 +3062,79 @@ pub(super) fn join_lines(first: &str, second: &str) -> String {
 }
 
 impl Cli {
+    pub(super) async fn execute(&self, line: &str) -> Result<Control> {
+        self.session
+            .map_not_running(self.execute_inner(line).await)
+            .await
+    }
+
+    async fn execute_inner(&self, line: &str) -> Result<Control> {
+        let expanded = self.session.expand_alias(line);
+        let line = expanded.as_deref().unwrap_or(line);
+        let (spec, format, rest, arguments) = command_line(line)?;
+        let first = arguments.first().copied();
+        let required = |index: usize| {
+            arguments
+                .get(index)
+                .copied()
+                .ok_or_else(|| spec.usage_error())
+        };
+
+        let output = match spec.command {
+            Command::Run => self.run_program(Start::Launch).await?,
+            Command::Continue => self.run_program(Start::Continue).await?,
+            Command::Display if first.is_none() && format.is_empty() => self.list_displays(),
+            Command::Display => self.add_display(format, rest).await?,
+            Command::Undisplay => self.undisplay(&arguments, spec)?,
+            Command::Stepi => {
+                self.session
+                    .step(StepKind::Instruction, Some(&self.ui))
+                    .await?
+            }
+            Command::Nexti => {
+                self.session
+                    .step(StepKind::OverInstruction, Some(&self.ui))
+                    .await?
+            }
+            Command::Step => match first {
+                None => {
+                    self.session
+                        .step(StepKind::IntoSource, Some(&self.ui))
+                        .await?
+                }
+                Some(noun) if names_a_task(noun) => {
+                    self.session
+                        .step(StepKind::IntoNewTask, Some(&self.ui))
+                        .await?
+                }
+                Some(call) => self.session.step_into_call(call, Some(&self.ui)).await?,
+            },
+            Command::Next => {
+                self.session
+                    .step(StepKind::OverSource, Some(&self.ui))
+                    .await?
+            }
+            Command::Finish => self.session.step(StepKind::Out, Some(&self.ui)).await?,
+            Command::Advance => {
+                self.session
+                    .advance(required(0)?, spec, Some(&self.ui))
+                    .await?
+            }
+            Command::Edit => self.session.edit().await?,
+            Command::Clear => return Ok(Control::ClearScreen),
+            Command::Quit => return Ok(Control::Quit),
+            _ => {
+                self.session
+                    .execute_shared(line, spec, format, rest, &arguments, Some(&self.ui))
+                    .await?
+            }
+        };
+
+        Ok(Control::Continue(output))
+    }
+}
+
+impl CommandSession {
     async fn list_signals(&self) -> Result<String> {
         let mut policies = Vec::new();
         for code in microscope_engine::signal_codes() {
@@ -3049,7 +3167,7 @@ impl Cli {
     }
 }
 
-impl Cli {
+impl CommandSession {
     async fn catch_syscall(&self, rest: &str, spec: &CommandSpec) -> Result<String> {
         let rest = rest.trim_start().strip_prefix("syscall").unwrap_or(rest);
         let (words, condition) = match rest.split_once(" if ") {

@@ -3849,7 +3849,7 @@ impl Profiling {
     }
 }
 
-impl super::Cli {
+impl super::CommandSession {
     pub(super) async fn profile(&self, arguments: &[&str]) -> Result<String> {
         let live = if arguments.first() == Some(&"start") {
             self.live_process().await

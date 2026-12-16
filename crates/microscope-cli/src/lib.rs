@@ -35,7 +35,7 @@ use args::{
 };
 use cli::session::{Session, Target};
 use cli::terminal::{ColorChoice, Role};
-use cli::{Cli, LaunchSettings, Renderers};
+use cli::{Cli, Renderers};
 
 #[must_use]
 pub fn main() -> ExitCode {
@@ -430,15 +430,17 @@ async fn run_views(args: &ViewsArgs, color: Option<ColorChoice>) -> Result<bool>
         .with_context(|| format!("failed to initialize debugger for {}", program.display()))?;
     let renderers = Renderers::detect(color.unwrap_or_default(), true);
     let root = cli::config::project_root(&std::env::current_dir().unwrap_or_default());
-    let console = Cli::new(
-        debugger.handle(),
-        renderers.clone(),
-        cli::config::Settings::defaults(root.clone()),
-        LaunchSettings::default(),
-    );
-
-    let usable = console.load_views(&root, views).await;
     let handle = debugger.handle();
+    let (_, _, warnings) = views::load_into(&handle, &views::ViewsDir::project(&root), views).await;
+    for warning in &warnings {
+        eprintln!(
+            "{}: views: {warning}",
+            renderers
+                .stderr()
+                .paint(present::terminal::Role::Warning, "warning")
+        );
+    }
+    let usable = warnings.is_empty();
     let reported: Result<bool> = async {
         Ok(match name {
             None => {
