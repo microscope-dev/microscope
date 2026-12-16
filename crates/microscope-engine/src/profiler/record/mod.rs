@@ -213,7 +213,6 @@ pub struct Processor {
 impl Processor {
     pub fn new(search: DebugFileSearch, limit: usize) -> Self {
         let search = crate::runtime_extensions::with_default_extensions(search);
-        let now = thread_cpu();
         let pool_began = crate::pool::cpu();
         Self {
             sink: CaptureSink {
@@ -290,7 +289,7 @@ impl Processor {
             },
             stats: ProfilerStats {
                 ingesting: std::time::Duration::ZERO,
-                began: now,
+                began: process_cpu(),
                 setup: None,
                 loading: std::time::Duration::ZERO,
                 collection: std::time::Duration::ZERO,
