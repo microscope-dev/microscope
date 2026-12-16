@@ -816,6 +816,13 @@ pub(super) const SCHEMA: &[TableSchema] = &[
         ],
     },
     intervals(TableKind::ProvedFunctions),
+    TableSchema {
+        kind: TableKind::ExtensionEntries,
+        record: "ExtensionEntryRecord",
+        size: 24,
+        fields: &[("tag", 0, 8), ("offset", 8, 8), ("length", 16, 8)],
+    },
+    bytes(TableKind::ExtensionBytes),
 ];
 
 const PYTHON_OFFSETS: usize = 28;

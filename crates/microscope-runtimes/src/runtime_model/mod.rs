@@ -194,6 +194,10 @@ pub trait RuntimeImage: std::fmt::Debug {
     fn v8(&self) -> Option<microscope_debuginfo::image::v8::V8Runtime> {
         None
     }
+
+    fn extension(&self, _tag: microscope_debuginfo::ExtensionTag) -> Option<&[u8]> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -528,6 +532,10 @@ impl RuntimeImage for ModuleImage {
 
     fn v8(&self) -> Option<microscope_debuginfo::image::v8::V8Runtime> {
         self.v8_runtime()
+    }
+
+    fn extension(&self, tag: microscope_debuginfo::ExtensionTag) -> Option<&[u8]> {
+        Self::extension(self, tag)
     }
 
     fn constant(&self, name: &str) -> Option<IntegerValue> {

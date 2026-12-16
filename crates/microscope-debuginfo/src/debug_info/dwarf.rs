@@ -1023,11 +1023,13 @@ pub fn load_bytes(
 
 pub(super) fn is_runtime_binary<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> bool {
     super::cpython::carries_runtime(object)
         || super::cpython::is_asyncio(object)
         || super::v8::carries_runtime(object)
         || super::gopclntab::may_have_table(object)
+        || extensions.iter().any(|ext| ext.is_runtime_binary(object))
 }
 
 pub fn load_profile_bytes(
@@ -1038,7 +1040,7 @@ pub fn load_profile_bytes(
 ) -> Result<(DebugInfo, bool)> {
     let _load = microscope_infra::span!("load", "{}", path.display());
     let object = parse_object(data).map_err(Error::debug_info)?;
-    if is_runtime_binary(&object) {
+    if is_runtime_binary(&object, search.extensions()) {
         return load_bytes(path, data, image_id, search).map(|info| (info, false));
     }
     let cache = crate::cache::current();
@@ -1078,7 +1080,7 @@ pub fn load_profile_file(
         let header_cache = super::elf_file::read_cache(file, len);
         let object = parse_object_ref(&header_cache, len).map_err(Error::debug_info)?;
         check_object(&object).map_err(Error::debug_info)?;
-        let runtime = is_runtime_binary(&object);
+        let runtime = is_runtime_binary(&object, search.extensions());
         let super::separate::Search {
             found: separate,
             rejected,
@@ -1109,7 +1111,12 @@ pub fn load_profile_file(
                     .map(|f| Arc::new(f.path.clone())),
                 id: image_id,
             };
-            let key = profile_cache_key(&digest, separate.as_ref(), rejected.as_ref());
+            let key = profile_cache_key(
+                &digest,
+                separate.as_ref(),
+                rejected.as_ref(),
+                search.extensions(),
+            );
             match cache.get(key) {
                 crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
                     Ok(info) => {
@@ -1283,6 +1290,7 @@ fn load_debug_info_kind(
             supplementary,
             limits,
             kind,
+            search.extensions(),
         )
     };
 
@@ -1301,6 +1309,7 @@ fn load_debug_info_kind(
         rejected.as_ref(),
         &supplementary,
         kind,
+        search.extensions(),
     );
     let outcome = match cache.get(key) {
         crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
@@ -1339,11 +1348,12 @@ fn profile_cache_key(
     digest: &[u8; 16],
     separate: Option<&super::separate::DebugFile>,
     rejected: Option<&(super::separate::DebugFile, String)>,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> crate::cache::Key {
     let mut inputs: Vec<&[u8]> = vec![b"native-recording-without-unit-dwarf-v2", digest.as_slice()];
     inputs.extend(separate.map(|file| file.data.as_slice()));
     inputs.extend(rejected.map(|(file, _)| file.data.as_slice()));
-    crate::cache::Key::of(&inputs)
+    crate::cache::Key::of_with_extensions(&inputs, extensions)
 }
 
 fn cache_key_for(
@@ -1353,10 +1363,11 @@ fn cache_key_for(
     rejected: Option<&(super::separate::DebugFile, String)>,
     supplementary: &Supplementary,
     kind: LoadKind,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> crate::cache::Key {
     if kind == LoadKind::Profile {
         let digest = twox_hash::XxHash3_128::oneshot(data).to_le_bytes();
-        return profile_cache_key(&digest, separate, rejected);
+        return profile_cache_key(&digest, separate, rejected, extensions);
     }
 
     let mut inputs = vec![data];
@@ -1372,7 +1383,7 @@ fn cache_key_for(
         .and_then(|object| split::fingerprint(&object, path));
     inputs.extend(split.as_deref());
 
-    crate::cache::Key::of(&inputs)
+    crate::cache::Key::of_with_extensions(&inputs, extensions)
 }
 
 fn cache_and_map(
@@ -1393,6 +1404,7 @@ fn cache_and_map(
     }
 }
 
+#[expect(clippy::too_many_arguments)]
 fn read_debug_info(
     program: &Path,
     data: &[u8],
@@ -1401,6 +1413,7 @@ fn read_debug_info(
     supplementary: &Supplementary,
     limits: LoadLimits,
     kind: LoadKind,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> std::result::Result<Read, DwarfError> {
     let none_found = || {
         rejected.map_or(Separate::None, |(file, reason)| {
@@ -1409,7 +1422,15 @@ fn read_debug_info(
     };
 
     let image = |separate, supplementary, dwarf| {
-        load_image(program, data, separate, supplementary, dwarf, limits)
+        load_image(
+            program,
+            data,
+            separate,
+            supplementary,
+            dwarf,
+            limits,
+            extensions,
+        )
     };
 
     if kind == LoadKind::Profile {
@@ -1428,6 +1449,7 @@ fn read_debug_info(
             supplementary,
             DwarfUse::Read,
             limits,
+            extensions,
         )
         .or_else(|error| {
             load_image(
@@ -1437,6 +1459,7 @@ fn read_debug_info(
                 None,
                 DwarfUse::Unusable(error.to_string().into()),
                 limits,
+                extensions,
             )
         })
     };
@@ -1535,6 +1558,7 @@ fn load_image(
     supplementary: Option<&super::separate::DebugFile>,
     dwarf_use: DwarfUse,
     limits: LoadLimits,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> std::result::Result<Read, DwarfError> {
     let object = parse_object(data)?;
     let target = target_description(&object)?;
@@ -1811,6 +1835,7 @@ fn load_image(
                 go,
                 limits.most_decompressed,
                 matches!(dwarf_use, DwarfUse::Deferred),
+                extensions,
             )?;
             let symbols =
                 super::elf::load_symbols(&object, debug_object.as_ref(), &unwind.function_ranges());
@@ -1919,6 +1944,20 @@ fn load_image(
         );
     }
 
+    let mut thread_locals = super::elf::load_thread_locals(&object);
+    super::v8::add_thread_locals(&object, &mut thread_locals);
+    let mut extension_payloads = Vec::new();
+    for ext in extensions {
+        let mut augment = crate::extension::ImageAugment {
+            functions: &mut function_metadata.functions,
+            symbols: &mut symbols.symbols,
+            thread_locals: &mut thread_locals,
+        };
+        if let Some(payload) = ext.augment(&object, debug_object.as_ref(), &mut augment) {
+            extension_payloads.push((ext.tag(), payload));
+        }
+    }
+
     Ok(Read {
         target,
         address_range: image_address_range(&object)?,
@@ -1953,13 +1992,10 @@ fn load_image(
             unwind: Some(unwind),
             sections: super::elf::load_sections(&object),
             thread_local_storage: super::elf::has_thread_local_storage(&object),
-            thread_locals: {
-                let mut thread_locals = super::elf::load_thread_locals(&object);
-                super::v8::add_thread_locals(&object, &mut thread_locals);
-                thread_locals
-            },
+            thread_locals,
             python: super::cpython::runtime(&object),
             v8: super::v8::runtime(&object),
+            extensions: extension_payloads,
             debug_information: match dwarf_use {
                 DwarfUse::Deferred => microscope_core::DebugInformation::Incomplete {
                     reason: "unit DWARF deferred until collection ends".into(),
@@ -2301,6 +2337,7 @@ fn image_address_range(
     })
 }
 
+#[expect(clippy::too_many_arguments)]
 fn load_unwind_info(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
@@ -2309,6 +2346,7 @@ fn load_unwind_info(
     go: Option<crate::image::unwind::GoTableData>,
     most: u64,
     defer_large_undescribed: bool,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> std::result::Result<crate::image::unwind::Unwind, DwarfError> {
     let data_in = |object: &object::File<'_>, name| -> std::result::Result<Arc<[u8]>, DwarfError> {
         Ok(super::compressed::read_one(object.section_by_name(name), most)?.into())
@@ -2381,6 +2419,7 @@ fn load_unwind_info(
             debug_object,
             &unwind,
             defer_large_undescribed,
+            extensions,
             &mut functions,
         );
         unwind.proved_functions = functions;
@@ -2395,6 +2434,7 @@ fn proved_frames(
     debug_object: Option<&object::File<'_>>,
     unwind: &crate::image::unwind::Unwind,
     defer_large_undescribed: bool,
+    extensions: &[Arc<dyn crate::extension::ImageExtension>],
     functions: &mut Vec<AddressRange<ImageAddress>>,
 ) -> Vec<(AddressRange<ImageAddress>, u32)> {
     let mut builtins = super::v8::builtins(object);
@@ -2410,6 +2450,13 @@ fn proved_frames(
                 ))
             })
             .collect();
+    }
+    for ext in extensions {
+        for range in ext.unwind_builtins(object, debug_object) {
+            if let Some(code) = code_bytes(object, range.start.get(), range.end.get()) {
+                builtins.push((range.start.get(), code));
+            }
+        }
     }
 
     let described = |address: u64| {
@@ -5877,7 +5924,8 @@ fn first_distinct_source_statement(
     .map(|row| row.address)
 }
 
-pub(super) fn code_bytes<'data>(
+#[must_use]
+pub fn code_bytes<'data>(
     object: &'data object::File<'data>,
     start: u64,
     end: u64,
@@ -7311,6 +7359,7 @@ mod tests {
                 None,
                 LoadLimits::default().most_decompressed,
                 false,
+                &[],
             )
             .expect("CFI");
             let sections = UnwindSections::of(&unwind);

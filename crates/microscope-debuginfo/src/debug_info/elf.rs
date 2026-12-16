@@ -51,9 +51,10 @@ struct RawSymbol {
     versions: Vec<(Box<[u8]>, bool)>,
 }
 
-/// Fast SIMD pre-check across `.strtab` and `.dynstr` so `ReadCache`-backed
-/// ELF objects avoid hundreds of thousands of per-symbol `read_bytes_at_until`
-/// lookups when probing for a single runtime marker symbol.
+/// Fast SIMD pre-check across `.strtab` and `.dynstr` for a runtime marker symbol.
+///
+/// Avoids hundreds of thousands of per-symbol `read_bytes_at_until` lookups on
+/// `ReadCache`-backed ELF objects.
 pub fn strtab_might_contain<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     needle: &[u8],
@@ -73,6 +74,7 @@ pub fn strtab_might_contain<'data, R: object::ReadRef<'data>>(
     !saw_table
 }
 
+#[must_use]
 pub fn load_symbols(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
@@ -995,6 +997,7 @@ fn unusable(reason: &str) -> EmbeddedSymbolTable {
     }
 }
 
+#[must_use]
 pub fn has_thread_local_storage(object: &object::File<'_>) -> bool {
     fn any_tls<Elf: FileHeader>(file: &ElfFile<'_, Elf>) -> bool {
         let endian = file.endian();
@@ -1010,6 +1013,7 @@ pub fn has_thread_local_storage(object: &object::File<'_>) -> bool {
     }
 }
 
+#[must_use]
 pub fn load_sections(object: &object::File<'_>) -> Vec<SectionInfo> {
     let mut sections = object
         .sections()

@@ -1,26 +1,23 @@
 use super::calls::{CallSiteRecord, CallingFunctionRecord, SiteParameterRecord};
 use super::declarations::{NamedConstantRecord, VtableRecord};
+use super::extensions::ExtensionEntryRecord;
 use super::facts::{FactsRecord, FactsView, ThreadLocalRecord};
 use super::format::Header;
 use super::functions::{
     EntryRecord, FunctionRecord, FunctionView, GenericRecord, InstanceRecord, Member, RangeRecord,
     StartRecord,
 };
-use super::python::PythonRuntimeRecord;
-use super::v8::V8RuntimeRecord;
-
 use super::index::{Interval, NameEntry};
 use super::lines::{
     self, ControlBoundary, FileRecord, LineExtra, LineRange, LineRow, LineSequence, LineTables,
     RowAddress, StatementKey,
 };
-
 use super::locations::{
     BaseTypeRecord, EvaluationUnitRecord, ExpressionRecord, IndexedAddressRecord,
     LocationEntryRecord, LocationListRecord, ProcedureRecord,
 };
-
 use super::packages::{PackageRecord, PackageView, PackagedRecord};
+use super::python::PythonRuntimeRecord;
 use super::resumes::{HeldRecord, ResumePointRecord, ResumeRecord};
 use super::sample::{
     ENCODING, SAMPLE_PACKAGES, TARGET, read_everything, read_locations, reseal, sample,
@@ -28,6 +25,7 @@ use super::sample::{
     sample_packaged, sample_rows, sample_sections, sample_sources, sample_symbols,
     sample_thread_locals, sample_types, sample_unwind, seal,
 };
+use super::v8::V8RuntimeRecord;
 
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord, SymbolView};
 use super::type_facts::{ComplexPartRecord, DynamicLayoutRecord, TypeFactRecord};
@@ -621,6 +619,12 @@ fn the_schema_is_the_records_layout() {
         assert_eq!(schema::record(kind), "Interval");
     }
 
+    check!(
+        TableKind::ExtensionEntries,
+        ExtensionEntryRecord,
+        [tag, offset, length]
+    );
+
     let kinds = schema::SCHEMA
         .iter()
         .map(|table| table.kind)
@@ -629,7 +633,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0xe971_7e0d_9917_908b,
+        0x054f_d49e_f732_fe42,
         "the layout changed:\n{}",
         schema::schema_text()
     );

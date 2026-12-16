@@ -23,7 +23,7 @@ mod dispatch;
 #[cfg(target_os = "linux")]
 mod dwarf;
 #[cfg(target_os = "linux")]
-mod elf;
+pub mod elf;
 #[cfg(target_os = "linux")]
 pub mod elf_file;
 pub mod gdb_jit;
@@ -43,7 +43,9 @@ pub mod runtime_code;
 #[cfg(target_os = "linux")]
 mod separate;
 pub mod v8;
-mod x86_64;
+pub mod x86_64;
+
+pub use dwarf::code_bytes;
 
 #[doc(hidden)]
 pub fn fuzz_dwarf_load(data: &[u8]) {

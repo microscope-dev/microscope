@@ -172,6 +172,14 @@ impl fmt::Display for Key {
 impl Key {
     #[must_use]
     pub fn of(inputs: &[&[u8]]) -> Self {
+        Self::of_with_extensions(inputs, &[])
+    }
+
+    #[must_use]
+    pub fn of_with_extensions(
+        inputs: &[&[u8]],
+        extensions: &[Arc<dyn crate::extension::ImageExtension>],
+    ) -> Self {
         let mut digest = twox_hash::XxHash3_128::new();
         digest.write(b"microscope image\0");
         digest.write(include_bytes!(concat!(
@@ -181,6 +189,20 @@ impl Key {
 
         for revision in crate::image::revisions() {
             digest.write(&revision.to_le_bytes());
+        }
+
+        if !extensions.is_empty() {
+            let mut ext_digests: Vec<([u8; 8], u128)> = extensions
+                .iter()
+                .map(|ext| (ext.tag().as_bytes(), ext.schema_digest()))
+                .collect();
+            ext_digests.sort_unstable();
+            digest.write(b"extensions\0");
+            digest.write(&(ext_digests.len() as u64).to_le_bytes());
+            for (tag, schema) in ext_digests {
+                digest.write(&tag);
+                digest.write(&schema.to_le_bytes());
+            }
         }
 
         digest.write(&(inputs.len() as u64).to_le_bytes());

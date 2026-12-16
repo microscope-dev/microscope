@@ -68,7 +68,7 @@ fn probe_object<'data, R: object::ReadRef<'data>>(
     search: &super::super::DebugFileSearch,
 ) -> std::result::Result<HeaderProbe, DwarfError> {
     check_object(object)?;
-    let is_runtime = is_runtime_binary(object);
+    let is_runtime = is_runtime_binary(object, search.extensions());
     let endian = if object.is_little_endian() {
         RunTimeEndian::Little
     } else {

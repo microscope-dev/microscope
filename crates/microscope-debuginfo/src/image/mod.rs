@@ -8,6 +8,7 @@ pub mod backing;
 pub mod calls;
 pub mod container;
 pub mod declarations;
+pub mod extensions;
 pub mod facts;
 pub mod format;
 pub mod functions;

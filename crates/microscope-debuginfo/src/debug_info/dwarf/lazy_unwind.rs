@@ -349,6 +349,7 @@ mod tests {
             None,
             LoadLimits::default().most_decompressed,
             false,
+            &[],
         )
         .expect("eager unwind");
         assert!(

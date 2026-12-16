@@ -74,6 +74,8 @@ pub struct ModuleMetadata {
 
     pub embedded_views: Vec<u8>,
 
+    pub extensions: Vec<(crate::extension::ExtensionTag, Vec<u8>)>,
+
     pub thread_locals: BTreeMap<Arc<str>, std::result::Result<ThreadLocal, Arc<str>>>,
 }
 
@@ -341,6 +343,7 @@ fn seal_image(
 
             crate::image::python::add_to(&mut builder, &mut strings, metadata.python.as_ref())?;
             crate::image::v8::add_to(&mut builder, &mut strings, metadata.v8.as_ref())?;
+            crate::image::extensions::add_to(&mut builder, &metadata.extensions);
             Ok::<_, SealError>(())
         },
     );
@@ -1019,6 +1022,11 @@ impl ModuleImage {
     #[must_use]
     pub fn v8_runtime(&self) -> Option<crate::image::v8::V8Runtime> {
         crate::image::v8::runtime(&self.tables)
+    }
+
+    #[must_use]
+    pub fn extension(&self, tag: crate::extension::ExtensionTag) -> Option<&[u8]> {
+        crate::image::extensions::get(&self.tables, tag)
     }
 
     pub fn producers(&self) -> impl ExactSizeIterator<Item = &str> {

@@ -22,6 +22,7 @@ pub mod debug_info;
 pub mod disassembly;
 #[doc(hidden)]
 pub mod dump;
+pub mod extension;
 pub mod image;
 pub mod model {
     pub use microscope_core::model::*;
@@ -62,6 +63,7 @@ pub use disassembly::{
     InstructionToken, InstructionTokenKind, MAX_BACKWARD_DISTANCE, MAX_FUNCTION_INSTRUCTIONS,
     TargetBoundary,
 };
+pub use extension::{ExtensionTag, ImageAugment, ImageExtension, RuntimeProbe};
 pub use image::functions::{CodeInstance, Function};
 pub use image::symbols::Symbol;
 pub use model::{ModuleImage, ThreadLocal};

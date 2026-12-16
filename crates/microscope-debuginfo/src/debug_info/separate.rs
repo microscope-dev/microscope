@@ -27,6 +27,7 @@ pub struct DebugFileSearch {
     credentials: Option<Box<(String, String)>>,
     cache: Option<PathBuf>,
     timeout: Option<Duration>,
+    extensions: std::sync::Arc<[std::sync::Arc<dyn crate::extension::ImageExtension>]>,
 }
 
 pub struct DebugFile {
@@ -111,7 +112,22 @@ impl DebugFileSearch {
                 .clone()
                 .or_else(|| default_cache().filter(|_| machine)),
             timeout: Some(timeout),
+            extensions: std::sync::Arc::from([]),
         }
+    }
+
+    #[must_use]
+    pub fn with_extensions(
+        mut self,
+        extensions: impl Into<std::sync::Arc<[std::sync::Arc<dyn crate::extension::ImageExtension>]>>,
+    ) -> Self {
+        self.extensions = extensions.into();
+        self
+    }
+
+    #[must_use]
+    pub fn extensions(&self) -> &[std::sync::Arc<dyn crate::extension::ImageExtension>] {
+        &self.extensions
     }
 
     pub fn find<'data, R: object::ReadRef<'data>>(
@@ -739,6 +755,7 @@ mod tests {
             ))),
             cache: Some(tmp.join("cache")),
             timeout: Some(Duration::from_secs(5)),
+            extensions: std::sync::Arc::from([]),
         };
         let found = search
             .download(&[0xaa, 0xbb, 0xcc, 0xdd], |data| data == b"PAYLOAD")

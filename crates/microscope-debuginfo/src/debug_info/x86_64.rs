@@ -204,14 +204,16 @@ fn decode(decoder: &mut Decoder<'_>) -> Result<Instruction, PrologueAnalysisErro
     Ok(instruction)
 }
 
-pub(super) fn is_push_register(instruction: &Instruction, register: Register) -> bool {
+#[must_use]
+pub fn is_push_register(instruction: &Instruction, register: Register) -> bool {
     instruction.mnemonic() == Mnemonic::Push
         && instruction.op_count() == 1
         && instruction.op0_kind() == OpKind::Register
         && instruction.op0_register() == register
 }
 
-pub(super) fn is_register_move(
+#[must_use]
+pub fn is_register_move(
     instruction: &Instruction,
     destination: Register,
     source: Register,

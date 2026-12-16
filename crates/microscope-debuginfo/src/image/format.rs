@@ -266,10 +266,14 @@ pub enum TableKind {
     V8Runtime = 100,
 
     ProvedFunctions = 101,
+
+    ExtensionEntries = 102,
+
+    ExtensionBytes = 103,
 }
 
 impl TableKind {
-    pub const ALL: [Self; 101] = [
+    pub const ALL: [Self; 103] = [
         Self::Strings,
         Self::Files,
         Self::LineAddresses,
@@ -371,6 +375,8 @@ impl TableKind {
         Self::ProvedFrames,
         Self::V8Runtime,
         Self::ProvedFunctions,
+        Self::ExtensionEntries,
+        Self::ExtensionBytes,
     ];
 
     pub const COUNT: usize = Self::ALL.len();

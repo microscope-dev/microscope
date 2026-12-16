@@ -524,6 +524,7 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
                             None,
                             limits.most_decompressed,
                             true,
+                            &[],
                         )
                     })
                     .ok()
