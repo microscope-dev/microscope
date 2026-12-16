@@ -11,7 +11,12 @@ use microscope_runtimes::runtime_model::{RuntimeImage, RuntimeModel, Unbound};
 #[must_use]
 pub fn image_extensions() -> Arc<[Arc<dyn ImageExtension>]> {
     static EXTENSIONS: OnceLock<Arc<[Arc<dyn ImageExtension>]>> = OnceLock::new();
-    Arc::clone(EXTENSIONS.get_or_init(|| Arc::from([microscope_lang_python::image_extension()])))
+    Arc::clone(EXTENSIONS.get_or_init(|| {
+        Arc::from([
+            microscope_lang_python::image_extension(),
+            microscope_lang_node::image_extension(),
+        ])
+    }))
 }
 
 /// Ensures `search` carries the engine's default language [`ImageExtension`]s
@@ -41,5 +46,6 @@ pub fn detect_runtimes(
     microscope_runtimes::runtime_model::detect(image)
         .into_iter()
         .chain(microscope_lang_python::detect(image))
+        .chain(microscope_lang_node::detect(image))
         .collect()
 }

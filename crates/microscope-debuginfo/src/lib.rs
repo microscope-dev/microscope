@@ -1,4 +1,4 @@
-//! ELF/DWARF/V8/CPython debug information, module images, unwinding,
+//! ELF/DWARF debug information, module images, unwinding,
 //! disassembly, and the on-disk image cache.
 
 #![cfg_attr(

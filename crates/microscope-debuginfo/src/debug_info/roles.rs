@@ -263,17 +263,6 @@ pub fn symbol_role(name: &str) -> CodeRole {
         .map_or(CodeRole::Ordinary, |(_, role)| *role)
 }
 
-const V8_INTERPRETER: [&str; 2] = [
-    "Builtins_InterpreterEntryTrampoline",
-    "Builtins_InterpreterEntryTrampolineForProfiling",
-];
-
-pub fn v8_role(name: &str) -> Option<CodeRole> {
-    V8_INTERPRETER
-        .contains(&split_from(name))
-        .then_some(CodeRole::Interpreter)
-}
-
 pub fn go_role(name: &str, facts: Option<GoFunctionFacts>, generated: bool) -> CodeRole {
     let special = facts.and_then(|facts| facts.special);
     if name == "runtime.sigreturn__sigaction" {
@@ -379,21 +368,6 @@ mod tests {
     fn python_jit_executors_are_the_interpreters() {
         assert_eq!(symbol_role("_PyEval_EvalFrameDefault"), CodeRole::Ordinary);
         assert_eq!(symbol_role("py::jit:executor"), CodeRole::Interpreter);
-    }
-
-    #[test]
-    fn v8s_interpreter_entry_is_the_interpreters() {
-        assert_eq!(
-            v8_role("Builtins_InterpreterEntryTrampoline"),
-            Some(CodeRole::Interpreter)
-        );
-        assert_eq!(
-            v8_role("Builtins_InterpreterEntryTrampolineForProfiling"),
-            Some(CodeRole::Interpreter)
-        );
-        for name in ["Builtins_AddHandler", "Builtins_JSEntry", "main"] {
-            assert_eq!(v8_role(name), None, "{name}");
-        }
         assert_eq!(
             symbol_role("Builtins_InterpreterEntryTrampoline"),
             CodeRole::Ordinary

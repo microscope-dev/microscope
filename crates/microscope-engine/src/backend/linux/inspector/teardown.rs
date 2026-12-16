@@ -15,8 +15,8 @@ use crate::backend::linux::native::LinuxTraceOps;
 use crate::backend::linux::node_launch::Ownership;
 use crate::backend::linux::trap::TrapEvent;
 use crate::backend::linux::{ActiveExecution, ActiveKind, BreakpointOwner, Controller, Edit};
-use crate::runtime_model::inspector_protocol;
 use crate::{Error, ExecutionId, Result, ResumeScope, RuntimeId, VirtualAddress};
+use microscope_lang_node::inspector_protocol;
 
 #[derive(Debug)]
 pub(in crate::backend::linux) struct Cleanup {

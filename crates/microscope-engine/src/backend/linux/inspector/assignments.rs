@@ -14,9 +14,10 @@ use crate::eval::interp::Assigned;
 use crate::eval::number::{Float, FloatFormat};
 use crate::runtime_model::{
     BindingReach, InterpretedFailure, InterpretedFrameRef, InterpretedHandle, InterpretedKind,
-    InterpretedOperand, ReportedValue, inspector_protocol,
+    InterpretedOperand, ReportedValue,
 };
 use crate::{RuntimeId, StopReason, TextCompletion};
+use microscope_lang_node::inspector_protocol;
 
 const SET_VARIABLE: &str = "Debugger.setVariableValue";
 

@@ -9,8 +9,9 @@ use super::super::debug_thread_id;
 use super::super::native::{InspectionOps, LinuxTraceOps};
 use super::steps::{Stepping, pause_for_step};
 use super::{Inspector, Isolate, PauseRequest, protocol, send};
-use crate::runtime_model::{ReportedLocal, ReportedValue, inspector_protocol};
+use crate::runtime_model::{ReportedLocal, ReportedValue};
 use crate::{Error, Result, RuntimeId, StopReason, VirtualAddress};
+use microscope_lang_node::inspector_protocol;
 
 #[derive(Debug)]
 pub(super) struct Paused {

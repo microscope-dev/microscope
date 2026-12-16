@@ -151,7 +151,7 @@ pub(super) struct Interpreted {
     memory: HashMap<Pid, crate::runtime_model::StopMemory>,
     early: BTreeMap<Pid, (u64, Walked)>,
     early_python: BTreeMap<Pid, (LoadBias, Arc<microscope_lang_python::EarlyPythonNaming>)>,
-    early_v8: BTreeMap<Pid, (LoadBias, Arc<runtime_model::EarlyV8Naming>)>,
+    early_v8: BTreeMap<Pid, (LoadBias, Arc<microscope_lang_node::EarlyV8Naming>)>,
     fresh: Vec<Walked>,
     runtimes: HashMap<(std::path::PathBuf, u64), EarlyRuntime>,
 }
@@ -160,7 +160,7 @@ pub(super) struct Interpreted {
 enum EarlyRuntime {
     None,
     Python(Arc<microscope_lang_python::PythonEarlyRuntime>),
-    V8(Arc<crate::debug_info::V8EarlyRuntime>),
+    V8(Arc<microscope_lang_node::V8EarlyRuntime>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -194,7 +194,7 @@ impl NamedFrame {
 
 enum V8CodeOwner {
     Model(Arc<dyn RuntimeModel>),
-    Early(Arc<runtime_model::EarlyV8Naming>),
+    Early(Arc<microscope_lang_node::EarlyV8Naming>),
 }
 
 impl V8CodeOwner {
@@ -244,7 +244,7 @@ impl Interpreted {
             .or_insert_with_key(|(file, _)| {
                 microscope_lang_python::python_early_runtime(file).map_or_else(
                     || {
-                        crate::debug_info::v8_early_runtime(file)
+                        microscope_lang_node::v8_early_runtime(file)
                             .map_or(EarlyRuntime::None, |v8| EarlyRuntime::V8(Arc::new(v8)))
                     },
                     |python| EarlyRuntime::Python(Arc::new(python)),
@@ -275,7 +275,7 @@ impl Interpreted {
             }
             EarlyRuntime::V8(early) => {
                 let (v8, isolate, builtins) = early.as_ref();
-                if let Some(naming) = runtime_model::EarlyV8Naming::new(v8, *builtins) {
+                if let Some(naming) = microscope_lang_node::EarlyV8Naming::new(v8, *builtins) {
                     self.early_v8.insert(mmap.pid, (bias, Arc::new(naming)));
                 }
                 let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), Some(bias));
@@ -723,7 +723,7 @@ enum Owner {
 }
 
 fn bind_v8_layout(
-    v8_layout: &Result<crate::image::v8::V8Layout, Arc<str>>,
+    v8_layout: &Result<microscope_lang_node::V8Layout, Arc<str>>,
     isolate: Option<&Result<crate::ThreadLocal, Arc<str>>>,
     bias: Option<LoadBias>,
 ) -> (Result<sampler::RawV8Layout, String>, Option<Arc<str>>) {
@@ -754,7 +754,7 @@ fn bind_v8_layout(
 }
 
 fn v8_runtime(image: &Arc<dyn RuntimeImage + Send + Sync>, bias: Option<LoadBias>) -> Option<Kind> {
-    let v8 = image.v8()?;
+    let v8 = microscope_lang_node::runtime_from_runtime_image(image.as_ref())?;
     let model = crate::runtime_extensions::detect_runtimes(image)
         .into_iter()
         .flatten()
@@ -763,7 +763,7 @@ fn v8_runtime(image: &Arc<dyn RuntimeImage + Send + Sync>, bias: Option<LoadBias
                 .jit_code()
                 .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
         })?;
-    let isolate = image.thread_local(crate::image::v8::CURRENT_ISOLATE);
+    let isolate = image.thread_local(microscope_lang_node::CURRENT_ISOLATE);
     let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), bias);
     Some(Kind::V8 {
         model,

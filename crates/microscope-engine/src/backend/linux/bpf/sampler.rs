@@ -11,7 +11,7 @@ use aya::{Ebpf, EbpfLoader};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 use super::super::perf;
-use crate::image::v8::{Constant as V8Constant, Field as V8Field, V8Layout};
+use microscope_lang_node::{Constant as V8Constant, Field as V8Field, V8Layout};
 use microscope_lang_python::{Constant, Field, PythonLayout};
 
 static OBJECT: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/sampler.bpf.o"));

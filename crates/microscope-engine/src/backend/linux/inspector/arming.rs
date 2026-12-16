@@ -9,8 +9,9 @@ use super::{
     Inspector, Isolate, Placement, Sentinel, Site, SiteState, Status, functions, maps, protocol,
     send,
 };
-use crate::runtime_model::{Arming, ManagedArm, inspector_protocol};
+use crate::runtime_model::{Arming, ManagedArm};
 use crate::{ManagedPlace, RuntimeId};
+use microscope_lang_node::inspector_protocol;
 
 impl Inspector {
     pub(super) fn readiness(&self, number: u64) -> std::result::Result<(), Arc<str>> {

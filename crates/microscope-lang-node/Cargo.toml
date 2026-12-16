@@ -1,0 +1,37 @@
+[package]
+name = "microscope-lang-node"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "V8/Node.js ELF layout extraction, image extension, and runtime model for Microscope"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[features]
+self-probes = [
+    "microscope-core/self-probes",
+    "microscope-debuginfo/self-probes",
+    "microscope-runtimes/self-probes",
+]
+
+[lints]
+workspace = true
+
+[dependencies]
+iced-x86 = { version = "1.22", default-features = false, features = ["decoder", "gas", "instr_info", "intel", "std"] }
+microscope-core = { path = "../microscope-core" }
+microscope-debuginfo = { path = "../microscope-debuginfo" }
+microscope-primitives = { path = "../microscope-primitives" }
+microscope-runtimes = { path = "../microscope-runtimes" }
+object = { version = "0.39", default-features = false, features = ["read", "std"] }
+serde_json = "1.0"
+thiserror = "2.0"
+twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
+zerocopy = { version = "0.8", features = ["alloc", "derive"] }
+
+[dev-dependencies]
+memchr = "2.8"
+microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+regex = "1.13"

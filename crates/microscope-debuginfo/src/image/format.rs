@@ -11,7 +11,7 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// Semantic normalization revision; bump when indexer output changes for the
 /// same input binary even if table record layouts stay identical.
-pub const NORMALIZATION_REVISION: u32 = 25;
+pub const NORMALIZATION_REVISION: u32 = 26;
 
 pub const TABLE_ALIGNMENT: usize = 64;
 
@@ -261,17 +261,15 @@ pub enum TableKind {
 
     ProvedFrames = 98,
 
-    V8Runtime = 99,
+    ProvedFunctions = 99,
 
-    ProvedFunctions = 100,
+    ExtensionEntries = 100,
 
-    ExtensionEntries = 101,
-
-    ExtensionBytes = 102,
+    ExtensionBytes = 101,
 }
 
 impl TableKind {
-    pub const ALL: [Self; 102] = [
+    pub const ALL: [Self; 101] = [
         Self::Strings,
         Self::Files,
         Self::LineAddresses,
@@ -370,7 +368,6 @@ impl TableKind {
         Self::StubFrames,
         Self::RestoredFrames,
         Self::ProvedFrames,
-        Self::V8Runtime,
         Self::ProvedFunctions,
         Self::ExtensionEntries,
         Self::ExtensionBytes,

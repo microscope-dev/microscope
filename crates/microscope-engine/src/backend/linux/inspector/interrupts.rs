@@ -3,7 +3,7 @@ use super::super::cdp::{Connection, Session};
 use super::super::native::LinuxTraceOps;
 use super::{Isolate, PauseRequest, send};
 use crate::Result;
-use crate::runtime_model::inspector_protocol;
+use microscope_lang_node::inspector_protocol;
 
 pub(in crate::backend::linux) fn interrupt_javascript<P: LinuxTraceOps>(
     ctrl: &mut Controller<P>,

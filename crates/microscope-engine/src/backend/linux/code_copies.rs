@@ -256,7 +256,7 @@ pub(super) fn observe_code_copies_in<P: InspectionOps>(
     let runtime = tables
         .modules
         .values()
-        .any(|module| crate::debug_info::v8::is_v8(&module.image));
+        .any(|module| microscope_lang_node::is_v8(&module.image));
     let mut added = Vec::new();
     let codes = anonymous
         .iter()

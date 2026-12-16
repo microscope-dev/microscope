@@ -11,8 +11,8 @@ use super::super::native::{InspectionOps, LinuxTraceOps};
 use super::interrupts::ask_pause;
 use super::pauses::PauseKey;
 use super::{Isolate, send};
-use crate::runtime_model::inspector_protocol;
 use crate::{RuntimeId, StopReason};
+use microscope_lang_node::inspector_protocol;
 
 #[derive(Debug)]
 pub(super) struct Stepping {

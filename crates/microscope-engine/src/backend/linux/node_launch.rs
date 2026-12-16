@@ -13,8 +13,7 @@ use std::sync::Arc;
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, fstat};
 
-const PRELOAD: &str =
-    include_str!("../../../../microscope-runtimes/src/runtime_model/node/preload.js");
+const PRELOAD: &str = microscope_lang_node::PRELOAD_SCRIPT;
 
 const PREFIX: &str = ".microscope-node-";
 

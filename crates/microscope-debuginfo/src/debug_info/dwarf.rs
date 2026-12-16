@@ -1025,8 +1025,7 @@ pub(super) fn is_runtime_binary<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> bool {
-    super::v8::carries_runtime(object)
-        || super::gopclntab::may_have_table(object)
+    super::gopclntab::may_have_table(object)
         || extensions.iter().any(|ext| ext.is_runtime_binary(object))
 }
 
@@ -1920,17 +1919,7 @@ fn load_image(
         assign_go_symbol_roles(table, &mut symbols.symbols);
     }
 
-    if super::v8::carries_runtime(&object) {
-        let mut augment = crate::extension::ImageAugment {
-            functions: &mut function_metadata.functions,
-            symbols: &mut symbols.symbols,
-            thread_locals: &mut BTreeMap::new(),
-        };
-        augment.assign_roles(super::roles::v8_role);
-    }
-
     let mut thread_locals = super::elf::load_thread_locals(&object);
-    super::v8::add_thread_locals(&object, &mut thread_locals);
     let mut extension_payloads = Vec::new();
     for ext in extensions {
         let mut augment = crate::extension::ImageAugment {
@@ -1978,7 +1967,6 @@ fn load_image(
             sections: super::elf::load_sections(&object),
             thread_local_storage: super::elf::has_thread_local_storage(&object),
             thread_locals,
-            v8: super::v8::runtime(&object),
             extensions: extension_payloads,
             debug_information: match dwarf_use {
                 DwarfUse::Deferred => microscope_core::DebugInformation::Incomplete {
@@ -2421,20 +2409,7 @@ fn proved_frames(
     extensions: &[Arc<dyn crate::extension::ImageExtension>],
     functions: &mut Vec<AddressRange<ImageAddress>>,
 ) -> Vec<(AddressRange<ImageAddress>, u32)> {
-    let mut builtins = super::v8::builtins(object);
-    if builtins.is_empty()
-        && let Some(debug_object) = debug_object
-    {
-        builtins = super::v8::builtins(debug_object)
-            .into_iter()
-            .filter_map(|(address, code)| {
-                Some((
-                    address,
-                    code_bytes(object, address, address + code.len() as u64)?,
-                ))
-            })
-            .collect();
-    }
+    let mut builtins = Vec::new();
     for ext in extensions {
         for range in ext.unwind_builtins(object, debug_object) {
             if let Some(code) = code_bytes(object, range.start.get(), range.end.get()) {
@@ -2456,7 +2431,7 @@ fn proved_frames(
     let mut starts: std::collections::BTreeSet<u64> =
         builtins.iter().map(|(address, _)| *address).collect();
     if !builtins.is_empty() {
-        v8_frames(
+        runtime_proved_frames(
             object,
             debug_object,
             builtins,
@@ -2535,7 +2510,7 @@ fn clone_returns(
 }
 
 #[cfg(target_arch = "x86_64")]
-fn v8_frames(
+fn runtime_proved_frames(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
     builtins: Vec<(u64, &[u8])>,
@@ -6169,8 +6144,36 @@ mod tests {
     }
 
     #[test]
-    fn a_v8_function_sized_past_the_address_space_still_loads() {
+    fn a_runtime_function_sized_past_the_address_space_still_loads() {
         use object::write;
+
+        #[derive(Debug)]
+        struct BuiltinExt;
+
+        impl crate::extension::ImageExtension for BuiltinExt {
+            fn tag(&self) -> crate::extension::ExtensionTag {
+                crate::extension::ExtensionTag::new(*b"TESTEXT1")
+            }
+
+            fn schema_digest(&self) -> u128 {
+                1
+            }
+
+            fn is_runtime_binary(&self, _: &dyn crate::extension::RuntimeProbe) -> bool {
+                false
+            }
+
+            fn unwind_builtins(
+                &self,
+                _: &object::File<'_>,
+                _: Option<&object::File<'_>>,
+            ) -> Vec<AddressRange<ImageAddress>> {
+                vec![AddressRange {
+                    start: ImageAddress::new(0x10),
+                    end: ImageAddress::new(0x20),
+                }]
+            }
+        }
 
         let mut object = write::Object::new(
             object::BinaryFormat::Elf,
@@ -6180,8 +6183,7 @@ mod tests {
         let text = object.add_section(Vec::new(), b".text".to_vec(), object::SectionKind::Text);
         object.append_section_data(text, &[0xc3; 0x100], 16);
         for (name, value, size) in [
-            (b"v8_Default_embedded_blob_code_".as_slice(), 0, 0),
-            (b"Builtins_Abort", 0x10, 0x10),
+            (b"Builtins_Abort".as_slice(), 0x10, 0x10),
             (b"PushAllRegistersAndIterateStack", 0x40, u64::MAX - 0x20),
         ] {
             object.add_symbol(write::Symbol {
@@ -6196,11 +6198,13 @@ mod tests {
             });
         }
 
+        let ext: Arc<dyn crate::extension::ImageExtension> = Arc::new(BuiltinExt);
+        let search = super::super::DebugFileSearch::default().with_extensions(vec![ext]);
         load_debug_info(
-            Path::new("v8"),
+            Path::new("runtime"),
             &object.write().unwrap(),
             microscope_core::ModuleImageId::new(0),
-            &super::super::DebugFileSearch::default(),
+            &search,
             LoadLimits::default(),
             None,
         )

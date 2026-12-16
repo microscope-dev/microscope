@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use super::format::{self, TableKind};
-use super::{lines, v8};
+use super::lines;
 
 pub(super) type Field = (&'static str, usize, usize);
 
@@ -761,41 +761,6 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     intervals(TableKind::StubFrames),
     intervals(TableKind::RestoredFrames),
     intervals(TableKind::ProvedFrames),
-    TableSchema {
-        kind: TableKind::V8Runtime,
-        record: "V8RuntimeRecord",
-        size: V8_OFFSETS + 4 * v8::Field::COUNT + 8 * v8::Constant::COUNT,
-        fields: &[
-            ("major", 0, 4),
-            ("minor", 4, 4),
-            ("build", 8, 4),
-            ("patch", 12, 4),
-            ("flags", 16, 2),
-            ("reserved", 18, 2),
-            ("problem", 20, 4),
-            ("dispatch_kind", 24, 2),
-            ("dispatch_reserved", 26, 2),
-            ("dispatch_problem", 28, 4),
-            ("dispatch_address", 32, 8),
-            ("dispatch_offset", 40, 8),
-            ("blob_problem", 48, 4),
-            ("blob", 52, 32),
-            ("node_problem", 84, 4),
-            ("node", 88, 12),
-            ("inspector_problem", 100, 4),
-            ("inspector", 104, 160),
-            ("tasks_problem", 264, 4),
-            ("tasks", 268, 8 * v8::NodeTasks::WORDS),
-            ("entry_stack_problem", V8_ENTRY_STACK, 4),
-            ("entry_stack", V8_ENTRY_STACK + 4, 8),
-            ("offsets", V8_OFFSETS, 4 * v8::Field::COUNT),
-            (
-                "constants",
-                V8_OFFSETS + 4 * v8::Field::COUNT,
-                8 * v8::Constant::COUNT,
-            ),
-        ],
-    },
     intervals(TableKind::ProvedFunctions),
     TableSchema {
         kind: TableKind::ExtensionEntries,
@@ -805,10 +770,6 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     },
     bytes(TableKind::ExtensionBytes),
 ];
-
-const V8_ENTRY_STACK: usize = 268 + 8 * v8::NodeTasks::WORDS;
-
-const V8_OFFSETS: usize = V8_ENTRY_STACK + 12;
 
 const fn keyed(kind: TableKind) -> TableSchema {
     TableSchema {

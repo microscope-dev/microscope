@@ -479,7 +479,7 @@ impl Processor {
         let entry = image_of_mut(&mut self.modules.images, image);
         entry.v8 = info
             .as_ref()
-            .is_some_and(|info| crate::debug_info::v8::is_v8(&info.image));
+            .is_some_and(|info| microscope_lang_node::is_v8(&info.image));
         entry.info = info;
         entry.deferred = deferred.then_some(DeferredImage {
             digest,
@@ -763,7 +763,7 @@ impl Processor {
         self.modules.images.push(Image {
             v8: info
                 .as_ref()
-                .is_some_and(|info| crate::debug_info::v8::is_v8(&info.image)),
+                .is_some_and(|info| microscope_lang_node::is_v8(&info.image)),
             info,
             id,
             module,

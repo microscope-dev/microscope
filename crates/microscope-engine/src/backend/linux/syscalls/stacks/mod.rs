@@ -273,7 +273,7 @@ impl Stacks {
                     .image
                     .info
                     .as_ref()
-                    .is_some_and(|info| crate::debug_info::v8::is_v8(&info.image))
+                    .is_some_and(|info| microscope_lang_node::is_v8(&info.image))
             })
     }
 
@@ -475,7 +475,8 @@ impl Stacks {
                     let info = mapped.image.info.as_ref()?;
                     let image: Arc<dyn RuntimeImage + Send + Sync> = Arc::clone(&info.image) as _;
                     if microscope_lang_python::runtime_from_runtime_image(image.as_ref()).is_none()
-                        && image.v8().is_none()
+                        && microscope_lang_node::runtime_from_runtime_image(image.as_ref())
+                            .is_none()
                     {
                         return None;
                     }
@@ -675,7 +676,7 @@ impl Stacks {
             if mapped.loaded.window.is_some() {
                 return None;
             }
-            mapped.image.info.as_ref()?.image.v8_runtime()
+            microscope_lang_node::runtime_from_image(&mapped.image.info.as_ref()?.image)
         })?;
         Some(match runtime.layout {
             Ok(layout) => sampler::v8_layout(&layout)
@@ -1156,7 +1157,7 @@ impl Stacks {
                 .image
                 .info
                 .as_ref()
-                .is_some_and(|info| crate::debug_info::v8::is_v8(&info.image))
+                .is_some_and(|info| microscope_lang_node::is_v8(&info.image))
         });
         if !v8 || (anonymous.is_empty() && unplaced.is_empty()) {
             return;

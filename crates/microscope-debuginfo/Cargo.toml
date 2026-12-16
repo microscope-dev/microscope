@@ -3,7 +3,7 @@ name = "microscope-debuginfo"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "ELF/DWARF/V8/CPython debug information, module images, unwinding, disassembly, and on-disk image cache"
+description = "ELF/DWARF debug information, module images, unwinding, disassembly, and on-disk image cache"
 repository = "https://github.com/microscope-dev/microscope"
 publish = false
 

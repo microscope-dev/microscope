@@ -9,8 +9,9 @@ use super::super::cdp::{CdpError, Connection, RequestId, Session};
 use super::super::native::LinuxTraceOps;
 use super::{Isolate, Placement, SiteState, send};
 use crate::debug_info::js_source_map::{Column, Line, Position};
-use crate::runtime_model::{ManagedArm, inspector_protocol};
+use crate::runtime_model::ManagedArm;
 use crate::{ManagedPlace, Result, RuntimeId};
+use microscope_lang_node::inspector_protocol;
 
 #[derive(Debug, Default)]
 pub(super) struct Search {

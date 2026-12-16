@@ -35,7 +35,6 @@ mod roles;
 pub mod runtime_code;
 #[cfg(target_os = "linux")]
 mod separate;
-pub mod v8;
 pub mod x86_64;
 
 pub use dwarf::code_bytes;
@@ -609,18 +608,6 @@ pub fn load_profile_module_file(
     search: &DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
     dwarf::load_profile_file(path, file, len, digest, id, search)
-}
-
-pub type V8EarlyRuntime = (
-    crate::image::v8::V8Runtime,
-    Option<std::result::Result<crate::ThreadLocal, std::sync::Arc<str>>>,
-    Option<microscope_core::AddressRange<microscope_core::ImageAddress>>,
-);
-
-#[must_use]
-pub fn v8_early_runtime(path: &Path) -> Option<V8EarlyRuntime> {
-    let file = elf_file::SymbolReader::new(std::fs::File::open(path).ok()?);
-    v8::early_runtime(&object::File::parse(&file).ok()?)
 }
 
 pub fn load_transient_bytes(

@@ -2179,6 +2179,8 @@ dependencies = [
  "microscope-debuginfo",
  "microscope-eval",
  "microscope-infra",
+ "microscope-lang-node",
+ "microscope-lang-python",
  "microscope-primitives",
  "microscope-probes",
  "microscope-runtimes",
@@ -2235,6 +2237,37 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "microscope-lang-node"
+version = "0.1.0"
+dependencies = [
+ "iced-x86",
+ "microscope-core",
+ "microscope-debuginfo",
+ "microscope-primitives",
+ "microscope-runtimes",
+ "object",
+ "serde_json",
+ "thiserror",
+ "twox-hash",
+ "zerocopy",
+]
+
+[[package]]
+name = "microscope-lang-python"
+version = "0.1.0"
+dependencies = [
+ "microscope-core",
+ "microscope-debuginfo",
+ "microscope-primitives",
+ "microscope-runtimes",
+ "object",
+ "serde_json",
+ "thiserror",
+ "twox-hash",
+ "zerocopy",
 ]
 
 [[package]]

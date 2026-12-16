@@ -28,8 +28,8 @@ use super::node_launch::Ownership;
 use super::trap::TrapEvent;
 use super::{BreakpointOwner, Controller};
 use crate::runtime_model::ManagedArm;
-use crate::runtime_model::inspector_protocol;
 use crate::{Error, Result, RuntimeId, VirtualAddress};
+use microscope_lang_node::inspector_protocol;
 
 pub(super) use protocol::{is_script_frame, loopback_listeners};
 

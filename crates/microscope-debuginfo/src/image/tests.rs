@@ -24,7 +24,6 @@ use super::sample::{
     sample_packaged, sample_rows, sample_sections, sample_sources, sample_symbols,
     sample_thread_locals, sample_types, sample_unwind, seal,
 };
-use super::v8::V8RuntimeRecord;
 
 use super::symbols::{GotRecord, SectionRecord, SymbolRecord, SymbolView};
 use super::type_facts::{ComplexPartRecord, DynamicLayoutRecord, TypeFactRecord};
@@ -223,36 +222,6 @@ fn the_schema_is_the_records_layout() {
         [name, value, reason, place]
     );
     check!(TableKind::Packages, PackageRecord, [path, name]);
-    check!(
-        TableKind::V8Runtime,
-        V8RuntimeRecord,
-        [
-            major,
-            minor,
-            build,
-            patch,
-            flags,
-            reserved,
-            problem,
-            dispatch_kind,
-            dispatch_reserved,
-            dispatch_problem,
-            dispatch_address,
-            dispatch_offset,
-            blob_problem,
-            blob,
-            node_problem,
-            node,
-            inspector_problem,
-            inspector,
-            tasks_problem,
-            tasks,
-            entry_stack_problem,
-            entry_stack,
-            offsets,
-            constants
-        ]
-    );
     check!(
         TableKind::Types,
         TypeRecord,
@@ -618,7 +587,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0x71db_0423_e5b3_9f73,
+        0xe8d7_0cf1_7120_5cd4,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -2535,212 +2504,4 @@ fn a_type_table_finds_the_coroutines_the_graph_holds() {
             "{id:?}"
         );
     }
-}
-
-fn sealed_v8(runtime: Option<&super::v8::V8Runtime>) -> Option<super::v8::V8Runtime> {
-    let mut builder = Builder::new(TARGET);
-    let mut strings = StringsBuilder::default();
-    super::v8::add_to(&mut builder, &mut strings, runtime).unwrap();
-    builder.bytes(TableKind::Strings, strings.into_bytes());
-    super::v8::runtime(&builder.seal(Limits::default()).unwrap())
-}
-
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one round trip for each part of a runtime"
-)]
-fn a_v8_runtime_reads_back_with_its_layout_or_its_problem() {
-    use super::v8::{
-        self, Constant, DYNAMIC_SYMBOLS, DispatchTable, EmbeddedBlob, Field, NodeRelease, V8Layout,
-        V8Runtime, V8Version,
-    };
-    use microscope_core::ImageAddress;
-
-    let mut layout = V8Layout::default();
-    layout.set_field(Field::JSFunctionSharedFunctionInfo, 32);
-    layout.set_field(Field::ScriptSource, 0x1_0000_0000);
-    layout.set_constant(Constant::OffFpFunction, -16);
-    layout.set_constant(Constant::ScriptType, 166);
-    let runtime = V8Runtime {
-        version: V8Version {
-            major: 14,
-            minor: 6,
-            build: 202,
-            patch: 33,
-        },
-        flags: DYNAMIC_SYMBOLS,
-        layout: Ok(layout),
-        dispatch_table: Ok(Some(DispatchTable::Group {
-            group: ImageAddress::new(0x6bb_c928),
-            offset: 0x3270,
-        })),
-        embedded_blob: Ok(EmbeddedBlob {
-            code: ImageAddress::new(0x10),
-            code_size: ImageAddress::new(0x18),
-            data: ImageAddress::new(0x20),
-            data_size: ImageAddress::new(0x28),
-        }),
-        node: Ok(NodeRelease {
-            major: 26,
-            minor: 12,
-            patch: 1,
-        }),
-        inspector: Err("the fixture has no native inspector".into()),
-        tasks: Err("the fixture has no Node tasks".into()),
-        entry_stack: Ok(0xffe0),
-    };
-    let read = sealed_v8(Some(&runtime)).unwrap();
-    assert_eq!(read, runtime);
-    assert_eq!(read.version.to_string(), "14.6.202.33");
-    let layout = read.layout.unwrap();
-    assert_eq!(layout.field(Field::JSFunctionSharedFunctionInfo), Some(32));
-    assert_eq!(layout.field(Field::ScriptSource), None, "past a u32");
-    assert_eq!(layout.field(Field::JSFunctionCode), None);
-    assert_eq!(layout.constant(Constant::OffFpFunction), Some(-16));
-    assert_eq!(layout.constant(Constant::ScriptType), Some(166));
-    assert_eq!(layout.constant(Constant::FrameTurbofan), None);
-
-    let refused = V8Runtime {
-        layout: Err("V8 12.3 has no layout in this build of microscope".into()),
-        dispatch_table: Err("names no js_dispatch_table_address".into()),
-        embedded_blob: Err("names no GetEmbeddedCodeRange".into()),
-        node: Err("names no napi_get_node_version".into()),
-        inspector: Err("names no native inspector registry".into()),
-        tasks: Err("names no GetCurrentContext".into()),
-        entry_stack: Err("names no v8::Isolate::IsInUse".into()),
-        ..runtime
-    };
-    assert_eq!(sealed_v8(Some(&refused)), Some(refused));
-    for dispatch_table in [Ok(None), Ok(Some(DispatchTable::Isolate { offset: 0x268 }))] {
-        let other = V8Runtime {
-            dispatch_table,
-            ..runtime.clone()
-        };
-        assert_eq!(sealed_v8(Some(&other)), Some(other));
-    }
-    for close in [
-        None,
-        Some((ImageAddress::new(0x100), ImageAddress::new(0x200))),
-    ] {
-        let other = V8Runtime {
-            inspector: Ok(v8::NodeInspector {
-                registry: ImageAddress::new(0x300),
-                signal_handler: ImageAddress::new(0x400),
-                vector: true,
-                io: 24,
-                host_port: 32,
-                host: 40,
-                port: 72,
-                id: 184,
-                close,
-                startup: Some(v8::InspectorStartup {
-                    before_wait: ImageAddress::new(0x500),
-                    after_wait: ImageAddress::new(0x505),
-                    check: ImageAddress::new(0x600),
-                    async_offset: 192,
-                }),
-                targets: v8::InspectorTargets {
-                    entry: ImageAddress::new(0x700),
-                    source: 160,
-                    hidden: [0x800, 0x900, 0xa00].map(ImageAddress::new),
-                    upgrade: ImageAddress::new(0xb00),
-                },
-            }),
-            ..runtime.clone()
-        };
-        assert_eq!(sealed_v8(Some(&other)), Some(other));
-    }
-    for pool in [
-        None,
-        Some(v8::UvPool {
-            threads: ImageAddress::new(0xc00),
-            nthreads: ImageAddress::new(0xc08),
-            idle_threads: ImageAddress::new(0xc10),
-            cond: ImageAddress::new(0xc18),
-            mutex: ImageAddress::new(0xc20),
-        }),
-    ] {
-        let other = V8Runtime {
-            tasks: Ok(v8::NodeTasks {
-                current_context: 0x158,
-                environment_slot: 0x10f,
-                tag_slot: 0x147,
-                context_tag: ImageAddress::new(0xd00),
-                principal_realm: 0xbc8,
-                timers_callback: 0x288,
-                provider_type: 0x30,
-                provider_names: ImageAddress::new(0xe00),
-                async_id: 0x38,
-                object_wrapper: 0x28,
-                nodedbg: std::array::from_fn(|at| ImageAddress::new(0xf00 + 8 * at as u64)),
-                pool,
-            }),
-            ..runtime.clone()
-        };
-        assert_eq!(sealed_v8(Some(&other)), Some(other));
-    }
-    assert_eq!(sealed_v8(None), None);
-}
-
-#[test]
-fn validation_rejects_a_v8_runtime_that_names_nothing() {
-    let record = |problem: u32| V8RuntimeRecord {
-        major: 14.into(),
-        minor: 6.into(),
-        build: 0.into(),
-        patch: 0.into(),
-        flags: 0.into(),
-        reserved: 0.into(),
-        problem: problem.into(),
-        dispatch_kind: 0.into(),
-        dispatch_reserved: 0.into(),
-        dispatch_problem: u32::MAX.into(),
-        dispatch_address: 0.into(),
-        dispatch_offset: 0.into(),
-        blob_problem: u32::MAX.into(),
-        blob: [0.into(); 4],
-        node_problem: u32::MAX.into(),
-        node: [0.into(); 3],
-        inspector_problem: u32::MAX.into(),
-        inspector: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 160, 2, 3, 4, 5].map(Into::into),
-        tasks_problem: u32::MAX.into(),
-        tasks: [0.into(); super::v8::NodeTasks::WORDS],
-        entry_stack_problem: u32::MAX.into(),
-        entry_stack: 0.into(),
-        offsets: [u32::MAX.into(); super::v8::Field::COUNT],
-        constants: [i64::MIN.into(); super::v8::Constant::COUNT],
-    };
-
-    let refusal = |records: Vec<V8RuntimeRecord>| {
-        let mut builder = Builder::new(TARGET);
-        builder.owned_table(records);
-        builder.seal(Limits::default()).unwrap_err().to_string()
-    };
-
-    assert!(refusal(vec![record(7)]).contains("is no string"));
-    assert!(refusal(vec![record(u32::MAX); 2]).contains("2 V8 runtimes"));
-    let mut flagged = record(u32::MAX);
-    flagged.flags = 2.into();
-    assert!(refusal(vec![flagged]).contains("flags it does not define"));
-    let mut bad_inspector = record(u32::MAX);
-    bad_inspector.inspector[8] = 8.into();
-    assert!(refusal(vec![bad_inspector]).contains("invalid Node inspector layout"));
-    let mut bad_kind = record(u32::MAX);
-    bad_kind.dispatch_kind = 3.into();
-    assert!(refusal(vec![bad_kind]).contains("dispatch table of kind 3"));
-
-    let mut strings = StringsBuilder::default();
-    let problem = strings.push("no accessor").unwrap().0;
-    let mut both = record(u32::MAX);
-    both.blob = [8.into(); 4];
-    both.blob_problem = problem.into();
-    let mut builder = Builder::new(TARGET);
-    builder.owned_table(vec![both]);
-    builder.bytes(TableKind::Strings, strings.into_bytes());
-    let refused = builder.seal(Limits::default()).unwrap_err().to_string();
-    assert!(
-        refused.contains("places its embedded blob and says it cannot"),
-        "{refused}"
-    );
 }

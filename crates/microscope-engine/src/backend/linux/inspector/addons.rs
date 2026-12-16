@@ -9,8 +9,9 @@ use super::super::Controller;
 use super::super::cdp::Session;
 use super::super::native::LinuxTraceOps;
 use super::steps::Stepping;
-use crate::runtime_model::{RuntimeStep, inspector_protocol};
+use crate::runtime_model::RuntimeStep;
 use crate::{Result, RuntimeId, StepKind, VirtualAddress};
+use microscope_lang_node::inspector_protocol;
 
 #[derive(Debug, Clone)]
 pub(super) struct Through {

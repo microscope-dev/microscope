@@ -15,8 +15,8 @@ use super::super::tests::{
 use super::InspectorMessage;
 use crate::backend::ControllerMessage;
 use crate::protocol::{BreakpointSpec, DebuggerEvent, StopReason};
-use crate::runtime_model::inspector_protocol as cdp;
 use crate::{Breakpoint, ImageAddress, RuntimeId};
+use microscope_lang_node::inspector_protocol as cdp;
 
 const DEADLINE: Duration = Duration::from_secs(5);
 

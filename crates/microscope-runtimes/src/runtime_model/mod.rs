@@ -22,11 +22,7 @@ pub use types::*;
 
 pub mod futures;
 mod go;
-mod node;
 pub use go::{GoStackLayout, go_stack_layout};
-pub use node::EarlyV8Naming;
-pub use node::SCRIPT_EXTENSIONS as JAVASCRIPT_EXTENSIONS;
-pub use node::inspector as inspector_protocol;
 mod records;
 pub mod rust;
 
@@ -176,10 +172,6 @@ pub trait RuntimeImage: std::fmt::Debug {
 
     fn coroutine_body(&self, ty: TypeReference) -> Option<ImageAddress> {
         let _ = ty;
-        None
-    }
-
-    fn v8(&self) -> Option<microscope_debuginfo::image::v8::V8Runtime> {
         None
     }
 
@@ -484,7 +476,9 @@ impl StopMemory {
     }
 }
 
-pub const TASK_NOUNS: [(&str, &str); 3] = [go::TASK_NOUN, self::tokio::TASK_NOUN, node::TASK_NOUN];
+pub const NODE_TASK_NOUN: (&str, &str) = ("handle", "handles");
+
+pub const TASK_NOUNS: [(&str, &str); 3] = [go::TASK_NOUN, self::tokio::TASK_NOUN, NODE_TASK_NOUN];
 
 pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
     ExceptionFilter {
@@ -506,6 +500,27 @@ pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
     },
 ];
 
+pub const NODE_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
+    ExceptionFilter {
+        id: "javascript-thrown",
+        language: "JavaScript",
+        kind: microscope_core::LanguageExceptionKind::Raised,
+        label: "JavaScript: thrown",
+        description: "Stop wherever JavaScript throws an exception or rejects a promise, whether \
+                      or not the program then catches it",
+        default: false,
+    },
+    ExceptionFilter {
+        id: "javascript-uncaught",
+        language: "JavaScript",
+        kind: microscope_core::LanguageExceptionKind::Unhandled,
+        label: "JavaScript: uncaught",
+        description: "Stop where JavaScript throws an exception or rejects a promise that nothing \
+                      catches, before Node reports it",
+        default: false,
+    },
+];
+
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 8] = [
     go::EXCEPTION_FILTERS[0],
     go::EXCEPTION_FILTERS[1],
@@ -513,8 +528,8 @@ pub const EXCEPTION_FILTERS: [ExceptionFilter; 8] = [
     rust::EXCEPTION_FILTERS[0],
     PYTHON_EXCEPTION_FILTERS[0],
     PYTHON_EXCEPTION_FILTERS[1],
-    node::EXCEPTION_FILTERS[0],
-    node::EXCEPTION_FILTERS[1],
+    NODE_EXCEPTION_FILTERS[0],
+    NODE_EXCEPTION_FILTERS[1],
 ];
 
 pub fn detect(
@@ -524,17 +539,12 @@ pub fn detect(
         .into_iter()
         .chain(rust::detect(image).map(Ok))
         .chain(self::tokio::detect(image))
-        .chain(node::detect(image))
         .collect()
 }
 
 impl RuntimeImage for ModuleImage {
     fn producers(&self) -> Vec<&str> {
         Self::producers(self).collect()
-    }
-
-    fn v8(&self) -> Option<microscope_debuginfo::image::v8::V8Runtime> {
-        self.v8_runtime()
     }
 
     fn extension(&self, tag: microscope_debuginfo::ExtensionTag) -> Option<&[u8]> {

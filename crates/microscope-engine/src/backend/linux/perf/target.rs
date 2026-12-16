@@ -1231,7 +1231,7 @@ pub fn code_keepers(
 
     let image: std::sync::Arc<dyn RuntimeImage + Send + Sync> =
         std::sync::Arc::clone(&info.image) as _;
-    if image.v8().is_none() {
+    if microscope_lang_node::runtime_from_runtime_image(image.as_ref()).is_none() {
         return Vec::new();
     }
     crate::runtime_extensions::detect_runtimes(&image)
