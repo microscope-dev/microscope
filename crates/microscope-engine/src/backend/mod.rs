@@ -303,6 +303,8 @@ impl ControllerMessage {
                 | Self::Request(
                     Request::Continue { .. }
                         | Request::Step { .. }
+                        | Request::Advance { .. }
+                        | Request::Jump { .. }
                         | Request::Pause { .. }
                         | Request::Kill { .. }
                         | Request::Terminate { .. }
@@ -333,6 +335,9 @@ impl ControllerMessage {
                     | Request::Disassemble { .. }
                     | Request::DescribeAddress { .. }
                     | Request::StoppedLocation { .. }
+                    | Request::Tasks { .. }
+                    | Request::StepTargets { .. }
+                    | Request::ResolveWatchTarget { .. }
             )
         )
     }
@@ -490,5 +495,75 @@ mod tests {
         head.extend(std::iter::repeat_n(b'a', 400));
         let interpreter = interpreter_of(&head).expect("an interpreter");
         assert_eq!(interpreter.as_os_str().len(), 254);
+    }
+
+    #[test]
+    fn advance_jump_preempt_and_stop_reads_are_classified() {
+        let stop = crate::protocol::StopId::new(1);
+        let process_id = crate::ProcessId::new(1);
+        let context = crate::ExecutionContext::Thread(crate::ThreadId::new(1));
+        let frame = crate::StackFrameId::new(1);
+        let spec = crate::BreakpointSpec::Address(crate::VirtualAddress::new(0x1000));
+
+        let (reply, _) = tokio::sync::oneshot::channel();
+        assert!(
+            ControllerMessage::Request(Request::Advance {
+                process_id,
+                stop_id: stop,
+                context,
+                frame,
+                spec: spec.clone(),
+                scope: crate::protocol::ResumeScope::Process(process_id),
+                exception: crate::ExceptionDisposition::Pass,
+                reply,
+            })
+            .preempts_inspection()
+        );
+
+        let (reply, _) = tokio::sync::oneshot::channel();
+        assert!(
+            ControllerMessage::Request(Request::Jump {
+                process_id,
+                stop_id: stop,
+                context,
+                spec,
+                reply,
+            })
+            .preempts_inspection()
+        );
+
+        let (reply, _) = tokio::sync::oneshot::channel();
+        assert!(
+            ControllerMessage::Request(Request::Tasks {
+                stop_id: stop,
+                from: None,
+                limit: 16,
+                program_only: false,
+                reply,
+            })
+            .reads_one_stop()
+        );
+
+        let (reply, _) = tokio::sync::oneshot::channel();
+        assert!(
+            ControllerMessage::Request(Request::StepTargets {
+                stop_id: stop,
+                context,
+                reply,
+            })
+            .reads_one_stop()
+        );
+
+        let (reply, _) = tokio::sync::oneshot::channel();
+        assert!(
+            ControllerMessage::Request(Request::ResolveWatchTarget {
+                stop_id: stop,
+                context,
+                frame,
+                expression: crate::Expression::parse("x").expect("expr"),
+                reply,
+            })
+            .reads_one_stop()
+        );
     }
 }

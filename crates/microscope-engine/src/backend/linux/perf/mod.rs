@@ -2806,8 +2806,24 @@ pub struct Mapped {
     pub path: Vec<u8>,
 }
 
+fn read_maps_bytes_in(proc_pid: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let maps = std::fs::read(proc_pid.join("maps"))?;
+    if !maps.is_empty() {
+        return Ok(maps);
+    }
+
+    let Ok(threads) = std::fs::read_dir(proc_pid.join("task")) else {
+        return Ok(maps);
+    };
+
+    Ok(threads
+        .filter_map(|thread| std::fs::read(thread.ok()?.path().join("maps")).ok())
+        .find(|maps| !maps.is_empty())
+        .unwrap_or(maps))
+}
+
 pub fn mappings(pid: u32) -> std::io::Result<Vec<Mapped>> {
-    let maps = std::fs::read(format!("/proc/{pid}/maps"))?;
+    let maps = read_maps_bytes_in(std::path::Path::new(&format!("/proc/{pid}")))?;
     let mut mappings = Vec::new();
 
     for line in maps.split(|byte| *byte == b'\n') {
@@ -3706,5 +3722,21 @@ mod tests {
 
         assert_eq!(compute_intel_backend_l2(60.0, None, 1000), (None, None));
         assert_eq!(compute_intel_backend_l2(60.0, Some(10), 0), (None, None));
+    }
+
+    #[test]
+    fn read_maps_bytes_falls_back_to_task_maps_when_leader_is_empty() {
+        let root =
+            std::env::temp_dir().join(format!("microscope-perf-maps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let task_dir = root.join("task").join("1001");
+        std::fs::create_dir_all(&task_dir).expect("create task dir");
+        std::fs::write(root.join("maps"), b"").expect("write empty leader maps");
+        let fallback = b"1000-2000 r-xp 00000000 00:01 7 /opt/bin/app\n";
+        std::fs::write(task_dir.join("maps"), fallback).expect("write task maps");
+
+        let bytes = read_maps_bytes_in(&root).expect("read fallback maps");
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(bytes, fallback);
     }
 }
