@@ -3498,25 +3498,6 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
             }])
         })
     }
-
-    fn arm(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        arming: &crate::runtime_model::Arming<'_>,
-    ) -> std::result::Result<Vec<crate::runtime_model::RuntimeWrite>, Arc<str>> {
-        if arming
-            .step
-            .is_some_and(|step| step.kind == StepKind::Instruction)
-        {
-            return Err("the script steps by line".into());
-        }
-
-        Ok(vec![crate::runtime_model::RuntimeWrite {
-            address: VirtualAddress::new(0x7000),
-            expected: vec![0],
-            bytes: vec![u8::try_from(arming.breakpoints.len()).expect("few arms")],
-        }])
-    }
 }
 
 pub(super) struct FlatUnwindInfo;

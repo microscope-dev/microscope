@@ -35,8 +35,6 @@ thiserror = "2.0"
 tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1.1"
 tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "server", "transport", "zstd"] }
-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
-twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 zstd = "0.14"
 

@@ -2,7 +2,7 @@
 //!
 //! Each debugged process is driven by a `Controller<P>` hosted on the single OS tracer
 //! thread (`tracer.rs`). Parameterizing over `InspectionOps` and `LinuxTraceOps` lets the
-//! same controller logic run against live `ptrace`, deterministic simulation (`sim_edge`),
+//! same controller logic run against live `ptrace`, deterministic `FakeTrace` tests,
 //! and post-mortem core dumps.
 
 use std::cell::RefCell;
@@ -63,7 +63,6 @@ pub mod bpf;
 mod breakpoints;
 mod callers;
 mod catchpoints;
-#[allow(dead_code, reason = "until the Node controller drives the inspector")]
 mod cdp;
 mod classify;
 mod code_copies;

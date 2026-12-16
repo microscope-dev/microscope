@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The parts of a dump, each printed under its own heading.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Section {
     Image,
     Symbols,

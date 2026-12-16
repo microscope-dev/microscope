@@ -50,6 +50,7 @@ pub mod agent_hooks {
             crate::backend::perf::descendants(pid)
         }
     }
+    pub use crate::backend::linux::bpf::lifecycle::{LifecycleBpf, LifecycleEvent, LifecycleKind};
     pub use crate::debug_info::DebugFileSearch;
     pub use crate::model::Pid;
     pub const SMALLEST_BPF_RING: usize =
@@ -572,24 +573,6 @@ impl Drop for Debugger {
 }
 
 impl DebuggerHandle {
-    #[doc(hidden)]
-    #[must_use]
-    pub fn for_sim(
-        launched: Arc<PathBuf>,
-        program: watch::Receiver<Arc<ModuleImage>>,
-        requests: mpsc::Sender<ControllerMessage>,
-        events: broadcast::Sender<DebuggerEvent>,
-    ) -> Self {
-        Self {
-            program,
-            launched,
-            core_dump: None,
-            source_paths: Arc::default(),
-            requests,
-            events,
-        }
-    }
-
     #[must_use]
     pub fn with_source_paths(mut self, source_paths: SourcePathMap) -> Self {
         self.source_paths = Arc::new(source_paths);

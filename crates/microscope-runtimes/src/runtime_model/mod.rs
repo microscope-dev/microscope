@@ -892,15 +892,6 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
         None
     }
 
-    fn arm(
-        &self,
-        stop: &dyn RuntimeStop,
-        arming: &Arming<'_>,
-    ) -> Result<Vec<RuntimeWrite>, Arc<str>> {
-        let _ = (stop, arming);
-        Err("the runtime reports nothing of its own".into())
-    }
-
     fn stack_mover(&self) -> Option<ImageAddress>;
 
     fn frame_pointer_code(&self) -> Vec<AddressRange<ImageAddress>> {

@@ -25,6 +25,39 @@ use microscope::tools::Measured;
 use microscope::tools::dump::{Options as DumpOptions, Section};
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum DumpSection {
+    Image,
+    Symbols,
+    Lines,
+    Functions,
+    Globals,
+    Types,
+    Addresses,
+    Breakpoints,
+    Names,
+    Variables,
+    Unwind,
+}
+
+impl From<DumpSection> for Section {
+    fn from(section: DumpSection) -> Self {
+        match section {
+            DumpSection::Image => Self::Image,
+            DumpSection::Symbols => Self::Symbols,
+            DumpSection::Lines => Self::Lines,
+            DumpSection::Functions => Self::Functions,
+            DumpSection::Globals => Self::Globals,
+            DumpSection::Types => Self::Types,
+            DumpSection::Addresses => Self::Addresses,
+            DumpSection::Breakpoints => Self::Breakpoints,
+            DumpSection::Names => Self::Names,
+            DumpSection::Variables => Self::Variables,
+            DumpSection::Unwind => Self::Unwind,
+        }
+    }
+}
+
 #[path = "microscope-tools/smoke.rs"]
 mod smoke;
 
@@ -58,7 +91,7 @@ enum Tool {
 
         /// Dump only these sections; every one by default.
         #[arg(long, value_enum, value_delimiter = ',')]
-        sections: Vec<Section>,
+        sections: Vec<DumpSection>,
 
         /// How many statement addresses of each code instance to inspect
         /// variables at, besides its entry and last instruction.
@@ -361,7 +394,7 @@ fn run(args: Args) -> Result<bool> {
             };
 
             if !sections.is_empty() {
-                options.sections = sections.into_iter().collect();
+                options.sections = sections.into_iter().map(Section::from).collect();
             }
 
             let mut out: Box<dyn std::io::Write> = match &output {

@@ -27,5 +27,4 @@ microscope-data = { path = "../microscope-data", features = ["test-strategies"] 
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }

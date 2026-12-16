@@ -10,9 +10,7 @@ use std::{
 };
 
 use microscope_data::sanitize::{Sanitizer, sanitize_process_exec_args};
-use microscope_engine::backend::linux::bpf::lifecycle::{
-    LifecycleBpf, LifecycleEvent, LifecycleKind,
-};
+use microscope_engine::agent_hooks::{LifecycleBpf, LifecycleEvent, LifecycleKind};
 
 use super::normalizer::{
     MetricKindTag, RawLog, RawMetric, RawSenderContext, TelemetryEvent, unix_now_ns,

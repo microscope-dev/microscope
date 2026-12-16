@@ -207,11 +207,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return self.arm_agent(&bound, &arming);
         }
 
-        let writes =
-            self.with_runtime_stop(inferior, &bound, inferior.memory_thread(), |stop| {
-                bound.model.arm(stop, &arming)
-            })?;
-        self.write_for_runtime(&writes)
+        Err("the runtime reports nothing of its own".into())
     }
 
     pub(super) fn rearm_reporting_runtimes(&mut self) {
