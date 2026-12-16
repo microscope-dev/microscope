@@ -11,7 +11,6 @@ readonly max_lines=2000
 
 # Existing files above max_lines; caps may only shrink, never grow.
 declare -A allow_lines=(
-    ["crates/microscope-engine/src/backend/linux/tests.rs"]=4467
     ["tests/profiler/syscalls.rs"]=3263
     ["crates/microscope-debuginfo/src/image/tests.rs"]=2836
     ["tests/debugger/values.rs"]=2613

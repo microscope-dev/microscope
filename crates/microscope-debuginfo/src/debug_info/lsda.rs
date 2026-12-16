@@ -269,7 +269,8 @@ mod tests {
             head in prop_oneof![header(), Just(Vec::new())],
             tail in proptest::collection::vec(any::<u8>(), 0..96),
         ) {
-            let memory = [head, tail].concat();
+            let mut memory = head;
+            memory.extend_from_slice(&tail);
             let lsda = lsda(0x9000);
             let read = |size: usize| &memory[..size.min(memory.len())];
 
