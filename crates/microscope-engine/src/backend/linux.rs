@@ -269,6 +269,7 @@ impl Drop for SessionLease {
     }
 }
 
+#[derive(Clone)]
 pub struct BreakpointSite {
     pub original_byte: u8,
     pub trap: Trap,
@@ -1018,7 +1019,6 @@ enum InferiorOrigin {
     Attached,
 
     LaunchedByExec,
-    PostMortem,
 }
 
 impl InferiorOrigin {
@@ -2191,18 +2191,6 @@ impl<P: LinuxTraceOps> Controller<P> {
 }
 
 impl<P: InspectionOps> Controller<P> {
-    fn handle_post_mortem_config(&mut self, config: ConfigRequest) {
-        match config {
-            ConfigRequest::SetExceptionStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
-            }
-            ConfigRequest::SetExecStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
-            }
-            config => self.handle_shared_config_request(config),
-        }
-    }
-
     fn handle_shared_config_request(&mut self, config: ConfigRequest) {
         match config {
             ConfigRequest::SetViews { views, reply } => {

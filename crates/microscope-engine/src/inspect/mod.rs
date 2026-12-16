@@ -150,6 +150,17 @@ pub trait InterruptSource {
     fn is_interrupted(&self) -> bool;
 }
 
+/// Interrupt source for post-mortem targets (never preempted).
+pub struct NeverInterrupted;
+
+impl InterruptSource for NeverInterrupted {
+    fn is_interrupted(&self) -> bool {
+        false
+    }
+}
+
+pub static NEVER_INTERRUPTED: NeverInterrupted = NeverInterrupted;
+
 /// Disjoint borrow of per-process inspection state (present whenever a target
 /// process or core dump is loaded).
 #[derive(Clone, Copy)]

@@ -16,8 +16,8 @@ use super::memory::holding_word;
 use super::native::LinuxTraceOps;
 use super::session::{Orphans, Session, Shutdown};
 use super::{
-    BREAKPOINT_OPCODE, Controller, ControllerMessage, Ending, Inferior, InferiorOrigin, Signal,
-    Tracked, WaitEvent, Waiter,
+    BREAKPOINT_OPCODE, Controller, ControllerMessage, Ending, Inferior, Signal, Tracked, WaitEvent,
+    Waiter,
 };
 
 use crate::VirtualAddress;
@@ -75,10 +75,6 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
             Session::Idle { .. } => return,
         };
-
-        if inferior.origin == InferiorOrigin::PostMortem {
-            return;
-        }
 
         let tgid = inferior.tgid;
         let (unannounced_children, unannounced_threads): (Vec<Pid>, Vec<Pid>) =

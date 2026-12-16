@@ -393,6 +393,10 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "re-places task watches after a stack move in one pass"
+    )]
     fn try_follow_stacks(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         if std::mem::take(&mut inferior.stack_moves.unknown) {
@@ -407,6 +411,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             .filter(|moving| !moving.returned)
             .map(|moving| moving.task)
             .collect::<BTreeSet<_>>();
+        let view = self.target_view();
+        let process = self.process_view(inferior);
         let mut placed = Vec::new();
         let mut lost = Vec::new();
         for (&id, record) in &inferior.watch.watchpoints {
@@ -419,11 +425,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 continue;
             }
 
-            match crate::inspect::runtimes::task_stack_bounds(
-                &self.target_view(),
-                &self.process_view(inferior),
-                watch.task,
-            ) {
+            match crate::inspect::runtimes::task_stack_bounds(&view, &process, watch.task) {
                 Ok(Some(bounds)) => match bounds.end.checked_sub(watch.below_top) {
                     Some(address) => placed.push((id, Some(VirtualAddress::new(address)))),
                     None => lost.push(id),

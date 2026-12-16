@@ -32,6 +32,32 @@ pub struct ModuleMapping {
     pub executable: bool,
 }
 
+pub(super) fn locate_tls_modules_in(
+    c_library: super::CLibrary,
+    main_id: crate::ModuleId,
+    modules: &mut BTreeMap<crate::ModuleId, RuntimeModule>,
+    link_maps: &[(LoadBias, VirtualAddress)],
+) {
+    let has_tls = modules
+        .values()
+        .map(|module| {
+            (
+                module.loaded.load_bias,
+                module.image.has_thread_local_storage(),
+            )
+        })
+        .collect();
+    let Some(main) = modules.get(&main_id) else {
+        return;
+    };
+    let main_load_bias = main.loaded.load_bias;
+    let tls_modules = c_library.tls_modules(link_maps, main_load_bias, &has_tls);
+
+    for module in modules.values_mut() {
+        module.tls = tls_modules.get(&module.loaded.load_bias).copied();
+    }
+}
+
 type NewModule = (PathBuf, LoadBias, crate::ModuleId, ModuleImageId);
 
 impl<P: InspectionOps> Controller<P> {
@@ -60,28 +86,12 @@ impl<P: InspectionOps> Controller<P> {
     }
 
     pub fn locate_tls_modules(&mut self, link_maps: &[(LoadBias, VirtualAddress)]) {
-        let has_tls = self
-            .modules
-            .values()
-            .map(|module| {
-                (
-                    module.loaded.load_bias,
-                    module.image.has_thread_local_storage(),
-                )
-            })
-            .collect();
-        let Some(main) = self.modules.get(&self.main.id) else {
-            return;
-        };
-        let main_load_bias = main.loaded.load_bias;
-        let tls_modules = self
-            .main
-            .c_library
-            .tls_modules(link_maps, main_load_bias, &has_tls);
-
-        for module in self.modules.values_mut() {
-            module.tls = tls_modules.get(&module.loaded.load_bias).copied();
-        }
+        locate_tls_modules_in(
+            self.main.c_library,
+            self.main.id,
+            &mut self.modules,
+            link_maps,
+        );
     }
 
     pub fn unregister_module(&mut self, id: crate::ModuleId) {

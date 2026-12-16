@@ -473,6 +473,7 @@ fn find_task_sets<'a, P: InspectionOps>(
     process: &ProcessView<'a>,
     reader: Pid,
 ) -> (Vec<u64>, Vec<Arc<str>>) {
+    use crate::inspect::frames::{expand_backtrace, physical_stack, root_presentation};
     let runtimes = runtimes(view, process);
 
     let mut sets = Vec::new();
@@ -489,25 +490,19 @@ fn find_task_sets<'a, P: InspectionOps>(
         }
 
         let root = StackRoot::of_thread(pid);
-        let expanded =
-            crate::inspect::frames::root_presentation(view, &root).and_then(|presentation| {
-                let stack = crate::inspect::frames::physical_stack(
-                    view,
-                    process,
-                    &root,
-                    DEFAULT_MAX_FRAMES,
-                )?;
-                let expanded = crate::inspect::frames::expand_backtrace(
-                    view,
-                    process,
-                    &root,
-                    &stack,
-                    DEFAULT_MAX_FRAMES,
-                    &modules,
-                    presentation.as_ref(),
-                )?;
-                Ok((stack, expanded))
-            });
+        let expanded = root_presentation(view, &root).and_then(|presentation| {
+            let stack = physical_stack(view, process, &root, DEFAULT_MAX_FRAMES)?;
+            let expanded = expand_backtrace(
+                view,
+                process,
+                &root,
+                &stack,
+                DEFAULT_MAX_FRAMES,
+                &modules,
+                presentation.as_ref(),
+            )?;
+            Ok((stack, expanded))
+        });
         let (stack, expanded) = match expanded {
             Ok(expanded) => expanded,
             Err(error) => {

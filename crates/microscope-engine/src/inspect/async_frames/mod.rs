@@ -446,26 +446,14 @@ pub fn polled_future<P: InspectionOps>(
     coroutine: TypeReference,
     at: Option<StackFrameId>,
 ) -> Option<VirtualAddress> {
+    use crate::inspect::frames::{expand_backtrace, physical_stack};
     let process = view.process.as_ref()?;
     let root = StackRoot::of_thread(pid);
-    let stack = crate::inspect::frames::physical_stack(
-        view,
-        process,
-        &root,
-        crate::unwind::DEFAULT_MAX_FRAMES,
-    )
-    .ok()?;
+    let max_frames = crate::unwind::DEFAULT_MAX_FRAMES;
+    let stack = physical_stack(view, process, &root, max_frames).ok()?;
     let modules = view.unwind_modules(process);
-    let expanded = crate::inspect::frames::expand_backtrace(
-        view,
-        process,
-        &root,
-        &stack,
-        crate::unwind::DEFAULT_MAX_FRAMES,
-        &modules,
-        None,
-    )
-    .ok()?;
+    let expanded =
+        expand_backtrace(view, process, &root, &stack, max_frames, &modules, None).ok()?;
     let frames = &expanded.trace.frames;
     let runs = |frame: &StackFrame| {
         frame

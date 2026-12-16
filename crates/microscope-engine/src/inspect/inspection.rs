@@ -134,6 +134,10 @@ pub fn frame_runtime<'a, P: InspectionOps>(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "orchestrates native, async, interpreted, and returned variables in one pass"
+)]
 pub fn variables<P: InspectionOps>(
     view: &TargetView<'_, P>,
     stop_id: StopId,

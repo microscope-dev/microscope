@@ -57,22 +57,35 @@ impl<P: LinuxTraceOps> Controller<P> {
         anonymous: &[AnonymousCode],
         file_code: &[Range<u64>],
     ) {
-        self.observe_code_copies_with(pid, anonymous, file_code, |controller, traps| {
-            controller.restore_copied_traps(pid, traps)
-        });
-    }
-
-    pub(super) fn restore_copied_traps(&self, pid: Pid, traps: &[CopiedTrap]) -> Option<()> {
-        for trap in traps {
-            super::memory::patch_byte(
-                VirtualAddress::new(trap.address),
-                trap.original,
-                |word| self.ptrace.read_word(pid, word),
-                |word, value| self.ptrace.write_word(pid, word, value),
+        let Some(inferior) = self.session.inferior() else {
+            return;
+        };
+        let stored = stored_code_in(&self.target_view(), &self.process_view(inferior), pid);
+        let breakpoints = inferior.breakpoints.clone();
+        let (added, removed) = {
+            let ptrace = &self.ptrace;
+            observe_code_copies_in(
+                ptrace,
+                pid,
+                &breakpoints,
+                &mut CopyTables {
+                    modules: &mut self.modules,
+                    code_copies: &mut self.code_copies,
+                    next_module_id: &mut self.next_module_id,
+                    next_image_id: &mut self.next_image_id,
+                },
+                &stored,
+                anonymous,
+                file_code,
+                |traps| restore_copied_traps_with(ptrace, pid, traps),
             )
-            .ok()?;
+        };
+        for module in removed {
+            self.unregister_module(module);
         }
-        Some(())
+        for module in added {
+            self.add_module(module);
+        }
     }
 
     pub(super) fn rewind_copied_trap(&self, pid: Pid) -> bool {
@@ -93,11 +106,19 @@ impl<P: LinuxTraceOps> Controller<P> {
             ) {
                 return None;
             }
-            self.prove_copy(memory, mapping, &self.stored_code(memory))?
-                .traps
-                .iter()
-                .any(|trap| trap.address == address)
-                .then_some(())?;
+            let stored = stored_code_in(&self.target_view(), &self.process_view(inferior), memory);
+            prove_copy_in(
+                &self.ptrace,
+                &self.modules,
+                &inferior.breakpoints,
+                memory,
+                mapping,
+                &stored,
+            )?
+            .traps
+            .iter()
+            .any(|trap| trap.address == address)
+            .then_some(())?;
             registers.set_program_counter(VirtualAddress::new(address));
             self.ptrace.set_registers(pid, registers).ok()
         };
@@ -124,99 +145,6 @@ impl<P: LinuxTraceOps> Controller<P> {
 }
 
 impl<P: InspectionOps> Controller<P> {
-    pub(super) fn observe_code_copies_with(
-        &mut self,
-        pid: Pid,
-        anonymous: &[AnonymousCode],
-        file_code: &[Range<u64>],
-        scrub: impl Fn(&Self, &[CopiedTrap]) -> Option<()>,
-    ) {
-        // A file's code mapped where no module places it is a copy, such as
-        // V8's remapped builtins. It holds the file's bytes, so it never
-        // carries a copied trap.
-        let file_copies = file_code
-            .iter()
-            .filter(|range| !self.placed_in_module(range.start))
-            .cloned()
-            .map(|range| AnonymousCode {
-                range,
-                writable: false,
-            })
-            .collect::<Vec<_>>();
-        let mut known = std::mem::take(&mut self.code_copies);
-        known.retain(|mapping, copy| {
-            let current = anonymous
-                .iter()
-                .chain(&file_copies)
-                .any(|code| code.range == (mapping.0..mapping.1));
-            match *copy {
-                Copy::Of { module, source } => {
-                    let kept = current && self.modules.contains_key(&source);
-                    if !kept {
-                        self.unregister_module(module);
-                    }
-                    kept
-                }
-                Copy::Runtime { module } => {
-                    if !current {
-                        self.unregister_module(module);
-                    }
-                    current
-                }
-                Copy::None => current,
-            }
-        });
-
-        let runtime = self
-            .modules
-            .values()
-            .any(|module| crate::debug_info::v8::is_v8(&module.image));
-        let stored = self.stored_code(pid);
-        let codes = anonymous
-            .iter()
-            .map(|code| (code, true))
-            .chain(file_copies.iter().map(|code| (code, false)));
-        for (code, anonymous) in codes {
-            let mapping = &code.range;
-            if known.contains_key(&(mapping.start, mapping.end)) {
-                continue;
-            }
-            let copy = (!code.writable)
-                .then(|| self.prove_copy(pid, mapping, &stored))
-                .flatten()
-                .and_then(|proven| {
-                    scrub(self, &proven.traps)?;
-                    let module = self.register_copy(mapping, &proven)?;
-                    Some(Copy::Of {
-                        module,
-                        source: proven.source,
-                    })
-                })
-                // Only anonymous memory can hold V8's generated code. A file
-                // mapping that is no copy is some other file's code.
-                .or_else(|| {
-                    (runtime && anonymous)
-                        .then(|| self.register_runtime_code(mapping))
-                        .flatten()
-                        .map(|module| Copy::Runtime { module })
-                })
-                .unwrap_or(Copy::None);
-            known.insert((mapping.start, mapping.end), copy);
-        }
-
-        self.code_copies = known;
-    }
-
-    fn placed_in_module(&self, address: u64) -> bool {
-        self.modules.values().any(|module| {
-            module.loaded.window.is_none()
-                && module
-                    .loaded
-                    .image_address(VirtualAddress::new(address))
-                    .is_ok_and(|image| module.image.contains_address(image))
-        })
-    }
-
     pub(super) fn anonymous_code_modules(&self) -> BTreeSet<ModuleId> {
         self.code_copies
             .values()
@@ -237,156 +165,6 @@ impl<P: InspectionOps> Controller<P> {
             .collect()
     }
 
-    fn register_runtime_code(&mut self, mapping: &Range<u64>) -> Option<ModuleId> {
-        let id = ModuleId::new(self.next_module_id);
-        let image_id = crate::ModuleImageId::new(self.next_image_id);
-        let path = std::path::PathBuf::from(format!("[V8 code {:#x}]", mapping.start));
-        let range = AddressRange {
-            start: ImageAddress::new(mapping.start),
-            end: ImageAddress::new(mapping.end),
-        };
-        let debug = crate::debug_info::runtime_code::load(&path, image_id, range).ok()?;
-        self.next_module_id = self.next_module_id.checked_add(1)?;
-        self.next_image_id = self.next_image_id.checked_add(1)?;
-        let loaded = LoadedModule {
-            id,
-            image: image_id,
-            load_bias: LoadBias::new(0),
-            window: None,
-        };
-        self.add_module(RuntimeModule {
-            loaded,
-            image: debug.image,
-            unwind: debug.unwind,
-            variables: debug.variables,
-            tls: None,
-        });
-        Some(id)
-    }
-
-    fn stored_code(&self, pid: Pid) -> Vec<(ModuleId, ImageAddress, ImageAddress)> {
-        let Some(inferior) = self.session.inferior() else {
-            return Vec::new();
-        };
-        let runtimes =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
-        crate::inspect::runtimes::runtime_process_code(
-            &self.target_view(),
-            &self.process_view(inferior),
-            &runtimes,
-            pid,
-        )
-        .into_iter()
-        .zip(&runtimes)
-        .flat_map(|(code, runtime)| {
-            let module = runtime.module.id;
-            code.into_iter()
-                .filter_map(move |code| Some((module, code.image?.1)))
-        })
-        .map(|(module, range)| (module, range.start, range.end))
-        .collect()
-    }
-
-    fn prove_copy(
-        &self,
-        pid: Pid,
-        mapping: &Range<u64>,
-        stored: &[(ModuleId, ImageAddress, ImageAddress)],
-    ) -> Option<Proven> {
-        let sources: Vec<copies::Source<'_, ModuleId>> = self
-            .modules
-            .values()
-            .map(|module| copies::Source {
-                key: module.loaded.id,
-                image: &module.image,
-                loaded: module.loaded,
-                stored: stored
-                    .iter()
-                    .filter(|(source, ..)| *source == module.loaded.id)
-                    .map(|&(_, start, end)| (start, end))
-                    .collect(),
-            })
-            .collect();
-        let mut probe = |address| {
-            raw_block(&self.ptrace, pid, address, copies::PROBE)?
-                .try_into()
-                .ok()
-        };
-        let mut compare = |source, copy, limit| self.compare(pid, source, copy, limit);
-        copies::prove(mapping, &sources, &mut probe, &mut compare).map(|proven| Proven {
-            source: proven.source,
-            image_start: proven.image_start,
-            length: proven.length,
-            traps: proven.found,
-        })
-    }
-
-    fn compare(&self, pid: Pid, source: u64, copy: u64, limit: u64) -> (u64, Vec<CopiedTrap>) {
-        let mut traps = Vec::new();
-        let Some(inferior) = self.session.inferior() else {
-            return (0, traps);
-        };
-        let sites = &inferior.breakpoints;
-        let mut length = 0;
-        while length < limit {
-            let size = usize::try_from((limit - length).min(CHUNK as u64)).unwrap_or(CHUNK);
-            let at = VirtualAddress::new(source + length);
-            let (Some(original), Some(copied)) = (
-                read_logical_block(&self.ptrace, pid, sites, at, size)
-                    .ok()
-                    .map(|read| read.bytes),
-                raw_block(&self.ptrace, pid, copy + length, size),
-            ) else {
-                return (length, traps);
-            };
-            for (offset, (original, copied)) in original.iter().zip(&copied).enumerate() {
-                let offset = offset as u64;
-                if original != copied {
-                    let trap_site = sites.get(&VirtualAddress::new(source + length + offset));
-                    if *copied != BREAKPOINT_OPCODE
-                        || !trap_site.is_some_and(|site| site.trap == Trap::Installed)
-                    {
-                        return (length + offset, traps);
-                    }
-                    traps.push(CopiedTrap {
-                        address: copy + length + offset,
-                        original: *original,
-                    });
-                }
-            }
-            length += original.len().min(copied.len()) as u64;
-            if original.len() < size || copied.len() < size {
-                return (length, traps);
-            }
-        }
-        (length, traps)
-    }
-
-    fn register_copy(&mut self, mapping: &Range<u64>, proven: &Proven) -> Option<ModuleId> {
-        let source = self.modules.get(&proven.source)?;
-        let image_end = proven.image_start.get().checked_add(proven.length)?;
-        let id = ModuleId::new(self.next_module_id);
-        self.next_module_id += 1;
-        let loaded = LoadedModule {
-            id,
-            image: source.loaded.image,
-            load_bias: LoadBias::between(proven.image_start, VirtualAddress::new(mapping.start)),
-            window: Some(AddressRange {
-                start: proven.image_start,
-                end: ImageAddress::new(image_end),
-            }),
-        };
-        let module = RuntimeModule {
-            loaded,
-            image: Arc::clone(&source.image),
-            unwind: Arc::clone(&source.unwind),
-            variables: Arc::clone(&source.variables),
-            tls: None,
-        };
-        self.add_module(module);
-        Some(id)
-    }
-
     fn add_module(&mut self, module: RuntimeModule) {
         let path = Arc::new(module.image.path().to_owned());
         let loaded = module.loaded;
@@ -400,6 +178,291 @@ impl<P: InspectionOps> Controller<P> {
             },
         });
     }
+}
+
+pub(super) struct CopyTables<'a> {
+    pub modules: &'a mut BTreeMap<ModuleId, RuntimeModule>,
+    pub code_copies: &'a mut BTreeMap<(u64, u64), Copy>,
+    pub next_module_id: &'a mut u32,
+    pub next_image_id: &'a mut u32,
+}
+
+pub(super) fn stored_code_in<P: InspectionOps>(
+    view: &crate::inspect::TargetView<'_, P>,
+    process: &crate::inspect::ProcessView<'_>,
+    pid: Pid,
+) -> Vec<(ModuleId, ImageAddress, ImageAddress)> {
+    let runtimes = crate::inspect::runtimes::runtimes(view, process);
+    crate::inspect::runtimes::runtime_process_code(view, process, &runtimes, pid)
+        .into_iter()
+        .zip(&runtimes)
+        .flat_map(|(code, runtime)| {
+            let module = runtime.module.id;
+            code.into_iter()
+                .filter_map(move |code| Some((module, code.image?.1)))
+        })
+        .map(|(module, range)| (module, range.start, range.end))
+        .collect()
+}
+
+fn restore_copied_traps_with<P: LinuxTraceOps>(
+    ptrace: &P,
+    pid: Pid,
+    traps: &[CopiedTrap],
+) -> Option<()> {
+    for trap in traps {
+        super::memory::patch_byte(
+            VirtualAddress::new(trap.address),
+            trap.original,
+            |word| ptrace.read_word(pid, word),
+            |word, value| ptrace.write_word(pid, word, value),
+        )
+        .ok()?;
+    }
+    Some(())
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared by both live controller and post-mortem core dump initialization"
+)]
+pub(super) fn observe_code_copies_in<P: InspectionOps>(
+    ptrace: &P,
+    pid: Pid,
+    breakpoints: &BTreeMap<VirtualAddress, super::BreakpointSite>,
+    tables: &mut CopyTables<'_>,
+    stored: &[(ModuleId, ImageAddress, ImageAddress)],
+    anonymous: &[AnonymousCode],
+    file_code: &[Range<u64>],
+    scrub: impl Fn(&[CopiedTrap]) -> Option<()>,
+) -> (Vec<RuntimeModule>, Vec<ModuleId>) {
+    // A file's code mapped where no module places it is a copy, such as
+    // V8's remapped builtins. It holds the file's bytes, so it never
+    // carries a copied trap.
+    let file_copies = file_code
+        .iter()
+        .filter(|range| !placed_in_module(tables.modules, range.start))
+        .cloned()
+        .map(|range| AnonymousCode {
+            range,
+            writable: false,
+        })
+        .collect::<Vec<_>>();
+    let mut known = std::mem::take(tables.code_copies);
+    let mut removed = Vec::new();
+    known.retain(|mapping, copy| {
+        let current = anonymous
+            .iter()
+            .chain(&file_copies)
+            .any(|code| code.range == (mapping.0..mapping.1));
+        match *copy {
+            Copy::Of { module, source } => {
+                let kept = current && tables.modules.contains_key(&source);
+                if !kept {
+                    removed.push(module);
+                }
+                kept
+            }
+            Copy::Runtime { module } => {
+                if !current {
+                    removed.push(module);
+                }
+                current
+            }
+            Copy::None => current,
+        }
+    });
+
+    let runtime = tables
+        .modules
+        .values()
+        .any(|module| crate::debug_info::v8::is_v8(&module.image));
+    let mut added = Vec::new();
+    let codes = anonymous
+        .iter()
+        .map(|code| (code, true))
+        .chain(file_copies.iter().map(|code| (code, false)));
+    for (code, anonymous) in codes {
+        let mapping = &code.range;
+        if known.contains_key(&(mapping.start, mapping.end)) {
+            continue;
+        }
+        let copy = (!code.writable)
+            .then(|| prove_copy_in(ptrace, tables.modules, breakpoints, pid, mapping, stored))
+            .flatten()
+            .and_then(|proven| {
+                scrub(&proven.traps)?;
+                let module = build_copy_module(tables, mapping, &proven)?;
+                let id = module.loaded.id;
+                added.push(module);
+                Some(Copy::Of {
+                    module: id,
+                    source: proven.source,
+                })
+            })
+            // Only anonymous memory can hold V8's generated code. A file
+            // mapping that is no copy is some other file's code.
+            .or_else(|| {
+                (runtime && anonymous)
+                    .then(|| build_runtime_code_module(tables, mapping))
+                    .flatten()
+                    .map(|module| {
+                        let id = module.loaded.id;
+                        added.push(module);
+                        Copy::Runtime { module: id }
+                    })
+            })
+            .unwrap_or(Copy::None);
+        known.insert((mapping.start, mapping.end), copy);
+    }
+
+    *tables.code_copies = known;
+    (added, removed)
+}
+
+fn placed_in_module(modules: &BTreeMap<ModuleId, RuntimeModule>, address: u64) -> bool {
+    modules.values().any(|module| {
+        module.loaded.window.is_none()
+            && module
+                .loaded
+                .image_address(VirtualAddress::new(address))
+                .is_ok_and(|image| module.image.contains_address(image))
+    })
+}
+
+fn build_runtime_code_module(
+    tables: &mut CopyTables<'_>,
+    mapping: &Range<u64>,
+) -> Option<RuntimeModule> {
+    let id = ModuleId::new(*tables.next_module_id);
+    let image_id = crate::ModuleImageId::new(*tables.next_image_id);
+    let path = std::path::PathBuf::from(format!("[V8 code {:#x}]", mapping.start));
+    let range = AddressRange {
+        start: ImageAddress::new(mapping.start),
+        end: ImageAddress::new(mapping.end),
+    };
+    let debug = crate::debug_info::runtime_code::load(&path, image_id, range).ok()?;
+    *tables.next_module_id = tables.next_module_id.checked_add(1)?;
+    *tables.next_image_id = tables.next_image_id.checked_add(1)?;
+    let loaded = LoadedModule {
+        id,
+        image: image_id,
+        load_bias: LoadBias::new(0),
+        window: None,
+    };
+    Some(RuntimeModule {
+        loaded,
+        image: debug.image,
+        unwind: debug.unwind,
+        variables: debug.variables,
+        tls: None,
+    })
+}
+
+fn prove_copy_in<P: InspectionOps>(
+    ptrace: &P,
+    modules: &BTreeMap<ModuleId, RuntimeModule>,
+    sites: &BTreeMap<VirtualAddress, super::BreakpointSite>,
+    pid: Pid,
+    mapping: &Range<u64>,
+    stored: &[(ModuleId, ImageAddress, ImageAddress)],
+) -> Option<Proven> {
+    let sources: Vec<copies::Source<'_, ModuleId>> = modules
+        .values()
+        .map(|module| copies::Source {
+            key: module.loaded.id,
+            image: &module.image,
+            loaded: module.loaded,
+            stored: stored
+                .iter()
+                .filter(|(source, ..)| *source == module.loaded.id)
+                .map(|&(_, start, end)| (start, end))
+                .collect(),
+        })
+        .collect();
+    let mut probe = |address| {
+        raw_block(ptrace, pid, address, copies::PROBE)?
+            .try_into()
+            .ok()
+    };
+    let mut compare = |source, copy, limit| compare_in(ptrace, sites, pid, source, copy, limit);
+    copies::prove(mapping, &sources, &mut probe, &mut compare).map(|proven| Proven {
+        source: proven.source,
+        image_start: proven.image_start,
+        length: proven.length,
+        traps: proven.found,
+    })
+}
+
+fn compare_in<P: InspectionOps>(
+    ptrace: &P,
+    sites: &BTreeMap<VirtualAddress, super::BreakpointSite>,
+    pid: Pid,
+    source: u64,
+    copy: u64,
+    limit: u64,
+) -> (u64, Vec<CopiedTrap>) {
+    let mut traps = Vec::new();
+    let mut length = 0;
+    while length < limit {
+        let size = usize::try_from((limit - length).min(CHUNK as u64)).unwrap_or(CHUNK);
+        let at = VirtualAddress::new(source + length);
+        let (Some(original), Some(copied)) = (
+            read_logical_block(ptrace, pid, sites, at, size)
+                .ok()
+                .map(|read| read.bytes),
+            raw_block(ptrace, pid, copy + length, size),
+        ) else {
+            return (length, traps);
+        };
+        for (offset, (original, copied)) in original.iter().zip(&copied).enumerate() {
+            let offset = offset as u64;
+            if original != copied {
+                let trap_site = sites.get(&VirtualAddress::new(source + length + offset));
+                if *copied != BREAKPOINT_OPCODE
+                    || !trap_site.is_some_and(|site| site.trap == Trap::Installed)
+                {
+                    return (length + offset, traps);
+                }
+                traps.push(CopiedTrap {
+                    address: copy + length + offset,
+                    original: *original,
+                });
+            }
+        }
+        length += original.len().min(copied.len()) as u64;
+        if original.len() < size || copied.len() < size {
+            return (length, traps);
+        }
+    }
+    (length, traps)
+}
+
+fn build_copy_module(
+    tables: &mut CopyTables<'_>,
+    mapping: &Range<u64>,
+    proven: &Proven,
+) -> Option<RuntimeModule> {
+    let source = tables.modules.get(&proven.source)?;
+    let image_end = proven.image_start.get().checked_add(proven.length)?;
+    let id = ModuleId::new(*tables.next_module_id);
+    *tables.next_module_id += 1;
+    let loaded = LoadedModule {
+        id,
+        image: source.loaded.image,
+        load_bias: LoadBias::between(proven.image_start, VirtualAddress::new(mapping.start)),
+        window: Some(AddressRange {
+            start: proven.image_start,
+            end: ImageAddress::new(image_end),
+        }),
+    };
+    Some(RuntimeModule {
+        loaded,
+        image: Arc::clone(&source.image),
+        unwind: Arc::clone(&source.unwind),
+        variables: Arc::clone(&source.variables),
+        tls: None,
+    })
 }
 
 fn raw_block(ptrace: &impl InspectionOps, pid: Pid, address: u64, size: usize) -> Option<Vec<u8>> {

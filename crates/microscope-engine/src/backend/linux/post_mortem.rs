@@ -1,4 +1,5 @@
 use crate::backend::linux::Registers;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,9 @@ use std::thread::{self, JoinHandle};
 use nix::sys::signal::Signal as NixSignal;
 use nix::unistd::Pid;
 use object::Object as _;
+use tokio::sync::mpsc;
 
+use super::code_copies::{self, CopyTables, observe_code_copies_in, stored_code_in};
 use super::core_dump::{
     AT_ENTRY, AT_PHDR, CoreDump, CoreError, CoreMemory, CoreMemoryError, CoreSignal, CoreThread,
     FileBacking, ImageEvidence, ImageMappings, ImageVerification, SavedHeader, elf_build_id,
@@ -16,19 +19,25 @@ use super::core_dump::{
 };
 
 use super::core_files::{ModuleFile, ModuleLocator, hex, open_explicit};
-use super::session::Session;
-use super::tls::{self, ProcessServices, TlsModule};
+use super::modules::locate_tls_modules_in;
+use super::signals::{Signal, SignalPolicies};
+use super::tls::{self, CLibrary, ProcessServices, TlsModule};
 use super::vdso::{AT_SYSINFO_EHDR, VDSO_NAME, read_memory_image};
 use super::{
-    Controller, ControllerChannels, ExpectedStop, FileIdentity, FloatingRegisters, Inferior,
-    InferiorOrigin, InspectionOps, LinuxError, MemoryAccessError, NativeThreadState, PublicStop,
-    RuntimeModule, SessionLease, TraceThread, allocate_stop_id, backend_error, loader_link_maps,
+    BreakpointSite, ControllerChannels, EventSender, FileIdentity, FloatingRegisters,
+    InspectionOps, LinuxError, MainProgram, MemoryAccessError, PublicStop, RuntimeModule,
+    allocate_stop_id, backend_error, debug_thread_id, loader_link_maps, process_id, selected_frame,
 };
 
 use crate::backend::ControllerMessage;
+use crate::inspect::holdings::HoldingNumbers;
+use crate::inspect::presentation::Views;
+use crate::inspect::runtimes::RuntimeCache;
+use crate::inspect::{NEVER_INTERRUPTED, ProcessView, TargetView, ThreadSet};
 use crate::protocol::{
-    CoreDumpInfo, CoreDumpOptions, CoreModule, CoreModuleState, ExceptionInfo, ModuleIdentity,
-    ProcessId, Request, StopReason,
+    ConfigRequest, CoreDumpInfo, CoreDumpOptions, CoreModule, CoreModuleState, DebuggerEvent,
+    ExceptionInfo, InferiorState, ModuleIdentity, ProcessId, Request, StateSnapshot, StopReason,
+    ThreadSnapshot, ThreadState as ObservableThreadState,
 };
 
 use crate::{
@@ -260,19 +269,6 @@ struct PlacedFile {
     load_bias: LoadBias,
 
     read_only: Vec<Range<u64>>,
-}
-
-fn dump_executable(file: ImageFile) -> crate::backend::Executable {
-    let path = Arc::new(file.path);
-    crate::backend::ExecutableSource {
-        display_path: Arc::clone(&path),
-        launch_path: path,
-        identity: FileIdentity { inode: file.inode },
-        data: file.data,
-        process_start_time: None,
-        debug_files: crate::debug_info::DebugFileSearch::default(),
-    }
-    .described()
 }
 
 struct ImageFile {
@@ -833,41 +829,33 @@ pub fn open_core(
     };
 
     let image = Arc::clone(&main_debug.image);
-    let main_image = Arc::clone(&image);
     let main_loaded = LoadedModule::main(image.id(), main_file.load_bias);
-    let executable = dump_executable(main_file);
+    let main_program = build_main_program(main_loaded.id, main_file, &main_debug);
     let (ready_sender, ready) = std::sync::mpsc::sync_channel(1);
     let controller = thread::Builder::new()
         .name(POST_MORTEM_THREAD_NAME.into())
         .spawn(move || {
-            record!("started for {}", executable.display_path.display());
-            let mut controller = Controller::new(
-                SessionLease::detached(),
-                executable,
-                main_debug,
-                channels,
-                tokio::sync::watch::Sender::new(main_image),
+            record!("started for {}", main_program.executable.display());
+            let driver = PostMortemDriver::open(
                 target,
-            );
-
-            let initialized = controller.initialize_post_mortem(
                 process.pid,
+                main_program,
                 main_loaded,
                 loaded,
                 &StopReason::CoreDump { exception },
+                channels,
             );
-
-            #[cfg(debug_assertions)]
-            if let Err(error) = &initialized {
-                record!("cannot open the core dump: {error}");
+            match driver {
+                Ok(driver) => {
+                    let _ = ready_sender.send(Ok(()));
+                    driver.run();
+                }
+                Err(error) => {
+                    #[cfg(debug_assertions)]
+                    record!("cannot open the core dump: {error}");
+                    let _ = ready_sender.send(Err(error));
+                }
             }
-
-            let failed = initialized.is_err();
-            let _ = ready_sender.send(initialized);
-            if !failed {
-                controller.run_post_mortem();
-            }
-
             record!("exited");
         })?;
 
@@ -888,19 +876,100 @@ pub fn open_core(
     }
 }
 
-impl Controller<CoreTarget> {
-    fn initialize_post_mortem(
-        &mut self,
+fn build_main_program(
+    id: ModuleId,
+    main_file: ImageFile,
+    main_debug: &crate::debug_info::DebugInfo,
+) -> MainProgram {
+    MainProgram {
+        id,
+        variables: Arc::clone(&main_debug.variables),
+        executable: Arc::new(main_file.path),
+        identity: FileIdentity {
+            inode: main_file.inode,
+        },
+        c_library: CLibrary::of_executable(&main_file.data),
+        image: Arc::clone(&main_debug.image),
+        unwind: Arc::clone(&main_debug.unwind),
+    }
+}
+
+static EMPTY_BREAKPOINTS: BTreeMap<VirtualAddress, BreakpointSite> = BTreeMap::new();
+
+struct CoreThreadState {
+    reason: Option<StopReason>,
+}
+
+impl ThreadSet for BTreeMap<Pid, CoreThreadState> {
+    fn contains(&self, pid: Pid) -> bool {
+        self.contains_key(&pid)
+    }
+
+    fn is_stopped(&self, pid: Pid) -> bool {
+        self.contains_key(&pid)
+    }
+
+    fn reason(&self, pid: Pid) -> Option<&StopReason> {
+        self.get(&pid).and_then(|thread| thread.reason.as_ref())
+    }
+
+    fn stack_start(&self, _pid: Pid) -> Option<u64> {
+        None
+    }
+
+    fn pids(&self) -> Vec<Pid> {
+        self.keys().copied().collect()
+    }
+
+    fn live_pids(&self) -> BTreeSet<Pid> {
+        self.keys().copied().collect()
+    }
+
+    fn stopped_pids(&self) -> Vec<Pid> {
+        self.keys().copied().collect()
+    }
+}
+
+/// Standalone post-mortem session driver backed directly by [`TargetView`] over
+/// [`CoreTarget`], without any live `Controller`, `Inferior`, `Session`, or trap state.
+struct PostMortemDriver {
+    target: CoreTarget,
+    tgid: Pid,
+    main: MainProgram,
+    loaded_module: LoadedModule,
+    modules: BTreeMap<ModuleId, RuntimeModule>,
+    code_copies: BTreeMap<(u64, u64), code_copies::Copy>,
+    next_module_id: u32,
+    next_image_id: u32,
+    threads: BTreeMap<Pid, CoreThreadState>,
+    stop: PublicStop,
+    holdings: RefCell<HoldingNumbers>,
+    views: Views,
+    runtime_models: RuntimeCache,
+    signals: SignalPolicies,
+    exception_stops: crate::ExceptionStops,
+    exec_stops: bool,
+    step_into_runtime: bool,
+    step_skips: crate::StepSkips,
+    revision: u64,
+    messages: mpsc::Receiver<ControllerMessage>,
+    events: EventSender,
+}
+
+impl PostMortemDriver {
+    fn open(
+        target: CoreTarget,
         process: u32,
-        main: LoadedModule,
-        modules: Vec<(LoadedModule, crate::debug_info::DebugInfo)>,
+        main: MainProgram,
+        main_loaded: LoadedModule,
+        extra_modules: Vec<(LoadedModule, crate::debug_info::DebugInfo)>,
         reason: &StopReason,
-    ) -> Result<()> {
+        channels: ControllerChannels,
+    ) -> Result<Self> {
         let tgid = Pid::from_raw(
             i32::try_from(process).map_err(|_| Error::InvalidProcessId(u64::from(process)))?,
         );
-        let threads = self
-            .ptrace
+        let thread_pids = target
             .memory
             .core()
             .threads
@@ -911,21 +980,26 @@ impl Controller<CoreTarget> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        let selected = *threads
+        let selected = *thread_pids
             .first()
             .ok_or_else(|| Error::InvalidCoreDump("the core dump has no threads".to_owned()))?;
 
         let link_maps =
-            loader_link_maps(&self.ptrace, selected, &self.main.image, main).unwrap_or_default();
+            loader_link_maps(&target, selected, &main.image, main_loaded).unwrap_or_default();
 
-        let main_module = self
-            .modules
-            .get_mut(&main.id)
-            .ok_or_else(|| Error::internal("the main module is registered"))?;
-        main_module.loaded = main;
+        let mut modules = BTreeMap::from([(
+            main_loaded.id,
+            RuntimeModule {
+                loaded: main_loaded,
+                image: Arc::clone(&main.image),
+                unwind: Arc::clone(&main.unwind),
+                variables: Arc::clone(&main.variables),
+                tls: None,
+            },
+        )]);
 
-        for (loaded, debug) in modules {
-            self.modules.insert(
+        for (loaded, debug) in extra_modules {
+            modules.insert(
                 loaded.id,
                 RuntimeModule {
                     loaded,
@@ -937,21 +1011,20 @@ impl Controller<CoreTarget> {
             );
         }
 
-        self.locate_tls_modules(&link_maps);
-        self.next_module_id = u32::try_from(self.modules.len())
+        locate_tls_modules_in(main.c_library, main.id, &mut modules, &link_maps);
+        let next_module_id = u32::try_from(modules.len())
             .map_err(|_| backend_error(LinuxError::ModuleIdExhausted))?;
-        self.next_image_id = self.next_module_id;
+        let next_image_id = next_module_id;
 
-        let trace_threads = threads
-            .iter()
-            .map(|&pid| {
-                let mut thread = TraceThread::starting(ExpectedStop::None);
-                thread.state = NativeThreadState::Stopped;
-                if pid == selected {
-                    thread.reason = Some(reason.clone());
-                }
-
-                (pid, thread)
+        let threads = thread_pids
+            .into_iter()
+            .map(|pid| {
+                (
+                    pid,
+                    CoreThreadState {
+                        reason: (pid == selected).then(|| reason.clone()),
+                    },
+                )
             })
             .collect();
         let stop = PublicStop::new(
@@ -960,18 +1033,45 @@ impl Controller<CoreTarget> {
             reason.clone(),
             BTreeMap::new(),
         );
-        let inferior = Inferior::new(
-            InferiorOrigin::PostMortem,
+
+        let mut driver = Self {
+            target,
             tgid,
             main,
-            trace_threads,
-            None,
-            super::RunPhase::stopped(stop),
-        );
-        self.session = Session::live(inferior);
+            loaded_module: main_loaded,
+            modules,
+            code_copies: BTreeMap::new(),
+            next_module_id,
+            next_image_id,
+            threads,
+            stop,
+            holdings: RefCell::default(),
+            views: Views::default(),
+            runtime_models: RefCell::default(),
+            signals: SignalPolicies::default(),
+            exception_stops: crate::ExceptionStops::default(),
+            exec_stops: false,
+            step_into_runtime: false,
+            step_skips: crate::StepSkips::default(),
+            revision: 0,
+            messages: channels.receiver,
+            events: channels.events,
+        };
 
+        driver.observe_code_copies(selected);
+        let presentation = crate::inspect::frames::presentation_for_thread(
+            &driver.target_view(),
+            selected,
+            Some(reason),
+        )?;
+        driver.stop.presentations.insert(selected, presentation);
+        driver.bump_revision();
+        Ok(driver)
+    }
+
+    fn observe_code_copies(&mut self, selected: Pid) {
         let anonymous: Vec<_> = self
-            .ptrace
+            .target
             .memory
             .core()
             .anonymous_code()
@@ -980,40 +1080,185 @@ impl Controller<CoreTarget> {
             .collect();
         // Cores usually omit file-backed code, so a copy of a file's code is
         // readable, and so provable, only where a verified file backs it.
-        let file_code = self.ptrace.memory.backed_files();
-        self.observe_code_copies_with(selected, &anonymous, &file_code, |_, _| Some(()));
-
-        let presentation = crate::inspect::frames::presentation_for_thread(
-            &self.target_view(),
+        let file_code = self.target.memory.backed_files();
+        let stored = {
+            let view = self.target_view();
+            let process = self.process_view();
+            stored_code_in(&view, &process, selected)
+        };
+        let (added, _) = observe_code_copies_in(
+            &self.target,
             selected,
-            Some(reason),
-        )?;
-        self.session
-            .inferior_mut()
-            .and_then(|inferior| inferior.run.stop_mut())
-            .ok_or_else(|| Error::internal("the post-mortem stop exists"))?
-            .presentations
-            .insert(selected, presentation);
-
-        self.bump_revision();
-        Ok(())
+            &EMPTY_BREAKPOINTS,
+            &mut CopyTables {
+                modules: &mut self.modules,
+                code_copies: &mut self.code_copies,
+                next_module_id: &mut self.next_module_id,
+                next_image_id: &mut self.next_image_id,
+            },
+            &stored,
+            &anonymous,
+            &file_code,
+            |_| Some(()),
+        );
+        for module in added {
+            self.modules.insert(module.loaded.id, module);
+        }
     }
 
-    fn run_post_mortem(mut self) {
-        while let Some(message) = self.next_message(true) {
-            let ControllerMessage::Request(request) = message else {
-                continue;
-            };
+    fn process_view(&self) -> ProcessView<'_> {
+        ProcessView {
+            tgid: self.tgid,
+            loaded_module: self.loaded_module,
+            unfollowed_exec: None,
+            stop: Some(&self.stop),
+            threads: &self.threads,
+            breakpoints: &EMPTY_BREAKPOINTS,
+            user_breakpoints: &[],
+            holdings: &self.holdings,
+            inspectors: None,
+            entered_new_task: false,
+        }
+    }
 
-            if !self.handle_post_mortem_request(request) {
-                return;
+    fn target_view(&self) -> TargetView<'_, CoreTarget> {
+        TargetView {
+            ptrace: &self.target,
+            main: &self.main,
+            modules: &self.modules,
+            code_copies: &self.code_copies,
+            views: &self.views,
+            runtime_models: &self.runtime_models,
+            signals: &self.signals,
+            revision: self.revision,
+            process: Some(self.process_view()),
+            interrupt: &NEVER_INTERRUPTED,
+        }
+    }
+
+    fn bump_revision(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        let _ = self.events.send(DebuggerEvent::StateChanged {
+            revision: self.revision,
+        });
+    }
+
+    fn snapshot(&self) -> StateSnapshot {
+        let view = self.target_view();
+        let process = self.process_view();
+        let threads = self
+            .threads
+            .iter()
+            .map(|(&pid, thread)| ThreadSnapshot {
+                id: debug_thread_id(pid),
+                name: None,
+                activity: crate::inspect::runtimes::thread_activity(&view, &process, pid),
+                labels: crate::inspect::runtimes::thread_labels(&view, &process, pid),
+                state: ObservableThreadState::Stopped {
+                    reason: thread.reason.clone(),
+                },
+            })
+            .collect::<Vec<_>>()
+            .into();
+
+        StateSnapshot {
+            revision: self.revision,
+            inferior: InferiorState::Stopped {
+                process_id: process_id(self.tgid),
+                stop_id: self.stop.id,
+                thread_id: debug_thread_id(self.stop.triggering_thread),
+                reason: self.stop.reason.clone(),
+            },
+            stop_id: Some(self.stop.id),
+            selected: Some(self.stop.selected),
+            selected_frame: Some(selected_frame(&self.stop)),
+            threads,
+            presentation: self
+                .stop
+                .selected_thread
+                .and_then(|pid| self.stop.presentations.get(&pid))
+                .cloned(),
+            breakpoints: Arc::from([]),
+            watchpoints: Arc::from([]),
+            catchpoints: Arc::from([]),
+        }
+    }
+
+    fn handle_config(&mut self, config: ConfigRequest) {
+        match config {
+            ConfigRequest::SetViews { views, reply } => {
+                self.views.replace(views);
+                let _ = reply.send(Ok(()));
+            }
+            ConfigRequest::EnableViews { enabled, reply } => {
+                self.views.enabled = enabled;
+                let _ = reply.send(Ok(()));
+            }
+            ConfigRequest::SetStepIntoRuntime { enter, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.step_into_runtime, enter)));
+            }
+            ConfigRequest::SetStepSkips { skips, reply } => {
+                self.step_skips = skips;
+                let _ = reply.send(Ok(()));
+            }
+            ConfigRequest::SelectContext {
+                stop_id,
+                context,
+                reply,
+            } => {
+                let result = crate::inspect::frames::resolve_select_context(
+                    &self.target_view(),
+                    stop_id,
+                    context,
+                );
+                let result = result.map(|(thread, presentation)| {
+                    if let (Some(pid), Some(presentation)) = (thread, presentation) {
+                        self.stop.presentations.insert(pid, presentation);
+                    }
+                    self.stop.selected = context;
+                    self.stop.selected_thread = thread;
+                    self.bump_revision();
+                });
+                let _ = reply.send(result);
+            }
+            ConfigRequest::SelectFrame {
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let result = crate::inspect::frames::resolve_select_frame(
+                    &self.target_view(),
+                    stop_id,
+                    context,
+                    frame,
+                );
+                let result = result.inspect(|_| {
+                    self.stop.selected_frames.insert(context, frame);
+                    self.bump_revision();
+                });
+                let _ = reply.send(result);
+            }
+            ConfigRequest::SetSignalPolicy {
+                signal,
+                policy,
+                reply,
+            } => {
+                let _ = reply.send(match Signal::from_code(signal) {
+                    Some(signal) => Ok(self.signals.set(signal, policy)),
+                    None => Err(Error::UnknownSignal(signal)),
+                });
+            }
+            ConfigRequest::SetExceptionStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
+            }
+            ConfigRequest::SetExecStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
             }
         }
     }
-}
 
-impl<P: InspectionOps> Controller<P> {
-    fn handle_post_mortem_request(&mut self, request: Request) -> bool {
+    fn handle_request(&mut self, request: Request) -> bool {
         record!("request {}", request.describe());
         match request {
             Request::Shutdown { reply } => {
@@ -1024,10 +1269,24 @@ impl<P: InspectionOps> Controller<P> {
             Request::Snapshot { reply } => {
                 let _ = reply.send(Ok(self.snapshot()));
             }
-            Request::SessionConfig(config) => self.handle_post_mortem_config(config),
-            Request::Inspect(inspect) => self.handle_inspect_request(inspect),
+            Request::SessionConfig(config) => self.handle_config(config),
+            Request::Inspect(inspect) => {
+                let _ = self.target_view().handle_inspect_request(inspect);
+            }
         }
         true
+    }
+
+    fn run(mut self) {
+        while let Some(message) = self.messages.blocking_recv() {
+            let ControllerMessage::Request(request) = message else {
+                continue;
+            };
+
+            if !self.handle_request(request) {
+                return;
+            }
+        }
     }
 }
 
@@ -1128,20 +1387,14 @@ mod tests {
 
     #[test]
     fn post_mortem_rejects_launch_by_exec() {
-        let mut harness = crate::backend::linux::tests::watch_harness(1);
         let (reply, mut receiver) = tokio::sync::oneshot::channel();
-        assert!(
-            harness
-                .controller
-                .handle_post_mortem_request(Request::Control(
-                    crate::protocol::ControlRequest::LaunchByExec {
-                        process_id: crate::ProcessId::new(1),
-                        stop_at_entry: false,
-                        release: Box::new(|| {}),
-                        reply,
-                    }
-                ))
-        );
+        crate::protocol::ControlRequest::LaunchByExec {
+            process_id: crate::ProcessId::new(1),
+            stop_at_entry: false,
+            release: Box::new(|| {}),
+            reply,
+        }
+        .reject_post_mortem();
         assert!(matches!(
             receiver.try_recv(),
             Ok(Err(Error::PostMortemTarget))

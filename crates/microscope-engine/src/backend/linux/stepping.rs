@@ -1500,6 +1500,10 @@ impl<P: LinuxTraceOps> Controller<P> {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "collects all initial step-start context in one pass"
+    )]
     pub(super) fn innermost_step_start(
         &self,
         pid: Pid,
