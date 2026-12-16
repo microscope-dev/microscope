@@ -129,6 +129,7 @@ impl<P: InspectionOps> Controller<P> {
         };
 
         let suspended = inferior
+            .traps
             .stack_moves
             .moving
             .iter()
@@ -180,6 +181,7 @@ impl<P: InspectionOps> Controller<P> {
     ) -> Result<bool> {
         let Some(module) = self
             .modules
+            .loaded
             .get(&evidence.module)
             .filter(|module| module.loaded.image == evidence.image)
         else {
@@ -244,17 +246,19 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .collect::<BTreeMap<_, _>>();
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         inferior
+            .traps
             .stack_moves
             .moving
             .retain(|moving| watched.contains(&moving.task) && !moving.returned);
 
         let returns = inferior
+            .traps
             .stack_moves
             .moving
             .iter()
             .map(|moving| moving.returns_to)
             .collect::<BTreeSet<_>>();
-        let planted = inferior.stack_moves.planted();
+        let planted = inferior.traps.stack_moves.planted();
         let needed = wanted
             .keys()
             .chain(&returns)
@@ -268,35 +272,35 @@ impl<P: LinuxTraceOps> Controller<P> {
                 address,
                 BreakpointOwner::StackMove,
             )?;
-            inferior.stack_moves.forget(address);
+            inferior.traps.stack_moves.forget(address);
         }
 
         let pid = inferior.memory_thread();
         for &address in needed.difference(&planted) {
             self.ptrace.install_breakpoint(
                 pid,
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 address,
                 BreakpointOwner::StackMove,
             )?;
             match wanted.get(&address) {
                 Some(&runtime) => {
-                    inferior.stack_moves.movers.insert(address, runtime);
+                    inferior.traps.stack_moves.movers.insert(address, runtime);
                 }
                 None => {
-                    inferior.stack_moves.returns.insert(address);
+                    inferior.traps.stack_moves.returns.insert(address);
                 }
             }
         }
 
-        inferior.stack_moves.movers = wanted;
-        inferior.stack_moves.returns = returns;
+        inferior.traps.stack_moves.movers = wanted;
+        inferior.traps.stack_moves.returns = returns;
         Ok(())
     }
 
     pub(super) fn note_stack_move(&mut self, pid: Pid, address: VirtualAddress) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let moves = &inferior.stack_moves;
+        let moves = &inferior.traps.stack_moves;
         if !moves.movers.contains_key(&address) && !moves.returns.contains(&address) {
             return Ok(());
         }
@@ -331,7 +335,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 Err(reason) => {
                     record!("a stack moves whose task is unknown: {reason}");
                     let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-                    inferior.stack_moves.unknown = true;
+                    inferior.traps.stack_moves.unknown = true;
                     return self.queue_stack_follow();
                 }
             };
@@ -346,7 +350,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             record!("task {task}'s stack moves on {pid}, returning to {returns_to}");
 
             let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-            inferior.stack_moves.moving.push(Move {
+            inferior.traps.stack_moves.moving.push(Move {
                 thread: pid,
                 task,
                 returns_to,
@@ -358,7 +362,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        if let Some(moving) = inferior.stack_moves.moving.iter_mut().find(|moving| {
+        if let Some(moving) = inferior.traps.stack_moves.moving.iter_mut().find(|moving| {
             moving.thread == pid
                 && moving.returns_to == address
                 && moving.stack == registers.stack_pointer()
@@ -399,12 +403,13 @@ impl<P: LinuxTraceOps> Controller<P> {
     )]
     fn try_follow_stacks(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        if std::mem::take(&mut inferior.stack_moves.unknown) {
+        if std::mem::take(&mut inferior.traps.stack_moves.unknown) {
             return self.end_task_watches(|_| true);
         }
 
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         let moving = inferior
+            .traps
             .stack_moves
             .moving
             .iter()
@@ -415,7 +420,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let process = self.process_view(inferior);
         let mut placed = Vec::new();
         let mut lost = Vec::new();
-        for (&id, record) in &inferior.watch.watchpoints {
+        for (&id, record) in &inferior.traps.watch.watchpoints {
             let Some(watch) = record.task else {
                 continue;
             };
@@ -443,10 +448,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
         }
 
-        let mut plan = inferior.watch.plan.clone();
+        let mut plan = inferior.traps.watch.plan.clone();
         let mut moved = BTreeMap::new();
         for (id, address) in placed {
             let record = inferior
+                .traps
                 .watch
                 .watchpoints
                 .get(&id)
@@ -488,6 +494,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         for (id, (address, chunks)) in &moved {
             let record = inferior
+                .traps
                 .watch
                 .watchpoints
                 .get_mut(id)
@@ -518,6 +525,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn end_task_watches(&mut self, ending: impl Fn(WatchpointId) -> bool) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         let invalidated = inferior
+            .traps
             .watch
             .watchpoints
             .iter()
@@ -533,6 +541,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
 fn watched_tasks(inferior: &Inferior) -> BTreeSet<TaskId> {
     inferior
+        .traps
         .watch
         .watchpoints
         .values()

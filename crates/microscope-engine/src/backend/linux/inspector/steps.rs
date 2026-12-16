@@ -38,11 +38,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         params: &serde_json::Value,
         statement: bool,
     ) -> bool {
-        let (skips, enter) = (self.step_skips.clone(), self.step_into_runtime);
+        let (skips, enter) = (self.steps.step_skips.clone(), self.steps.step_into_runtime);
         let Some(inspectors) = self
             .session
             .inferior_mut()
-            .map(|inferior| &mut inferior.inspectors)
+            .map(|inferior| &mut inferior.runtimes.inspectors)
         else {
             return false;
         };
@@ -112,7 +112,15 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(super) fn steps_in(&self, runtime: RuntimeId, session: &Session) -> bool {
         self.session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.records.get(&runtime)?.step.as_ref())
+            .and_then(|inferior| {
+                inferior
+                    .runtimes
+                    .inspectors
+                    .records
+                    .get(&runtime)?
+                    .step
+                    .as_ref()
+            })
             .is_some_and(|step| step.sent && step.session == *session)
     }
 
@@ -126,6 +134,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let step = self
             .session
             .inferior_mut()?
+            .runtimes
             .inspectors
             .records
             .get_mut(runtime)?
@@ -165,6 +174,7 @@ impl<P: InspectionOps> Controller<P> {
             return None;
         }
         let runtime = inferior
+            .runtimes
             .inspectors
             .records
             .iter()
@@ -278,18 +288,23 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(in crate::backend::linux) fn step_gate_holds(&self, pid: Pid) -> bool {
         self.session.inferior().is_some_and(|inferior| {
             pid == inferior.tgid
-                && inferior.inspectors.records.values().any(|inspector| {
-                    let resuming = inspector
-                        .status
-                        .isolates()
-                        .get(&Session::main())
-                        .is_some_and(|isolate| isolate.resuming);
-                    inspector.status.link().is_some()
-                        && inspector
-                            .gate
-                            .as_ref()
-                            .is_some_and(|gate| gate.holds(resuming))
-                })
+                && inferior
+                    .runtimes
+                    .inspectors
+                    .records
+                    .values()
+                    .any(|inspector| {
+                        let resuming = inspector
+                            .status
+                            .isolates()
+                            .get(&Session::main())
+                            .is_some_and(|isolate| isolate.resuming);
+                        inspector.status.link().is_some()
+                            && inspector
+                                .gate
+                                .as_ref()
+                                .is_some_and(|gate| gate.holds(resuming))
+                    })
         })
     }
 
@@ -303,6 +318,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         let Some((runtime, gate)) =
             inferior
+                .runtimes
                 .inspectors
                 .records
                 .iter()
@@ -364,7 +380,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(gate) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
             .and_then(|inspector| inspector.gate.as_mut())
         {
             gate.phase = phase;
@@ -385,6 +401,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
         let needed = inferior
+            .runtimes
             .inspectors
             .records
             .values()
@@ -392,15 +409,15 @@ impl<P: LinuxTraceOps> Controller<P> {
             .filter_map(|inspector| inspector.gate.as_ref())
             .flat_map(Gate::sites)
             .collect::<std::collections::BTreeSet<_>>();
-        let planted = inferior.inspectors.gate_planted.clone();
+        let planted = inferior.runtimes.inspectors.gate_planted.clone();
         let unneeded = if remove && !inferior.repair_under_way() {
             planted.difference(&needed).copied().collect()
         } else {
             Vec::new()
         };
         for address in unneeded {
-            inferior.inspectors.gate_planted.remove(&address);
-            if inferior.inspectors.planted().contains(&address) {
+            inferior.runtimes.inspectors.gate_planted.remove(&address);
+            if inferior.runtimes.inspectors.planted().contains(&address) {
                 continue;
             }
             super::super::breakpoints::remove_breakpoint_owner_from(
@@ -412,15 +429,15 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
         let pid = inferior.memory_thread();
         for &address in needed.difference(&planted) {
-            if !inferior.inspectors.planted().contains(&address) {
+            if !inferior.runtimes.inspectors.planted().contains(&address) {
                 self.ptrace.install_breakpoint(
                     pid,
-                    &mut inferior.breakpoints,
+                    &mut inferior.traps.breakpoints,
                     address,
                     super::super::BreakpointOwner::InspectorHook,
                 )?;
             }
-            inferior.inspectors.gate_planted.insert(address);
+            inferior.runtimes.inspectors.gate_planted.insert(address);
         }
         Ok(())
     }

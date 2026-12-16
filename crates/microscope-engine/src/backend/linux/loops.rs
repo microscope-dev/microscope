@@ -68,7 +68,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         activation: Option<Activation>,
         plan: &mut BTreeSet<VirtualAddress>,
     ) -> Result<Option<StepLoops>> {
-        let image = &self.main.image;
+        let image = &self.modules.main.image;
         let (Some(instance), Some(activation)) = (
             code_instance.and_then(|instance| image.code_instance(instance)),
             activation,
@@ -164,11 +164,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             if level > 0
                 && frame_lookup_address(level, &context)
                     .and_then(|address| inferior.loaded_module.image_address(address).ok())
-                    .filter(|address| self.main.image.contains_address(*address))
+                    .filter(|address| self.modules.main.image.contains_address(*address))
                     .is_some_and(|address| {
                         runs_function(
-                            &self.main.image,
-                            &self.main.image.locate(address),
+                            &self.modules.main.image,
+                            &self.modules.main.image.locate(address),
                             enclosing,
                         )
                     })
@@ -300,7 +300,9 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let ours = self
             .location_for_activation(pid, &registers, loops.activation)?
-            .is_some_and(|location| runs_function(&self.main.image, &location, loops.enclosing));
+            .is_some_and(|location| {
+                runs_function(&self.modules.main.image, &location, loops.enclosing)
+            });
         if !ours {
             return Ok(LoopReach::Pass);
         }
@@ -360,9 +362,10 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
 
-        let elsewhere = innermost_function(&self.main.image, &location).is_some_and(|function| {
-            !loops.bodies.contains(&function) && function != loops.enclosing
-        });
+        let elsewhere =
+            innermost_function(&self.modules.main.image, &location).is_some_and(|function| {
+                !loops.bodies.contains(&function) && function != loops.enclosing
+            });
         if elsewhere && let Some(start) = self.active_step_mut() {
             start.loops = Some(StepLoops {
                 left: true,
@@ -382,7 +385,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return BTreeSet::new();
         };
 
-        let image = &self.main.image;
+        let image = &self.modules.main.image;
         image
             .line_entries_in(instance)
             .filter(|line| line.statement)
@@ -404,7 +407,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             return BTreeSet::new();
         };
 
-        self.main
+        self.modules
+            .main
             .image
             .instances_for_function(function)
             .filter(|instance| matches!(instance.kind(), CodeInstanceKind::OutOfLine))

@@ -109,7 +109,7 @@ impl<P: InspectionOps> Controller<P> {
         lsda: Lsda,
     ) -> Arc<[ImageAddress]> {
         let key = (image, lsda.address);
-        if let Some(pads) = self.landing_pad_cache.borrow().get(&key) {
+        if let Some(pads) = self.modules.landing_pad_cache.borrow().get(&key) {
             return Arc::clone(pads);
         }
 
@@ -132,7 +132,8 @@ impl<P: InspectionOps> Controller<P> {
             }
         };
 
-        self.landing_pad_cache
+        self.modules
+            .landing_pad_cache
             .borrow_mut()
             .insert(key, Arc::clone(&pads));
         pads
@@ -149,9 +150,15 @@ impl<P: InspectionOps> Controller<P> {
     ) -> Option<std::result::Result<Vec<ImageAddress>, LsdaError>> {
         let address = loaded.virtual_address(lsda.address).ok()?;
         let read = |size| {
-            read_logical_memory(&self.ptrace, pid, &inferior.breakpoints, address, size)
-                .ok()
-                .map(|read| read.bytes)
+            read_logical_memory(
+                &self.ptrace,
+                pid,
+                &inferior.traps.breakpoints,
+                address,
+                size,
+            )
+            .ok()
+            .map(|read| read.bytes)
         };
 
         match lsda.landing_pads(&read(LSDA_HEADER_BYTES)?) {

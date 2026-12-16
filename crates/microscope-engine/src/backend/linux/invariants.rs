@@ -14,12 +14,12 @@ const CHECKED_EVERY_MESSAGE: usize = 256;
 
 impl<P: InspectionOps> Controller<P> {
     pub(super) fn invariant_check_stride(&self) -> u64 {
-        let size = self.breakpoints.len()
-            + self.modules.len()
+        let size = self.traps.breakpoints.len()
+            + self.modules.loaded.len()
             + self.session.inferior().map_or(0, |inferior| {
-                inferior.breakpoints.len()
+                inferior.traps.breakpoints.len()
                     + inferior.threads.len()
-                    + inferior.watch.watchpoints.len()
+                    + inferior.traps.watch.watchpoints.len()
             });
         u64::try_from(size / CHECKED_EVERY_MESSAGE).map_or(u64::MAX, |stride| stride.max(1))
     }
@@ -33,7 +33,7 @@ impl<P: InspectionOps> Controller<P> {
             self.check_run_phase(inferior);
             self.check_watchpoint_ids(inferior);
             self.check_managed(inferior);
-            for (&runtime, installation) in &inferior.agents {
+            for (&runtime, installation) in &inferior.runtimes.agents {
                 installation.check_invariants(runtime);
             }
         }
@@ -52,11 +52,12 @@ impl<P: InspectionOps> Controller<P> {
             super::breakpoints::managed_locations(breakpoint).any(|listed| listed == location)
         };
 
-        for (location, owners) in inferior.managed.owned() {
+        for (location, owners) in inferior.traps.managed.owned() {
             debug_assert!(!owners.is_empty(), "a managed location has no owners");
             for &owner in owners {
                 debug_assert!(
-                    self.breakpoints
+                    self.traps
+                        .breakpoints
                         .iter()
                         .any(|breakpoint| breakpoint.id == owner
                             && breakpoint.enabled
@@ -74,13 +75,14 @@ impl<P: InspectionOps> Controller<P> {
 
         if sites_live {
             for breakpoint in self
+                .traps
                 .breakpoints
                 .iter()
                 .filter(|breakpoint| breakpoint.enabled)
             {
                 for location in super::breakpoints::managed_locations(breakpoint) {
                     debug_assert!(
-                        inferior.managed.owns(location, breakpoint.id),
+                        inferior.traps.managed.owns(location, breakpoint.id),
                         "breakpoint {} lists a managed location it does not own",
                         breakpoint.id
                     );
@@ -92,22 +94,22 @@ impl<P: InspectionOps> Controller<P> {
     fn check_modules(&self) {
         let mut images = BTreeSet::new();
 
-        for (&id, module) in &self.modules {
+        for (&id, module) in &self.modules.loaded {
             debug_assert_eq!(
                 module.loaded.id, id,
                 "module table key {id:?} holds module {:?}",
                 module.loaded.id
             );
             debug_assert!(
-                id.get() < self.next_module_id,
+                id.get() < self.modules.next_module_id,
                 "module {id:?} is not below the next module id {}",
-                self.next_module_id
+                self.modules.next_module_id
             );
             debug_assert!(
-                module.loaded.image.get() < self.next_image_id,
+                module.loaded.image.get() < self.modules.next_image_id,
                 "module {id:?} has image {:?}, not below the next image id {}",
                 module.loaded.image,
-                self.next_image_id
+                self.modules.next_image_id
             );
             if let Some(window) = module.loaded.window {
                 debug_assert!(
@@ -116,6 +118,7 @@ impl<P: InspectionOps> Controller<P> {
                 );
                 debug_assert!(
                     self.modules
+                        .loaded
                         .values()
                         .any(|source| source.loaded.window.is_none()
                             && source.loaded.image == module.loaded.image),
@@ -134,44 +137,45 @@ impl<P: InspectionOps> Controller<P> {
 
         debug_assert!(
             self.modules
-                .get(&self.main.id)
-                .is_some_and(|main| main.loaded.image == self.main.image.id()),
+                .loaded
+                .get(&self.modules.main.id)
+                .is_some_and(|main| main.loaded.image == self.modules.main.image.id()),
             "main module {:?} is not the executable's image {:?}",
-            self.main.id,
-            self.main.image.id()
+            self.modules.main.id,
+            self.modules.main.image.id()
         );
     }
 
     fn check_user_breakpoints(&self) {
-        self.breakpoints.check_invariants();
+        self.traps.breakpoints.check_invariants();
         let mut ids = BTreeSet::new();
 
-        for breakpoint in &self.breakpoints {
+        for breakpoint in &self.traps.breakpoints {
             debug_assert!(
-                breakpoint.id.get() < self.next_breakpoint_id,
+                breakpoint.id.get() < self.traps.next_breakpoint_id,
                 "breakpoint {} is not below the next breakpoint id {}",
                 breakpoint.id,
-                self.next_breakpoint_id
+                self.traps.next_breakpoint_id
             );
             let first = ids.insert(breakpoint.id);
             debug_assert!(first, "breakpoint {} is listed twice", breakpoint.id);
         }
 
-        for &id in self.catchpoints.keys() {
+        for &id in self.traps.catchpoints.keys() {
             debug_assert!(
-                id.get() < self.next_catchpoint_id,
+                id.get() < self.traps.next_catchpoint_id,
                 "catchpoint {id} is not below the next catchpoint id {}",
-                self.next_catchpoint_id
+                self.traps.next_catchpoint_id
             );
         }
     }
 
     fn check_watchpoint_ids(&self, inferior: &Inferior) {
-        for &id in inferior.watch.watchpoints.keys() {
+        for &id in inferior.traps.watch.watchpoints.keys() {
             debug_assert!(
-                id.get() < self.next_watchpoint_id,
+                id.get() < self.traps.next_watchpoint_id,
                 "watchpoint {id} is not below the next watchpoint id {}",
-                self.next_watchpoint_id
+                self.traps.next_watchpoint_id
             );
         }
     }
@@ -221,10 +225,10 @@ impl Inferior {
     }
 
     fn check_sites(&self) {
-        let stack_moves = self.stack_moves.planted();
-        let interpreted_moves = self.interpreted_moves.planted();
-        let resolvers = self.indirect.planted();
-        let inspector_hooks = self.inspectors.planted();
+        let stack_moves = self.traps.stack_moves.planted();
+        let interpreted_moves = self.traps.interpreted_moves.planted();
+        let resolvers = self.steps.indirect.planted();
+        let inspector_hooks = self.runtimes.inspectors.planted();
 
         for (owner, planted) in [
             (BreakpointOwner::StackMove, &stack_moves),
@@ -234,7 +238,8 @@ impl Inferior {
         ] {
             for address in planted {
                 debug_assert!(
-                    self.breakpoints
+                    self.traps
+                        .breakpoints
                         .get(address)
                         .is_some_and(|site| site.owners.contains(&owner)),
                     "the site at {address} is recorded for {owner:?}, which does not own it"
@@ -242,7 +247,7 @@ impl Inferior {
             }
         }
 
-        for (&address, site) in &self.breakpoints {
+        for (&address, site) in &self.traps.breakpoints {
             debug_assert!(
                 !site.owners.is_empty(),
                 "the site at {address} has no owners"
@@ -251,7 +256,8 @@ impl Inferior {
                 match owner {
                     BreakpointOwner::Plan(execution) => {
                         debug_assert!(
-                            self.plan_sites
+                            self.traps
+                                .plan_sites
                                 .get(execution)
                                 .is_some_and(|sites| sites.contains(&address)),
                             "execution {execution} owns the site at {address} \
@@ -259,12 +265,12 @@ impl Inferior {
                         );
                     }
                     BreakpointOwner::Loader => debug_assert_eq!(
-                        self.loader_site,
+                        self.traps.loader_site,
                         Some(address),
                         "the loader owns the site at {address}, not its recorded site"
                     ),
                     BreakpointOwner::Runtime => debug_assert!(
-                        self.runtime_hooks.contains_key(&address),
+                        self.runtimes.hooks.contains_key(&address),
                         "a runtime hook owns the site at {address}, but none is recorded"
                     ),
                     BreakpointOwner::StackMove => debug_assert!(
@@ -288,18 +294,20 @@ impl Inferior {
             }
         }
 
-        if let Some(address) = self.loader_site {
+        if let Some(address) = self.traps.loader_site {
             debug_assert!(
-                self.breakpoints
+                self.traps
+                    .breakpoints
                     .get(&address)
                     .is_some_and(|site| site.owners.contains(&BreakpointOwner::Loader)),
                 "the loader's site at {address} has no loader owner"
             );
         }
 
-        for &address in self.runtime_hooks.keys() {
+        for &address in self.runtimes.hooks.keys() {
             debug_assert!(
-                self.breakpoints
+                self.traps
+                    .breakpoints
                     .get(&address)
                     .is_some_and(|site| site.owners.contains(&BreakpointOwner::Runtime)),
                 "the runtime hook at {address} has no runtime owner"
@@ -309,7 +317,7 @@ impl Inferior {
 
     fn check_traps(&self, shutting_down: bool) {
         let mut lifted_for_repair = None;
-        for (&address, site) in &self.breakpoints {
+        for (&address, site) in &self.traps.breakpoints {
             match site.trap {
                 Trap::Installed => debug_assert!(
                     !self.vfork_child_runs(),
@@ -340,13 +348,14 @@ impl Inferior {
             );
             if let Some(address) = thread.trap.owed() {
                 debug_assert!(
-                    self.breakpoints.contains_key(&address),
+                    self.traps.breakpoints.contains_key(&address),
                     "thread {pid} stands at a trap at {address}, which has no site"
                 );
             }
             if let Some(address) = thread.trap.repairing() {
                 debug_assert!(
-                    self.breakpoints
+                    self.traps
+                        .breakpoints
                         .get(&address)
                         .is_some_and(|site| site.trap == Trap::Lifted(Lift::Repair)),
                     "thread {pid} steps over the trap at {address}, which is not lifted for it"
@@ -366,10 +375,10 @@ impl Inferior {
             debug_assert!(
                 thread
                     .armed
-                    .is_none_or(|armed| armed <= self.watch.generation),
+                    .is_none_or(|armed| armed <= self.traps.watch.generation),
                 "thread {id} is armed with watch plan {:?}, past the current plan {}",
                 thread.armed,
-                self.watch.generation
+                self.traps.watch.generation
             );
             if !shutting_down {
                 debug_assert!(
@@ -435,12 +444,12 @@ impl Inferior {
     }
 
     fn check_watches(&self) {
-        let plan = &self.watch.plan;
+        let plan = &self.traps.watch.plan;
 
         for slot in plan.slots().iter().flatten() {
             for id in &slot.owners {
                 debug_assert!(
-                    self.watch.watchpoints.contains_key(id),
+                    self.traps.watch.watchpoints.contains_key(id),
                     "a debug-register slot is owned by watchpoint {id}, which is gone"
                 );
             }
@@ -450,14 +459,17 @@ impl Inferior {
             return;
         }
 
-        for (&id, record) in &self.watch.watchpoints {
+        for (&id, record) in &self.traps.watch.watchpoints {
             let planned = plan
                 .slots()
                 .iter()
                 .flatten()
                 .any(|slot| slot.owners.contains(&id));
-            let set_aside = self.stack_moves.sets_aside(record.task)
-                || self.interpreted_moves.sets_aside(&record.watchpoint.scope);
+            let set_aside = self.traps.stack_moves.sets_aside(record.task)
+                || self
+                    .traps
+                    .interpreted_moves
+                    .sets_aside(&record.watchpoint.scope);
             debug_assert_eq!(
                 planned,
                 record.watchpoint.enabled && !set_aside,

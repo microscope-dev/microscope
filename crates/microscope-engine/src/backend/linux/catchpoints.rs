@@ -27,9 +27,9 @@ impl<P: LinuxTraceOps> Controller<P> {
     ) -> Catchpoint {
         let id = id.unwrap_or_else(|| match &self.group {
             Some(membership) => membership.following.next_catchpoint(),
-            None => CatchpointId::new(self.next_catchpoint_id),
+            None => CatchpointId::new(self.traps.next_catchpoint_id),
         });
-        self.next_catchpoint_id = self.next_catchpoint_id.max(id.get() + 1);
+        self.traps.next_catchpoint_id = self.traps.next_catchpoint_id.max(id.get() + 1);
         let catchpoint = Catchpoint {
             id,
             calls,
@@ -38,7 +38,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             hit_count: 0,
         };
 
-        self.catchpoints.insert(id, catchpoint.clone());
+        self.traps.catchpoints.insert(id, catchpoint.clone());
         self.share(super::follow::Setting::AddCatchpoint(catchpoint.clone()));
         self.publish_catchpoints_changed();
         catchpoint
@@ -46,6 +46,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub fn remove_catchpoint(&mut self, id: CatchpointId) -> Result<Catchpoint> {
         let removed = self
+            .traps
             .catchpoints
             .remove(&id)
             .ok_or(Error::CatchpointNotFound(id.get()))?;
@@ -77,7 +78,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let read = read_logical_memory(
             &self.ptrace,
             pid,
-            &inferior.breakpoints,
+            &inferior.traps.breakpoints,
             VirtualAddress::new(pc),
             SYSCALL_INSTRUCTION.len(),
         )?;
@@ -123,6 +124,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let entered = self.stopped_call(pid, &info, exit)?;
         let (call, args) = (entered.call, entered.args);
         let caught: Vec<CatchpointId> = self
+            .traps
             .catchpoints
             .values()
             .filter(|catchpoint| catchpoint.catches(call, exit))
@@ -154,7 +156,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let mut stopping = Vec::new();
         for id in caught {
-            let catchpoint = self.catchpoints.get_mut(&id);
+            let catchpoint = self.traps.catchpoints.get_mut(&id);
             debug_assert!(
                 catchpoint.is_some(),
                 "catchpoint {id} caught a call at {pid}'s stop but is not listed"
@@ -213,7 +215,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let call = info::call_id(info);
 
             let captured =
-                if self.catchpoints.values().any(|catchpoint| {
+                if self.traps.catchpoints.values().any(|catchpoint| {
                     catchpoint.catches(call, false) || catchpoint.catches(call, true)
                 }) {
                     self.capture(pid, call, &info.args, ReadAt::Entry, None)
@@ -261,7 +263,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let mut memory = StopMemory {
             ptrace: &self.ptrace,
             pid,
-            breakpoints: &inferior.breakpoints,
+            breakpoints: &inferior.traps.breakpoints,
         };
 
         captures::capture(

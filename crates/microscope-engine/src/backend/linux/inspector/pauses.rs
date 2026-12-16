@@ -210,11 +210,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         let interrupted = self
             .session
             .inferior()
-            .is_some_and(|inferior| inferior.inspectors.interrupt.is_some());
+            .is_some_and(|inferior| inferior.runtimes.inspectors.interrupt.is_some());
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return Ok(());
         };
@@ -312,7 +312,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(link) = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.records.get(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
             .and_then(|inspector| inspector.status.link())
         {
             let _ = send(
@@ -333,7 +333,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(paused) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
             .and_then(|inspector| {
                 let (_, isolates) = inspector.status.connected_mut()?;
                 isolates
@@ -381,7 +381,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return;
         };
         let mut ready = Vec::new();
-        for (&runtime, inspector) in &inferior.inspectors.records {
+        for (&runtime, inspector) in &inferior.runtimes.inspectors.records {
             for (session, isolate) in inspector.status.isolates() {
                 if isolate.paused.as_ref().is_some_and(Paused::ready) {
                     ready.push((runtime, session.clone()));
@@ -456,6 +456,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let (runtime, session) = key;
         let inferior = self.session.inferior()?;
         let isolate = inferior
+            .runtimes
             .inspectors
             .records
             .get(runtime)?
@@ -481,14 +482,16 @@ impl<P: LinuxTraceOps> Controller<P> {
             .collect::<BTreeSet<_>>();
         let owners = numbers
             .iter()
-            .filter_map(|&number| inferior.managed.site(*runtime, number))
+            .filter_map(|&number| inferior.traps.managed.site(*runtime, number))
             .flat_map(|(_, owners)| owners.iter().copied())
             .collect::<BTreeSet<_>>();
         let depth = paused.frames.len();
         let answers = paused.answers;
         let exception = paused.exception.as_ref().and_then(|thrown| {
-            let filter =
-                inspector_protocol::exception_filter(self.exception_stops, thrown.uncaught)?;
+            let filter = inspector_protocol::exception_filter(
+                self.runtimes.exception_stops,
+                thrown.uncaught,
+            )?;
             Some(StopReason::LanguageException(crate::LanguageException {
                 kind: filter.kind,
                 message: Arc::clone(&thrown.description),
@@ -524,6 +527,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
         let paused = self.paused(key).ok_or("V8 no longer holds this pause")?;
         let held = inferior
+            .runtimes
             .inspectors
             .records
             .values()
@@ -647,7 +651,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
         record!("V8 named the locals of {} frames", bound.len());
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.inspectors.locals.extend(bound);
+            inferior.runtimes.inspectors.locals.extend(bound);
         }
         Ok(())
     }
@@ -658,7 +662,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         reason: &StopReason,
     ) {
         if let Some(inferior) = self.session.inferior_mut() {
-            for isolate in inferior.inspectors.isolates_mut() {
+            for isolate in inferior.runtimes.inspectors.isolates_mut() {
                 if let Some(paused) = isolate.paused.as_mut().filter(|paused| {
                     paused.thread == Some(pid)
                         || (paused.thread.is_none()
@@ -681,7 +685,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let main = inferior.tgid;
         let mut held = false;
         let mut ended = false;
-        for inspector in inferior.inspectors.records.values_mut() {
+        for inspector in inferior.runtimes.inspectors.records.values_mut() {
             let Inspector {
                 status,
                 step,
@@ -715,15 +719,20 @@ impl<P: LinuxTraceOps> Controller<P> {
                 }
             }
         }
-        let judged = inferior.inspectors.records.values().any(|inspector| {
-            inspector
-                .status
-                .isolates()
-                .values()
-                .any(|isolate| isolate.paused.as_ref().is_some_and(|paused| paused.judged))
-        });
+        let judged = inferior
+            .runtimes
+            .inspectors
+            .records
+            .values()
+            .any(|inspector| {
+                inspector
+                    .status
+                    .isolates()
+                    .values()
+                    .any(|isolate| isolate.paused.as_ref().is_some_and(|paused| paused.judged))
+            });
         if !judged {
-            inferior.inspectors.locals.clear();
+            inferior.runtimes.inspectors.locals.clear();
         }
         if held {
             self.queue_internal_edit(super::super::Edit::InspectorPaused)?;
@@ -739,6 +748,7 @@ impl<P: InspectionOps> Controller<P> {
     pub(super) fn paused(&self, (runtime, session): &PauseKey) -> Option<&Paused> {
         self.session
             .inferior()?
+            .runtimes
             .inspectors
             .records
             .get(runtime)?
@@ -756,6 +766,7 @@ impl<P: InspectionOps> Controller<P> {
     fn isolate_mut(&mut self, runtime: RuntimeId, session: &Session) -> Option<&mut Isolate> {
         self.session
             .inferior_mut()?
+            .runtimes
             .inspectors
             .records
             .get_mut(&runtime)?
@@ -767,6 +778,7 @@ impl<P: InspectionOps> Controller<P> {
     pub(in crate::backend::linux) fn inspector_holds(&self, thread: crate::ThreadId) -> bool {
         self.session.inferior().is_some_and(|inferior| {
             inferior
+                .runtimes
                 .inspectors
                 .records
                 .values()

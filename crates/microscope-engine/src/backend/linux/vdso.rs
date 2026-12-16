@@ -170,7 +170,7 @@ pub(super) fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
 
 impl<P: InspectionOps> Controller<P> {
     fn registered_vdso(&self, start: u64) -> Option<LoadBias> {
-        self.modules.values().find_map(|module| {
+        self.modules.loaded.values().find_map(|module| {
             let placed = module.image.path().as_os_str() == VDSO_NAME
                 && module
                     .loaded
@@ -215,7 +215,7 @@ impl<P: InspectionOps> Controller<P> {
             |address, buffer| match read_logical_memory(
                 &self.ptrace,
                 pid,
-                &inferior.breakpoints,
+                &inferior.traps.breakpoints,
                 VirtualAddress::new(address),
                 buffer.len(),
             ) {

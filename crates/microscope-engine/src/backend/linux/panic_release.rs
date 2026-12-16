@@ -156,7 +156,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                         .and_then(|thread| thread.pending_signal.or(thread.held_signal))
                         .map(|pending| pending.signal)
                 })
-                .filter(|&signal| self.signals.get(signal).pass)
+                .filter(|&signal| self.traps.signals.get(signal).pass)
         };
 
         self.drain_queued_traps_for_release(threads, &mut seen);

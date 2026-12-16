@@ -816,6 +816,7 @@ impl Case {
                     .run
                     .harness
                     .inferior()
+                    .traps
                     .breakpoints
                     .contains_key(&VirtualAddress::new(ENTRY));
                 if !trapped {

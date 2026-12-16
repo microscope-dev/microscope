@@ -31,7 +31,7 @@ enum HookPurpose {
 
 impl<P: LinuxTraceOps> Controller<P> {
     pub(super) fn set_exception_stops(&mut self, stops: ExceptionStops) -> Result<ExceptionStops> {
-        let previous = std::mem::replace(&mut self.exception_stops, stops);
+        let previous = std::mem::replace(&mut self.runtimes.exception_stops, stops);
         if self.sites_live() {
             self.sync_runtime_hooks()?;
             if previous != stops {
@@ -49,7 +49,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let runtimes =
             crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
-        self.signals.set_runtime_handled(
+        self.traps.signals.set_runtime_handled(
             runtimes
                 .iter()
                 .flat_map(|runtime| runtime.model.signals().handled.iter().copied()),
@@ -57,7 +57,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if inferior.observer {
             return Ok(());
         }
-        let stops = self.exception_stops;
+        let stops = self.runtimes.exception_stops;
         let wanted = runtimes
             .iter()
             .flat_map(|runtime| {
@@ -107,7 +107,8 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let stale = inferior
-            .runtime_hooks
+            .runtimes
+            .hooks
             .iter()
             .filter(|(address, site)| wanted.get(address) != Some(site))
             .map(|(address, _)| *address)
@@ -120,23 +121,23 @@ impl<P: LinuxTraceOps> Controller<P> {
                 address,
                 BreakpointOwner::Runtime,
             )?;
-            inferior.runtime_hooks.remove(&address);
+            inferior.runtimes.hooks.remove(&address);
         }
 
         let pid = inferior.memory_thread();
 
         for (address, site) in wanted {
-            if inferior.runtime_hooks.contains_key(&address) {
+            if inferior.runtimes.hooks.contains_key(&address) {
                 continue;
             }
 
             self.ptrace.install_breakpoint(
                 pid,
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 address,
                 BreakpointOwner::Runtime,
             )?;
-            inferior.runtime_hooks.insert(address, site);
+            inferior.runtimes.hooks.insert(address, site);
         }
 
         Ok(())
@@ -167,12 +168,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         address: VirtualAddress,
     ) -> Option<StopReason> {
         let inferior = self.session.inferior()?;
-        let site = *inferior.runtime_hooks.get(&address)?;
+        let site = *inferior.runtimes.hooks.get(&address)?;
 
         match site.purpose {
             HookPurpose::Exception(hook) => {
                 let kind = hook.filter.kind;
-                if !self.exception_stops.stops(hook.filter.id) {
+                if !self.runtimes.exception_stops.stops(hook.filter.id) {
                     return None;
                 }
 
@@ -224,14 +225,15 @@ impl<P: LinuxTraceOps> Controller<P> {
                                 .into(),
                         }),
                     },
-                    Ok(HookEvent::Exception { filter, report }) => self
-                        .exception_stops
-                        .stops(filter.id)
-                        .then_some(StopReason::LanguageException(LanguageException {
-                            kind: filter.kind,
-                            message: report.message,
-                            value: report.value,
-                        })),
+                    Ok(HookEvent::Exception { filter, report }) => {
+                        self.runtimes.exception_stops.stops(filter.id).then_some(
+                            StopReason::LanguageException(LanguageException {
+                                kind: filter.kind,
+                                message: report.message,
+                                value: report.value,
+                            }),
+                        )
+                    }
                     Ok(HookEvent::Breakpoint { numbers }) => {
                         self.managed_hit(pid, site.runtime, &numbers)
                     }
@@ -278,7 +280,8 @@ impl<P: LinuxTraceOps> Controller<P> {
         let registers = self.ptrace.registers(pid).ok()?;
         self.session
             .inferior()?
-            .runtime_hooks
+            .runtimes
+            .hooks
             .get(&registers.program_counter())
             .filter(|site| matches!(site.purpose, HookPurpose::Internal(HookPlace::Companion(_))))
     }
@@ -289,7 +292,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     fn managed_hit(&mut self, pid: Pid, runtime: RuntimeId, numbers: &[u64]) -> Option<StopReason> {
-        let managed = &self.session.inferior()?.managed;
+        let managed = &self.session.inferior()?.traps.managed;
         let owners: BTreeSet<_> = numbers
             .iter()
             .filter_map(|&number| managed.site(runtime, number))
@@ -430,7 +433,7 @@ impl<P: InspectionOps> Controller<P> {
         let runtime = trace
             .frames
             .first()
-            .and_then(|frame| inferior.runtime_hooks.get(&frame.instruction?))
+            .and_then(|frame| inferior.runtimes.hooks.get(&frame.instruction?))
             .and_then(|site| {
                 crate::inspect::runtimes::runtimes(
                     &self.target_view(),
@@ -447,6 +450,7 @@ impl<P: InspectionOps> Controller<P> {
             };
 
             self.modules
+                .loaded
                 .get(&module)
                 .and_then(|module| module.image.source_file(source.file))
                 .is_some_and(|file| runtime.model.own_source(&file.path))

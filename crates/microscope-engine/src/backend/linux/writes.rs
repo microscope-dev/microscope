@@ -65,7 +65,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let held = read_logical_memory(
                 &self.ptrace,
                 pid,
-                &inferior.breakpoints,
+                &inferior.traps.breakpoints,
                 write.address,
                 write.expected.len(),
             )
@@ -133,7 +133,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let written = write_logical_memory_with(
-            &mut inferior.breakpoints,
+            &mut inferior.traps.breakpoints,
             address,
             bytes,
             |word| self.ptrace.read_word(pid, word),
@@ -253,12 +253,17 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn physical_function_at(&self, address: VirtualAddress) -> Option<(ModuleId, CodeInstanceId)> {
         let inferior = self.session.inferior()?;
-        let main = (self.main.id, &self.main.image, &inferior.loaded_module);
+        let main = (
+            self.modules.main.id,
+            &self.modules.main.image,
+            &inferior.loaded_module,
+        );
         std::iter::once(main)
             .chain(
                 self.modules
+                    .loaded
                     .iter()
-                    .filter(|(id, _)| **id != self.main.id)
+                    .filter(|(id, _)| **id != self.modules.main.id)
                     .map(|(id, module)| (*id, &module.image, &module.loaded)),
             )
             .find_map(|(id, image, loaded)| {

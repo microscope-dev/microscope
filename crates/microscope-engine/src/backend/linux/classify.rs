@@ -85,7 +85,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let consult = code == Some(TRAP_HARDWARE_BREAKPOINT)
-            || (code == Some(libc::TRAP_TRACE) && !inferior.watch.plan.is_empty());
+            || (code == Some(libc::TRAP_TRACE) && !inferior.traps.watch.plan.is_empty());
         if !consult {
             return WatchStatus::Absent;
         }
@@ -108,7 +108,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return WatchStatus::Absent;
         }
 
-        match inferior.watch.plan.owners_for_status(status) {
+        match inferior.traps.watch.plan.owners_for_status(status) {
             Ok(owners) => WatchStatus::Hits(owners),
             Err(unknown) => WatchStatus::Unknown(format!(
                 "DR6 {:#x} reports a hit in a slot no watchpoint owns",
@@ -123,7 +123,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let installed = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.breakpoints.get(&address))
+            .and_then(|inferior| inferior.traps.breakpoints.get(&address))
             .is_some_and(|site| site.trap == Trap::Installed);
         if !installed {
             return None;
@@ -139,8 +139,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             let inferior = self.session.inferior()?;
             let mut registers = self.ptrace.registers(pid).ok()?;
             let address = registers.breakpoint_address()?;
-            let original = *inferior.former_sites.get(&address)?;
-            if original == BREAKPOINT_OPCODE || inferior.breakpoints.contains_key(&address) {
+            let original = *inferior.traps.former_sites.get(&address)?;
+            if original == BREAKPOINT_OPCODE || inferior.traps.breakpoints.contains_key(&address) {
                 return None;
             }
 
@@ -156,7 +156,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let ours = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.breakpoints.get(&address))
+            .and_then(|inferior| inferior.traps.breakpoints.get(&address))
             .is_some_and(|site| {
                 site.trap == Trap::Installed && site.original_byte != BREAKPOINT_OPCODE
             });
@@ -179,7 +179,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     return false;
                 };
 
-                inferior.breakpoints.get(&source).is_some_and(|site| {
+                inferior.traps.breakpoints.get(&source).is_some_and(|site| {
                     site.trap == Trap::Installed && site.original_byte != BREAKPOINT_OPCODE
                 })
             });

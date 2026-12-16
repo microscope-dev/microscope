@@ -80,13 +80,13 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(in crate::backend::linux) fn inspector_cleanup_running(&self) -> bool {
         self.session
             .inferior()
-            .is_some_and(|inferior| inferior.inspectors.cleanup.is_some())
+            .is_some_and(|inferior| inferior.runtimes.inspectors.cleanup.is_some())
     }
 
     pub(super) fn inspector_cleanup_starting(&self) -> bool {
         self.session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.cleanup.as_ref())
+            .and_then(|inferior| inferior.runtimes.inspectors.cleanup.as_ref())
             .is_some_and(|cleanup| matches!(cleanup.phase, Phase::Starting))
     }
 
@@ -100,7 +100,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let Some(inferior) = self.session.inferior() else {
                 return;
             };
-            let Some(inspector) = inferior.inspectors.records.get(&bound.id) else {
+            let Some(inspector) = inferior.runtimes.inspectors.records.get(&bound.id) else {
                 continue;
             };
             if inspector.ownership == Ownership::Borrowed || inspector.owned_agent.is_some() {
@@ -135,7 +135,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             if let Some(inspector) = self
                 .session
                 .inferior_mut()
-                .and_then(|inferior| inferior.inspectors.records.get_mut(&bound.id))
+                .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&bound.id))
             {
                 inspector.ownership = ownership;
                 if ownership == Ownership::Created {
@@ -151,11 +151,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
         self.capture_inspector_ownership();
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let deadline = inferior.inspectors.cleanup.as_ref().map_or_else(
+        let deadline = inferior.runtimes.inspectors.cleanup.as_ref().map_or_else(
             || Instant::now() + crate::SHUTDOWN_TIMEOUT.saturating_sub(Duration::from_secs(1)),
             |cleanup| cleanup.deadline,
         );
         let owned = inferior
+            .runtimes
             .inspectors
             .records
             .iter()
@@ -181,6 +182,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     Error::RuntimeAgent("the created inspector's image is gone".into())
                 })?;
         let inspector = inferior
+            .runtimes
             .inspectors
             .records
             .get(&runtime)
@@ -245,12 +247,17 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.set_exception_stops(crate::ExceptionStops::default())?;
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         if cleanup.stop.is_some()
-            && let Some(startup) = inferior.inspectors.startup.get_mut(&cleanup.runtime)
+            && let Some(startup) = inferior
+                .runtimes
+                .inspectors
+                .startup
+                .get_mut(&cleanup.runtime)
         {
             startup.begin_drain();
             cleanup.phase = Phase::Quiescing;
         }
         let inspector = inferior
+            .runtimes
             .inspectors
             .records
             .get_mut(&cleanup.runtime)
@@ -277,7 +284,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             if let Some(dispatch) = cleanup.dispatch {
                 self.ptrace.install_breakpoint(
                     inferior.memory_thread(),
-                    &mut inferior.breakpoints,
+                    &mut inferior.traps.breakpoints,
                     dispatch,
                     BreakpointOwner::InspectorHook,
                 )?;
@@ -286,8 +293,8 @@ impl<P: LinuxTraceOps> Controller<P> {
                 cleanup.phase = Phase::Borrowed(id);
             }
         }
-        inferior.inspectors.cleanup = Some(cleanup);
-        inferior.inspectors.end_interrupt();
+        inferior.runtimes.inspectors.cleanup = Some(cleanup);
+        inferior.runtimes.inspectors.end_interrupt();
         inferior.next_execution += 1;
         let resume_threads = inferior.threads.keys().copied().collect::<BTreeSet<_>>();
         inferior.run.begin(ActiveExecution {
@@ -347,7 +354,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior() else {
             return Ok(false);
         };
-        let Some(cleanup) = inferior.inspectors.cleanup.as_ref() else {
+        let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_ref() else {
             return Ok(false);
         };
         let registers = self.ptrace.registers(pid)?;
@@ -400,7 +407,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(cleanup) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.cleanup.as_mut())
+            .and_then(|inferior| inferior.runtimes.inspectors.cleanup.as_mut())
         {
             cleanup.phase = phase;
         }
@@ -422,7 +429,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(cleanup) = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.cleanup.as_ref())
+            .and_then(|inferior| inferior.runtimes.inspectors.cleanup.as_ref())
         else {
             return Ok(());
         };
@@ -436,12 +443,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let inspector = inferior
+            .runtimes
             .inspectors
             .records
             .get(&runtime)
             .ok_or(Error::NotRunning)?;
         let link = inspector.status.link().ok_or(Error::NotRunning)?;
         let cleanup = inferior
+            .runtimes
             .inspectors
             .cleanup
             .as_mut()
@@ -464,7 +473,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn redirect_inspector_cleanup(&mut self) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(cleanup) = inferior.inspectors.cleanup.as_ref() else {
+        let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_ref() else {
             return Ok(());
         };
         let Phase::Captured {
@@ -517,18 +526,18 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         self.ptrace.install_breakpoint(
             pid,
-            &mut inferior.breakpoints,
+            &mut inferior.traps.breakpoints,
             returns_to,
             BreakpointOwner::InspectorHook,
         )?;
-        if let Some(cleanup) = inferior.inspectors.cleanup.as_mut() {
+        if let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_mut() {
             cleanup.return_hook = Some(returns_to);
         }
         registers.set_program_counter(stop);
         registers.set_first_argument(agent.get());
         self.ptrace.set_registers(pid, registers)?;
         inferior.trap_event(pid, TrapEvent::Moved(stop))?;
-        if let Some(cleanup) = inferior.inspectors.cleanup.as_mut() {
+        if let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_mut() {
             cleanup.phase = Phase::Returning {
                 pid,
                 stack,
@@ -551,7 +560,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior() else {
             return Ok(false);
         };
-        let Some(cleanup) = inferior.inspectors.cleanup.as_ref() else {
+        let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_ref() else {
             return Ok(false);
         };
         let problem = match &cleanup.phase {
@@ -607,7 +616,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(cleanup) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.cleanup.as_mut())
+            .and_then(|inferior| inferior.runtimes.inspectors.cleanup.as_mut())
         {
             cleanup.phase = Phase::Failed(reason);
         }
@@ -620,7 +629,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let expired = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.cleanup.as_ref())
+            .and_then(|inferior| inferior.runtimes.inspectors.cleanup.as_ref())
             .and_then(Cleanup::deadline)
             .is_some_and(|deadline| deadline <= now);
         if expired {
@@ -637,7 +646,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior_mut() else {
             return Ok(());
         };
-        let Some(cleanup) = inferior.inspectors.cleanup.as_ref() else {
+        let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_ref() else {
             return Ok(());
         };
         if message.runtime != cleanup.runtime || message.generation != cleanup.generation {
@@ -646,7 +655,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         let returning = matches!(cleanup.phase, Phase::Returning { .. } | Phase::Done);
         let closing = matches!(cleanup.phase, Phase::Closing);
         let borrowed_reply = matches!(&message.incoming, Incoming::Reply { id, .. } if matches!(cleanup.phase, Phase::Borrowed(request) if request == *id));
-        let Some(inspector) = inferior.inspectors.records.get_mut(&message.runtime) else {
+        let Some(inspector) = inferior
+            .runtimes
+            .inspectors
+            .records
+            .get_mut(&message.runtime)
+        else {
             return Ok(());
         };
         match message.incoming {
@@ -665,7 +679,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     ),
                 };
                 let closing = matches!(phase, Phase::Closing);
-                if let Some(cleanup) = inferior.inspectors.cleanup.as_mut() {
+                if let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_mut() {
                     cleanup.phase = phase;
                 }
                 if !closing {
@@ -712,7 +726,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 }
                 if closing && answered {
                     record!("the borrowed inspector ended microscope's session");
-                    if let Some(cleanup) = inferior.inspectors.cleanup.as_mut() {
+                    if let Some(cleanup) = inferior.runtimes.inspectors.cleanup.as_mut() {
                         cleanup.phase = Phase::Done;
                     }
                 } else if closing {

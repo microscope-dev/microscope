@@ -241,16 +241,16 @@ impl<P: LinuxTraceOps> Controller<P> {
         membership.settings_taken = settings.revision;
 
         for (&signal, &policy) in &settings.signals {
-            self.signals.set(signal, policy);
+            self.traps.signals.set(signal, policy);
         }
         if let Some(stops) = settings.exec_stops {
-            self.exec_stops = stops;
+            self.traps.exec_stops = stops;
         }
         if let Some(enter) = settings.step_into_runtime {
-            self.step_into_runtime = enter;
+            self.steps.step_into_runtime = enter;
         }
         if let Some(skips) = settings.step_skips {
-            self.step_skips = skips;
+            self.steps.step_skips = skips;
         }
         if let Some(views) = settings.views
             && !Arc::ptr_eq(&views, &self.views.set)
@@ -261,7 +261,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             self.views.enabled = enabled;
         }
         if let Some(stops) = settings.exception_stops
-            && stops != self.exception_stops
+            && stops != self.runtimes.exception_stops
         {
             self.edit(super::Edit::SetExceptionStops {
                 stops,
@@ -270,6 +270,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let removed = self
+            .traps
             .catchpoints
             .keys()
             .filter(|id| !settings.catchpoints.contains_key(id))
@@ -282,7 +283,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             });
         }
         for (id, catchpoint) in settings.catchpoints {
-            if !self.catchpoints.contains_key(&id) {
+            if !self.traps.catchpoints.contains_key(&id) {
                 self.edit(super::Edit::AddCatchpoint {
                     id: Some(id),
                     calls: catchpoint.calls,
@@ -295,20 +296,20 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub(super) fn forked_program(&self, child: Pid) -> Option<(Executable, DebugInfo)> {
-        let main = self.modules.get(&self.main.id)?;
+        let main = self.modules.loaded.get(&self.modules.main.id)?;
         Some((
             Executable {
-                display_path: Arc::clone(&self.main.executable),
-                launch_path: Arc::clone(&self.main.executable),
-                identity: self.main.identity,
+                display_path: Arc::clone(&self.modules.main.executable),
+                launch_path: Arc::clone(&self.modules.main.executable),
+                identity: self.modules.main.identity,
                 process_start_time: self.ptrace.process_start_time(child),
-                debug_files: self.debug_files.clone(),
+                debug_files: self.modules.debug_files.clone(),
                 kept: None,
-                c_library: self.main.c_library,
+                c_library: self.modules.main.c_library,
             },
             DebugInfo {
-                image: Arc::clone(&self.main.image),
-                unwind: Arc::clone(&self.main.unwind),
+                image: Arc::clone(&self.modules.main.image),
+                unwind: Arc::clone(&self.modules.main.unwind),
                 variables: Arc::clone(&main.variables),
             },
         ))

@@ -19,7 +19,6 @@ use nix::libc;
 use nix::unistd::Pid;
 use run_phase::{RunPhase, StopBarrier};
 use session::{Orphans, Session, Shutdown};
-use signals::SignalPolicies;
 pub use signals::{Signal, WaitEvent};
 use tokio::sync::{mpsc, watch};
 
@@ -43,7 +42,7 @@ pub use arch::{BREAKPOINT_OPCODE, FloatingRegisters, Registers};
 use classify::{is_stopping_signal, is_superseded};
 use debug_registers::DebugRegisterPlan;
 use memory::MemoryAccessError;
-use modules::{ModuleMapping, loader_link_maps, mapped_module_load_bias, module_mappings};
+use modules::{loader_link_maps, mapped_module_load_bias, module_mappings};
 use native::{InspectionOps, LinuxPtrace, LinuxTraceOps, is_vanished_tracee};
 pub use proc_status::{Asleep, ThreadFiles};
 pub(crate) use tls::CLibrary;
@@ -108,6 +107,7 @@ pub(crate) mod signals;
 mod stack_watches;
 mod step_targets;
 mod stepping;
+mod sub_engines;
 mod sys;
 pub mod syscalls;
 pub(crate) mod tls;
@@ -733,14 +733,9 @@ pub struct Inferior {
     origin: InferiorOrigin,
     pub tgid: Pid,
     loaded_module: LoadedModule,
-    pub breakpoints: BTreeMap<VirtualAddress, BreakpointSite>,
-
-    pub plan_sites: BTreeMap<ExecutionId, BTreeSet<VirtualAddress>>,
     pub threads: BTreeMap<Pid, TraceThread>,
 
     tracked: BTreeMap<Pid, Tracked>,
-
-    former_sites: BTreeMap<VirtualAddress, u8>,
 
     observer: bool,
 
@@ -751,35 +746,13 @@ pub struct Inferior {
 
     unfollowed_exec: Option<String>,
 
-    loader_site: Option<VirtualAddress>,
-
-    runtime_hooks: BTreeMap<VirtualAddress, language_exceptions::HookSite>,
-    stack_moves: stack_watches::StackMoves,
-    interpreted_moves: interpreted_watches::InterpretedMoves,
-
-    managed: managed::ManagedSites,
-    agents: BTreeMap<crate::RuntimeId, runtime_agents::Installation>,
-
-    python_launch: Option<std::result::Result<python_launch::PythonLaunch, Arc<str>>>,
-
-    node_launch: Option<std::result::Result<node_launch::NodeLaunch, Arc<str>>>,
-
-    next_runtime_step: u64,
-
-    runtime_step: Option<(crate::RuntimeId, crate::runtime_model::RuntimeStep)>,
-
-    next_runtime_assignment: u64,
-    runtime_assignment: Option<(crate::RuntimeId, crate::runtime_model::RuntimeAssignment)>,
-    assignment: Option<assignments::PendingAssignment>,
-    indirect: indirect::IndirectFunctions,
-    inspectors: inspector::Inspectors,
-    pub watch: WatchState,
-
     terminating: Option<Terminating>,
 
     raw_exit_code: Option<i32>,
 
-    holdings: RefCell<holdings::HoldingNumbers>,
+    pub(super) traps: sub_engines::ProcessTraps,
+    pub(super) steps: sub_engines::ProcessSteps,
+    pub(super) runtimes: sub_engines::ProcessRuntimes,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -801,36 +774,19 @@ impl Inferior {
             origin,
             tgid,
             loaded_module,
-            breakpoints: BTreeMap::new(),
-            plan_sites: BTreeMap::new(),
             threads,
             tracked: BTreeMap::new(),
             observer: false,
-            former_sites: BTreeMap::new(),
             vfork_windows: BTreeMap::new(),
             waiter,
             run,
             next_execution: 0,
             unfollowed_exec: None,
-            loader_site: None,
-            runtime_hooks: BTreeMap::new(),
-            stack_moves: stack_watches::StackMoves::default(),
-            interpreted_moves: interpreted_watches::InterpretedMoves::default(),
-            managed: managed::ManagedSites::default(),
-            agents: BTreeMap::new(),
-            python_launch: None,
-            node_launch: None,
-            next_runtime_step: 0,
-            runtime_step: None,
-            next_runtime_assignment: 0,
-            runtime_assignment: None,
-            assignment: None,
-            indirect: indirect::IndirectFunctions::default(),
-            inspectors: inspector::Inspectors::default(),
-            watch: WatchState::default(),
             terminating: None,
             raw_exit_code: None,
-            holdings: RefCell::default(),
+            traps: sub_engines::ProcessTraps::default(),
+            steps: sub_engines::ProcessSteps::default(),
+            runtimes: sub_engines::ProcessRuntimes::default(),
         }
     }
 
@@ -886,6 +842,7 @@ impl Inferior {
     fn repair_under_way(&self) -> bool {
         self.repairing().is_some()
             || self
+                .traps
                 .breakpoints
                 .values()
                 .any(|site| site.trap == Trap::Lifted(Lift::Repair))
@@ -957,9 +914,10 @@ impl Inferior {
     }
 
     fn inherited_sites(&self) -> Vec<(VirtualAddress, u8)> {
-        let mut sites = self.former_sites.clone();
+        let mut sites = self.traps.former_sites.clone();
         sites.extend(
-            self.breakpoints
+            self.traps
+                .breakpoints
                 .iter()
                 .map(|(&address, site)| (address, site.original_byte)),
         );
@@ -1236,61 +1194,22 @@ impl crate::inspect::ThreadSet for BTreeMap<Pid, TraceThread> {
 pub struct Controller<P: InspectionOps> {
     _lease: SessionLease,
 
-    main: MainProgram,
+    pub(super) modules: sub_engines::ModuleRegistry,
+    pub(super) traps: sub_engines::TrapManager,
+    pub(super) steps: sub_engines::StepEngine,
+    pub(super) runtimes: sub_engines::RuntimeCoordinator,
 
-    launched: MainProgram,
-
-    program: watch::Sender<Arc<ModuleImage>>,
-
-    launch_path: Arc<PathBuf>,
-    expected_process_start_time: Option<u64>,
-    modules: BTreeMap<crate::ModuleId, RuntimeModule>,
-
-    debug_files: crate::debug_info::DebugFileSearch,
-
-    kept: Option<crate::backend::KeptModules>,
-
-    mapped_modules: BTreeMap<ModuleMapping, (PathBuf, crate::LoadBias)>,
-    next_module_id: u32,
-
-    code_copies: std::collections::BTreeMap<(u64, u64), code_copies::Copy>,
-    next_image_id: u32,
     pub(crate) inbox: MessageInbox,
-
     alarm: RefCell<Option<alarm::AlarmThread>>,
-
     views: presentation::Views,
     message_sender: mpsc::Sender<ControllerMessage>,
     events: EventSender,
     ptrace: P,
     pub session: Session,
-
     pub shutdown: Option<Shutdown>,
-    pub breakpoints: breakpoints::UserBreakpoints,
-    next_breakpoint_id: u64,
-    next_watchpoint_id: u64,
-
-    catchpoints: BTreeMap<crate::CatchpointId, crate::Catchpoint>,
-    next_catchpoint_id: u64,
-    signals: SignalPolicies,
-
-    exception_stops: crate::ExceptionStops,
-
-    exec_stops: bool,
-
     ending: Ending,
-
     group: Option<follow::Membership>,
-
-    step_into_runtime: bool,
-
-    step_skips: crate::StepSkips,
-
-    runtime_models: runtimes::RuntimeCache,
-
-    landing_pad_cache: exceptions::LandingPadCache,
     revision: u64,
-
     messages_served: u64,
 
     #[cfg(debug_assertions)]
@@ -1522,22 +1441,18 @@ impl<P: InspectionOps> Controller<P> {
 
         Self {
             _lease: lease,
-            main: launched.clone(),
-            launched,
-            program,
-            launch_path: executable.launch_path,
-            expected_process_start_time: executable.process_start_time,
-            debug_files: executable.debug_files,
-            modules: BTreeMap::from([(main.loaded.id, main)]),
-            mapped_modules: BTreeMap::new(),
-            next_module_id: 1,
-            code_copies: std::collections::BTreeMap::new(),
-
-            next_image_id: executable
-                .kept
-                .as_ref()
-                .map_or(1, |kept| kept.next_image().max(1)),
-            kept: executable.kept,
+            modules: sub_engines::ModuleRegistry::new(
+                launched,
+                main,
+                program,
+                executable.launch_path,
+                executable.process_start_time,
+                executable.debug_files,
+                executable.kept,
+            ),
+            traps: sub_engines::TrapManager::new(),
+            steps: sub_engines::StepEngine::default(),
+            runtimes: sub_engines::RuntimeCoordinator::default(),
             inbox: MessageInbox {
                 messages: RefCell::new(channels.receiver),
                 pending: RefCell::new(VecDeque::new()),
@@ -1549,20 +1464,8 @@ impl<P: InspectionOps> Controller<P> {
             ptrace,
             session: Session::idle(),
             shutdown: None,
-            breakpoints: breakpoints::UserBreakpoints::default(),
-            next_breakpoint_id: 1,
-            catchpoints: BTreeMap::new(),
-            next_catchpoint_id: 1,
-            next_watchpoint_id: 1,
-            signals: SignalPolicies::default(),
-            exception_stops: crate::ExceptionStops::default(),
-            exec_stops: false,
             ending: Ending::Kill,
             group: None,
-            step_into_runtime: false,
-            step_skips: crate::StepSkips::default(),
-            runtime_models: RefCell::default(),
-            landing_pad_cache: RefCell::default(),
             revision: 0,
             messages_served: 0,
 
@@ -1586,10 +1489,10 @@ impl<P: InspectionOps> Controller<P> {
             unfollowed_exec: inferior.unfollowed_exec.as_deref(),
             stop: inferior.run.stop(),
             threads: &inferior.threads,
-            breakpoints: &inferior.breakpoints,
-            user_breakpoints: &self.breakpoints,
-            holdings: &inferior.holdings,
-            inspectors: Some(&inferior.inspectors),
+            breakpoints: &inferior.traps.breakpoints,
+            user_breakpoints: &self.traps.breakpoints,
+            holdings: &inferior.runtimes.holdings,
+            inspectors: Some(&inferior.runtimes.inspectors),
             entered_new_task: self.entered_new_task(),
         }
     }
@@ -1601,12 +1504,12 @@ impl<P: InspectionOps> Controller<P> {
             .map(|inferior| self.process_view(inferior));
         crate::inspect::TargetView {
             ptrace: &self.ptrace,
-            main: &self.main,
-            modules: &self.modules,
-            code_copies: &self.code_copies,
+            main: &self.modules.main,
+            modules: &self.modules.loaded,
+            code_copies: &self.modules.code_copies,
             views: &self.views,
-            runtime_models: &self.runtime_models,
-            signals: &self.signals,
+            runtime_models: &self.runtimes.models,
+            signals: &self.traps.signals,
             revision: self.revision,
             process,
             interrupt: &self.inbox,
@@ -1715,13 +1618,15 @@ impl<P: InspectionOps> Controller<P> {
     fn agent_deadline(&self) -> Option<std::time::Instant> {
         self.session.inferior().and_then(|inferior| {
             inferior
+                .runtimes
                 .agents
                 .values()
                 .filter_map(runtime_agents::Installation::deadline)
-                .chain(inferior.inspectors.interrupt)
-                .chain(inferior.inspectors.assignment_deadline())
+                .chain(inferior.runtimes.inspectors.interrupt)
+                .chain(inferior.runtimes.inspectors.assignment_deadline())
                 .chain(
                     inferior
+                        .runtimes
                         .inspectors
                         .cleanup
                         .as_ref()
@@ -1935,7 +1840,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
             ConfigRequest::SetExecStops { stops, reply } => {
                 self.share(follow::Setting::ExecStops(stops));
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
+                let _ = reply.send(Ok(std::mem::replace(&mut self.traps.exec_stops, stops)));
             }
             config => self.handle_shared_config_request(config),
         }
@@ -2205,11 +2110,14 @@ impl<P: InspectionOps> Controller<P> {
             }
             ConfigRequest::SetStepIntoRuntime { enter, reply } => {
                 self.share(follow::Setting::StepIntoRuntime(enter));
-                let _ = reply.send(Ok(std::mem::replace(&mut self.step_into_runtime, enter)));
+                let _ = reply.send(Ok(std::mem::replace(
+                    &mut self.steps.step_into_runtime,
+                    enter,
+                )));
             }
             ConfigRequest::SetStepSkips { skips, reply } => {
                 self.share(follow::Setting::StepSkips(skips.clone()));
-                self.step_skips = skips;
+                self.steps.step_skips = skips;
                 let _ = reply.send(Ok(()));
             }
             ConfigRequest::SelectContext {
@@ -2237,16 +2145,19 @@ impl<P: InspectionOps> Controller<P> {
                 let _ = reply.send(match Signal::from_code(signal) {
                     Some(signal) => {
                         self.share(follow::Setting::Signal(signal, policy));
-                        Ok(self.signals.set(signal, policy))
+                        Ok(self.traps.signals.set(signal, policy))
                     }
                     None => Err(Error::UnknownSignal(signal)),
                 });
             }
             ConfigRequest::SetExceptionStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
+                let _ = reply.send(Ok(std::mem::replace(
+                    &mut self.runtimes.exception_stops,
+                    stops,
+                )));
             }
             ConfigRequest::SetExecStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
+                let _ = reply.send(Ok(std::mem::replace(&mut self.traps.exec_stops, stops)));
             }
         }
     }
@@ -2426,7 +2337,7 @@ impl<P: InspectionOps> Controller<P> {
                 presentation: None,
                 breakpoints: self.breakpoint_snapshot(),
                 watchpoints: Arc::from([]),
-                catchpoints: self.catchpoints.values().cloned().collect(),
+                catchpoints: self.traps.catchpoints.values().cloned().collect(),
             };
         };
 
@@ -2491,13 +2402,14 @@ impl<P: InspectionOps> Controller<P> {
             }),
             breakpoints: self.breakpoint_snapshot(),
             watchpoints: inferior
+                .traps
                 .watch
                 .watchpoints
                 .values()
                 .map(|record| record.watchpoint.clone())
                 .collect::<Vec<_>>()
                 .into(),
-            catchpoints: self.catchpoints.values().cloned().collect(),
+            catchpoints: self.traps.catchpoints.values().cloned().collect(),
         }
     }
 }

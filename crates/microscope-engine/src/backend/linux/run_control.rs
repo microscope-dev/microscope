@@ -322,7 +322,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             resume_threads,
         });
 
-        for installation in inferior.agents.values_mut() {
+        for installation in inferior.runtimes.agents.values_mut() {
             installation.start_deadline(std::time::Instant::now());
         }
 
@@ -512,6 +512,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         for thread in inferior.threads.values_mut() {
             if thread.retrap.is_some_and(|address| {
                 !inferior
+                    .traps
                     .breakpoints
                     .get(&address)
                     .is_some_and(|site| site.trap == Trap::Installed)
@@ -591,6 +592,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let next = inferior.next_repair();
         let pid = inferior.memory_thread();
         let lifted = inferior
+            .traps
             .breakpoints
             .iter()
             .filter(|&(&address, site)| {
@@ -601,7 +603,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .collect::<Vec<_>>();
         for address in lifted {
             self.ptrace
-                .reinstall_breakpoint(pid, &mut inferior.breakpoints, address)?;
+                .reinstall_breakpoint(pid, &mut inferior.traps.breakpoints, address)?;
         }
 
         let Some((pid, address)) = next else {
@@ -615,6 +617,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         if inferior
+            .traps
             .breakpoints
             .get(&address)
             .is_some_and(|site| site.trap == Trap::Installed)
@@ -622,7 +625,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let memory = inferior.memory_thread();
             self.ptrace.lift_breakpoint(
                 memory,
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 address,
                 Lift::Repair,
             )?;
@@ -668,7 +671,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let repairing = inferior.thread(pid)?.trap.repairing().is_some();
         let stepping_call = matches!(resume, Resume::Step)
             && (repairing || matches!(expected, ExpectedStop::UserStep { .. }))
-            && !self.catchpoints.is_empty()
+            && !self.traps.catchpoints.is_empty()
             && self.steps_into_call(pid)?;
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
@@ -687,19 +690,19 @@ impl<P: LinuxTraceOps> Controller<P> {
         let mut signal = deliver_signal
             .then(|| thread.pending_signal.map(|pending| pending.signal))
             .flatten()
-            .filter(|signal| self.signals.get(*signal).pass);
+            .filter(|signal| self.traps.signals.get(*signal).pass);
 
         if matches!(resume, Resume::Continue) && signal.is_none() && !holds {
             signal = thread
                 .held_signal
                 .take()
                 .map(|held| held.signal)
-                .filter(|signal| self.signals.get(*signal).pass);
+                .filter(|signal| self.traps.signals.get(*signal).pass);
         }
 
         let stepping_call = stepping_call && signal.is_none();
-        let to_call =
-            stepping_call || matches!(resume, Resume::Continue) && !self.catchpoints.is_empty();
+        let to_call = stepping_call
+            || matches!(resume, Resume::Continue) && !self.traps.catchpoints.is_empty();
         thread.stepping_call = stepping_call;
         thread.call.resume(to_call);
 
@@ -851,6 +854,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             });
         let planned = step.filter(|(execution, _)| {
             inferior
+                .traps
                 .breakpoints
                 .get(&address)
                 .is_some_and(|site| site.owners.contains(&BreakpointOwner::Plan(*execution)))
@@ -1157,7 +1161,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             terminating.delivered = true;
             QUIET
         } else {
-            self.signals.get(pending.signal)
+            self.traps.signals.get(pending.signal)
         };
 
         if policy.stop {
@@ -1245,13 +1249,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         if inferior
+            .traps
             .breakpoints
             .get(&address)
             .is_some_and(|site| site.trap == Trap::Lifted(Lift::Repair))
         {
             let memory = inferior.memory_thread();
             self.ptrace
-                .reinstall_breakpoint(memory, &mut inferior.breakpoints, address)?;
+                .reinstall_breakpoint(memory, &mut inferior.traps.breakpoints, address)?;
         }
         inferior.trap_event(pid, TrapEvent::RepairInterrupted)?;
         let thread = inferior.thread_mut(pid)?;
@@ -1345,6 +1350,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         for site in retired {
             let planted = self.session.inferior().is_some_and(|inferior| {
                 inferior
+                    .traps
                     .breakpoints
                     .get(&site)
                     .is_some_and(|breakpoint| breakpoint.owners.contains(&owner))
@@ -1356,7 +1362,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             if let Some(sites) = self
                 .session
                 .inferior_mut()
-                .and_then(|inferior| inferior.plan_sites.get_mut(&execution))
+                .and_then(|inferior| inferior.traps.plan_sites.get_mut(&execution))
             {
                 sites.remove(&site);
             }
@@ -1420,7 +1426,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(sites) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.plan_sites.get_mut(&execution))
+            .and_then(|inferior| inferior.traps.plan_sites.get_mut(&execution))
         {
             sites.remove(&address);
         }
@@ -1716,7 +1722,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             thread.expected = ExpectedStop::None;
         }
 
-        inferior.inspectors.end_interrupt();
+        inferior.runtimes.inspectors.end_interrupt();
 
         inferior.terminating = inferior
             .terminating
@@ -1730,7 +1736,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         stop.returned = returned;
         let execution = inferior.run.publish(stop)?;
 
-        for installation in inferior.agents.values_mut() {
+        for installation in inferior.runtimes.agents.values_mut() {
             installation.pause_deadline(std::time::Instant::now());
         }
 
@@ -1751,6 +1757,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 match self
                     .session
                     .inferior()?
+                    .traps
                     .watch
                     .watchpoints
                     .get(&hit.watchpoint)?
@@ -1854,7 +1861,7 @@ fn check_publishable(inferior: &Inferior, stop_id: StopId) {
     }
 
     let execution = inferior.run.execution().map(|active| active.id);
-    for (&address, site) in &inferior.breakpoints {
+    for (&address, site) in &inferior.traps.breakpoints {
         debug_assert!(
             site.trap == Trap::Installed,
             "publishing stop {stop_id} with the trap at {address} lifted"

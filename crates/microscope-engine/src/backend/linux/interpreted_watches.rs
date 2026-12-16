@@ -173,7 +173,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         runtimes: &[BoundRuntime],
     ) -> BTreeMap<WatchpointId, bool> {
         let mut frame_slots = BTreeMap::new();
-        for (&id, record) in &inferior.watch.watchpoints {
+        for (&id, record) in &inferior.traps.watch.watchpoints {
             let WatchScope::Interpreted {
                 thread,
                 runtime,
@@ -182,7 +182,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             else {
                 continue;
             };
-            let in_frame = match inferior.interpreted_moves.frame_slots.get(&id) {
+            let in_frame = match inferior.traps.interpreted_moves.frame_slots.get(&id) {
                 Some(&in_frame) => in_frame,
                 None => runtimes
                     .iter()
@@ -239,7 +239,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         .collect::<Vec<_>>();
         let mut replacers = BTreeMap::new();
         for runtime in runtimes.iter().filter(|runtime| {
-            inferior.watch.watchpoints.iter().any(|(id, record)| {
+            inferior.traps.watch.watchpoints.iter().any(|(id, record)| {
                 matches!(record.watchpoint.scope, WatchScope::Interpreted { runtime: watched, .. } if watched == runtime.id)
                     && frame_slots.get(id).copied().unwrap_or(true)
             })
@@ -257,18 +257,23 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        inferior.interpreted_moves.frame_slots = frame_slots;
-        inferior.interpreted_moves.collecting.retain(|collection| {
-            !collection.returned
-                && watched.contains(&(debug_thread_id(collection.thread), collection.runtime))
-        });
+        inferior.traps.interpreted_moves.frame_slots = frame_slots;
+        inferior
+            .traps
+            .interpreted_moves
+            .collecting
+            .retain(|collection| {
+                !collection.returned
+                    && watched.contains(&(debug_thread_id(collection.thread), collection.runtime))
+            });
         let returns = inferior
+            .traps
             .interpreted_moves
             .collecting
             .iter()
             .map(|collection| collection.returns_to)
             .collect::<BTreeSet<_>>();
-        let planted = inferior.interpreted_moves.planted();
+        let planted = inferior.traps.interpreted_moves.planted();
         let needed = collectors
             .keys()
             .chain(replacers.keys())
@@ -283,35 +288,37 @@ impl<P: LinuxTraceOps> Controller<P> {
                 address,
                 BreakpointOwner::InterpretedMove,
             )?;
-            inferior.interpreted_moves.forget(address);
+            inferior.traps.interpreted_moves.forget(address);
         }
 
         let pid = inferior.memory_thread();
         for &address in needed.difference(&planted) {
             self.ptrace.install_breakpoint(
                 pid,
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 address,
                 BreakpointOwner::InterpretedMove,
             )?;
             if let Some(&runtime) = collectors.get(&address) {
                 inferior
+                    .traps
                     .interpreted_moves
                     .collectors
                     .insert(address, runtime);
             } else if let Some(&replacer) = replacers.get(&address) {
                 inferior
+                    .traps
                     .interpreted_moves
                     .replacers
                     .insert(address, replacer);
             } else {
-                inferior.interpreted_moves.returns.insert(address);
+                inferior.traps.interpreted_moves.returns.insert(address);
             }
         }
 
-        inferior.interpreted_moves.collectors = collectors;
-        inferior.interpreted_moves.replacers = replacers;
-        inferior.interpreted_moves.returns = returns;
+        inferior.traps.interpreted_moves.collectors = collectors;
+        inferior.traps.interpreted_moves.replacers = replacers;
+        inferior.traps.interpreted_moves.returns = returns;
         Ok(())
     }
 
@@ -321,7 +328,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         address: VirtualAddress,
     ) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let moves = &inferior.interpreted_moves;
+        let moves = &inferior.traps.interpreted_moves;
         let thread = debug_thread_id(pid);
         let watched = watched_threads(inferior);
 
@@ -335,14 +342,18 @@ impl<P: LinuxTraceOps> Controller<P> {
             let returns_to = pending.returns_to;
             record!("a collection begins on {pid}, returning to {returns_to}");
             let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-            inferior.interpreted_moves.collecting.push(Collection {
-                thread: pid,
-                runtime,
-                returns_to,
-                stack: pending.stack,
-                places: None,
-                returned: false,
-            });
+            inferior
+                .traps
+                .interpreted_moves
+                .collecting
+                .push(Collection {
+                    thread: pid,
+                    runtime,
+                    returns_to,
+                    stack: pending.stack,
+                    places: None,
+                    returned: false,
+                });
             return self.queue_interpreted_follow();
         }
 
@@ -352,7 +363,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 frame = self.ptrace.read_word(pid, frame)?;
             }
             let frame = VirtualAddress::new(frame);
-            let replaced = inferior.watch.watchpoints.values().any(|record| {
+            let replaced = inferior.traps.watch.watchpoints.values().any(|record| {
                 record.watchpoint.scope
                     == WatchScope::Interpreted {
                         thread,
@@ -366,6 +377,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             record!("the frame at {frame} on {pid} is replaced");
             let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
             inferior
+                .traps
                 .interpreted_moves
                 .replacing
                 .push((thread, runtime, frame));
@@ -379,6 +391,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         if let Some(collection) =
             inferior
+                .traps
                 .interpreted_moves
                 .collecting
                 .iter_mut()
@@ -410,6 +423,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             record!("interpreted watches could not follow their objects: {error}");
             let collecting = self.session.inferior().map_or_else(Vec::new, |inferior| {
                 inferior
+                    .traps
                     .interpreted_moves
                     .collecting
                     .iter()
@@ -439,9 +453,9 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.note_collection_places(&mut ended)?;
 
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let mut plan = inferior.watch.plan.clone();
+        let mut plan = inferior.traps.watch.plan.clone();
         let mut placed = BTreeMap::new();
-        for collection in &inferior.interpreted_moves.collecting {
+        for collection in &inferior.traps.interpreted_moves.collecting {
             let Some(noted) = &collection.places else {
                 continue;
             };
@@ -450,7 +464,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 if !collection.returned {
                     continue;
                 }
-                let Some(record) = inferior.watch.watchpoints.get(&id) else {
+                let Some(record) = inferior.traps.watch.watchpoints.get(&id) else {
                     continue;
                 };
                 let WatchScope::Interpreted { frame, .. } = record.watchpoint.scope else {
@@ -511,12 +525,14 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         inferior
+            .traps
             .interpreted_moves
             .collecting
             .retain(|collection| !collection.returned);
         let mut moved = false;
         for (id, (watch, chunks)) in &placed {
             let record = inferior
+                .traps
                 .watch
                 .watchpoints
                 .get_mut(id)
@@ -546,6 +562,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .keys()
             .filter_map(|id| {
                 inferior
+                    .traps
                     .watch
                     .watchpoints
                     .get(id)
@@ -555,7 +572,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .collect::<Result<Vec<_>>>()?;
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         for (id, (bytes, value)) in observed {
-            if let Some(record) = inferior.watch.watchpoints.get_mut(&id) {
+            if let Some(record) = inferior.traps.watch.watchpoints.get_mut(&id) {
                 record.observed = bytes;
                 record.value = value;
             }
@@ -565,22 +582,21 @@ impl<P: LinuxTraceOps> Controller<P> {
             self.publish_watchpoints_changed();
         }
 
-        let invalidated = {
-            let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-            ended
-                .iter()
-                .filter_map(|(id, reason)| {
-                    inferior
-                        .watch
-                        .watchpoints
-                        .get(id)
-                        .map(|record| InvalidatedWatchpoint {
-                            watchpoint: record.watchpoint.clone(),
-                            reason: *reason,
+        let invalidated =
+            {
+                let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
+                ended
+                    .iter()
+                    .filter_map(|(id, reason)| {
+                        inferior.traps.watch.watchpoints.get(id).map(|record| {
+                            InvalidatedWatchpoint {
+                                watchpoint: record.watchpoint.clone(),
+                                reason: *reason,
+                            }
                         })
-                })
-                .collect::<Vec<_>>()
-        };
+                    })
+                    .collect::<Vec<_>>()
+            };
         self.remove_invalidated_watchpoints(invalidated)?;
         self.sync_interpreted_movers()
     }
@@ -590,7 +606,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         ended: &mut Vec<(WatchpointId, WatchpointInvalidation)>,
     ) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let replacing = std::mem::take(&mut inferior.interpreted_moves.replacing);
+        let replacing = std::mem::take(&mut inferior.traps.interpreted_moves.replacing);
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         for (thread, runtime, frame) in replacing {
             let Some(bound) = crate::inspect::runtimes::runtimes(
@@ -602,7 +618,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 continue;
             };
             let reader = debug_pid(thread)?;
-            for (&id, record) in &inferior.watch.watchpoints {
+            for (&id, record) in &inferior.traps.watch.watchpoints {
                 if record.watchpoint.scope
                     != (WatchScope::Interpreted {
                         thread,
@@ -637,7 +653,13 @@ impl<P: LinuxTraceOps> Controller<P> {
     ) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         let mut noted = Vec::new();
-        for (index, collection) in inferior.interpreted_moves.collecting.iter().enumerate() {
+        for (index, collection) in inferior
+            .traps
+            .interpreted_moves
+            .collecting
+            .iter()
+            .enumerate()
+        {
             if collection.places.is_some() {
                 continue;
             }
@@ -651,7 +673,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             };
             let thread = debug_thread_id(collection.thread);
             let mut places = BTreeMap::new();
-            for (&id, record) in &inferior.watch.watchpoints {
+            for (&id, record) in &inferior.traps.watch.watchpoints {
                 let WatchScope::Interpreted {
                     thread: owner,
                     runtime,
@@ -702,7 +724,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         for (index, places) in noted {
-            if let Some(collection) = inferior.interpreted_moves.collecting.get_mut(index) {
+            if let Some(collection) = inferior.traps.interpreted_moves.collecting.get_mut(index) {
                 collection.places = Some(places);
             }
         }
@@ -715,8 +737,9 @@ impl<P: LinuxTraceOps> Controller<P> {
         reason: WatchpointInvalidation,
     ) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        inferior.interpreted_moves.collecting.clear();
+        inferior.traps.interpreted_moves.collecting.clear();
         let invalidated = inferior
+            .traps
             .watch
             .watchpoints
             .values()
@@ -732,6 +755,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
 fn watched_threads(inferior: &Inferior) -> BTreeSet<(ThreadId, RuntimeId)> {
     inferior
+        .traps
         .watch
         .watchpoints
         .values()

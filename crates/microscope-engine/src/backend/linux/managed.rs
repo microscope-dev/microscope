@@ -116,7 +116,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         let mut changed = false;
 
-        for runtime in inferior.managed.take_stale() {
+        for runtime in inferior.traps.managed.take_stale() {
             let previous = self.arming_problem(runtime);
             let _ = self.arm_runtime(runtime);
             changed |= previous != self.arming_problem(runtime);
@@ -129,11 +129,15 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(inferior) = self.session.inferior_mut() {
             match &result {
                 Ok(()) => {
-                    inferior.managed.unarmed.remove(&runtime);
+                    inferior.traps.managed.unarmed.remove(&runtime);
                 }
                 Err(reason) => {
                     record!("runtime {runtime} is not armed: {reason}");
-                    inferior.managed.unarmed.insert(runtime, Arc::clone(reason));
+                    inferior
+                        .traps
+                        .managed
+                        .unarmed
+                        .insert(runtime, Arc::clone(reason));
                 }
             }
         }
@@ -144,6 +148,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn arming_problem(&self, runtime: RuntimeId) -> Option<Arc<str>> {
         self.session
             .inferior()?
+            .traps
             .managed
             .unarmed
             .get(&runtime)
@@ -169,13 +174,15 @@ impl<P: LinuxTraceOps> Controller<P> {
             .session
             .inferior()
             .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
-        let breakpoints = inferior.managed.arms(runtime);
+        let breakpoints = inferior.traps.managed.arms(runtime);
         let step = inferior
+            .steps
             .runtime_step
             .as_ref()
             .filter(|(stepping, _)| *stepping == runtime)
             .map(|(_, step)| step.clone());
         let assignment = inferior
+            .steps
             .runtime_assignment
             .as_ref()
             .filter(|(assigning, _)| *assigning == runtime)
@@ -197,7 +204,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             breakpoints: &breakpoints,
             step: step.as_ref(),
             assignment: assignment.as_ref(),
-            exceptions: self.exception_stops,
+            exceptions: self.runtimes.exception_stops,
         };
 
         if bound.model.inspector_hook().is_some() {
@@ -226,7 +233,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .collect::<Vec<_>>();
         if let Some(inferior) = self.session.inferior_mut() {
             for runtime in reporting {
-                inferior.managed.mark_stale(runtime);
+                inferior.traps.managed.mark_stale(runtime);
             }
         }
 

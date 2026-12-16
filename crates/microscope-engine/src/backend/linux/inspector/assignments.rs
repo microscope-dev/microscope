@@ -503,6 +503,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Err("the debugger is leaving Node's inspector".into());
         }
         let inspector = inferior
+            .runtimes
             .inspectors
             .records
             .get(&runtime)
@@ -591,7 +592,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         {
             inspector.assigning = assignment;
         }
@@ -606,7 +607,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return Ok(());
         };
@@ -706,6 +707,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         let mut expired = false;
         for assignment in inferior
+            .runtimes
             .inspectors
             .records
             .values_mut()
@@ -738,6 +740,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         let Some((runtime, assignment)) =
             inferior
+                .runtimes
                 .inspectors
                 .records
                 .iter_mut()
@@ -791,6 +794,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return;
         };
         let ended = inferior
+            .runtimes
             .inspectors
             .records
             .values_mut()

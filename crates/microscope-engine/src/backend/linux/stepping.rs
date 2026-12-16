@@ -75,6 +75,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let owner = BreakpointOwner::Plan(execution);
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         let retired = inferior
+            .traps
             .plan_sites
             .get(&execution)
             .into_iter()
@@ -83,6 +84,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .filter(|address| {
                 !targets.contains(address)
                     && inferior
+                        .traps
                         .breakpoints
                         .get(address)
                         .is_some_and(|site| site.owners.contains(&owner))
@@ -95,7 +97,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(sites) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.plan_sites.get_mut(&execution))
+            .and_then(|inferior| inferior.traps.plan_sites.get_mut(&execution))
         {
             sites.retain(|address| targets.contains(address));
         }
@@ -139,7 +141,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
 
             let image_address = inferior.loaded_module.image_address(current.instruction)?;
-            let location = self.main.image.locate(image_address);
+            let location = self.modules.main.image.locate(image_address);
             let InlineFrameLookup::Unique(chain) = &location.inline_frames else {
                 return Err(Error::AmbiguousInlineFrame);
             };
@@ -1164,6 +1166,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .is_some_and(|thread| thread.trap.owed() == Some(instruction));
         Ok(!hit
             && inferior
+                .traps
                 .breakpoints
                 .get(&instruction)
                 .is_some_and(|site| site.trap == Trap::Installed))
@@ -1615,7 +1618,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             call_return,
             panic_guards,
             landing_pads: self.step_landing_pads(inferior, pid, kind),
-            enters_runtime: self.step_into_runtime
+            enters_runtime: self.steps.step_into_runtime
                 || self
                     .code_role(registers.program_counter())
                     .is_some_and(is_runtime_role),
@@ -1690,7 +1693,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         statements_in(
             inferior.loaded_module,
-            &self.main.image,
+            &self.modules.main.image,
             instance_id,
             except,
         )
@@ -1702,11 +1705,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         pid: Pid,
         registers: &Registers,
     ) -> Result<Option<(VirtualAddress, StackPosition)>> {
-        let mut decoder = decoder_for(self.main.image.target(), AssemblySyntax::Intel)?;
+        let mut decoder = decoder_for(self.modules.main.image.target(), AssemblySyntax::Intel)?;
         let read = read_logical_memory(
             &self.ptrace,
             pid,
-            &inferior.breakpoints,
+            &inferior.traps.breakpoints,
             registers.program_counter(),
             decoder.max_instruction_length(),
         )?;
@@ -1756,7 +1759,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             ));
         };
 
-        let location = self.main.image.locate(address);
+        let location = self.modules.main.image.locate(address);
         let code_instance = match &resolved.presented {
             PresentedFrame::Inline(instance) => Some(*instance),
             PresentedFrame::Physical => location.physical_instance,
@@ -1856,8 +1859,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             .loaded_module
             .image_address(address)
             .ok()
-            .filter(|address| self.main.image.contains_address(*address))
-            .map(|address| self.main.image.locate(address)))
+            .filter(|address| self.modules.main.image.contains_address(*address))
+            .map(|address| self.modules.main.image.locate(address)))
     }
 
     fn located_activation(
@@ -2059,7 +2062,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(super) fn image_location(&self, address: VirtualAddress) -> Option<ImageLocation> {
         let inferior = self.session.inferior()?;
         let image = inferior.loaded_module.image_address(address).ok()?;
-        Some(self.main.image.locate(image))
+        Some(self.modules.main.image.locate(image))
     }
 
     pub(super) fn located(&self, address: VirtualAddress) -> Option<Located<'_>> {

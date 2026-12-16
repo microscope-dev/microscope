@@ -102,8 +102,8 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         self.with_arming_notification(runtime, |controller| {
             let inferior = controller.session.inferior_mut().ok_or(Error::NotRunning)?;
-            let number = inferior.next_runtime_step;
-            inferior.next_runtime_step = number.saturating_add(1);
+            let number = inferior.steps.next_runtime_step;
+            inferior.steps.next_runtime_step = number.saturating_add(1);
             let step = RuntimeStep {
                 number,
                 kind,
@@ -111,7 +111,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 frame,
                 returning: false,
             };
-            inferior.runtime_step = Some((runtime, step));
+            inferior.steps.runtime_step = Some((runtime, step));
 
             if let Err(reason) = controller.arm_runtime(runtime)
                 && !controller.agent_step_sent(runtime)
@@ -385,9 +385,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             let Some(inferior) = controller.session.inferior_mut() else {
                 return;
             };
-            let number = inferior.next_runtime_step;
-            inferior.next_runtime_step = number.saturating_add(1);
-            inferior.runtime_step = Some((
+            let number = inferior.steps.next_runtime_step;
+            inferior.steps.next_runtime_step = number.saturating_add(1);
+            inferior.steps.runtime_step = Some((
                 runtime,
                 RuntimeStep {
                     number,
@@ -431,10 +431,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         let ActiveKind::RuntimeStep { owner, kind, .. } = active.kind else {
             return None;
         };
-        let planned = inferior.breakpoints.get(&address).is_some_and(|site| {
-            site.owners
-                .contains(&super::BreakpointOwner::Plan(active.id))
-        });
+        let planned = inferior
+            .traps
+            .breakpoints
+            .get(&address)
+            .is_some_and(|site| {
+                site.owners
+                    .contains(&super::BreakpointOwner::Plan(active.id))
+            });
         (planned && self.runs_step(owner, pid)).then_some(kind)
     }
 
@@ -460,7 +464,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     )]
     fn disarm_runtime_step(&mut self, runtime: RuntimeId) {
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.runtime_step = None;
+            inferior.steps.runtime_step = None;
         }
 
         if let Err(reason) = self.arm_runtime(runtime) {

@@ -61,7 +61,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return;
         };
         let stored = stored_code_in(&self.target_view(), &self.process_view(inferior), pid);
-        let breakpoints = inferior.breakpoints.clone();
+        let breakpoints = inferior.traps.breakpoints.clone();
         let (added, removed) = {
             let ptrace = &self.ptrace;
             observe_code_copies_in(
@@ -69,10 +69,10 @@ impl<P: LinuxTraceOps> Controller<P> {
                 pid,
                 &breakpoints,
                 &mut CopyTables {
-                    modules: &mut self.modules,
-                    code_copies: &mut self.code_copies,
-                    next_module_id: &mut self.next_module_id,
-                    next_image_id: &mut self.next_image_id,
+                    modules: &mut self.modules.loaded,
+                    code_copies: &mut self.modules.code_copies,
+                    next_module_id: &mut self.modules.next_module_id,
+                    next_image_id: &mut self.modules.next_image_id,
                 },
                 &stored,
                 anonymous,
@@ -101,7 +101,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .find(|mapping| !mapping.writable && mapping.range.contains(&address))?
                 .range;
             if matches!(
-                self.code_copies.get(&(mapping.start, mapping.end)),
+                self.modules.code_copies.get(&(mapping.start, mapping.end)),
                 Some(Copy::Of { .. })
             ) {
                 return None;
@@ -109,8 +109,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             let stored = stored_code_in(&self.target_view(), &self.process_view(inferior), memory);
             prove_copy_in(
                 &self.ptrace,
-                &self.modules,
-                &inferior.breakpoints,
+                &self.modules.loaded,
+                &inferior.traps.breakpoints,
                 memory,
                 mapping,
                 &stored,
@@ -126,7 +126,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub(super) fn forget_copy_at(&mut self, address: u64) {
-        let mut known = std::mem::take(&mut self.code_copies);
+        let mut known = std::mem::take(&mut self.modules.code_copies);
         known.retain(|mapping, copy| {
             if !(mapping.0..mapping.1).contains(&address) {
                 return true;
@@ -140,35 +140,23 @@ impl<P: LinuxTraceOps> Controller<P> {
                 Copy::None => false,
             }
         });
-        self.code_copies = known;
+        self.modules.code_copies = known;
     }
 }
 
 impl<P: InspectionOps> Controller<P> {
     pub(super) fn anonymous_code_modules(&self) -> BTreeSet<ModuleId> {
-        self.code_copies
-            .values()
-            .filter_map(|copy| match *copy {
-                Copy::Of { module, .. } | Copy::Runtime { module } => Some(module),
-                Copy::None => None,
-            })
-            .collect()
+        self.modules.anonymous_code_modules()
     }
 
     pub(super) fn generated_code_modules(&self) -> BTreeSet<ModuleId> {
-        self.code_copies
-            .values()
-            .filter_map(|copy| match *copy {
-                Copy::Runtime { module } => Some(module),
-                Copy::Of { .. } | Copy::None => None,
-            })
-            .collect()
+        self.modules.generated_code_modules()
     }
 
     fn add_module(&mut self, module: RuntimeModule) {
         let path = Arc::new(module.image.path().to_owned());
         let loaded = module.loaded;
-        self.modules.insert(loaded.id, module);
+        self.modules.loaded.insert(loaded.id, module);
         self.bump_revision();
         let _ = self.events.send(DebuggerEvent::ModuleLoaded {
             revision: self.revision,

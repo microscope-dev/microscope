@@ -85,7 +85,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let task = self.task_watch(inferior, &scope, address)?;
-        if inferior.interpreted_moves.sets_aside(&scope) {
+        if inferior.traps.interpreted_moves.sets_aside(&scope) {
             return Err(Error::WatchTargetUnsupported(
                 "the runtime is collecting on the frame's thread, which moves its objects; \
                  watch the variable once the collection finishes"
@@ -93,15 +93,21 @@ impl<P: LinuxTraceOps> Controller<P> {
             ));
         }
         let chunks = debug_registers::split_range(address.get(), byte_size).map_err(|error| {
-            watch_range_error(address, byte_size, error, inferior.watch.plan.free_slots())
+            watch_range_error(
+                address,
+                byte_size,
+                error,
+                inferior.traps.watch.plan.free_slots(),
+            )
         })?;
-        let id = WatchpointId::new(self.next_watchpoint_id);
+        let id = WatchpointId::new(self.traps.next_watchpoint_id);
         let next_id = self
+            .traps
             .next_watchpoint_id
             .checked_add(1)
             .ok_or_else(|| backend_error(LinuxError::WatchpointIdExhausted))?;
-        let plan = (options.enabled && !inferior.stack_moves.sets_aside(task))
-            .then(|| planned_with(&inferior.watch.plan, id, &chunks, slot_access))
+        let plan = (options.enabled && !inferior.traps.stack_moves.sets_aside(task))
+            .then(|| planned_with(&inferior.traps.watch.plan, id, &chunks, slot_access))
             .transpose()?;
 
         let (observed, value) = self.observe(&scope, address, byte_size)?;
@@ -135,6 +141,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.session
             .inferior_mut()
             .ok_or(Error::NotRunning)?
+            .traps
             .watch
             .watchpoints
             .insert(
@@ -148,7 +155,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     task,
                 },
             );
-        self.next_watchpoint_id = next_id;
+        self.traps.next_watchpoint_id = next_id;
         self.publish_watchpoints_changed();
 
         if let Err(error) = self
@@ -186,7 +193,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let record = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.watch.watchpoints.get_mut(&id))
+            .and_then(|inferior| inferior.traps.watch.watchpoints.get_mut(&id))
             .ok_or(Error::WatchpointNotFound(id.get()))?;
         edit(&mut record.watchpoint);
         let watchpoint = record.watchpoint.clone();
@@ -210,7 +217,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let Some(watchpoint) = self
                 .session
                 .inferior_mut()
-                .and_then(|inferior| inferior.watch.watchpoints.get_mut(&id))
+                .and_then(|inferior| inferior.traps.watch.watchpoints.get_mut(&id))
                 .map(|record| &mut record.watchpoint)
             else {
                 continue;
@@ -249,7 +256,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
 
-        let Some(record) = inferior.watch.watchpoints.get(&id) else {
+        let Some(record) = inferior.traps.watch.watchpoints.get(&id) else {
             return Ok(());
         };
 
@@ -266,7 +273,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(record) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.watch.watchpoints.get_mut(&id))
+            .and_then(|inferior| inferior.traps.watch.watchpoints.get_mut(&id))
         {
             record.observed = observed;
             record.value = value;
@@ -285,6 +292,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .inferior()
             .ok_or(Error::WatchpointNotFound(id.get()))?;
         let record = inferior
+            .traps
             .watch
             .watchpoints
             .get(&id)
@@ -307,18 +315,19 @@ impl<P: LinuxTraceOps> Controller<P> {
                             watchpoint.address,
                             watchpoint.byte_size,
                             error,
-                            inferior.watch.plan.free_slots(),
+                            inferior.traps.watch.plan.free_slots(),
                         )
                     })?;
-            let plan = if inferior.stack_moves.sets_aside(record.task)
+            let plan = if inferior.traps.stack_moves.sets_aside(record.task)
                 || inferior
+                    .traps
                     .interpreted_moves
                     .sets_aside(&record.watchpoint.scope)
             {
                 None
             } else {
                 Some(planned_with(
-                    &inferior.watch.plan,
+                    &inferior.traps.watch.plan,
                     id,
                     &chunks,
                     slot_access,
@@ -328,7 +337,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let observed = self.observe_record(record)?;
             (plan, Some(observed))
         } else {
-            (Some(inferior.watch.plan.without_watchpoint(id)), None)
+            (Some(inferior.traps.watch.plan.without_watchpoint(id)), None)
         };
 
         if let Some(plan) = plan {
@@ -338,7 +347,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let record = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.watch.watchpoints.get_mut(&id))
+            .and_then(|inferior| inferior.traps.watch.watchpoints.get_mut(&id))
             .ok_or_else(|| Error::internal("armed watchpoint is recorded"))?;
         record.watchpoint.enabled = enabled;
         if let Some((observed, value)) = observed {
@@ -355,14 +364,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self
             .session
             .inferior()
-            .filter(|inferior| inferior.watch.watchpoints.contains_key(&id))
+            .filter(|inferior| inferior.traps.watch.watchpoints.contains_key(&id))
             .ok_or(Error::WatchpointNotFound(id.get()))?;
-        let plan = inferior.watch.plan.without_watchpoint(id);
+        let plan = inferior.traps.watch.plan.without_watchpoint(id);
         self.arm_all_threads(plan)?;
         let record = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.watch.watchpoints.remove(&id))
+            .and_then(|inferior| inferior.traps.watch.watchpoints.remove(&id))
             .ok_or_else(|| Error::internal("removed watchpoint was recorded"))?;
         self.publish_watchpoints_changed();
         self.sync_stack_movers()?;
@@ -374,7 +383,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if self
             .session
             .inferior()
-            .is_none_or(|inferior| inferior.watch.watchpoints.is_empty())
+            .is_none_or(|inferior| inferior.traps.watch.watchpoints.is_empty())
         {
             return Ok(Arc::from([]));
         }
@@ -385,6 +394,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .session
                 .inferior_mut()
                 .ok_or(Error::NotRunning)?
+                .traps
                 .watch
                 .watchpoints,
         );
@@ -408,8 +418,8 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub fn arm_all_threads(&mut self, plan: DebugRegisterPlan) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let previous = inferior.watch.plan.clone();
-        let generation = inferior.watch.generation;
+        let previous = inferior.traps.watch.plan.clone();
+        let generation = inferior.traps.watch.generation;
         let threads = inferior
             .threads
             .iter()
@@ -446,9 +456,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
         }
 
-        inferior.watch.generation += 1;
-        inferior.watch.plan = plan;
-        let generation = inferior.watch.generation;
+        inferior.traps.watch.generation += 1;
+        inferior.traps.watch.plan = plan;
+        let generation = inferior.traps.watch.generation;
 
         for pid in programmed {
             inferior.thread_mut(pid)?.armed = Some(generation);
@@ -459,7 +469,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub fn sync_debug_registers(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let generation = inferior.watch.generation;
+        let generation = inferior.traps.watch.generation;
         let stale = inferior
             .threads
             .iter()
@@ -471,7 +481,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .collect::<Vec<_>>();
 
         for pid in stale {
-            match program_debug_registers(&self.ptrace, pid, &inferior.watch.plan) {
+            match program_debug_registers(&self.ptrace, pid, &inferior.traps.watch.plan) {
                 Ok(()) => {
                     inferior.thread_mut(pid)?.armed = Some(generation);
                 }
@@ -485,12 +495,12 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub fn arm_new_thread(&mut self, pid: Pid) -> Option<Error> {
         let inferior = self.session.inferior_mut()?;
-        let generation = inferior.watch.generation;
+        let generation = inferior.traps.watch.generation;
 
-        let result = if inferior.watch.plan.is_empty() {
+        let result = if inferior.traps.watch.plan.is_empty() {
             Ok(())
         } else {
-            program_debug_registers(&self.ptrace, pid, &inferior.watch.plan)
+            program_debug_registers(&self.ptrace, pid, &inferior.traps.watch.plan)
         };
 
         match result {
@@ -506,12 +516,12 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub fn clear_attached_debug_registers(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         debug_assert!(
-            inferior.watch.plan.is_empty(),
+            inferior.traps.watch.plan.is_empty(),
             "an attached process starts with {} debug-register slots planned",
-            inferior.watch.plan.slots().iter().flatten().count()
+            inferior.traps.watch.plan.slots().iter().flatten().count()
         );
 
-        let generation = inferior.watch.generation;
+        let generation = inferior.traps.watch.generation;
         let empty = DebugRegisterPlan::default();
 
         for (&pid, thread) in &mut inferior.threads {
@@ -531,7 +541,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let mut first_error = None;
 
         for (&pid, thread) in &inferior.threads {
-            if thread.armed.is_none() && inferior.watch.plan.is_empty() {
+            if thread.armed.is_none() && inferior.traps.watch.plan.is_empty() {
                 continue;
             }
 
@@ -552,6 +562,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let observed = inferior
+            .traps
             .watch
             .watchpoints
             .iter()
@@ -561,6 +572,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         for (id, (bytes, value)) in observed {
             let record = inferior
+                .traps
                 .watch
                 .watchpoints
                 .get_mut(&id)
@@ -577,7 +589,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
 
-        if inferior.watch.watchpoints.is_empty()
+        if inferior.traps.watch.watchpoints.is_empty()
             && inferior
                 .threads
                 .values()
@@ -589,7 +601,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let _span = crate::span!("stop watchpoints");
         let mut invalid = BTreeMap::new();
 
-        for (&id, record) in &inferior.watch.watchpoints {
+        for (&id, record) in &inferior.traps.watch.watchpoints {
             if let Some(reason) = self.watch_invalidation(inferior, record)? {
                 invalid.insert(id, reason);
             }
@@ -605,6 +617,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .iter()
             .filter_map(|id| {
                 inferior
+                    .traps
                     .watch
                     .watchpoints
                     .get(id)
@@ -612,20 +625,20 @@ impl<P: LinuxTraceOps> Controller<P> {
             })
             .map(|(id, record)| self.observe_record(record).map(|observed| (id, observed)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let invalidated = invalid
-            .iter()
-            .map(|(id, reason)| {
-                let record = inferior
-                    .watch
-                    .watchpoints
-                    .get(id)
-                    .ok_or_else(|| Error::internal("an invalidated watchpoint is recorded"))?;
-                Ok(InvalidatedWatchpoint {
-                    watchpoint: record.watchpoint.clone(),
-                    reason: *reason,
+        let invalidated =
+            invalid
+                .iter()
+                .map(|(id, reason)| {
+                    let record =
+                        inferior.traps.watch.watchpoints.get(id).ok_or_else(|| {
+                            Error::internal("an invalidated watchpoint is recorded")
+                        })?;
+                    Ok(InvalidatedWatchpoint {
+                        watchpoint: record.watchpoint.clone(),
+                        reason: *reason,
+                    })
                 })
-            })
-            .collect::<Result<Vec<_>>>()?;
+                .collect::<Result<Vec<_>>>()?;
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
 
@@ -638,7 +651,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let hits = owners
                 .iter()
                 .filter_map(|(id, &hit_count)| {
-                    let record = inferior.watch.watchpoints.get(id)?;
+                    let record = inferior.traps.watch.watchpoints.get(id)?;
                     current.get(id).map(|(bytes, value)| WatchpointHit {
                         watchpoint: *id,
                         thread: debug_thread_id(pid),
@@ -671,7 +684,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         for (id, (bytes, value)) in current {
-            if let Some(record) = inferior.watch.watchpoints.get_mut(&id) {
+            if let Some(record) = inferior.traps.watch.watchpoints.get_mut(&id) {
                 record.observed = bytes;
                 record.value = value;
             }
@@ -691,14 +704,18 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let plan = invalidated
             .iter()
-            .fold(inferior.watch.plan.clone(), |plan, entry| {
+            .fold(inferior.traps.watch.plan.clone(), |plan, entry| {
                 plan.without_watchpoint(entry.watchpoint.id)
             });
         self.arm_all_threads(plan)?;
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
 
         for entry in &invalidated {
-            inferior.watch.watchpoints.remove(&entry.watchpoint.id);
+            inferior
+                .traps
+                .watch
+                .watchpoints
+                .remove(&entry.watchpoint.id);
         }
 
         self.bump_revision();
@@ -716,10 +733,10 @@ impl<P: LinuxTraceOps> Controller<P> {
             return;
         };
 
-        let had_watchpoints = !inferior.watch.watchpoints.is_empty();
-        inferior.watch.watchpoints.clear();
-        inferior.watch.plan = DebugRegisterPlan::default();
-        inferior.watch.generation += 1;
+        let had_watchpoints = !inferior.traps.watch.watchpoints.is_empty();
+        inferior.traps.watch.watchpoints.clear();
+        inferior.traps.watch.plan = DebugRegisterPlan::default();
+        inferior.traps.watch.generation += 1;
 
         if had_watchpoints {
             self.publish_watchpoints_changed();
@@ -804,7 +821,13 @@ impl<P: InspectionOps> Controller<P> {
             .filter(|(_, thread)| matches!(thread.state, NativeThreadState::Stopped));
 
         for (&pid, _) in stopped {
-            match read_logical_memory(&self.ptrace, pid, &inferior.breakpoints, address, size) {
+            match read_logical_memory(
+                &self.ptrace,
+                pid,
+                &inferior.traps.breakpoints,
+                address,
+                size,
+            ) {
                 Ok(read) => {
                     return Ok(matches!(read.completion, MemoryReadCompletion::Complete)
                         .then(|| read.bytes.into()));
@@ -828,7 +851,7 @@ impl<P: InspectionOps> Controller<P> {
         let mut unchanged = BTreeSet::new();
 
         for id in owners {
-            let Some(record) = inferior.watch.watchpoints.get(&id) else {
+            let Some(record) = inferior.traps.watch.watchpoints.get(&id) else {
                 continue;
             };
 
@@ -862,7 +885,7 @@ impl<P: InspectionOps> Controller<P> {
     ) -> Result<Option<WatchpointInvalidation>> {
         Ok(match &record.watchpoint.scope {
             WatchScope::Location => None,
-            WatchScope::Static { module } => (!self.modules.contains_key(module))
+            WatchScope::Static { module } => (!self.modules.loaded.contains_key(module))
                 .then_some(WatchpointInvalidation::ModuleUnloaded),
             WatchScope::ThreadLocal { thread } => (!debug_pid(*thread)
                 .is_ok_and(|pid| inferior.threads.contains_key(&pid)))
@@ -978,6 +1001,7 @@ impl<P: InspectionOps> Controller<P> {
     ) -> Result<bool> {
         let Some(module) = self
             .modules
+            .loaded
             .get(&evidence.module)
             .filter(|module| module.loaded.image == evidence.image)
         else {
@@ -1075,6 +1099,7 @@ impl<P: InspectionOps> Controller<P> {
 
                 let image = &self
                     .modules
+                    .loaded
                     .get(&module)
                     .ok_or(Error::ModuleNotLoaded(module))?
                     .image;

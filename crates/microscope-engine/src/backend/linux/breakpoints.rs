@@ -138,20 +138,26 @@ impl<P: InspectionOps> Controller<P> {
                             return None;
                         };
 
-                        let confirmed = inferior.managed.number(location).is_some_and(|number| {
+                        let confirmed =
                             inferior
-                                .agents
-                                .get(&location.runtime)
-                                .is_some_and(|agent| agent.confirms(number))
-                        });
+                                .traps
+                                .managed
+                                .number(location)
+                                .is_some_and(|number| {
+                                    inferior
+                                        .runtimes
+                                        .agents
+                                        .get(&location.runtime)
+                                        .is_some_and(|agent| agent.confirms(number))
+                                });
                         if confirmed {
                             return None;
                         }
 
-                        if let Some(readiness) = inferior
-                            .managed
-                            .number(location)
-                            .and_then(|number| self.inspector_readiness(location.runtime, number))
+                        if let Some(readiness) =
+                            inferior.traps.managed.number(location).and_then(|number| {
+                                self.inspector_readiness(location.runtime, number)
+                            })
                         {
                             return readiness.err().map(|reason| {
                                 crate::PendingBreakpointLocation {
@@ -161,9 +167,9 @@ impl<P: InspectionOps> Controller<P> {
                             });
                         }
 
-                        let reason = match inferior.managed.unarmed.get(&location.runtime) {
+                        let reason = match inferior.traps.managed.unarmed.get(&location.runtime) {
                             Some(reason) => Arc::clone(reason),
-                            None if inferior.managed.is_stale(location.runtime) => {
+                            None if inferior.traps.managed.is_stale(location.runtime) => {
                                 "the runtime has not yet been armed with this location".into()
                             }
                             None => return None,
@@ -192,7 +198,7 @@ impl<P: InspectionOps> Controller<P> {
 
     fn pending_runtime_reason(&self, spec: &BreakpointSpec) -> Option<Arc<str>> {
         let images: Vec<Arc<crate::ModuleImage>> = self.session.inferior().map_or_else(
-            || vec![Arc::clone(&self.main.image)],
+            || vec![Arc::clone(&self.modules.main.image)],
             |inferior| {
                 crate::inspect::runtimes::loaded_images(
                     &self.target_view(),
@@ -215,7 +221,8 @@ impl<P: InspectionOps> Controller<P> {
     }
 
     pub fn breakpoint_snapshot(&self) -> Arc<[Breakpoint]> {
-        self.breakpoints
+        self.traps
+            .breakpoints
             .iter()
             .map(|breakpoint| self.describe_breakpoint(breakpoint))
             .collect()
@@ -229,7 +236,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         options: crate::BreakpointOptions,
     ) -> Result<Breakpoint> {
         let spec = self.in_stopped_scope(spec);
-        if let Some(existing) = self.breakpoints.identical(&spec, &options) {
+        if let Some(existing) = self.traps.breakpoints.identical(&spec, &options) {
             return Ok(self.describe_breakpoint(existing));
         }
 
@@ -238,8 +245,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             self.learn_from_got(Some(&spec));
         }
 
-        let id = BreakpointId::new(self.next_breakpoint_id);
+        let id = BreakpointId::new(self.traps.next_breakpoint_id);
         let next_id = self
+            .traps
             .next_breakpoint_id
             .checked_add(1)
             .ok_or_else(|| backend_error(LinuxError::BreakpointIdExhausted))?;
@@ -261,8 +269,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             self.step_over_where_threads_trapped(&breakpoint)?;
         }
 
-        self.next_breakpoint_id = next_id;
-        self.breakpoints.push(breakpoint.clone());
+        self.traps.next_breakpoint_id = next_id;
+        self.traps.breakpoints.push(breakpoint.clone());
         if follows_resolvers {
             self.sync_resolvers()?;
         }
@@ -375,11 +383,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         let mut failure = None;
 
         let mut known = false;
-        let main = (self.main.id, &*self.main.image, None);
+        let main = (self.modules.main.id, &*self.modules.main.image, None);
         let libraries = self
             .modules
+            .loaded
             .values()
-            .filter(|module| module.loaded.id != self.main.id)
+            .filter(|module| module.loaded.id != self.modules.main.id)
             .map(|module| (module.loaded.id, &*module.image, Some(module.loaded)));
         for (module, image, loaded) in std::iter::once(main).chain(libraries) {
             let chosen = |resolver| self.chosen_implementation(module, resolver);
@@ -478,9 +487,10 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     fn imports_function(&self, name: &str) -> bool {
-        self.main.image.imports_function(name)
+        self.modules.main.image.imports_function(name)
             || self
                 .modules
+                .loaded
                 .values()
                 .any(|module| module.image.imports_function(name))
     }
@@ -502,6 +512,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub fn remove_breakpoint(&mut self, id: BreakpointId) -> Result<Breakpoint> {
         let (index, breakpoint) = self
+            .traps
             .breakpoints
             .iter()
             .enumerate()
@@ -516,7 +527,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             remove_logical_breakpoint(&self.ptrace, inferior, &breakpoint)?;
         }
 
-        self.breakpoints.remove(index);
+        self.traps.breakpoints.remove(index);
         if self.follows_resolvers(&breakpoint.spec) {
             self.sync_resolvers()?;
         }
@@ -536,6 +547,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         enabled: bool,
     ) -> Result<Breakpoint> {
         let (index, current) = self
+            .traps
             .breakpoints
             .iter()
             .enumerate()
@@ -571,6 +583,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let listed = self
+            .traps
             .breakpoints
             .get_mut(index)
             .ok_or_else(|| Error::internal("a breakpoint being enabled stays listed"))?;
@@ -603,6 +616,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             |breakpoint: &Breakpoint| breakpoint.temporary && hit.contains(&breakpoint.id);
 
         for breakpoint in self
+            .traps
             .breakpoints
             .iter()
             .filter(|breakpoint| breakpoint.enabled && stopped(breakpoint))
@@ -611,8 +625,8 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let mut removed = false;
-        while let Some(index) = self.breakpoints.iter().position(stopped) {
-            self.breakpoints.remove(index);
+        while let Some(index) = self.traps.breakpoints.iter().position(stopped) {
+            self.traps.breakpoints.remove(index);
             removed = true;
         }
 
@@ -624,7 +638,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub fn remove_all_breakpoints(&mut self) -> Result<Arc<[Breakpoint]>> {
-        if self.breakpoints.is_empty() {
+        if self.traps.breakpoints.is_empty() {
             return Ok(Arc::from([]));
         }
 
@@ -640,6 +654,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .collect::<Vec<_>>();
             let mut removed = Vec::new();
             for breakpoint in self
+                .traps
                 .breakpoints
                 .iter()
                 .filter(|breakpoint| breakpoint.enabled)
@@ -673,7 +688,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
         }
 
-        let removed = self.breakpoints.take();
+        let removed = self.traps.breakpoints.take();
         let removed: Arc<[Breakpoint]> = removed
             .into_iter()
             .map(|mut breakpoint| {
@@ -721,6 +736,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         edit: impl FnOnce(&mut Breakpoint),
     ) -> Result<Breakpoint> {
         let breakpoint = self
+            .traps
             .breakpoints
             .iter_mut()
             .find(|breakpoint| breakpoint.id == id)
@@ -739,7 +755,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(site) = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.breakpoints.get(&address))
+            .and_then(|inferior| inferior.traps.breakpoints.get(&address))
         else {
             return Arc::from([]);
         };
@@ -768,7 +784,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         address: Option<VirtualAddress>,
     ) -> Arc<[BreakpointHit]> {
         let mut candidates = Vec::new();
-        for breakpoint in &mut self.breakpoints {
+        for breakpoint in &mut self.traps.breakpoints {
             if !owners.contains(&breakpoint.id) {
                 continue;
             }
@@ -939,7 +955,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub fn reset_breakpoint_hit_counts(&mut self) {
-        for breakpoint in &mut self.breakpoints {
+        for breakpoint in &mut self.traps.breakpoints {
             breakpoint.hit_count = 0;
         }
     }
@@ -963,7 +979,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub fn cleanup_plan_breakpoints(&mut self, execution: ExecutionId) -> Result<()> {
         let owner = BreakpointOwner::Plan(execution);
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(recorded) = inferior.plan_sites.get(&execution) else {
+        let Some(recorded) = inferior.traps.plan_sites.get(&execution) else {
             return Ok(());
         };
 
@@ -972,6 +988,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .copied()
             .filter(|address| {
                 inferior
+                    .traps
                     .breakpoints
                     .get(address)
                     .is_some_and(|site| site.owners.contains(&owner))
@@ -985,6 +1002,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.session
             .inferior_mut()
             .ok_or(Error::NotRunning)?
+            .traps
             .plan_sites
             .remove(&execution);
         Ok(())
@@ -1003,6 +1021,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .copied()
                 .filter(|address| {
                     inferior
+                        .traps
                         .breakpoints
                         .get(address)
                         .is_none_or(|site| !site.owners.contains(&owner))
@@ -1047,6 +1066,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let lifted: Vec<_> = inferior
+            .traps
             .breakpoints
             .iter()
             .filter(|(_, site)| site.trap == Trap::Lifted(Lift::Repair))
@@ -1055,7 +1075,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let pid = inferior.memory_thread();
         for address in lifted {
             self.ptrace
-                .reinstall_breakpoint(pid, &mut inferior.breakpoints, address)?;
+                .reinstall_breakpoint(pid, &mut inferior.traps.breakpoints, address)?;
         }
 
         if let Some((pid, _)) = inferior.repairing() {
@@ -1072,7 +1092,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let pid = inferior.memory_thread();
         let mut lost = Vec::new();
 
-        for (&address, site) in &inferior.breakpoints {
+        for (&address, site) in &inferior.traps.breakpoints {
             let Some(destination) = moved
                 .iter()
                 .filter(|_| site.trap == Trap::Installed)
@@ -1097,6 +1117,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let installed = inferior
+            .traps
             .breakpoints
             .iter()
             .filter(|&(address, site)| site.trap == Trap::Installed && !lost.contains(address))
@@ -1134,7 +1155,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let mut lost_locations = Vec::new();
 
         for address in lost {
-            let Some(site) = inferior.breakpoints.remove(&address) else {
+            let Some(site) = inferior.traps.breakpoints.remove(&address) else {
                 continue;
             };
 
@@ -1144,26 +1165,27 @@ impl<P: LinuxTraceOps> Controller<P> {
                 match owner {
                     BreakpointOwner::User(id) => lost_locations.push((id, address)),
                     BreakpointOwner::Plan(execution) => {
-                        if let Some(sites) = inferior.plan_sites.get_mut(&execution) {
+                        if let Some(sites) = inferior.traps.plan_sites.get_mut(&execution) {
                             sites.remove(&address);
                         }
                     }
-                    BreakpointOwner::Loader => inferior.loader_site = None,
+                    BreakpointOwner::Loader => inferior.traps.loader_site = None,
                     BreakpointOwner::Runtime => {
-                        inferior.runtime_hooks.remove(&address);
+                        inferior.runtimes.hooks.remove(&address);
                     }
-                    BreakpointOwner::StackMove => inferior.stack_moves.forget(address),
+                    BreakpointOwner::StackMove => inferior.traps.stack_moves.forget(address),
                     BreakpointOwner::InterpretedMove => {
-                        inferior.interpreted_moves.forget(address);
+                        inferior.traps.interpreted_moves.forget(address);
                     }
-                    BreakpointOwner::Resolver => inferior.indirect.forget(address),
-                    BreakpointOwner::InspectorHook => inferior.inspectors.forget(address),
+                    BreakpointOwner::Resolver => inferior.steps.indirect.forget(address),
+                    BreakpointOwner::InspectorHook => inferior.runtimes.inspectors.forget(address),
                 }
             }
         }
 
         for &(id, address) in &lost_locations {
             let Some(breakpoint) = self
+                .traps
                 .breakpoints
                 .iter_mut()
                 .find(|breakpoint| breakpoint.id == id)
@@ -1493,6 +1515,7 @@ pub fn install_plan_breakpoint(
          child runs in the memory"
     );
     inferior
+        .traps
         .plan_sites
         .entry(execution)
         .or_default()
@@ -1500,7 +1523,7 @@ pub fn install_plan_breakpoint(
     let pid = inferior.memory_thread();
     ptrace.install_breakpoint(
         pid,
-        &mut inferior.breakpoints,
+        &mut inferior.traps.breakpoints,
         address,
         BreakpointOwner::Plan(execution),
     )
@@ -1523,7 +1546,7 @@ pub fn install_logical_breakpoint(
     for address in addresses {
         let pid = inferior.memory_thread();
         if let Err(cause) =
-            ptrace.install_breakpoint(pid, &mut inferior.breakpoints, address, owner)
+            ptrace.install_breakpoint(pid, &mut inferior.traps.breakpoints, address, owner)
         {
             if is_vanished_tracee(&cause) {
                 return Err(cause);
@@ -1576,7 +1599,7 @@ pub fn install_logical_breakpoint(
     }
 
     for location in managed_locations(breakpoint) {
-        inferior.managed.own(location, breakpoint.id);
+        inferior.traps.managed.own(location, breakpoint.id);
     }
 
     Ok(())
@@ -1592,6 +1615,7 @@ pub fn remove_logical_breakpoint(
 
     for &address in &addresses {
         let site = inferior
+            .traps
             .breakpoints
             .get(&address)
             .ok_or_else(|| backend_error(LinuxError::BreakpointSiteMissing(address)))?;
@@ -1609,7 +1633,7 @@ pub fn remove_logical_breakpoint(
             for prior in removed.into_iter().rev() {
                 if let Err(recovery) = ptrace.install_breakpoint(
                     inferior.memory_thread(),
-                    &mut inferior.breakpoints,
+                    &mut inferior.traps.breakpoints,
                     prior,
                     owner,
                 ) {
@@ -1630,7 +1654,7 @@ pub fn remove_logical_breakpoint(
     }
 
     for location in managed_locations(breakpoint) {
-        inferior.managed.release(location, breakpoint.id);
+        inferior.traps.managed.release(location, breakpoint.id);
     }
 
     Ok(())
@@ -1639,16 +1663,18 @@ pub fn remove_logical_breakpoint(
 pub fn lift_all_traps(ptrace: &dyn PtraceOps, inferior: &mut Inferior) -> Result<()> {
     let pid = inferior.memory_thread();
     let installed: Vec<_> = inferior
+        .traps
         .breakpoints
         .iter()
         .filter_map(|(&address, site)| (site.trap == Trap::Installed).then_some(address))
         .collect();
     for address in installed {
-        ptrace.lift_breakpoint(pid, &mut inferior.breakpoints, address, Lift::Vfork)?;
+        ptrace.lift_breakpoint(pid, &mut inferior.traps.breakpoints, address, Lift::Vfork)?;
     }
 
     debug_assert!(
         inferior
+            .traps
             .breakpoints
             .values()
             .all(|site| site.trap == Trap::Lifted(Lift::Vfork)),
@@ -1660,16 +1686,18 @@ pub fn lift_all_traps(ptrace: &dyn PtraceOps, inferior: &mut Inferior) -> Result
 pub fn reinstall_all_traps(ptrace: &dyn PtraceOps, inferior: &mut Inferior) -> Result<()> {
     let pid = inferior.memory_thread();
     let lifted: Vec<_> = inferior
+        .traps
         .breakpoints
         .iter()
         .filter_map(|(&address, site)| (site.trap == Trap::Lifted(Lift::Vfork)).then_some(address))
         .collect();
     for address in lifted {
-        ptrace.reinstall_breakpoint(pid, &mut inferior.breakpoints, address)?;
+        ptrace.reinstall_breakpoint(pid, &mut inferior.traps.breakpoints, address)?;
     }
 
     debug_assert!(
         inferior
+            .traps
             .breakpoints
             .values()
             .all(|site| site.trap != Trap::Lifted(Lift::Vfork)),
@@ -1684,6 +1712,7 @@ pub fn forget_removed_site(
     original_byte: u8,
 ) -> Result<()> {
     inferior
+        .traps
         .former_sites
         .entry(address)
         .or_insert(original_byte);
@@ -1702,7 +1731,7 @@ pub fn remove_breakpoint_owner_from(
     owner: BreakpointOwner,
 ) -> Result<()> {
     let pid = inferior.memory_thread();
-    let removed = remove_site_owner(&mut inferior.breakpoints, address, owner, |sites| {
+    let removed = remove_site_owner(&mut inferior.traps.breakpoints, address, owner, |sites| {
         ptrace.remove_breakpoint(pid, sites, address)
     })?;
     if let Some(removed) = removed {

@@ -104,10 +104,10 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn join_python_bootstrap(&mut self, pid: Pid) {
         let python = self
             .ptrace
-            .python_join(&self.main.executable, pid)
+            .python_join(&self.modules.main.executable, pid)
             .transpose();
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.python_launch = python;
+            inferior.runtimes.python_launch = python;
         }
     }
 
@@ -130,7 +130,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 InferiorOrigin::Attached
             },
             pid,
-            self.main.loaded(crate::LoadBias::default()),
+            self.modules.main.loaded(crate::LoadBias::default()),
             BTreeMap::from([(pid, thread)]),
             Some(waiter),
             RunPhase::gathering(None, StopBarrier::visible(pid, StopReason::Attach)),
@@ -145,7 +145,9 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn launch(&mut self, mut options: LaunchOptions, reply: Reply<ExecutionId>) {
         self.restore_launched_program();
-        if let Err(error) = crate::debug_info::check_architecture_target(self.main.image.target()) {
+        if let Err(error) =
+            crate::debug_info::check_architecture_target(self.modules.main.image.target())
+        {
             let _ = reply.send(Err(error));
             return;
         }
@@ -156,12 +158,16 @@ impl<P: LinuxTraceOps> Controller<P> {
             .is_some_and(|group| group.following.follows());
         let python = self
             .ptrace
-            .python_launch(&self.main.executable, &mut options.environment, follows)
+            .python_launch(
+                &self.modules.main.executable,
+                &mut options.environment,
+                follows,
+            )
             .transpose();
         let node = self
             .ptrace
             .node_launch(
-                &self.main.executable,
+                &self.modules.main.executable,
                 &mut options.environment,
                 follows,
                 rustix::thread::gettid()
@@ -172,7 +178,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .transpose();
         let started = self
             .ptrace
-            .spawn(&self.launch_path, options)
+            .spawn(&self.modules.launch_path, options)
             .and_then(|pid| {
                 self.ptrace
                     .spawn_waiter(pid, self.message_sender.clone())
@@ -198,8 +204,8 @@ impl<P: LinuxTraceOps> Controller<P> {
                     .map(|launch| launch.and_then(|launch| launch.launched(pid).map(|()| launch)));
 
                 if let Some(inferior) = self.session.inferior_mut() {
-                    inferior.python_launch = python;
-                    inferior.node_launch = node;
+                    inferior.runtimes.python_launch = python;
+                    inferior.runtimes.node_launch = node;
                 }
             }
             Err(error) => {
@@ -278,7 +284,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             ..Inferior::new(
                 origin,
                 pid,
-                self.main.loaded(crate::LoadBias::default()),
+                self.modules.main.loaded(crate::LoadBias::default()),
                 BTreeMap::from([(pid, TraceThread::starting(expected))]),
                 Some(waiter),
                 run,
@@ -295,7 +301,9 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn attach(&mut self, requested: ProcessId, observe: bool, reply: Reply<StopId>) {
         self.restore_launched_program();
-        if let Err(error) = crate::debug_info::check_architecture_target(self.main.image.target()) {
+        if let Err(error) =
+            crate::debug_info::check_architecture_target(self.modules.main.image.target())
+        {
             let _ = reply.send(Err(error));
             return;
         }
@@ -316,7 +324,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let mut inferior = Inferior::new(
             InferiorOrigin::Attached,
             tgid,
-            self.main.loaded(crate::LoadBias::default()),
+            self.modules.main.loaded(crate::LoadBias::default()),
             threads,
             Some(waiter),
             RunPhase::idle(),
@@ -365,6 +373,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let tgid = self.ptrace.thread_group_id(requested_pid(requested)?)?;
         let (seized, unseized) = self.seize_listed_threads(tgid)?;
         if self
+            .modules
             .expected_process_start_time
             .is_some_and(|expected| self.ptrace.process_start_time(tgid) != Some(expected))
         {
@@ -467,7 +476,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .id;
         let process_id = process_id(inferior.tgid);
         let pause_requested = inferior.run.barrier().is_some();
-        let generation = inferior.watch.generation;
+        let generation = inferior.traps.watch.generation;
         let thread = inferior.thread_mut(pid)?;
         thread.expected = ExpectedStop::None;
         thread.stack_start = stack_start;
@@ -482,7 +491,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return self.finish_barrier_if_ready();
         }
 
-        if self.catchpoints.is_empty() {
+        if self.traps.catchpoints.is_empty() {
             self.ptrace.continue_execution(pid, None)?;
         } else {
             self.ptrace.continue_to_syscall(pid, None)?;
@@ -507,9 +516,9 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn executable_load_bias(&self, pid: Pid) -> Result<crate::LoadBias> {
         self.ptrace.load_bias(
             pid,
-            &self.main.executable,
-            self.main.image.address_range().start.get(),
-            self.main.identity,
+            &self.modules.main.executable,
+            self.modules.main.image.address_range().start.get(),
+            self.modules.main.identity,
         )
     }
 
@@ -521,10 +530,13 @@ impl<P: LinuxTraceOps> Controller<P> {
                 reason,
             })
         };
-        let image_id = crate::ModuleImageId::new(self.next_image_id);
+        let image_id = crate::ModuleImageId::new(self.modules.next_image_id);
         let debug = self
             .ptrace
-            .load_modules(&[(program.path.clone(), image_id)], &self.debug_files)
+            .load_modules(
+                &[(program.path.clone(), image_id)],
+                &self.modules.debug_files,
+            )
             .into_iter()
             .next()
             .ok_or_else(|| Error::internal("a load for the program"))?
@@ -536,12 +548,14 @@ impl<P: LinuxTraceOps> Controller<P> {
             .ptrace
             .load_bias(pid, &program.path, image_base, program.identity)?;
 
-        let module_id = crate::ModuleId::new(self.next_module_id);
-        self.next_module_id = self
+        let module_id = crate::ModuleId::new(self.modules.next_module_id);
+        self.modules.next_module_id = self
+            .modules
             .next_module_id
             .checked_add(1)
             .ok_or_else(|| backend_error(LinuxError::ModuleIdExhausted))?;
-        self.next_image_id = self
+        self.modules.next_image_id = self
+            .modules
             .next_image_id
             .checked_add(1)
             .ok_or_else(|| backend_error(LinuxError::ModuleImageIdExhausted))?;
@@ -564,13 +578,17 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     fn restore_launched_program(&mut self) {
-        if self.main.id == self.launched.id {
+        if self.modules.main.id == self.modules.launched.id {
             return;
         }
 
-        self.install_main_program(self.launched.clone(), crate::LoadBias::default(), None);
+        self.install_main_program(
+            self.modules.launched.clone(),
+            crate::LoadBias::default(),
+            None,
+        );
 
-        for breakpoint in &mut self.breakpoints {
+        for breakpoint in &mut self.traps.breakpoints {
             if let crate::BreakpointSpec::Address(address) = breakpoint.spec {
                 breakpoint.locations = Arc::from([crate::ResolvedBreakpointLocation {
                     location: crate::BreakpointLocation::Virtual(address),
@@ -588,20 +606,22 @@ impl<P: LinuxTraceOps> Controller<P> {
         process: Option<ProcessId>,
     ) {
         let previous = crate::LoadedModuleRecord {
-            module: self.main.loaded(
+            module: self.modules.main.loaded(
                 self.modules
-                    .get(&self.main.id)
+                    .loaded
+                    .get(&self.modules.main.id)
                     .map_or_else(crate::LoadBias::default, |module| module.loaded.load_bias),
             ),
-            path: Arc::clone(&self.main.executable),
+            path: Arc::clone(&self.modules.main.executable),
         };
-        self.unregister_module(self.main.id);
-        self.runtime_models
+        self.unregister_module(self.modules.main.id);
+        self.runtimes
+            .models
             .borrow_mut()
             .remove(&previous.module.image);
 
         let mut cleared = false;
-        for breakpoint in &mut self.breakpoints {
+        for breakpoint in &mut self.traps.breakpoints {
             if !breakpoint.locations.is_empty() {
                 breakpoint.locations = Arc::from([]);
                 cleared = true;
@@ -611,28 +631,30 @@ impl<P: LinuxTraceOps> Controller<P> {
             self.publish_breakpoints_changed();
         }
 
-        self.main = main;
-        let loaded = self.main.loaded(load_bias);
-        self.modules.insert(
-            self.main.id,
+        self.modules.main = main;
+        let loaded = self.modules.main.loaded(load_bias);
+        self.modules.loaded.insert(
+            self.modules.main.id,
             super::RuntimeModule {
                 loaded,
-                image: Arc::clone(&self.main.image),
-                unwind: Arc::clone(&self.main.unwind),
-                variables: Arc::clone(&self.main.variables),
+                image: Arc::clone(&self.modules.main.image),
+                unwind: Arc::clone(&self.modules.main.unwind),
+                variables: Arc::clone(&self.modules.main.variables),
                 tls: None,
             },
         );
         let record = crate::LoadedModuleRecord {
             module: loaded,
-            path: Arc::clone(&self.main.executable),
+            path: Arc::clone(&self.modules.main.executable),
         };
         self.bump_revision();
         let _ = self.events.send(DebuggerEvent::ModuleLoaded {
             revision: self.revision,
             module: record.clone(),
         });
-        self.program.send_replace(Arc::clone(&self.main.image));
+        self.modules
+            .program
+            .send_replace(Arc::clone(&self.modules.main.image));
         self.bump_revision();
         let _ = self.events.send(DebuggerEvent::ProgramChanged {
             revision: self.revision,
@@ -651,12 +673,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let main = self
             .modules
-            .get_mut(&self.main.id)
+            .loaded
+            .get_mut(&self.modules.main.id)
             .ok_or_else(|| Error::internal("main module is registered"))?;
-        inferior.loaded_module = self.main.loaded(load_bias);
+        inferior.loaded_module = self.modules.main.loaded(load_bias);
         main.loaded = inferior.loaded_module;
 
         for breakpoint in self
+            .traps
             .breakpoints
             .iter()
             .filter(|breakpoint| breakpoint.enabled)
@@ -1259,7 +1283,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             inferior.threads.insert(pid, survivor);
             if self.executable_load_bias(pid).is_err() {
                 return Err(backend_error(LinuxError::ExecutedAnotherProgram(
-                    self.main.executable.to_path_buf(),
+                    self.modules.main.executable.to_path_buf(),
                 )));
             }
 
@@ -1283,24 +1307,24 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         inferior.tracked.remove(&pid);
         inferior.threads.insert(pid, survivor);
-        inferior.breakpoints.clear();
-        inferior.former_sites.clear();
-        inferior.plan_sites.clear();
-        inferior.loader_site = None;
-        inferior.runtime_hooks.clear();
+        inferior.traps.breakpoints.clear();
+        inferior.traps.former_sites.clear();
+        inferior.traps.plan_sites.clear();
+        inferior.traps.loader_site = None;
+        inferior.runtimes.hooks.clear();
         let agent_cleanup = inferior.retire_agents_after_exit();
-        inferior.python_launch = None;
-        let had_arming_reasons = !inferior.managed.unarmed.is_empty();
-        inferior.managed = super::managed::ManagedSites::default();
-        inferior.stack_moves.clear();
-        inferior.interpreted_moves = super::interpreted_watches::InterpretedMoves::default();
-        inferior.indirect = super::indirect::IndirectFunctions::default();
-        inferior.inspectors = super::inspector::Inspectors::default();
+        inferior.runtimes.python_launch = None;
+        let had_arming_reasons = !inferior.traps.managed.unarmed.is_empty();
+        inferior.traps.managed = super::managed::ManagedSites::default();
+        inferior.traps.stack_moves.clear();
+        inferior.traps.interpreted_moves = super::interpreted_watches::InterpretedMoves::default();
+        inferior.steps.indirect = super::indirect::IndirectFunctions::default();
+        inferior.runtimes.inspectors = super::inspector::Inspectors::default();
 
         self.discard_watchpoints();
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let generation = inferior.watch.generation;
+        let generation = inferior.traps.watch.generation;
         if let Some(thread) = inferior.threads.get_mut(&pid) {
             thread.armed = Some(generation);
             thread.watch_hits.clear();
@@ -1335,7 +1359,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             && self
                 .session
                 .inferior()
-                .is_some_and(|inferior| inferior.managed.unarmed.is_empty())
+                .is_some_and(|inferior| inferior.traps.managed.unarmed.is_empty())
         {
             self.publish_breakpoints_changed();
         }
@@ -1350,7 +1374,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     super::ActiveKind::Continue | super::ActiveKind::Launch
                 )
             });
-        if followed && agent_cleanup.is_ok() && continued && !self.exec_stops {
+        if followed && agent_cleanup.is_ok() && continued && !self.traps.exec_stops {
             return self.restart_after_internal(pid);
         }
 
@@ -1434,7 +1458,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .pending_signal
             .take()
             .map(|pending| pending.signal)
-            .filter(|signal| self.signals.get(*signal).pass);
+            .filter(|signal| self.traps.signals.get(*signal).pass);
         match self.ptrace.continue_execution(pid, signal) {
             Err(error) if !is_vanished_tracee(&error) => return Err(error),
             _ => {}
@@ -2139,6 +2163,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
             debug_assert!(
                 inferior
+                    .traps
                     .breakpoints
                     .values()
                     .all(|site| site.trap == Trap::Lifted(Lift::Vfork)),
@@ -2241,6 +2266,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let installed = inferior
+            .traps
             .breakpoints
             .iter()
             .filter_map(|(&address, site)| (site.trap == Trap::Installed).then_some(address))
@@ -2249,7 +2275,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         for address in installed {
             record(
                 self.ptrace
-                    .remove_breakpoint(pid, &mut inferior.breakpoints, address)
+                    .remove_breakpoint(pid, &mut inferior.traps.breakpoints, address)
                     .map(drop),
             );
         }
@@ -2263,11 +2289,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .pending_signal
                 .or(thread.held_signal)
                 .map(|pending| pending.signal)
-                .filter(|signal| self.signals.get(*signal).pass);
+                .filter(|signal| self.traps.signals.get(*signal).pass);
             record(self.ptrace.detach(pid, signal).map(drop));
         }
 
-        if !inferior.watch.watchpoints.is_empty() {
+        if !inferior.traps.watch.watchpoints.is_empty() {
             self.publish_watchpoints_changed();
         }
 

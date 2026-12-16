@@ -1668,6 +1668,7 @@ fn a_failure_on_any_thread_restores_every_thread_and_publishes_nothing() {
         let inferior = harness.controller.session.inferior().expect("inferior");
         assert_eq!(
             inferior
+                .traps
                 .watch
                 .watchpoints
                 .keys()
@@ -1675,7 +1676,7 @@ fn a_failure_on_any_thread_restores_every_thread_and_publishes_nothing() {
                 .collect::<Vec<_>>(),
             [first.id]
         );
-        assert_eq!(inferior.watch.generation, 1);
+        assert_eq!(inferior.traps.watch.generation, 1);
     }
 }
 
@@ -1695,6 +1696,7 @@ fn readback_mismatches_report_unavailable_hardware_and_arm_nothing() {
             .session
             .inferior()
             .expect("inferior")
+            .traps
             .watch
             .watchpoints
             .is_empty()
@@ -1760,7 +1762,7 @@ fn hits_are_attributed_from_dr6_without_rewinding_the_pc() {
     let second = harness.add(0xd008, 8).expect("second");
 
     harness.trace().set_pc(pid, 0x41);
-    harness.inferior().breakpoints.insert(
+    harness.inferior().traps.breakpoints.insert(
         VirtualAddress::new(0x40),
         BreakpointSite {
             original_byte: 0x90,
@@ -1803,7 +1805,7 @@ fn stale_status_is_never_consulted_outside_debug_exceptions() {
     let pid = harness.threads[0];
     harness.add(0xd000, 8).expect("arm");
     harness.trace().set_pc(pid, 0x41);
-    harness.inferior().breakpoints.insert(
+    harness.inferior().traps.breakpoints.insert(
         VirtualAddress::new(0x40),
         BreakpointSite {
             original_byte: 0x90,
@@ -1811,7 +1813,7 @@ fn stale_status_is_never_consulted_outside_debug_exceptions() {
             owners: BTreeSet::from([BreakpointOwner::User(BreakpointId::new(1))]),
         },
     );
-    harness.controller.breakpoints.push(Breakpoint {
+    harness.controller.traps.breakpoints.push(Breakpoint {
         pending_locations: Arc::from([]),
         pending_reason: None,
         id: BreakpointId::new(1),
@@ -1858,7 +1860,7 @@ fn a_hit_while_stepping_over_a_breakpoint_completes_the_repair_and_stops() {
     let site = VirtualAddress::new(0x40);
     {
         let inferior = harness.inferior();
-        inferior.breakpoints.insert(
+        inferior.traps.breakpoints.insert(
             site,
             BreakpointSite {
                 original_byte: 0x90,
@@ -1887,7 +1889,7 @@ fn a_hit_while_stepping_over_a_breakpoint_completes_the_repair_and_stops() {
     let inferior = harness.controller.session.inferior().expect("inferior");
     assert!(!inferior.repair_under_way());
     assert_eq!(
-        inferior.breakpoints[&site].trap,
+        inferior.traps.breakpoints[&site].trap,
         Trap::Installed,
         "the site is restored"
     );
@@ -2070,10 +2072,15 @@ fn a_breakpoint_a_dying_process_cannot_take_is_not_taken_back() {
         "nothing is taken back"
     );
     let inferior = harness.inferior();
-    let sites = inferior.breakpoints.keys().copied().collect::<Vec<_>>();
+    let sites = inferior
+        .traps
+        .breakpoints
+        .keys()
+        .copied()
+        .collect::<Vec<_>>();
     assert_eq!(sites, [VirtualAddress::new(HIT_SITE)]);
     assert_eq!(
-        inferior.breakpoints[&VirtualAddress::new(HIT_SITE)].trap,
+        inferior.traps.breakpoints[&VirtualAddress::new(HIT_SITE)].trap,
         Trap::Installed
     );
     let memory = harness.trace().memory.borrow();
@@ -2389,7 +2396,7 @@ fn a_fork_child_loses_a_trap_whose_word_reaches_an_unmapped_page() {
     let parent = harness.threads[0];
     let child = Pid::from_raw(6000);
     let site = VirtualAddress::new(0x1ffd);
-    harness.inferior().breakpoints.insert(
+    harness.inferior().traps.breakpoints.insert(
         site,
         BreakpointSite {
             original_byte: 0x55,
@@ -2471,7 +2478,7 @@ fn a_panic_releases_an_attached_process_as_a_detach_would() {
     harness.attached();
     let (trapped, signaled) = (harness.threads[0], harness.threads[1]);
     let site = VirtualAddress::new(0x40);
-    harness.inferior().breakpoints.insert(
+    harness.inferior().traps.breakpoints.insert(
         site,
         BreakpointSite {
             original_byte: 0x55,
@@ -2807,7 +2814,12 @@ fn repairs_after_the_debuggers_own_kill_are_left_undone() {
 
     let site = VirtualAddress::new(0x40);
     let inferior = harness.inferior();
-    inferior.breakpoints.get_mut(&site).expect("the site").trap = Trap::Lifted(Lift::Repair);
+    inferior
+        .traps
+        .breakpoints
+        .get_mut(&site)
+        .expect("the site")
+        .trap = Trap::Lifted(Lift::Repair);
     inferior.thread_mut(repairing).expect("thread").trap = AtTrap::Repairing { at: site };
     inferior.thread_mut(running).expect("thread").trap = AtTrap::MustStepOver { at: site };
 
@@ -2843,7 +2855,7 @@ const HIT_SITE: u64 = 0x40;
 
 fn hit_harness(thread_count: i32, hit_condition: &str) -> WatchHarness {
     let mut harness = watch_harness(thread_count);
-    harness.controller.breakpoints.push(Breakpoint {
+    harness.controller.traps.breakpoints.push(Breakpoint {
         pending_locations: Arc::from([]),
         pending_reason: None,
         id: BreakpointId::new(1),
@@ -2860,8 +2872,8 @@ fn hit_harness(thread_count: i32, hit_condition: &str) -> WatchHarness {
         enabled: true,
         temporary: false,
     });
-    harness.controller.next_breakpoint_id = 2;
-    harness.inferior().breakpoints.insert(
+    harness.controller.traps.next_breakpoint_id = 2;
+    harness.inferior().traps.breakpoints.insert(
         VirtualAddress::new(HIT_SITE),
         BreakpointSite {
             original_byte: 0x90,
@@ -2886,7 +2898,7 @@ impl WatchHarness {
     }
 
     fn hit_count(&self) -> u64 {
-        self.controller.breakpoints[0].hit_count
+        self.controller.traps.breakpoints[0].hit_count
     }
 
     fn published_stops(&mut self) -> usize {
@@ -3128,7 +3140,7 @@ fn a_hit_on_a_breakpoint_removed_while_running_is_dropped() {
         "a removed breakpoint's hit is never published"
     );
     let inferior = harness.controller.session.inferior().expect("inferior");
-    assert!(inferior.breakpoints.is_empty());
+    assert!(inferior.traps.breakpoints.is_empty());
     assert!(
         inferior
             .threads
@@ -3156,9 +3168,10 @@ fn another_thread_at_a_stepping_plans_site_is_stepped_over_while_the_others_are_
         let execution = active.id;
         let owner = BreakpointOwner::Plan(execution);
         inferior
+            .traps
             .plan_sites
             .insert(execution, BTreeSet::from([VirtualAddress::new(0x40)]));
-        inferior.breakpoints.insert(
+        inferior.traps.breakpoints.insert(
             VirtualAddress::new(0x40),
             BreakpointSite {
                 original_byte: 0x90,
@@ -3230,9 +3243,11 @@ fn a_step_ends_at_its_site_where_a_breakpoint_removed_while_running_was_hit() {
             },
         );
         inferior
+            .traps
             .plan_sites
             .insert(execution, BTreeSet::from([VirtualAddress::new(SITE)]));
         inferior
+            .traps
             .breakpoints
             .get_mut(&VirtualAddress::new(SITE))
             .expect("the breakpoint's site")
@@ -3267,7 +3282,7 @@ fn a_step_ends_at_its_site_where_a_breakpoint_removed_while_running_was_hit() {
         "the step stops before the instruction its site covers: {actions:?}"
     );
     let inferior = harness.controller.session.inferior().expect("inferior");
-    assert!(inferior.breakpoints.is_empty(), "every trap is gone");
+    assert!(inferior.traps.breakpoints.is_empty(), "every trap is gone");
 }
 
 #[derive(Debug, Default)]
@@ -3536,10 +3551,11 @@ pub(super) fn scripted_runtime(
     runtime: ScriptedRuntime,
 ) -> Arc<ScriptedRuntime> {
     let runtime = Arc::new(runtime);
-    let image = Arc::clone(&harness.controller.main.image);
+    let image = Arc::clone(&harness.controller.modules.main.image);
     harness
         .controller
-        .runtime_models
+        .runtimes
+        .models
         .borrow_mut()
         .insert(image.id(), vec![Ok(Arc::clone(&runtime) as _)]);
     runtime
@@ -3594,13 +3610,13 @@ fn a_runtimes_writes_are_made_only_to_the_memory_it_read() {
         assert!(actions.contains(&expected), "{expected} in {actions:?}");
     }
 
-    let original = harness.inferior().breakpoints[&VirtualAddress::new(0x40)].original_byte;
+    let original = harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)].original_byte;
     harness
         .controller
         .write_for_runtime(&[write(0x40, &[original], &[0x55])])
         .expect("the hidden byte is written");
     assert_eq!(
-        harness.inferior().breakpoints[&VirtualAddress::new(0x40)].original_byte,
+        harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)].original_byte,
         0x55
     );
 
@@ -3844,6 +3860,7 @@ fn a_failed_read_of_watched_bytes_is_an_error_rather_than_a_change() {
             .session
             .inferior()
             .expect("inferior")
+            .traps
             .watch
             .watchpoints[&watchpoint.id]
             .observed,
@@ -3879,7 +3896,12 @@ fn repairing_harness_of(repairing: usize) -> WatchHarness {
     let (repairing, waiting) = (harness.threads[repairing], harness.threads[1 - repairing]);
     let site = VirtualAddress::new(0x40);
     let inferior = harness.inferior();
-    inferior.breakpoints.get_mut(&site).expect("site").trap = Trap::Lifted(Lift::Repair);
+    inferior
+        .traps
+        .breakpoints
+        .get_mut(&site)
+        .expect("site")
+        .trap = Trap::Lifted(Lift::Repair);
     inferior.thread_mut(repairing).expect("thread").trap = AtTrap::Repairing { at: site };
 
     inferior.thread_mut(waiting).expect("thread").state = NativeThreadState::Stopped;
@@ -4113,6 +4135,7 @@ fn a_trap_reported_after_its_site_was_removed_runs_on() {
     harness.start_continue();
     harness
         .inferior()
+        .traps
         .former_sites
         .insert(VirtualAddress::new(HIT_SITE), 0x90);
     harness.trace().take_actions();
@@ -4366,8 +4389,12 @@ fn escape_step_harness(sites: &[u64]) -> WatchHarness {
 
     let controller = &mut harness.controller;
     let unwind: Arc<dyn UnwindInfo> = Arc::new(FixedCfaUnwindInfo);
-    controller.main.unwind = Arc::clone(&unwind);
-    if let Some(main) = controller.modules.get_mut(&controller.main.id) {
+    controller.modules.main.unwind = Arc::clone(&unwind);
+    if let Some(main) = controller
+        .modules
+        .loaded
+        .get_mut(&controller.modules.main.id)
+    {
         main.unwind = unwind;
     }
     let inferior = controller.session.inferior_mut().expect("inferior");
@@ -4376,13 +4403,13 @@ fn escape_step_harness(sites: &[u64]) -> WatchHarness {
             .ptrace
             .install_breakpoint(
                 leader,
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 site,
                 BreakpointOwner::Plan(execution),
             )
             .expect("escape site");
     }
-    inferior.plan_sites.insert(execution, escape.clone());
+    inferior.traps.plan_sites.insert(execution, escape.clone());
     inferior.run = RunPhase::running(ActiveExecution {
         id: execution,
         kind: step_execution(
@@ -4435,6 +4462,7 @@ fn reaching_an_escape_site_during_a_sibling_barrier_clears_traps_and_resumes_ste
     let inferior = harness.controller.session.inferior().expect("inferior");
     assert!(
         !inferior
+            .traps
             .breakpoints
             .contains_key(&VirtualAddress::new(site)),
         "the escape site stayed installed after the stepping thread reached it"

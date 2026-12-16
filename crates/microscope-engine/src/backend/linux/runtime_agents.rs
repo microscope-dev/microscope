@@ -267,7 +267,7 @@ impl Installation {
 impl super::Inferior {
     pub(super) fn retire_agents_after_exit(&mut self) -> Result<(), Arc<str>> {
         let mut problems = Vec::new();
-        for (_, mut installation) in std::mem::take(&mut self.agents) {
+        for (_, mut installation) in std::mem::take(&mut self.runtimes.agents) {
             if let Some(files) = installation.files.as_mut()
                 && let Err(reason) = files.close_after_target_exit()
             {
@@ -289,9 +289,13 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         let mut expired = None;
 
-        for (&runtime, installation) in &mut inferior.agents {
+        for (&runtime, installation) in &mut inferior.runtimes.agents {
             if let Some(reason) = installation.expire(now) {
-                inferior.managed.unarmed.insert(runtime, reason.into());
+                inferior
+                    .traps
+                    .managed
+                    .unarmed
+                    .insert(runtime, reason.into());
                 expired = Some(reason);
             }
         }
@@ -330,7 +334,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let Some(mut installation) = self
                 .session
                 .inferior_mut()
-                .and_then(|inferior| inferior.agents.remove(&bound.id))
+                .and_then(|inferior| inferior.runtimes.agents.remove(&bound.id))
             else {
                 continue;
             };
@@ -406,7 +410,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         if let crate::ResumeScope::Thread(thread) = scope
-            && inferior.agents.values().any(|installation| {
+            && inferior.runtimes.agents.values().any(|installation| {
                 matches!(
                     &installation.state,
                     State::Awaiting(Request { source: Some(source), .. })
@@ -422,18 +426,16 @@ impl<P: LinuxTraceOps> Controller<P> {
         for bound in
             crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
         {
-            if inferior
-                .agents
-                .get(&bound.id)
-                .is_some_and(|installation| match installation.state {
+            if inferior.runtimes.agents.get(&bound.id).is_some_and(
+                |installation| match installation.state {
                     State::Awaiting(_) => true,
                     State::Ready => installation.active(),
                     State::Waiting | State::Refused(_) => false,
-                })
-                && bound
-                    .model
-                    .agent()
-                    .is_some_and(crate::runtime_model::RuntimeAgent::process_scope_required)
+                },
+            ) && bound
+                .model
+                .agent()
+                .is_some_and(crate::runtime_model::RuntimeAgent::process_scope_required)
             {
                 return Err(crate::Error::RuntimeResumeUnsupported("free-threaded monitoring requires a process-wide resume for cooperation from every interpreter thread".into()));
             }
@@ -452,7 +454,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .session
             .inferior_mut()
             .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
-        let previous = inferior.agents.remove(&bound.id);
+        let previous = inferior.runtimes.agents.remove(&bound.id);
         let asked = bound
             .model
             .agent()
@@ -493,7 +495,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             if inferior.run.is_running() {
                 installation.start_deadline(Instant::now());
             }
-            inferior.agents.insert(bound.id, installation);
+            inferior.runtimes.agents.insert(bound.id, installation);
         }
 
         self.sync_runtime_hooks()
@@ -614,7 +616,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let bootstrap = if prepared.bootstrapped {
-            let requested = match inferior.python_launch.as_ref() {
+            let requested = match inferior.runtimes.python_launch.as_ref() {
                 Some(Ok(launch)) => launch.request(&path),
                 Some(Err(reason)) => Err(Arc::clone(reason)),
                 None => Err(NOT_BOOTSTRAPPED.into()),
@@ -756,7 +758,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let launch = match self
                 .session
                 .inferior()
-                .and_then(|inferior| inferior.python_launch.as_ref())
+                .and_then(|inferior| inferior.runtimes.python_launch.as_ref())
             {
                 Some(Ok(launch)) => launch,
                 Some(Err(reason)) => return Err(Arc::clone(reason)),
@@ -784,7 +786,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior() else {
             return Ok(false);
         };
-        let Some(installation) = inferior.agents.get(&runtime) else {
+        let Some(installation) = inferior.runtimes.agents.get(&runtime) else {
             return Ok(true);
         };
         if installation.generation != Some(generation) {
@@ -837,7 +839,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior_mut() else {
             return Ok(false);
         };
-        let Some(mut installation) = inferior.agents.remove(&runtime) else {
+        let Some(mut installation) = inferior.runtimes.agents.remove(&runtime) else {
             return Ok(false);
         };
         let result = (|| {
@@ -889,9 +891,9 @@ impl<P: LinuxTraceOps> Controller<P> {
         })();
 
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.agents.insert(runtime, installation);
+            inferior.runtimes.agents.insert(runtime, installation);
             if matches!(result, Ok(true)) {
-                inferior.managed.mark_stale(runtime);
+                inferior.traps.managed.mark_stale(runtime);
             }
         }
         result
@@ -900,7 +902,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(super) fn agent_takes_commands(&self, runtime: RuntimeId) -> bool {
         self.session
             .inferior()
-            .and_then(|inferior| inferior.agents.get(&runtime))
+            .and_then(|inferior| inferior.runtimes.agents.get(&runtime))
             .is_some_and(|installation| {
                 installation.library.is_some()
                     && (matches!(installation.state, State::Ready) || installation.replaceable())
@@ -912,23 +914,28 @@ impl<P: LinuxTraceOps> Controller<P> {
             return false;
         };
         let assignment = inferior
+            .steps
             .runtime_assignment
             .as_ref()
             .filter(|(assigning, _)| *assigning == runtime)
             .map(|(_, assignment)| assignment);
 
-        inferior.agents.get(&runtime).is_some_and(|installation| {
-            matches!(
-                installation.state,
-                State::Awaiting(Request { source: None, .. })
-            ) && !installation.expired()
-                && assignment.is_some()
-                && installation
-                    .sent
-                    .as_ref()
-                    .and_then(|sent| sent.assignment.as_ref())
-                    == assignment
-        })
+        inferior
+            .runtimes
+            .agents
+            .get(&runtime)
+            .is_some_and(|installation| {
+                matches!(
+                    installation.state,
+                    State::Awaiting(Request { source: None, .. })
+                ) && !installation.expired()
+                    && assignment.is_some()
+                    && installation
+                        .sent
+                        .as_ref()
+                        .and_then(|sent| sent.assignment.as_ref())
+                        == assignment
+            })
     }
 
     pub(super) fn agent_step_sent(&self, runtime: RuntimeId) -> bool {
@@ -936,26 +943,31 @@ impl<P: LinuxTraceOps> Controller<P> {
             return false;
         };
         let step = inferior
+            .steps
             .runtime_step
             .as_ref()
             .filter(|(stepping, _)| *stepping == runtime)
             .map(|(_, step)| step);
 
-        inferior.agents.get(&runtime).is_some_and(|installation| {
-            matches!(&installation.state, State::Awaiting(request)
+        inferior
+            .runtimes
+            .agents
+            .get(&runtime)
+            .is_some_and(|installation| {
+                matches!(&installation.state, State::Awaiting(request)
                 if request.source.is_some() || !step.is_some_and(|step| step.returning))
-                && step.is_some()
-                && installation
-                    .sent
-                    .as_ref()
-                    .and_then(|sent| sent.step.as_ref())
-                    == step
-        })
+                    && step.is_some()
+                    && installation
+                        .sent
+                        .as_ref()
+                        .and_then(|sent| sent.step.as_ref())
+                        == step
+            })
     }
 
     pub(super) fn agent_entry(&mut self, runtime: RuntimeId) -> Result<(), Arc<str>> {
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.managed.mark_stale(runtime);
+            inferior.traps.managed.mark_stale(runtime);
         }
         self.queue_internal_edit(Edit::ArmAgents)
             .map_err(|error| error.to_string().into())
@@ -966,6 +978,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Vec::new();
         };
         if inferior
+            .runtimes
             .agents
             .get(&bound.id)
             .is_some_and(|agent| !agent.needs_entry())
@@ -976,20 +989,22 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(agent) = bound.model.agent() else {
             return Vec::new();
         };
-        let breakpoints = inferior.managed.arms(bound.id);
+        let breakpoints = inferior.traps.managed.arms(bound.id);
         let arming = Arming {
             breakpoints: &breakpoints,
             step: inferior
+                .steps
                 .runtime_step
                 .as_ref()
                 .filter(|(runtime, _)| *runtime == bound.id)
                 .map(|(_, step)| step),
             assignment: inferior
+                .steps
                 .runtime_assignment
                 .as_ref()
                 .filter(|(runtime, _)| *runtime == bound.id)
                 .map(|(_, assignment)| assignment),
-            exceptions: self.exception_stops,
+            exceptions: self.runtimes.exception_stops,
         };
 
         if !agent.wanted(&arming) {
@@ -1012,14 +1027,15 @@ impl<P: LinuxTraceOps> Controller<P> {
             crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
                 .into_iter()
                 .filter(|runtime| {
-                    runtime.model.agent().is_some() && !inferior.agents.contains_key(&runtime.id)
+                    runtime.model.agent().is_some()
+                        && !inferior.runtimes.agents.contains_key(&runtime.id)
                 })
                 .map(|runtime| runtime.id)
                 .collect::<Vec<_>>();
 
         if let Some(inferior) = self.session.inferior_mut() {
             for runtime in new {
-                inferior.managed.mark_stale(runtime);
+                inferior.traps.managed.mark_stale(runtime);
             }
         }
     }
@@ -1030,6 +1046,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         image: &crate::ModuleImage,
     ) -> bool {
         inferior
+            .runtimes
             .agents
             .get(&runtime)
             .and_then(|agent| agent.library.as_deref())
@@ -1141,7 +1158,10 @@ mod tests {
         ));
         let inferior = harness.controller.session.inferior_mut().expect("inferior");
         let pid = inferior.tgid;
-        inferior.agents.insert(RuntimeId::new(0), installation);
+        inferior
+            .runtimes
+            .agents
+            .insert(RuntimeId::new(0), installation);
         harness.controller.inbox.pending.borrow_mut().push_back(
             super::super::ControllerMessage::Wait(super::super::WaitEvent::Continued(pid)),
         );
@@ -1160,6 +1180,7 @@ mod tests {
         let inferior = harness.controller.session.inferior_mut().expect("inferior");
         let pid = inferior.tgid;
         inferior
+            .runtimes
             .agents
             .insert(RuntimeId::new(0), awaiting_with(Timer::Running(deadline)));
 
@@ -1180,9 +1201,10 @@ mod tests {
 
         harness.controller.handle_message(woke.expect("the ring"));
         let inferior = harness.controller.session.inferior().expect("inferior");
-        assert!(inferior.agents[&RuntimeId::new(0)].expired());
+        assert!(inferior.runtimes.agents[&RuntimeId::new(0)].expired());
         assert_eq!(
             inferior
+                .traps
                 .managed
                 .unarmed
                 .get(&RuntimeId::new(0))
@@ -1197,13 +1219,22 @@ mod tests {
         let now = Instant::now();
         let later = awaiting_with(Timer::Running(now + Duration::from_secs(1)));
         let inferior = harness.controller.session.inferior_mut().expect("inferior");
-        inferior.agents.insert(RuntimeId::new(0), later);
-        inferior.agents.insert(RuntimeId::new(1), awaiting());
+        inferior.runtimes.agents.insert(RuntimeId::new(0), later);
+        inferior
+            .runtimes
+            .agents
+            .insert(RuntimeId::new(1), awaiting());
         harness.controller.agent_timeout(now).expect("no timeout");
 
         let inferior = harness.controller.session.inferior().expect("inferior");
-        assert!(inferior.agents.values().all(|agent| !agent.expired()));
-        assert!(inferior.managed.unarmed.is_empty());
+        assert!(
+            inferior
+                .runtimes
+                .agents
+                .values()
+                .all(|agent| !agent.expired())
+        );
+        assert!(inferior.traps.managed.unarmed.is_empty());
     }
 
     #[derive(Debug)]
@@ -1274,7 +1305,10 @@ mod tests {
             }));
             let inferior = harness.controller.session.inferior_mut().expect("inferior");
             let pid = inferior.tgid;
-            inferior.agents.insert(RuntimeId::new(0), installation);
+            inferior
+                .runtimes
+                .agents
+                .insert(RuntimeId::new(0), installation);
             harness
                 .controller
                 .handle_terminal(pid, ExitStatus::Code(0))
@@ -1305,7 +1339,10 @@ mod tests {
         }));
         let inferior = harness.controller.session.inferior_mut().expect("inferior");
         let pid = inferior.tgid;
-        inferior.agents.insert(RuntimeId::new(0), installation);
+        inferior
+            .runtimes
+            .agents
+            .insert(RuntimeId::new(0), installation);
         inferior.tracked.insert(
             child,
             crate::backend::linux::Tracked::ForkChild {
@@ -1434,10 +1471,11 @@ mod tests {
     fn scripted_agent(harness: &super::super::tests::WatchHarness, agent: Agent) -> BoundRuntime {
         let mut model = ScriptedRuntime::default();
         model.agent = Some(Arc::new(agent));
-        let image = Arc::clone(&harness.controller.main.image);
+        let image = Arc::clone(&harness.controller.modules.main.image);
         harness
             .controller
-            .runtime_models
+            .runtimes
+            .models
             .borrow_mut()
             .insert(image.id(), vec![Ok(Arc::new(model))]);
         let inferior = harness.controller.session.inferior().unwrap();
@@ -1500,6 +1538,7 @@ mod tests {
                 .session
                 .inferior_mut()
                 .unwrap()
+                .runtimes
                 .agents
                 .insert(bound.id, installation);
             assert_eq!(
@@ -1527,10 +1566,11 @@ mod tests {
                 process_scope: false,
                 calls: Arc::clone(&calls),
             }));
-            let image = Arc::clone(&harness.controller.main.image);
+            let image = Arc::clone(&harness.controller.modules.main.image);
             harness
                 .controller
-                .runtime_models
+                .runtimes
+                .models
                 .borrow_mut()
                 .insert(image.id(), vec![Ok(Arc::new(model))]);
             let inferior = harness.controller.session.inferior().unwrap();
@@ -1579,6 +1619,7 @@ mod tests {
                     .session
                     .inferior_mut()
                     .unwrap()
+                    .runtimes
                     .agents
                     .insert(bound.id, installation);
                 assert!(harness.controller.arm_agent(&bound, &arming).is_err());
@@ -1610,11 +1651,19 @@ mod tests {
             .session
             .inferior_mut()
             .unwrap()
+            .runtimes
             .agents
             .insert(RuntimeId::new(0), awaiting());
         harness.start_continue();
         let installation = |harness: &super::super::tests::WatchHarness| {
-            harness.controller.session.inferior().unwrap().agents[&RuntimeId::new(0)].deadline()
+            harness
+                .controller
+                .session
+                .inferior()
+                .unwrap()
+                .runtimes
+                .agents[&RuntimeId::new(0)]
+                .deadline()
         };
         let started = Instant::now();
         harness
@@ -1622,6 +1671,7 @@ mod tests {
             .session
             .inferior_mut()
             .unwrap()
+            .runtimes
             .agents
             .get_mut(&RuntimeId::new(0))
             .unwrap()
@@ -1661,10 +1711,11 @@ mod tests {
             process_scope: false,
             calls,
         }));
-        let image = Arc::clone(&harness.controller.main.image);
+        let image = Arc::clone(&harness.controller.modules.main.image);
         harness
             .controller
-            .runtime_models
+            .runtimes
+            .models
             .borrow_mut()
             .insert(image.id(), vec![Ok(Arc::new(model))]);
         let inferior = harness.controller.session.inferior().unwrap();
@@ -1685,6 +1736,7 @@ mod tests {
             .session
             .inferior_mut()
             .unwrap()
+            .runtimes
             .agents
             .insert(runtime, installation);
 
@@ -1724,10 +1776,11 @@ mod tests {
     fn failed_native_publication_does_not_invent_an_outstanding_sequence() {
         for successful_words in 0..=3 {
             let mut harness = watch_harness(1);
-            let image = Arc::clone(&harness.controller.main.image);
+            let image = Arc::clone(&harness.controller.modules.main.image);
             harness
                 .controller
-                .runtime_models
+                .runtimes
+                .models
                 .borrow_mut()
                 .insert(image.id(), vec![Ok(Arc::new(ScriptedRuntime::default()))]);
             let inferior = harness.controller.session.inferior().unwrap();
@@ -1824,6 +1877,7 @@ mod tests {
                 .session
                 .inferior()
                 .unwrap()
+                .steps
                 .runtime_step
                 .is_none()
         );
@@ -1843,22 +1897,22 @@ mod tests {
             exceptions: crate::ExceptionStops::default(),
         });
         let inferior = harness.controller.session.inferior_mut().unwrap();
-        inferior.agents.insert(runtime, installation);
+        inferior.runtimes.agents.insert(runtime, installation);
 
         assert!(
             !harness.controller.agent_step_sent(runtime),
             "no step is active"
         );
         let inferior = harness.controller.session.inferior_mut().unwrap();
-        inferior.runtime_step = Some((runtime, stepping(1)));
+        inferior.steps.runtime_step = Some((runtime, stepping(1)));
         assert!(harness.controller.agent_step_sent(runtime));
         assert!(!harness.controller.agent_step_sent(RuntimeId::new(4)));
         let inferior = harness.controller.session.inferior_mut().unwrap();
-        inferior.runtime_step = Some((runtime, stepping(2)));
+        inferior.steps.runtime_step = Some((runtime, stepping(2)));
         assert!(!harness.controller.agent_step_sent(runtime), "another step");
         let inferior = harness.controller.session.inferior_mut().unwrap();
-        inferior.runtime_step = Some((runtime, stepping(1)));
-        inferior.agents.get_mut(&runtime).unwrap().state = State::Ready;
+        inferior.steps.runtime_step = Some((runtime, stepping(1)));
+        inferior.runtimes.agents.get_mut(&runtime).unwrap().state = State::Ready;
         assert!(!harness.controller.agent_step_sent(runtime), "acknowledged");
     }
 
@@ -1873,16 +1927,31 @@ mod tests {
             .session
             .inferior_mut()
             .unwrap()
+            .runtimes
             .agents
             .insert(runtime, installation);
         assert!(!harness.controller.agent_report(runtime, 4, None).unwrap());
         assert_eq!(
-            harness.controller.session.inferior().unwrap().agents[&runtime].sequence,
+            harness
+                .controller
+                .session
+                .inferior()
+                .unwrap()
+                .runtimes
+                .agents[&runtime]
+                .sequence,
             0
         );
         assert!(harness.controller.agent_report(runtime, 5, None).unwrap());
         assert_eq!(
-            harness.controller.session.inferior().unwrap().agents[&runtime].sequence,
+            harness
+                .controller
+                .session
+                .inferior()
+                .unwrap()
+                .runtimes
+                .agents[&runtime]
+                .sequence,
             5
         );
     }

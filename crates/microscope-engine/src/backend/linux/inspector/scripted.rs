@@ -234,7 +234,7 @@ impl Scripted {
 
     fn connecting(threads: i32) -> Self {
         let mut harness = watch_harness(threads);
-        harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
+        harness.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
         let model = scripted_runtime(
             &harness,
             ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
@@ -272,6 +272,7 @@ impl Scripted {
             .session
             .inferior_mut()
             .expect("inferior")
+            .runtimes
             .inspectors
             .records
             .entry(runtime)
@@ -1502,6 +1503,7 @@ fn a_gate_ending_keeps_the_repair_of_a_trap_it_shares() {
         .inferior_mut()
         .expect("inferior");
     inferior
+        .traps
         .breakpoints
         .get_mut(&entry)
         .expect("the gate's trap")
@@ -1524,7 +1526,7 @@ fn a_gate_ending_keeps_the_repair_of_a_trap_it_shares() {
         .inferior()
         .expect("inferior");
     assert_eq!(
-        inferior.breakpoints[&entry].trap,
+        inferior.traps.breakpoints[&entry].trap,
         super::super::trap::Trap::Installed,
         "the user's trap stays"
     );

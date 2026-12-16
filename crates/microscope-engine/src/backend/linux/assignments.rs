@@ -82,9 +82,9 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.assignable(pid, runtime, span)?;
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let number = inferior.next_runtime_assignment.saturating_add(1);
-        inferior.next_runtime_assignment = number;
-        inferior.runtime_assignment = Some((
+        let number = inferior.steps.next_runtime_assignment.saturating_add(1);
+        inferior.steps.next_runtime_assignment = number;
+        inferior.steps.runtime_assignment = Some((
             runtime,
             RuntimeAssignment {
                 number,
@@ -126,7 +126,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         })?;
 
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.assignment = Some(PendingAssignment {
+            inferior.steps.assignment = Some(PendingAssignment {
                 reply: None,
                 thread: pid,
                 frame: frame.address,
@@ -148,7 +148,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn inspects(&self, runtime: RuntimeId) -> bool {
         self.session.inferior().is_some_and(|inferior| {
-            inferior.inspectors.has(runtime)
+            inferior.runtimes.inspectors.has(runtime)
                 && crate::inspect::runtimes::runtimes(
                     &self.target_view(),
                     &self.process_view(inferior),
@@ -168,7 +168,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         span: Span,
     ) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let number = inferior.next_runtime_assignment.saturating_add(1);
+        let number = inferior.steps.next_runtime_assignment.saturating_add(1);
         let assignment = self
             .javascript_assignment(
                 pid,
@@ -202,8 +202,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
         };
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.next_runtime_assignment = number;
-            inferior.assignment = Some(PendingAssignment {
+            inferior.steps.next_runtime_assignment = number;
+            inferior.steps.assignment = Some(PendingAssignment {
                 reply: None,
                 thread: pid,
                 frame: frame.address,
@@ -227,7 +227,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(pending) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.assignment.as_mut())
+            .and_then(|inferior| inferior.steps.assignment.as_mut())
         {
             pending.made |= made;
             if failure.is_some() {
@@ -314,7 +314,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let pending = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.assignment.as_mut());
+            .and_then(|inferior| inferior.steps.assignment.as_mut());
         match pending {
             Some(pending) => pending.reply = Some(reply),
             None => {
@@ -344,7 +344,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return None;
         }
 
-        if let Some(pending) = inferior.assignment.as_mut() {
+        if let Some(pending) = inferior.steps.assignment.as_mut() {
             pending.failure = failure;
         }
         Some(StopReason::Assignment)
@@ -355,7 +355,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let runtime = self
             .session
             .inferior()
-            .filter(|inferior| inferior.runtime_assignment.is_some())
+            .filter(|inferior| inferior.steps.runtime_assignment.is_some())
             .and_then(|inferior| inferior.run.execution())
             .and_then(|active| match active.kind {
                 ActiveKind::RuntimeAssignment { runtime, .. } => Some(runtime),
@@ -375,7 +375,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some((thread, frame)) = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.assignment.as_ref())
+            .and_then(|inferior| inferior.steps.assignment.as_ref())
             .map(|pending| (pending.thread, pending.frame))
         else {
             return;
@@ -411,7 +411,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(pending) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.assignment.take())
+            .and_then(|inferior| inferior.steps.assignment.take())
         else {
             return;
         };
@@ -433,6 +433,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub(super) fn abandon_assignment(inferior: &mut super::Inferior) {
         if let Some(reply) = inferior
+            .steps
             .assignment
             .take()
             .and_then(|pending| pending.reply.map(|reply| (reply, pending.span)))
@@ -484,7 +485,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     )]
     fn disarm_runtime_assignment(&mut self, runtime: RuntimeId) {
         if let Some(inferior) = self.session.inferior_mut() {
-            inferior.runtime_assignment = None;
+            inferior.steps.runtime_assignment = None;
         }
 
         if let Err(reason) = self.arm_runtime(runtime) {

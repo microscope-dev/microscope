@@ -41,7 +41,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 let read = read_logical_block(
                     &self.ptrace,
                     pid,
-                    &inferior.breakpoints,
+                    &inferior.traps.breakpoints,
                     VirtualAddress::new(address),
                     size,
                 )

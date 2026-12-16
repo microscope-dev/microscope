@@ -50,7 +50,7 @@ fn scrub(text: &str) -> String {
 impl Node {
     fn new() -> Self {
         let mut harness = watch_harness(2);
-        harness.controller.main.unwind = Arc::new(FlatUnwindInfo);
+        harness.controller.modules.main.unwind = Arc::new(FlatUnwindInfo);
         harness
             .controller
             .session
@@ -188,7 +188,7 @@ impl Node {
             .session
             .inferior()
             .expect("inferior");
-        let Some(inspector) = inferior.inspectors.records.get(&self.runtime) else {
+        let Some(inspector) = inferior.runtimes.inspectors.records.get(&self.runtime) else {
             return true;
         };
         match &inspector.status {

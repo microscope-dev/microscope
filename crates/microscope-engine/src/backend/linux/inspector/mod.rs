@@ -394,12 +394,13 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .collect::<BTreeMap<_, _>>();
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let planted = inferior.inspectors.planted();
+        let planted = inferior.runtimes.inspectors.planted();
         let needed = entries
             .keys()
             .copied()
             .chain(
                 inferior
+                    .runtimes
                     .inspectors
                     .cleanup
                     .iter()
@@ -407,12 +408,13 @@ impl<P: LinuxTraceOps> Controller<P> {
             )
             .chain(
                 inferior
+                    .runtimes
                     .inspectors
                     .startup
                     .values()
                     .flat_map(quiescence::Startup::sites),
             )
-            .chain(inferior.inspectors.gate_planted.iter().copied())
+            .chain(inferior.runtimes.inspectors.gate_planted.iter().copied())
             .collect::<BTreeSet<_>>();
 
         for &address in planted.difference(&needed) {
@@ -422,28 +424,29 @@ impl<P: LinuxTraceOps> Controller<P> {
                 address,
                 BreakpointOwner::InspectorHook,
             )?;
-            inferior.inspectors.forget(address);
+            inferior.runtimes.inspectors.forget(address);
         }
 
         let pid = inferior.memory_thread();
         for &address in needed.difference(&planted) {
             self.ptrace.install_breakpoint(
                 pid,
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 address,
                 BreakpointOwner::InspectorHook,
             )?;
             if inferior
+                .runtimes
                 .inspectors
                 .startup
                 .values()
                 .any(|startup| startup.sites().contains(&address))
             {
-                inferior.inspectors.startup_planted.insert(address);
+                inferior.runtimes.inspectors.startup_planted.insert(address);
             }
         }
 
-        inferior.inspectors.entries = entries;
+        inferior.runtimes.inspectors.entries = entries;
         self.open_inspectors();
         self.capture_inspector_ownership();
         Ok(())
@@ -455,7 +458,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         let pid = inferior.tgid;
         if inferior.origin != super::InferiorOrigin::Attached {
-            let inspectors = &mut inferior.inspectors;
+            let inspectors = &mut inferior.runtimes.inspectors;
             for &runtime in inspectors.entries.values() {
                 let inspector = inspectors.records.entry(runtime).or_default();
                 if matches!(inspector.status, Status::Unknown) {
@@ -483,6 +486,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             if bound.model.inspector_hook().is_none()
                 || self.session.inferior().is_some_and(|inferior| {
                     inferior
+                        .runtimes
                         .inspectors
                         .records
                         .get(&runtime)
@@ -506,7 +510,12 @@ impl<P: LinuxTraceOps> Controller<P> {
                 Err(reason) => {
                     record!("the inspector of runtime {runtime} cannot be used: {reason}");
                     if let Some(inferior) = self.session.inferior_mut() {
-                        let inspector = inferior.inspectors.records.entry(runtime).or_default();
+                        let inspector = inferior
+                            .runtimes
+                            .inspectors
+                            .records
+                            .entry(runtime)
+                            .or_default();
                         inspector.status.fail(reason);
                     }
                     continue;
@@ -562,7 +571,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         {
             thread.pending_signal = Some(pending);
         }
-        let inspector = inferior.inspectors.records.entry(bound.id).or_default();
+        let inspector = inferior
+            .runtimes
+            .inspectors
+            .records
+            .entry(bound.id)
+            .or_default();
         inspector.status = Status::Awaited { unstarted: None };
         match opened {
             Ok(true) => {
@@ -591,7 +605,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         }
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(&runtime) = inferior.inspectors.entries.get(&address) else {
+        let Some(&runtime) = inferior.runtimes.inspectors.entries.get(&address) else {
             return Ok(());
         };
         let bound =
@@ -631,7 +645,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.ptrace.set_registers(pid, registers)?;
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         inferior.trap_event(pid, TrapEvent::Moved(caller))?;
-        let inspector = inferior.inspectors.records.entry(runtime).or_default();
+        let inspector = inferior
+            .runtimes
+            .inspectors
+            .records
+            .entry(runtime)
+            .or_default();
         if inspector.status.target().is_none() {
             match self.inspector_address(runtime) {
                 Ok(address) => self.open_connection(runtime, Server { target, address }),
@@ -639,6 +658,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     record!("the inspector of runtime {runtime} cannot be used: {reason}");
                     let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
                     inferior
+                        .runtimes
                         .inspectors
                         .records
                         .entry(runtime)
@@ -650,7 +670,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 }
             }
             let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-            inferior.managed.mark_stale(runtime);
+            inferior.traps.managed.mark_stale(runtime);
             if self.sync_runtime_arming() {
                 self.publish_breakpoints_changed();
             }
@@ -661,6 +681,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn inspector_address(&self, runtime: RuntimeId) -> std::result::Result<SocketAddr, Arc<str>> {
         let inferior = self.session.inferior().ok_or("the process is gone")?;
         let listening = inferior
+            .runtimes
             .inspectors
             .records
             .get(&runtime)
@@ -686,7 +707,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior_mut() else {
             return;
         };
-        let inspector = inferior.inspectors.records.entry(runtime).or_default();
+        let inspector = inferior
+            .runtimes
+            .inspectors
+            .records
+            .entry(runtime)
+            .or_default();
         let generation = GENERATIONS.fetch_add(1, Ordering::Relaxed);
         let sender = self.message_sender.clone();
         let Server { target, address } = &server;
@@ -737,7 +763,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return Ok(());
         };
@@ -814,7 +840,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return;
         };
@@ -841,7 +867,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(link) = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.records.get(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
             .and_then(|inspector| inspector.status.link())
         {
             let _ = send(
@@ -864,7 +890,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(link) = self
             .session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.records.get(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
             .and_then(|inspector| inspector.status.link())
         {
             let _ = send(
@@ -887,7 +913,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if inferior.origin == super::InferiorOrigin::Attached {
             return Ok(());
         }
-        let Some(inspector) = inferior.inspectors.records.get_mut(&runtime) else {
+        let Some(inspector) = inferior.runtimes.inspectors.records.get_mut(&runtime) else {
             return Ok(());
         };
         if inspector.ownership != Ownership::Pending {
@@ -918,7 +944,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return Ok(());
         };
@@ -1010,7 +1036,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return;
         };

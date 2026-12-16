@@ -130,7 +130,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return false;
         };
@@ -147,7 +147,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(super) fn searches(&self, runtime: RuntimeId, id: RequestId) -> bool {
         self.session
             .inferior()
-            .and_then(|inferior| inferior.inspectors.records.get(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
             .is_some_and(|inspector| {
                 inspector.status.isolates().values().any(|isolate| {
                     isolate
@@ -167,7 +167,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return Ok(());
         };

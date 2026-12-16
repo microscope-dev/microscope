@@ -10,11 +10,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior_mut() else {
             return false;
         };
-        if inferior.inspectors.end_interrupt() {
+        if inferior.runtimes.inspectors.end_interrupt() {
             return false;
         }
         let mut asked = false;
-        for inspector in inferior.inspectors.records.values_mut() {
+        for inspector in inferior.runtimes.inspectors.records.values_mut() {
             let Some((link, isolates)) = inspector.status.connected_mut() else {
                 continue;
             };
@@ -23,7 +23,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
         }
         if asked {
-            inferior.inspectors.interrupt = Some(std::time::Instant::now() + INTERRUPT_WAIT);
+            inferior.runtimes.inspectors.interrupt =
+                Some(std::time::Instant::now() + INTERRUPT_WAIT);
         }
         asked
     }
@@ -36,13 +37,14 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
         if inferior
+            .runtimes
             .inspectors
             .interrupt
             .is_none_or(|deadline| deadline > now)
         {
             return Ok(());
         }
-        inferior.inspectors.end_interrupt();
+        inferior.runtimes.inspectors.end_interrupt();
         record!("V8 did not pause in time; every thread stops natively");
         if inferior.run.execution().is_none() {
             return Ok(());

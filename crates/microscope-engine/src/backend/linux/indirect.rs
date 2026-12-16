@@ -56,7 +56,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         resolver: ImageAddress,
     ) -> Option<ImageAddress> {
         let inferior = self.session.inferior()?;
-        inferior.indirect.chosen.get(&(module, resolver)).copied()
+        inferior
+            .steps
+            .indirect
+            .chosen
+            .get(&(module, resolver))
+            .copied()
     }
 
     fn wanted_resolvers(&self, adding: Option<&BreakpointSpec>) -> BTreeSet<Resolver> {
@@ -65,6 +70,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let names = self
+            .traps
             .breakpoints
             .iter()
             .filter(|breakpoint| breakpoint.enabled)
@@ -79,7 +85,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .collect::<BTreeSet<_>>();
         let mut wanted = BTreeSet::new();
 
-        for (&module, runtime) in &self.modules {
+        for (&module, runtime) in &self.modules.loaded {
             for name in &names {
                 if !matches!(
                     runtime.image.functions_located(name, None),
@@ -97,7 +103,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                                 && symbol.extent().is_some()
                         })
                         .map(|symbol| (module, symbol.address()))
-                        .filter(|resolver| !inferior.indirect.chosen.contains_key(resolver)),
+                        .filter(|resolver| !inferior.steps.indirect.chosen.contains_key(resolver)),
                 );
             }
         }
@@ -119,7 +125,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let mut learned = Vec::new();
 
         for &(module, resolver) in &wanted {
-            let Some(defining) = self.modules.get(&module) else {
+            let Some(defining) = self.modules.loaded.get(&module) else {
                 continue;
             };
 
@@ -132,7 +138,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
             let mut slots = Vec::new();
 
-            for (&holder, runtime) in &self.modules {
+            for (&holder, runtime) in &self.modules.loaded {
                 for slot in runtime.image.got_slots() {
                     let fills = match &slot.target {
                         GotTarget::Indirect(address) => holder == module && *address == resolver,
@@ -159,7 +165,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
         }
 
-        inferior.indirect.chosen.extend(learned);
+        inferior.steps.indirect.chosen.extend(learned);
     }
 
     pub(super) fn sync_resolvers(&mut self) -> Result<()> {
@@ -169,6 +175,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         for &(module, resolver) in &wanted {
             if let Some(entry) = self
                 .modules
+                .loaded
                 .get(&module)
                 .and_then(|runtime| runtime.loaded.virtual_address(resolver).ok())
             {
@@ -181,7 +188,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let live = |pid: &Pid| inferior.threads.contains_key(pid);
-        let calls = (inferior.indirect.calls.iter())
+        let calls = (inferior.steps.indirect.calls.iter())
             .filter(|call| wanted.contains(&call.resolver) && live(&call.thread))
             .copied()
             .collect::<Vec<_>>();
@@ -189,7 +196,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .iter()
             .map(|call| call.returns_to)
             .collect::<BTreeSet<_>>();
-        let planted = inferior.indirect.planted();
+        let planted = inferior.steps.indirect.planted();
         let needed = entries
             .keys()
             .chain(&returns)
@@ -203,37 +210,37 @@ impl<P: LinuxTraceOps> Controller<P> {
                 address,
                 BreakpointOwner::Resolver,
             )?;
-            inferior.indirect.entries.remove(&address);
-            inferior.indirect.returns.remove(&address);
+            inferior.steps.indirect.entries.remove(&address);
+            inferior.steps.indirect.returns.remove(&address);
         }
 
         let pid = inferior.memory_thread();
         for &address in needed.difference(&planted) {
             self.ptrace.install_breakpoint(
                 pid,
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 address,
                 BreakpointOwner::Resolver,
             )?;
             match entries.get(&address) {
                 Some(&resolver) => {
-                    inferior.indirect.entries.insert(address, resolver);
+                    inferior.steps.indirect.entries.insert(address, resolver);
                 }
                 None => {
-                    inferior.indirect.returns.insert(address);
+                    inferior.steps.indirect.returns.insert(address);
                 }
             }
         }
 
-        inferior.indirect.entries = entries;
-        inferior.indirect.calls = calls;
-        inferior.indirect.returns = returns;
+        inferior.steps.indirect.entries = entries;
+        inferior.steps.indirect.calls = calls;
+        inferior.steps.indirect.returns = returns;
         Ok(())
     }
 
     pub(super) fn note_resolver(&mut self, pid: Pid, address: VirtualAddress) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let indirect = &inferior.indirect;
+        let indirect = &inferior.steps.indirect;
         if !indirect.entries.contains_key(&address) && !indirect.returns.contains(&address) {
             return Ok(());
         }
@@ -246,7 +253,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             let returns_to = pending.returns_to;
             record!("{pid} calls the resolver at {address}, returning to {returns_to}");
             let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-            inferior.indirect.calls.push(Call {
+            inferior.steps.indirect.calls.push(Call {
                 thread: pid,
                 resolver,
                 returns_to,
@@ -265,9 +272,9 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let call = inferior.indirect.calls.remove(index);
+        let call = inferior.steps.indirect.calls.remove(index);
         let (module, resolver) = call.resolver;
-        let chosen = self.modules.get(&module).and_then(|defining| {
+        let chosen = self.modules.loaded.get(&module).and_then(|defining| {
             implementation_in(
                 defining,
                 VirtualAddress::new(registers.return_value()),
@@ -282,6 +289,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Some(implementation) = chosen {
             let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
             inferior
+                .steps
                 .indirect
                 .chosen
                 .insert(call.resolver, implementation);

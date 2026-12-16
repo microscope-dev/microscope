@@ -68,6 +68,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
         let paused = inferior
+            .runtimes
             .inspectors
             .records
             .get(&runtime)
@@ -125,7 +126,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return true;
         };
@@ -150,12 +151,18 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior() else {
             return Ok(false);
         };
-        if !inferior.inspectors.records.values().any(|inspector| {
-            inspector
-                .through
-                .as_ref()
-                .is_some_and(|through| through.thread == pid)
-        }) {
+        if !inferior
+            .runtimes
+            .inspectors
+            .records
+            .values()
+            .any(|inspector| {
+                inspector
+                    .through
+                    .as_ref()
+                    .is_some_and(|through| through.thread == pid)
+            })
+        {
             return Ok(false);
         }
         self.returned_into_unlined_code(pid)
@@ -164,6 +171,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(in crate::backend::linux) fn returns_through(&self, pid: Pid) -> Option<RuntimeId> {
         self.session
             .inferior()?
+            .runtimes
             .inspectors
             .records
             .iter()

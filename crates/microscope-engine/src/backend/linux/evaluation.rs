@@ -349,6 +349,7 @@ impl<P: InspectionOps> Controller<P> {
             Some(object) => {
                 let module = self
                     .modules
+                    .loaded
                     .get(&object.module)
                     .ok_or(Error::ModuleNotLoaded(object.module))?;
                 let ObjectRef::Data(key) = object.key else {

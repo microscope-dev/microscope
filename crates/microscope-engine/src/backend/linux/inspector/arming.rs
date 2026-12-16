@@ -130,7 +130,12 @@ impl<P: LinuxTraceOps> Controller<P> {
             .session
             .inferior_mut()
             .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
-        let inspector = inferior.inspectors.records.entry(runtime).or_default();
+        let inspector = inferior
+            .runtimes
+            .inspectors
+            .records
+            .entry(runtime)
+            .or_default();
         inspector.step = match (arming.step, inspector.step.take()) {
             (None, _) => None,
             (Some(step), Some(stepping)) if stepping.number == step.number => Some(stepping),
@@ -170,7 +175,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspectors) = self
             .session
             .inferior_mut()
-            .map(|inferior| &mut inferior.inspectors)
+            .map(|inferior| &mut inferior.runtimes.inspectors)
         else {
             return;
         };
@@ -212,7 +217,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspectors) = self
             .session
             .inferior_mut()
-            .map(|inferior| &mut inferior.inspectors)
+            .map(|inferior| &mut inferior.runtimes.inspectors)
         else {
             return;
         };
@@ -270,7 +275,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inspector) = self
             .session
             .inferior_mut()
-            .and_then(|inferior| inferior.inspectors.records.get_mut(&runtime))
+            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
         else {
             return Ok(());
         };
@@ -335,7 +340,13 @@ impl<P: InspectionOps> Controller<P> {
         runtime: RuntimeId,
         number: u64,
     ) -> Option<std::result::Result<(), Arc<str>>> {
-        let inspector = self.session.inferior()?.inspectors.records.get(&runtime)?;
+        let inspector = self
+            .session
+            .inferior()?
+            .runtimes
+            .inspectors
+            .records
+            .get(&runtime)?;
         Some(inspector.readiness(number))
     }
 }

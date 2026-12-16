@@ -181,7 +181,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .run
             .gather(StopBarrier::internal(triggering_thread))?;
 
-        for installation in inferior.agents.values_mut() {
+        for installation in inferior.runtimes.agents.values_mut() {
             installation.pause_deadline(std::time::Instant::now());
         }
         self.request_stops()
@@ -192,7 +192,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         if !inferior.run.resume() {
             return Ok(());
         }
-        for installation in inferior.agents.values_mut() {
+        for installation in inferior.runtimes.agents.values_mut() {
             installation.start_deadline(std::time::Instant::now());
         }
 
@@ -307,7 +307,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .flat_map(|thread| thread.watch_hits.keys().copied()),
         )?;
 
-        let breakpoints = &self.breakpoints;
+        let breakpoints = &self.traps.breakpoints;
         let exists = |id| {
             breakpoints
                 .iter()
@@ -333,6 +333,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
             thread.watch_hits.retain(|id, _| {
                 inferior
+                    .traps
                     .watch
                     .watchpoints
                     .get(id)

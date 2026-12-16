@@ -113,13 +113,13 @@ impl<P: LinuxTraceOps> Controller<P> {
         for &site in &sites[..2] {
             self.ptrace.install_breakpoint(
                 inferior.memory_thread(),
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 site,
                 BreakpointOwner::InspectorHook,
             )?;
-            inferior.inspectors.startup_planted.insert(site);
+            inferior.runtimes.inspectors.startup_planted.insert(site);
         }
-        inferior.inspectors.startup.insert(
+        inferior.runtimes.inspectors.startup.insert(
             bound.id,
             Startup {
                 sites,
@@ -134,6 +134,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(super) fn install_inspector_startup_hooks(&mut self) -> Result<()> {
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         for address in inferior
+            .runtimes
             .inspectors
             .startup
             .values()
@@ -141,11 +142,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         {
             self.ptrace.install_breakpoint(
                 inferior.memory_thread(),
-                &mut inferior.breakpoints,
+                &mut inferior.traps.breakpoints,
                 address,
                 BreakpointOwner::InspectorHook,
             )?;
-            inferior.inspectors.startup_planted.insert(address);
+            inferior.runtimes.inspectors.startup_planted.insert(address);
         }
         Ok(())
     }
@@ -159,6 +160,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(false);
         };
         let Some(runtime) = inferior
+            .runtimes
             .inspectors
             .startup
             .iter()
@@ -168,6 +170,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         if pid != inferior.tgid
             && inferior
+                .runtimes
                 .inspectors
                 .startup
                 .get(&runtime)
@@ -187,6 +190,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .session
             .inferior_mut()
             .ok_or(Error::NotRunning)?
+            .runtimes
             .inspectors
             .startup
             .get_mut(&runtime)
@@ -200,6 +204,7 @@ impl<P: LinuxTraceOps> Controller<P> {
     pub(super) fn inspector_startup_verified(&self, runtime: RuntimeId) -> bool {
         self.session.inferior().is_some_and(|inferior| {
             inferior
+                .runtimes
                 .inspectors
                 .startup
                 .get(&runtime)
@@ -213,7 +218,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         agent: VirtualAddress,
     ) -> Result<bool> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(startup) = inferior.inspectors.startup.get(&runtime) else {
+        let Some(startup) = inferior.runtimes.inspectors.startup.get(&runtime) else {
             return Ok(true);
         };
         if !startup.posted || !startup.drain.as_ref().is_some_and(|drain| drain.returned) {
@@ -236,6 +241,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .session
             .inferior_mut()
             .ok_or(Error::NotRunning)?
+            .runtimes
             .inspectors
             .startup
             .get_mut(&runtime)
