@@ -144,7 +144,7 @@ impl Cli {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let snapshot = self.debugger().snapshot().await.ok();
         let located = in_code(reason) || matches!(reason, StopReason::Attach | StopReason::Entry);
         let mut suffix = String::new();
@@ -237,7 +237,7 @@ impl Cli {
     }
 
     async fn co_hits(&self, snapshot: &StateSnapshot) -> Vec<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let (InferiorState::Stopped { thread_id, .. }, Some(stop)) =
             (&snapshot.inferior, snapshot.stop_id)
         else {
@@ -289,7 +289,7 @@ impl Cli {
     }
 
     pub(super) async fn sections(&self, at_stop: bool) -> String {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let stop = &self.settings.config.stop;
         let variables = if stop.highlight_changes || stop.show.contains(&Section::Locals) {
             Some(self.debugger().variables().await)
@@ -400,7 +400,7 @@ impl Cli {
         variables: &microscope_engine::VariableSnapshot,
         activation: Option<&Activation>,
     ) -> String {
-        value::variables_marked(variables, self.renderers.stdout, &mut |name, line| {
+        value::variables_marked(variables, self.renderers.stdout(), &mut |name, line| {
             self.changed(activation, name, line)
         })
     }
@@ -426,7 +426,7 @@ impl Cli {
         display: &Display,
         activation: Option<&Activation>,
     ) -> String {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let id = renderer.paint(Role::Metadata, format!("{}:", display.id));
 
         let shown = match self.layout(Command::Print, &display.format) {
@@ -462,7 +462,7 @@ impl Cli {
     }
 
     async fn registers_section(&self, activation: Option<&Activation>) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let registers = self.debugger().registers().await?;
         let text = format::registers(&registers, renderer);
         let mut changed_lines: Option<Vec<String>> = None;
@@ -545,14 +545,14 @@ impl Cli {
 
         Ok(format!(
             "{} {}: {}",
-            self.renderers.stdout.paint(Role::Success, "display"),
-            self.renderers.stdout.paint(Role::Metadata, display.id),
+            self.renderers.stdout().paint(Role::Success, "display"),
+            self.renderers.stdout().paint(Role::Metadata, display.id),
             display.command()
         ))
     }
 
     pub(super) fn list_displays(&self) -> String {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let displays = self
             .displays
             .lock()
@@ -587,7 +587,7 @@ impl Cli {
 
         Ok(format!(
             "{} {}",
-            self.renderers.stdout.paint(Role::Success, "removed"),
+            self.renderers.stdout().paint(Role::Success, "removed"),
             format::plural(removed as u64, "display")
         ))
     }

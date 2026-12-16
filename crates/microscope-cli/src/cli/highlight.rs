@@ -734,7 +734,7 @@ pub enum Kind {
 
 pub type Span = (Range<usize>, Kind);
 
-pub fn render(text: &str, spans: &[Span], tab_width: usize, renderer: Renderer) -> String {
+pub fn render(text: &str, spans: &[Span], tab_width: usize, renderer: Renderer<'_>) -> String {
     let mut output = String::with_capacity(text.len());
     let mut column = 0;
 

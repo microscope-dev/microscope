@@ -263,7 +263,7 @@ pub struct Look {
     pub hyperlinks: bool,
 }
 
-static DEFAULT_LOOK: Look = Look {
+pub(crate) static DEFAULT_LOOK: Look = Look {
     palette: Palette::DEFAULT,
     paths: PathStyle::Absolute,
     root: None,
@@ -272,19 +272,21 @@ static DEFAULT_LOOK: Look = Look {
 };
 
 #[derive(Clone, Copy, Debug)]
-pub struct Renderer {
+pub struct Renderer<'a> {
     color: bool,
-    look: &'static Look,
+    look: &'a Look,
 
     changed: bool,
 }
 
-impl Renderer {
+impl Renderer<'static> {
     pub const fn new(color: bool) -> Self {
         Self::with_look(color, &DEFAULT_LOOK)
     }
+}
 
-    pub const fn with_look(color: bool, look: &'static Look) -> Self {
+impl<'a> Renderer<'a> {
+    pub const fn with_look(color: bool, look: &'a Look) -> Self {
         Self {
             color,
             look,

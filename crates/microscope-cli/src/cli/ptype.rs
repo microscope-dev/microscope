@@ -41,7 +41,7 @@ fn format_record_members<'a>(
     total_size: Option<u64>,
     show_layout: bool,
     info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let mut output = format!("type = {keyword} {name} {{\n");
     let mut cursor = 0_u64;
@@ -134,7 +134,7 @@ fn format_variant_type<'a>(
     total_size: Option<u64>,
     show_layout: bool,
     info_of: &impl Fn(microscope::TypeReference) -> Option<&'a TypeInfo>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let mut output = format!("type = enum {name} {{\n");
 
@@ -307,7 +307,7 @@ pub fn type_definition(
     type_info: &TypeInfo,
     images: &[std::sync::Arc<ModuleImage>],
     show_layout: bool,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let info_of = |reference: microscope::TypeReference| {
         images.iter().find_map(|image| image.type_info(reference))

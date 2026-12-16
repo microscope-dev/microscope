@@ -65,14 +65,14 @@ impl Cli {
         Ok(format::processes(
             &group.handle.members(),
             self.selected_member(),
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 
     pub(super) async fn process(&self, argument: &str) -> Result<String> {
         let number = parse_member(argument)?;
         self.select_member(number)?;
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let selected = format!(
             "{} {}",
             renderer.paint(Role::Success, "selected"),
@@ -100,7 +100,7 @@ impl Cli {
             self.select_member(1)?;
         }
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         Ok(format!(
             "{} {}",
             renderer.paint(Role::Success, "detached"),
@@ -165,7 +165,7 @@ impl Cli {
                 Ok(event) => event,
 
                 Err(RecvError::Lagged(missed)) => {
-                    lines.push(missed_warning(missed, self.renderers.stdout));
+                    lines.push(missed_warning(missed, self.renderers.stdout()));
                     let members = group.handle.members();
                     let state = members
                         .iter()
@@ -233,7 +233,7 @@ impl Cli {
             .as_ref()
             .ok_or_else(|| anyhow!("the session debugs one process"))?;
         let mut events = group.events.lock().await;
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let mut lines = RunLines::default();
         self.earlier_notices(&mut events, &mut lines);
         let mut member_events = MemberEvents::of(&group.handle);
@@ -338,7 +338,7 @@ impl Cli {
                     }
                 }
                 Err(TryRecvError::Lagged(missed)) => {
-                    lines.push(missed_warning(missed, self.renderers.stdout));
+                    lines.push(missed_warning(missed, self.renderers.stdout()));
                 }
                 Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             }
@@ -352,7 +352,7 @@ impl Cli {
         reason: StopReason,
         elapsed: std::time::Duration,
     ) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         self.select_member(member)?;
         let reason = group_reason(group, member, reason);
         let stop = self.stop_report(&reason, elapsed).await;
@@ -373,14 +373,14 @@ impl Cli {
         let mut events = group.events.lock().await;
         match events.recv().await {
             Ok(event) => self.group_notice(&event),
-            Err(RecvError::Lagged(missed)) => Some(missed_warning(missed, self.renderers.stdout)),
+            Err(RecvError::Lagged(missed)) => Some(missed_warning(missed, self.renderers.stdout())),
             Err(RecvError::Closed) => std::future::pending().await,
         }
     }
 
     pub(super) fn group_notice(&self, event: &GroupEvent) -> Option<String> {
         let group = self.group.as_ref()?;
-        format::group_event(event, &group.handle.members(), self.renderers.stdout)
+        format::group_event(event, &group.handle.members(), self.renderers.stdout())
     }
 }
 
@@ -441,7 +441,7 @@ fn group_exit(group: &GroupHandle) -> (MemberNumber, StopReason) {
     (1, StopReason::Exited(status))
 }
 
-fn missed_warning(missed: u64, renderer: super::terminal::Renderer) -> String {
+fn missed_warning(missed: u64, renderer: super::terminal::Renderer<'_>) -> String {
     format!(
         "{}: missed {missed} events of the group, so lines about its processes may be missing",
         renderer.paint(Role::Warning, "warning"),
@@ -546,7 +546,7 @@ impl MemberEvents {
         });
     }
 
-    async fn finish(mut self, lines: &mut RunLines, renderer: super::terminal::Renderer) {
+    async fn finish(mut self, lines: &mut RunLines, renderer: super::terminal::Renderer<'_>) {
         let _ = self.stop.send(true);
         while self.forwarders.join_next().await.is_some() {}
         while let Ok((debugger, event)) = self.received.try_recv() {

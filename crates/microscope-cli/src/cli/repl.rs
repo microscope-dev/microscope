@@ -133,7 +133,7 @@ async fn entered_line(
 pub async fn run(cli: &Cli, confirm: bool) -> Result<()> {
     let (input_sender, mut inputs) = tokio::sync::mpsc::channel(1);
     let (ack_sender, acknowledgements) = mpsc::channel::<Reply>();
-    let renderers = cli.renderers;
+    let renderers = cli.renderers.clone();
     let prompt = cli.prompt();
     let history_size = cli.settings.config.history.size;
     let context = Arc::new(cli.completion_context().await);
@@ -269,7 +269,7 @@ fn line_editor(
     let warn = |message: String| {
         eprintln!(
             "{}: {message}",
-            renderers.stderr.paint(Role::Warning, "warning")
+            renderers.stderr().paint(Role::Warning, "warning")
         );
     };
 
@@ -286,7 +286,7 @@ fn line_editor(
         input: input.clone(),
     }));
     editor.set_completion_type(CompletionType::List);
-    editor.set_color_mode(if renderers.stdout.is_colored() {
+    editor.set_color_mode(if renderers.stdout().is_colored() {
         ColorMode::Forced
     } else {
         ColorMode::Disabled
@@ -308,7 +308,7 @@ fn line_editor(
     }
 
     loop {
-        let styled_prompt = renderers.stdout.paint(Role::Prompt, &prompt).to_string();
+        let styled_prompt = renderers.stdout().paint(Role::Prompt, &prompt).to_string();
         match editor.readline(&(prompt.as_str(), styled_prompt.as_str())) {
             Ok(line) => {
                 if !line.trim().is_empty()

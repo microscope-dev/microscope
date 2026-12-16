@@ -10,15 +10,15 @@ use crate::cli::terminal::{Renderer, Role};
 use crate::present::syscalls::summary::{self, Column};
 use crate::present::syscalls::{self as present, Context, Kind, Tokens};
 
-pub struct Lines {
+pub struct Lines<'a> {
     start: Option<u64>,
     fds: FdTable,
     filter: Option<Filter>,
-    renderer: Renderer,
+    renderer: Renderer<'a>,
 }
 
-impl Lines {
-    pub fn new(start: Option<u64>, filter: Option<Filter>, renderer: Renderer) -> Self {
+impl<'a> Lines<'a> {
+    pub fn new(start: Option<u64>, filter: Option<Filter>, renderer: Renderer<'a>) -> Self {
         Self {
             start,
             fds: FdTable::default(),
@@ -130,7 +130,7 @@ pub fn log(
     profile: &Profile,
     filter: Option<Filter>,
     focus: Option<&str>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
     out: &mut impl Write,
 ) -> Result<()> {
     if let Some(why) = none_kept(profile) {

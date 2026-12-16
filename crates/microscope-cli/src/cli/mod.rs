@@ -42,40 +42,43 @@ use terminal::{
     terminal_control_enabled,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Renderers {
-    pub stdout: Renderer,
-    pub stderr: Renderer,
+    stdout_color: bool,
+    stderr_color: bool,
+    look: Option<std::sync::Arc<Look>>,
 
     pub stdout_control: bool,
 }
 
 impl Renderers {
+    fn look(&self) -> &Look {
+        self.look.as_deref().unwrap_or(&terminal::DEFAULT_LOOK)
+    }
+
+    pub fn stdout(&self) -> Renderer<'_> {
+        Renderer::with_look(self.stdout_color, self.look())
+    }
+
+    pub fn stderr(&self) -> Renderer<'_> {
+        Renderer::with_look(self.stderr_color, self.look())
+    }
+
     pub fn detect(choice: ColorChoice, batch: bool) -> Self {
         let environment = ColorEnvironment::current();
         let stdout_is_terminal = io::stdout().is_terminal();
         let stderr_is_terminal = io::stderr().is_terminal();
 
         Self {
-            stdout: Renderer::new(color_enabled(
-                choice,
-                &environment,
-                stdout_is_terminal,
-                batch,
-            )),
-            stderr: Renderer::new(color_enabled(
-                choice,
-                &environment,
-                stderr_is_terminal,
-                batch,
-            )),
+            stdout_color: color_enabled(choice, &environment, stdout_is_terminal, batch),
+            stderr_color: color_enabled(choice, &environment, stderr_is_terminal, batch),
+            look: None,
             stdout_control: terminal_control_enabled(&environment, stdout_is_terminal),
         }
     }
 
     pub fn console(color: bool, root: PathBuf) -> Self {
-        // Leaked once per session so `Renderer` stays `Copy` without refcounting.
-        let look: &'static Look = Box::leak(Box::new(Look {
+        let look = std::sync::Arc::new(Look {
             palette: Palette::new(
                 terminal::ThemeName::Default,
                 &terminal::ThemeOverrides::default(),
@@ -84,11 +87,12 @@ impl Renderers {
             root: Some(root),
             unicode: true,
             hyperlinks: false,
-        }));
+        });
 
         Self {
-            stdout: Renderer::with_look(color, look),
-            stderr: Renderer::with_look(color, look),
+            stdout_color: color,
+            stderr_color: color,
+            look: Some(look),
             stdout_control: false,
         }
     }
@@ -97,7 +101,7 @@ impl Renderers {
         let ui = &settings.config.ui;
         let detected = Self::detect(ui.color, batch);
         let stdout_is_terminal = io::stdout().is_terminal();
-        let look: &'static Look = Box::leak(Box::new(Look {
+        let look = std::sync::Arc::new(Look {
             palette: Palette::new(ui.theme, &settings.config.theme),
             paths: ui.paths,
             root: Some(settings.root.clone()),
@@ -111,11 +115,12 @@ impl Renderers {
                 Toggle::Never => false,
                 Toggle::Auto => !batch && stdout_is_terminal && terminal_has_hyperlinks(),
             },
-        }));
+        });
 
         Self {
-            stdout: Renderer::with_look(detected.stdout.is_colored(), look),
-            stderr: Renderer::with_look(detected.stderr.is_colored(), look),
+            stdout_color: detected.stdout_color,
+            stderr_color: detected.stderr_color,
+            look: Some(look),
             stdout_control: detected.stdout_control,
         }
     }
@@ -688,7 +693,7 @@ impl Cli {
     }
 
     fn announce(&self, args: &Session) -> Result<()> {
-        let stdout = self.renderers.stdout;
+        let stdout = self.renderers.stdout();
 
         if let Some(core) = self.debugger().core_dump() {
             if !args.batch {
@@ -848,7 +853,7 @@ impl Cli {
 
     async fn restore_breakpoints(&self, source_paths: &microscope_engine::SourcePathMap) {
         let path = saved::path(&self.settings.root);
-        let shown = self.renderers.stderr.path(&path);
+        let shown = self.renderers.stderr().path(&path);
         let mut kept = saved::Kept {
             path: path.clone(),
             source_paths: source_paths.clone(),
@@ -918,7 +923,7 @@ impl Cli {
                 if !restored.is_empty() {
                     let _ = emit(&format!(
                         "{} {}",
-                        self.renderers.stdout.paint(Role::Success, "restored"),
+                        self.renderers.stdout().paint(Role::Success, "restored"),
                         restored.join(" and ")
                     ));
                 }
@@ -1074,7 +1079,7 @@ impl Cli {
 
         self.warn(&format!(
             "cannot save breakpoints to {}: {error}; none are saved for the rest of the session",
-            self.renderers.stderr.path(&path)
+            self.renderers.stderr().path(&path)
         ));
     }
 
@@ -1090,14 +1095,14 @@ impl Cli {
     fn report_error(&self, error: &anyhow::Error) {
         eprintln!(
             "{}: {error:#}",
-            self.renderers.stderr.paint(Role::Error, "error")
+            self.renderers.stderr().paint(Role::Error, "error")
         );
     }
 
     fn warn(&self, message: &str) {
         eprintln!(
             "{}: {message}",
-            self.renderers.stderr.paint(Role::Warning, "warning")
+            self.renderers.stderr().paint(Role::Warning, "warning")
         );
     }
 }
@@ -1160,4 +1165,28 @@ pub fn is_broken_pipe(error: &anyhow::Error) -> bool {
             });
         kind == Some(io::ErrorKind::BrokenPipe)
     })
+}
+
+#[cfg(test)]
+mod renderers_tests {
+    use super::*;
+
+    #[test]
+    fn console_and_configured_renderers_release_look_on_drop() {
+        let console = Renderers::console(true, PathBuf::from("/tmp/project"));
+        let weak_console = std::sync::Arc::downgrade(console.look.as_ref().expect("console look"));
+        assert!(console.stdout().is_colored());
+        drop(console);
+        assert!(weak_console.upgrade().is_none(), "console Look leaked");
+
+        let settings = Settings::defaults(PathBuf::from("/tmp/project"));
+        let configured = Renderers::configured(&settings, true);
+        let weak_configured =
+            std::sync::Arc::downgrade(configured.look.as_ref().expect("configured look"));
+        drop(configured);
+        assert!(
+            weak_configured.upgrade().is_none(),
+            "configured Look leaked"
+        );
+    }
 }

@@ -743,7 +743,7 @@ impl Cli {
                 .copied()
                 .ok_or_else(|| spec.usage_error())
         };
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let debugger = &self.debugger();
 
         let output = match spec.command {
@@ -852,7 +852,7 @@ impl Cli {
     }
 
     fn help(&self, command: Option<&str>) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         Ok(match command {
             Some(name) => format::command_help(
                 command_named(name).ok_or_else(|| anyhow!("unknown command '{name}'"))?,
@@ -879,7 +879,7 @@ impl Cli {
     }
 
     async fn info(&self, arguments: &[&str], rest: &str, spec: &CommandSpec) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let debugger = &self.debugger();
 
         let Some(&topic) = arguments.first() else {
@@ -926,7 +926,7 @@ impl Cli {
                         load_bias: None,
                         image: Some(image),
                     }],
-                    self.renderers.stdout,
+                    self.renderers.stdout(),
                 ));
             }
             Err(error) => return Err(error.into()),
@@ -946,7 +946,7 @@ impl Cli {
             });
         }
 
-        Ok(format::modules(&modules, self.renderers.stdout))
+        Ok(format::modules(&modules, self.renderers.stdout()))
     }
 
     pub async fn console(&self, line: &str) -> Result<Option<String>> {
@@ -965,7 +965,7 @@ impl Cli {
         if spec.command == Command::Help && line.split_whitespace().nth(1).is_none() {
             return Ok(Some(format::help(
                 &self.settings.config.aliases,
-                self.renderers.stdout,
+                self.renderers.stdout(),
                 in_console,
             )));
         }
@@ -980,7 +980,7 @@ impl Cli {
     }
 
     async fn address(&self, symbol: &str) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let (address, pie_note) = match self.debugger().runtime_address(symbol).await {
             Ok(address) => (address.to_string(), false),
             Err(microscope_engine::Error::NotRunning) => {
@@ -1007,7 +1007,7 @@ impl Cli {
     }
 
     async fn delete(&self, words: &[&str], watches: bool, spec: &CommandSpec) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let (caught, words) = self.delete_catchpoints(words, spec).await?;
         if words.is_empty() && !caught.is_empty() {
             return Ok(format::deleted(&caught.join(", "), renderer));
@@ -1123,7 +1123,7 @@ impl Cli {
         };
 
         let placed = self.placed(&breakpoint).await;
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let mut output = format::breakpoint(&breakpoint, &placed, renderer);
 
         if waits_for_exec && breakpoint.locations.is_empty() {
@@ -1207,7 +1207,7 @@ impl Cli {
             lines.push(format::breakpoint(
                 &breakpoint,
                 &placed,
-                self.renderers.stdout,
+                self.renderers.stdout(),
             ));
         }
 
@@ -1218,7 +1218,7 @@ impl Cli {
         let snapshot = self.debugger().snapshot().await?;
         let (text, refused) = super::saved::commands(&snapshot.breakpoints, &self.settings.root);
         std::fs::write(file, text).with_context(|| format!("cannot write {file}"))?;
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
 
         let mut output = format!(
             "{} {} to {}",
@@ -1598,7 +1598,7 @@ impl Cli {
             }
         }
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
 
         Ok(format!(
             "{} {}",
@@ -1613,7 +1613,7 @@ impl Cli {
             condition => Some(condition.parse()?),
         };
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
 
         Ok(match parse_counted_id(id, spec)? {
             CountedId::Breakpoint(id) => format::breakpoint_hit_condition(
@@ -1641,7 +1641,7 @@ impl Cli {
             Some(microscope_engine::Condition::parse(&words.join(" "))?)
         };
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
 
         let id = match id {
             CountedId::Breakpoint(id) => id,
@@ -1681,7 +1681,7 @@ impl Cli {
     async fn ignore(&self, id: &str, count: &str, spec: &CommandSpec) -> Result<String> {
         let id = parse_counted_id(id, spec)?;
         let count = parse_count(count).ok_or_else(|| spec.usage_error())?;
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let condition = if count == 0 {
             None
         } else {
@@ -1740,7 +1740,7 @@ impl Cli {
             .map_err(|_| anyhow!("invalid thread ID: {argument}"))?;
 
         self.debugger().select_context(ThreadId::new(id)).await?;
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
 
         Ok(format!(
             "{} thread {}",
@@ -1828,7 +1828,7 @@ impl Cli {
         let name = line_command(line).map_or(spec.name, |(_, name)| name);
         let traces = self.task_traces().await?;
         let noun = traces.tasks.first().map_or("task", |(task, _)| task.noun);
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
 
         let mut shown = traces
             .tasks
@@ -1916,7 +1916,7 @@ impl Cli {
 
     async fn task(&self, line: &str, arguments: &[&str]) -> Result<String> {
         let name = line_command(line).map_or("task", |(_, name)| name);
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let (tasks, _) = self.task_list().await?;
         let Some(&argument) = arguments.first() else {
             let selected = self.debugger().snapshot().await?.selected;
@@ -2029,7 +2029,7 @@ impl Cli {
                 .filter(|variable| variable.kind == VariableKind::Returned)
             {
                 output.push('\n');
-                output.push_str(&value::variable_summary(variable, self.renderers.stdout));
+                output.push_str(&value::variable_summary(variable, self.renderers.stdout()));
             }
         }
 
@@ -2078,7 +2078,7 @@ impl Cli {
         let reason = loop {
             tokio::select! {
                 biased;
-                event = events.recv() => lines.record(&debugger, event, self.renderers.stdout),
+                event = events.recv() => lines.record(&debugger, event, self.renderers.stdout()),
                 reason = &mut execution => break reason?,
             }
         };
@@ -2087,9 +2087,9 @@ impl Cli {
         let elapsed = started.elapsed();
 
         while let Ok(event) = events.try_recv() {
-            lines.record(&debugger, Ok(event), self.renderers.stdout);
+            lines.record(&debugger, Ok(event), self.renderers.stdout());
         }
-        let lines = lines.finish(self.renderers.stdout).await;
+        let lines = lines.finish(self.renderers.stdout()).await;
         let stop = self.stop_report(&reason, elapsed).await;
 
         Ok(join_lines(&lines, &stop))
@@ -2103,13 +2103,13 @@ impl Cli {
             rows.push((breakpoint, self.placed(breakpoint).await));
         }
 
-        Ok(format::breakpoints(&rows, self.renderers.stdout))
+        Ok(format::breakpoints(&rows, self.renderers.stdout()))
     }
 
     async fn list_watchpoints(&self) -> Result<String> {
         Ok(format::watchpoints(
             &self.debugger().snapshot().await?.watchpoints,
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 
@@ -2164,7 +2164,7 @@ impl Cli {
                 .map_err(|error| expression_error(argument, error))?
         };
 
-        Ok(format::watchpoint_set(&watchpoint, self.renderers.stdout))
+        Ok(format::watchpoint_set(&watchpoint, self.renderers.stdout()))
     }
 
     pub(super) fn layout(&self, command: Command, format: &str) -> Result<value::Layout> {
@@ -2201,7 +2201,7 @@ impl Cli {
     }
 
     async fn print_locals(&self, layout: value::Layout) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let snapshot = self.debugger().variables().await?;
 
         if snapshot.variables.is_empty() && snapshot.completion.exhaustion().is_none() {
@@ -2249,7 +2249,7 @@ impl Cli {
         &self,
         text: &str,
         layout: value::Layout,
-        renderer: Renderer,
+        renderer: Renderer<'_>,
     ) -> Result<String> {
         let expression = parse_expression(text)?;
         let evaluation = self
@@ -2308,7 +2308,7 @@ impl Cli {
         Ok(format::view_explanation(
             text,
             &explanation,
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 
@@ -2339,7 +2339,7 @@ impl Cli {
         };
         Ok(format!(
             "type = {}",
-            self.renderers.stdout.paint(Role::Type, &type_info.name)
+            self.renderers.stdout().paint(Role::Type, &type_info.name)
         ))
     }
 
@@ -2412,7 +2412,7 @@ impl Cli {
             &type_info,
             &images,
             show_layout,
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 
@@ -2488,7 +2488,7 @@ impl Cli {
             bail!("the assignment produced no value");
         };
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
 
         Ok(match &assigned.type_info {
             Some(type_info) => format!(
@@ -2570,12 +2570,12 @@ impl Cli {
             }
             ["check"] => {
                 let check = self.debugger().check_views().await?;
-                Ok(format::view_check(&check, self.renderers.stdout).0)
+                Ok(format::view_check(&check, self.renderers.stdout()).0)
             }
             ["explain", words @ ..] if !words.is_empty() => {
                 let name = words.join(" ");
                 let types = self.debugger().explain_type(&name).await?;
-                Ok(format::type_views(&name, &types, self.renderers.stdout))
+                Ok(format::type_views(&name, &types, self.renderers.stdout()))
             }
             ["record", path, words @ ..] if !words.is_empty() => {
                 let text = words.join(" ");
@@ -2611,7 +2611,7 @@ impl Cli {
                 ..microscope_engine::GlobalVariableQuery::default()
             })
             .await?;
-        Ok(format::globals(&page, self.renderers.stdout))
+        Ok(format::globals(&page, self.renderers.stdout()))
     }
 
     async fn disassemble(&self, target: Option<&str>, count: Option<&str>) -> Result<String> {
@@ -2724,7 +2724,7 @@ impl Cli {
             &modules,
             &images,
             self.settings.config.disassembly.show_bytes,
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 
@@ -2774,7 +2774,7 @@ impl Cli {
             &modules,
             &images,
             self.settings.config.disassembly.show_bytes,
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 
@@ -2922,7 +2922,7 @@ impl Cli {
             .ok_or_else(|| anyhow!("the backtrace has no frame {level}"))?;
         let frame = self.debugger().select_frame(frame.id).await?;
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let modules = self.debugger().loaded_modules().await?;
         let images = self.source_images(std::iter::once(&frame)).await?;
         let mut output = format::stack_frame(
@@ -2961,7 +2961,7 @@ impl Cli {
     }
 
     pub(super) async fn describe_location(&self, with_address: bool) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let location = match self.debugger().current_location().await {
             Ok(location) => location,
             Err(microscope_engine::Error::AddressOutsideModule) => {
@@ -3007,7 +3007,7 @@ impl Cli {
         location: &microscope_engine::ExecutionLocation,
         with_address: bool,
     ) -> Result<String> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let name = format::code_name(
             location.image.function.as_ref(),
             location.image.symbol.as_ref(),
@@ -3100,7 +3100,7 @@ impl Cli {
             modules.as_ref(),
             &images,
             raw,
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 
@@ -3167,7 +3167,7 @@ impl Cli {
             .map(|hit| CountedId::Breakpoint(hit.breakpoint))
             .collect::<Vec<_>>();
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         (!deleted.is_empty()).then(|| {
             format!(
                 "{} temporary {}",
@@ -3197,7 +3197,7 @@ impl Cli {
             }
         }
 
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let source = &self.settings.config.source;
         let lexed = (renderer.is_colored() && source.highlight)
             .then(|| self.lexed(&context.path))
@@ -3306,7 +3306,7 @@ enum CountedId {
 }
 
 impl CountedId {
-    fn describe(self, renderer: Renderer) -> String {
+    fn describe(self, renderer: Renderer<'_>) -> String {
         match self {
             Self::Breakpoint(id) => format!("breakpoint {}", renderer.paint(Role::Metadata, id)),
             Self::Watchpoint(id) => format!("watchpoint {}", renderer.paint(Role::Metadata, id)),
@@ -3601,7 +3601,7 @@ pub(super) fn parse_display_ids(
         .transpose()
 }
 
-fn describe_ids(ids: &[CountedId], renderer: Renderer) -> String {
+fn describe_ids(ids: &[CountedId], renderer: Renderer<'_>) -> String {
     let list = |kind: &str, ids: Vec<u64>| -> Option<String> {
         if ids.is_empty() {
             return None;
@@ -3749,7 +3749,7 @@ impl Cli {
             policies.push((code, self.debugger().signal_policy(code).await?));
         }
 
-        Ok(format::signal_policies(&policies, self.renderers.stdout))
+        Ok(format::signal_policies(&policies, self.renderers.stdout()))
     }
 
     async fn handle_signal(&self, arguments: &[&str]) -> Result<String> {
@@ -3770,7 +3770,7 @@ impl Cli {
 
         Ok(format::signal_policies(
             &[(code, policy)],
-            self.renderers.stdout,
+            self.renderers.stdout(),
         ))
     }
 }
@@ -3832,7 +3832,7 @@ impl Cli {
             .debugger()
             .add_catchpoint(calls.into(), phase, condition)
             .await?;
-        Ok(format::catchpoint(&catchpoint, self.renderers.stdout))
+        Ok(format::catchpoint(&catchpoint, self.renderers.stdout()))
     }
 
     async fn delete_catchpoints<'a>(
@@ -3840,7 +3840,7 @@ impl Cli {
         words: &[&'a str],
         spec: &CommandSpec,
     ) -> Result<(Vec<String>, Vec<&'a str>)> {
-        let renderer = self.renderers.stdout;
+        let renderer = self.renderers.stdout();
         let (catchpoints, others): (Vec<&str>, Vec<&str>) =
             words.iter().partition(|word| word.starts_with('c'));
         let mut deleted = Vec::new();
@@ -4460,7 +4460,7 @@ impl RunLines {
         &mut self,
         debugger: &microscope_engine::DebuggerHandle,
         event: Result<DebuggerEvent, tokio::sync::broadcast::error::RecvError>,
-        renderer: Renderer,
+        renderer: Renderer<'_>,
     ) {
         let line = match event {
             Ok(DebuggerEvent::ModuleLoaded { module, .. }) => {
@@ -4500,7 +4500,7 @@ impl RunLines {
         self.lines.push(line);
     }
 
-    pub(super) async fn finish(mut self, renderer: Renderer) -> String {
+    pub(super) async fn finish(mut self, renderer: Renderer<'_>) -> String {
         let mut images = Vec::new();
 
         for (debugger, module) in std::mem::take(&mut self.loaded) {

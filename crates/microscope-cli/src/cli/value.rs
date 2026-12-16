@@ -172,7 +172,7 @@ pub fn exhaustion(exhaustion: InspectionExhaustion) -> String {
     )
 }
 
-fn assignment(type_name: &str, name: &str, value: &str, renderer: Renderer) -> String {
+fn assignment(type_name: &str, name: &str, value: &str, renderer: Renderer<'_>) -> String {
     bound_output(&format!(
         "({}) {} = {value}",
         renderer.paint(Role::Type, type_name),
@@ -180,13 +180,13 @@ fn assignment(type_name: &str, name: &str, value: &str, renderer: Renderer) -> S
     ))
 }
 
-pub fn variables(snapshot: &VariableSnapshot, renderer: Renderer) -> String {
+pub fn variables(snapshot: &VariableSnapshot, renderer: Renderer<'_>) -> String {
     variables_marked(snapshot, renderer, &mut |_, _| false)
 }
 
 pub fn variables_marked(
     snapshot: &VariableSnapshot,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
     changed: &mut dyn FnMut(&str, &str) -> bool,
 ) -> String {
     let mut output = BoundedOutput::new(OUTPUT_LIMIT);
@@ -233,7 +233,7 @@ pub fn variables_marked(
     output.into_string()
 }
 
-pub fn variable_summary(variable: &Variable, renderer: Renderer) -> String {
+pub fn variable_summary(variable: &Variable, renderer: Renderer<'_>) -> String {
     let line = variable_line(variable, renderer);
     if variable.kind == VariableKind::Returned {
         return format!("{} {line}", renderer.paint(Role::Metadata, "returned"));
@@ -242,7 +242,7 @@ pub fn variable_summary(variable: &Variable, renderer: Renderer) -> String {
     line
 }
 
-fn variable_line(variable: &Variable, renderer: Renderer) -> String {
+fn variable_line(variable: &Variable, renderer: Renderer<'_>) -> String {
     let Some(type_info) = &variable.type_info else {
         return untyped(&variable.name, &variable.state, renderer);
     };
@@ -257,7 +257,7 @@ fn variable_line(variable: &Variable, renderer: Renderer) -> String {
     assignment(&type_info.name, &variable.name, &value, renderer)
 }
 
-pub fn untyped(name: &str, state: &VariableState, renderer: Renderer) -> String {
+pub fn untyped(name: &str, state: &VariableState, renderer: Renderer<'_>) -> String {
     let (role, value) =
         state_failure(state).unwrap_or_else(|| (Role::Warning, "<unknown value>".to_owned()));
     assignment(
@@ -339,7 +339,7 @@ fn view_failure(presentation: &Presentation) -> String {
     )
 }
 
-pub fn range(expression: &str, page: &ValueChildPage, renderer: Renderer) -> String {
+pub fn range(expression: &str, page: &ValueChildPage, renderer: Renderer<'_>) -> String {
     let mut values = BoundedOutput::new(OUTPUT_LIMIT);
     let items = page
         .children
@@ -851,7 +851,7 @@ pub async fn expanded(
     state: &VariableState,
     mut remaining: InspectionLimits,
     layout: Layout,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> microscope_engine::Result<String> {
     let raw = layout.raw;
     let mut output = Builder::default();
@@ -1412,7 +1412,7 @@ mod tests {
 
     use crate::cli::terminal::{Look, Palette, PathStyle, ThemeName, ThemeOverrides, plain};
 
-    fn links() -> Renderer {
+    fn links() -> Renderer<'static> {
         static LOOK: std::sync::OnceLock<Look> = std::sync::OnceLock::new();
         let look = LOOK.get_or_init(|| Look {
             palette: Palette::new(ThemeName::Default, &ThemeOverrides::default()),

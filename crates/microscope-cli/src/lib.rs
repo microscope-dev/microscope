@@ -223,24 +223,24 @@ async fn run_debug(args: &DebugArgs, color: Option<ColorChoice>) -> ExitCode {
     };
 
     let early = Renderers::detect(color.unwrap_or_default(), args.batch);
-    let session = match cli::session::prepare(args, color, early.stderr) {
+    let session = match cli::session::prepare(args, color, early.stderr()) {
         Ok(session) => session,
         Err(error) => {
-            eprintln!("{}: {error:#}", early.stderr.paint(Role::Error, "error"));
+            eprintln!("{}: {error:#}", early.stderr().paint(Role::Error, "error"));
             return ExitCode::FAILURE;
         }
     };
 
     let renderers = Renderers::configured(&session.settings, args.batch);
 
-    let result = run(session, renderers).await;
+    let result = run(session, renderers.clone()).await;
 
     if let (Some(recording), Some(path)) = (recording, &timings_file)
         && let Err(error) = write_timings(recording, path)
     {
         eprintln!(
             "{}: cannot write the timings to {}: {error}",
-            renderers.stderr.paint(Role::Error, "error"),
+            renderers.stderr().paint(Role::Error, "error"),
             path.display()
         );
         return ExitCode::FAILURE;
@@ -253,7 +253,7 @@ async fn run_debug(args: &DebugArgs, color: Option<ColorChoice>) -> ExitCode {
         Err(error) => {
             eprintln!(
                 "{}: {error:#}",
-                renderers.stderr.paint(Role::Error, "error")
+                renderers.stderr().paint(Role::Error, "error")
             );
             ExitCode::FAILURE
         }
@@ -277,7 +277,7 @@ async fn run(session: Session, renderers: Renderers) -> Result<Option<SignalKind
         .with_source_paths(session.source_paths.clone());
     let mut cli = Cli::new(
         handle,
-        renderers,
+        renderers.clone(),
         session.settings.clone(),
         session.launch.clone(),
     );
@@ -422,7 +422,7 @@ async fn run_views(args: &ViewsArgs, color: Option<ColorChoice>) -> Result<bool>
     let root = cli::config::project_root(&std::env::current_dir().unwrap_or_default());
     let console = Cli::new(
         debugger.handle(),
-        renderers,
+        renderers.clone(),
         cli::config::Settings::defaults(root.clone()),
         LaunchSettings::default(),
     );
@@ -433,7 +433,7 @@ async fn run_views(args: &ViewsArgs, color: Option<ColorChoice>) -> Result<bool>
         Ok(match name {
             None => {
                 let check = handle.check_views().await?;
-                let (report, failed) = cli::format::view_check(&check, renderers.stdout);
+                let (report, failed) = cli::format::view_check(&check, renderers.stdout());
                 println!("{report}");
                 !failed
             }
@@ -441,7 +441,7 @@ async fn run_views(args: &ViewsArgs, color: Option<ColorChoice>) -> Result<bool>
                 let types = handle.explain_type(name).await?;
                 println!(
                     "{}",
-                    cli::format::type_views(name, &types, renderers.stdout)
+                    cli::format::type_views(name, &types, renderers.stdout())
                 );
                 !types.is_empty()
             }

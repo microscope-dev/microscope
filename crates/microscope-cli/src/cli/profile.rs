@@ -1107,7 +1107,9 @@ fn syscall_options(
             "--print-syscalls shows each call, which --syscalls {} does not keep: give --syscalls calls",
             syscalls.level
         );
-        let renderer = super::Renderers::detect(color, false).stderr;
+        let renderer = super::terminal::Renderer::new(
+            super::Renderers::detect(color, false).stderr().is_colored(),
+        );
         let lines = std::sync::Mutex::new(calls::Lines::new(None, None, renderer));
         syscalls.print = Some(microscope_engine::profiler::Printer(Arc::new(
             move |event| {
@@ -1858,8 +1860,14 @@ fn calls_report(
         })
         .transpose()
         .map_err(|error| anyhow::anyhow!("--syscall-filter: {error}"))?;
-    let renderer = super::Renderers::detect(color, false).stdout;
-    calls::log(profile, filter, args.focus.as_deref(), renderer, out)
+    let renderers = super::Renderers::detect(color, false);
+    calls::log(
+        profile,
+        filter,
+        args.focus.as_deref(),
+        renderers.stdout(),
+        out,
+    )
 }
 
 #[expect(

@@ -76,7 +76,7 @@ fn flagged_settings(
 pub fn prepare(
     args: &DebugArgs,
     color: Option<ColorChoice>,
-    warnings: Renderer,
+    warnings: Renderer<'_>,
 ) -> Result<Session> {
     let start = std::env::current_dir().context("cannot read the working directory")?;
     let files = read_files(&start, args)?;
@@ -372,7 +372,12 @@ fn attach_process(target: &AttachTarget) -> Result<ProcessId> {
     }
 }
 
-fn decide_trust(files: &Files, flag: bool, interactive: bool, renderer: Renderer) -> Result<bool> {
+fn decide_trust(
+    files: &Files,
+    flag: bool,
+    interactive: bool,
+    renderer: Renderer<'_>,
+) -> Result<bool> {
     let Some(acting) = files.acting() else {
         return Ok(true);
     };

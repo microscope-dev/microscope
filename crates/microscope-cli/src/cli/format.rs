@@ -58,7 +58,7 @@ pub fn plural(count: u64, noun: &str) -> String {
 
 pub fn help(
     aliases: &BTreeMap<String, String>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
     shown: fn(Command) -> bool,
 ) -> String {
     let commands = || COMMANDS.iter().filter(|command| shown(command.command));
@@ -104,7 +104,7 @@ fn alias_list(command: &CommandSpec) -> String {
     aliases(command).collect::<Vec<_>>().join(", ")
 }
 
-pub fn command_help(command: &CommandSpec, renderer: Renderer) -> String {
+pub fn command_help(command: &CommandSpec, renderer: Renderer<'_>) -> String {
     let mut output = format!("  {}", command.summary);
     let aliases = alias_list(command);
     if !aliases.is_empty() {
@@ -128,7 +128,7 @@ pub fn command_help(command: &CommandSpec, renderer: Renderer) -> String {
     output
 }
 
-pub fn catchpoint(catchpoint: &microscope_engine::Catchpoint, renderer: Renderer) -> String {
+pub fn catchpoint(catchpoint: &microscope_engine::Catchpoint, renderer: Renderer<'_>) -> String {
     format!(
         "{} {}",
         renderer.paint(Role::Success, "catchpoint"),
@@ -136,7 +136,7 @@ pub fn catchpoint(catchpoint: &microscope_engine::Catchpoint, renderer: Renderer
     )
 }
 
-fn catchpoint_line(catchpoint: &microscope_engine::Catchpoint, renderer: Renderer) -> String {
+fn catchpoint_line(catchpoint: &microscope_engine::Catchpoint, renderer: Renderer<'_>) -> String {
     let mut names: Vec<String> = catchpoint
         .calls
         .iter()
@@ -169,7 +169,10 @@ fn catchpoint_line(catchpoint: &microscope_engine::Catchpoint, renderer: Rendere
     )
 }
 
-pub fn catchpoints(catchpoints: &[microscope_engine::Catchpoint], renderer: Renderer) -> String {
+pub fn catchpoints(
+    catchpoints: &[microscope_engine::Catchpoint],
+    renderer: Renderer<'_>,
+) -> String {
     if catchpoints.is_empty() {
         return renderer.paint(Role::Metadata, "no catchpoints").to_string();
     }
@@ -187,11 +190,11 @@ pub fn catchpoints(catchpoints: &[microscope_engine::Catchpoint], renderer: Rend
         .join("\n")
 }
 
-pub fn deleted(what: &str, renderer: Renderer) -> String {
+pub fn deleted(what: &str, renderer: Renderer<'_>) -> String {
     format!("{} {what}", renderer.paint(Role::Success, "deleted"))
 }
 
-fn breakpoint_location(location: &BreakpointLocation, renderer: Renderer) -> String {
+fn breakpoint_location(location: &BreakpointLocation, renderer: Renderer<'_>) -> String {
     match location {
         BreakpointLocation::Image(address) => {
             format!("image address {}", renderer.paint(Role::Metadata, address))
@@ -216,7 +219,7 @@ fn breakpoint_location(location: &BreakpointLocation, renderer: Renderer) -> Str
 fn hit_condition(
     condition: Option<HitCondition>,
     hit_count: u64,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> Option<String> {
     let condition = condition?;
     let mut text = format!("stops at hits {}", renderer.paint(Role::Name, condition));
@@ -227,7 +230,7 @@ fn hit_condition(
     Some(text)
 }
 
-fn caught_stop(stop: &microscope_engine::SyscallStop, renderer: Renderer) -> String {
+fn caught_stop(stop: &microscope_engine::SyscallStop, renderer: Renderer<'_>) -> String {
     format!(
         "{} at {} {} {}",
         renderer.paint(Role::Current, "stopped"),
@@ -241,7 +244,7 @@ fn caught_stop(stop: &microscope_engine::SyscallStop, renderer: Renderer) -> Str
     )
 }
 
-fn catchpoint_ids(ids: &[microscope_engine::CatchpointId], renderer: Renderer) -> String {
+fn catchpoint_ids(ids: &[microscope_engine::CatchpointId], renderer: Renderer<'_>) -> String {
     let noun = if ids.len() == 1 {
         "catchpoint"
     } else {
@@ -263,7 +266,7 @@ pub fn condition_owner(owner: ConditionOwner) -> String {
     }
 }
 
-pub fn breakpoint(breakpoint: &Breakpoint, placed: &[Placed], renderer: Renderer) -> String {
+pub fn breakpoint(breakpoint: &Breakpoint, placed: &[Placed], renderer: Renderer<'_>) -> String {
     let heading = format!(
         "{} {} set",
         renderer.paint(
@@ -356,7 +359,7 @@ pub struct Placed {
     pub module: Option<Arc<PathBuf>>,
 }
 
-pub fn placed(placed: &Placed, renderer: Renderer) -> String {
+pub fn placed(placed: &Placed, renderer: Renderer<'_>) -> String {
     let mut output = match (&placed.function, &placed.source) {
         (Some(function), Some((path, line))) => format!(
             "{} at {}",
@@ -388,7 +391,7 @@ pub fn placed(placed: &Placed, renderer: Renderer) -> String {
     output
 }
 
-fn breakpoint_address(location: &BreakpointLocation, renderer: Renderer) -> String {
+fn breakpoint_address(location: &BreakpointLocation, renderer: Renderer<'_>) -> String {
     match location {
         BreakpointLocation::Image(address) => renderer.paint(Role::Metadata, address).to_string(),
         BreakpointLocation::Virtual(address) => renderer.paint(Role::Metadata, address).to_string(),
@@ -396,7 +399,7 @@ fn breakpoint_address(location: &BreakpointLocation, renderer: Renderer) -> Stri
     }
 }
 
-pub fn breakpoint_hit_condition(breakpoint: &Breakpoint, renderer: Renderer) -> String {
+pub fn breakpoint_hit_condition(breakpoint: &Breakpoint, renderer: Renderer<'_>) -> String {
     format!(
         "{} {} {}, hit {} so far",
         renderer.paint(Role::Success, "breakpoint"),
@@ -407,7 +410,7 @@ pub fn breakpoint_hit_condition(breakpoint: &Breakpoint, renderer: Renderer) -> 
     )
 }
 
-pub fn watchpoint_hit_condition(watchpoint: &Watchpoint, renderer: Renderer) -> String {
+pub fn watchpoint_hit_condition(watchpoint: &Watchpoint, renderer: Renderer<'_>) -> String {
     format!(
         "{} {} {}, hit {} so far",
         renderer.paint(Role::Success, "watchpoint"),
@@ -418,7 +421,7 @@ pub fn watchpoint_hit_condition(watchpoint: &Watchpoint, renderer: Renderer) -> 
     )
 }
 
-pub fn breakpoints(rows: &[(&Breakpoint, Vec<Placed>)], renderer: Renderer) -> String {
+pub fn breakpoints(rows: &[(&Breakpoint, Vec<Placed>)], renderer: Renderer<'_>) -> String {
     if rows.is_empty() {
         return renderer.paint(Role::Metadata, "no breakpoints").to_string();
     }
@@ -495,7 +498,7 @@ pub fn breakpoints(rows: &[(&Breakpoint, Vec<Placed>)], renderer: Renderer) -> S
     table.render(3, renderer)
 }
 
-fn enabled_mark(enabled: bool, renderer: Renderer) -> String {
+fn enabled_mark(enabled: bool, renderer: Renderer<'_>) -> String {
     match (enabled, renderer.unicode()) {
         (true, true) => renderer.paint(Role::Success, "\u{25cf}").to_string(),
         (true, false) => renderer.paint(Role::Success, "+").to_string(),
@@ -508,7 +511,7 @@ fn counted_options(
     hit: Option<HitCondition>,
     hit_count: u64,
     condition: Option<&Condition>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> Vec<String> {
     let mut options = Vec::new();
 
@@ -548,7 +551,7 @@ impl Table {
         self.rows.push((cells, beneath));
     }
 
-    fn render(self, beneath: usize, renderer: Renderer) -> String {
+    fn render(self, beneath: usize, renderer: Renderer<'_>) -> String {
         let columns = self.headings.len();
 
         let shown = if self.rows.iter().all(|(cells, _)| {
@@ -650,7 +653,7 @@ fn watch_scope_suffix(scope: &WatchScope) -> String {
     }
 }
 
-pub fn watchpoint_set(watchpoint: &Watchpoint, renderer: Renderer) -> String {
+pub fn watchpoint_set(watchpoint: &Watchpoint, renderer: Renderer<'_>) -> String {
     let mut output = format!(
         "{} {} set on {}: {} at {} using {}{}",
         renderer.paint(Role::Success, "watchpoint"),
@@ -673,7 +676,7 @@ pub fn watchpoint_set(watchpoint: &Watchpoint, renderer: Renderer) -> String {
     output
 }
 
-pub fn watchpoint_condition(watchpoint: &Watchpoint, renderer: Renderer) -> String {
+pub fn watchpoint_condition(watchpoint: &Watchpoint, renderer: Renderer<'_>) -> String {
     let id = renderer.paint(Role::Metadata, watchpoint.id);
     watchpoint.condition.as_ref().map_or_else(
         || format!("watchpoint {id} stops unconditionally"),
@@ -686,7 +689,7 @@ pub fn watchpoint_condition(watchpoint: &Watchpoint, renderer: Renderer) -> Stri
     )
 }
 
-pub fn watchpoints(watchpoints: &[Watchpoint], renderer: Renderer) -> String {
+pub fn watchpoints(watchpoints: &[Watchpoint], renderer: Renderer<'_>) -> String {
     if watchpoints.is_empty() {
         return renderer.paint(Role::Metadata, "no watchpoints").to_string();
     }
@@ -724,7 +727,10 @@ pub fn watchpoints(watchpoints: &[Watchpoint], renderer: Renderer) -> String {
     table.render(3, renderer)
 }
 
-fn watchpoint_invalidations(invalidated: &[InvalidatedWatchpoint], renderer: Renderer) -> String {
+fn watchpoint_invalidations(
+    invalidated: &[InvalidatedWatchpoint],
+    renderer: Renderer<'_>,
+) -> String {
     invalidated
         .iter()
         .map(|entry| {
@@ -765,7 +771,7 @@ pub fn watchpoint_hits(
     watchpoints: &[Watchpoint],
     image: Option<&ModuleImage>,
     first: &str,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     hits.iter()
         .enumerate()
@@ -806,14 +812,14 @@ pub fn watchpoint_hits(
         .join("\n")
 }
 
-fn exception(description: &str, code: u64, renderer: Renderer) -> String {
+fn exception(description: &str, code: u64, renderer: Renderer<'_>) -> String {
     format!("{} ({code:#x})", renderer.paint(Role::Error, description))
 }
 
 fn numbered_hits(
     noun: &str,
     hits: impl ExactSizeIterator<Item = (u64, u64)>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let plural = if hits.len() == 1 { "" } else { "s" };
     let hits = hits
@@ -824,7 +830,11 @@ fn numbered_hits(
     format!("{noun}{plural} {hits}")
 }
 
-pub fn language_exception(raised: &LanguageException, place: &str, renderer: Renderer) -> String {
+pub fn language_exception(
+    raised: &LanguageException,
+    place: &str,
+    renderer: Renderer<'_>,
+) -> String {
     format!(
         "{} {}{place}:\n{}",
         renderer.paint(Role::Error, "stopped"),
@@ -833,7 +843,7 @@ pub fn language_exception(raised: &LanguageException, place: &str, renderer: Ren
     )
 }
 
-fn exception_summary(raised: &LanguageException, renderer: Renderer) -> String {
+fn exception_summary(raised: &LanguageException, renderer: Renderer<'_>) -> String {
     format!(
         "{} {}: {}",
         renderer.paint(Role::Error, "stopped"),
@@ -854,7 +864,7 @@ const fn exception_kind(kind: LanguageExceptionKind) -> &'static str {
 }
 
 #[expect(clippy::too_many_lines, reason = "one arm per stop reason")]
-pub fn stop(reason: &StopReason, renderer: Renderer) -> String {
+pub fn stop(reason: &StopReason, renderer: Renderer<'_>) -> String {
     let stopped = |role| renderer.paint(role, "stopped");
 
     match reason {
@@ -1017,11 +1027,11 @@ const fn exit_role(code: i64) -> Role {
     }
 }
 
-fn exit_code(code: i64, renderer: Renderer) -> String {
+fn exit_code(code: i64, renderer: Renderer<'_>) -> String {
     renderer.paint(exit_role(code), code).to_string()
 }
 
-pub fn threads(snapshot: &StateSnapshot, renderer: Renderer) -> String {
+pub fn threads(snapshot: &StateSnapshot, renderer: Renderer<'_>) -> String {
     snapshot
         .threads
         .iter()
@@ -1095,7 +1105,7 @@ pub fn threads(snapshot: &StateSnapshot, renderer: Renderer) -> String {
         .join("\n")
 }
 
-pub fn task(task: &TaskSnapshot, place: &str, selected: bool, renderer: Renderer) -> String {
+pub fn task(task: &TaskSnapshot, place: &str, selected: bool, renderer: Renderer<'_>) -> String {
     let marker = if selected {
         renderer.paint(Role::Current, "*").to_string()
     } else {
@@ -1133,7 +1143,7 @@ pub fn task(task: &TaskSnapshot, place: &str, selected: bool, renderer: Renderer
 fn task_callback(
     task: &TaskSnapshot,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let Some(callback) = task.resume.as_ref() else {
         return String::new();
@@ -1150,7 +1160,7 @@ fn task_callback(
 pub fn task_creation(
     task: &TaskSnapshot,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> Option<String> {
     let creation = task.creation.as_ref()?;
     let source = location_source(creation, images, renderer);
@@ -1173,7 +1183,7 @@ pub fn task_creation(
 fn location_source(
     location: &microscope_engine::TaskLocation,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> Option<String> {
     location
         .source
@@ -1229,7 +1239,7 @@ pub fn task_place(
     task: &TaskSnapshot,
     trace: &microscope_engine::Result<Backtrace>,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     if task.stackless {
         return task_callback(task, images, renderer);
@@ -1266,7 +1276,7 @@ pub fn task_place(
     }
 }
 
-pub fn task_group(noun: &str, place: &str, numbers: &[u64], renderer: Renderer) -> String {
+pub fn task_group(noun: &str, place: &str, numbers: &[u64], renderer: Renderer<'_>) -> String {
     let listed = numbers
         .iter()
         .map(|number| renderer.paint(Role::Metadata, number).to_string())
@@ -1279,14 +1289,14 @@ pub fn task_group(noun: &str, place: &str, numbers: &[u64], renderer: Renderer) 
     )
 }
 
-pub fn registers(registers: &RegisterSnapshot, renderer: Renderer) -> String {
+pub fn registers(registers: &RegisterSnapshot, renderer: Renderer<'_>) -> String {
     format_register_list(&registers.registers, registers.target.byte_order, renderer)
 }
 
 pub fn registers_filtered(
     registers: &RegisterSnapshot,
     filters: &[&str],
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> std::result::Result<String, String> {
     if filters
         .iter()
@@ -1384,7 +1394,7 @@ fn is_general_purpose_register(name: &str) -> bool {
 fn format_register_list(
     values: &[microscope_engine::RegisterValue],
     byte_order: ByteOrder,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let name_width = values
         .iter()
@@ -1429,7 +1439,7 @@ pub fn register_bytes(bytes: &[u8], byte_order: ByteOrder) -> String {
     format!("0x{digits}")
 }
 
-pub fn memory_read(read: &MemoryRead, renderer: Renderer) -> String {
+pub fn memory_read(read: &MemoryRead, renderer: Renderer<'_>) -> String {
     let address_width = usize::from(read.target.pointer_width.bytes()) * 2;
     let mut lines = Vec::new();
 
@@ -1492,7 +1502,7 @@ pub fn source_context(
     breakpoints: &BTreeMap<LineNumber, bool>,
     located: bool,
     text: &dyn Fn(&SourceLine) -> String,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let line_width = context
         .lines
@@ -1547,7 +1557,7 @@ pub struct ModuleRow {
     pub image: Option<Arc<microscope_engine::ModuleImage>>,
 }
 
-pub fn modules(modules: &[ModuleRow], renderer: Renderer) -> String {
+pub fn modules(modules: &[ModuleRow], renderer: Renderer<'_>) -> String {
     let mut lines = Vec::with_capacity(modules.len());
 
     for module in modules {
@@ -1606,7 +1616,7 @@ pub fn modules(modules: &[ModuleRow], renderer: Renderer) -> String {
     lines.join("\n")
 }
 
-pub fn core_dump(core: &CoreDumpInfo, renderer: Renderer) -> String {
+pub fn core_dump(core: &CoreDumpInfo, renderer: Renderer<'_>) -> String {
     let mut lines = vec![
         format!(
             "{} {}",
@@ -1738,7 +1748,7 @@ pub fn code_name(function: Option<&FunctionInfo>, symbol: Option<&SymbolLocation
     name
 }
 
-pub fn step_targets(targets: &[microscope_engine::StepTarget], renderer: Renderer) -> String {
+pub fn step_targets(targets: &[microscope_engine::StepTarget], renderer: Renderer<'_>) -> String {
     if targets.is_empty() {
         return "no calls on this line".to_owned();
     }
@@ -1766,7 +1776,7 @@ pub fn step_targets(targets: &[microscope_engine::StepTarget], renderer: Rendere
     text
 }
 
-pub fn address_description(description: &AddressDescription, renderer: Renderer) -> String {
+pub fn address_description(description: &AddressDescription, renderer: Renderer<'_>) -> String {
     let Some(module) = &description.module else {
         return format!(
             "no loaded module contains {}",
@@ -1826,7 +1836,7 @@ pub fn disassembly(
     modules: &LoadedModuleSnapshot,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
     show_bytes: bool,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let mut lines = Vec::new();
 
@@ -1919,7 +1929,7 @@ fn disassembly_block(
     modules: &LoadedModuleSnapshot,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
     show_bytes: bool,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) {
     let place = |instruction: &DisassembledInstruction| {
         instruction
@@ -2068,7 +2078,7 @@ pub fn instruction_text(
     stopped: bool,
     module: Option<ModuleId>,
     modules: &LoadedModuleSnapshot,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let mut text = String::new();
 
@@ -2131,7 +2141,7 @@ fn indirect_target_text(
     stopped: bool,
     module: Option<ModuleId>,
     modules: &LoadedModuleSnapshot,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) {
     let described = |description: &AddressDescription| {
         let mut text = renderer.paint(Role::Muted, description.address).to_string();
@@ -2269,7 +2279,7 @@ pub fn backtrace(
     modules: Option<&LoadedModuleSnapshot>,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
     raw: bool,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let shown = limit.unwrap_or(usize::MAX).min(trace.frames.len());
     let mut lines = Vec::with_capacity(shown + 1);
@@ -2398,7 +2408,7 @@ pub fn stack_frame(
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
     selected: bool,
     raw: bool,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let place = frame_source(frame, images, renderer).map_or_else(
         || {
@@ -2561,7 +2571,7 @@ pub fn awaited_frame(image: Option<&ModuleImage>, frame: &StackFrame) -> Option<
     })
 }
 
-pub fn interpreted_location(frame: &StackFrame, renderer: Renderer) -> String {
+pub fn interpreted_location(frame: &StackFrame, renderer: Renderer<'_>) -> String {
     let name = renderer.paint(Role::Name, frames::code(frame));
 
     frames::place(frame, None).map_or_else(
@@ -2575,7 +2585,11 @@ pub fn interpreted_location(frame: &StackFrame, renderer: Renderer) -> String {
     )
 }
 
-fn place_location(frame: &StackFrame, place: &frames::FramePlace, renderer: Renderer) -> String {
+fn place_location(
+    frame: &StackFrame,
+    place: &frames::FramePlace,
+    renderer: Renderer<'_>,
+) -> String {
     place
         .column
         .filter(|_| frame.recorded.is_some())
@@ -2588,14 +2602,14 @@ fn place_location(frame: &StackFrame, place: &frames::FramePlace, renderer: Rend
 fn frame_source(
     frame: &StackFrame,
     images: &BTreeMap<ModuleId, Arc<ModuleImage>>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> Option<String> {
     let image = frame.module.and_then(|module| images.get(&module));
     frames::place(frame, image.map(AsRef::as_ref))
         .map(|place| place_location(frame, &place, renderer))
 }
 
-pub fn globals(page: &GlobalVariablePage, renderer: Renderer) -> String {
+pub fn globals(page: &GlobalVariablePage, renderer: Renderer<'_>) -> String {
     let mut lines = page
         .variables
         .iter()
@@ -2642,7 +2656,7 @@ pub fn globals(page: &GlobalVariablePage, renderer: Renderer) -> String {
 
 pub fn signal_policies(
     policies: &[(u64, microscope_engine::SignalPolicy)],
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let yes_no = |value: bool| if value { "yes" } else { "no" };
 
@@ -2673,7 +2687,7 @@ pub fn signal_policies(
 pub fn view_explanation(
     expression: &str,
     explanation: &microscope_engine::ViewExplanation,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     let type_name = explanation
         .type_info
@@ -2773,7 +2787,7 @@ fn candidate_lines<'a>(
 pub fn type_views(
     name: &str,
     types: &[microscope_engine::TypeViews],
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     if types.is_empty() {
         return format!("no type is named `{name}`");
@@ -2839,7 +2853,7 @@ fn bound_type_lines(
         &microscope_engine::TypeViews,
         &Arc<microscope_engine::ViewName>,
     )>,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
     lines: &mut Vec<String>,
 ) {
     let mut groups = BTreeMap::<String, Vec<&microscope_engine::TypeViews>>::new();
@@ -2885,7 +2899,7 @@ fn view_cause(rejection: &str, name: &str) -> String {
 
 fn refused_type_lines(
     check: &microscope_engine::ViewCheck,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
     lines: &mut Vec<String>,
 ) -> bool {
     let mut failed = false;
@@ -2957,7 +2971,7 @@ fn refused_type_lines(
     failed
 }
 
-pub fn view_check(check: &microscope_engine::ViewCheck, renderer: Renderer) -> (String, bool) {
+pub fn view_check(check: &microscope_engine::ViewCheck, renderer: Renderer<'_>) -> (String, bool) {
     let mut lines = Vec::new();
     let mut failed = false;
     let presented = check
@@ -3099,7 +3113,7 @@ pub fn log_message(parts: &[microscope_engine::LogPart]) -> String {
 pub fn signal_received(
     thread: microscope_engine::ThreadId,
     info: &microscope_engine::ExceptionInfo,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     format!(
         "thread {} received {}",
@@ -3111,7 +3125,7 @@ pub fn signal_received(
 pub fn child_released(
     parent: microscope_engine::ProcessId,
     child: microscope_engine::ProcessId,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     format!(
         "process {} started process {}, which runs without microscope",
@@ -3123,7 +3137,7 @@ pub fn child_released(
 pub fn program_changed(
     process: microscope_engine::ProcessId,
     program: &std::path::Path,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     format!(
         "process {} executed {}",
@@ -3132,7 +3146,7 @@ pub fn program_changed(
     )
 }
 
-pub fn member(member: &microscope_engine::Member, renderer: Renderer) -> String {
+pub fn member(member: &microscope_engine::Member, renderer: Renderer<'_>) -> String {
     let process = member.process.map_or_else(String::new, |process| {
         format!(" process {}", renderer.paint(Role::Metadata, process))
     });
@@ -3166,7 +3180,7 @@ fn elide_command(command: &str) -> String {
     short
 }
 
-fn exit_description(status: &ExitStatus, renderer: Renderer) -> String {
+fn exit_description(status: &ExitStatus, renderer: Renderer<'_>) -> String {
     match status {
         ExitStatus::Code(code) => format!(
             "{} with status {}",
@@ -3190,7 +3204,7 @@ fn exit_description(status: &ExitStatus, renderer: Renderer) -> String {
 pub fn group_event(
     event: &microscope_engine::GroupEvent,
     members: &[microscope_engine::Member],
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> Option<String> {
     use microscope_engine::GroupEvent;
 
@@ -3288,7 +3302,7 @@ pub fn group_event(
 pub fn processes(
     members: &[microscope_engine::Member],
     selected: microscope_engine::MemberNumber,
-    renderer: Renderer,
+    renderer: Renderer<'_>,
 ) -> String {
     use microscope_engine::MemberState;
 
