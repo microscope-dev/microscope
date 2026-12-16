@@ -2039,18 +2039,20 @@ fn split_arguments(text: &str) -> Result<(&str, Option<Vec<&str>>), String> {
         .strip_suffix(close)
         .ok_or_else(|| format!("the arguments must end the pattern with `{close}`"))?;
     let mut arguments = Vec::new();
-    let mut depth = 0_usize;
+    let mut expected = Vec::<char>::new();
     let mut start = 0;
 
-    for (index, character) in inner.char_indices() {
+    for (index, character) in outside_backticks(inner) {
         match character {
-            '<' | '(' | '[' => depth += 1,
+            '<' => expected.push('>'),
+            '(' => expected.push(')'),
+            '[' => expected.push(']'),
             '>' | ')' | ']' => {
-                depth = depth
-                    .checked_sub(1)
-                    .ok_or_else(|| "the pattern's brackets do not balance".to_owned())?;
+                if expected.pop() != Some(character) {
+                    return Err("the pattern's brackets do not balance".to_owned());
+                }
             }
-            ',' if depth == 0 => {
+            ',' if expected.is_empty() => {
                 arguments.push(&inner[start..index]);
                 start = index + 1;
             }
@@ -2058,7 +2060,7 @@ fn split_arguments(text: &str) -> Result<(&str, Option<Vec<&str>>), String> {
         }
     }
 
-    if depth != 0 {
+    if !expected.is_empty() {
         return Err("the pattern's brackets do not balance".to_owned());
     }
 
@@ -2134,4 +2136,20 @@ fn split_path(text: &str) -> Result<Vec<Segment>, String> {
     }
 
     Ok(segments)
+}
+
+#[cfg(test)]
+mod split_arguments_tests {
+    use super::split_arguments;
+
+    #[test]
+    fn split_arguments_ignores_backticks_and_rejects_mismatched_brackets() {
+        let (head, args) =
+            split_arguments("Map<`foo,bar[1]`, Vec<int>>").expect("backticked comma/bracket");
+        assert_eq!(head, "Map");
+        assert_eq!(args, Some(vec!["`foo,bar[1]`", " Vec<int>"]));
+
+        assert!(split_arguments("Map<Foo<int], int>").is_err());
+        assert!(split_arguments("Map<Foo(int], int>").is_err());
+    }
 }

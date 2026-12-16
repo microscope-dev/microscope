@@ -104,7 +104,7 @@ impl LogMessage {
                 return Err(invalid("a '}' has no '{'; write '}}' for a brace"));
             }
 
-            let Some(end) = brace.find('}') else {
+            let Some(end) = find_placeholder_end(brace) else {
                 return Err(invalid("a '{' has no '}'; write '{{' for a brace"));
             };
 
@@ -139,6 +139,38 @@ impl fmt::Display for LogMessage {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.text)
     }
+}
+
+fn find_placeholder_end(brace: &str) -> Option<usize> {
+    let mut chars = brace.char_indices();
+    let _ = chars.next(); // leading '{'
+    let mut depth = 0_usize;
+    let mut quote: Option<char> = None;
+
+    while let Some((index, ch)) = chars.next() {
+        if let Some(delim) = quote {
+            if delim != '`' && ch == '\\' {
+                let _ = chars.next();
+            } else if ch == delim {
+                quote = None;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' | '\'' | '`' => quote = Some(ch),
+            '{' => depth += 1,
+            '}' => {
+                if depth == 0 {
+                    return Some(index);
+                }
+                depth -= 1;
+            }
+            _ => {}
+        }
+    }
+
+    None
 }
 
 #[cfg(test)]
@@ -178,5 +210,24 @@ mod tests {
         for text in ["{a = 1}", "{", "}", "{a +}", "{a + (b -= 1)}"] {
             assert!(LogMessage::parse(text).is_err(), "`{text}`");
         }
+
+        let quoted = LogMessage::parse("hit {c == '}'} and {s == \"a}b\\\"}\"}").expect("quoted }");
+        let quoted_parts: Vec<String> = quoted
+            .segments()
+            .iter()
+            .map(|segment| match segment {
+                LogSegment::Text(text) => format!("text {text}"),
+                LogSegment::Value(expression) => format!("value {}", expression.text()),
+            })
+            .collect();
+        assert_eq!(
+            quoted_parts,
+            [
+                "text hit ",
+                "value c == '}'",
+                "text  and ",
+                "value s == \"a}b\\\"}\""
+            ]
+        );
     }
 }
