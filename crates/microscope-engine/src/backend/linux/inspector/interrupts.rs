@@ -5,52 +5,50 @@ use super::{Isolate, PauseRequest, send};
 use crate::Result;
 use crate::runtime_model::inspector_protocol;
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub(in crate::backend::linux) fn interrupt_javascript(&mut self) -> bool {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return false;
-        };
-        if inferior.runtimes.inspectors.end_interrupt() {
-            return false;
-        }
-        let mut asked = false;
-        for inspector in inferior.runtimes.inspectors.records.values_mut() {
-            let Some((link, isolates)) = inspector.status.connected_mut() else {
-                continue;
-            };
-            for (session, isolate) in isolates {
-                asked |= ask_pause(&link.connection, session, isolate);
-            }
-        }
-        if asked {
-            inferior.runtimes.inspectors.interrupt =
-                Some(std::time::Instant::now() + INTERRUPT_WAIT);
-        }
-        asked
+pub(in crate::backend::linux) fn interrupt_javascript<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+) -> bool {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return false;
+    };
+    if inferior.runtimes.inspectors.end_interrupt() {
+        return false;
     }
-
-    pub(in crate::backend::linux) fn interrupt_expired(
-        &mut self,
-        now: std::time::Instant,
-    ) -> Result<()> {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return Ok(());
+    let mut asked = false;
+    for inspector in inferior.runtimes.inspectors.records.values_mut() {
+        let Some((link, isolates)) = inspector.status.connected_mut() else {
+            continue;
         };
-        if inferior
-            .runtimes
-            .inspectors
-            .interrupt
-            .is_none_or(|deadline| deadline > now)
-        {
-            return Ok(());
+        for (session, isolate) in isolates {
+            asked |= ask_pause(&link.connection, session, isolate);
         }
-        inferior.runtimes.inspectors.end_interrupt();
-        record!("V8 did not pause in time; every thread stops natively");
-        if inferior.run.execution().is_none() {
-            return Ok(());
-        }
-        self.pause_natively()
     }
+    if asked {
+        inferior.runtimes.inspectors.interrupt = Some(std::time::Instant::now() + INTERRUPT_WAIT);
+    }
+    asked
+}
+pub(in crate::backend::linux) fn interrupt_expired<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    now: std::time::Instant,
+) -> Result<()> {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return Ok(());
+    };
+    if inferior
+        .runtimes
+        .inspectors
+        .interrupt
+        .is_none_or(|deadline| deadline > now)
+    {
+        return Ok(());
+    }
+    inferior.runtimes.inspectors.end_interrupt();
+    record!("V8 did not pause in time; every thread stops natively");
+    if inferior.run.execution().is_none() {
+        return Ok(());
+    }
+    super::super::run_control::pause_natively(ctrl)
 }
 
 pub(super) fn ask_pause(connection: &Connection, session: &Session, isolate: &mut Isolate) -> bool {

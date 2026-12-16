@@ -5,59 +5,60 @@ use super::{ActiveKind, Controller};
 pub(super) use crate::inspect::returns::{Returned, Returning};
 use crate::{StepKind, StopReason};
 
-impl<P: InspectionOps> Controller<P> {
-    pub(super) fn capture_returned(&self, pid: Pid, reason: &StopReason) -> Option<Returned> {
-        if !matches!(
-            reason,
-            StopReason::Step {
-                kind: StepKind::Out
-            } | StopReason::TaskEnded {
-                kind: StepKind::Out,
-                ..
-            }
-        ) {
-            return None;
+pub(super) fn capture_returned<P: InspectionOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    reason: &StopReason,
+) -> Option<Returned> {
+    if !matches!(
+        reason,
+        StopReason::Step {
+            kind: StepKind::Out
+        } | StopReason::TaskEnded {
+            kind: StepKind::Out,
+            ..
         }
-
-        let inferior = self.session.inferior()?;
-        let ActiveKind::Step { start, .. } = &inferior.run.execution()?.kind else {
-            return None;
-        };
-
-        start.returned.clone().or_else(|| {
-            crate::inspect::returns::read_returned(&self.target_view(), pid, start.returning?)
-        })
+    ) {
+        return None;
     }
 
-    /// Eagerly snapshots return registers when landing on the return address so
-    /// multi-step `StepKind::Out` sequences do not lose them before stopping.
-    pub(super) fn note_returned_values(&mut self, pid: Pid) {
-        let Some(returning) = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.run.execution())
-            .and_then(|active| match &active.kind {
-                ActiveKind::Step {
-                    owner,
-                    kind: StepKind::Out,
-                    start,
-                    ..
-                } if self.runs_step(*owner, pid) && start.returned.is_none() => start.returning,
-                _ => None,
-            })
-        else {
-            return;
-        };
+    let inferior = ctrl.session.inferior()?;
+    let ActiveKind::Step { start, .. } = &inferior.run.execution()?.kind else {
+        return None;
+    };
 
-        let returned = crate::inspect::returns::read_returned(&self.target_view(), pid, returning);
+    start.returned.clone().or_else(|| {
+        crate::inspect::returns::read_returned(&ctrl.target_view(), pid, start.returning?)
+    })
+}
+/// Eagerly snapshots return registers when landing on the return address so
+/// multi-step `StepKind::Out` sequences do not lose them before stopping.
+pub(super) fn note_returned_values<P: InspectionOps>(ctrl: &mut Controller<P>, pid: Pid) {
+    let Some(returning) = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.run.execution())
+        .and_then(|active| match &active.kind {
+            ActiveKind::Step {
+                owner,
+                kind: StepKind::Out,
+                start,
+                ..
+            } if ctrl.runs_step(*owner, pid) && start.returned.is_none() => start.returning,
+            _ => None,
+        })
+    else {
+        return;
+    };
 
-        if let Some(ActiveKind::Step { start, .. }) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.run.execution_mut())
-            .map(|active| &mut active.kind)
-        {
-            start.returned = returned;
-        }
+    let returned = crate::inspect::returns::read_returned(&ctrl.target_view(), pid, returning);
+
+    if let Some(ActiveKind::Step { start, .. }) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.run.execution_mut())
+        .map(|active| &mut active.kind)
+    {
+        start.returned = returned;
     }
 }

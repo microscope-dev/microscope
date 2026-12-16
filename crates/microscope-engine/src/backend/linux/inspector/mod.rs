@@ -1,17 +1,17 @@
-mod addons;
-mod arming;
+pub(super) mod addons;
+pub(super) mod arming;
 pub(super) mod assignments;
 #[cfg(test)]
 mod connections;
 mod functions;
-mod interrupts;
+pub(super) mod interrupts;
 mod maps;
-mod pauses;
+pub(super) mod pauses;
 mod protocol;
 mod quiescence;
 #[cfg(test)]
 mod scripted;
-mod steps;
+pub(super) mod steps;
 pub(super) mod teardown;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -374,680 +374,686 @@ fn send(
     sent
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn sync_inspector_hooks(&mut self) -> Result<()> {
-        self.sync_step_gates(true)?;
-        let Some(inferior) = self
-            .session
-            .inferior()
-            .filter(|inferior| !inferior.observer)
-        else {
-            return Ok(());
-        };
-        let entries =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .filter_map(|bound| {
-                    let entry = bound.module.virtual_address(bound.model.inspector_hook()?);
-                    Some((entry.ok()?, bound.id))
-                })
-                .collect::<BTreeMap<_, _>>();
+pub(super) fn sync_inspector_hooks<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
+    steps::sync_step_gates(ctrl, true)?;
+    let Some(inferior) = ctrl
+        .session
+        .inferior()
+        .filter(|inferior| !inferior.observer)
+    else {
+        return Ok(());
+    };
+    let entries =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .filter_map(|bound| {
+                let entry = bound.module.virtual_address(bound.model.inspector_hook()?);
+                Some((entry.ok()?, bound.id))
+            })
+            .collect::<BTreeMap<_, _>>();
 
-        let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        let planted = inferior.runtimes.inspectors.planted();
-        let needed = entries
-            .keys()
-            .copied()
-            .chain(
-                inferior
-                    .runtimes
-                    .inspectors
-                    .cleanup
-                    .iter()
-                    .flat_map(teardown::Cleanup::sites),
-            )
-            .chain(
-                inferior
-                    .runtimes
-                    .inspectors
-                    .startup
-                    .values()
-                    .flat_map(quiescence::Startup::sites),
-            )
-            .chain(inferior.runtimes.inspectors.gate_planted.iter().copied())
-            .collect::<BTreeSet<_>>();
-
-        for &address in planted.difference(&needed) {
-            remove_breakpoint_owner_from(
-                &self.ptrace,
-                inferior,
-                address,
-                BreakpointOwner::InspectorHook,
-            )?;
-            inferior.runtimes.inspectors.forget(address);
-        }
-
-        let pid = inferior.memory_thread();
-        for &address in needed.difference(&planted) {
-            self.ptrace.install_breakpoint(
-                pid,
-                &mut inferior.traps.breakpoints,
-                address,
-                BreakpointOwner::InspectorHook,
-            )?;
-            if inferior
+    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    let planted = inferior.runtimes.inspectors.planted();
+    let needed = entries
+        .keys()
+        .copied()
+        .chain(
+            inferior
+                .runtimes
+                .inspectors
+                .cleanup
+                .iter()
+                .flat_map(teardown::Cleanup::sites),
+        )
+        .chain(
+            inferior
                 .runtimes
                 .inspectors
                 .startup
                 .values()
-                .any(|startup| startup.sites().contains(&address))
-            {
-                inferior.runtimes.inspectors.startup_planted.insert(address);
-            }
-        }
+                .flat_map(quiescence::Startup::sites),
+        )
+        .chain(inferior.runtimes.inspectors.gate_planted.iter().copied())
+        .collect::<BTreeSet<_>>();
 
-        inferior.runtimes.inspectors.entries = entries;
-        self.open_inspectors();
-        self.capture_inspector_ownership();
-        Ok(())
+    for &address in planted.difference(&needed) {
+        remove_breakpoint_owner_from(
+            &ctrl.ptrace,
+            inferior,
+            address,
+            BreakpointOwner::InspectorHook,
+        )?;
+        inferior.runtimes.inspectors.forget(address);
     }
 
-    pub(super) fn open_inspectors(&mut self) {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return;
-        };
-        let pid = inferior.tgid;
-        if inferior.origin != super::InferiorOrigin::Attached {
-            let inspectors = &mut inferior.runtimes.inspectors;
-            for &runtime in inspectors.entries.values() {
-                let inspector = inspectors.records.entry(runtime).or_default();
-                if matches!(inspector.status, Status::Unknown) {
-                    inspector.status = Status::Awaited {
-                        unstarted: super::node_launch::unstarted(pid.as_raw()),
-                    };
-                }
-            }
-            return;
-        }
-        let Some(inferior) = self.session.inferior() else {
-            return;
-        };
+    let pid = inferior.memory_thread();
+    for &address in needed.difference(&planted) {
+        ctrl.ptrace.install_breakpoint(
+            pid,
+            &mut inferior.traps.breakpoints,
+            address,
+            BreakpointOwner::InspectorHook,
+        )?;
         if inferior
-            .threads
-            .values()
-            .any(|thread| thread.state != super::NativeThreadState::Stopped)
-        {
-            return;
-        }
-        let runtimes =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
-        for bound in runtimes {
-            let runtime = bound.id;
-            if bound.model.inspector_hook().is_none()
-                || self.session.inferior().is_some_and(|inferior| {
-                    inferior
-                        .runtimes
-                        .inspectors
-                        .records
-                        .get(&runtime)
-                        .is_some_and(|inspector| !matches!(inspector.status, Status::Unknown))
-                })
-            {
-                continue;
-            }
-            let Some(inferior) = self.session.inferior() else {
-                return;
-            };
-            let existing = crate::inspect::runtimes::with_runtime_stop(
-                &self.target_view(),
-                &self.process_view(inferior),
-                &bound,
-                pid,
-                |stop| bound.model.inspector_endpoint(stop),
-            );
-            let existing = match existing {
-                Ok(existing) => existing,
-                Err(reason) => {
-                    record!("the inspector of runtime {runtime} cannot be used: {reason}");
-                    if let Some(inferior) = self.session.inferior_mut() {
-                        let inspector = inferior
-                            .runtimes
-                            .inspectors
-                            .records
-                            .entry(runtime)
-                            .or_default();
-                        inspector.status.fail(reason);
-                    }
-                    continue;
-                }
-            };
-            if let Some((address, target)) = existing {
-                self.open_connection(runtime, Server { target, address });
-                continue;
-            }
-            if self
-                .session
-                .inferior()
-                .is_some_and(|inferior| inferior.run.execution().is_some())
-            {
-                self.activate_inspector(&bound, pid);
-            }
-        }
-    }
-
-    fn activate_inspector(&mut self, bound: &super::runtimes::BoundRuntime, pid: Pid) {
-        let listening = self.ptrace.loopback_listeners(pid);
-        let mut interrupted = None;
-        let opened = bound
-            .model
-            .inspector_signal_handler()
-            .and_then(|address| bound.module.virtual_address(address).ok())
-            .ok_or_else(|| {
-                Arc::<str>::from("Node's native SIGUSR1 handler cannot be proven from this image")
-            })
-            .and_then(|native| {
-                if self
-                    .session
-                    .inferior()
-                    .and_then(|inferior| inferior.threads.get(&pid))
-                    .is_none_or(|thread| {
-                        thread.pending_signal.is_some() || thread.held_signal.is_some()
-                    })
-                {
-                    return Err(
-                        "cannot query Node's signal disposition over a pending delivery".into(),
-                    );
-                }
-                self.prepare_inspector_startup(bound)
-                    .map_err(|error| Arc::from(error.to_string()))?;
-                self.ptrace
-                    .open_inspector_signal(pid, native.get(), &mut interrupted)
-            });
-        let Some(inferior) = self.session.inferior_mut() else {
-            return;
-        };
-        if let Some(pending) = interrupted
-            && let Some(thread) = inferior.threads.get_mut(&pid)
-        {
-            thread.pending_signal = Some(pending);
-        }
-        let inspector = inferior
             .runtimes
             .inspectors
-            .records
-            .entry(bound.id)
-            .or_default();
-        inspector.status = Status::Awaited { unstarted: None };
-        match opened {
-            Ok(true) => {
-                inspector.ownership = Ownership::Created;
-                inspector.listening = listening.unwrap_or_default().into_iter().collect();
-                record!("SIGUSR1 opens the attached node's inspector");
-            }
-            Ok(false) => inspector.status.fail(
-                "the node's SIGUSR1 disposition is not Node's native inspector handler; \
-                 microscope will not deliver SIGUSR1 to application code; start it with \
-                 --inspect=127.0.0.1:0"
-                    .into(),
-            ),
-            Err(reason) => inspector.status.fail(reason),
+            .startup
+            .values()
+            .any(|startup| startup.sites().contains(&address))
+        {
+            inferior.runtimes.inspectors.startup_planted.insert(address);
         }
     }
 
-    pub(super) fn note_inspector_hook(&mut self, pid: Pid, address: VirtualAddress) -> Result<()> {
-        if self.note_step_gate(pid, address)? {
-            return Ok(());
+    inferior.runtimes.inspectors.entries = entries;
+    open_inspectors(ctrl);
+    teardown::capture_inspector_ownership(ctrl);
+    Ok(())
+}
+pub(super) fn open_inspectors<P: LinuxTraceOps>(ctrl: &mut Controller<P>) {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    let pid = inferior.tgid;
+    if inferior.origin != super::InferiorOrigin::Attached {
+        let inspectors = &mut inferior.runtimes.inspectors;
+        for &runtime in inspectors.entries.values() {
+            let inspector = inspectors.records.entry(runtime).or_default();
+            if matches!(inspector.status, Status::Unknown) {
+                inspector.status = Status::Awaited {
+                    unstarted: super::node_launch::unstarted(pid.as_raw()),
+                };
+            }
         }
-        if self.note_inspector_startup_hook(pid, address)? {
-            return Ok(());
+        return;
+    }
+    let Some(inferior) = ctrl.session.inferior() else {
+        return;
+    };
+    if inferior
+        .threads
+        .values()
+        .any(|thread| thread.state != super::NativeThreadState::Stopped)
+    {
+        return;
+    }
+    let runtimes =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior));
+    for bound in runtimes {
+        let runtime = bound.id;
+        if bound.model.inspector_hook().is_none()
+            || ctrl.session.inferior().is_some_and(|inferior| {
+                inferior
+                    .runtimes
+                    .inspectors
+                    .records
+                    .get(&runtime)
+                    .is_some_and(|inspector| !matches!(inspector.status, Status::Unknown))
+            })
+        {
+            continue;
         }
-        if self.note_inspector_cleanup_hook(pid, address)? {
-            return Ok(());
-        }
-        let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(&runtime) = inferior.runtimes.inspectors.entries.get(&address) else {
-            return Ok(());
+        let Some(inferior) = ctrl.session.inferior() else {
+            return;
         };
-        let bound =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .find(|bound| bound.id == runtime)
-                .ok_or(Error::NotRunning)?;
-        let mut registers = self.ptrace.registers(pid)?;
-        let pending = registers.pending_return(|address| self.ptrace.read_word(pid, address))?;
-        let caller = pending.returns_to;
-        let target = crate::inspect::runtimes::with_runtime_stop(
-            &self.target_view(),
-            &self.process_view(inferior),
+        let existing = crate::inspect::runtimes::with_runtime_stop(
+            &ctrl.target_view(),
+            &ctrl.process_view(inferior),
             &bound,
             pid,
-            |stop| {
-                bound.model.inspector_target(
-                    stop,
-                    caller,
-                    VirtualAddress::new(registers.arguments()[1]),
-                )
-            },
-        )
-        .map_err(Error::RuntimeAgent)?;
-        let Some(target) = target else {
-            return Ok(());
-        };
-        for offset in [0, 8, 16] {
-            let address = registers.arguments()[0]
-                .checked_add(offset)
-                .ok_or_else(|| {
-                    Error::RuntimeAgent("the inspector result address overflows".into())
-                })?;
-            self.ptrace.write_word(pid, address, 0)?;
-        }
-        registers.return_now(pending, registers.arguments()[0]);
-        self.ptrace.set_registers(pid, registers)?;
-        let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        inferior.trap_event(pid, TrapEvent::Moved(caller))?;
-        let inspector = inferior
-            .runtimes
-            .inspectors
-            .records
-            .entry(runtime)
-            .or_default();
-        if inspector.status.target().is_none() {
-            match self.inspector_address(runtime) {
-                Ok(address) => self.open_connection(runtime, Server { target, address }),
-                Err(reason) => {
-                    record!("the inspector of runtime {runtime} cannot be used: {reason}");
-                    let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-                    inferior
+            |stop| bound.model.inspector_endpoint(stop),
+        );
+        let existing = match existing {
+            Ok(existing) => existing,
+            Err(reason) => {
+                record!("the inspector of runtime {runtime} cannot be used: {reason}");
+                if let Some(inferior) = ctrl.session.inferior_mut() {
+                    let inspector = inferior
                         .runtimes
                         .inspectors
                         .records
                         .entry(runtime)
-                        .or_default()
-                        .status = Status::Failed {
-                        reason,
-                        target: Some(target),
-                    };
+                        .or_default();
+                    inspector.status.fail(reason);
                 }
+                continue;
             }
-            let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-            inferior.traps.managed.mark_stale(runtime);
-            if self.sync_runtime_arming() {
-                self.publish_breakpoints_changed();
-            }
-        }
-        self.queue_module_refresh()
-    }
-
-    fn inspector_address(&self, runtime: RuntimeId) -> std::result::Result<SocketAddr, Arc<str>> {
-        let inferior = self.session.inferior().ok_or("the process is gone")?;
-        let listening = inferior
-            .runtimes
-            .inspectors
-            .records
-            .get(&runtime)
-            .map(|inspector| &inspector.listening);
-        let listeners = self
-            .ptrace
-            .loopback_listeners(inferior.tgid)?
-            .into_iter()
-            .filter(|listener| listening.is_none_or(|listening| !listening.contains(listener)))
-            .collect::<Vec<_>>();
-        match listeners[..] {
-            [listener] => Ok(listener),
-            [] => Err("the inspector's server has no listening socket".into()),
-            _ => Err(
-                "the process listens on more than one loopback socket, so microscope \
-                      cannot tell which is the inspector's"
-                    .into(),
-            ),
-        }
-    }
-
-    fn open_connection(&mut self, runtime: RuntimeId, server: Server) {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return;
         };
-        let inspector = inferior
-            .runtimes
-            .inspectors
-            .records
-            .entry(runtime)
-            .or_default();
-        let generation = GENERATIONS.fetch_add(1, Ordering::Relaxed);
-        let sender = self.message_sender.clone();
-        let Server { target, address } = &server;
-        let opened = Connection::open(*address, &format!("/{target}"), move |incoming| {
-            sender
-                .blocking_send(crate::backend::ControllerMessage::Inspector(
-                    InspectorMessage {
-                        generation,
-                        runtime,
-                        incoming,
-                    },
-                ))
-                .is_ok()
-        });
-        record!(
-            "connecting to the inspector at {address}/{target}: {:?}",
-            opened.as_ref().map(|_| ())
-        );
-        inspector.status = match opened {
-            Ok(connection) => Status::Connecting(
-                server,
-                Link {
-                    generation,
-                    connection,
-                },
-            ),
-            Err(error) => Status::Failed {
-                reason: format!("cannot connect to the inspector: {error}").into(),
-                target: Some(server.target),
-            },
-        };
-    }
-
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(unused_variables, reason = "only recorded")
-    )]
-    pub(super) fn inspector_message(&mut self, message: InspectorMessage) -> Result<()> {
-        let starting = self.inspector_cleanup_starting();
-        if self.inspector_cleanup_running() && !starting {
-            return self.inspector_cleanup_message(message);
+        if let Some((address, target)) = existing {
+            open_connection(ctrl, runtime, Server { target, address });
+            continue;
         }
-        let InspectorMessage {
-            generation,
-            runtime,
-            incoming,
-        } = message;
-        let Some(inspector) = self
+        if ctrl
             .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        else {
-            return Ok(());
-        };
-        if inspector
-            .status
-            .link()
-            .is_none_or(|link| link.generation != generation)
+            .inferior()
+            .is_some_and(|inferior| inferior.run.execution().is_some())
         {
-            record!("a message from an ended inspector connection: {incoming:?}");
-            return Ok(());
+            activate_inspector(ctrl, &bound, pid);
         }
-
-        match incoming {
-            Incoming::Connected => self.inspector_connected(runtime),
-            Incoming::Reply { id, result, .. } => {
-                if starting {
-                    self.queue_internal_edit(super::Edit::InspectorCleanup)?;
-                    return self.finish_barrier_if_ready();
-                }
-                if inspector
-                    .assigning
-                    .as_ref()
-                    .is_some_and(|assignment| assignment.awaits(id))
-                {
-                    return self.assignment_replied(runtime, id, result);
-                }
-                if inspector.status.isolates().values().any(|isolate| {
-                    isolate
-                        .paused
-                        .as_ref()
-                        .is_some_and(|paused| paused.listing.contains_key(&id))
-                }) {
-                    return self.scope_listed(runtime, id, result);
-                }
-                if self.searches(runtime, id) {
-                    return self.search_answered(runtime, id, result);
-                }
-                return self.breakpoint_set(runtime, id, result);
+    }
+}
+fn activate_inspector<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    bound: &super::runtimes::BoundRuntime,
+    pid: Pid,
+) {
+    let listening = ctrl.ptrace.loopback_listeners(pid);
+    let mut interrupted = None;
+    let opened = bound
+        .model
+        .inspector_signal_handler()
+        .and_then(|address| bound.module.virtual_address(address).ok())
+        .ok_or_else(|| {
+            Arc::<str>::from("Node's native SIGUSR1 handler cannot be proven from this image")
+        })
+        .and_then(|native| {
+            if ctrl
+                .session
+                .inferior()
+                .and_then(|inferior| inferior.threads.get(&pid))
+                .is_none_or(|thread| {
+                    thread.pending_signal.is_some() || thread.held_signal.is_some()
+                })
+            {
+                return Err(
+                    "cannot query Node's signal disposition over a pending delivery".into(),
+                );
             }
-            Incoming::Event {
-                session,
-                method,
-                params,
-            } => {
-                if starting && method.as_ref() == inspector_protocol::PAUSED {
-                    if let Some(link) = inspector.status.link() {
-                        let _ = send(
-                            &link.connection,
-                            &session,
-                            inspector_protocol::RESUME,
-                            serde_json::json!({}),
-                        );
-                    }
-                    return Ok(());
-                }
-                return self.inspector_event(runtime, &session, &method, &params);
-            }
-            Incoming::Closed { reason, .. } => {
-                record!("the inspector connection closed: {reason}");
-                inspector
-                    .status
-                    .fail(format!("the inspector connection closed: {reason}").into());
-                self.publish_breakpoints_changed();
-                self.release_step_gate()?;
-            }
-            Incoming::Malformed { session, reason } => {
-                record!("inspector {session:?} sent a malformed message: {reason}");
+            quiescence::prepare_inspector_startup(ctrl, bound)
+                .map_err(|error| Arc::from(error.to_string()))?;
+            ctrl.ptrace
+                .open_inspector_signal(pid, native.get(), &mut interrupted)
+        });
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    if let Some(pending) = interrupted
+        && let Some(thread) = inferior.threads.get_mut(&pid)
+    {
+        thread.pending_signal = Some(pending);
+    }
+    let inspector = inferior
+        .runtimes
+        .inspectors
+        .records
+        .entry(bound.id)
+        .or_default();
+    inspector.status = Status::Awaited { unstarted: None };
+    match opened {
+        Ok(true) => {
+            inspector.ownership = Ownership::Created;
+            inspector.listening = listening.unwrap_or_default().into_iter().collect();
+            record!("SIGUSR1 opens the attached node's inspector");
+        }
+        Ok(false) => inspector.status.fail(
+            "the node's SIGUSR1 disposition is not Node's native inspector handler; \
+             microscope will not deliver SIGUSR1 to application code; start it with \
+             --inspect=127.0.0.1:0"
+                .into(),
+        ),
+        Err(reason) => inspector.status.fail(reason),
+    }
+}
+pub(super) fn note_inspector_hook<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    address: VirtualAddress,
+) -> Result<()> {
+    if steps::note_step_gate(ctrl, pid, address)? {
+        return Ok(());
+    }
+    if quiescence::note_inspector_startup_hook(ctrl, pid, address)? {
+        return Ok(());
+    }
+    if teardown::note_inspector_cleanup_hook(ctrl, pid, address)? {
+        return Ok(());
+    }
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+    let Some(&runtime) = inferior.runtimes.inspectors.entries.get(&address) else {
+        return Ok(());
+    };
+    let bound =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .find(|bound| bound.id == runtime)
+            .ok_or(Error::NotRunning)?;
+    let mut registers = ctrl.ptrace.registers(pid)?;
+    let pending = registers.pending_return(|address| ctrl.ptrace.read_word(pid, address))?;
+    let caller = pending.returns_to;
+    let target = crate::inspect::runtimes::with_runtime_stop(
+        &ctrl.target_view(),
+        &ctrl.process_view(inferior),
+        &bound,
+        pid,
+        |stop| {
+            bound.model.inspector_target(
+                stop,
+                caller,
+                VirtualAddress::new(registers.arguments()[1]),
+            )
+        },
+    )
+    .map_err(Error::RuntimeAgent)?;
+    let Some(target) = target else {
+        return Ok(());
+    };
+    for offset in [0, 8, 16] {
+        let address = registers.arguments()[0]
+            .checked_add(offset)
+            .ok_or_else(|| Error::RuntimeAgent("the inspector result address overflows".into()))?;
+        ctrl.ptrace.write_word(pid, address, 0)?;
+    }
+    registers.return_now(pending, registers.arguments()[0]);
+    ctrl.ptrace.set_registers(pid, registers)?;
+    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    inferior.trap_event(pid, TrapEvent::Moved(caller))?;
+    let inspector = inferior
+        .runtimes
+        .inspectors
+        .records
+        .entry(runtime)
+        .or_default();
+    if inspector.status.target().is_none() {
+        match inspector_address(ctrl, runtime) {
+            Ok(address) => open_connection(ctrl, runtime, Server { target, address }),
+            Err(reason) => {
+                record!("the inspector of runtime {runtime} cannot be used: {reason}");
+                let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+                inferior
+                    .runtimes
+                    .inspectors
+                    .records
+                    .entry(runtime)
+                    .or_default()
+                    .status = Status::Failed {
+                    reason,
+                    target: Some(target),
+                };
             }
         }
-        Ok(())
+        let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+        inferior.traps.managed.mark_stale(runtime);
+        if super::managed::sync_runtime_arming(ctrl) {
+            super::breakpoints::publish_breakpoints_changed(ctrl);
+        }
+    }
+    super::libraries::queue_module_refresh(ctrl)
+}
+fn inspector_address<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    runtime: RuntimeId,
+) -> std::result::Result<SocketAddr, Arc<str>> {
+    let inferior = ctrl.session.inferior().ok_or("the process is gone")?;
+    let listening = inferior
+        .runtimes
+        .inspectors
+        .records
+        .get(&runtime)
+        .map(|inspector| &inspector.listening);
+    let listeners = ctrl
+        .ptrace
+        .loopback_listeners(inferior.tgid)?
+        .into_iter()
+        .filter(|listener| listening.is_none_or(|listening| !listening.contains(listener)))
+        .collect::<Vec<_>>();
+    match listeners[..] {
+        [listener] => Ok(listener),
+        [] => Err("the inspector's server has no listening socket".into()),
+        _ => Err(
+            "the process listens on more than one loopback socket, so microscope \
+                  cannot tell which is the inspector's"
+                .into(),
+        ),
+    }
+}
+pub(super) fn open_connection<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    server: Server,
+) {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    let inspector = inferior
+        .runtimes
+        .inspectors
+        .records
+        .entry(runtime)
+        .or_default();
+    let generation = GENERATIONS.fetch_add(1, Ordering::Relaxed);
+    let sender = ctrl.message_sender.clone();
+    let Server { target, address } = &server;
+    let opened = Connection::open(*address, &format!("/{target}"), move |incoming| {
+        sender
+            .blocking_send(crate::backend::ControllerMessage::Inspector(
+                InspectorMessage {
+                    generation,
+                    runtime,
+                    incoming,
+                },
+            ))
+            .is_ok()
+    });
+    record!(
+        "connecting to the inspector at {address}/{target}: {:?}",
+        opened.as_ref().map(|_| ())
+    );
+    inspector.status = match opened {
+        Ok(connection) => Status::Connecting(
+            server,
+            Link {
+                generation,
+                connection,
+            },
+        ),
+        Err(error) => Status::Failed {
+            reason: format!("cannot connect to the inspector: {error}").into(),
+            target: Some(server.target),
+        },
+    };
+}
+#[cfg_attr(
+    not(debug_assertions),
+    expect(unused_variables, reason = "only recorded")
+)]
+pub(super) fn inspector_message<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    message: InspectorMessage,
+) -> Result<()> {
+    let starting = teardown::inspector_cleanup_starting(ctrl);
+    if teardown::inspector_cleanup_running(ctrl) && !starting {
+        return teardown::inspector_cleanup_message(ctrl, message);
+    }
+    let InspectorMessage {
+        generation,
+        runtime,
+        incoming,
+    } = message;
+    let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    else {
+        return Ok(());
+    };
+    if inspector
+        .status
+        .link()
+        .is_none_or(|link| link.generation != generation)
+    {
+        record!("a message from an ended inspector connection: {incoming:?}");
+        return Ok(());
     }
 
-    fn inspector_connected(&mut self, runtime: RuntimeId) {
-        let Some(inspector) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        else {
-            return;
-        };
-        inspector.status = match std::mem::take(&mut inspector.status) {
-            Status::Connecting(server, link) => Status::Connected(
-                server,
-                link,
-                Isolates::from([(Session::main(), Isolate::default())]),
-            ),
-            other => other,
-        };
-        let Some(link) = inspector.status.connected() else {
-            return;
-        };
-        let main = Session::main();
+    match incoming {
+        Incoming::Connected => inspector_connected(ctrl, runtime),
+        Incoming::Reply { id, result, .. } => {
+            if starting {
+                super::internal_stops::queue_internal_edit(ctrl, super::Edit::InspectorCleanup)?;
+                return super::run_control::finish_barrier_if_ready(ctrl);
+            }
+            if inspector
+                .assigning
+                .as_ref()
+                .is_some_and(|assignment| assignment.awaits(id))
+            {
+                return assignments::assignment_replied(ctrl, runtime, id, result);
+            }
+            if inspector.status.isolates().values().any(|isolate| {
+                isolate
+                    .paused
+                    .as_ref()
+                    .is_some_and(|paused| paused.listing.contains_key(&id))
+            }) {
+                return pauses::scope_listed(ctrl, runtime, id, result);
+            }
+            if functions::searches(ctrl, runtime, id) {
+                return functions::search_answered(ctrl, runtime, id, result);
+            }
+            return arming::breakpoint_set(ctrl, runtime, id, result);
+        }
+        Incoming::Event {
+            session,
+            method,
+            params,
+        } => {
+            if starting && method.as_ref() == inspector_protocol::PAUSED {
+                if let Some(link) = inspector.status.link() {
+                    let _ = send(
+                        &link.connection,
+                        &session,
+                        inspector_protocol::RESUME,
+                        serde_json::json!({}),
+                    );
+                }
+                return Ok(());
+            }
+            return inspector_event(ctrl, runtime, &session, &method, &params);
+        }
+        Incoming::Closed { reason, .. } => {
+            record!("the inspector connection closed: {reason}");
+            inspector
+                .status
+                .fail(format!("the inspector connection closed: {reason}").into());
+            super::breakpoints::publish_breakpoints_changed(ctrl);
+            steps::release_step_gate(ctrl)?;
+        }
+        Incoming::Malformed { session, reason } => {
+            record!("inspector {session:?} sent a malformed message: {reason}");
+        }
+    }
+    Ok(())
+}
+fn inspector_connected<P: LinuxTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId) {
+    let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    else {
+        return;
+    };
+    inspector.status = match std::mem::take(&mut inspector.status) {
+        Status::Connecting(server, link) => Status::Connected(
+            server,
+            link,
+            Isolates::from([(Session::main(), Isolate::default())]),
+        ),
+        other => other,
+    };
+    let Some(link) = inspector.status.connected() else {
+        return;
+    };
+    let main = Session::main();
+    let _ = send(
+        &link.connection,
+        &main,
+        inspector_protocol::NOTIFY_END,
+        serde_json::json!({ "enabled": true }),
+    );
+    ready_isolate(&link.connection, &main);
+    arming::sync_inspector(ctrl, runtime);
+    if let Some(link) = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
+        .and_then(|inspector| inspector.status.link())
+    {
         let _ = send(
             &link.connection,
             &main,
-            inspector_protocol::NOTIFY_END,
-            serde_json::json!({ "enabled": true }),
+            "Runtime.enable",
+            serde_json::json!({}),
         );
-        ready_isolate(&link.connection, &main);
-        self.sync_inspector(runtime);
-        if let Some(link) = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
-            .and_then(|inspector| inspector.status.link())
-        {
-            let _ = send(
-                &link.connection,
-                &main,
-                "Runtime.enable",
-                serde_json::json!({}),
-            );
-            let _ = send(
-                &link.connection,
-                &main,
-                inspector_protocol::ENABLE_RUNTIME,
-                serde_json::json!({}),
-            );
-        }
-        self.publish_breakpoints_changed();
+        let _ = send(
+            &link.connection,
+            &main,
+            inspector_protocol::ENABLE_RUNTIME,
+            serde_json::json!({}),
+        );
     }
-
-    fn release_isolate(&self, runtime: RuntimeId, session: &Session) {
-        if let Some(link) = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
-            .and_then(|inspector| inspector.status.link())
-        {
-            let _ = send(
-                &link.connection,
-                session,
-                inspector_protocol::RELEASE,
-                serde_json::json!({}),
-            );
-        }
+    super::breakpoints::publish_breakpoints_changed(ctrl);
+}
+fn release_isolate<P: LinuxTraceOps>(ctrl: &Controller<P>, runtime: RuntimeId, session: &Session) {
+    if let Some(link) = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
+        .and_then(|inspector| inspector.status.link())
+    {
+        let _ = send(
+            &link.connection,
+            session,
+            inspector_protocol::RELEASE,
+            serde_json::json!({}),
+        );
     }
-
-    fn inspector_preload_acknowledged(
-        &mut self,
-        runtime: RuntimeId,
-        params: &serde_json::Value,
-    ) -> Result<()> {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return Ok(());
-        };
-        if inferior.origin == super::InferiorOrigin::Attached {
-            return Ok(());
-        }
-        let Some(inspector) = inferior.runtimes.inspectors.records.get_mut(&runtime) else {
-            return Ok(());
-        };
-        if inspector.ownership != Ownership::Pending {
-            return Ok(());
-        }
-        let Some(target) = inspector.status.target() else {
-            return Ok(());
-        };
-        let ownership = super::node_launch::acknowledge(inferior.tgid, target, params);
-        if ownership == Ownership::Pending {
-            return Ok(());
-        }
-        record!("the launch preload confirms inspector ownership {ownership:?}");
-        inspector.ownership = ownership;
-        self.queue_module_refresh()
+}
+fn inspector_preload_acknowledged<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    params: &serde_json::Value,
+) -> Result<()> {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return Ok(());
+    };
+    if inferior.origin == super::InferiorOrigin::Attached {
+        return Ok(());
     }
-
-    fn inspector_event(
-        &mut self,
-        runtime: RuntimeId,
-        session: &Session,
-        method: &str,
-        params: &serde_json::Value,
-    ) -> Result<()> {
-        if method == "Runtime.consoleAPICalled" && *session == Session::main() {
-            return self.inspector_preload_acknowledged(runtime, params);
+    let Some(inspector) = inferior.runtimes.inspectors.records.get_mut(&runtime) else {
+        return Ok(());
+    };
+    if inspector.ownership != Ownership::Pending {
+        return Ok(());
+    }
+    let Some(target) = inspector.status.target() else {
+        return Ok(());
+    };
+    let ownership = super::node_launch::acknowledge(inferior.tgid, target, params);
+    if ownership == Ownership::Pending {
+        return Ok(());
+    }
+    record!("the launch preload confirms inspector ownership {ownership:?}");
+    inspector.ownership = ownership;
+    super::libraries::queue_module_refresh(ctrl)
+}
+fn inspector_event<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    session: &Session,
+    method: &str,
+    params: &serde_json::Value,
+) -> Result<()> {
+    if method == "Runtime.consoleAPICalled" && *session == Session::main() {
+        return inspector_preload_acknowledged(ctrl, runtime, params);
+    }
+    let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    else {
+        return Ok(());
+    };
+    if method == inspector_protocol::WORKER_ATTACHED {
+        if let Some(id) = params["sessionId"].as_str() {
+            attach_worker(ctrl, runtime, &session.worker(id));
         }
-        let Some(inspector) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        else {
-            return Ok(());
-        };
-        if method == inspector_protocol::WORKER_ATTACHED {
-            if let Some(id) = params["sessionId"].as_str() {
-                self.attach_worker(runtime, &session.worker(id));
+        return Ok(());
+    }
+    if method == inspector_protocol::WORKER_DETACHED {
+        if let Some(id) = params["sessionId"].as_str() {
+            let worker = session.worker(id);
+            record!("worker {worker:?} is gone");
+            if let Some((_, isolates)) = inspector.status.connected_mut() {
+                isolates.retain(|session, _| !session.path().starts_with(worker.path()));
             }
-            return Ok(());
+            super::breakpoints::publish_breakpoints_changed(ctrl);
         }
-        if method == inspector_protocol::WORKER_DETACHED {
-            if let Some(id) = params["sessionId"].as_str() {
-                let worker = session.worker(id);
-                record!("worker {worker:?} is gone");
-                if let Some((_, isolates)) = inspector.status.connected_mut() {
-                    isolates.retain(|session, _| !session.path().starts_with(worker.path()));
-                }
-                self.publish_breakpoints_changed();
-            }
-            return Ok(());
-        }
-        let Some((link, isolate)) = inspector.status.connected_isolate(session) else {
-            record!("inspector event {method} of an unknown isolate {session:?}");
-            return Ok(());
-        };
+        return Ok(());
+    }
+    let Some((link, isolate)) = inspector.status.connected_isolate(session) else {
+        record!("inspector event {method} of an unknown isolate {session:?}");
+        return Ok(());
+    };
 
-        match method {
-            inspector_protocol::SCRIPT_PARSED => {
-                if let (Some(id), Some(url)) = (params["scriptId"].as_str(), params["url"].as_str())
+    match method {
+        inspector_protocol::SCRIPT_PARSED => {
+            if let (Some(id), Some(url)) = (params["scriptId"].as_str(), params["url"].as_str()) {
+                isolate.scripts.insert(id.into(), url.into());
+                if let Some(map) = params["sourceMapURL"]
+                    .as_str()
+                    .filter(|map| !map.is_empty())
                 {
-                    isolate.scripts.insert(id.into(), url.into());
-                    if let Some(map) = params["sourceMapURL"]
-                        .as_str()
-                        .filter(|map| !map.is_empty())
-                    {
-                        self.script_mapped(runtime, session, id, url, map);
-                    }
+                    arming::script_mapped(ctrl, runtime, session, id, url, map);
                 }
             }
-            inspector_protocol::RESOLVED => {
-                let id = params["breakpointId"].as_str().unwrap_or_default();
-                if let Some(placement) = isolate
-                    .sites
-                    .values_mut()
-                    .flat_map(|site| site.placements.iter_mut())
-                    .find(|placement| placement.id.as_deref() == Some(id))
-                {
-                    placement.state = SiteState::Resolved;
-                    self.publish_breakpoints_changed();
-                }
-            }
-            inspector_protocol::RESUMED => {
-                isolate.resuming = false;
-                if isolate.pause == PauseRequest::Deferred {
-                    let sent = send(
-                        &link.connection,
-                        session,
-                        inspector_protocol::PAUSE,
-                        serde_json::json!({}),
-                    );
-                    isolate.pause = match sent {
-                        Ok(_) => PauseRequest::Sent,
-                        Err(_) => PauseRequest::None,
-                    };
-                    if *session == Session::main()
-                        && let Some(gate) = inspector.gate.as_mut()
-                    {
-                        gate.sent(sent.ok());
-                        return self.release_step_gate();
-                    }
-                }
-            }
-            inspector_protocol::PAUSED => {
-                return self.inspector_paused(runtime, session, params);
-            }
-            inspector_protocol::WAITING => self.release_isolate(runtime, session),
-            inspector_protocol::END if session.path().is_empty() => {
-                record!("the program ends; the debugger leaves its inspector");
-                if let Some(link) = inspector.status.disconnect() {
-                    link.connection.close();
-                }
-            }
-            _ => record!("inspector event {method} of {session:?}"),
         }
-        Ok(())
+        inspector_protocol::RESOLVED => {
+            let id = params["breakpointId"].as_str().unwrap_or_default();
+            if let Some(placement) = isolate
+                .sites
+                .values_mut()
+                .flat_map(|site| site.placements.iter_mut())
+                .find(|placement| placement.id.as_deref() == Some(id))
+            {
+                placement.state = SiteState::Resolved;
+                super::breakpoints::publish_breakpoints_changed(ctrl);
+            }
+        }
+        inspector_protocol::RESUMED => {
+            isolate.resuming = false;
+            if isolate.pause == PauseRequest::Deferred {
+                let sent = send(
+                    &link.connection,
+                    session,
+                    inspector_protocol::PAUSE,
+                    serde_json::json!({}),
+                );
+                isolate.pause = match sent {
+                    Ok(_) => PauseRequest::Sent,
+                    Err(_) => PauseRequest::None,
+                };
+                if *session == Session::main()
+                    && let Some(gate) = inspector.gate.as_mut()
+                {
+                    gate.sent(sent.ok());
+                    return steps::release_step_gate(ctrl);
+                }
+            }
+        }
+        inspector_protocol::PAUSED => {
+            return pauses::inspector_paused(ctrl, runtime, session, params);
+        }
+        inspector_protocol::WAITING => release_isolate(ctrl, runtime, session),
+        inspector_protocol::END if session.path().is_empty() => {
+            record!("the program ends; the debugger leaves its inspector");
+            if let Some(link) = inspector.status.disconnect() {
+                link.connection.close();
+            }
+        }
+        _ => record!("inspector event {method} of {session:?}"),
     }
-
-    fn attach_worker(&mut self, runtime: RuntimeId, session: &Session) {
-        record!("worker {session:?} attached");
-        let Some(inspector) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        else {
-            return;
-        };
-        let Some((link, isolates)) = inspector.status.connected_mut() else {
-            return;
-        };
-        ready_isolate(&link.connection, session);
-        isolates.insert(session.clone(), Isolate::default());
-        self.sync_inspector(runtime);
-        self.release_isolate(runtime, session);
-    }
+    Ok(())
+}
+fn attach_worker<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    session: &Session,
+) {
+    record!("worker {session:?} attached");
+    let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    else {
+        return;
+    };
+    let Some((link, isolates)) = inspector.status.connected_mut() else {
+        return;
+    };
+    ready_isolate(&link.connection, session);
+    isolates.insert(session.clone(), Isolate::default());
+    arming::sync_inspector(ctrl, runtime);
+    release_isolate(ctrl, runtime, session);
 }
 
 fn ready_isolate(connection: &Connection, session: &Session) {

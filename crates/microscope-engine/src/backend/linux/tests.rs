@@ -323,9 +323,7 @@ fn outstanding_debugger_stop_is_reused_across_barriers() {
     thread.state = NativeThreadState::Running;
     thread.debugger_stop_pending = true;
 
-    harness
-        .controller
-        .request_stops()
+    super::run_control::request_stops(&mut harness.controller)
         .expect("reuse outstanding debugger stop");
 
     assert!(
@@ -342,7 +340,7 @@ fn an_exec_stop_does_not_turn_an_outstanding_debugger_stop_into_a_signal() {
     let mut harness = watch_harness(1);
     let pid = harness.threads[0];
     harness.start_continue();
-    harness.controller.request_stops().expect("request a stop");
+    super::run_control::request_stops(&mut harness.controller).expect("request a stop");
     *harness.trace().clone.borrow_mut() = Some((pid, pid));
 
     harness
@@ -387,10 +385,12 @@ fn user_breakpoint_supersedes_a_coincident_exception_barrier() {
         }]),
     };
 
-    harness
-        .controller
-        .begin_visible_stop(breakpoint_thread, breakpoint.clone())
-        .expect("record coincident breakpoint");
+    super::run_control::begin_visible_stop(
+        &mut harness.controller,
+        breakpoint_thread,
+        breakpoint.clone(),
+    )
+    .expect("record coincident breakpoint");
 
     let barrier = harness
         .inferior()
@@ -1392,7 +1392,8 @@ impl WatchHarness {
         access: WatchAccess,
         options: WatchpointOptions,
     ) -> Result<Watchpoint> {
-        self.controller.add_watchpoint(
+        super::watchpoints::add_watchpoint(
+            &mut self.controller,
             WatchpointSpec::Location {
                 address: VirtualAddress::new(address),
                 byte_size,
@@ -1499,7 +1500,7 @@ impl WatchHarness {
         make: impl FnOnce(Reply<T>) -> Edit,
     ) -> tokio::sync::oneshot::Receiver<Result<T>> {
         let (reply, result) = tokio::sync::oneshot::channel();
-        self.controller.edit(make(reply));
+        super::internal_stops::edit(&mut self.controller, make(reply));
         result
     }
 
@@ -1740,7 +1741,8 @@ fn a_new_thread_that_cannot_be_armed_never_runs() {
     harness.trace().fail_after(child, 0, 0, Errno::ENOSPC);
     let stop = harness.stop_id();
     let tgid = harness.threads[0];
-    let result = harness.controller.begin_execution(
+    let result = super::run_control::begin_execution(
+        &mut harness.controller,
         process_id(tgid),
         stop,
         ResumeScope::Process(process_id(tgid)),
@@ -1908,7 +1910,7 @@ fn detaching_disarms_every_thread_first_and_never_redelivers_a_watch_trap() {
     harness.start_continue();
 
     let (reply, result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
+    super::lifecycle::begin_shutdown(&mut harness.controller, Some(reply));
     let [first, second] = harness.threads[..] else {
         unreachable!("two threads");
     };
@@ -1923,21 +1925,15 @@ fn detaching_disarms_every_thread_first_and_never_redelivers_a_watch_trap() {
     harness
         .trace()
         .set_siginfo(first, TRAP_HARDWARE_BREAKPOINT, None);
-    assert!(
-        harness
-            .controller
-            .handle_detach_wait(WaitEvent::Stopped(first, Signal::SIGTRAP))
-    );
+    assert!(super::lifecycle::handle_detach_wait(
+        &mut harness.controller,
+        WaitEvent::Stopped(first, Signal::SIGTRAP)
+    ));
     harness.trace().take_actions();
-    assert!(
-        !harness
-            .controller
-            .handle_detach_wait(WaitEvent::PtraceEvent(
-                second,
-                Signal::SIGTRAP,
-                libc::PTRACE_EVENT_STOP
-            ))
-    );
+    assert!(!super::lifecycle::handle_detach_wait(
+        &mut harness.controller,
+        WaitEvent::PtraceEvent(second, Signal::SIGTRAP, libc::PTRACE_EVENT_STOP)
+    ));
     result
         .blocking_recv()
         .expect("shutdown reply")
@@ -1988,7 +1984,7 @@ fn ending_a_session_lets_through_a_waiter_blocked_on_a_full_queue() {
     let (ended, end) = std::sync::mpsc::channel();
     thread::spawn(move || {
         let (reply, result) = tokio::sync::oneshot::channel();
-        harness.controller.begin_shutdown(Some(reply));
+        super::lifecycle::begin_shutdown(&mut harness.controller, Some(reply));
         let result = result.blocking_recv().expect("shutdown reply");
         let _ = ended.send((result, harness));
     });
@@ -2020,7 +2016,7 @@ fn detaching_a_process_killed_from_outside_succeeds() {
     while harness.events.try_recv().is_ok() {}
 
     let (reply, result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
+    super::lifecycle::begin_shutdown(&mut harness.controller, Some(reply));
     let result = result.blocking_recv().expect("shutdown reply");
     assert!(result.is_ok(), "{result:?}");
     assert!(harness.controller.session.inferior().is_none());
@@ -2198,10 +2194,8 @@ fn shutting_down_publishes_the_exit_of_a_thread_too_far_gone_to_interrupt() {
     while harness.events.try_recv().is_ok() {}
 
     let (reply, _result) = tokio::sync::oneshot::channel();
-    harness.controller.begin_shutdown(Some(reply));
-    harness
-        .controller
-        .handle_detach_wait(WaitEvent::Exited(sibling, 3));
+    super::lifecycle::begin_shutdown(&mut harness.controller, Some(reply));
+    super::lifecycle::handle_detach_wait(&mut harness.controller, WaitEvent::Exited(sibling, 3));
     let published = std::iter::from_fn(|| harness.events.try_recv().ok()).collect::<Vec<_>>();
     assert!(
         published.iter().any(|event| matches!(
@@ -2434,13 +2428,12 @@ fn a_fork_whose_parent_is_killed_before_its_event_still_cleans_the_child() {
     let parent = harness.threads[0];
     let child = Pid::from_raw(6000);
 
-    harness
-        .controller
-        .remove_breakpoint_owner(
-            VirtualAddress::new(HIT_SITE),
-            BreakpointOwner::User(BreakpointId::new(1)),
-        )
-        .expect("removed");
+    super::breakpoints::remove_breakpoint_owner(
+        &mut harness.controller,
+        VirtualAddress::new(HIT_SITE),
+        BreakpointOwner::User(BreakpointId::new(1)),
+    )
+    .expect("removed");
     harness.start_continue();
     harness.trace().take_actions();
     harness.trace().sigkill(parent);
@@ -2505,7 +2498,7 @@ fn a_panic_releases_an_attached_process_as_a_detach_would() {
         )));
     harness.trace().take_actions();
 
-    harness.controller.release_after_panic();
+    super::panic_release::release_after_panic(&mut harness.controller);
 
     let actions = harness.trace().take_actions();
 
@@ -2532,7 +2525,7 @@ fn a_vanished_attached_process_leaves_its_killed_child_to_be_reaped() {
     inferior.tracked.insert(child, Tracked::Killed);
     inferior.threads.clear();
     harness.controller.shutdown = Some(Shutdown::default());
-    harness.controller.detach_when_stopped().expect("detach");
+    super::lifecycle::detach_when_stopped(&mut harness.controller).expect("detach");
     assert!(harness.controller.session.inferior().is_none());
     assert_eq!(
         harness
@@ -2580,9 +2573,7 @@ fn unreadable_signal_queue_stops_attach_draining_before_resuming_any_thread() {
         .insert(harness.threads[0]);
     harness.controller.ptrace.queue_error = Some(harness.threads[1]);
     harness.trace().take_actions();
-    let error = harness
-        .controller
-        .drain_queued_traps()
+    let error = super::lifecycle::drain_queued_traps(&mut harness.controller)
         .expect_err("queue evidence is required");
     assert!(error.to_string().contains("malformed signal masks"));
     assert!(
@@ -2604,16 +2595,15 @@ fn continuing_tolerates_threads_killed_by_a_siblings_exit() {
         .borrow_mut()
         .extend([second, third]);
     let stop = harness.stop_id();
-    harness
-        .controller
-        .begin_execution(
-            process_id(first),
-            stop,
-            ResumeScope::Process(process_id(first)),
-            ActiveKind::Continue,
-            ExceptionDisposition::Pass,
-        )
-        .expect("the continue succeeds");
+    super::run_control::begin_execution(
+        &mut harness.controller,
+        process_id(first),
+        stop,
+        ResumeScope::Process(process_id(first)),
+        ActiveKind::Continue,
+        ExceptionDisposition::Pass,
+    )
+    .expect("the continue succeeds");
     assert_eq!(harness.thread(first).state, NativeThreadState::Running);
 
     for pid in [second, third] {
@@ -2698,10 +2688,7 @@ fn a_requested_stop_that_sigkill_ended_since_is_superseded() {
 
     harness.attached();
     harness.start_continue();
-    harness
-        .controller
-        .begin_pause(process_id(first))
-        .expect("pause");
+    super::run_control::begin_pause(&mut harness.controller, process_id(first)).expect("pause");
 
     harness.trace().set_siginfo(second, EXIT_EVENT, None);
     harness
@@ -2733,9 +2720,7 @@ fn a_pause_ends_once_a_thread_reaped_before_its_request_is_retired() {
     harness.start_continue();
 
     harness.trace().vanished.borrow_mut().insert(second);
-    harness
-        .controller
-        .begin_pause(process_id(first))
+    super::run_control::begin_pause(&mut harness.controller, process_id(first))
         .expect("a reaped thread does not fail the pause");
     harness.trace().vanished.borrow_mut().clear();
     harness
@@ -2824,7 +2809,7 @@ fn repairs_after_the_debuggers_own_kill_are_left_undone() {
     inferior.thread_mut(running).expect("thread").trap = AtTrap::MustStepOver { at: site };
 
     let (reply, mut killed) = tokio::sync::oneshot::channel();
-    harness.controller.kill(reply);
+    super::lifecycle::kill(&mut harness.controller, reply);
 
     for pid in [leader, repairing, running] {
         harness.trace().sigkill(pid);
@@ -2911,7 +2896,8 @@ impl WatchHarness {
         let inferior = self.controller.session.inferior().expect("inferior");
         let process = process_id(inferior.tgid);
         let stop = inferior.run.stop().expect("public stop").id;
-        self.controller.begin_execution(
+        super::run_control::begin_execution(
+            &mut self.controller,
             process,
             stop,
             ResumeScope::Process(process),
@@ -3037,10 +3023,7 @@ fn a_breakpoint_replaced_where_a_paused_repair_stands_is_stepped_over() {
     let mut harness = hit_harness(1, "==2");
     let pid = harness.threads[0];
     harness.hit(pid).expect("declined hit");
-    harness
-        .controller
-        .begin_pause(process_id(pid))
-        .expect("pause");
+    super::run_control::begin_pause(&mut harness.controller, process_id(pid)).expect("pause");
 
     harness.settle_requested_stops();
     assert_eq!(harness.public_reason(), Some(StopReason::Pause));
@@ -3575,10 +3558,13 @@ fn a_runtimes_writes_are_made_only_to_the_memory_it_read() {
     harness.add_breakpoint(0x40);
     harness.trace().take_actions();
 
-    let refused = harness.controller.write_for_runtime(&[
-        write(0x6000, &[1, 2], &[0xaa, 0xbb]),
-        write(0x6008, &[0x99], &[0xcc]),
-    ]);
+    let refused = super::writes::write_for_runtime(
+        &mut harness.controller,
+        &[
+            write(0x6000, &[1, 2], &[0xaa, 0xbb]),
+            write(0x6008, &[0x99], &[0xcc]),
+        ],
+    );
     assert!(
         refused
             .as_ref()
@@ -3594,13 +3580,14 @@ fn a_runtimes_writes_are_made_only_to_the_memory_it_read() {
         "nothing is written"
     );
 
-    harness
-        .controller
-        .write_for_runtime(&[
+    super::writes::write_for_runtime(
+        &mut harness.controller,
+        &[
             write(0x6000, &[1, 2], &[0xaa, 0xbb]),
             write(0x6009, &[0x12], &[0xcc]),
-        ])
-        .expect("the writes are made");
+        ],
+    )
+    .expect("the writes are made");
     let actions = harness.trace().take_actions();
 
     for expected in [
@@ -3611,10 +3598,11 @@ fn a_runtimes_writes_are_made_only_to_the_memory_it_read() {
     }
 
     let original = harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)].original_byte;
-    harness
-        .controller
-        .write_for_runtime(&[write(0x40, &[original], &[0x55])])
-        .expect("the hidden byte is written");
+    super::writes::write_for_runtime(
+        &mut harness.controller,
+        &[write(0x40, &[original], &[0x55])],
+    )
+    .expect("the hidden byte is written");
     assert_eq!(
         harness.inferior().traps.breakpoints[&VirtualAddress::new(0x40)].original_byte,
         0x55
@@ -3622,9 +3610,7 @@ fn a_runtimes_writes_are_made_only_to_the_memory_it_read() {
 
     harness.start_continue();
     assert!(
-        harness
-            .controller
-            .write_for_runtime(&[write(0x6000, &[0xaa], &[1])])
+        super::writes::write_for_runtime(&mut harness.controller, &[write(0x6000, &[0xaa], &[1])])
             .is_err()
     );
 }
@@ -4172,9 +4158,7 @@ fn a_pause_waits_only_for_threads_that_will_report() {
             harness.trace().killed.borrow_mut().insert(leader);
         }
 
-        harness
-            .controller
-            .begin_pause(process_id(leader))
+        super::run_control::begin_pause(&mut harness.controller, process_id(leader))
             .expect("the pause is accepted");
         let presenting = match worker_state {
             Stopped => worker,
@@ -4272,12 +4256,15 @@ impl WatchHarness {
             policy: crate::FollowPolicy::default(),
             launched: None,
         }));
-        self.controller.join_group(super::follow::Membership {
-            following: Arc::clone(&following),
-            root: true,
-            parent: None,
-            settings_taken: 0,
-        });
+        super::follow::join_group(
+            &mut self.controller,
+            super::follow::Membership {
+                following: Arc::clone(&following),
+                root: true,
+                parent: None,
+                settings_taken: 0,
+            },
+        );
         self.trace().clone.replace(Some((child, child)));
         following
     }

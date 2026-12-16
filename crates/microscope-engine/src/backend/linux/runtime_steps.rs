@@ -16,459 +16,448 @@ use super::frames::FrameScope;
 use super::native::{InspectionOps, LinuxTraceOps};
 use super::{ActiveKind, Controller, Inferior, StepOwner, debug_thread_id};
 
-impl<P: InspectionOps> Controller<P> {
-    pub(super) fn interpreted_frame(
-        &self,
-        stop_id: StopId,
-        pid: Pid,
-        frame: StackFrameId,
-    ) -> Option<(RuntimeId, VirtualAddress)> {
-        let inferior = self.session.inferior()?;
-        let root = crate::inspect::runtimes::stack_root(
-            &self.target_view(),
-            stop_id,
-            ExecutionContext::Thread(debug_thread_id(pid)),
-        )
-        .ok()?;
-        if !crate::inspect::interpreted::interprets_on(
-            &self.target_view(),
-            &self.process_view(inferior),
-            &root,
-        ) && !crate::inspect::runtimes::runtimes(
-            &self.target_view(),
-            &self.process_view(inferior),
-        )
+pub(super) fn interpreted_frame<P: InspectionOps>(
+    ctrl: &Controller<P>,
+    stop_id: StopId,
+    pid: Pid,
+    frame: StackFrameId,
+) -> Option<(RuntimeId, VirtualAddress)> {
+    let inferior = ctrl.session.inferior()?;
+    let root = crate::inspect::runtimes::stack_root(
+        &ctrl.target_view(),
+        stop_id,
+        ExecutionContext::Thread(debug_thread_id(pid)),
+    )
+    .ok()?;
+    if !crate::inspect::interpreted::interprets_on(
+        &ctrl.target_view(),
+        &ctrl.process_view(inferior),
+        &root,
+    ) && !crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
         .iter()
         .any(|runtime| runtime.model.owns_generated_code())
-        {
-            return None;
-        }
-
-        match crate::inspect::frames::resolve_frame(
-            &self.target_view(),
-            &self.process_view(inferior),
-            &root,
-            frame,
-        )
-        .ok()?
-        .scope
-        {
-            FrameScope::Interpreted { runtime, frame } => Some((runtime, frame.address)),
-            _ => None,
-        }
+    {
+        return None;
     }
 
-    pub(super) fn runtime_step_origin(
-        &self,
-        stop_id: StopId,
-        pid: Pid,
-        frame: StackFrameId,
-        kind: StepKind,
-    ) -> Option<(RuntimeId, Option<VirtualAddress>)> {
-        self.interpreted_frame(stop_id, pid, frame)
-            .map(|(runtime, frame)| (runtime, Some(frame)))
-            .or_else(|| {
-                self.javascript_step_from_native(stop_id, pid, frame, kind)
-                    .map(|runtime| (runtime, None))
-            })
+    match crate::inspect::frames::resolve_frame(
+        &ctrl.target_view(),
+        &ctrl.process_view(inferior),
+        &root,
+        frame,
+    )
+    .ok()?
+    .scope
+    {
+        FrameScope::Interpreted { runtime, frame } => Some((runtime, frame.address)),
+        _ => None,
     }
 }
+pub(super) fn runtime_step_origin<P: InspectionOps>(
+    ctrl: &Controller<P>,
+    stop_id: StopId,
+    pid: Pid,
+    frame: StackFrameId,
+    kind: StepKind,
+) -> Option<(RuntimeId, Option<VirtualAddress>)> {
+    interpreted_frame(ctrl, stop_id, pid, frame)
+        .map(|(runtime, frame)| (runtime, Some(frame)))
+        .or_else(|| {
+            super::inspector::steps::javascript_step_from_native(ctrl, stop_id, pid, frame, kind)
+                .map(|runtime| (runtime, None))
+        })
+}
 
-impl<P: LinuxTraceOps> Controller<P> {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "a step names its stop, thread, runtime, frame, kind, scope, and exception disposition"
-    )]
-    pub(super) fn begin_runtime_step(
-        &mut self,
-        process_id: ProcessId,
-        stop_id: StopId,
-        pid: Pid,
-        (runtime, frame): (RuntimeId, Option<VirtualAddress>),
-        kind: StepKind,
-        scope: ResumeScope,
-        exception: ExceptionDisposition,
-    ) -> Result<ExecutionId> {
-        let agent = self.session.inferior().is_some_and(|inferior| {
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .any(|bound| bound.id == runtime && bound.model.agent().is_some())
-        });
-        if agent && !self.at_agent_hook(pid, runtime) {
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a step names its stop, thread, runtime, frame, kind, scope, and exception disposition"
+)]
+pub(super) fn begin_runtime_step<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    process_id: ProcessId,
+    stop_id: StopId,
+    pid: Pid,
+    (runtime, frame): (RuntimeId, Option<VirtualAddress>),
+    kind: StepKind,
+    scope: ResumeScope,
+    exception: ExceptionDisposition,
+) -> Result<ExecutionId> {
+    let agent = ctrl.session.inferior().is_some_and(|inferior| {
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .any(|bound| bound.id == runtime && bound.model.agent().is_some())
+    });
+    if agent && !super::language_exceptions::at_agent_hook(ctrl, pid, runtime) {
+        return Err(Error::FrameStepUnsupported(
+            "the runtime steps from where its agent stopped the thread, as at a breakpoint it reported or a step's end".into(),
+        ));
+    }
+
+    super::managed::with_arming_notification(ctrl, runtime, |controller| {
+        let inferior = controller.session.inferior_mut().ok_or(Error::NotRunning)?;
+        let number = inferior.steps.next_runtime_step;
+        inferior.steps.next_runtime_step = number.saturating_add(1);
+        let step = RuntimeStep {
+            number,
+            kind,
+            thread: debug_thread_id(pid),
+            frame,
+            returning: false,
+        };
+        inferior.steps.runtime_step = Some((runtime, step));
+
+        if let Err(reason) = super::managed::arm_runtime(controller, runtime)
+            && !super::runtime_agents::agent_step_sent(controller, runtime)
+        {
+            disarm_runtime_step(controller, runtime);
             return Err(Error::FrameStepUnsupported(
-                "the runtime steps from where its agent stopped the thread, as at a breakpoint it reported or a step's end".into(),
+                format!("the runtime cannot step: {reason}").into(),
             ));
         }
 
-        self.with_arming_notification(runtime, |controller| {
-            let inferior = controller.session.inferior_mut().ok_or(Error::NotRunning)?;
-            let number = inferior.steps.next_runtime_step;
-            inferior.steps.next_runtime_step = number.saturating_add(1);
-            let step = RuntimeStep {
-                number,
-                kind,
-                thread: debug_thread_id(pid),
-                frame,
-                returning: false,
-            };
-            inferior.steps.runtime_step = Some((runtime, step));
-
-            if let Err(reason) = controller.arm_runtime(runtime)
-                && !controller.agent_step_sent(runtime)
-            {
-                controller.disarm_runtime_step(runtime);
-                return Err(Error::FrameStepUnsupported(
-                    format!("the runtime cannot step: {reason}").into(),
-                ));
-            }
-
-            let owner = StepOwner {
-                thread: pid,
-                task: controller.step_task(pid),
-            };
-            let begun = controller.begin_execution(
-                process_id,
-                stop_id,
-                scope,
-                ActiveKind::RuntimeStep {
-                    owner,
-                    kind,
-                    runtime,
-                    number,
-                },
-                exception,
-            );
-
-            if begun.is_err() {
-                controller.disarm_runtime_step(runtime);
-            }
-
-            begun
-        })
-    }
-
-    pub(super) fn runtime_step_end(
-        &self,
-        pid: Pid,
-        runtime: RuntimeId,
-        number: u64,
-        incomplete: Option<Arc<str>>,
-    ) -> Option<StopReason> {
-        let active = self.session.inferior()?.run.execution()?;
-        match active.kind {
+        let owner = StepOwner {
+            thread: pid,
+            task: super::stepping::step_task(controller, pid),
+        };
+        let begun = super::run_control::begin_execution(
+            controller,
+            process_id,
+            stop_id,
+            scope,
             ActiveKind::RuntimeStep {
                 owner,
                 kind,
-                runtime: stepping,
-                number: step,
-            } if stepping == runtime && step == number && self.runs_step(owner, pid) => {
-                Some(incomplete.map_or(StopReason::Step { kind }, |description| {
-                    StopReason::StepIncomplete { kind, description }
-                }))
-            }
-            _ => None,
-        }
-    }
+                runtime,
+                number,
+            },
+            exception,
+        );
 
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(unused_variables, reason = "only recorded")
-    )]
-    pub(super) fn step_into_native(
-        &mut self,
-        pid: Pid,
-        runtime: RuntimeId,
-        number: u64,
-        target: VirtualAddress,
-    ) -> bool {
-        let Some(inferior) = self.session.inferior() else {
-            return false;
-        };
-        let Some(active) = inferior.run.execution() else {
-            return false;
-        };
-        let ActiveKind::RuntimeStep {
+        if begun.is_err() {
+            disarm_runtime_step(controller, runtime);
+        }
+
+        begun
+    })
+}
+pub(super) fn runtime_step_end<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    runtime: RuntimeId,
+    number: u64,
+    incomplete: Option<Arc<str>>,
+) -> Option<StopReason> {
+    let active = ctrl.session.inferior()?.run.execution()?;
+    match active.kind {
+        ActiveKind::RuntimeStep {
             owner,
-            kind: StepKind::IntoSource,
+            kind,
             runtime: stepping,
             number: step,
-        } = active.kind
-        else {
-            return false;
-        };
-        if stepping != runtime || step != number || !self.runs_step(owner, pid) {
-            return false;
+        } if stepping == runtime && step == number && ctrl.runs_step(owner, pid) => {
+            Some(incomplete.map_or(StopReason::Step { kind }, |description| {
+                StopReason::StepIncomplete { kind, description }
+            }))
         }
-
-        let execution = active.id;
-        let Some(destination) = self.native_step_destination(inferior, runtime, target) else {
-            record!("the step into {target} leaves it to the runtime");
-            return false;
-        };
-
-        let Some(inferior) = self.session.inferior_mut() else {
-            return false;
-        };
-
-        match install_plan_breakpoint(&self.ptrace, inferior, destination, execution) {
-            Ok(()) => true,
-            Err(error) => {
-                record!("the step into {target} cannot trap at {destination}: {error}");
-                false
-            }
-        }
+        _ => None,
+    }
+}
+#[cfg_attr(
+    not(debug_assertions),
+    expect(unused_variables, reason = "only recorded")
+)]
+pub(super) fn step_into_native<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    runtime: RuntimeId,
+    number: u64,
+    target: VirtualAddress,
+) -> bool {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return false;
+    };
+    let Some(active) = inferior.run.execution() else {
+        return false;
+    };
+    let ActiveKind::RuntimeStep {
+        owner,
+        kind: StepKind::IntoSource,
+        runtime: stepping,
+        number: step,
+    } = active.kind
+    else {
+        return false;
+    };
+    if stepping != runtime || step != number || !ctrl.runs_step(owner, pid) {
+        return false;
     }
 
-    fn native_step_destination(
-        &self,
-        inferior: &Inferior,
-        runtime: RuntimeId,
-        target: VirtualAddress,
-    ) -> Option<VirtualAddress> {
-        let own =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .find(|bound| bound.id == runtime)?
-                .module
-                .id;
+    let execution = active.id;
+    let Some(destination) = native_step_destination(ctrl, inferior, runtime, target) else {
+        record!("the step into {target} leaves it to the runtime");
+        return false;
+    };
 
-        let (module, image, address) = self.holding(inferior, target)?;
-        if module.id == own {
-            return None;
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return false;
+    };
+
+    match install_plan_breakpoint(&ctrl.ptrace, inferior, destination, execution) {
+        Ok(()) => true,
+        Err(error) => {
+            record!("the step into {target} cannot trap at {destination}: {error}");
+            false
         }
+    }
+}
+fn native_step_destination<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    inferior: &Inferior,
+    runtime: RuntimeId,
+    target: VirtualAddress,
+) -> Option<VirtualAddress> {
+    let own = crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+        .into_iter()
+        .find(|bound| bound.id == runtime)?
+        .module
+        .id;
 
-        let instance = image.locate(address).physical_instance?;
-        let entry = image.recommended_entries_for_instance(instance).next()?;
-        module.virtual_address(entry.address).ok()
+    let (module, image, address) = holding(ctrl, inferior, target)?;
+    if module.id == own {
+        return None;
     }
 
-    fn holding<'a>(
-        &'a self,
-        inferior: &'a Inferior,
-        address: VirtualAddress,
-    ) -> Option<(LoadedModule, &'a Arc<ModuleImage>, ImageAddress)> {
-        crate::inspect::runtimes::loaded_images(&self.target_view(), &self.process_view(inferior))
-            .find_map(|(module, image)| {
-                let held = module
-                    .image_address(address)
-                    .ok()
-                    .filter(|held| image.contains_address(*held))?;
-                Some((module, image, held))
+    let instance = image.locate(address).physical_instance?;
+    let entry = image.recommended_entries_for_instance(instance).next()?;
+    module.virtual_address(entry.address).ok()
+}
+fn holding<'a, P: LinuxTraceOps>(
+    ctrl: &'a Controller<P>,
+    inferior: &'a Inferior,
+    address: VirtualAddress,
+) -> Option<(LoadedModule, &'a Arc<ModuleImage>, ImageAddress)> {
+    crate::inspect::runtimes::loaded_images(&ctrl.target_view(), &ctrl.process_view(inferior))
+        .find_map(|(module, image)| {
+            let held = module
+                .image_address(address)
+                .ok()
+                .filter(|held| image.contains_address(*held))?;
+            Some((module, image, held))
+        })
+}
+pub(super) fn source_step_returned_to_runtime<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    kind: StepKind,
+) -> Result<bool> {
+    if !matches!(kind, StepKind::OverSource | StepKind::Out) {
+        return Ok(false);
+    }
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+    let Some(activation) = inferior
+        .run
+        .execution()
+        .and_then(|active| match &active.kind {
+            ActiveKind::Step { start, .. } if !start.running_on => start.activation,
+            _ => None,
+        })
+    else {
+        return Ok(false);
+    };
+
+    let registers = ctrl.ptrace.registers(pid)?;
+    if !activation.has_returned(crate::inspect::frames::stack_position(
+        &ctrl.target_view(),
+        pid,
+        &registers,
+    )) {
+        return Ok(false);
+    }
+
+    let Some((module, _, _)) = holding(ctrl, inferior, registers.program_counter()) else {
+        return Ok(false);
+    };
+
+    Ok(
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .iter()
+            .any(|bound| bound.module.id == module.id && bound.model.agent().is_some()),
+    )
+}
+pub(super) fn returned_into_unlined_code<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+) -> Result<bool> {
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+    let Some(activation) = inferior
+        .run
+        .execution()
+        .and_then(|active| match &active.kind {
+            ActiveKind::Step { start, .. } if !start.running_on => start.activation,
+            _ => None,
+        })
+    else {
+        return Ok(false);
+    };
+    let registers = ctrl.ptrace.registers(pid)?;
+    if !activation.has_returned(crate::inspect::frames::stack_position(
+        &ctrl.target_view(),
+        pid,
+        &registers,
+    )) {
+        return Ok(false);
+    }
+    let Some((module, _, _)) = holding(ctrl, inferior, registers.program_counter()) else {
+        return Ok(false);
+    };
+    Ok(
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .iter()
+            .any(|bound| bound.module.id == module.id),
+    )
+}
+#[cfg_attr(
+    not(debug_assertions),
+    expect(unused_variables, reason = "only recorded")
+)]
+pub(super) fn return_to_runtime<P: LinuxTraceOps>(ctrl: &mut Controller<P>, pid: Pid) {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return;
+    };
+    let visible = inferior
+        .run
+        .barrier()
+        .is_some_and(|barrier| barrier.reason().is_some())
+        || inferior
+            .threads
+            .values()
+            .any(|thread| thread.reason.is_some());
+    let Some((owner, requested)) = inferior
+        .run
+        .execution()
+        .and_then(|active| match &active.kind {
+            ActiveKind::Step {
+                owner, requested, ..
+            } if !visible && ctrl.runs_step(*owner, pid) => Some((*owner, *requested)),
+            _ => None,
+        })
+    else {
+        return;
+    };
+
+    let thread = debug_thread_id(pid);
+    let through =
+        super::inspector::addons::returns_through(ctrl, pid).map(|runtime| (runtime, None));
+    let Some((runtime, frame)) = through.or_else(|| {
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .filter(|bound| bound.model.agent().is_some())
+            .find_map(|bound| {
+                let stacks = crate::inspect::runtimes::with_runtime_stop(
+                    &ctrl.target_view(),
+                    &ctrl.process_view(inferior),
+                    &bound,
+                    pid,
+                    |stop| bound.model.interpreted(stop),
+                )?;
+                let on = stacks.value.threads.iter().find(|on| on.thread == thread)?;
+                let frame = stacks
+                    .value
+                    .frames_of(on)
+                    .iter()
+                    .find(|frame| frame.role == CodeRole::Ordinary)?
+                    .frame;
+                Some((bound.id, Some(frame)))
             })
-    }
+    }) else {
+        record!("thread {thread} returned into a runtime that runs none of its code");
+        return;
+    };
 
-    pub(super) fn source_step_returned_to_runtime(&self, pid: Pid, kind: StepKind) -> Result<bool> {
-        if !matches!(kind, StepKind::OverSource | StepKind::Out) {
-            return Ok(false);
-        }
-        let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(activation) = inferior
-            .run
-            .execution()
-            .and_then(|active| match &active.kind {
-                ActiveKind::Step { start, .. } if !start.running_on => start.activation,
-                _ => None,
-            })
-        else {
-            return Ok(false);
-        };
-
-        let registers = self.ptrace.registers(pid)?;
-        if !activation.has_returned(crate::inspect::frames::stack_position(
-            &self.target_view(),
-            pid,
-            &registers,
-        )) {
-            return Ok(false);
-        }
-
-        let Some((module, _, _)) = self.holding(inferior, registers.program_counter()) else {
-            return Ok(false);
-        };
-
-        Ok(
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .iter()
-                .any(|bound| bound.module.id == module.id && bound.model.agent().is_some()),
-        )
-    }
-
-    pub(super) fn returned_into_unlined_code(&self, pid: Pid) -> Result<bool> {
-        let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(activation) = inferior
-            .run
-            .execution()
-            .and_then(|active| match &active.kind {
-                ActiveKind::Step { start, .. } if !start.running_on => start.activation,
-                _ => None,
-            })
-        else {
-            return Ok(false);
-        };
-        let registers = self.ptrace.registers(pid)?;
-        if !activation.has_returned(crate::inspect::frames::stack_position(
-            &self.target_view(),
-            pid,
-            &registers,
-        )) {
-            return Ok(false);
-        }
-        let Some((module, _, _)) = self.holding(inferior, registers.program_counter()) else {
-            return Ok(false);
-        };
-        Ok(
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .iter()
-                .any(|bound| bound.module.id == module.id),
-        )
-    }
-
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(unused_variables, reason = "only recorded")
-    )]
-    pub(super) fn return_to_runtime(&mut self, pid: Pid) {
-        let Some(inferior) = self.session.inferior() else {
+    super::managed::with_arming_notification(ctrl, runtime, |controller| {
+        let Some(inferior) = controller.session.inferior_mut() else {
             return;
         };
-        let visible = inferior
-            .run
-            .barrier()
-            .is_some_and(|barrier| barrier.reason().is_some())
-            || inferior
-                .threads
-                .values()
-                .any(|thread| thread.reason.is_some());
-        let Some((owner, requested)) =
-            inferior
-                .run
-                .execution()
-                .and_then(|active| match &active.kind {
-                    ActiveKind::Step {
-                        owner, requested, ..
-                    } if !visible && self.runs_step(*owner, pid) => Some((*owner, *requested)),
-                    _ => None,
-                })
-        else {
-            return;
-        };
+        let number = inferior.steps.next_runtime_step;
+        inferior.steps.next_runtime_step = number.saturating_add(1);
+        inferior.steps.runtime_step = Some((
+            runtime,
+            RuntimeStep {
+                number,
+                kind: requested,
+                thread,
+                frame,
+                returning: true,
+            },
+        ));
 
-        let thread = debug_thread_id(pid);
-        let through = self.returns_through(pid).map(|runtime| (runtime, None));
-        let Some((runtime, frame)) = through.or_else(|| {
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .filter(|bound| bound.model.agent().is_some())
-                .find_map(|bound| {
-                    let stacks = crate::inspect::runtimes::with_runtime_stop(
-                        &self.target_view(),
-                        &self.process_view(inferior),
-                        &bound,
-                        pid,
-                        |stop| bound.model.interpreted(stop),
-                    )?;
-                    let on = stacks.value.threads.iter().find(|on| on.thread == thread)?;
-                    let frame = stacks
-                        .value
-                        .frames_of(on)
-                        .iter()
-                        .find(|frame| frame.role == CodeRole::Ordinary)?
-                        .frame;
-                    Some((bound.id, Some(frame)))
-                })
-        }) else {
-            record!("thread {thread} returned into a runtime that runs none of its code");
+        if let Err(reason) = super::managed::arm_runtime(controller, runtime)
+            && !super::runtime_agents::agent_step_sent(controller, runtime)
+        {
+            record!("the runtime cannot step back: {reason}");
+            disarm_runtime_step(controller, runtime);
             return;
-        };
+        }
 
-        self.with_arming_notification(runtime, |controller| {
-            let Some(inferior) = controller.session.inferior_mut() else {
-                return;
-            };
-            let number = inferior.steps.next_runtime_step;
-            inferior.steps.next_runtime_step = number.saturating_add(1);
-            inferior.steps.runtime_step = Some((
+        if let Some(active) = controller
+            .session
+            .inferior_mut()
+            .and_then(|inferior| inferior.run.execution_mut())
+        {
+            active.kind = ActiveKind::RuntimeStep {
+                owner,
+                kind: requested,
                 runtime,
-                RuntimeStep {
-                    number,
-                    kind: requested,
-                    thread,
-                    frame,
-                    returning: true,
-                },
-            ));
-
-            if let Err(reason) = controller.arm_runtime(runtime)
-                && !controller.agent_step_sent(runtime)
-            {
-                record!("the runtime cannot step back: {reason}");
-                controller.disarm_runtime_step(runtime);
-                return;
-            }
-
-            if let Some(active) = controller
-                .session
-                .inferior_mut()
-                .and_then(|inferior| inferior.run.execution_mut())
-            {
-                active.kind = ActiveKind::RuntimeStep {
-                    owner,
-                    kind: requested,
-                    runtime,
-                    number,
-                };
-            }
+                number,
+            };
+        }
+    });
+}
+pub(super) fn runtime_step_arrival<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    address: VirtualAddress,
+) -> Option<StepKind> {
+    let inferior = ctrl.session.inferior()?;
+    let active = inferior.run.execution()?;
+    let ActiveKind::RuntimeStep { owner, kind, .. } = active.kind else {
+        return None;
+    };
+    let planned = inferior
+        .traps
+        .breakpoints
+        .get(&address)
+        .is_some_and(|site| {
+            site.owners
+                .contains(&super::BreakpointOwner::Plan(active.id))
+        });
+    (planned && ctrl.runs_step(owner, pid)).then_some(kind)
+}
+pub(super) fn end_runtime_step<P: LinuxTraceOps>(ctrl: &mut Controller<P>) {
+    let runtime = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.run.execution())
+        .and_then(|active| match active.kind {
+            ActiveKind::RuntimeStep { runtime, .. } => Some(runtime),
+            _ => None,
+        });
+    if let Some(runtime) = runtime {
+        super::managed::with_arming_notification(ctrl, runtime, |controller| {
+            disarm_runtime_step(controller, runtime);
         });
     }
-
-    pub(super) fn runtime_step_arrival(
-        &self,
-        pid: Pid,
-        address: VirtualAddress,
-    ) -> Option<StepKind> {
-        let inferior = self.session.inferior()?;
-        let active = inferior.run.execution()?;
-        let ActiveKind::RuntimeStep { owner, kind, .. } = active.kind else {
-            return None;
-        };
-        let planned = inferior
-            .traps
-            .breakpoints
-            .get(&address)
-            .is_some_and(|site| {
-                site.owners
-                    .contains(&super::BreakpointOwner::Plan(active.id))
-            });
-        (planned && self.runs_step(owner, pid)).then_some(kind)
+}
+#[cfg_attr(
+    not(debug_assertions),
+    expect(unused_variables, reason = "only recorded")
+)]
+fn disarm_runtime_step<P: LinuxTraceOps>(ctrl: &mut Controller<P>, runtime: RuntimeId) {
+    if let Some(inferior) = ctrl.session.inferior_mut() {
+        inferior.steps.runtime_step = None;
     }
 
-    pub(super) fn end_runtime_step(&mut self) {
-        let runtime = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.run.execution())
-            .and_then(|active| match active.kind {
-                ActiveKind::RuntimeStep { runtime, .. } => Some(runtime),
-                _ => None,
-            });
-        if let Some(runtime) = runtime {
-            self.with_arming_notification(runtime, |controller| {
-                controller.disarm_runtime_step(runtime);
-            });
-        }
-    }
-
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(unused_variables, reason = "only recorded")
-    )]
-    fn disarm_runtime_step(&mut self, runtime: RuntimeId) {
-        if let Some(inferior) = self.session.inferior_mut() {
-            inferior.steps.runtime_step = None;
-        }
-
-        if let Err(reason) = self.arm_runtime(runtime) {
-            record!("runtime {runtime} keeps its step: {reason}");
-        }
+    if let Err(reason) = super::managed::arm_runtime(ctrl, runtime) {
+        record!("runtime {runtime} keeps its step: {reason}");
     }
 }

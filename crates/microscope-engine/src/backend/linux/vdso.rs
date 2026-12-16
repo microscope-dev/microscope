@@ -168,65 +168,65 @@ pub(super) fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
     mapping
 }
 
-impl<P: InspectionOps> Controller<P> {
-    fn registered_vdso(&self, start: u64) -> Option<LoadBias> {
-        self.modules.loaded.values().find_map(|module| {
-            let placed = module.image.path().as_os_str() == VDSO_NAME
-                && module
-                    .loaded
-                    .load_bias
-                    .load(module.image.address_range().start)
-                    == Some(VirtualAddress::new(start));
-            placed.then_some(module.loaded.load_bias)
-        })
+fn registered_vdso<P: InspectionOps>(ctrl: &Controller<P>, start: u64) -> Option<LoadBias> {
+    ctrl.modules.loaded.values().find_map(|module| {
+        let placed = module.image.path().as_os_str() == VDSO_NAME
+            && module
+                .loaded
+                .load_bias
+                .load(module.image.address_range().start)
+                == Some(VirtualAddress::new(start));
+        placed.then_some(module.loaded.load_bias)
+    })
+}
+pub(super) fn observe_vdso<P: InspectionOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    mapping: Option<&Range<u64>>,
+) -> Option<(ObservedModule, Option<Vec<u8>>)> {
+    let mapping = mapping?;
+    let module = |load_bias| (PathBuf::from(VDSO_NAME), load_bias);
+
+    if let Some(load_bias) = registered_vdso(ctrl, mapping.start) {
+        return Some((module(load_bias), None));
     }
 
-    pub(super) fn observe_vdso(
-        &self,
-        pid: Pid,
-        mapping: Option<&Range<u64>>,
-    ) -> Option<(ObservedModule, Option<Vec<u8>>)> {
-        let mapping = mapping?;
-        let module = |load_bias| (PathBuf::from(VDSO_NAME), load_bias);
+    let read = read_vdso(ctrl, pid, mapping);
 
-        if let Some(load_bias) = self.registered_vdso(mapping.start) {
-            return Some((module(load_bias), None));
-        }
-
-        let read = self.read_vdso(pid, mapping);
-
-        #[cfg(debug_assertions)]
-        if let Err(error) = &read {
-            record!("the vDSO at {:#x} is unusable: {error}", mapping.start);
-        }
-
-        read.ok()
-            .map(|image| (module(image.load_bias), Some(image.data)))
+    #[cfg(debug_assertions)]
+    if let Err(error) = &read {
+        record!("the vDSO at {:#x} is unusable: {error}", mapping.start);
     }
 
-    fn read_vdso(&self, pid: Pid, mapping: &Range<u64>) -> Result<MemoryImage, MemoryImageError> {
-        let Some(inferior) = self.session.inferior() else {
-            return Err(MemoryImageError::Unreadable(mapping.start));
-        };
+    read.ok()
+        .map(|image| (module(image.load_bias), Some(image.data)))
+}
+fn read_vdso<P: InspectionOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    mapping: &Range<u64>,
+) -> Result<MemoryImage, MemoryImageError> {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return Err(MemoryImageError::Unreadable(mapping.start));
+    };
 
-        read_memory_image(
-            mapping.start,
-            mapping.end,
-            |address, buffer| match read_logical_memory(
-                &self.ptrace,
-                pid,
-                &inferior.traps.breakpoints,
-                VirtualAddress::new(address),
-                buffer.len(),
-            ) {
-                Ok(read) if read.completion == MemoryReadCompletion::Complete => {
-                    buffer.copy_from_slice(&read.bytes);
-                    true
-                }
-                _ => false,
-            },
-        )
-    }
+    read_memory_image(
+        mapping.start,
+        mapping.end,
+        |address, buffer| match read_logical_memory(
+            &ctrl.ptrace,
+            pid,
+            &inferior.traps.breakpoints,
+            VirtualAddress::new(address),
+            buffer.len(),
+        ) {
+            Ok(read) if read.completion == MemoryReadCompletion::Complete => {
+                buffer.copy_from_slice(&read.bytes);
+                true
+            }
+            _ => false,
+        },
+    )
 }
 
 #[cfg(test)]

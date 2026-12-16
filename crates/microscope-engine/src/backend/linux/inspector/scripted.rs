@@ -260,9 +260,7 @@ impl Scripted {
             target: "0f2b5c1e-uuid".into(),
             address: self.inspector.address,
         };
-        self.harness
-            .controller
-            .open_connection(self.runtime, server);
+        super::open_connection(&mut self.harness.controller, self.runtime, server);
     }
 
     fn record(&mut self) -> &mut super::Inspector {
@@ -593,10 +591,7 @@ fn an_interrupt_answered_by_a_breakpoint_stop_ends_with_it() {
     scripted.pump_event(cdp::PAUSED);
     let listing = scripted.sent();
     let process = super::super::process_id(scripted.main());
-    scripted
-        .harness
-        .controller
-        .begin_pause(process)
+    super::super::run_control::begin_pause(&mut scripted.harness.controller, process)
         .expect("the pause begins");
     assert_eq!(scripted.sent_names(), [cdp::PAUSE]);
 
@@ -613,11 +608,11 @@ fn an_interrupt_answered_by_a_breakpoint_stop_ends_with_it() {
 
     scripted.resume();
     scripted.actions();
-    scripted
-        .harness
-        .controller
-        .interrupt_expired(Instant::now() + Duration::from_secs(1))
-        .expect("the deadline is looked at");
+    super::interrupts::interrupt_expired(
+        &mut scripted.harness.controller,
+        Instant::now() + Duration::from_secs(1),
+    )
+    .expect("the deadline is looked at");
     assert_eq!(
         scripted.actions(),
         Vec::<String>::new(),
@@ -661,25 +656,19 @@ fn interrupt_unanswered(scripted: &mut Scripted) {
     scripted.actions();
     let before = Instant::now();
     let process = super::super::process_id(scripted.main());
-    scripted
-        .harness
-        .controller
-        .begin_pause(process)
+    super::super::run_control::begin_pause(&mut scripted.harness.controller, process)
         .expect("the pause begins");
     assert_eq!(scripted.sent_names(), [cdp::PAUSE]);
     assert_eq!(scripted.actions(), Vec::<String>::new());
 
-    scripted
-        .harness
-        .controller
-        .interrupt_expired(before)
+    super::interrupts::interrupt_expired(&mut scripted.harness.controller, before)
         .expect("too early to expire");
     assert_eq!(scripted.actions(), Vec::<String>::new(), "V8 has time yet");
-    scripted
-        .harness
-        .controller
-        .interrupt_expired(Instant::now() + Duration::from_secs(1))
-        .expect("the interrupt expires");
+    super::interrupts::interrupt_expired(
+        &mut scripted.harness.controller,
+        Instant::now() + Duration::from_secs(1),
+    )
+    .expect("the interrupt expires");
     let actions = scripted.actions();
     for pid in scripted.harness.threads.clone() {
         assert!(
@@ -703,16 +692,13 @@ fn an_interrupt_during_an_internal_stop_still_waits_for_v8() {
     let mut scripted = Scripted::connected(2);
     scripted.sent();
     scripted.harness.start_continue();
-    scripted
-        .harness
-        .controller
-        .queue_internal_edit(super::super::Edit::RefreshModules)
-        .expect("the internal stop begins");
+    super::super::internal_stops::queue_internal_edit(
+        &mut scripted.harness.controller,
+        super::super::Edit::RefreshModules,
+    )
+    .expect("the internal stop begins");
     let process = super::super::process_id(scripted.main());
-    scripted
-        .harness
-        .controller
-        .begin_pause(process)
+    super::super::run_control::begin_pause(&mut scripted.harness.controller, process)
         .expect("the interrupt begins");
     scripted.harness.settle_requested_stops();
     assert_eq!(
@@ -1066,7 +1052,8 @@ fn an_assignment_holds_v8_s_pause_until_its_own_stop_resumes() {
     );
 
     let runtime = scripted.runtime;
-    scripted.harness.controller.await_javascript_assignment(
+    super::assignments::await_javascript_assignment(
+        &mut scripted.harness.controller,
         runtime,
         Some(super::assignments::Assigning::scripted(
             1,
@@ -1089,21 +1076,19 @@ fn an_assignment_holds_v8_s_pause_until_its_own_stop_resumes() {
         .expect("inferior");
     let process = super::super::process_id(inferior.tgid);
     let stop = inferior.run.stop().expect("a stop").id;
-    scripted
-        .harness
-        .controller
-        .begin_execution(
-            process,
-            stop,
-            crate::protocol::ResumeScope::Process(process),
-            super::super::ActiveKind::RuntimeAssignment {
-                thread: main,
-                runtime,
-                number: 1,
-            },
-            crate::protocol::ExceptionDisposition::Pass,
-        )
-        .expect("the assignment runs");
+    super::super::run_control::begin_execution(
+        &mut scripted.harness.controller,
+        process,
+        stop,
+        crate::protocol::ResumeScope::Process(process),
+        super::super::ActiveKind::RuntimeAssignment {
+            thread: main,
+            runtime,
+            number: 1,
+        },
+        crate::protocol::ExceptionDisposition::Pass,
+    )
+    .expect("the assignment runs");
     let sent = scripted.sent();
     assert_eq!(
         sent.iter().map(Request::named).collect::<Vec<_>>(),
@@ -1161,7 +1146,7 @@ fn a_thread_exiting_in_the_cleanup_stop_of_a_shutdown_lets_it_detach() {
         .origin = super::super::InferiorOrigin::Attached;
 
     let (reply, mut result) = tokio::sync::oneshot::channel();
-    scripted.harness.controller.begin_shutdown(Some(reply));
+    super::super::lifecycle::begin_shutdown(&mut scripted.harness.controller, Some(reply));
     let release = scripted
         .sent()
         .into_iter()
@@ -1223,7 +1208,7 @@ fn a_borrowed_inspector_answers_the_close_of_its_session_before_the_detach() {
         .origin = super::super::InferiorOrigin::Attached;
 
     let (reply, mut result) = tokio::sync::oneshot::channel();
-    scripted.harness.controller.begin_shutdown(Some(reply));
+    super::super::lifecycle::begin_shutdown(&mut scripted.harness.controller, Some(reply));
     let release = scripted
         .sent()
         .into_iter()
@@ -1279,7 +1264,7 @@ fn a_detach_during_the_handshake_waits_for_the_connection_then_closes_it() {
         .origin = super::super::InferiorOrigin::Attached;
 
     let (reply, mut result) = tokio::sync::oneshot::channel();
-    scripted.harness.controller.begin_shutdown(Some(reply));
+    super::super::lifecycle::begin_shutdown(&mut scripted.harness.controller, Some(reply));
     let early = scripted.sent();
     assert!(
         early.is_empty(),
@@ -1373,19 +1358,17 @@ fn a_step_from_a_native_stop_holds_the_main_thread_until_its_pause_is_handed_on(
 
     let process = super::super::process_id(main);
     let stop = scripted.harness.stop_id();
-    scripted
-        .harness
-        .controller
-        .begin_runtime_step(
-            process,
-            stop,
-            main,
-            (scripted.runtime, None),
-            crate::StepKind::OverSource,
-            crate::protocol::ResumeScope::Process(process),
-            crate::protocol::ExceptionDisposition::Pass,
-        )
-        .expect("the step begins");
+    super::super::runtime_steps::begin_runtime_step(
+        &mut scripted.harness.controller,
+        process,
+        stop,
+        main,
+        (scripted.runtime, None),
+        crate::StepKind::OverSource,
+        crate::protocol::ResumeScope::Process(process),
+        crate::protocol::ExceptionDisposition::Pass,
+    )
+    .expect("the step begins");
     assert!(scripted.sent_names().contains(&cdp::PAUSE.to_owned()));
     let actions = scripted.actions();
     assert!(
@@ -1453,19 +1436,17 @@ fn begin_native_step(scripted: &mut Scripted) -> crate::VirtualAddress {
     };
     let process = super::super::process_id(main);
     let stop = scripted.harness.stop_id();
-    scripted
-        .harness
-        .controller
-        .begin_runtime_step(
-            process,
-            stop,
-            main,
-            (scripted.runtime, None),
-            crate::StepKind::OverSource,
-            crate::protocol::ResumeScope::Process(process),
-            crate::protocol::ExceptionDisposition::Pass,
-        )
-        .expect("the step begins");
+    super::super::runtime_steps::begin_runtime_step(
+        &mut scripted.harness.controller,
+        process,
+        stop,
+        main,
+        (scripted.runtime, None),
+        crate::StepKind::OverSource,
+        crate::protocol::ResumeScope::Process(process),
+        crate::protocol::ExceptionDisposition::Pass,
+    )
+    .expect("the step begins");
     entry
 }
 
@@ -1514,10 +1495,7 @@ fn a_gate_ending_keeps_the_repair_of_a_trap_it_shares() {
     inferior.thread_mut(io).expect("io").trap =
         super::super::trap::AtTrap::MustStepOver { at: entry };
     scripted.record().gate = None;
-    scripted
-        .harness
-        .controller
-        .sync_step_gates(true)
+    super::steps::sync_step_gates(&mut scripted.harness.controller, true)
         .expect("the gate's traps are removed");
     let inferior = scripted
         .harness
@@ -1544,10 +1522,7 @@ fn a_pause_still_listing_leaves_the_interrupt_its_deadline() {
     scripted.harness.start_continue();
     scripted.actions();
     let process = super::super::process_id(scripted.main());
-    scripted
-        .harness
-        .controller
-        .begin_pause(process)
+    super::super::run_control::begin_pause(&mut scripted.harness.controller, process)
         .expect("the pause begins");
     assert_eq!(scripted.sent_names(), [cdp::PAUSE]);
 
@@ -1559,11 +1534,11 @@ fn a_pause_still_listing_leaves_the_interrupt_its_deadline() {
     let listing = scripted.sent();
     assert_eq!(listing.len(), 1);
 
-    scripted
-        .harness
-        .controller
-        .interrupt_expired(Instant::now() + Duration::from_secs(1))
-        .expect("the interrupt expires");
+    super::interrupts::interrupt_expired(
+        &mut scripted.harness.controller,
+        Instant::now() + Duration::from_secs(1),
+    )
+    .expect("the interrupt expires");
     scripted.harness.settle_requested_stops();
     assert_eq!(
         scripted.stops(),

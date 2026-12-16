@@ -16,183 +16,182 @@ use super::{
     RawStopRecord, SignalMetadata, TRAP_HARDWARE_BREAKPOINT, TRAP_UNKNOWN,
 };
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn classify_stop(&self, pid: Pid, signal: Signal) -> ClassifiedStop {
-        let status = format!("Stopped({pid}, {signal})");
-        let siginfo = self.ptrace.signal_metadata(pid);
-        let thread = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.threads.get(&pid));
-        let stepping = thread.is_some_and(|thread| {
-            thread.trap.repairing().is_some()
-                || matches!(thread.expected, ExpectedStop::UserStep { .. })
+pub(super) fn classify_stop<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    signal: Signal,
+) -> ClassifiedStop {
+    let status = format!("Stopped({pid}, {signal})");
+    let siginfo = ctrl.ptrace.signal_metadata(pid);
+    let thread = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.threads.get(&pid));
+    let stepping = thread.is_some_and(|thread| {
+        thread.trap.repairing().is_some()
+            || matches!(thread.expected, ExpectedStop::UserStep { .. })
+    });
+    let starting = thread.is_some_and(|thread| matches!(thread.state, NativeThreadState::Starting));
+    let debugger_requested = signal == Signal::SIGSTOP
+        && thread.is_some_and(|thread| thread.debugger_stop_pending)
+        && siginfo.as_ref().is_ok_and(|metadata| {
+            metadata.code == libc::SI_TKILL && metadata.sender == Some(ctrl.ptrace.tracer_process())
         });
-        let starting =
-            thread.is_some_and(|thread| matches!(thread.state, NativeThreadState::Starting));
-        let debugger_requested = signal == Signal::SIGSTOP
-            && thread.is_some_and(|thread| thread.debugger_stop_pending)
-            && siginfo.as_ref().is_ok_and(|metadata| {
-                metadata.code == libc::SI_TKILL
-                    && metadata.sender == Some(self.ptrace.tracer_process())
-            });
-        let expected_trace = signal == Signal::SIGTRAP
-            && siginfo.as_ref().is_ok_and(is_single_step_trap)
-            && stepping;
-        let code = siginfo.as_ref().ok().map(|metadata| metadata.code);
-        let watch = if signal == Signal::SIGTRAP {
-            self.watch_status(pid, code)
-        } else {
-            WatchStatus::Absent
-        };
+    let expected_trace =
+        signal == Signal::SIGTRAP && siginfo.as_ref().is_ok_and(is_single_step_trap) && stepping;
+    let code = siginfo.as_ref().ok().map(|metadata| metadata.code);
+    let watch = if signal == Signal::SIGTRAP {
+        watch_status(ctrl, pid, code)
+    } else {
+        WatchStatus::Absent
+    };
 
-        let trap = signal == Signal::SIGTRAP && !expected_trace && code == Some(libc::SI_KERNEL);
-        let breakpoint = trap.then(|| self.normalize_breakpoint_pc(pid)).flatten();
-        let removed = trap && breakpoint.is_none() && self.rewind_removed_trap(pid);
-        let carried = trap
-            && breakpoint.is_none()
-            && !removed
-            && (self.rewind_carried_trap(pid) || self.rewind_copied_trap(pid));
-        let program_trap = (trap && breakpoint.is_none() && !removed && !carried)
-            .then(|| self.program_trap(pid))
-            .flatten();
+    let trap = signal == Signal::SIGTRAP && !expected_trace && code == Some(libc::SI_KERNEL);
+    let breakpoint = trap.then(|| normalize_breakpoint_pc(ctrl, pid)).flatten();
+    let removed = trap && breakpoint.is_none() && rewind_removed_trap(ctrl, pid);
+    let carried = trap
+        && breakpoint.is_none()
+        && !removed
+        && (rewind_carried_trap(ctrl, pid) || super::code_copies::rewind_copied_trap(ctrl, pid));
+    let program_trap = (trap && breakpoint.is_none() && !removed && !carried)
+        .then(|| program_trap(ctrl, pid))
+        .flatten();
 
-        match classify_stop_evidence(
-            signal,
-            status,
-            siginfo,
-            stepping,
-            starting,
-            debugger_requested,
-            breakpoint,
-            removed || carried,
-            program_trap,
-            watch,
-        ) {
-            ClassifiedStop::RemovedTrap if carried => ClassifiedStop::CarriedTrap,
-            ClassifiedStop::Unclassifiable(_)
-                if is_superseded(&self.ptrace.signal_metadata(pid)) =>
-            {
-                ClassifiedStop::Superseded
-            }
-            stop => stop,
+    match classify_stop_evidence(
+        signal,
+        status,
+        siginfo,
+        stepping,
+        starting,
+        debugger_requested,
+        breakpoint,
+        removed || carried,
+        program_trap,
+        watch,
+    ) {
+        ClassifiedStop::RemovedTrap if carried => ClassifiedStop::CarriedTrap,
+        ClassifiedStop::Unclassifiable(_) if is_superseded(&ctrl.ptrace.signal_metadata(pid)) => {
+            ClassifiedStop::Superseded
         }
+        stop => stop,
+    }
+}
+fn watch_status<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    code: Option<i32>,
+) -> WatchStatus {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return WatchStatus::Absent;
+    };
+
+    let consult = code == Some(TRAP_HARDWARE_BREAKPOINT)
+        || (code == Some(libc::TRAP_TRACE) && !inferior.traps.watch.plan.is_empty());
+    if !consult {
+        return WatchStatus::Absent;
     }
 
-    pub(super) fn watch_status(&self, pid: Pid, code: Option<i32>) -> WatchStatus {
-        let Some(inferior) = self.session.inferior() else {
-            return WatchStatus::Absent;
-        };
+    let status = match ctrl
+        .ptrace
+        .read_debug_register(pid, debug_registers::STATUS_REGISTER)
+    {
+        Ok(status) => status,
+        Err(error) => return WatchStatus::Unknown(format!("reading DR6 failed: {error}")),
+    };
 
-        let consult = code == Some(TRAP_HARDWARE_BREAKPOINT)
-            || (code == Some(libc::TRAP_TRACE) && !inferior.traps.watch.plan.is_empty());
-        if !consult {
-            return WatchStatus::Absent;
-        }
+    let _ = ctrl.ptrace.write_debug_register(
+        pid,
+        debug_registers::STATUS_REGISTER,
+        debug_registers::STATUS_IDLE,
+    );
 
-        let status = match self
-            .ptrace
-            .read_debug_register(pid, debug_registers::STATUS_REGISTER)
-        {
-            Ok(status) => status,
-            Err(error) => return WatchStatus::Unknown(format!("reading DR6 failed: {error}")),
-        };
-
-        let _ = self.ptrace.write_debug_register(
-            pid,
-            debug_registers::STATUS_REGISTER,
-            debug_registers::STATUS_IDLE,
-        );
-
-        if !debug_registers::status_has_hits(status) {
-            return WatchStatus::Absent;
-        }
-
-        match inferior.traps.watch.plan.owners_for_status(status) {
-            Ok(owners) => WatchStatus::Hits(owners),
-            Err(unknown) => WatchStatus::Unknown(format!(
-                "DR6 {:#x} reports a hit in a slot no watchpoint owns",
-                unknown.status
-            )),
-        }
+    if !debug_registers::status_has_hits(status) {
+        return WatchStatus::Absent;
     }
 
-    pub(super) fn normalize_breakpoint_pc(&self, pid: Pid) -> Option<VirtualAddress> {
-        let mut registers = self.ptrace.registers(pid).ok()?;
+    match inferior.traps.watch.plan.owners_for_status(status) {
+        Ok(owners) => WatchStatus::Hits(owners),
+        Err(unknown) => WatchStatus::Unknown(format!(
+            "DR6 {:#x} reports a hit in a slot no watchpoint owns",
+            unknown.status
+        )),
+    }
+}
+fn normalize_breakpoint_pc<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+) -> Option<VirtualAddress> {
+    let mut registers = ctrl.ptrace.registers(pid).ok()?;
+    let address = registers.breakpoint_address()?;
+    let installed = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.traps.breakpoints.get(&address))
+        .is_some_and(|site| site.trap == Trap::Installed);
+    if !installed {
+        return None;
+    }
+
+    registers.set_program_counter(address);
+    ctrl.ptrace.set_registers(pid, registers).ok()?;
+    Some(address)
+}
+fn rewind_removed_trap<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
+    let rewind = || {
+        let inferior = ctrl.session.inferior()?;
+        let mut registers = ctrl.ptrace.registers(pid).ok()?;
         let address = registers.breakpoint_address()?;
-        let installed = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.traps.breakpoints.get(&address))
-            .is_some_and(|site| site.trap == Trap::Installed);
-        if !installed {
+        let original = *inferior.traps.former_sites.get(&address)?;
+        if original == BREAKPOINT_OPCODE || inferior.traps.breakpoints.contains_key(&address) {
             return None;
         }
 
         registers.set_program_counter(address);
-        self.ptrace.set_registers(pid, registers).ok()?;
-        Some(address)
+        ctrl.ptrace.set_registers(pid, registers).ok()
+    };
+
+    rewind().is_some()
+}
+fn program_trap<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Option<VirtualAddress> {
+    let address = ctrl.ptrace.registers(pid).ok()?.breakpoint_address()?;
+    let ours = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.traps.breakpoints.get(&address))
+        .is_some_and(|site| {
+            site.trap == Trap::Installed && site.original_byte != BREAKPOINT_OPCODE
+        });
+    if ours {
+        return None;
     }
 
-    pub(super) fn rewind_removed_trap(&self, pid: Pid) -> bool {
-        let rewind = || {
-            let inferior = self.session.inferior()?;
-            let mut registers = self.ptrace.registers(pid).ok()?;
-            let address = registers.breakpoint_address()?;
-            let original = *inferior.traps.former_sites.get(&address)?;
-            if original == BREAKPOINT_OPCODE || inferior.traps.breakpoints.contains_key(&address) {
-                return None;
-            }
+    let byte = super::breakpoints::memory_byte(&ctrl.ptrace, pid, address.get()).ok()??;
+    (byte == BREAKPOINT_OPCODE).then_some(address)
+}
+fn rewind_carried_trap<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
+    let rewind = || {
+        let inferior = ctrl.session.inferior()?;
+        let mut registers = ctrl.ptrace.registers(pid).ok()?;
+        let address = registers.breakpoint_address()?;
+        let moved = super::modules::moved_code_now(ctrl, inferior.memory_thread()).ok()?;
+        let carried = moved.iter().any(|code| {
+            let Some(source) = code.source(address) else {
+                return false;
+            };
 
-            registers.set_program_counter(address);
-            self.ptrace.set_registers(pid, registers).ok()
-        };
-
-        rewind().is_some()
-    }
-
-    pub(super) fn program_trap(&self, pid: Pid) -> Option<VirtualAddress> {
-        let address = self.ptrace.registers(pid).ok()?.breakpoint_address()?;
-        let ours = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.traps.breakpoints.get(&address))
-            .is_some_and(|site| {
+            inferior.traps.breakpoints.get(&source).is_some_and(|site| {
                 site.trap == Trap::Installed && site.original_byte != BREAKPOINT_OPCODE
-            });
-        if ours {
+            })
+        });
+        if !carried {
             return None;
         }
 
-        let byte = super::breakpoints::memory_byte(&self.ptrace, pid, address.get()).ok()??;
-        (byte == BREAKPOINT_OPCODE).then_some(address)
-    }
+        registers.set_program_counter(address);
+        ctrl.ptrace.set_registers(pid, registers).ok()
+    };
 
-    pub(super) fn rewind_carried_trap(&self, pid: Pid) -> bool {
-        let rewind = || {
-            let inferior = self.session.inferior()?;
-            let mut registers = self.ptrace.registers(pid).ok()?;
-            let address = registers.breakpoint_address()?;
-            let moved = self.moved_code_now(inferior.memory_thread()).ok()?;
-            let carried = moved.iter().any(|code| {
-                let Some(source) = code.source(address) else {
-                    return false;
-                };
-
-                inferior.traps.breakpoints.get(&source).is_some_and(|site| {
-                    site.trap == Trap::Installed && site.original_byte != BREAKPOINT_OPCODE
-                })
-            });
-            if !carried {
-                return None;
-            }
-
-            registers.set_program_counter(address);
-            self.ptrace.set_registers(pid, registers).ok()
-        };
-
-        rewind().is_some()
-    }
+    rewind().is_some()
 }
 
 pub(super) const fn visible_stop_priority(reason: &StopReason) -> u8 {

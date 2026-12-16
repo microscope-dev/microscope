@@ -407,9 +407,7 @@ impl Session {
                 exported(1, "microscope_control", CONTROL),
             ],
         );
-        run.harness
-            .controller
-            .refresh_libraries()
+        super::super::libraries::refresh_libraries(&mut run.harness.controller)
             .expect("the agent's library loads");
 
         let mut session = Self {
@@ -520,11 +518,10 @@ impl Session {
     }
 
     fn alarm(&mut self) {
-        let _ = self
-            .run
-            .harness
-            .controller
-            .agent_timeout(Instant::now() + Duration::from_secs(6));
+        let _ = super::super::runtime_agents::agent_timeout(
+            &mut self.run.harness.controller,
+            Instant::now() + Duration::from_secs(6),
+        );
         self.run.settle();
     }
 

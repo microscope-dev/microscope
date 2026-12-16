@@ -12,202 +12,193 @@ use crate::backend::linux::native::InspectionOps;
 
 const CHECKED_EVERY_MESSAGE: usize = 256;
 
-impl<P: InspectionOps> Controller<P> {
-    pub(super) fn invariant_check_stride(&self) -> u64 {
-        let size = self.traps.breakpoints.len()
-            + self.modules.loaded.len()
-            + self.session.inferior().map_or(0, |inferior| {
-                inferior.traps.breakpoints.len()
-                    + inferior.threads.len()
-                    + inferior.traps.watch.watchpoints.len()
-            });
-        u64::try_from(size / CHECKED_EVERY_MESSAGE).map_or(u64::MAX, |stride| stride.max(1))
+pub(super) fn invariant_check_stride<P: InspectionOps>(ctrl: &Controller<P>) -> u64 {
+    let size = ctrl.traps.breakpoints.len()
+        + ctrl.modules.loaded.len()
+        + ctrl.session.inferior().map_or(0, |inferior| {
+            inferior.traps.breakpoints.len()
+                + inferior.threads.len()
+                + inferior.traps.watch.watchpoints.len()
+        });
+    u64::try_from(size / CHECKED_EVERY_MESSAGE).map_or(u64::MAX, |stride| stride.max(1))
+}
+pub(super) fn check_invariants<P: InspectionOps>(ctrl: &Controller<P>) {
+    check_modules(ctrl);
+    check_user_breakpoints(ctrl);
+    check_session(ctrl);
+    if let Some(inferior) = ctrl.session.inferior() {
+        inferior.check_invariants(ctrl.shutdown.is_some());
+        check_run_phase(ctrl, inferior);
+        check_watchpoint_ids(ctrl, inferior);
+        check_managed(ctrl, inferior);
+        for (&runtime, installation) in &inferior.runtimes.agents {
+            installation.check_invariants(runtime);
+        }
     }
+}
+fn check_run_phase<P: InspectionOps>(ctrl: &Controller<P>, inferior: &Inferior) {
+    debug_assert!(
+        !inferior.run.is_idle() || ctrl.shutdown.is_some() || ctrl.session.starting(),
+        "inferior {} runs no execution, gathers no stop, and has no stop published",
+        inferior.tgid
+    );
+}
+fn check_managed<P: InspectionOps>(ctrl: &Controller<P>, inferior: &Inferior) {
+    let lists = |breakpoint: &crate::Breakpoint, location: &crate::ManagedLocation| {
+        super::breakpoints::managed_locations(breakpoint).any(|listed| listed == location)
+    };
 
-    pub(super) fn check_invariants(&self) {
-        self.check_modules();
-        self.check_user_breakpoints();
-        self.check_session();
-        if let Some(inferior) = self.session.inferior() {
-            inferior.check_invariants(self.shutdown.is_some());
-            self.check_run_phase(inferior);
-            self.check_watchpoint_ids(inferior);
-            self.check_managed(inferior);
-            for (&runtime, installation) in &inferior.runtimes.agents {
-                installation.check_invariants(runtime);
-            }
+    for (location, owners) in inferior.traps.managed.owned() {
+        debug_assert!(!owners.is_empty(), "a managed location has no owners");
+        for &owner in owners {
+            debug_assert!(
+                ctrl.traps
+                    .breakpoints
+                    .iter()
+                    .any(|breakpoint| breakpoint.id == owner
+                        && breakpoint.enabled
+                        && lists(breakpoint, location)),
+                "breakpoint {owner} owns a managed location it does not list while enabled"
+            );
         }
     }
 
-    fn check_run_phase(&self, inferior: &Inferior) {
-        debug_assert!(
-            !inferior.run.is_idle() || self.shutdown.is_some() || self.session.starting(),
-            "inferior {} runs no execution, gathers no stop, and has no stop published",
-            inferior.tgid
+    let sites_live = !ctrl.session.starting()
+        && inferior
+            .threads
+            .iter()
+            .all(|(&pid, thread)| inferior.settled(pid, thread));
+
+    if sites_live {
+        for breakpoint in ctrl
+            .traps
+            .breakpoints
+            .iter()
+            .filter(|breakpoint| breakpoint.enabled)
+        {
+            for location in super::breakpoints::managed_locations(breakpoint) {
+                debug_assert!(
+                    inferior.traps.managed.owns(location, breakpoint.id),
+                    "breakpoint {} lists a managed location it does not own",
+                    breakpoint.id
+                );
+            }
+        }
+    }
+}
+fn check_modules<P: InspectionOps>(ctrl: &Controller<P>) {
+    let mut images = BTreeSet::new();
+
+    for (&id, module) in &ctrl.modules.loaded {
+        debug_assert_eq!(
+            module.loaded.id, id,
+            "module table key {id:?} holds module {:?}",
+            module.loaded.id
         );
-    }
-
-    fn check_managed(&self, inferior: &Inferior) {
-        let lists = |breakpoint: &crate::Breakpoint, location: &crate::ManagedLocation| {
-            super::breakpoints::managed_locations(breakpoint).any(|listed| listed == location)
-        };
-
-        for (location, owners) in inferior.traps.managed.owned() {
-            debug_assert!(!owners.is_empty(), "a managed location has no owners");
-            for &owner in owners {
-                debug_assert!(
-                    self.traps
-                        .breakpoints
-                        .iter()
-                        .any(|breakpoint| breakpoint.id == owner
-                            && breakpoint.enabled
-                            && lists(breakpoint, location)),
-                    "breakpoint {owner} owns a managed location it does not list while enabled"
-                );
-            }
-        }
-
-        let sites_live = !self.session.starting()
-            && inferior
-                .threads
-                .iter()
-                .all(|(&pid, thread)| inferior.settled(pid, thread));
-
-        if sites_live {
-            for breakpoint in self
-                .traps
-                .breakpoints
-                .iter()
-                .filter(|breakpoint| breakpoint.enabled)
-            {
-                for location in super::breakpoints::managed_locations(breakpoint) {
-                    debug_assert!(
-                        inferior.traps.managed.owns(location, breakpoint.id),
-                        "breakpoint {} lists a managed location it does not own",
-                        breakpoint.id
-                    );
-                }
-            }
-        }
-    }
-
-    fn check_modules(&self) {
-        let mut images = BTreeSet::new();
-
-        for (&id, module) in &self.modules.loaded {
-            debug_assert_eq!(
-                module.loaded.id, id,
-                "module table key {id:?} holds module {:?}",
-                module.loaded.id
+        debug_assert!(
+            id.get() < ctrl.modules.next_module_id,
+            "module {id:?} is not below the next module id {}",
+            ctrl.modules.next_module_id
+        );
+        debug_assert!(
+            module.loaded.image.get() < ctrl.modules.next_image_id,
+            "module {id:?} has image {:?}, not below the next image id {}",
+            module.loaded.image,
+            ctrl.modules.next_image_id
+        );
+        if let Some(window) = module.loaded.window {
+            debug_assert!(
+                !window.is_empty(),
+                "module {id:?} has an empty window {window:?}"
             );
             debug_assert!(
-                id.get() < self.modules.next_module_id,
-                "module {id:?} is not below the next module id {}",
-                self.modules.next_module_id
-            );
-            debug_assert!(
-                module.loaded.image.get() < self.modules.next_image_id,
-                "module {id:?} has image {:?}, not below the next image id {}",
-                module.loaded.image,
-                self.modules.next_image_id
-            );
-            if let Some(window) = module.loaded.window {
-                debug_assert!(
-                    !window.is_empty(),
-                    "module {id:?} has an empty window {window:?}"
-                );
-                debug_assert!(
-                    self.modules
-                        .loaded
-                        .values()
-                        .any(|source| source.loaded.window.is_none()
-                            && source.loaded.image == module.loaded.image),
-                    "module {id:?} copies image {:?}, which no module binds whole",
-                    module.loaded.image
-                );
-                continue;
-            }
-            let first = images.insert(module.loaded.image);
-            debug_assert!(
-                first,
-                "image {:?} is bound whole to more than one loaded module",
+                ctrl.modules
+                    .loaded
+                    .values()
+                    .any(|source| source.loaded.window.is_none()
+                        && source.loaded.image == module.loaded.image),
+                "module {id:?} copies image {:?}, which no module binds whole",
                 module.loaded.image
             );
+            continue;
         }
-
+        let first = images.insert(module.loaded.image);
         debug_assert!(
-            self.modules
-                .loaded
-                .get(&self.modules.main.id)
-                .is_some_and(|main| main.loaded.image == self.modules.main.image.id()),
-            "main module {:?} is not the executable's image {:?}",
-            self.modules.main.id,
-            self.modules.main.image.id()
+            first,
+            "image {:?} is bound whole to more than one loaded module",
+            module.loaded.image
         );
     }
 
-    fn check_user_breakpoints(&self) {
-        self.traps.breakpoints.check_invariants();
-        let mut ids = BTreeSet::new();
+    debug_assert!(
+        ctrl.modules
+            .loaded
+            .get(&ctrl.modules.main.id)
+            .is_some_and(|main| main.loaded.image == ctrl.modules.main.image.id()),
+        "main module {:?} is not the executable's image {:?}",
+        ctrl.modules.main.id,
+        ctrl.modules.main.image.id()
+    );
+}
+fn check_user_breakpoints<P: InspectionOps>(ctrl: &Controller<P>) {
+    ctrl.traps.breakpoints.check_invariants();
+    let mut ids = BTreeSet::new();
 
-        for breakpoint in &self.traps.breakpoints {
-            debug_assert!(
-                breakpoint.id.get() < self.traps.next_breakpoint_id,
-                "breakpoint {} is not below the next breakpoint id {}",
-                breakpoint.id,
-                self.traps.next_breakpoint_id
-            );
-            let first = ids.insert(breakpoint.id);
-            debug_assert!(first, "breakpoint {} is listed twice", breakpoint.id);
-        }
-
-        for &id in self.traps.catchpoints.keys() {
-            debug_assert!(
-                id.get() < self.traps.next_catchpoint_id,
-                "catchpoint {id} is not below the next catchpoint id {}",
-                self.traps.next_catchpoint_id
-            );
-        }
+    for breakpoint in &ctrl.traps.breakpoints {
+        debug_assert!(
+            breakpoint.id.get() < ctrl.traps.next_breakpoint_id,
+            "breakpoint {} is not below the next breakpoint id {}",
+            breakpoint.id,
+            ctrl.traps.next_breakpoint_id
+        );
+        let first = ids.insert(breakpoint.id);
+        debug_assert!(first, "breakpoint {} is listed twice", breakpoint.id);
     }
 
-    fn check_watchpoint_ids(&self, inferior: &Inferior) {
-        for &id in inferior.traps.watch.watchpoints.keys() {
-            debug_assert!(
-                id.get() < self.traps.next_watchpoint_id,
-                "watchpoint {id} is not below the next watchpoint id {}",
-                self.traps.next_watchpoint_id
-            );
-        }
+    for &id in ctrl.traps.catchpoints.keys() {
+        debug_assert!(
+            id.get() < ctrl.traps.next_catchpoint_id,
+            "catchpoint {id} is not below the next catchpoint id {}",
+            ctrl.traps.next_catchpoint_id
+        );
     }
-
-    fn check_session(&self) {
-        match &self.session {
-            Session::Idle { .. } => {}
-            Session::Traced(traced) => debug_assert!(
-                self.shutdown.is_none() || traced.startup.is_none(),
-                "a launch or attach of {} is still starting during shutdown",
-                traced.inferior.tgid
-            ),
-            Session::Draining {
-                orphans, deferred, ..
-            } => {
+}
+fn check_watchpoint_ids<P: InspectionOps>(ctrl: &Controller<P>, inferior: &Inferior) {
+    for &id in inferior.traps.watch.watchpoints.keys() {
+        debug_assert!(
+            id.get() < ctrl.traps.next_watchpoint_id,
+            "watchpoint {id} is not below the next watchpoint id {}",
+            ctrl.traps.next_watchpoint_id
+        );
+    }
+}
+fn check_session<P: InspectionOps>(ctrl: &Controller<P>) {
+    match &ctrl.session {
+        Session::Idle { .. } => {}
+        Session::Traced(traced) => debug_assert!(
+            ctrl.shutdown.is_none() || traced.startup.is_none(),
+            "a launch or attach of {} is still starting during shutdown",
+            traced.inferior.tgid
+        ),
+        Session::Draining {
+            orphans, deferred, ..
+        } => {
+            debug_assert!(
+                !orphans.children.is_empty() || !orphans.killed.is_empty(),
+                "orphans of {} are kept with no child left to wait for",
+                orphans.parent
+            );
+            for pid in &orphans.killed {
                 debug_assert!(
-                    !orphans.children.is_empty() || !orphans.killed.is_empty(),
-                    "orphans of {} are kept with no child left to wait for",
-                    orphans.parent
-                );
-                for pid in &orphans.killed {
-                    debug_assert!(
-                        !orphans.children.contains_key(pid),
-                        "orphan {pid} is both awaiting its first stop and killed"
-                    );
-                }
-                debug_assert!(
-                    self.shutdown.is_none() || deferred.is_none(),
-                    "a launch or attach is held for orphans of {} during shutdown",
-                    orphans.parent
+                    !orphans.children.contains_key(pid),
+                    "orphan {pid} is both awaiting its first stop and killed"
                 );
             }
+            debug_assert!(
+                ctrl.shutdown.is_none() || deferred.is_none(),
+                "a launch or attach is held for orphans of {} during shutdown",
+                orphans.parent
+            );
         }
     }
 }

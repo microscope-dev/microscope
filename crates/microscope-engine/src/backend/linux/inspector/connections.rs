@@ -67,9 +67,7 @@ impl Node {
             &harness.controller.process_view(inferior),
         )[0]
         .id;
-        harness
-            .controller
-            .sync_inspector_hooks()
+        super::sync_inspector_hooks(&mut harness.controller)
             .expect("the target's entry is planted");
         let mut node = Self {
             harness,
@@ -142,7 +140,7 @@ impl Node {
     }
 
     fn open(&mut self) -> String {
-        self.harness.controller.open_inspectors();
+        super::open_inspectors(&mut self.harness.controller);
         "-".to_owned()
     }
 

@@ -108,137 +108,136 @@ impl ManagedSites {
     }
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    #[must_use]
-    pub(super) fn sync_runtime_arming(&mut self) -> bool {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return false;
-        };
-        let mut changed = false;
+#[must_use]
+pub(super) fn sync_runtime_arming<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> bool {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return false;
+    };
+    let mut changed = false;
 
-        for runtime in inferior.traps.managed.take_stale() {
-            let previous = self.arming_problem(runtime);
-            let _ = self.arm_runtime(runtime);
-            changed |= previous != self.arming_problem(runtime);
-        }
-        changed
+    for runtime in inferior.traps.managed.take_stale() {
+        let previous = arming_problem(ctrl, runtime);
+        let _ = arm_runtime(ctrl, runtime);
+        changed |= previous != arming_problem(ctrl, runtime);
     }
-
-    pub(super) fn arm_runtime(&mut self, runtime: RuntimeId) -> Result<(), Arc<str>> {
-        let result = self.prepare_runtime_arming(runtime);
-        if let Some(inferior) = self.session.inferior_mut() {
-            match &result {
-                Ok(()) => {
-                    inferior.traps.managed.unarmed.remove(&runtime);
-                }
-                Err(reason) => {
-                    record!("runtime {runtime} is not armed: {reason}");
-                    inferior
-                        .traps
-                        .managed
-                        .unarmed
-                        .insert(runtime, Arc::clone(reason));
-                }
+    changed
+}
+pub(super) fn arm_runtime<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+) -> Result<(), Arc<str>> {
+    let result = prepare_runtime_arming(ctrl, runtime);
+    if let Some(inferior) = ctrl.session.inferior_mut() {
+        match &result {
+            Ok(()) => {
+                inferior.traps.managed.unarmed.remove(&runtime);
+            }
+            Err(reason) => {
+                record!("runtime {runtime} is not armed: {reason}");
+                inferior
+                    .traps
+                    .managed
+                    .unarmed
+                    .insert(runtime, Arc::clone(reason));
             }
         }
-
-        result
     }
 
-    fn arming_problem(&self, runtime: RuntimeId) -> Option<Arc<str>> {
-        self.session
-            .inferior()?
-            .traps
-            .managed
-            .unarmed
-            .get(&runtime)
-            .cloned()
+    result
+}
+fn arming_problem<P: LinuxTraceOps>(ctrl: &Controller<P>, runtime: RuntimeId) -> Option<Arc<str>> {
+    ctrl.session
+        .inferior()?
+        .traps
+        .managed
+        .unarmed
+        .get(&runtime)
+        .cloned()
+}
+pub(super) fn with_arming_notification<P: LinuxTraceOps, T>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    operation: impl FnOnce(&mut Controller<P>) -> T,
+) -> T {
+    let previous = arming_problem(ctrl, runtime);
+    let result = operation(ctrl);
+    if previous != arming_problem(ctrl, runtime) {
+        super::breakpoints::publish_breakpoints_changed(ctrl);
     }
 
-    pub(super) fn with_arming_notification<T>(
-        &mut self,
-        runtime: RuntimeId,
-        operation: impl FnOnce(&mut Self) -> T,
-    ) -> T {
-        let previous = self.arming_problem(runtime);
-        let result = operation(self);
-        if previous != self.arming_problem(runtime) {
-            self.publish_breakpoints_changed();
-        }
+    result
+}
+fn prepare_runtime_arming<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+) -> Result<(), Arc<str>> {
+    let inferior = ctrl
+        .session
+        .inferior()
+        .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
+    let breakpoints = inferior.traps.managed.arms(runtime);
+    let step = inferior
+        .steps
+        .runtime_step
+        .as_ref()
+        .filter(|(stepping, _)| *stepping == runtime)
+        .map(|(_, step)| step.clone());
+    let assignment = inferior
+        .steps
+        .runtime_assignment
+        .as_ref()
+        .filter(|(assigning, _)| *assigning == runtime)
+        .map(|(_, assignment)| assignment.clone());
 
-        result
-    }
-
-    fn prepare_runtime_arming(&mut self, runtime: RuntimeId) -> Result<(), Arc<str>> {
-        let inferior = self
-            .session
-            .inferior()
-            .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
-        let breakpoints = inferior.traps.managed.arms(runtime);
-        let step = inferior
-            .steps
-            .runtime_step
-            .as_ref()
-            .filter(|(stepping, _)| *stepping == runtime)
-            .map(|(_, step)| step.clone());
-        let assignment = inferior
-            .steps
-            .runtime_assignment
-            .as_ref()
-            .filter(|(assigning, _)| *assigning == runtime)
-            .map(|(_, assignment)| assignment.clone());
-
-        let Some(bound) =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .find(|bound| bound.id == runtime)
-        else {
-            return if breakpoints.is_empty() && step.is_none() && assignment.is_none() {
-                Ok(())
-            } else {
-                Err("the runtime is no longer loaded".into())
-            };
+    let Some(bound) =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .find(|bound| bound.id == runtime)
+    else {
+        return if breakpoints.is_empty() && step.is_none() && assignment.is_none() {
+            Ok(())
+        } else {
+            Err("the runtime is no longer loaded".into())
         };
+    };
 
-        let arming = Arming {
-            breakpoints: &breakpoints,
-            step: step.as_ref(),
-            assignment: assignment.as_ref(),
-            exceptions: self.runtimes.exception_stops,
-        };
+    let arming = Arming {
+        breakpoints: &breakpoints,
+        step: step.as_ref(),
+        assignment: assignment.as_ref(),
+        exceptions: ctrl.runtimes.exception_stops,
+    };
 
-        if bound.model.inspector_hook().is_some() {
-            return self.arm_inspector(bound.id, &arming);
-        }
-        if bound.model.agent().is_some() {
-            return self.arm_agent(&bound, &arming);
-        }
-
-        Err("the runtime reports nothing of its own".into())
+    if bound.model.inspector_hook().is_some() {
+        return super::inspector::arming::arm_inspector(ctrl, bound.id, &arming);
+    }
+    if bound.model.agent().is_some() {
+        return super::runtime_agents::arm_agent(ctrl, &bound, &arming);
     }
 
-    pub(super) fn rearm_reporting_runtimes(&mut self) {
-        let Some(inferior) = self.session.inferior() else {
-            return;
-        };
+    Err("the runtime reports nothing of its own".into())
+}
+pub(super) fn rearm_reporting_runtimes<P: LinuxTraceOps>(ctrl: &mut Controller<P>) {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return;
+    };
 
-        let reporting =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .filter(|runtime| {
-                    !runtime.model.internal_hooks().is_empty()
-                        || runtime.model.inspector_hook().is_some()
-                })
-                .map(|runtime| runtime.id)
-                .collect::<Vec<_>>();
-        if let Some(inferior) = self.session.inferior_mut() {
-            for runtime in reporting {
-                inferior.traps.managed.mark_stale(runtime);
-            }
+    let reporting =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .filter(|runtime| {
+                !runtime.model.internal_hooks().is_empty()
+                    || runtime.model.inspector_hook().is_some()
+            })
+            .map(|runtime| runtime.id)
+            .collect::<Vec<_>>();
+    if let Some(inferior) = ctrl.session.inferior_mut() {
+        for runtime in reporting {
+            inferior.traps.managed.mark_stale(runtime);
         }
+    }
 
-        if self.sync_runtime_arming() {
-            self.publish_breakpoints_changed();
-        }
+    if sync_runtime_arming(ctrl) {
+        super::breakpoints::publish_breakpoints_changed(ctrl);
     }
 }

@@ -486,326 +486,329 @@ fn set_replied(
     }
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    #[expect(clippy::too_many_arguments, reason = "one assignment's parts")]
-    pub(in crate::backend::linux) fn javascript_assignment(
-        &self,
-        pid: Pid,
-        runtime: RuntimeId,
-        frame: InterpretedFrameRef,
-        slot: u32,
-        value: Assigned<Place>,
-        assigned_name: Option<&str>,
-        number: u64,
-    ) -> std::result::Result<Assigning, Arc<str>> {
-        let inferior = self.session.inferior().ok_or("the process is gone")?;
-        if self.inspector_cleanup_running() {
-            return Err("the debugger is leaving Node's inspector".into());
-        }
-        let inspector = inferior
-            .runtimes
-            .inspectors
-            .records
-            .get(&runtime)
-            .ok_or("the frame's runtime has no inspector")?;
-        if inspector.status.connected().is_none() {
-            return Err("Node's inspector is not connected".into());
-        }
-        let (session, index) = inspector
-            .status
-            .isolates()
-            .iter()
-            .find_map(|(session, isolate)| {
-                let paused = isolate.paused.as_ref()?;
-                (paused.thread == Some(pid))
-                    .then(|| Some((session.clone(), *paused.bound.get(&frame.address)?)))
-            })
-            .ok_or(
-                "V8 assigns only where it paused the thread, as at a breakpoint, a step's \
-                 end, or a debugger statement",
-            )?
-            .ok_or("V8 did not name this frame among the frames it paused in")?;
-        if inferior
-            .threads
-            .get(&pid)
-            .is_some_and(|thread| thread.pending_signal.is_some())
-        {
-            return Err("the thread has a signal to take first; continue it".into());
-        }
-
-        let bound =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .find(|bound| bound.id == runtime)
-                .ok_or("the frame's runtime is no longer loaded")?;
-        let mut budget =
-            crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
-        let unavailable = |failure: InterpretedFailure| -> Arc<str> {
-            match failure {
-                InterpretedFailure::Refused(_, reason) => reason,
-                InterpretedFailure::Unavailable(reason) => reason.to_string().into(),
-            }
-        };
-        let binding = crate::inspect::runtimes::with_runtime_stop(
-            &self.target_view(),
-            &self.process_view(inferior),
-            &bound,
-            pid,
-            |stop| bound.model.assigned_binding(stop, frame, slot, &mut budget),
-        )
-        .map_err(unavailable)?;
-
-        let given = match given_value(value, runtime)? {
-            Ok(given) => given,
-            Err(object) => {
-                let operand = crate::inspect::runtimes::with_runtime_stop(
-                    &self.target_view(),
-                    &self.process_view(inferior),
-                    &bound,
-                    pid,
-                    |stop| bound.model.interpreted_operand(stop, object, &mut budget),
-                )
-                .map_err(unavailable)?;
-                given_operand(&operand, assigned_name)?
-            }
-        };
-
-        Ok(Assigning {
-            number,
-            session,
-            thread: pid,
-            frame: index,
-            name: binding.name,
-            reach: binding.reach,
-            refusable: binding.refusable,
-            given,
-            state: State::Unbegun,
-            deadline: None,
+#[expect(clippy::too_many_arguments, reason = "one assignment's parts")]
+pub(in crate::backend::linux) fn javascript_assignment<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    runtime: RuntimeId,
+    frame: InterpretedFrameRef,
+    slot: u32,
+    value: Assigned<Place>,
+    assigned_name: Option<&str>,
+    number: u64,
+) -> std::result::Result<Assigning, Arc<str>> {
+    let inferior = ctrl.session.inferior().ok_or("the process is gone")?;
+    if super::teardown::inspector_cleanup_running(ctrl) {
+        return Err("the debugger is leaving Node's inspector".into());
+    }
+    let inspector = inferior
+        .runtimes
+        .inspectors
+        .records
+        .get(&runtime)
+        .ok_or("the frame's runtime has no inspector")?;
+    if inspector.status.connected().is_none() {
+        return Err("Node's inspector is not connected".into());
+    }
+    let (session, index) = inspector
+        .status
+        .isolates()
+        .iter()
+        .find_map(|(session, isolate)| {
+            let paused = isolate.paused.as_ref()?;
+            (paused.thread == Some(pid))
+                .then(|| Some((session.clone(), *paused.bound.get(&frame.address)?)))
         })
+        .ok_or(
+            "V8 assigns only where it paused the thread, as at a breakpoint, a step's \
+             end, or a debugger statement",
+        )?
+        .ok_or("V8 did not name this frame among the frames it paused in")?;
+    if inferior
+        .threads
+        .get(&pid)
+        .is_some_and(|thread| thread.pending_signal.is_some())
+    {
+        return Err("the thread has a signal to take first; continue it".into());
     }
 
-    pub(in crate::backend::linux) fn await_javascript_assignment(
-        &mut self,
-        runtime: RuntimeId,
-        assignment: Option<Assigning>,
-    ) {
-        if let Some(inspector) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        {
-            inspector.assigning = assignment;
+    let bound =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .find(|bound| bound.id == runtime)
+            .ok_or("the frame's runtime is no longer loaded")?;
+    let mut budget = crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
+    let unavailable = |failure: InterpretedFailure| -> Arc<str> {
+        match failure {
+            InterpretedFailure::Refused(_, reason) => reason,
+            InterpretedFailure::Unavailable(reason) => reason.to_string().into(),
         }
+    };
+    let binding = crate::inspect::runtimes::with_runtime_stop(
+        &ctrl.target_view(),
+        &ctrl.process_view(inferior),
+        &bound,
+        pid,
+        |stop| bound.model.assigned_binding(stop, frame, slot, &mut budget),
+    )
+    .map_err(unavailable)?;
+
+    let given = match given_value(value, runtime)? {
+        Ok(given) => given,
+        Err(object) => {
+            let operand = crate::inspect::runtimes::with_runtime_stop(
+                &ctrl.target_view(),
+                &ctrl.process_view(inferior),
+                &bound,
+                pid,
+                |stop| bound.model.interpreted_operand(stop, object, &mut budget),
+            )
+            .map_err(unavailable)?;
+            given_operand(&operand, assigned_name)?
+        }
+    };
+
+    Ok(Assigning {
+        number,
+        session,
+        thread: pid,
+        frame: index,
+        name: binding.name,
+        reach: binding.reach,
+        refusable: binding.refusable,
+        given,
+        state: State::Unbegun,
+        deadline: None,
+    })
+}
+pub(in crate::backend::linux) fn await_javascript_assignment<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    assignment: Option<Assigning>,
+) {
+    if let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    {
+        inspector.assigning = assignment;
     }
+}
+pub(super) fn assignment_replied<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    id: RequestId,
+    result: std::result::Result<Value, CdpError>,
+) -> crate::Result<()> {
+    use super::super::Edit;
+    use super::super::internal_stops::queue_internal_edit;
 
-    pub(super) fn assignment_replied(
-        &mut self,
-        runtime: RuntimeId,
-        id: RequestId,
-        result: std::result::Result<Value, CdpError>,
-    ) -> crate::Result<()> {
-        let Some(inspector) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        else {
-            return Ok(());
-        };
-        let (Some(_), Some(assignment)) = (inspector.status.link(), inspector.assigning.as_mut())
-        else {
-            return Ok(());
-        };
-        let session = assignment.session.clone();
-        let Some((link, isolate)) = inspector.status.connected_isolate(&session) else {
-            assignment.fail("the isolate the frame is in is gone");
-            return self.queue_internal_edit(super::super::Edit::InspectorAssigned);
-        };
-        let Some(frame) = isolate
-            .paused
-            .as_ref()
-            .and_then(|paused| paused.frames.get(assignment.frame))
-            .map(|frame| frame.reported.clone())
-        else {
-            assignment.fail("V8 no longer holds the frame's pause");
-            return self.queue_internal_edit(super::super::Edit::InspectorAssigned);
-        };
+    let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    else {
+        return Ok(());
+    };
+    let (Some(_), Some(assignment)) = (inspector.status.link(), inspector.assigning.as_mut())
+    else {
+        return Ok(());
+    };
+    let session = assignment.session.clone();
+    let Some((link, isolate)) = inspector.status.connected_isolate(&session) else {
+        assignment.fail("the isolate the frame is in is gone");
+        return queue_internal_edit(ctrl, Edit::InspectorAssigned);
+    };
+    let Some(frame) = isolate
+        .paused
+        .as_ref()
+        .and_then(|paused| paused.frames.get(assignment.frame))
+        .map(|frame| frame.reported.clone())
+    else {
+        assignment.fail("V8 no longer holds the frame's pause");
+        return queue_internal_edit(ctrl, Edit::InspectorAssigned);
+    };
 
-        match std::mem::replace(&mut assignment.state, State::Unbegun) {
-            State::Finding {
-                mut requests,
-                mut found,
-            } => {
-                let Some(scope) = requests.remove(&id) else {
-                    return Ok(());
-                };
-                let Given::Variable(name) = assignment.given.clone() else {
-                    assignment.fail("an assignment of a value lists no scopes");
-                    return self.queue_internal_edit(super::super::Edit::InspectorAssigned);
-                };
-                let listed = match result {
-                    Ok(properties) => listed_as(&properties, &name),
-                    Err(error) => {
-                        assignment.fail(format!("V8 did not list the frame's scopes: {error}"));
-                        return self.queue_internal_edit(super::super::Edit::InspectorAssigned);
-                    }
-                };
-                found.insert(scope, listed);
-                if !requests.is_empty() {
-                    assignment.state = State::Finding { requests, found };
-                    return Ok(());
+    match std::mem::replace(&mut assignment.state, State::Unbegun) {
+        State::Finding {
+            mut requests,
+            mut found,
+        } => {
+            let Some(scope) = requests.remove(&id) else {
+                return Ok(());
+            };
+            let Given::Variable(name) = assignment.given.clone() else {
+                assignment.fail("an assignment of a value lists no scopes");
+                return queue_internal_edit(ctrl, Edit::InspectorAssigned);
+            };
+            let listed = match result {
+                Ok(properties) => listed_as(&properties, &name),
+                Err(error) => {
+                    assignment.fail(format!("V8 did not list the frame's scopes: {error}"));
+                    return queue_internal_edit(ctrl, Edit::InspectorAssigned);
                 }
-                match held(isolate, assignment.frame, found, &name) {
-                    Ok(argument) => set(
-                        &link.connection,
-                        &session,
-                        &frame,
-                        assignment,
-                        argument,
-                        None,
-                    ),
-                    Err(reason) => assignment.fail(reason),
-                }
+            };
+            found.insert(scope, listed);
+            if !requests.is_empty() {
+                assignment.state = State::Finding { requests, found };
+                return Ok(());
             }
-            State::Setting {
-                request,
-                scope,
-                remaining,
-                argument,
-                reported,
-            } => {
-                debug_assert_eq!(request, id, "a reply answers the request sent");
-                let link = (&link.connection, &session);
-                set_replied(
-                    link,
-                    isolate,
+            match held(isolate, assignment.frame, found, &name) {
+                Ok(argument) => set(
+                    &link.connection,
+                    &session,
                     &frame,
                     assignment,
-                    result,
-                    Tried {
-                        scope,
-                        remaining,
-                        argument,
-                        reported,
-                    },
-                );
+                    argument,
+                    None,
+                ),
+                Err(reason) => assignment.fail(reason),
             }
-            other => assignment.state = other,
         }
-
-        if matches!(assignment.state, State::Done(_)) {
-            return self.queue_internal_edit(super::super::Edit::InspectorAssigned);
+        State::Setting {
+            request,
+            scope,
+            remaining,
+            argument,
+            reported,
+        } => {
+            debug_assert_eq!(request, id, "a reply answers the request sent");
+            let link = (&link.connection, &session);
+            set_replied(
+                link,
+                isolate,
+                &frame,
+                assignment,
+                result,
+                Tried {
+                    scope,
+                    remaining,
+                    argument,
+                    reported,
+                },
+            );
         }
-        Ok(())
+        other => assignment.state = other,
     }
 
-    pub(in crate::backend::linux) fn assignment_expired(
-        &mut self,
-        now: Instant,
-    ) -> crate::Result<()> {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return Ok(());
-        };
-        let mut expired = false;
-        for assignment in inferior
+    if matches!(assignment.state, State::Done(_)) {
+        return queue_internal_edit(ctrl, Edit::InspectorAssigned);
+    }
+    Ok(())
+}
+pub(in crate::backend::linux) fn assignment_expired<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    now: Instant,
+) -> crate::Result<()> {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return Ok(());
+    };
+    let mut expired = false;
+    for assignment in inferior
+        .runtimes
+        .inspectors
+        .records
+        .values_mut()
+        .filter_map(|inspector| inspector.assigning.as_mut())
+    {
+        if assignment
+            .deadline()
+            .is_some_and(|deadline| deadline <= now)
+        {
+            assignment.fail(format!(
+                "V8 did not answer within {} seconds; it may yet make it as the program runs",
+                ASSIGNMENT_WAIT.as_secs()
+            ));
+            expired = true;
+        }
+    }
+    if expired {
+        super::super::internal_stops::queue_internal_edit(
+            ctrl,
+            super::super::Edit::InspectorAssigned,
+        )?;
+    }
+    Ok(())
+}
+#[cfg_attr(
+    not(debug_assertions),
+    expect(unused_variables, reason = "only recorded")
+)]
+pub(in crate::backend::linux) fn apply_inspector_assignment<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+) {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    let Some((runtime, assignment)) =
+        inferior
             .runtimes
             .inspectors
             .records
-            .values_mut()
-            .filter_map(|inspector| inspector.assigning.as_mut())
-        {
-            if assignment
-                .deadline()
-                .is_some_and(|deadline| deadline <= now)
-            {
-                assignment.fail(format!(
-                    "V8 did not answer within {} seconds; it may yet make it as the program runs",
-                    ASSIGNMENT_WAIT.as_secs()
-                ));
-                expired = true;
-            }
-        }
-        if expired {
-            self.queue_internal_edit(super::super::Edit::InspectorAssigned)?;
-        }
-        Ok(())
+            .iter_mut()
+            .find_map(|(&runtime, inspector)| {
+                inspector
+                    .assigning
+                    .take_if(|assignment| matches!(assignment.state, State::Done(_)))
+                    .map(|assignment| (runtime, assignment))
+            })
+    else {
+        return;
+    };
+    let State::Done(failure) = assignment.state else {
+        return;
+    };
+    let pid = assignment.thread;
+    if failure.is_none()
+        && let Err(error) =
+            super::pauses::bind_paused_frames(ctrl, &(runtime, assignment.session.clone()), pid)
+    {
+        record!("the assigned frame's variables are not bound: {error}");
     }
-
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(unused_variables, reason = "only recorded")
-    )]
-    pub(in crate::backend::linux) fn apply_inspector_assignment(&mut self) {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return;
-        };
-        let Some((runtime, assignment)) =
-            inferior
-                .runtimes
-                .inspectors
-                .records
-                .iter_mut()
-                .find_map(|(&runtime, inspector)| {
-                    inspector
-                        .assigning
-                        .take_if(|assignment| matches!(assignment.state, State::Done(_)))
-                        .map(|assignment| (runtime, assignment))
-                })
-        else {
-            return;
-        };
-        let State::Done(failure) = assignment.state else {
-            return;
-        };
-        let pid = assignment.thread;
-        if failure.is_none()
-            && let Err(error) = self.bind_paused_frames(&(runtime, assignment.session.clone()), pid)
-        {
-            record!("the assigned frame's variables are not bound: {error}");
-        }
-        let current = self
-            .session
-            .inferior()
-            .and_then(|inferior| inferior.run.execution())
-            .is_some_and(|active| {
-                matches!(
-                    active.kind,
-                    super::super::ActiveKind::RuntimeAssignment { number, .. }
-                        if number == assignment.number
-                )
-            });
-        if !current {
-            return;
-        }
-        self.javascript_assignment_ended(failure.is_none(), failure);
-        let Some(inferior) = self.session.inferior_mut() else {
-            return;
-        };
-        let reason = StopReason::Assignment;
-        if let Some(thread) = inferior.threads.get_mut(&pid) {
-            thread.reason = Some(reason.clone());
-        }
-        if let Some(barrier) = inferior.run.barrier_mut() {
-            barrier.offer(Some(pid), reason);
-        }
+    let current = ctrl
+        .session
+        .inferior()
+        .and_then(|inferior| inferior.run.execution())
+        .is_some_and(|active| {
+            matches!(
+                active.kind,
+                super::super::ActiveKind::RuntimeAssignment { number, .. }
+                    if number == assignment.number
+            )
+        });
+    if !current {
+        return;
     }
-
-    pub(in crate::backend::linux) fn end_javascript_assignments(&mut self) {
-        let Some(inferior) = self.session.inferior_mut() else {
-            return;
-        };
-        let ended = inferior
-            .runtimes
-            .inspectors
-            .records
-            .values_mut()
-            .filter_map(|inspector| inspector.assigning.take())
-            .map(|assignment| assignment.made())
-            .reduce(|left, right| left || right);
-        if let Some(made) = ended
-            && made
-        {
-            self.javascript_assignment_ended(true, None);
-        }
+    super::super::assignments::javascript_assignment_ended(ctrl, failure.is_none(), failure);
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    let reason = StopReason::Assignment;
+    if let Some(thread) = inferior.threads.get_mut(&pid) {
+        thread.reason = Some(reason.clone());
+    }
+    if let Some(barrier) = inferior.run.barrier_mut() {
+        barrier.offer(Some(pid), reason);
+    }
+}
+pub(in crate::backend::linux) fn end_javascript_assignments<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+) {
+    let Some(inferior) = ctrl.session.inferior_mut() else {
+        return;
+    };
+    let ended = inferior
+        .runtimes
+        .inspectors
+        .records
+        .values_mut()
+        .filter_map(|inspector| inspector.assigning.take())
+        .map(|assignment| assignment.made())
+        .reduce(|left, right| left || right);
+    if let Some(made) = ended
+        && made
+    {
+        super::super::assignments::javascript_assignment_ended(ctrl, true, None);
     }
 }
 

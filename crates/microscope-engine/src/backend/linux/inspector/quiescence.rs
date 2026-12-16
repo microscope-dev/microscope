@@ -94,166 +94,165 @@ impl Startup {
     }
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn prepare_inspector_startup(
-        &mut self,
-        bound: &crate::backend::linux::runtimes::BoundRuntime,
-    ) -> Result<()> {
-        let addresses = bound.model.inspector_startup_hooks().ok_or_else(|| {
-            Error::RuntimeAgent("Node's inspector startup quiescence cannot be proven".into())
-        })?;
-        let sites = addresses
-            .map(|address| bound.module.virtual_address(address))
-            .into_iter()
-            .collect::<Result<Vec<_>>>()?;
-        let sites: [VirtualAddress; 3] = sites
-            .try_into()
-            .map_err(|_| Error::internal("three inspector startup checkpoints"))?;
-        let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        for &site in &sites[..2] {
-            self.ptrace.install_breakpoint(
-                inferior.memory_thread(),
-                &mut inferior.traps.breakpoints,
-                site,
-                BreakpointOwner::InspectorHook,
-            )?;
-            inferior.runtimes.inspectors.startup_planted.insert(site);
-        }
-        inferior.runtimes.inspectors.startup.insert(
-            bound.id,
-            Startup {
-                sites,
-                posting: None,
-                posted: false,
-                drain: None,
-            },
-        );
-        Ok(())
-    }
-
-    pub(super) fn install_inspector_startup_hooks(&mut self) -> Result<()> {
-        let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
-        for address in inferior
-            .runtimes
-            .inspectors
-            .startup
-            .values()
-            .flat_map(Startup::sites)
-        {
-            self.ptrace.install_breakpoint(
-                inferior.memory_thread(),
-                &mut inferior.traps.breakpoints,
-                address,
-                BreakpointOwner::InspectorHook,
-            )?;
-            inferior.runtimes.inspectors.startup_planted.insert(address);
-        }
-        Ok(())
-    }
-
-    pub(super) fn note_inspector_startup_hook(
-        &mut self,
-        pid: Pid,
-        address: VirtualAddress,
-    ) -> Result<bool> {
-        let Some(inferior) = self.session.inferior() else {
-            return Ok(false);
-        };
-        let Some(runtime) = inferior
-            .runtimes
-            .inspectors
-            .startup
-            .iter()
-            .find_map(|(runtime, startup)| startup.sites().contains(&address).then_some(*runtime))
-        else {
-            return Ok(false);
-        };
-        if pid != inferior.tgid
-            && inferior
-                .runtimes
-                .inspectors
-                .startup
-                .get(&runtime)
-                .is_some_and(|startup| address == startup.sites[2])
-        {
-            return Ok(true);
-        }
-        let registers = self.ptrace.registers(pid)?;
-        let call = Call {
-            pid,
-            stack: registers.stack_pointer(),
-            returns_to: registers
-                .pending_return(|address| self.ptrace.read_word(pid, address))?
-                .returns_to,
-        };
-        let startup = self
-            .session
-            .inferior_mut()
-            .ok_or(Error::NotRunning)?
-            .runtimes
-            .inspectors
-            .startup
-            .get_mut(&runtime)
-            .ok_or(Error::NotRunning)?;
-        if startup.observe(address, call) {
-            self.queue_internal_edit(Edit::InspectorCleanup)?;
-        }
-        Ok(true)
-    }
-
-    pub(super) fn inspector_startup_verified(&self, runtime: RuntimeId) -> bool {
-        self.session.inferior().is_some_and(|inferior| {
-            inferior
-                .runtimes
-                .inspectors
-                .startup
-                .get(&runtime)
-                .is_none_or(Startup::verified)
-        })
-    }
-
-    pub(super) fn verify_inspector_startup(
-        &mut self,
-        runtime: RuntimeId,
-        agent: VirtualAddress,
-    ) -> Result<bool> {
-        let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(startup) = inferior.runtimes.inspectors.startup.get(&runtime) else {
-            return Ok(true);
-        };
-        if !startup.posted || !startup.drain.as_ref().is_some_and(|drain| drain.returned) {
-            return Ok(false);
-        }
-        let bound =
-            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
-                .into_iter()
-                .find(|bound| bound.id == runtime)
-                .ok_or(Error::NotRunning)?;
-        let pending = crate::inspect::runtimes::with_runtime_stop(
-            &self.target_view(),
-            &self.process_view(inferior),
-            &bound,
+pub(super) fn prepare_inspector_startup<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    bound: &crate::backend::linux::runtimes::BoundRuntime,
+) -> Result<()> {
+    let addresses = bound.model.inspector_startup_hooks().ok_or_else(|| {
+        Error::RuntimeAgent("Node's inspector startup quiescence cannot be proven".into())
+    })?;
+    let sites = addresses
+        .map(|address| bound.module.virtual_address(address))
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
+    let sites: [VirtualAddress; 3] = sites
+        .try_into()
+        .map_err(|_| Error::internal("three inspector startup checkpoints"))?;
+    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    for &site in &sites[..2] {
+        ctrl.ptrace.install_breakpoint(
             inferior.memory_thread(),
-            |stop| bound.model.inspector_startup_pending(stop, agent),
-        )
-        .map_err(Error::RuntimeAgent)?;
-        let drain = self
-            .session
-            .inferior_mut()
-            .ok_or(Error::NotRunning)?
+            &mut inferior.traps.breakpoints,
+            site,
+            BreakpointOwner::InspectorHook,
+        )?;
+        inferior.runtimes.inspectors.startup_planted.insert(site);
+    }
+    inferior.runtimes.inspectors.startup.insert(
+        bound.id,
+        Startup {
+            sites,
+            posting: None,
+            posted: false,
+            drain: None,
+        },
+    );
+    Ok(())
+}
+pub(super) fn install_inspector_startup_hooks<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+) -> Result<()> {
+    let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
+    for address in inferior
+        .runtimes
+        .inspectors
+        .startup
+        .values()
+        .flat_map(Startup::sites)
+    {
+        ctrl.ptrace.install_breakpoint(
+            inferior.memory_thread(),
+            &mut inferior.traps.breakpoints,
+            address,
+            BreakpointOwner::InspectorHook,
+        )?;
+        inferior.runtimes.inspectors.startup_planted.insert(address);
+    }
+    Ok(())
+}
+pub(super) fn note_inspector_startup_hook<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    address: VirtualAddress,
+) -> Result<bool> {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return Ok(false);
+    };
+    let Some(runtime) = inferior
+        .runtimes
+        .inspectors
+        .startup
+        .iter()
+        .find_map(|(runtime, startup)| startup.sites().contains(&address).then_some(*runtime))
+    else {
+        return Ok(false);
+    };
+    if pid != inferior.tgid
+        && inferior
             .runtimes
             .inspectors
             .startup
-            .get_mut(&runtime)
-            .and_then(|startup| startup.drain.as_mut())
-            .ok_or(Error::NotRunning)?;
-        drain.verified = !pending;
-        drain.returned = !pending;
-        if !pending {
-            record!("inspector startup async is clear after the outer interrupt drain");
-        }
-        Ok(!pending)
+            .get(&runtime)
+            .is_some_and(|startup| address == startup.sites[2])
+    {
+        return Ok(true);
     }
+    let registers = ctrl.ptrace.registers(pid)?;
+    let call = Call {
+        pid,
+        stack: registers.stack_pointer(),
+        returns_to: registers
+            .pending_return(|address| ctrl.ptrace.read_word(pid, address))?
+            .returns_to,
+    };
+    let startup = ctrl
+        .session
+        .inferior_mut()
+        .ok_or(Error::NotRunning)?
+        .runtimes
+        .inspectors
+        .startup
+        .get_mut(&runtime)
+        .ok_or(Error::NotRunning)?;
+    if startup.observe(address, call) {
+        super::super::internal_stops::queue_internal_edit(ctrl, Edit::InspectorCleanup)?;
+    }
+    Ok(true)
+}
+pub(super) fn inspector_startup_verified<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    runtime: RuntimeId,
+) -> bool {
+    ctrl.session.inferior().is_some_and(|inferior| {
+        inferior
+            .runtimes
+            .inspectors
+            .startup
+            .get(&runtime)
+            .is_none_or(Startup::verified)
+    })
+}
+pub(super) fn verify_inspector_startup<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    agent: VirtualAddress,
+) -> Result<bool> {
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+    let Some(startup) = inferior.runtimes.inspectors.startup.get(&runtime) else {
+        return Ok(true);
+    };
+    if !startup.posted || !startup.drain.as_ref().is_some_and(|drain| drain.returned) {
+        return Ok(false);
+    }
+    let bound =
+        crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
+            .into_iter()
+            .find(|bound| bound.id == runtime)
+            .ok_or(Error::NotRunning)?;
+    let pending = crate::inspect::runtimes::with_runtime_stop(
+        &ctrl.target_view(),
+        &ctrl.process_view(inferior),
+        &bound,
+        inferior.memory_thread(),
+        |stop| bound.model.inspector_startup_pending(stop, agent),
+    )
+    .map_err(Error::RuntimeAgent)?;
+    let drain = ctrl
+        .session
+        .inferior_mut()
+        .ok_or(Error::NotRunning)?
+        .runtimes
+        .inspectors
+        .startup
+        .get_mut(&runtime)
+        .and_then(|startup| startup.drain.as_mut())
+        .ok_or(Error::NotRunning)?;
+    drain.verified = !pending;
+    drain.returned = !pending;
+    if !pending {
+        record!("inspector startup async is clear after the outer interrupt drain");
+    }
+    Ok(!pending)
 }
 
 #[cfg(test)]

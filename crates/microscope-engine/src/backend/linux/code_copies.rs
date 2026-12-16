@@ -50,122 +50,114 @@ pub(super) struct CopiedTrap {
     pub(super) original: u8,
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn observe_code_copies(
-        &mut self,
-        pid: Pid,
-        anonymous: &[AnonymousCode],
-        file_code: &[Range<u64>],
-    ) {
-        let Some(inferior) = self.session.inferior() else {
-            return;
-        };
-        let stored = stored_code_in(&self.target_view(), &self.process_view(inferior), pid);
-        let breakpoints = inferior.traps.breakpoints.clone();
-        let (added, removed) = {
-            let ptrace = &self.ptrace;
-            observe_code_copies_in(
-                ptrace,
-                pid,
-                &breakpoints,
-                &mut CopyTables {
-                    modules: &mut self.modules.loaded,
-                    code_copies: &mut self.modules.code_copies,
-                    next_module_id: &mut self.modules.next_module_id,
-                    next_image_id: &mut self.modules.next_image_id,
-                },
-                &stored,
-                anonymous,
-                file_code,
-                |traps| restore_copied_traps_with(ptrace, pid, traps),
-            )
-        };
-        for module in removed {
-            self.unregister_module(module);
-        }
-        for module in added {
-            self.add_module(module);
-        }
+pub(super) fn observe_code_copies<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    pid: Pid,
+    anonymous: &[AnonymousCode],
+    file_code: &[Range<u64>],
+) {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return;
+    };
+    let stored = stored_code_in(&ctrl.target_view(), &ctrl.process_view(inferior), pid);
+    let breakpoints = inferior.traps.breakpoints.clone();
+    let (added, removed) = {
+        let ptrace = &ctrl.ptrace;
+        observe_code_copies_in(
+            ptrace,
+            pid,
+            &breakpoints,
+            &mut CopyTables {
+                modules: &mut ctrl.modules.loaded,
+                code_copies: &mut ctrl.modules.code_copies,
+                next_module_id: &mut ctrl.modules.next_module_id,
+                next_image_id: &mut ctrl.modules.next_image_id,
+            },
+            &stored,
+            anonymous,
+            file_code,
+            |traps| restore_copied_traps_with(ptrace, pid, traps),
+        )
+    };
+    for module in removed {
+        super::modules::unregister_module(ctrl, module);
     }
-
-    pub(super) fn rewind_copied_trap(&self, pid: Pid) -> bool {
-        let rewind = || {
-            let inferior = self.session.inferior()?;
-            let mut registers = self.ptrace.registers(pid).ok()?;
-            let address = registers.breakpoint_address()?.get();
-            let memory = inferior.memory_thread();
-            let mappings = self.ptrace.module_mappings(memory).ok()?;
-            let mapping = &mappings
-                .anonymous_code
-                .iter()
-                .find(|mapping| !mapping.writable && mapping.range.contains(&address))?
-                .range;
-            if matches!(
-                self.modules.code_copies.get(&(mapping.start, mapping.end)),
-                Some(Copy::Of { .. })
-            ) {
-                return None;
-            }
-            let stored = stored_code_in(&self.target_view(), &self.process_view(inferior), memory);
-            prove_copy_in(
-                &self.ptrace,
-                &self.modules.loaded,
-                &inferior.traps.breakpoints,
-                memory,
-                mapping,
-                &stored,
-            )?
-            .traps
-            .iter()
-            .any(|trap| trap.address == address)
-            .then_some(())?;
-            registers.set_program_counter(VirtualAddress::new(address));
-            self.ptrace.set_registers(pid, registers).ok()
-        };
-        rewind().is_some()
-    }
-
-    pub(super) fn forget_copy_at(&mut self, address: u64) {
-        let mut known = std::mem::take(&mut self.modules.code_copies);
-        known.retain(|mapping, copy| {
-            if !(mapping.0..mapping.1).contains(&address) {
-                return true;
-            }
-            match *copy {
-                Copy::Of { .. } => true,
-                Copy::Runtime { module } => {
-                    self.unregister_module(module);
-                    false
-                }
-                Copy::None => false,
-            }
-        });
-        self.modules.code_copies = known;
+    for module in added {
+        add_module(ctrl, module);
     }
 }
+pub(super) fn rewind_copied_trap<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> bool {
+    let rewind = || {
+        let inferior = ctrl.session.inferior()?;
+        let mut registers = ctrl.ptrace.registers(pid).ok()?;
+        let address = registers.breakpoint_address()?.get();
+        let memory = inferior.memory_thread();
+        let mappings = ctrl.ptrace.module_mappings(memory).ok()?;
+        let mapping = &mappings
+            .anonymous_code
+            .iter()
+            .find(|mapping| !mapping.writable && mapping.range.contains(&address))?
+            .range;
+        if matches!(
+            ctrl.modules.code_copies.get(&(mapping.start, mapping.end)),
+            Some(Copy::Of { .. })
+        ) {
+            return None;
+        }
+        let stored = stored_code_in(&ctrl.target_view(), &ctrl.process_view(inferior), memory);
+        prove_copy_in(
+            &ctrl.ptrace,
+            &ctrl.modules.loaded,
+            &inferior.traps.breakpoints,
+            memory,
+            mapping,
+            &stored,
+        )?
+        .traps
+        .iter()
+        .any(|trap| trap.address == address)
+        .then_some(())?;
+        registers.set_program_counter(VirtualAddress::new(address));
+        ctrl.ptrace.set_registers(pid, registers).ok()
+    };
+    rewind().is_some()
+}
+pub(super) fn forget_copy_at<P: LinuxTraceOps>(ctrl: &mut Controller<P>, address: u64) {
+    let mut known = std::mem::take(&mut ctrl.modules.code_copies);
+    known.retain(|mapping, copy| {
+        if !(mapping.0..mapping.1).contains(&address) {
+            return true;
+        }
+        match *copy {
+            Copy::Of { .. } => true,
+            Copy::Runtime { module } => {
+                super::modules::unregister_module(ctrl, module);
+                false
+            }
+            Copy::None => false,
+        }
+    });
+    ctrl.modules.code_copies = known;
+}
 
-impl<P: InspectionOps> Controller<P> {
-    pub(super) fn anonymous_code_modules(&self) -> BTreeSet<ModuleId> {
-        self.modules.anonymous_code_modules()
-    }
-
-    pub(super) fn generated_code_modules(&self) -> BTreeSet<ModuleId> {
-        self.modules.generated_code_modules()
-    }
-
-    fn add_module(&mut self, module: RuntimeModule) {
-        let path = Arc::new(module.image.path().to_owned());
-        let loaded = module.loaded;
-        self.modules.loaded.insert(loaded.id, module);
-        self.bump_revision();
-        let _ = self.events.send(DebuggerEvent::ModuleLoaded {
-            revision: self.revision,
-            module: crate::LoadedModuleRecord {
-                module: loaded,
-                path,
-            },
-        });
-    }
+pub(super) fn anonymous_code_modules<P: InspectionOps>(ctrl: &Controller<P>) -> BTreeSet<ModuleId> {
+    ctrl.modules.anonymous_code_modules()
+}
+pub(super) fn generated_code_modules<P: InspectionOps>(ctrl: &Controller<P>) -> BTreeSet<ModuleId> {
+    ctrl.modules.generated_code_modules()
+}
+fn add_module<P: InspectionOps>(ctrl: &mut Controller<P>, module: RuntimeModule) {
+    let path = Arc::new(module.image.path().to_owned());
+    let loaded = module.loaded;
+    ctrl.modules.loaded.insert(loaded.id, module);
+    ctrl.bump_revision();
+    let _ = ctrl.events.send(DebuggerEvent::ModuleLoaded {
+        revision: ctrl.revision,
+        module: crate::LoadedModuleRecord {
+            module: loaded,
+            path,
+        },
+    });
 }
 
 pub(super) struct CopyTables<'a> {

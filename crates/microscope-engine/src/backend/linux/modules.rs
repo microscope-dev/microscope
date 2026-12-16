@@ -11,10 +11,7 @@ use object::{Object, ObjectSegment};
 use crate::backend::FileIdentity;
 use crate::debug_info::DebugInfo;
 use crate::protocol::DebuggerEvent;
-use crate::{
-    Error, ImageAddress, LoadBias, LoadedModule, LoadedModuleRecord, LoadedModuleSnapshot,
-    ModuleImageId, Result, VirtualAddress,
-};
+use crate::{Error, ImageAddress, LoadBias, LoadedModule, ModuleImageId, Result, VirtualAddress};
 
 use super::breakpoints::MovedCode;
 use super::native::{InspectionOps, LinuxTraceOps};
@@ -60,432 +57,398 @@ pub(super) fn locate_tls_modules_in(
 
 type NewModule = (PathBuf, LoadBias, crate::ModuleId, ModuleImageId);
 
-impl<P: InspectionOps> Controller<P> {
-    pub fn loaded_module(&self) -> Result<LoadedModule> {
-        self.session
-            .inferior()
-            .map(|inferior| inferior.loaded_module)
-            .ok_or(Error::NotRunning)
+pub fn locate_tls_modules<P: InspectionOps>(
+    ctrl: &mut Controller<P>,
+    link_maps: &[(LoadBias, VirtualAddress)],
+) {
+    ctrl.modules.locate_tls(link_maps);
+}
+pub fn unregister_module<P: InspectionOps>(ctrl: &mut Controller<P>, id: crate::ModuleId) {
+    let Some(module) = ctrl.modules.loaded.remove(&id) else {
+        return;
+    };
+
+    ctrl.views.evict_module(id);
+    let image = module.loaded.image;
+    if !ctrl
+        .modules
+        .loaded
+        .values()
+        .any(|m| m.loaded.image == image)
+    {
+        ctrl.views.evict_image(image);
+        ctrl.runtimes.models.get_mut().remove(&image);
+        ctrl.modules
+            .landing_pad_cache
+            .get_mut()
+            .retain(|&(cached_image, _), _| cached_image != image);
     }
 
-    pub fn loaded_modules(&self) -> Result<LoadedModuleSnapshot> {
-        self.session.inferior().ok_or(Error::NotRunning)?;
-        Ok(LoadedModuleSnapshot {
-            revision: self.revision,
-            modules: self
-                .modules
-                .loaded
-                .values()
-                .map(|module| LoadedModuleRecord {
-                    module: module.loaded,
-                    path: Arc::new(module.image.path().to_owned()),
-                })
-                .collect::<Vec<_>>()
-                .into(),
-            main: self.modules.main.id,
+    ctrl.bump_revision();
+    let _ = ctrl.events.send(DebuggerEvent::ModuleUnloaded {
+        revision: ctrl.revision,
+        module: crate::LoadedModuleRecord {
+            module: module.loaded,
+            path: Arc::new(module.image.path().to_owned()),
+        },
+    });
+}
+pub fn reset_runtime_modules<P: InspectionOps>(ctrl: &mut Controller<P>) {
+    let dynamic = ctrl
+        .modules
+        .loaded
+        .keys()
+        .copied()
+        .filter(|id| *id != ctrl.modules.main.id)
+        .collect::<Vec<_>>();
+
+    for id in dynamic {
+        unregister_module(ctrl, id);
+    }
+    ctrl.modules.code_copies.clear();
+    ctrl.modules.mapped.clear();
+
+    let Some(main) = ctrl.modules.loaded.get_mut(&ctrl.modules.main.id) else {
+        return;
+    };
+
+    main.loaded.load_bias = LoadBias::default();
+    main.tls = None;
+
+    if super::libraries::drop_library_locations(ctrl) {
+        ctrl.bump_revision();
+        let _ = ctrl.events.send(DebuggerEvent::BreakpointsChanged {
+            revision: ctrl.revision,
+        });
+    }
+}
+
+pub fn refresh_modules<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
+    let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
+
+    let pid = inferior.memory_thread();
+    let main_loaded = inferior.loaded_module;
+    let link_maps = loader_link_maps(&ctrl.ptrace, pid, &ctrl.modules.main.image, main_loaded)?;
+    let mappings = ctrl.ptrace.module_mappings(pid)?;
+    let mut observed = observe_files(ctrl, mappings.files, mappings.headers, &link_maps);
+    let moved = moved_code(ctrl, &observed, mappings.vdso.as_ref());
+    let lost_locations = super::breakpoints::reconcile_sites(ctrl, &moved)?;
+    let (vdso, vdso_image) = super::vdso::observe_vdso(ctrl, pid, mappings.vdso.as_ref()).unzip();
+    observed.extend(vdso);
+    let mut vdso_image = vdso_image.flatten();
+    let anonymous_code = mappings.anonymous_code;
+    let (jit, jit_objects) = super::jit_objects::observe_jit_objects(ctrl, pid);
+    observed.extend(jit);
+    observed.sort();
+    observed.dedup();
+
+    let observed_modules = observed.iter().cloned().collect::<BTreeSet<_>>();
+    let anonymous_modules = super::code_copies::anonymous_code_modules(ctrl);
+    let unloaded = ctrl
+        .modules
+        .loaded
+        .iter()
+        .filter(|(id, module)| {
+            **id != ctrl.modules.main.id
+                && !anonymous_modules.contains(id)
+                && !observed_modules
+                    .contains(&(module.image.path().to_owned(), module.loaded.load_bias))
         })
+        .map(|(id, _)| *id)
+        .collect::<Vec<_>>();
+
+    for id in unloaded {
+        unregister_module(ctrl, id);
     }
 
-    pub fn locate_tls_modules(&mut self, link_maps: &[(LoadBias, VirtualAddress)]) {
-        self.modules.locate_tls(link_maps);
-    }
+    let new = number_new_modules(ctrl, observed)?;
+    let mut loads = load_observed(ctrl, &new, vdso_image.take(), jit_objects).into_iter();
 
-    pub fn unregister_module(&mut self, id: crate::ModuleId) {
-        let Some(module) = self.modules.loaded.remove(&id) else {
-            return;
+    for (path, load_bias, module_id, image_id) in new {
+        let debug = match loads
+            .next()
+            .ok_or_else(|| Error::internal("a load for each new module"))?
+        {
+            Ok(debug) => debug,
+
+            #[cfg_attr(
+                not(debug_assertions),
+                expect(unused_variables, reason = "only recorded")
+            )]
+            Err(error) => {
+                record!("module {} is undescribed: {error}", path.display());
+                continue;
+            }
         };
 
-        self.views.evict_module(id);
-        let image = module.loaded.image;
-        if !self
-            .modules
-            .loaded
-            .values()
-            .any(|m| m.loaded.image == image)
-        {
-            self.views.evict_image(image);
-            self.runtimes.models.get_mut().remove(&image);
-            self.modules
-                .landing_pad_cache
-                .get_mut()
-                .retain(|&(cached_image, _), _| cached_image != image);
-        }
+        let loaded = LoadedModule {
+            id: module_id,
+            image: image_id,
+            load_bias,
+            window: None,
+        };
 
-        self.bump_revision();
-        let _ = self.events.send(DebuggerEvent::ModuleUnloaded {
-            revision: self.revision,
+        ctrl.modules.loaded.insert(
+            module_id,
+            RuntimeModule {
+                loaded,
+                image: debug.image,
+                unwind: debug.unwind,
+                variables: debug.variables,
+                tls: None,
+            },
+        );
+        ctrl.bump_revision();
+        let _ = ctrl.events.send(DebuggerEvent::ModuleLoaded {
+            revision: ctrl.revision,
             module: crate::LoadedModuleRecord {
-                module: module.loaded,
-                path: Arc::new(module.image.path().to_owned()),
+                module: loaded,
+                path: Arc::new(path),
             },
         });
     }
 
-    pub fn reset_runtime_modules(&mut self) {
-        let dynamic = self
-            .modules
-            .loaded
-            .keys()
-            .copied()
-            .filter(|id| *id != self.modules.main.id)
-            .collect::<Vec<_>>();
-
-        for id in dynamic {
-            self.unregister_module(id);
-        }
-        self.modules.code_copies.clear();
-        self.modules.mapped.clear();
-
-        let Some(main) = self.modules.loaded.get_mut(&self.modules.main.id) else {
-            return;
-        };
-
-        main.loaded.load_bias = LoadBias::default();
-        main.tls = None;
-
-        if self.drop_library_locations() {
-            self.bump_revision();
-            let _ = self.events.send(DebuggerEvent::BreakpointsChanged {
-                revision: self.revision,
-            });
-        }
-    }
+    let main = ctrl
+        .modules
+        .loaded
+        .get_mut(&main_loaded.id)
+        .ok_or_else(|| Error::internal("the main module is registered"))?;
+    main.loaded = main_loaded;
+    locate_tls_modules(ctrl, &link_maps);
+    super::code_copies::observe_code_copies(ctrl, pid, &anonymous_code, &mappings.file_code);
+    Ok(lost_locations)
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub fn refresh_modules(&mut self) -> Result<bool> {
-        let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
+fn observe_files<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    files: Vec<ModuleMapping>,
+    headers: Vec<ModuleMapping>,
+    link_maps: &[(LoadBias, VirtualAddress)],
+) -> Vec<(PathBuf, LoadBias)> {
+    let mut observed = Vec::<(PathBuf, LoadBias)>::new();
+    let mut known = std::mem::take(&mut ctrl.modules.mapped);
+    let mut mapped_modules = BTreeMap::new();
+    let mut identify = |mapping: ModuleMapping| {
+        let module = known
+            .remove(&mapping)
+            .or_else(|| ctrl.ptrace.identify_module(&mapping))?;
+        mapped_modules.insert(mapping, module.clone());
+        Some(module)
+    };
 
-        let pid = inferior.memory_thread();
-        let main_loaded = inferior.loaded_module;
-        let link_maps = loader_link_maps(&self.ptrace, pid, &self.modules.main.image, main_loaded)?;
-        let mappings = self.ptrace.module_mappings(pid)?;
-        let mut observed = self.observe_files(mappings.files, mappings.headers, &link_maps);
-        let moved = self.moved_code(&observed, mappings.vdso.as_ref());
-        let lost_locations = self.reconcile_sites(&moved)?;
-        let (vdso, vdso_image) = self.observe_vdso(pid, mappings.vdso.as_ref()).unzip();
-        observed.extend(vdso);
-        let mut vdso_image = vdso_image.flatten();
-        let anonymous_code = mappings.anonymous_code;
-        let (jit, jit_objects) = self.observe_jit_objects(pid);
-        observed.extend(jit);
-        observed.sort();
-        observed.dedup();
+    let executable_inode = ctrl.modules.main.identity.inode;
 
-        let observed_modules = observed.iter().cloned().collect::<BTreeSet<_>>();
-        let anonymous_modules = self.anonymous_code_modules();
-        let unloaded = self
-            .modules
-            .loaded
-            .iter()
-            .filter(|(id, module)| {
-                **id != self.modules.main.id
-                    && !anonymous_modules.contains(id)
-                    && !observed_modules
-                        .contains(&(module.image.path().to_owned(), module.loaded.load_bias))
-            })
-            .map(|(id, _)| *id)
-            .collect::<Vec<_>>();
-
-        for id in unloaded {
-            self.unregister_module(id);
-        }
-
-        let new = self.number_new_modules(observed)?;
-        let mut loads = self
-            .load_observed(&new, vdso_image.take(), jit_objects)
-            .into_iter();
-
-        for (path, load_bias, module_id, image_id) in new {
-            let debug = match loads
-                .next()
-                .ok_or_else(|| Error::internal("a load for each new module"))?
-            {
-                Ok(debug) => debug,
-
-                #[cfg_attr(
-                    not(debug_assertions),
-                    expect(unused_variables, reason = "only recorded")
-                )]
-                Err(error) => {
-                    record!("module {} is undescribed: {error}", path.display());
-                    continue;
-                }
-            };
-
-            let loaded = LoadedModule {
-                id: module_id,
-                image: image_id,
-                load_bias,
-                window: None,
-            };
-
-            self.modules.loaded.insert(
-                module_id,
-                RuntimeModule {
-                    loaded,
-                    image: debug.image,
-                    unwind: debug.unwind,
-                    variables: debug.variables,
-                    tls: None,
-                },
-            );
-            self.bump_revision();
-            let _ = self.events.send(DebuggerEvent::ModuleLoaded {
-                revision: self.revision,
-                module: crate::LoadedModuleRecord {
-                    module: loaded,
-                    path: Arc::new(path),
-                },
-            });
-        }
-
-        let main = self
-            .modules
-            .loaded
-            .get_mut(&main_loaded.id)
-            .ok_or_else(|| Error::internal("the main module is registered"))?;
-        main.loaded = main_loaded;
-        self.locate_tls_modules(&link_maps);
-        self.observe_code_copies(pid, &anonymous_code, &mappings.file_code);
-        Ok(lost_locations)
-    }
-}
-
-impl<P: LinuxTraceOps> Controller<P> {
-    fn observe_files(
-        &mut self,
-        files: Vec<ModuleMapping>,
-        headers: Vec<ModuleMapping>,
-        link_maps: &[(LoadBias, VirtualAddress)],
-    ) -> Vec<(PathBuf, LoadBias)> {
-        let mut observed = Vec::<(PathBuf, LoadBias)>::new();
-        let mut known = std::mem::take(&mut self.modules.mapped);
-        let mut mapped_modules = BTreeMap::new();
-        let mut identify = |mapping: ModuleMapping| {
-            let module = known
-                .remove(&mapping)
-                .or_else(|| self.ptrace.identify_module(&mapping))?;
-            mapped_modules.insert(mapping, module.clone());
-            Some(module)
-        };
-
-        let executable_inode = self.modules.main.identity.inode;
-
-        // Include non-executable ELF headers listed in `link_map` (e.g. data-only
-        // shared objects or libraries whose code segment has not been mapped separately).
-        let code_less = headers
-            .into_iter()
-            .filter(|mapping| {
-                let first_page = VirtualAddress::new(mapping.start);
-                link_maps
-                    .iter()
-                    .any(|&(bias, _)| bias.load(ImageAddress::new(0)) == Some(first_page))
-                    && !files.iter().any(|file| file.inode == mapping.inode)
-            })
-            .collect::<Vec<_>>();
-
-        for mapping in files.into_iter().chain(code_less) {
-            if mapping.inode == executable_inode {
-                continue;
-            }
-
-            if let Some(module) = identify(mapping)
-                && module.0 != *self.modules.main.executable
-            {
-                observed.push(module);
-            }
-        }
-
-        self.modules.mapped = mapped_modules;
-        observed
-    }
-
-    fn number_new_modules(&mut self, observed: Vec<(PathBuf, LoadBias)>) -> Result<Vec<NewModule>> {
-        let known = self.known_modules();
-        let unknown = observed
-            .into_iter()
-            .filter(|(path, load_bias)| !known.contains(&(path.as_path(), *load_bias)))
-            .collect::<Vec<_>>();
-        drop(known);
-
-        let mut new = Vec::new();
-
-        let mut bound = self
-            .modules
-            .loaded
-            .values()
-            .filter(|module| module.loaded.window.is_none())
-            .map(|module| module.loaded.image)
-            .collect::<BTreeSet<_>>();
-
-        for (path, load_bias) in unknown {
-            let module_id = crate::ModuleId::new(self.modules.next_module_id);
-            self.modules.next_module_id = self
-                .modules
-                .next_module_id
-                .checked_add(1)
-                .ok_or_else(|| backend_error(LinuxError::ModuleIdExhausted))?;
-            let kept = self
-                .modules
-                .kept
-                .as_ref()
-                .and_then(|kept| kept.image(&path))
-                .filter(|image| !bound.contains(image));
-            let image_id = if let Some(image) = kept {
-                image
-            } else {
-                let image = crate::ModuleImageId::new(self.modules.next_image_id);
-                self.modules.next_image_id = self
-                    .modules
-                    .next_image_id
-                    .checked_add(1)
-                    .ok_or_else(|| backend_error(LinuxError::ModuleImageIdExhausted))?;
-                image
-            };
-            bound.insert(image_id);
-            new.push((path, load_bias, module_id, image_id));
-        }
-
-        Ok(new)
-    }
-
-    fn known_modules(&self) -> BTreeSet<(&Path, LoadBias)> {
-        self.modules
-            .loaded
-            .values()
-            .map(|module| (module.image.path(), module.loaded.load_bias))
-            .collect()
-    }
-
-    pub fn moved_code_now(&self, pid: Pid) -> Result<Vec<MovedCode>> {
-        let mappings = self.ptrace.module_mappings(pid)?;
-        let files = mappings
-            .files
-            .iter()
-            .filter(|mapping| mapping.inode != self.modules.main.identity.inode)
-            .filter_map(|mapping| {
-                self.modules
-                    .mapped
-                    .get(mapping)
-                    .cloned()
-                    .or_else(|| self.ptrace.identify_module(mapping))
-            })
-            .filter(|(path, _)| *path != *self.modules.main.executable)
-            .collect::<Vec<_>>();
-
-        Ok(self.moved_code(&files, mappings.vdso.as_ref()))
-    }
-
-    fn moved_code(
-        &self,
-        files: &[(PathBuf, LoadBias)],
-        vdso: Option<&Range<u64>>,
-    ) -> Vec<MovedCode> {
-        let mut mapped = BTreeMap::<&Path, Vec<LoadBias>>::new();
-        for (file, bias) in files {
-            mapped.entry(file).or_default().push(*bias);
-        }
-        let known = self.known_modules();
-
-        self.modules
-            .loaded
-            .values()
-            .filter(|module| module.loaded.id != self.modules.main.id)
-            .filter_map(|module| {
-                let path = module.image.path();
-                let code = module.image.address_range();
-                let bias = module.loaded.load_bias;
-                let from = bias.wrapping_load(code.start)..bias.wrapping_load(code.end);
-                if path.as_os_str() == VDSO_NAME {
-                    let to = VirtualAddress::new(vdso?.start);
-                    return (to != from.start).then_some(MovedCode { from, to });
-                }
-
-                let biases = mapped.get(path).map_or(&[][..], Vec::as_slice);
-                if biases.contains(&bias) {
-                    return None;
-                }
-
-                let mut new = biases
-                    .iter()
-                    .copied()
-                    .filter(|&observed| !known.contains(&(path, observed)));
-
-                match (new.next(), new.next()) {
-                    (Some(moved), None) => Some(MovedCode {
-                        from,
-                        to: moved.wrapping_load(code.start),
-                    }),
-                    _ => None,
-                }
-            })
-            .collect()
-    }
-
-    fn load_observed(
-        &self,
-        new: &[NewModule],
-        mut vdso_image: Option<Vec<u8>>,
-        mut jit_objects: BTreeMap<PathBuf, Vec<u8>>,
-    ) -> Vec<Result<DebugInfo>> {
-        let mut in_memory = BTreeMap::new();
-        let mut files = Vec::new();
-
-        for (index, (path, _, _, image)) in new.iter().enumerate() {
-            if let Some(data) = vdso_image.take_if(|_| path.as_os_str() == VDSO_NAME) {
-                let load = crate::debug_info::load_module_bytes(
-                    path,
-                    &data,
-                    *image,
-                    &crate::debug_info::DebugFileSearch::default(),
-                );
-                in_memory.insert(index, load);
-            } else if let Some(data) = jit_objects.remove(path) {
-                let load = crate::debug_info::load_transient_bytes(path, &data, *image);
-                in_memory.insert(index, load);
-            } else if let Some(debug) = self
-                .modules
-                .kept
-                .as_ref()
-                .and_then(|kept| kept.debug(path, *image))
-            {
-                in_memory.insert(index, Ok(debug));
-            } else {
-                files.push((path.clone(), *image));
-            }
-        }
-
-        let stamps = self.modules.kept.as_ref().map(|_| {
-            files
+    // Include non-executable ELF headers listed in `link_map` (e.g. data-only
+    // shared objects or libraries whose code segment has not been mapped separately).
+    let code_less = headers
+        .into_iter()
+        .filter(|mapping| {
+            let first_page = VirtualAddress::new(mapping.start);
+            link_maps
                 .iter()
-                .map(|(path, _)| crate::backend::KeptModules::stamp(path))
-                .collect::<Vec<_>>()
-        });
-        let loads = if files.is_empty() {
-            Vec::new()
+                .any(|&(bias, _)| bias.load(ImageAddress::new(0)) == Some(first_page))
+                && !files.iter().any(|file| file.inode == mapping.inode)
+        })
+        .collect::<Vec<_>>();
+
+    for mapping in files.into_iter().chain(code_less) {
+        if mapping.inode == executable_inode {
+            continue;
+        }
+
+        if let Some(module) = identify(mapping)
+            && module.0 != *ctrl.modules.main.executable
+        {
+            observed.push(module);
+        }
+    }
+
+    ctrl.modules.mapped = mapped_modules;
+    observed
+}
+fn number_new_modules<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    observed: Vec<(PathBuf, LoadBias)>,
+) -> Result<Vec<NewModule>> {
+    let known = known_modules(ctrl);
+    let unknown = observed
+        .into_iter()
+        .filter(|(path, load_bias)| !known.contains(&(path.as_path(), *load_bias)))
+        .collect::<Vec<_>>();
+    drop(known);
+
+    let mut new = Vec::new();
+
+    let mut bound = ctrl
+        .modules
+        .loaded
+        .values()
+        .filter(|module| module.loaded.window.is_none())
+        .map(|module| module.loaded.image)
+        .collect::<BTreeSet<_>>();
+
+    for (path, load_bias) in unknown {
+        let module_id = crate::ModuleId::new(ctrl.modules.next_module_id);
+        ctrl.modules.next_module_id = ctrl
+            .modules
+            .next_module_id
+            .checked_add(1)
+            .ok_or_else(|| backend_error(LinuxError::ModuleIdExhausted))?;
+        let kept = ctrl
+            .modules
+            .kept
+            .as_ref()
+            .and_then(|kept| kept.image(&path))
+            .filter(|image| !bound.contains(image));
+        let image_id = if let Some(image) = kept {
+            image
         } else {
-            self.ptrace.load_modules(&files, &self.modules.debug_files)
+            let image = crate::ModuleImageId::new(ctrl.modules.next_image_id);
+            ctrl.modules.next_image_id = ctrl
+                .modules
+                .next_image_id
+                .checked_add(1)
+                .ok_or_else(|| backend_error(LinuxError::ModuleImageIdExhausted))?;
+            image
         };
-        if let (Some(kept), Some(stamps)) = (&self.modules.kept, stamps) {
-            for (((path, image), stamp), load) in files.iter().zip(stamps).zip(&loads) {
-                if let (Some(stamp), Ok(debug)) = (stamp, load) {
-                    kept.keep(path, stamp, *image, debug);
-                }
+        bound.insert(image_id);
+        new.push((path, load_bias, module_id, image_id));
+    }
+
+    Ok(new)
+}
+fn known_modules<P: LinuxTraceOps>(ctrl: &Controller<P>) -> BTreeSet<(&Path, LoadBias)> {
+    ctrl.modules
+        .loaded
+        .values()
+        .map(|module| (module.image.path(), module.loaded.load_bias))
+        .collect()
+}
+pub fn moved_code_now<P: LinuxTraceOps>(ctrl: &Controller<P>, pid: Pid) -> Result<Vec<MovedCode>> {
+    let mappings = ctrl.ptrace.module_mappings(pid)?;
+    let files = mappings
+        .files
+        .iter()
+        .filter(|mapping| mapping.inode != ctrl.modules.main.identity.inode)
+        .filter_map(|mapping| {
+            ctrl.modules
+                .mapped
+                .get(mapping)
+                .cloned()
+                .or_else(|| ctrl.ptrace.identify_module(mapping))
+        })
+        .filter(|(path, _)| *path != *ctrl.modules.main.executable)
+        .collect::<Vec<_>>();
+
+    Ok(moved_code(ctrl, &files, mappings.vdso.as_ref()))
+}
+fn moved_code<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    files: &[(PathBuf, LoadBias)],
+    vdso: Option<&Range<u64>>,
+) -> Vec<MovedCode> {
+    let mut mapped = BTreeMap::<&Path, Vec<LoadBias>>::new();
+    for (file, bias) in files {
+        mapped.entry(file).or_default().push(*bias);
+    }
+    let known = known_modules(ctrl);
+
+    ctrl.modules
+        .loaded
+        .values()
+        .filter(|module| module.loaded.id != ctrl.modules.main.id)
+        .filter_map(|module| {
+            let path = module.image.path();
+            let code = module.image.address_range();
+            let bias = module.loaded.load_bias;
+            let from = bias.wrapping_load(code.start)..bias.wrapping_load(code.end);
+            if path.as_os_str() == VDSO_NAME {
+                let to = VirtualAddress::new(vdso?.start);
+                return (to != from.start).then_some(MovedCode { from, to });
+            }
+
+            let biases = mapped.get(path).map_or(&[][..], Vec::as_slice);
+            if biases.contains(&bias) {
+                return None;
+            }
+
+            let mut new = biases
+                .iter()
+                .copied()
+                .filter(|&observed| !known.contains(&(path, observed)));
+
+            match (new.next(), new.next()) {
+                (Some(moved), None) => Some(MovedCode {
+                    from,
+                    to: moved.wrapping_load(code.start),
+                }),
+                _ => None,
+            }
+        })
+        .collect()
+}
+fn load_observed<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    new: &[NewModule],
+    mut vdso_image: Option<Vec<u8>>,
+    mut jit_objects: BTreeMap<PathBuf, Vec<u8>>,
+) -> Vec<Result<DebugInfo>> {
+    let mut in_memory = BTreeMap::new();
+    let mut files = Vec::new();
+
+    for (index, (path, _, _, image)) in new.iter().enumerate() {
+        if let Some(data) = vdso_image.take_if(|_| path.as_os_str() == VDSO_NAME) {
+            let load = crate::debug_info::load_module_bytes(
+                path,
+                &data,
+                *image,
+                &crate::debug_info::DebugFileSearch::default(),
+            );
+            in_memory.insert(index, load);
+        } else if let Some(data) = jit_objects.remove(path) {
+            let load = crate::debug_info::load_transient_bytes(path, &data, *image);
+            in_memory.insert(index, load);
+        } else if let Some(debug) = ctrl
+            .modules
+            .kept
+            .as_ref()
+            .and_then(|kept| kept.debug(path, *image))
+        {
+            in_memory.insert(index, Ok(debug));
+        } else {
+            files.push((path.clone(), *image));
+        }
+    }
+
+    let stamps = ctrl.modules.kept.as_ref().map(|_| {
+        files
+            .iter()
+            .map(|(path, _)| crate::backend::KeptModules::stamp(path))
+            .collect::<Vec<_>>()
+    });
+    let loads = if files.is_empty() {
+        Vec::new()
+    } else {
+        ctrl.ptrace.load_modules(&files, &ctrl.modules.debug_files)
+    };
+    if let (Some(kept), Some(stamps)) = (&ctrl.modules.kept, stamps) {
+        for (((path, image), stamp), load) in files.iter().zip(stamps).zip(&loads) {
+            if let (Some(stamp), Ok(debug)) = (stamp, load) {
+                kept.keep(path, stamp, *image, debug);
             }
         }
-        let mut files = loads.into_iter();
-
-        (0..new.len())
-            .map(|index| {
-                in_memory.remove(&index).unwrap_or_else(|| {
-                    files
-                        .next()
-                        .unwrap_or_else(|| Err(Error::internal("a load for each file")))
-                })
-            })
-            .collect()
     }
+    let mut files = loads.into_iter();
+
+    (0..new.len())
+        .map(|index| {
+            in_memory.remove(&index).unwrap_or_else(|| {
+                files
+                    .next()
+                    .unwrap_or_else(|| Err(Error::internal("a load for each file")))
+            })
+        })
+        .collect()
 }
 
 pub fn load_bias(
@@ -809,7 +772,7 @@ mod tests {
             ),
         );
 
-        harness.controller.reset_runtime_modules();
+        reset_runtime_modules(&mut harness.controller);
 
         assert!(harness.controller.modules.code_copies.is_empty());
         assert!(harness.controller.modules.mapped.is_empty());
@@ -876,7 +839,7 @@ mod tests {
             .get_mut()
             .insert((shared_image, ImageAddress::new(0x200)), Arc::from([]));
 
-        harness.controller.unregister_module(dyn_id);
+        unregister_module(&mut harness.controller, dyn_id);
 
         assert!(harness.controller.views.cached_choice_keys().is_empty());
         assert!(

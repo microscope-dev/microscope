@@ -169,164 +169,160 @@ pub(super) struct Membership {
     pub(super) settings_taken: u64,
 }
 
-impl<P: super::native::InspectionOps> Controller<P> {
-    pub(super) fn share(&mut self, setting: Setting) {
-        let Some(membership) = self.group.as_mut() else {
-            return;
-        };
+pub(super) fn share<P: super::native::InspectionOps>(ctrl: &mut Controller<P>, setting: Setting) {
+    let Some(membership) = ctrl.group.as_mut() else {
+        return;
+    };
 
-        let mut settings = membership.following.settings();
-        let changed = match setting {
-            Setting::Signal(signal, policy) => {
-                settings.signals.insert(signal, policy) != Some(policy)
-            }
-            Setting::ExceptionStops(stops) => {
-                settings.exception_stops.replace(stops) != Some(stops)
-            }
-            Setting::ExecStops(stops) => settings.exec_stops.replace(stops) != Some(stops),
-            Setting::StepIntoRuntime(enter) => {
-                settings.step_into_runtime.replace(enter) != Some(enter)
-            }
-            Setting::StepSkips(skips) => settings.step_skips.replace(skips.clone()) != Some(skips),
-            Setting::Views(views) => !settings
-                .views
-                .replace(Arc::clone(&views))
-                .is_some_and(|old| Arc::ptr_eq(&old, &views)),
-            Setting::ViewsEnabled(enabled) => {
-                settings.views_enabled.replace(enabled) != Some(enabled)
-            }
-            Setting::AddCatchpoint(catchpoint) => {
-                let id = catchpoint.id;
-                settings
-                    .catchpoints
-                    .insert(
-                        id,
-                        Catchpoint {
-                            hit_count: 0,
-                            ..catchpoint
-                        },
-                    )
-                    .is_none()
-            }
-            Setting::RemoveCatchpoint(id) => settings.catchpoints.remove(&id).is_some(),
-        };
-        if !changed {
-            return;
+    let mut settings = membership.following.settings();
+    let changed = match setting {
+        Setting::Signal(signal, policy) => settings.signals.insert(signal, policy) != Some(policy),
+        Setting::ExceptionStops(stops) => settings.exception_stops.replace(stops) != Some(stops),
+        Setting::ExecStops(stops) => settings.exec_stops.replace(stops) != Some(stops),
+        Setting::StepIntoRuntime(enter) => settings.step_into_runtime.replace(enter) != Some(enter),
+        Setting::StepSkips(skips) => settings.step_skips.replace(skips.clone()) != Some(skips),
+        Setting::Views(views) => !settings
+            .views
+            .replace(Arc::clone(&views))
+            .is_some_and(|old| Arc::ptr_eq(&old, &views)),
+        Setting::ViewsEnabled(enabled) => settings.views_enabled.replace(enabled) != Some(enabled),
+        Setting::AddCatchpoint(catchpoint) => {
+            let id = catchpoint.id;
+            settings
+                .catchpoints
+                .insert(
+                    id,
+                    Catchpoint {
+                        hit_count: 0,
+                        ..catchpoint
+                    },
+                )
+                .is_none()
         }
+        Setting::RemoveCatchpoint(id) => settings.catchpoints.remove(&id).is_some(),
+    };
+    if !changed {
+        return;
+    }
 
-        let complete = membership.settings_taken == settings.revision;
-        settings.revision += 1;
-        if complete {
-            membership.settings_taken = settings.revision;
-        }
+    let complete = membership.settings_taken == settings.revision;
+    settings.revision += 1;
+    if complete {
+        membership.settings_taken = settings.revision;
     }
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn join_group(&mut self, membership: Membership) {
-        self.group = Some(membership);
-    }
-
-    pub(super) fn take_group_settings(&mut self) {
-        let Some(membership) = self.group.as_mut() else {
+pub(super) fn join_group<P: LinuxTraceOps>(ctrl: &mut Controller<P>, membership: Membership) {
+    ctrl.group = Some(membership);
+}
+pub(super) fn take_group_settings<P: LinuxTraceOps>(ctrl: &mut Controller<P>) {
+    let Some(membership) = ctrl.group.as_mut() else {
+        return;
+    };
+    let settings = {
+        let settings = membership.following.settings();
+        if settings.revision == membership.settings_taken {
             return;
-        };
-        let settings = {
-            let settings = membership.following.settings();
-            if settings.revision == membership.settings_taken {
-                return;
-            }
-            settings.clone()
-        };
-        membership.settings_taken = settings.revision;
+        }
+        settings.clone()
+    };
+    membership.settings_taken = settings.revision;
 
-        for (&signal, &policy) in &settings.signals {
-            self.traps.signals.set(signal, policy);
-        }
-        if let Some(stops) = settings.exec_stops {
-            self.traps.exec_stops = stops;
-        }
-        if let Some(enter) = settings.step_into_runtime {
-            self.steps.step_into_runtime = enter;
-        }
-        if let Some(skips) = settings.step_skips {
-            self.steps.step_skips = skips;
-        }
-        if let Some(views) = settings.views
-            && !Arc::ptr_eq(&views, &self.views.set)
-        {
-            self.views.replace(views);
-        }
-        if let Some(enabled) = settings.views_enabled {
-            self.views.enabled = enabled;
-        }
-        if let Some(stops) = settings.exception_stops
-            && stops != self.runtimes.exception_stops
-        {
-            self.edit(super::Edit::SetExceptionStops {
+    for (&signal, &policy) in &settings.signals {
+        ctrl.traps.signals.set(signal, policy);
+    }
+    if let Some(stops) = settings.exec_stops {
+        ctrl.traps.exec_stops = stops;
+    }
+    if let Some(enter) = settings.step_into_runtime {
+        ctrl.steps.step_into_runtime = enter;
+    }
+    if let Some(skips) = settings.step_skips {
+        ctrl.steps.step_skips = skips;
+    }
+    if let Some(views) = settings.views
+        && !Arc::ptr_eq(&views, &ctrl.views.set)
+    {
+        ctrl.views.replace(views);
+    }
+    if let Some(enabled) = settings.views_enabled {
+        ctrl.views.enabled = enabled;
+    }
+    if let Some(stops) = settings.exception_stops
+        && stops != ctrl.runtimes.exception_stops
+    {
+        super::internal_stops::edit(
+            ctrl,
+            super::Edit::SetExceptionStops {
                 stops,
                 reply: oneshot::channel().0,
-            });
-        }
+            },
+        );
+    }
 
-        let removed = self
-            .traps
-            .catchpoints
-            .keys()
-            .filter(|id| !settings.catchpoints.contains_key(id))
-            .copied()
-            .collect::<Vec<_>>();
-        for id in removed {
-            self.edit(super::Edit::RemoveCatchpoint {
+    let removed = ctrl
+        .traps
+        .catchpoints
+        .keys()
+        .filter(|id| !settings.catchpoints.contains_key(id))
+        .copied()
+        .collect::<Vec<_>>();
+    for id in removed {
+        super::internal_stops::edit(
+            ctrl,
+            super::Edit::RemoveCatchpoint {
                 id,
                 reply: oneshot::channel().0,
-            });
-        }
-        for (id, catchpoint) in settings.catchpoints {
-            if !self.traps.catchpoints.contains_key(&id) {
-                self.edit(super::Edit::AddCatchpoint {
+            },
+        );
+    }
+    for (id, catchpoint) in settings.catchpoints {
+        if !ctrl.traps.catchpoints.contains_key(&id) {
+            super::internal_stops::edit(
+                ctrl,
+                super::Edit::AddCatchpoint {
                     id: Some(id),
                     calls: catchpoint.calls,
                     phase: catchpoint.phase,
                     condition: catchpoint.condition,
                     reply: oneshot::channel().0,
-                });
-            }
+                },
+            );
         }
     }
-
-    pub(super) fn forked_program(&self, child: Pid) -> Option<(Executable, DebugInfo)> {
-        let main = self.modules.loaded.get(&self.modules.main.id)?;
-        Some((
-            Executable {
-                display_path: Arc::clone(&self.modules.main.executable),
-                launch_path: Arc::clone(&self.modules.main.executable),
-                identity: self.modules.main.identity,
-                process_start_time: self.ptrace.process_start_time(child),
-                debug_files: self.modules.debug_files.clone(),
-                kept: None,
-                c_library: self.modules.main.c_library,
-            },
-            DebugInfo {
-                image: Arc::clone(&self.modules.main.image),
-                unwind: Arc::clone(&self.modules.main.unwind),
-                variables: Arc::clone(&main.variables),
-            },
-        ))
-    }
-
-    pub(super) fn following(&self) -> Option<&Arc<Following>> {
-        self.group.as_ref().map(|group| &group.following)
-    }
-
-    pub(super) fn demotes_at_exec(&self, program: &Path) -> bool {
-        self.group
-            .as_ref()
-            .is_some_and(|group| !group.root && !group.following.debugs(program))
-            && self.session.inferior().is_some_and(|inferior| {
-                !(inferior.tracked.values()).any(|record| *record == super::Tracked::Retired)
-            })
-    }
+}
+pub(super) fn forked_program<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    child: Pid,
+) -> Option<(Executable, DebugInfo)> {
+    let main = ctrl.modules.loaded.get(&ctrl.modules.main.id)?;
+    Some((
+        Executable {
+            display_path: Arc::clone(&ctrl.modules.main.executable),
+            launch_path: Arc::clone(&ctrl.modules.main.executable),
+            identity: ctrl.modules.main.identity,
+            process_start_time: ctrl.ptrace.process_start_time(child),
+            debug_files: ctrl.modules.debug_files.clone(),
+            kept: None,
+            c_library: ctrl.modules.main.c_library,
+        },
+        DebugInfo {
+            image: Arc::clone(&ctrl.modules.main.image),
+            unwind: Arc::clone(&ctrl.modules.main.unwind),
+            variables: Arc::clone(&main.variables),
+        },
+    ))
+}
+pub(super) fn following<P: LinuxTraceOps>(ctrl: &Controller<P>) -> Option<&Arc<Following>> {
+    ctrl.group.as_ref().map(|group| &group.following)
+}
+pub(super) fn demotes_at_exec<P: LinuxTraceOps>(ctrl: &Controller<P>, program: &Path) -> bool {
+    ctrl.group
+        .as_ref()
+        .is_some_and(|group| !group.root && !group.following.debugs(program))
+        && ctrl.session.inferior().is_some_and(|inferior| {
+            !(inferior.tracked.values()).any(|record| *record == super::Tracked::Retired)
+        })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -708,11 +704,14 @@ impl Group {
             debug_info,
             (pid, Some(parent), None),
             |controller| {
-                controller.start(Start::Adopt {
-                    pid,
-                    launched,
-                    reply,
-                });
+                super::lifecycle::start(
+                    controller,
+                    Start::Adopt {
+                        pid,
+                        launched,
+                        reply,
+                    },
+                );
             },
             Started::Fork(started),
         )
@@ -761,11 +760,14 @@ impl Group {
             debug_info,
             (pid, parent, executed),
             |controller| {
-                controller.start(Start::AdoptExec {
-                    pid,
-                    launched,
-                    reply,
-                });
+                super::lifecycle::start(
+                    controller,
+                    Start::AdoptExec {
+                        pid,
+                        launched,
+                        reply,
+                    },
+                );
                 let _ = controller
                     .message_sender
                     .try_send(ControllerMessage::Wait(status));
@@ -799,12 +801,15 @@ impl Group {
             },
             program,
         );
-        controller.join_group(Membership {
-            following: Arc::clone(&self.setup.following),
-            root: false,
-            parent,
-            settings_taken: 0,
-        });
+        join_group(
+            &mut controller,
+            Membership {
+                following: Arc::clone(&self.setup.following),
+                root: false,
+                parent,
+                settings_taken: 0,
+            },
+        );
         start(&mut controller);
 
         let (ended, ended_receiver) = oneshot::channel();

@@ -125,128 +125,132 @@ pub(super) fn search(connection: &Connection, session: &Session, isolate: &mut I
     }
 }
 
-impl<P: LinuxTraceOps> Controller<P> {
-    pub(super) fn search_functions(&mut self, runtime: RuntimeId, session: &Session) -> bool {
-        let Some(inspector) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        else {
-            return false;
-        };
-        let Some((link, isolate)) = inspector.status.connected_isolate(session) else {
-            return false;
-        };
-        if !wanted(&inspector.desired) {
-            return false;
-        }
-        search(&link.connection, session, isolate);
-        isolate.search.is_some()
+pub(super) fn search_functions<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    session: &Session,
+) -> bool {
+    let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    else {
+        return false;
+    };
+    let Some((link, isolate)) = inspector.status.connected_isolate(session) else {
+        return false;
+    };
+    if !wanted(&inspector.desired) {
+        return false;
     }
-
-    pub(super) fn searches(&self, runtime: RuntimeId, id: RequestId) -> bool {
-        self.session
-            .inferior()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
-            .is_some_and(|inspector| {
-                inspector.status.isolates().values().any(|isolate| {
-                    isolate
-                        .search
-                        .as_ref()
-                        .is_some_and(|search| search.requests.contains_key(&id))
-                })
+    search(&link.connection, session, isolate);
+    isolate.search.is_some()
+}
+pub(super) fn searches<P: LinuxTraceOps>(
+    ctrl: &Controller<P>,
+    runtime: RuntimeId,
+    id: RequestId,
+) -> bool {
+    ctrl.session
+        .inferior()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get(&runtime))
+        .is_some_and(|inspector| {
+            inspector.status.isolates().values().any(|isolate| {
+                isolate
+                    .search
+                    .as_ref()
+                    .is_some_and(|search| search.requests.contains_key(&id))
             })
-    }
-
-    pub(super) fn search_answered(
-        &mut self,
-        runtime: RuntimeId,
-        id: RequestId,
-        result: std::result::Result<serde_json::Value, CdpError>,
-    ) -> Result<()> {
-        let Some(inspector) = self
-            .session
-            .inferior_mut()
-            .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
-        else {
-            return Ok(());
-        };
-        let Some((link, isolates)) = inspector.status.connected_mut() else {
-            return Ok(());
-        };
-        let names = names(&inspector.desired);
-        let Some((session, isolate)) = isolates.iter_mut().find(|(_, isolate)| {
-            isolate
-                .search
-                .as_ref()
-                .is_some_and(|search| search.requests.contains_key(&id))
-        }) else {
-            return Ok(());
-        };
-        let step = isolate
-            .search
-            .as_mut()
-            .and_then(|search| search.requests.remove(&id));
-        let numbers = numbers_by_name(&inspector.desired);
-        let mut placed = false;
-        match (step, result) {
-            (Some(Step::Coverage), Ok(coverage)) => {
-                found(&link.connection, session, isolate, &names, &coverage);
-            }
-            (Some(Step::Source(functions)), Ok(source)) => {
-                if let Some(text) = source
-                    .get("scriptSource")
-                    .and_then(serde_json::Value::as_str)
-                {
-                    let text = Arc::new(Text::new(text));
-                    for function in functions {
-                        isolate
-                            .texts
-                            .insert(Arc::clone(&function.script), Arc::clone(&text));
-                        within(&link.connection, session, isolate, function);
-                    }
-                }
-            }
-            (Some(Step::Within(function)), result) => {
-                place(
-                    &link.connection,
-                    session,
-                    isolate,
-                    &numbers,
-                    &function,
-                    result,
-                );
-                placed = true;
-            }
-            #[cfg_attr(
-                not(debug_assertions),
-                expect(unused_variables, reason = "only recorded")
-            )]
-            (Some(step), Err(error)) => record!("the search's {step:?} failed: {error}"),
-            (Some(Step::Enable), Ok(_)) | (None, _) => {}
-        }
-        let ended = isolate
+        })
+}
+pub(super) fn search_answered<P: LinuxTraceOps>(
+    ctrl: &mut Controller<P>,
+    runtime: RuntimeId,
+    id: RequestId,
+    result: std::result::Result<serde_json::Value, CdpError>,
+) -> Result<()> {
+    let Some(inspector) = ctrl
+        .session
+        .inferior_mut()
+        .and_then(|inferior| inferior.runtimes.inspectors.records.get_mut(&runtime))
+    else {
+        return Ok(());
+    };
+    let Some((link, isolates)) = inspector.status.connected_mut() else {
+        return Ok(());
+    };
+    let names = names(&inspector.desired);
+    let Some((session, isolate)) = isolates.iter_mut().find(|(_, isolate)| {
+        isolate
             .search
             .as_ref()
-            .is_some_and(|search| search.requests.is_empty());
-        let deferred = if ended {
-            if isolate.search.take().is_some_and(|search| search.again) {
-                search(&link.connection, session, isolate);
+            .is_some_and(|search| search.requests.contains_key(&id))
+    }) else {
+        return Ok(());
+    };
+    let step = isolate
+        .search
+        .as_mut()
+        .and_then(|search| search.requests.remove(&id));
+    let numbers = numbers_by_name(&inspector.desired);
+    let mut placed = false;
+    match (step, result) {
+        (Some(Step::Coverage), Ok(coverage)) => {
+            found(&link.connection, session, isolate, &names, &coverage);
+        }
+        (Some(Step::Source(functions)), Ok(source)) => {
+            if let Some(text) = source
+                .get("scriptSource")
+                .and_then(serde_json::Value::as_str)
+            {
+                let text = Arc::new(Text::new(text));
+                for function in functions {
+                    isolate
+                        .texts
+                        .insert(Arc::clone(&function.script), Arc::clone(&text));
+                    within(&link.connection, session, isolate, function);
+                }
             }
-            isolate
-                .ready_deferred()
-                .map(|pause| (session.clone(), pause))
-        } else {
-            None
-        };
-        if placed {
-            self.publish_breakpoints_changed();
         }
-        if let Some((session, pause)) = deferred {
-            return self.inspector_paused(runtime, &session, &pause);
+        (Some(Step::Within(function)), result) => {
+            place(
+                &link.connection,
+                session,
+                isolate,
+                &numbers,
+                &function,
+                result,
+            );
+            placed = true;
         }
-        Ok(())
+        #[cfg_attr(
+            not(debug_assertions),
+            expect(unused_variables, reason = "only recorded")
+        )]
+        (Some(step), Err(error)) => record!("the search's {step:?} failed: {error}"),
+        (Some(Step::Enable), Ok(_)) | (None, _) => {}
     }
+    let ended = isolate
+        .search
+        .as_ref()
+        .is_some_and(|search| search.requests.is_empty());
+    let deferred = if ended {
+        if isolate.search.take().is_some_and(|search| search.again) {
+            search(&link.connection, session, isolate);
+        }
+        isolate
+            .ready_deferred()
+            .map(|pause| (session.clone(), pause))
+    } else {
+        None
+    };
+    if placed {
+        super::super::breakpoints::publish_breakpoints_changed(ctrl);
+    }
+    if let Some((session, pause)) = deferred {
+        return super::pauses::inspector_paused(ctrl, runtime, &session, &pause);
+    }
+    Ok(())
 }
 
 fn numbers_by_name(desired: &[ManagedArm]) -> BTreeMap<Arc<str>, Vec<u64>> {

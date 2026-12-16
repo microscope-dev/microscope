@@ -1344,12 +1344,15 @@ pub fn spawn_group(
     let ended = tracer.host(Box::new(move |host| {
         let mut controller = hosted_controller(host, executable, debug_info, channels, program);
         if follows {
-            controller.join_group(follow::Membership {
-                following,
-                root: true,
-                parent: None,
-                settings_taken: 0,
-            });
+            follow::join_group(
+                &mut controller,
+                follow::Membership {
+                    following,
+                    root: true,
+                    parent: None,
+                    settings_taken: 0,
+                },
+            );
         }
         Box::new(controller)
     }))?;
@@ -1404,7 +1407,7 @@ impl<P: LinuxTraceOps> tracer::Hosted for Controller<P> {
     }
 
     fn release_after_panic(&mut self) {
-        Self::release_after_panic(self);
+        panic_release::release_after_panic(self);
     }
 }
 
@@ -1493,7 +1496,7 @@ impl<P: InspectionOps> Controller<P> {
             user_breakpoints: &self.traps.breakpoints,
             holdings: &inferior.runtimes.holdings,
             inspectors: Some(&inferior.runtimes.inspectors),
-            entered_new_task: self.entered_new_task(),
+            entered_new_task: new_task::entered_new_task(self),
         }
     }
 
@@ -1695,7 +1698,7 @@ impl<P: InspectionOps> Controller<P> {
 
 impl<P: LinuxTraceOps> Controller<P> {
     pub fn handle_message(&mut self, message: ControllerMessage) -> bool {
-        self.take_group_settings();
+        follow::take_group_settings(self);
         let keeps_running = match message {
             ControllerMessage::Request(request) => {
                 record!("request {}", request.describe());
@@ -1724,19 +1727,18 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
             ControllerMessage::AgentTimeout => {
                 let now = std::time::Instant::now();
-                if let Err(error) = self
-                    .agent_timeout(now)
-                    .and_then(|()| self.interrupt_expired(now))
-                    .and_then(|()| self.assignment_expired(now))
-                    .and_then(|()| self.inspector_cleanup_timeout(now))
+                if let Err(error) = runtime_agents::agent_timeout(self, now)
+                    .and_then(|()| inspector::interrupts::interrupt_expired(self, now))
+                    .and_then(|()| inspector::assignments::assignment_expired(self, now))
+                    .and_then(|()| inspector::teardown::inspector_cleanup_timeout(self, now))
                 {
-                    self.fail_inferior(error);
+                    lifecycle::fail_inferior(self, error);
                 }
                 true
             }
             ControllerMessage::Inspector(message) => {
-                if let Err(error) = self.inspector_message(message) {
-                    self.fail_inferior(error);
+                if let Err(error) = inspector::inspector_message(self, message) {
+                    lifecycle::fail_inferior(self, error);
                 }
                 true
             }
@@ -1750,9 +1752,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             self.messages_served += 1;
             if self
                 .messages_served
-                .is_multiple_of(self.invariant_check_stride())
+                .is_multiple_of(invariants::invariant_check_stride(self))
             {
-                self.check_invariants();
+                invariants::check_invariants(self);
             }
         }
 
@@ -1778,7 +1780,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             Request::Shutdown { reply } => {
                 let idle = self.session.is_idle();
                 match &mut self.shutdown {
-                    None => self.begin_shutdown(Some(reply)),
+                    None => lifecycle::begin_shutdown(self, Some(reply)),
                     Some(_) if idle => {
                         let _ = reply.send(Ok(()));
                     }
@@ -1810,7 +1812,14 @@ impl<P: LinuxTraceOps> Controller<P> {
                 let result =
                     crate::inspect::runtimes::stack_root(&self.target_view(), stop_id, context)
                         .and_then(|root| {
-                            self.evaluate_assigning(stop_id, &root, frame, &expression, limits)
+                            evaluation::evaluate_assigning(
+                                self,
+                                stop_id,
+                                &root,
+                                frame,
+                                &expression,
+                                limits,
+                            )
                         });
                 match result {
                     Ok(evaluation::Assigning::Made(evaluation, moved)) => {
@@ -1820,7 +1829,9 @@ impl<P: LinuxTraceOps> Controller<P> {
                         }
                     }
 
-                    Ok(evaluation::Assigning::Running) => self.await_assignment(reply),
+                    Ok(evaluation::Assigning::Running) => {
+                        assignments::await_assignment(self, reply);
+                    }
                     Err(error) => {
                         let _ = reply.send(Err(error));
                     }
@@ -1835,11 +1846,11 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn handle_live_config_request(&mut self, config: ConfigRequest) {
         match config {
             ConfigRequest::SetExceptionStops { stops, reply } => {
-                self.share(follow::Setting::ExceptionStops(stops));
-                self.edit(Edit::SetExceptionStops { stops, reply });
+                follow::share(self, follow::Setting::ExceptionStops(stops));
+                internal_stops::edit(self, Edit::SetExceptionStops { stops, reply });
             }
             ConfigRequest::SetExecStops { stops, reply } => {
-                self.share(follow::Setting::ExecStops(stops));
+                follow::share(self, follow::Setting::ExecStops(stops));
                 let _ = reply.send(Ok(std::mem::replace(&mut self.traps.exec_stops, stops)));
             }
             config => self.handle_shared_config_request(config),
@@ -1857,11 +1868,14 @@ impl<P: LinuxTraceOps> Controller<P> {
                 options,
                 reply,
             } => {
-                self.edit(Edit::AddBreakpoint {
-                    spec,
-                    options,
-                    reply,
-                });
+                internal_stops::edit(
+                    self,
+                    Edit::AddBreakpoint {
+                        spec,
+                        options,
+                        reply,
+                    },
+                );
             }
 
             ControlRequest::SetBreakpointCondition {
@@ -1869,7 +1883,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 condition,
                 reply,
             } => {
-                let _ = reply.send(self.set_breakpoint_condition(id, condition));
+                let _ = reply.send(breakpoints::set_breakpoint_condition(self, id, condition));
             }
 
             ControlRequest::SetBreakpointHitCondition {
@@ -1877,7 +1891,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 hit_condition,
                 reply,
             } => {
-                let _ = reply.send(self.set_breakpoint_hit_condition(id, hit_condition));
+                let _ = reply.send(breakpoints::set_breakpoint_hit_condition(
+                    self,
+                    id,
+                    hit_condition,
+                ));
             }
 
             ControlRequest::SetBreakpointLogMessage {
@@ -1885,16 +1903,20 @@ impl<P: LinuxTraceOps> Controller<P> {
                 log_message,
                 reply,
             } => {
-                let _ = reply.send(self.set_breakpoint_log_message(id, log_message));
+                let _ = reply.send(breakpoints::set_breakpoint_log_message(
+                    self,
+                    id,
+                    log_message,
+                ));
             }
             ControlRequest::SetBreakpointEnabled { id, enabled, reply } => {
-                self.edit(Edit::SetBreakpointEnabled { id, enabled, reply });
+                internal_stops::edit(self, Edit::SetBreakpointEnabled { id, enabled, reply });
             }
             ControlRequest::RemoveBreakpoint { id, reply } => {
-                self.edit(Edit::RemoveBreakpoint { id, reply });
+                internal_stops::edit(self, Edit::RemoveBreakpoint { id, reply });
             }
             ControlRequest::RemoveAllBreakpoints { reply } => {
-                self.edit(Edit::RemoveAllBreakpoints { reply });
+                internal_stops::edit(self, Edit::RemoveAllBreakpoints { reply });
             }
 
             ControlRequest::ResolveWatchTarget {
@@ -1907,7 +1929,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 let _ = reply.send(
                     crate::inspect::runtimes::context_thread(&self.target_view(), stop_id, context)
                         .and_then(|pid| {
-                            self.resolve_watch_target(stop_id, pid, frame, &expression)
+                            evaluation::resolve_watch_target(self, stop_id, pid, frame, &expression)
                         }),
                 );
             }
@@ -1918,12 +1940,15 @@ impl<P: LinuxTraceOps> Controller<P> {
                 options,
                 reply,
             } => {
-                self.edit(Edit::AddWatchpoint {
-                    spec,
-                    access,
-                    options,
-                    reply,
-                });
+                internal_stops::edit(
+                    self,
+                    Edit::AddWatchpoint {
+                        spec,
+                        access,
+                        options,
+                        reply,
+                    },
+                );
             }
 
             ControlRequest::SetWatchpointCondition {
@@ -1931,7 +1956,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 condition,
                 reply,
             } => {
-                let _ = reply.send(self.set_watchpoint_condition(id, condition));
+                let _ = reply.send(watchpoints::set_watchpoint_condition(self, id, condition));
             }
 
             ControlRequest::SetWatchpointHitCondition {
@@ -1939,16 +1964,20 @@ impl<P: LinuxTraceOps> Controller<P> {
                 hit_condition,
                 reply,
             } => {
-                let _ = reply.send(self.set_watchpoint_hit_condition(id, hit_condition));
+                let _ = reply.send(watchpoints::set_watchpoint_hit_condition(
+                    self,
+                    id,
+                    hit_condition,
+                ));
             }
             ControlRequest::SetWatchpointEnabled { id, enabled, reply } => {
-                self.edit(Edit::SetWatchpointEnabled { id, enabled, reply });
+                internal_stops::edit(self, Edit::SetWatchpointEnabled { id, enabled, reply });
             }
             ControlRequest::RemoveWatchpoint { id, reply } => {
-                self.edit(Edit::RemoveWatchpoint { id, reply });
+                internal_stops::edit(self, Edit::RemoveWatchpoint { id, reply });
             }
             ControlRequest::RemoveAllWatchpoints { reply } => {
-                self.edit(Edit::RemoveAllWatchpoints { reply });
+                internal_stops::edit(self, Edit::RemoveAllWatchpoints { reply });
             }
             ControlRequest::ReleaseOnShutdown { reply } => {
                 self.ending = Ending::Release;
@@ -1960,44 +1989,55 @@ impl<P: LinuxTraceOps> Controller<P> {
                 phase,
                 condition,
                 reply,
-            } => self.edit(Edit::AddCatchpoint {
-                id: None,
-                calls,
-                phase,
-                condition,
-                reply,
-            }),
+            } => internal_stops::edit(
+                self,
+                Edit::AddCatchpoint {
+                    id: None,
+                    calls,
+                    phase,
+                    condition,
+                    reply,
+                },
+            ),
             ControlRequest::RemoveCatchpoint { id, reply } => {
-                self.edit(Edit::RemoveCatchpoint { id, reply });
+                internal_stops::edit(self, Edit::RemoveCatchpoint { id, reply });
             }
-            ControlRequest::Launch { options, reply } => self.start(Start::Launch(*options, reply)),
+            ControlRequest::Launch { options, reply } => {
+                lifecycle::start(self, Start::Launch(*options, reply));
+            }
             ControlRequest::Attach {
                 process_id,
                 observe,
                 reply,
-            } => self.start(Start::Attach {
-                requested: process_id,
-                observe,
-                reply,
-            }),
+            } => lifecycle::start(
+                self,
+                Start::Attach {
+                    requested: process_id,
+                    observe,
+                    reply,
+                },
+            ),
             ControlRequest::LaunchByExec {
                 process_id,
                 stop_at_entry,
                 release,
                 reply,
-            } => self.start(Start::LaunchByExec {
-                requested: process_id,
-                stop_at_entry,
-                release,
-                reply,
-            }),
+            } => lifecycle::start(
+                self,
+                Start::LaunchByExec {
+                    requested: process_id,
+                    stop_at_entry,
+                    release,
+                    reply,
+                },
+            ),
             ControlRequest::Continue {
                 process_id,
                 stop_id,
                 scope,
                 exception,
                 reply,
-            } => self.resume(process_id, stop_id, scope, exception, reply),
+            } => run_control::resume(self, process_id, stop_id, scope, exception, reply),
             ControlRequest::Step {
                 process_id,
                 stop_id,
@@ -2013,7 +2053,8 @@ impl<P: LinuxTraceOps> Controller<P> {
                 stop_id,
                 context,
             ) {
-                Ok(pid) => self.step(
+                Ok(pid) => run_control::step(
+                    self,
                     process_id,
                     stop_id,
                     pid,
@@ -2024,7 +2065,8 @@ impl<P: LinuxTraceOps> Controller<P> {
                     reply,
                 ),
                 Err(Error::TaskParked(task)) if call.is_none() => {
-                    let result = self.step_suspended(
+                    let result = awaits::step_suspended(
+                        self,
                         (process_id, stop_id),
                         task,
                         frame,
@@ -2032,7 +2074,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                         scope,
                         exception,
                     );
-                    self.reply_execution(result, scope, reply);
+                    run_control::reply_execution(self, result, scope, reply);
                 }
                 Err(error) => {
                     let _ = reply.send(Err(error));
@@ -2052,8 +2094,8 @@ impl<P: LinuxTraceOps> Controller<P> {
                 stop_id,
                 context,
             ) {
-                Ok(pid) => self.advance(
-                    process_id, stop_id, pid, frame, spec, scope, exception, reply,
+                Ok(pid) => run_control::advance(
+                    self, process_id, stop_id, pid, frame, spec, scope, exception, reply,
                 ),
                 Err(error) => {
                     let _ = reply.send(Err(error));
@@ -2070,13 +2112,13 @@ impl<P: LinuxTraceOps> Controller<P> {
                 stop_id,
                 context,
             ) {
-                Ok(pid) => self.jump(process_id, stop_id, pid, spec, reply),
+                Ok(pid) => writes::jump(self, process_id, stop_id, pid, spec, reply),
                 Err(error) => {
                     let _ = reply.send(Err(error));
                 }
             },
             ControlRequest::Pause { process_id, reply } => {
-                let _ = reply.send(self.begin_pause(process_id));
+                let _ = reply.send(run_control::begin_pause(self, process_id));
             }
             ControlRequest::WriteMemory {
                 process_id,
@@ -2085,11 +2127,13 @@ impl<P: LinuxTraceOps> Controller<P> {
                 bytes,
                 reply,
             } => {
-                let _ = reply.send(self.write_memory(process_id, stop_id, address, &bytes));
+                let _ = reply.send(writes::write_memory(
+                    self, process_id, stop_id, address, &bytes,
+                ));
             }
-            ControlRequest::Kill { reply } => self.kill(reply),
+            ControlRequest::Kill { reply } => lifecycle::kill(self, reply),
             ControlRequest::Terminate { reply } => {
-                let _ = reply.send(self.terminate());
+                let _ = reply.send(lifecycle::terminate(self));
             }
         }
     }
@@ -2099,24 +2143,24 @@ impl<P: InspectionOps> Controller<P> {
     fn handle_shared_config_request(&mut self, config: ConfigRequest) {
         match config {
             ConfigRequest::SetViews { views, reply } => {
-                self.share(follow::Setting::Views(Arc::clone(&views)));
+                follow::share(self, follow::Setting::Views(Arc::clone(&views)));
                 self.views.replace(views);
                 let _ = reply.send(Ok(()));
             }
             ConfigRequest::EnableViews { enabled, reply } => {
-                self.share(follow::Setting::ViewsEnabled(enabled));
+                follow::share(self, follow::Setting::ViewsEnabled(enabled));
                 self.views.enabled = enabled;
                 let _ = reply.send(Ok(()));
             }
             ConfigRequest::SetStepIntoRuntime { enter, reply } => {
-                self.share(follow::Setting::StepIntoRuntime(enter));
+                follow::share(self, follow::Setting::StepIntoRuntime(enter));
                 let _ = reply.send(Ok(std::mem::replace(
                     &mut self.steps.step_into_runtime,
                     enter,
                 )));
             }
             ConfigRequest::SetStepSkips { skips, reply } => {
-                self.share(follow::Setting::StepSkips(skips.clone()));
+                follow::share(self, follow::Setting::StepSkips(skips.clone()));
                 self.steps.step_skips = skips;
                 let _ = reply.send(Ok(()));
             }
@@ -2144,7 +2188,7 @@ impl<P: InspectionOps> Controller<P> {
             } => {
                 let _ = reply.send(match Signal::from_code(signal) {
                     Some(signal) => {
-                        self.share(follow::Setting::Signal(signal, policy));
+                        follow::share(self, follow::Setting::Signal(signal, policy));
                         Ok(self.traps.signals.set(signal, policy))
                     }
                     None => Err(Error::UnknownSignal(signal)),
@@ -2172,11 +2216,11 @@ impl<P: InspectionOps> Controller<P> {
 impl<P: LinuxTraceOps> Controller<P> {
     fn handle_wait(&mut self, status: WaitEvent) -> bool {
         if matches!(self.session, Session::Draining { .. }) {
-            return self.handle_orphan_wait(status);
+            return lifecycle::handle_orphan_wait(self, status);
         }
 
-        if self.shutdown.is_some() && !self.inspector_cleanup_running() {
-            return self.handle_shutdown_wait(status);
+        if self.shutdown.is_some() && !inspector::teardown::inspector_cleanup_running(self) {
+            return lifecycle::handle_shutdown_wait(self, status);
         }
 
         let reported = (!matches!(
@@ -2189,7 +2233,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             && !(is_vanished_tracee(&error)
                 && (self.release_superseded_threads(reported) || self.every_thread_exiting()))
         {
-            self.fail_inferior(error);
+            lifecycle::fail_inferior(self, error);
         }
 
         true
@@ -2237,7 +2281,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let pid = status.pid();
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         if !inferior.threads.contains_key(&pid) {
-            if self.absorb_untracked_wait(&status) {
+            if lifecycle::absorb_untracked_wait(self, &status) {
                 return Ok(());
             }
 
@@ -2260,16 +2304,20 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         match status {
             WaitEvent::Exited(pid, code) => {
-                self.handle_terminal(pid, ExitStatus::Code(i64::from(code)))
+                lifecycle::handle_terminal(self, pid, ExitStatus::Code(i64::from(code)))
             }
-            WaitEvent::Signaled(pid, signal, _) => {
-                self.handle_terminal(pid, ExitStatus::Terminated(exception_info(signal)))
-            }
+            WaitEvent::Signaled(pid, signal, _) => lifecycle::handle_terminal(
+                self,
+                pid,
+                ExitStatus::Terminated(exception_info(signal)),
+            ),
             WaitEvent::PtraceEvent(pid, signal, libc::PTRACE_EVENT_STOP) => {
                 self.handle_event_stop(pid, signal)
             }
-            WaitEvent::PtraceEvent(pid, _, event) => self.handle_ptrace_event(pid, event),
-            WaitEvent::PtraceSyscall(pid) => self.handle_syscall_stop(pid),
+            WaitEvent::PtraceEvent(pid, _, event) => {
+                lifecycle::handle_ptrace_event(self, pid, event)
+            }
+            WaitEvent::PtraceSyscall(pid) => catchpoints::handle_syscall_stop(self, pid),
             WaitEvent::Stopped(pid, signal) => {
                 let initial = self
                     .session
@@ -2277,10 +2325,10 @@ impl<P: LinuxTraceOps> Controller<P> {
                     .and_then(|inferior| inferior.threads.get(&pid))
                     .is_some_and(|thread| matches!(thread.expected, ExpectedStop::InitialExec));
                 if initial && signal == Signal::SIGTRAP {
-                    self.handle_initial_stop(pid)
+                    lifecycle::handle_initial_stop(self, pid)
                 } else {
-                    let stop = self.classify_stop(pid, signal);
-                    self.handle_classified_stop(pid, stop)
+                    let stop = classify::classify_stop(self, pid, signal);
+                    run_control::handle_classified_stop(self, pid, stop)
                 }
             }
             other @ WaitEvent::Continued(_) => Err(backend_error(LinuxError::UnexpectedWait(
@@ -2291,7 +2339,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn handle_event_stop(&mut self, pid: Pid, signal: Signal) -> Result<()> {
         if is_superseded(&self.ptrace.signal_metadata(pid)) {
-            return self.handle_classified_stop(pid, ClassifiedStop::Superseded);
+            return run_control::handle_classified_stop(self, pid, ClassifiedStop::Superseded);
         }
 
         let thread = self
@@ -2300,7 +2348,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             .ok_or(Error::NotRunning)?
             .thread(pid)?;
         if matches!(thread.expected, ExpectedStop::InitialAttach) {
-            return self.handle_initial_attach_stop(pid);
+            return lifecycle::handle_initial_attach_stop(self, pid);
         }
 
         let stop = if matches!(thread.state, NativeThreadState::Starting)
@@ -2314,10 +2362,10 @@ impl<P: LinuxTraceOps> Controller<P> {
         } else if signal == Signal::SIGTRAP {
             ClassifiedStop::DebuggerRequested
         } else {
-            return self.handle_ptrace_event(pid, libc::PTRACE_EVENT_STOP);
+            return lifecycle::handle_ptrace_event(self, pid, libc::PTRACE_EVENT_STOP);
         };
 
-        self.handle_classified_stop(pid, stop)
+        run_control::handle_classified_stop(self, pid, stop)
     }
 }
 
@@ -2335,7 +2383,7 @@ impl<P: InspectionOps> Controller<P> {
                 selected_frame: None,
                 threads: Arc::from([]),
                 presentation: None,
-                breakpoints: self.breakpoint_snapshot(),
+                breakpoints: breakpoints::breakpoint_snapshot(self),
                 watchpoints: Arc::from([]),
                 catchpoints: self.traps.catchpoints.values().cloned().collect(),
             };
@@ -2400,7 +2448,7 @@ impl<P: InspectionOps> Controller<P> {
                     .and_then(|pid| stop.presentations.get(&pid))
                     .cloned()
             }),
-            breakpoints: self.breakpoint_snapshot(),
+            breakpoints: breakpoints::breakpoint_snapshot(self),
             watchpoints: inferior
                 .traps
                 .watch
