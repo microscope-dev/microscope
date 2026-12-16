@@ -51,15 +51,11 @@ impl PosterMachine {
     }
 
     #[must_use]
-    pub const fn failures(&self) -> u32 {
-        self.failures
-    }
-
-    #[must_use]
     pub const fn needs_token(&self) -> bool {
         self.need_token
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn pending_flush(&self) -> Option<u64> {
         self.pending_flush
@@ -120,6 +116,7 @@ impl PosterMachine {
         }
     }
 
+    #[cfg(test)]
     pub fn request_flush(&mut self, flush_id: u64, now: Instant) {
         self.request_flush_with_deadline(flush_id, 5_000, now);
     }

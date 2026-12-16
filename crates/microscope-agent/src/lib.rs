@@ -3,22 +3,22 @@
 use std::process::ExitCode;
 
 pub mod client;
-pub mod cloud;
-pub mod config;
-pub mod control;
-pub mod host;
-pub mod inventory;
-pub mod machine;
-pub mod network;
-pub mod poster;
-pub mod recorder;
-pub mod run;
+pub(crate) mod cloud;
+pub(crate) mod config;
+pub(crate) mod control;
+pub(crate) mod host;
+pub(crate) mod inventory;
+pub(crate) mod machine;
+pub(crate) mod network;
+pub(crate) mod poster;
+pub(crate) mod recorder;
+pub(crate) mod run;
 #[cfg(test)]
 mod scratch;
-pub mod select;
-pub mod spool;
-pub mod store;
-pub mod symbols;
+pub(crate) mod select;
+pub(crate) mod spool;
+pub(crate) mod store;
+pub(crate) mod symbols;
 pub mod telemetry;
 pub use microscope_cloud_wire::{AgentArgs, AgentCommand, wire};
 

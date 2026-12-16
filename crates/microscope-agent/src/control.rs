@@ -126,6 +126,7 @@ impl ControlMachine {
     }
 
     #[must_use]
+    #[cfg(test)]
     pub const fn is_revoked(&self) -> bool {
         self.revoked
     }

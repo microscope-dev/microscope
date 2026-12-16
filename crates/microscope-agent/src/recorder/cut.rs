@@ -15,7 +15,7 @@ use super::{
 };
 use microscope_engine::profiler::{Preset, Profile};
 
-use crate::{config::RecordConfig, select::SelectedProcess};
+use crate::select::SelectedProcess;
 
 pub use microscope_cloud_wire::unix_now_ns;
 
@@ -44,64 +44,6 @@ pub const fn capture_has_data(c: &Capture) -> bool {
         || !c.syscall_stats.is_empty()
         || !c.zones.is_empty()
         || !c.markers.is_empty()
-}
-
-#[must_use]
-pub fn build_chunk_data(
-    profile: Profile,
-    agent_id: u64,
-    chunk_number: u64,
-    record: &RecordConfig,
-    host_name: &str,
-    tags: &BTreeMap<String, String>,
-    now_ns: i64,
-) -> ChunkData {
-    let mut capture = profile.into_capture();
-    let (start, end, sampled_ns) = align_capture_times(&mut capture, now_ns, None);
-    let mut dimensions = vec![
-        DimensionRow {
-            process: NONE,
-            name: "service.name".into(),
-            value: record.service.clone(),
-        },
-        DimensionRow {
-            process: NONE,
-            name: "microscope.project".into(),
-            value: record.project.clone(),
-        },
-        DimensionRow {
-            process: NONE,
-            name: "host.name".into(),
-            value: host_name.to_owned(),
-        },
-    ];
-    for (key, value) in tags {
-        if key == "microscope.project" {
-            continue;
-        }
-        dimensions.push(DimensionRow {
-            process: NONE,
-            name: key.clone(),
-            value: value.clone(),
-        });
-    }
-
-    ChunkData {
-        capture,
-        chunks: vec![ChunkRow {
-            agent: agent_id,
-            number: chunk_number,
-            start,
-            end,
-            sampled_ns,
-            preset: preset_code(record.preset),
-            time_unit: record.time_unit,
-            policy: 0,
-            rules: String::new(),
-        }],
-        dimensions,
-        sanitizer_counts: Vec::new(),
-    }
 }
 
 fn align_capture_times(
@@ -276,10 +218,10 @@ pub fn flush_cuts_done(pf: &PendingFlush, group_cut_seqs: &[u64]) -> bool {
 }
 
 pub fn finish_cut_locked(guard: &mut SharedState, group_idx: usize, outcome: CutOutcome) {
-    if let Some(slot) = guard.group_cut_seqs.get_mut(group_idx) {
+    if let Some(slot) = guard.flush.group_cut_seqs.get_mut(group_idx) {
         *slot = slot.saturating_add(1);
     }
-    if let Some(mut pf) = guard.flush_requested.take() {
+    if let Some(mut pf) = guard.flush.requested.take() {
         match outcome {
             CutOutcome::Pushed(chunk_no) if chunk_no >= pf.min_fresh_chunk => {
                 pf.required_chunk = Some(pf.required_chunk.map_or(chunk_no, |c| c.max(chunk_no)));
@@ -289,49 +231,49 @@ pub fn finish_cut_locked(guard: &mut SharedState, group_idx: usize, outcome: Cut
             }
             CutOutcome::Pushed(_) | CutOutcome::Empty => {}
         }
-        if guard.spool.highest_lost_chunk() >= pf.min_fresh_chunk {
+        if guard.spool.spool.highest_lost_chunk() >= pf.min_fresh_chunk {
             pf.any_failed = true;
         }
-        let cut_done = flush_cuts_done(&pf, &guard.group_cut_seqs);
+        let cut_done = flush_cuts_done(&pf, &guard.flush.group_cut_seqs);
         if cut_done && pf.any_failed {
-            guard.flush_failed_id = guard.flush_failed_id.max(pf.id);
+            guard.flush.failed_id = guard.flush.failed_id.max(pf.id);
         } else if cut_done && pf.required_chunk.is_none() {
-            if guard.spool.is_empty() {
-                guard.flush_completed = guard.flush_completed.max(pf.id);
-                guard.flush_empty_acked = guard.flush_empty_acked.max(pf.id);
+            if guard.spool.spool.is_empty() {
+                guard.flush.completed = guard.flush.completed.max(pf.id);
+                guard.flush.empty_acked = guard.flush.empty_acked.max(pf.id);
             } else {
-                guard.flush_requested = Some(pf);
+                guard.flush.requested = Some(pf);
             }
         } else {
-            guard.flush_requested = Some(pf);
+            guard.flush.requested = Some(pf);
         }
     }
 }
 
 pub fn finalize_session_locked(guard: &mut SharedState) {
-    guard.attached = false;
-    guard.session_stop = None;
-    guard.active_groups = 0;
-    guard.group_triggers.clear();
-    if let Some(mut pf) = guard.flush_requested.take() {
+    guard.flush.attached = false;
+    guard.flush.session_stop = None;
+    guard.flush.active_groups = 0;
+    guard.flush.group_triggers.clear();
+    if let Some(mut pf) = guard.flush.requested.take() {
         pf.target_group_cuts.clear();
-        if guard.spool.highest_lost_chunk() >= pf.min_fresh_chunk {
+        if guard.spool.spool.highest_lost_chunk() >= pf.min_fresh_chunk {
             pf.any_failed = true;
         }
         if pf.any_failed {
-            guard.flush_failed_id = guard.flush_failed_id.max(pf.id);
+            guard.flush.failed_id = guard.flush.failed_id.max(pf.id);
         } else if pf.required_chunk.is_none() {
-            if guard.spool.is_empty() {
-                guard.flush_completed = guard.flush_completed.max(pf.id);
-                guard.flush_empty_acked = guard.flush_empty_acked.max(pf.id);
+            if guard.spool.spool.is_empty() {
+                guard.flush.completed = guard.flush.completed.max(pf.id);
+                guard.flush.empty_acked = guard.flush.empty_acked.max(pf.id);
             } else {
-                guard.flush_requested = Some(pf);
+                guard.flush.requested = Some(pf);
             }
         } else {
-            guard.flush_requested = Some(pf);
+            guard.flush.requested = Some(pf);
         }
     }
-    guard.group_cut_seqs.clear();
+    guard.flush.group_cut_seqs.clear();
 }
 
 type UnhintedKey = (String, Option<String>, Option<String>);
@@ -441,7 +383,7 @@ pub fn enqueue_multi_project_cut(
                             .and_then(|mod_idx| module_owner_pid.get(&mod_idx).copied());
                         let svc_hint =
                             owner_pid.and_then(|pid| member_service_by_pid.get(&pid).cloned());
-                        guard.symbol_queue.record_binary(
+                        guard.spool.symbol_queue.record_binary(
                             bid,
                             std::path::PathBuf::from(path),
                             owner_pid,
@@ -453,7 +395,7 @@ pub fn enqueue_multi_project_cut(
             }
             for member in &members {
                 if let (Some(bid), Some(exe)) = (&member.meta.build_id, &member.meta.exe_path) {
-                    guard.symbol_queue.record_binary(
+                    guard.spool.symbol_queue.record_binary(
                         bid,
                         std::path::PathBuf::from(exe),
                         Some(member.pid),
@@ -464,12 +406,17 @@ pub fn enqueue_multi_project_cut(
             }
             let san = proj_opt
                 .as_deref()
-                .and_then(|p| guard.project_sanitizers.get(&p.to_ascii_lowercase()))
+                .and_then(|p| guard.policy.project_sanitizers.get(&p.to_ascii_lowercase()))
                 .cloned()
-                .unwrap_or_else(|| Arc::clone(&guard.sanitizer));
-            let alloc = guard
-                .agent_id
-                .and_then(|agent_id| guard.spool.allocate_chunk().ok().map(|n| (agent_id, n)));
+                .unwrap_or_else(|| Arc::clone(&guard.policy.sanitizer));
+            let alloc = guard.auth.agent_id.and_then(|agent_id| {
+                guard
+                    .spool
+                    .spool
+                    .allocate_chunk()
+                    .ok()
+                    .map(|n| (agent_id, n))
+            });
             drop(guard);
             (alloc, san)
         };
@@ -495,10 +442,10 @@ pub fn enqueue_multi_project_cut(
 
         let push_result = {
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if guard.agent_id == Some(agent_id) {
-                let res = guard.spool.push(number, &clean, agent_id, now_ns);
+            if guard.auth.agent_id == Some(agent_id) {
+                let res = guard.spool.spool.push(number, &clean, agent_id, now_ns);
                 if matches!(res, Ok(n) if n > 0) {
-                    guard.spool_seq = guard.spool_seq.saturating_add(1);
+                    guard.spool.seq = guard.spool.seq.saturating_add(1);
                 }
                 drop(guard);
                 Some(res)

@@ -65,18 +65,19 @@ impl TelemetrySink for SpoolSink {
         let (id, number, policy, sanitizer) = {
             let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
             let id = state
+                .auth
                 .agent_id
                 .ok_or_else(|| anyhow::anyhow!("no spool owner"))?;
-            let number = state.spool.allocate_chunk()?;
+            let number = state.spool.spool.allocate_chunk()?;
             let sanitizer = batch
                 .project
                 .as_ref()
-                .and_then(|p| state.project_sanitizers.get(&p.to_ascii_lowercase()))
-                .unwrap_or(&state.sanitizer);
+                .and_then(|p| state.policy.project_sanitizers.get(&p.to_ascii_lowercase()))
+                .unwrap_or(&state.policy.sanitizer);
             (
                 id,
                 number,
-                state.applied_sanitizer_version,
+                state.policy.applied_sanitizer_version,
                 Arc::clone(sanitizer),
             )
         };
@@ -128,9 +129,9 @@ impl TelemetrySink for SpoolSink {
             }
         } else if let Some(post) = posts.first() {
             let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            anyhow::ensure!(state.agent_id == Some(id), "spool owner changed");
-            state.spool.push_raw_post(number, post)?;
-            state.spool_seq = state.spool_seq.saturating_add(1);
+            anyhow::ensure!(state.auth.agent_id == Some(id), "spool owner changed");
+            state.spool.spool.push_raw_post(number, post)?;
+            state.spool.seq = state.spool.seq.saturating_add(1);
             drop(state);
             wake.notify_all();
         }
@@ -157,8 +158,8 @@ pub(super) fn start(
     let checkpoint = config.state_dir.join("counters.bin");
     let prior = checkpoint.try_exists()?;
     let state = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
-    let remote_rules = Arc::clone(&state.telemetry_rules);
-    let tracked = Arc::clone(&state.tracked);
+    let remote_rules = Arc::clone(&state.policy.telemetry_rules);
+    let tracked = Arc::clone(&state.policy.tracked);
     drop(state);
     let normalizer = NormalizerConfig {
         agent_id,

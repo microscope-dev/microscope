@@ -148,6 +148,7 @@ impl Store {
         self.write(ENROLLMENT, &serde_json::to_vec(enrollment)?)
     }
 
+    #[cfg(test)]
     pub fn status(&self) -> io::Result<Stored<Status>> {
         Ok(self.read(STATUS)?.map_or(Stored::Missing, |text| {
             serde_json::from_str(&text).map_or(Stored::Damaged, Stored::Found)

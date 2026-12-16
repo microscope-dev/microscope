@@ -6,7 +6,7 @@ use microscope_data::{
 };
 
 use super::{
-    PendingFlush, PlannedTarget, SharedState,
+    AuthState, FlushTracker, PendingFlush, PlannedTarget, PolicyState, SharedState, SpoolState,
     cut::{CutOutcome, bucket_targets, build_selected_chunk_data, finish_cut_locked},
     policy::{
         bpf_max_ring_bytes_for_cpus, build_record_options_for_cpus, effective_policy_for_process,
@@ -72,8 +72,9 @@ fn cumulative_increase_survives_agent_restart_and_resets_on_producer_restart() {
             .unwrap();
         pipeline.stop();
         let mut state = pipeline.shared.0.lock().unwrap();
-        let san = Arc::clone(&state.sanitizer);
+        let san = Arc::clone(&state.policy.sanitizer);
         let batch = state
+            .spool
             .spool
             .peek_batch(MAX_POST_BYTES, 93, 0, &san)
             .unwrap()
@@ -91,7 +92,11 @@ fn cumulative_increase_survives_agent_restart_and_resets_on_producer_restart() {
             "{:?}",
             metrics.points
         );
-        state.spool.ack(batch.owner_gen, &batch.numbers).unwrap();
+        state
+            .spool
+            .spool
+            .ack(batch.owner_gen, &batch.numbers)
+            .unwrap();
         drop(state);
     }
 }
@@ -117,8 +122,9 @@ fn telemetry_without_profile_targets_survives_restart_with_durable_ack_numbers()
             .unwrap();
         pipeline.stop();
         let mut state = pipeline.shared.0.lock().unwrap();
-        let san = Arc::clone(&state.sanitizer);
+        let san = Arc::clone(&state.policy.sanitizer);
         let batch = state
+            .spool
             .spool
             .peek_batch(MAX_POST_BYTES, 93, 0, &san)
             .unwrap()
@@ -138,11 +144,12 @@ fn telemetry_without_profile_targets_survives_restart_with_durable_ack_numbers()
         assert_eq!(
             state
                 .spool
+                .spool
                 .ack(batch.owner_gen, &[logs.meta.number])
                 .unwrap(),
             1
         );
-        assert!(state.spool.is_empty());
+        assert!(state.spool.spool.is_empty());
         drop(state);
     }
 }
@@ -436,46 +443,48 @@ fn spool_eviction_of_fresh_chunk_fails_pending_flush() {
     );
 
     let mut state = SharedState {
-        server: "http://127.0.0.1".into(),
-        token: None,
-        agent_id: Some(1),
-        need_token: false,
-        spool_seq: 0,
-        spool,
-        attached: true,
-        active_groups: 1,
-        group_cut_seqs: vec![0],
-        session_stop: None,
-        group_triggers: Vec::new(),
-        watch: None,
-        watch_seq: 0,
-        flush_requested: Some(PendingFlush {
-            id: 42,
-            deadline: std::time::Instant::now() + Duration::from_secs(10),
-            target_group_cuts: vec![1],
-            min_fresh_chunk: c1,
-            required_chunk: None,
-            any_failed: false,
-        }),
-        flush_completed: 0,
-        flush_empty_acked: 0,
-        flush_failed_id: 0,
-        policy: None,
-        telemetry_rules: Arc::default(),
-        tracked: Arc::default(),
-        policy_seq: 0,
-        bursts: Vec::new(),
-        burst_seq: 0,
-        applied_policy_version: 0,
-        applied_sanitizer_version: 0,
-        active_projects: Vec::new(),
-        active_services: Vec::new(),
-        sanitizer: Arc::new(policy),
-        project_sanitizers: BTreeMap::new(),
-        symbol_queue: crate::symbols::SymbolUploadQueue::default(),
+        auth: AuthState {
+            server: "http://127.0.0.1".into(),
+            token: None,
+            agent_id: Some(1),
+            need_token: false,
+        },
+        spool: SpoolState {
+            seq: 0,
+            spool,
+            symbol_queue: crate::symbols::SymbolUploadQueue::default(),
+        },
+        flush: FlushTracker {
+            attached: true,
+            active_groups: 1,
+            group_cut_seqs: vec![0],
+            requested: Some(PendingFlush {
+                id: 42,
+                deadline: std::time::Instant::now() + Duration::from_secs(10),
+                target_group_cuts: vec![1],
+                min_fresh_chunk: c1,
+                required_chunk: None,
+                any_failed: false,
+            }),
+            ..FlushTracker::default()
+        },
+        policy: PolicyState {
+            policy: None,
+            telemetry_rules: Arc::default(),
+            tracked: Arc::default(),
+            policy_seq: 0,
+            bursts: Vec::new(),
+            burst_seq: 0,
+            applied_policy_version: 0,
+            applied_sanitizer_version: 0,
+            active_projects: Vec::new(),
+            active_services: Vec::new(),
+            sanitizer: Arc::new(policy),
+            project_sanitizers: BTreeMap::new(),
+        },
     };
     finish_cut_locked(&mut state, 0, CutOutcome::Pushed(c2));
-    assert_eq!(state.flush_failed_id, 42);
-    assert_eq!(state.flush_completed, 0);
-    assert!(state.flush_requested.is_none());
+    assert_eq!(state.flush.failed_id, 42);
+    assert_eq!(state.flush.completed, 0);
+    assert!(state.flush.requested.is_none());
 }

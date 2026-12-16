@@ -42,6 +42,7 @@ pub struct SpoolStats {
 pub struct Batch {
     pub owner_gen: u64,
     pub first_chunk: u64,
+    #[cfg(test)]
     pub last_chunk: u64,
     pub chunk_count: usize,
     pub numbers: Vec<u64>,
@@ -319,6 +320,7 @@ impl Spool {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn peek_batch(
         &mut self,
         max_bytes: usize,
@@ -329,6 +331,7 @@ impl Spool {
         self.peek_batch_capped(max_bytes, usize::MAX, agent_id, created_at, sanitizer)
     }
 
+    #[cfg(test)]
     pub fn peek_batch_capped(
         &mut self,
         max_bytes: usize,
@@ -340,6 +343,7 @@ impl Spool {
         self.peek_batch_with_resolver(max_bytes, max_chunks, agent_id, created_at, |_| sanitizer)
     }
 
+    #[cfg(test)]
     pub fn peek_batch_with_resolver<'a>(
         &mut self,
         max_bytes: usize,
@@ -535,6 +539,7 @@ impl PostBuilder {
                 return Some(Batch {
                     owner_gen,
                     first_chunk,
+                    #[cfg(test)]
                     last_chunk,
                     chunk_count: self.numbers.len(),
                     project: self.symbol_project(),

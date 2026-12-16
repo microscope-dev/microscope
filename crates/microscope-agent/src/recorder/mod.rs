@@ -22,7 +22,6 @@ use std::{
 
 use microscope_data::{object::TimeUnit, sanitize::Sanitizer};
 
-pub use self::cut::build_chunk_data;
 use self::{
     cut::{
         complete_failed_cut, enqueue_multi_project_cut, finalize_session_locked, flush_cuts_done,
@@ -56,7 +55,7 @@ use microscope_engine::profiler::{
 const RESCAN_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
-pub(super) struct PendingFlush {
+struct PendingFlush {
     pub id: u64,
     pub deadline: std::time::Instant,
     pub target_group_cuts: Vec<u64>,
@@ -65,13 +64,21 @@ pub(super) struct PendingFlush {
     pub any_failed: bool,
 }
 
-pub(super) struct SharedState {
+struct AuthState {
     pub server: String,
     pub token: Option<String>,
     pub agent_id: Option<u64>,
     pub need_token: bool,
-    pub spool_seq: u64,
+}
+
+struct SpoolState {
+    pub seq: u64,
     pub spool: Spool,
+    pub symbol_queue: SymbolUploadQueue,
+}
+
+#[derive(Default)]
+struct FlushTracker {
     pub attached: bool,
     pub active_groups: usize,
     pub group_cut_seqs: Vec<u64>,
@@ -79,10 +86,13 @@ pub(super) struct SharedState {
     pub group_triggers: Vec<Arc<AtomicBool>>,
     pub watch: Option<WatchDirective>,
     pub watch_seq: u64,
-    pub flush_requested: Option<PendingFlush>,
-    pub flush_completed: u64,
-    pub flush_empty_acked: u64,
-    pub flush_failed_id: u64,
+    pub requested: Option<PendingFlush>,
+    pub completed: u64,
+    pub empty_acked: u64,
+    pub failed_id: u64,
+}
+
+struct PolicyState {
     pub policy: Option<PolicyDirective>,
     pub telemetry_rules: Arc<std::sync::RwLock<Vec<crate::select::SelectionRule>>>,
     tracked: Arc<telemetry::Tracked>,
@@ -95,11 +105,17 @@ pub(super) struct SharedState {
     pub active_services: Vec<String>,
     pub sanitizer: Arc<Sanitizer>,
     pub project_sanitizers: BTreeMap<String, Arc<Sanitizer>>,
-    pub symbol_queue: SymbolUploadQueue,
+}
+
+struct SharedState {
+    pub auth: AuthState,
+    pub spool: SpoolState,
+    pub flush: FlushTracker,
+    pub policy: PolicyState,
 }
 
 #[derive(Clone)]
-pub(super) struct PlannedTarget {
+struct PlannedTarget {
     pub selected: SelectedProcess,
     pub preset: Preset,
     pub time_unit: TimeUnit,
@@ -115,10 +131,10 @@ impl PipelineControl {
         let trigger_cut = watch.is_some();
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.watch = watch;
-        guard.watch_seq = guard.watch_seq.saturating_add(1);
+        guard.flush.watch = watch;
+        guard.flush.watch_seq = guard.flush.watch_seq.saturating_add(1);
         let triggers = if trigger_cut {
-            guard.group_triggers.clone()
+            guard.flush.group_triggers.clone()
         } else {
             Vec::new()
         };
@@ -136,20 +152,22 @@ impl PipelineControl {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         let mut triggers = Vec::new();
-        if flush_id > guard.flush_completed
-            && flush_id > guard.flush_failed_id
+        if flush_id > guard.flush.completed
+            && flush_id > guard.flush.failed_id
             && guard
-                .flush_requested
+                .flush
+                .requested
                 .as_ref()
                 .is_none_or(|existing| flush_id > existing.id)
         {
-            if !guard.attached && guard.spool.is_empty() {
-                guard.flush_completed = guard.flush_completed.max(flush_id);
-                guard.flush_empty_acked = guard.flush_empty_acked.max(flush_id);
-                guard.flush_requested = None;
+            if !guard.flush.attached && guard.spool.spool.is_empty() {
+                guard.flush.completed = guard.flush.completed.max(flush_id);
+                guard.flush.empty_acked = guard.flush.empty_acked.max(flush_id);
+                guard.flush.requested = None;
             } else {
-                let target_group_cuts = if guard.attached {
+                let target_group_cuts = if guard.flush.attached {
                     guard
+                        .flush
                         .group_cut_seqs
                         .iter()
                         .map(|&seq| seq.saturating_add(1))
@@ -157,10 +175,10 @@ impl PipelineControl {
                 } else {
                     Vec::new()
                 };
-                let min_fresh_chunk = guard.spool.stats().next_chunk;
+                let min_fresh_chunk = guard.spool.spool.stats().next_chunk;
                 let deadline = std::time::Instant::now()
                     + Duration::from_millis(deadline_ms.clamp(100, 30_000));
-                guard.flush_requested = Some(PendingFlush {
+                guard.flush.requested = Some(PendingFlush {
                     id: flush_id,
                     deadline,
                     target_group_cuts,
@@ -168,8 +186,8 @@ impl PipelineControl {
                     required_chunk: None,
                     any_failed: false,
                 });
-                if guard.attached {
-                    triggers.clone_from(&guard.group_triggers);
+                if guard.flush.attached {
+                    triggers.clone_from(&guard.flush.group_triggers);
                 }
             }
         }
@@ -184,14 +202,14 @@ impl PipelineControl {
     pub fn completed_flush_id(&self) -> u64 {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.flush_completed
+        guard.flush.completed
     }
 
     #[must_use]
     pub fn empty_flush_id(&self) -> u64 {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.flush_empty_acked
+        guard.flush.empty_acked
     }
 
     #[must_use]
@@ -199,8 +217,8 @@ impl PipelineControl {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         (
-            guard.applied_policy_version,
-            guard.applied_sanitizer_version,
+            guard.policy.applied_policy_version,
+            guard.policy.applied_sanitizer_version,
         )
     }
 
@@ -208,15 +226,18 @@ impl PipelineControl {
     pub fn active_targets(&self) -> (Vec<String>, Vec<String>) {
         let (lock, _) = &*self.shared;
         let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        (guard.active_projects.clone(), guard.active_services.clone())
+        (
+            guard.policy.active_projects.clone(),
+            guard.policy.active_services.clone(),
+        )
     }
 
     pub fn apply_policy(&self, policy: PolicyDirective) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.policy = Some(policy);
-        guard.policy_seq = guard.policy_seq.saturating_add(1);
-        if let Some(session_stop) = &guard.session_stop {
+        guard.policy.policy = Some(policy);
+        guard.policy.policy_seq = guard.policy.policy_seq.saturating_add(1);
+        if let Some(session_stop) = &guard.flush.session_stop {
             session_stop.store(true, Ordering::SeqCst);
         }
         drop(guard);
@@ -226,9 +247,9 @@ impl PipelineControl {
     pub fn apply_bursts(&self, bursts: Vec<BurstDirective>) {
         let (lock, cvar) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.bursts = bursts;
-        guard.burst_seq = guard.burst_seq.saturating_add(1);
-        if let Some(session_stop) = &guard.session_stop {
+        guard.policy.bursts = bursts;
+        guard.policy.burst_seq = guard.policy.burst_seq.saturating_add(1);
+        if let Some(session_stop) = &guard.flush.session_stop {
             session_stop.store(true, Ordering::SeqCst);
         }
         drop(guard);
@@ -274,36 +295,32 @@ impl Pipeline {
         let stop = Arc::new(AtomicBool::new(false));
         let shared = Arc::new((
             Mutex::new(SharedState {
-                server,
-                token: None,
-                agent_id,
-                need_token: false,
-                spool_seq: 0,
-                spool,
-                attached: false,
-                active_groups: 0,
-                group_cut_seqs: Vec::new(),
-                session_stop: None,
-                group_triggers: Vec::new(),
-                watch: None,
-                watch_seq: 0,
-                flush_requested: None,
-                flush_completed: 0,
-                flush_empty_acked: 0,
-                flush_failed_id: 0,
-                policy: None,
-                telemetry_rules: Arc::default(),
-                tracked: Arc::default(),
-                policy_seq: 0,
-                bursts: Vec::new(),
-                burst_seq: 0,
-                applied_policy_version: 0,
-                applied_sanitizer_version: 0,
-                active_projects: Vec::new(),
-                active_services: Vec::new(),
-                sanitizer: initial_sanitizer,
-                project_sanitizers: initial_proj_sanitizers,
-                symbol_queue: SymbolUploadQueue::default(),
+                auth: AuthState {
+                    server,
+                    token: None,
+                    agent_id,
+                    need_token: false,
+                },
+                spool: SpoolState {
+                    seq: 0,
+                    spool,
+                    symbol_queue: SymbolUploadQueue::default(),
+                },
+                flush: FlushTracker::default(),
+                policy: PolicyState {
+                    policy: None,
+                    telemetry_rules: Arc::default(),
+                    tracked: Arc::default(),
+                    policy_seq: 0,
+                    bursts: Vec::new(),
+                    burst_seq: 0,
+                    applied_policy_version: 0,
+                    applied_sanitizer_version: 0,
+                    active_projects: Vec::new(),
+                    active_services: Vec::new(),
+                    sanitizer: initial_sanitizer,
+                    project_sanitizers: initial_proj_sanitizers,
+                },
             }),
             Condvar::new(),
         ));
@@ -392,23 +409,23 @@ impl Pipeline {
         let parsed = agent_id
             .and_then(|id| u64::try_from(id).ok())
             .filter(|&id| id > 0);
-        let server = guard.server.clone();
-        if let Err(error) = guard.spool.bind_owner(&server, parsed, false) {
+        let server = guard.auth.server.clone();
+        if let Err(error) = guard.spool.spool.bind_owner(&server, parsed, false) {
             crate::log(format_args!("cannot update spool owner: {error}"));
-            guard.agent_id = None;
-            guard.token = None;
+            guard.auth.agent_id = None;
+            guard.auth.token = None;
             drop(guard);
             cvar.notify_all();
             return;
         }
-        guard.agent_id = parsed;
+        guard.auth.agent_id = parsed;
         if parsed.is_some()
             && let Some(tok) = token
         {
-            guard.token = Some(tok);
-            guard.need_token = false;
+            guard.auth.token = Some(tok);
+            guard.auth.need_token = false;
         } else {
-            guard.token = None;
+            guard.auth.token = None;
         }
         drop(guard);
         cvar.notify_all();
@@ -418,8 +435,8 @@ impl Pipeline {
     pub fn take_need_token(&self) -> bool {
         let (lock, _) = &*self.shared;
         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let needed = guard.need_token;
-        guard.need_token = false;
+        let needed = guard.auth.need_token;
+        guard.auth.need_token = false;
         needed
     }
 
@@ -431,7 +448,7 @@ impl Pipeline {
         let (lock, cvar) = &*self.shared;
         {
             let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(session_stop) = &guard.session_stop {
+            if let Some(session_stop) = &guard.flush.session_stop {
                 session_stop.store(true, Ordering::SeqCst);
             }
         }
@@ -582,17 +599,17 @@ fn recorder_loop(
         let (lock, cvar) = shared;
         let (policy_update, burst_update) = {
             let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            let p_upd = if guard.policy_seq == last_policy_seq {
+            let p_upd = if guard.policy.policy_seq == last_policy_seq {
                 None
             } else {
-                last_policy_seq = guard.policy_seq;
-                Some(guard.policy.clone())
+                last_policy_seq = guard.policy.policy_seq;
+                Some(guard.policy.policy.clone())
             };
-            let b_upd = if guard.burst_seq == last_burst_seq {
+            let b_upd = if guard.policy.burst_seq == last_burst_seq {
                 None
             } else {
-                last_burst_seq = guard.burst_seq;
-                Some(guard.bursts.clone())
+                last_burst_seq = guard.policy.burst_seq;
+                Some(guard.policy.bursts.clone())
             };
             (p_upd, b_upd)
         };
@@ -602,8 +619,8 @@ fn recorder_loop(
                 let (cur_policy_ver, cur_san_ver) = {
                     let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                     (
-                        guard.applied_policy_version,
-                        guard.applied_sanitizer_version,
+                        guard.policy.applied_policy_version,
+                        guard.policy.applied_sanitizer_version,
                     )
                 };
                 let accept_sanitizer = pol.sanitizer_version > cur_san_ver;
@@ -625,19 +642,20 @@ fn recorder_loop(
                 {
                     let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                     if let Some((org_san, proj_sans)) = next_sanitizers {
-                        guard.sanitizer = org_san;
-                        guard.project_sanitizers = proj_sans;
-                        guard.applied_sanitizer_version = pol.sanitizer_version;
+                        guard.policy.sanitizer = org_san;
+                        guard.policy.project_sanitizers = proj_sans;
+                        guard.policy.applied_sanitizer_version = pol.sanitizer_version;
                     }
                     if accept_policy && pol.version > 0 {
                         if limits.allow_remote_rules {
                             *guard
+                                .policy
                                 .telemetry_rules
                                 .write()
                                 .unwrap_or_else(PoisonError::into_inner) =
                                 remote_selection_rules(Some(pol));
                         }
-                        guard.applied_policy_version = pol.version;
+                        guard.policy.applied_policy_version = pol.version;
                     }
                 }
                 if accept_policy {
@@ -698,20 +716,20 @@ fn recorder_loop(
                 }
             }
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.active_projects = projs.into_iter().collect();
-            guard.active_services = svcs.into_iter().collect();
-            guard.tracked.update(&planned);
+            guard.policy.active_projects = projs.into_iter().collect();
+            guard.policy.active_services = svcs.into_iter().collect();
+            guard.policy.tracked.update(&planned);
         }
 
         if planned.is_empty() {
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(pf) = guard.flush_requested.as_ref()
-                && guard.spool.is_empty()
+            if let Some(pf) = guard.flush.requested.as_ref()
+                && guard.spool.spool.is_empty()
             {
                 let fid = pf.id;
-                guard.flush_completed = guard.flush_completed.max(fid);
-                guard.flush_empty_acked = guard.flush_empty_acked.max(fid);
-                guard.flush_requested = None;
+                guard.flush.completed = guard.flush.completed.max(fid);
+                guard.flush.empty_acked = guard.flush.empty_acked.max(fid);
+                guard.flush.requested = None;
             }
             drop(guard);
             sleep_interruptible(stop, Duration::from_millis(250));
@@ -757,16 +775,16 @@ fn recorder_loop(
         {
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
             if stop.load(Ordering::Relaxed)
-                || guard.policy_seq != last_policy_seq
-                || guard.burst_seq != last_burst_seq
+                || guard.policy.policy_seq != last_policy_seq
+                || guard.policy.burst_seq != last_burst_seq
             {
                 continue;
             }
-            guard.attached = true;
-            guard.active_groups = group_count;
-            guard.group_cut_seqs = vec![0; group_count];
-            guard.session_stop = Some(Arc::clone(&session_stop));
-            guard.group_triggers.clone_from(&group_triggers);
+            guard.flush.attached = true;
+            guard.flush.active_groups = group_count;
+            guard.flush.group_cut_seqs = vec![0; group_count];
+            guard.flush.session_stop = Some(Arc::clone(&session_stop));
+            guard.flush.group_triggers.clone_from(&group_triggers);
         }
 
         let watcher_stop = Arc::new(AtomicBool::new(false));
@@ -945,7 +963,7 @@ fn recorder_loop(
 
         let update_pending = {
             let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.policy_seq != last_policy_seq || guard.burst_seq != last_burst_seq
+            guard.policy.policy_seq != last_policy_seq || guard.policy.burst_seq != last_burst_seq
         };
         if !stop.load(Ordering::Relaxed) && !update_pending {
             sleep_interruptible(stop, Duration::from_millis(150));
@@ -983,28 +1001,28 @@ fn poster_loop(
         machine.expire_flush(now());
         let (has_chunks, has_token, seq, watch_update, ready_flush, waiting_for_cut) = {
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            let watch_update = if guard.watch_seq == last_watch_seq {
+            let watch_update = if guard.flush.watch_seq == last_watch_seq {
                 None
             } else {
-                last_watch_seq = guard.watch_seq;
-                Some(guard.watch.clone())
+                last_watch_seq = guard.flush.watch_seq;
+                Some(guard.flush.watch.clone())
             };
             let mut ready_flush: Option<(u64, u64)> = None;
             let mut waiting_for_cut = false;
-            if let Some(pf) = guard.flush_requested.as_ref() {
+            if let Some(pf) = guard.flush.requested.as_ref() {
                 let wall_now = std::time::Instant::now();
                 let fid = pf.id;
                 let deadline = pf.deadline;
                 let req_chunk = pf.required_chunk;
-                let cut_done = flush_cuts_done(pf, &guard.group_cut_seqs);
+                let cut_done = flush_cuts_done(pf, &guard.flush.group_cut_seqs);
                 if wall_now >= deadline {
-                    guard.flush_requested = None;
+                    guard.flush.requested = None;
                     machine.clear_flush(fid);
                 } else if cut_done {
-                    if guard.spool.is_empty() && req_chunk.is_none() {
-                        guard.flush_completed = guard.flush_completed.max(fid);
-                        guard.flush_empty_acked = guard.flush_empty_acked.max(fid);
-                        guard.flush_requested = None;
+                    if guard.spool.spool.is_empty() && req_chunk.is_none() {
+                        guard.flush.completed = guard.flush.completed.max(fid);
+                        guard.flush.empty_acked = guard.flush.empty_acked.max(fid);
+                        guard.flush.requested = None;
                         machine.clear_flush(fid);
                     } else {
                         let rem_ms =
@@ -1018,9 +1036,9 @@ fn poster_loop(
                 }
             }
             (
-                !guard.spool.is_empty(),
-                guard.token.is_some() && guard.agent_id.is_some(),
-                guard.spool_seq,
+                !guard.spool.spool.is_empty(),
+                guard.auth.token.is_some() && guard.auth.agent_id.is_some(),
+                guard.spool.seq,
                 watch_update,
                 ready_flush,
                 waiting_for_cut,
@@ -1047,7 +1065,7 @@ fn poster_loop(
         match machine.next(now(), has_chunks, has_token) {
             PosterAction::NeedToken => {
                 let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                guard.need_token = true;
+                guard.auth.need_token = true;
                 let _ = cvar.wait_timeout(guard, Duration::from_millis(100));
             }
             PosterAction::Wait { until } => {
@@ -1063,16 +1081,17 @@ fn poster_loop(
             PosterAction::Post => {
                 let (token, agent_id, org_sanitizer, project_sanitizers, snapshot) = {
                     let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                    let (Some(token), Some(agent_id)) = (guard.token.clone(), guard.agent_id)
+                    let (Some(token), Some(agent_id)) =
+                        (guard.auth.token.clone(), guard.auth.agent_id)
                     else {
                         continue;
                     };
                     (
                         token,
                         agent_id,
-                        Arc::clone(&guard.sanitizer),
-                        guard.project_sanitizers.clone(),
-                        guard.spool.snapshot_candidates(),
+                        Arc::clone(&guard.policy.sanitizer),
+                        guard.policy.project_sanitizers.clone(),
+                        guard.spool.spool.snapshot_candidates(),
                     )
                 };
                 let built = super::spool::build_batch_from_snapshot(
@@ -1091,7 +1110,7 @@ fn poster_loop(
                     let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                     let batch = match built {
                         Ok(result) => {
-                            if let Err(err) = guard.spool.apply_batch_drops(
+                            if let Err(err) = guard.spool.spool.apply_batch_drops(
                                 snapshot.owner_gen,
                                 &result.missing_chunks,
                                 &result.drop_chunks,
@@ -1105,19 +1124,20 @@ fn poster_loop(
                     };
                     let queued_total = snapshot.queued_total;
                     let wall_now = std::time::Instant::now();
-                    let flush_check = guard.flush_requested.as_ref().map(|pf| {
+                    let flush_check = guard.flush.requested.as_ref().map(|pf| {
                         (
                             pf.id,
                             pf.deadline,
                             pf.required_chunk,
-                            pf.any_failed || guard.spool.highest_lost_chunk() >= pf.min_fresh_chunk,
-                            flush_cuts_done(pf, &guard.group_cut_seqs),
+                            pf.any_failed
+                                || guard.spool.spool.highest_lost_chunk() >= pf.min_fresh_chunk,
+                            flush_cuts_done(pf, &guard.flush.group_cut_seqs),
                         )
                     });
                     let post_flush_id = match (&batch, flush_check) {
                         (Ok(Some(_)), Some((fid, _, _, true, _))) => {
-                            guard.flush_failed_id = guard.flush_failed_id.max(fid);
-                            guard.flush_requested = None;
+                            guard.flush.failed_id = guard.flush.failed_id.max(fid);
+                            guard.flush.requested = None;
                             machine.clear_flush(fid);
                             None
                         }
@@ -1128,8 +1148,8 @@ fn poster_loop(
                                 || (b.chunk_count >= queued_total).then_some(fid),
                                 |req| {
                                     if b.first_chunk > req {
-                                        guard.flush_failed_id = guard.flush_failed_id.max(fid);
-                                        guard.flush_requested = None;
+                                        guard.flush.failed_id = guard.flush.failed_id.max(fid);
+                                        guard.flush.requested = None;
                                         machine.clear_flush(fid);
                                         None
                                     } else {
@@ -1169,10 +1189,11 @@ fn poster_loop(
                         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                         let _ = guard
                             .spool
+                            .spool
                             .ack(batch.owner_gen, &batch.acked_by(last_chunk));
                         if symbols_upload_enabled
                             && !missing_symbols.is_empty()
-                            && guard.symbol_queue.enqueue_missing(
+                            && guard.spool.symbol_queue.enqueue_missing(
                                 project_id,
                                 batch.project.as_deref(),
                                 &missing_symbols,
@@ -1181,15 +1202,17 @@ fn poster_loop(
                             cvar.notify_all();
                         }
                         if let Some(fid) = post_flush_id
-                            && guard.flush_requested.as_ref().is_some_and(|pf| {
+                            && guard.flush.requested.as_ref().is_some_and(|pf| {
                                 pf.id == fid
-                                    && pf.required_chunk.map_or(guard.spool.is_empty(), |req| {
-                                        !guard.spool.holds_through(req)
-                                    })
+                                    && pf
+                                        .required_chunk
+                                        .map_or(guard.spool.spool.is_empty(), |req| {
+                                            !guard.spool.spool.holds_through(req)
+                                        })
                             })
                         {
-                            guard.flush_completed = guard.flush_completed.max(fid);
-                            guard.flush_requested = None;
+                            guard.flush.completed = guard.flush.completed.max(fid);
+                            guard.flush.requested = None;
                             machine.clear_flush(fid);
                         }
                         drop(guard);
@@ -1200,17 +1223,20 @@ fn poster_loop(
                         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
                         let _ = guard
                             .spool
+                            .spool
                             .ack(batch.owner_gen, &batch.acked_by(last_chunk));
                         if let Some(fid) = post_flush_id
-                            && guard.flush_requested.as_ref().is_some_and(|pf| {
+                            && guard.flush.requested.as_ref().is_some_and(|pf| {
                                 pf.id == fid
-                                    && pf.required_chunk.map_or(guard.spool.is_empty(), |req| {
-                                        !guard.spool.holds_through(req)
-                                    })
+                                    && pf
+                                        .required_chunk
+                                        .map_or(guard.spool.spool.is_empty(), |req| {
+                                            !guard.spool.spool.holds_through(req)
+                                        })
                             })
                         {
-                            guard.flush_completed = guard.flush_completed.max(fid);
-                            guard.flush_requested = None;
+                            guard.flush.completed = guard.flush.completed.max(fid);
+                            guard.flush.requested = None;
                             machine.clear_flush(fid);
                         }
                         drop(guard);
@@ -1218,9 +1244,9 @@ fn poster_loop(
                     }
                     IngestReply::Unauthorized => {
                         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                        if guard.token.as_deref() == Some(token.as_str()) {
-                            guard.token = None;
-                            guard.need_token = true;
+                        if guard.auth.token.as_deref() == Some(token.as_str()) {
+                            guard.auth.token = None;
+                            guard.auth.need_token = true;
                         }
                         drop(guard);
                         PosterOutcome::Unauthorized
@@ -1241,16 +1267,19 @@ fn poster_loop(
                             }
                             max_batch_chunks = usize::MAX;
                             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                            let _ = guard.spool.drop_chunk(batch.owner_gen, batch.first_chunk);
-                            if let Some(pf) = guard.flush_requested.as_ref()
+                            let _ = guard
+                                .spool
+                                .spool
+                                .drop_chunk(batch.owner_gen, batch.first_chunk);
+                            if let Some(pf) = guard.flush.requested.as_ref()
                                 && pf.required_chunk.is_some_and(|req| {
                                     batch.first_chunk >= pf.min_fresh_chunk
                                         && batch.first_chunk <= req
                                 })
                             {
                                 let fid = pf.id;
-                                guard.flush_failed_id = guard.flush_failed_id.max(fid);
-                                guard.flush_requested = None;
+                                guard.flush.failed_id = guard.flush.failed_id.max(fid);
+                                guard.flush.requested = None;
                                 machine.clear_flush(fid);
                             }
                             drop(guard);
@@ -1266,7 +1295,7 @@ fn poster_loop(
 
                 let still_has = {
                     let guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-                    !guard.spool.is_empty()
+                    !guard.spool.spool.is_empty()
                 };
                 machine.on(outcome, now(), still_has, jitter());
             }
@@ -1284,15 +1313,16 @@ fn symbol_uploader_loop(
     while !stop.load(Ordering::Relaxed) {
         let next = {
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(token) = guard.token.clone()
-                && let Some((bid, bin)) = guard.symbol_queue.pop_next()
+            if let Some(token) = guard.auth.token.clone()
+                && let Some((bid, bin)) = guard.spool.symbol_queue.pop_next()
             {
                 Some((token, bid, bin))
             } else {
-                let wait = if guard.token.is_none() {
+                let wait = if guard.auth.token.is_none() {
                     Duration::from_millis(500)
                 } else {
                     guard
+                        .spool
                         .symbol_queue
                         .next_wait(std::time::Instant::now())
                         .map_or(Duration::from_millis(500), |w| {
@@ -1313,6 +1343,7 @@ fn symbol_uploader_loop(
             PrepareOutcome::PermanentSkip => {
                 lock.lock()
                     .unwrap_or_else(PoisonError::into_inner)
+                    .spool
                     .symbol_queue
                     .mark_done(&task);
                 continue;
@@ -1320,6 +1351,7 @@ fn symbol_uploader_loop(
             PrepareOutcome::RetryLater => {
                 lock.lock()
                     .unwrap_or_else(PoisonError::into_inner)
+                    .spool
                     .symbol_queue
                     .mark_retry_later(&task);
                 continue;
@@ -1337,15 +1369,15 @@ fn symbol_uploader_loop(
         );
         let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
         match outcome {
-            UploadOutcome::Done => guard.symbol_queue.mark_done(&task),
+            UploadOutcome::Done => guard.spool.symbol_queue.mark_done(&task),
             UploadOutcome::Unauthorized => {
-                if guard.token.as_deref() == Some(token.as_str()) {
-                    guard.token = None;
-                    guard.need_token = true;
+                if guard.auth.token.as_deref() == Some(token.as_str()) {
+                    guard.auth.token = None;
+                    guard.auth.need_token = true;
                 }
-                guard.symbol_queue.mark_retry_later(&task);
+                guard.spool.symbol_queue.mark_retry_later(&task);
             }
-            UploadOutcome::RetryLater => guard.symbol_queue.mark_retry_later(&task),
+            UploadOutcome::RetryLater => guard.spool.symbol_queue.mark_retry_later(&task),
         }
     }
 }

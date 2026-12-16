@@ -21,7 +21,7 @@ const MAX_ANNOTATION_BYTES: u64 = 256 * 1024;
 const MAX_OCI_CONFIG_BYTES: u64 = 2 * 1024 * 1024;
 
 pub use microscope_cloud_wire::select::{
-    ProcessMetadata, RuleAction, RuleKind, SelectionRule, SignalSet, glob_matches, rule_matches,
+    ProcessMetadata, RuleAction, RuleKind, SelectionRule, SignalSet, rule_matches,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,19 +221,6 @@ pub fn classify_selection(
     }
 
     SelectionDecision::Unmatched
-}
-
-#[must_use]
-pub fn evaluate_selection(
-    meta: ProcessMetadata,
-    local_rules: &[SelectionRule],
-    remote_rules: &[SelectionRule],
-    allow_remote_rules: bool,
-) -> Option<SelectedProcess> {
-    match classify_selection(meta, local_rules, remote_rules, allow_remote_rules) {
-        SelectionDecision::Selected(chosen) => Some(*chosen),
-        SelectionDecision::Excluded | SelectionDecision::Unmatched => None,
-    }
 }
 
 pub fn scan_selected_processes(

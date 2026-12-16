@@ -209,6 +209,7 @@ pub const fn time_unit_name(unit: TimeUnit) -> &'static str {
 
 #[derive(Clone, Debug)]
 pub struct Config {
+    #[cfg(test)]
     pub path: Option<PathBuf>,
     pub fingerprint: [u8; 32],
     pub server: Server,
@@ -352,6 +353,7 @@ fn parse_time_unit_str(raw: &str, field: &'static str) -> Result<TimeUnit, Confi
 
 #[allow(clippy::too_many_lines)]
 pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, ConfigError> {
+    #[cfg_attr(not(test), expect(unused_variables))]
     let (path, file, fingerprint) = read(path)?;
 
     let enroll = env
@@ -440,6 +442,7 @@ pub fn load(path: Option<&Path>, env: &dyn Environment) -> Result<Config, Config
     };
 
     Ok(Config {
+        #[cfg(test)]
         path,
         fingerprint,
         server,
