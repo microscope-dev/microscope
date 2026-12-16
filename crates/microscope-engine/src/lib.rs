@@ -104,6 +104,7 @@ pub use stop_view::{StopContext, StopView, StoppedSelection};
     clippy::too_long_first_doc_paragraph
 )]
 pub(crate) mod inspect;
+pub(crate) mod process_atlas;
 pub(crate) use microscope_data::capture;
 
 mod group;

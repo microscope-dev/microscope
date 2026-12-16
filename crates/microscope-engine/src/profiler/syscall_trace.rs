@@ -1160,7 +1160,7 @@ fn cut(
 
     let mut builder = CaptureBuilder::new();
     builder.absorb(samples);
-    builder.absorb(&capture.finish().capture);
+    builder.absorb(&capture.finish());
     builder.finish()
 }
 

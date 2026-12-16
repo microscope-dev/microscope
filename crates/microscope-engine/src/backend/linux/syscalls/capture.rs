@@ -6,7 +6,7 @@ use crate::capture::records::{
 
 use zerocopy::little_endian::{I64, U32, U64};
 
-use crate::profiler::Profile;
+use crate::capture::Capture;
 use crate::syscalls::stats::Folded;
 use crate::syscalls::{
     CallStack, CaptureState, InFlight, Loss, Outcome, Pid, ProcessEnd, ReadAt, SyscallEvent,
@@ -353,7 +353,7 @@ impl SyscallCapture {
     }
 
     #[must_use]
-    pub fn snapshot(&self) -> Profile {
+    pub fn snapshot(&self) -> Capture {
         Self {
             builder: self.builder.clone(),
             stacks: None,
@@ -365,12 +365,12 @@ impl SyscallCapture {
     }
 
     #[must_use]
-    pub fn finish(mut self) -> Profile {
+    pub fn finish(mut self) -> Capture {
         if let Some(first) = self.first {
             self.builder.setting("start", &first.to_string());
             self.builder.setting("end", &self.last.to_string());
         }
-        Profile::from_capture(self.builder.finish())
+        self.builder.finish()
     }
 }
 

@@ -10,8 +10,9 @@ use crate::capture::builder::{CaptureBuilder, InterpretedPlace, LineInput};
 use crate::capture::records::{FrameKind, NONE, Truncation};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::model::Pid;
-use crate::profiler::{
-    InterpretedWait, LiveStop, Sampled, hex, line_input, read_record, symbolize_lines,
+use crate::process_atlas::{
+    InterpretedWait, LiveStop, Sampled, hex, line_input, locate, positions, read_record,
+    symbolize_lines,
 };
 use crate::runtime_model::{
     self, InterpretedStacks, InterpretedThread, RuntimeImage, RuntimeModel,
@@ -63,7 +64,7 @@ impl Image {
         };
 
         let full = deferred.full.get_or_init(|| {
-            crate::profiler::locate(
+            locate(
                 &deferred.path.to_string_lossy(),
                 identity.build_id.as_deref(),
                 identity.digest,
@@ -604,7 +605,7 @@ impl Stacks {
             .iter()
             .map(|sampled| (sampled.fp, native_address(sampled)))
             .collect();
-        let positions = crate::profiler::positions(&natives, &walked);
+        let positions = positions(&natives, &walked);
         let mut calls = Vec::new();
         for (sampled, before) in record.frames.iter().zip(positions) {
             let pc = VirtualAddress::new(sampled.pc);

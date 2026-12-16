@@ -7,18 +7,18 @@ use std::sync::Arc;
 
 use foldhash::HashMap;
 
-use super::tasks::LiveStop;
-use crate::backend::bpf::sampler::{self, Gil, NO_OFFSET, PyStack, StackEnd, V8End, V8Isolate};
+use crate::backend::bpf::sampler::{self, Gil, V8End, V8Isolate};
 use crate::backend::perf::decode;
 use crate::capture::CaptureBuilder;
 use crate::capture::records::{NONE, Zone};
 use crate::debug_info::DebugInfo;
 use crate::image::python::PythonLayout;
 use crate::model::{Pid, Tid};
-use crate::runtime_model::thread_ids::ThreadIds;
-use crate::runtime_model::{
-    self, InterpretedFrame, RuntimeImage, RuntimeModel, SampledCode, SampledCodeFrame, SampledFrame,
+pub(super) use crate::process_atlas::{
+    LiveStop, PlacedFrame, Sampled, positions, read_record, read_record_with,
 };
+use crate::runtime_model::thread_ids::ThreadIds;
+use crate::runtime_model::{self, RuntimeImage, RuntimeModel, SampledCodeFrame};
 use crate::{LoadBias, LoadedModule, VirtualAddress};
 
 pub(super) const PAIRING_SLACK: u64 = 10_000_000;
@@ -55,14 +55,6 @@ pub enum CodeAt {
     Generated,
 
     Runtime(crate::ImageAddress),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlacedFrame {
-    pub frame_pointer: u64,
-
-    pub address: VirtualAddress,
-    pub functions: Vec<crate::RecordedFrame>,
 }
 
 struct Found {
@@ -125,24 +117,6 @@ impl IsolateNumbers {
 }
 
 pub(super) type RecordKey = (Tid, u32, u64);
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Sampled {
-    None,
-
-    Unknown,
-
-    Frames {
-        frames: Vec<InterpretedFrame>,
-        ended: bool,
-    },
-
-    Placed {
-        frames: Vec<PlacedFrame>,
-        ended: bool,
-        unreadable: bool,
-    },
-}
 
 #[derive(Debug, Clone)]
 pub enum Layout {
@@ -727,43 +701,6 @@ fn record_span(builder: &mut CaptureBuilder, (thread, key): (u32, &'static str),
     );
 }
 
-fn read_record_with(
-    sampled_frames_fn: impl FnOnce(
-        &LiveStop<'_>,
-        &[SampledFrame],
-    ) -> (Vec<InterpretedFrame>, Option<Arc<str>>),
-    stop: &LiveStop<'_>,
-    record: Option<&[u8]>,
-) -> Sampled {
-    let Some(stack) = record.and_then(|bytes| sampler::decode(bytes).ok()) else {
-        return Sampled::Unknown;
-    };
-
-    let ended = match stack.end {
-        StackEnd::NoLayout | StackEnd::NoThread | StackEnd::Stale => return Sampled::Unknown,
-        StackEnd::Complete => false,
-        StackEnd::Bounded | StackEnd::Unreadable | StackEnd::BeforeBase => true,
-    };
-
-    let (frames, end) = sampled_frames_fn(stop, &sampled_frames(&stack));
-    Sampled::Frames {
-        frames,
-        ended: ended || end.is_some(),
-    }
-}
-
-pub fn read_record(
-    model: &dyn RuntimeModel,
-    stop: &LiveStop<'_>,
-    record: Option<&[u8]>,
-) -> Sampled {
-    read_record_with(
-        |stop, frames| model.sampled_frames(stop, frames),
-        stop,
-        record,
-    )
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Owner {
     Generated,
@@ -1031,48 +968,6 @@ pub(super) fn v8_cut(
         } => (ended || (unreadable && runs_v8)).then_some(Truncation::InterpretedEnded),
         Sampled::None | Sampled::Frames { .. } => None,
     }
-}
-
-pub fn positions(
-    natives: &[(VirtualAddress, Option<u64>)],
-    frames: &[(u64, VirtualAddress)],
-) -> Vec<usize> {
-    let mut next = 0;
-    frames
-        .iter()
-        .map(|&(fp, address)| {
-            let found = natives
-                .iter()
-                .enumerate()
-                .skip(next)
-                .find(|(_, (native, pointer))| {
-                    *native == address && pointer.is_none_or(|pointer| pointer == fp)
-                })
-                .map(|(index, _)| index);
-            found.map_or(natives.len(), |index| {
-                next = index + 1;
-                index
-            })
-        })
-        .collect()
-}
-
-fn sampled_frames(stack: &PyStack<'_>) -> Vec<SampledFrame> {
-    stack
-        .frames
-        .iter()
-        .map(|frame| SampledFrame {
-            code: VirtualAddress::new(frame.code),
-            proof: SampledCode {
-                qualname: frame.qualname,
-                linetable: frame.linetable,
-                first_line: frame.first_line,
-            },
-            offset: (frame.offset != NO_OFFSET).then_some(i64::from(frame.offset)),
-            owner: frame.owner,
-            function: (frame.function != 0).then_some(frame.function),
-        })
-        .collect()
 }
 
 struct MappingGaps<'a> {

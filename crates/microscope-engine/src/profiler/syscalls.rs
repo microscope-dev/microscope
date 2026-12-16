@@ -202,7 +202,7 @@ mod tests {
         }
 
         recorder.counted(&counted);
-        let bytes = recorder.finish().to_bytes().unwrap();
+        let bytes = Profile::from_capture(recorder.finish()).to_bytes().unwrap();
         let read = Profile::from_bytes(&bytes).expect("the file reads").profile;
         assert_eq!(events(&read), trace());
         let syscalls = read.syscalls();
@@ -244,7 +244,7 @@ mod tests {
 
         let mut builder = crate::capture::builder::CaptureBuilder::new();
         builder.absorb(&samples.finish());
-        builder.absorb(&recorder.finish().capture);
+        builder.absorb(&recorder.finish());
         let merged = Profile::from_capture(builder.finish());
         let threads: Vec<(u32, u32, u64)> = merged
             .threads()

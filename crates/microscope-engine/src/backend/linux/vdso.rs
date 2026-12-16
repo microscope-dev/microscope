@@ -27,13 +27,13 @@ const SECTION_HEADER_SIZE: u64 = size_of::<elf::SectionHeader64<LittleEndian>>()
 type ObservedModule = (PathBuf, LoadBias);
 
 #[derive(Debug)]
-pub(super) struct MemoryImage {
-    pub(super) data: Vec<u8>,
-    pub(super) load_bias: LoadBias,
+pub struct MemoryImage {
+    pub data: Vec<u8>,
+    pub load_bias: LoadBias,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(super) enum MemoryImageError {
+pub enum MemoryImageError {
     #[error("memory at {0:#x} is unreadable")]
     Unreadable(u64),
 
@@ -41,7 +41,7 @@ pub(super) enum MemoryImageError {
     Malformed(&'static str),
 }
 
-pub(super) fn read_memory_image(
+pub fn read_memory_image(
     start: u64,
     end: u64,
     mut read: impl FnMut(u64, &mut [u8]) -> bool,
@@ -139,33 +139,7 @@ fn table_end(offset: u64, count: u64, entry_size: u64, expected_size: u64) -> Op
 }
 
 pub(super) fn vdso_mapping(maps: &str) -> Option<Range<u64>> {
-    let mut mapping: Option<Range<u64>> = None;
-
-    for line in maps.lines() {
-        let mut fields = line.splitn(6, char::is_whitespace);
-        let range = fields.next();
-        if fields.nth(4).map(str::trim_start) != Some(VDSO_NAME) {
-            continue;
-        }
-
-        let Some((start, end)) = range.and_then(|range| {
-            let (start, end) = range.split_once('-')?;
-            Some((
-                u64::from_str_radix(start, 16).ok()?,
-                u64::from_str_radix(end, 16).ok()?,
-            ))
-        }) else {
-            continue;
-        };
-
-        match &mut mapping {
-            None => mapping = Some(start..end),
-            Some(mapping) if mapping.end == start => mapping.end = end,
-            Some(_) => break,
-        }
-    }
-
-    mapping
+    crate::process_atlas::maps::vdso_mapping(maps)
 }
 
 fn registered_vdso<P: InspectionOps>(ctrl: &Controller<P>, start: u64) -> Option<LoadBias> {

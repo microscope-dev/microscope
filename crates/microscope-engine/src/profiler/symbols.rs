@@ -8,8 +8,8 @@ use super::Profile;
 use super::record::line_input;
 use crate::capture::CaptureBuilder;
 use crate::capture::records::{FrameKind, NONE};
-use crate::debug_info::{DebugFileSearch, DebugInfo, SymbolizedModule};
-use crate::{ImageAddress, ModuleImage, ModuleImageId};
+use crate::debug_info::{DebugFileSearch, SymbolizedModule};
+use crate::{ImageAddress, ModuleImage};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleSymbols {
@@ -169,46 +169,7 @@ pub fn symbolize_located(
         .map_err(|error| error.to_string())
 }
 
-pub fn locate(
-    path: &str,
-    build_id: Option<&str>,
-    digest: [u8; 16],
-    id: ModuleImageId,
-    search: &DebugFileSearch,
-) -> Result<(PathBuf, DebugInfo), String> {
-    let path = PathBuf::from(path);
-    let mut why = match crate::image::backing::read_input(&path) {
-        Ok((data, _)) if twox_hash::XxHash3_128::oneshot(&data).to_le_bytes() == digest => {
-            return crate::debug_info::load_module_bytes(&path, &data, id, search)
-                .map(|info| (path, info))
-                .map_err(|error| error.to_string());
-        }
-        Ok(_) => "its file has changed since it was recorded".to_owned(),
-        Err(_) => "its file is gone".to_owned(),
-    };
-
-    let Some(build_id) = build_id.and_then(unhex) else {
-        why.push_str(", and it has no build id");
-        return Err(why);
-    };
-
-    let Some(file) = search.with_build_id(&build_id) else {
-        why.push_str(", and no debug directory or server has its build id");
-        return Err(why);
-    };
-
-    crate::debug_info::load_module_bytes(&file.path, &file.data, id, search)
-        .map(|info| (file.path, info))
-        .map_err(|error| error.to_string())
-}
-
-fn unhex(text: &str) -> Option<Vec<u8>> {
-    (text.len().is_multiple_of(2) && !text.is_empty()).then_some(())?;
-    (0..text.len())
-        .step_by(2)
-        .map(|at| u8::from_str_radix(text.get(at..at + 2)?, 16).ok())
-        .collect()
-}
+use crate::process_atlas::symbols::unhex;
 
 #[cfg(test)]
 mod tests {

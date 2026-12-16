@@ -7,9 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::RecordError;
-use crate::capture::builder::InterpretedPlace;
 use crate::capture::records::{Truncation, role_number};
 use crate::debug_info::DebugInfo;
+pub(super) use crate::process_atlas::{InterpretedWait, LiveStop, process_threads as threads};
 use crate::runtime_model::{self, RuntimeStop};
 use crate::{
     Debugger, DebuggerHandle, ExecutionContext, FrameKind, ModuleId, ModuleImage, ProcessId,
@@ -18,8 +18,6 @@ use crate::{
 };
 
 const MOST_TASKS: usize = 10_000;
-
-const UNREADABLE_FRAME: &str = "[an interpreted frame whose code could not be read]";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
@@ -42,64 +40,6 @@ pub enum WaitFrame {
     Interpreted(InterpretedWait),
 
     Truncated(Truncation),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InterpretedWait {
-    pub function: Arc<str>,
-    pub file: Option<Arc<str>>,
-    pub line: u32,
-
-    pub first_line: Option<u32>,
-    pub declared_in: Option<Arc<str>>,
-}
-
-impl InterpretedWait {
-    pub(super) fn of(recorded: Option<&crate::RecordedFrame>) -> Self {
-        recorded.map_or_else(Self::unreadable, |recorded| Self {
-            function: Arc::clone(&recorded.function),
-            file: recorded.place.as_ref().map(|place| Arc::clone(&place.path)),
-            line: recorded.place.as_ref().map_or(0, |place| place.line),
-            first_line: recorded.first_line,
-            declared_in: recorded.declared_in.clone(),
-        })
-    }
-
-    pub fn of_frame(frame: &runtime_model::InterpretedFrame) -> Self {
-        frame
-            .function
-            .as_ref()
-            .map_or_else(Self::unreadable, |function| Self {
-                function: Arc::clone(function),
-                file: frame.place.as_ref().map(|place| Arc::clone(&place.path)),
-                line: frame.place.as_ref().map_or(0, |place| place.line),
-                first_line: frame.first_line,
-                declared_in: None,
-            })
-    }
-
-    fn unreadable() -> Self {
-        Self {
-            function: UNREADABLE_FRAME.into(),
-            file: None,
-            line: 0,
-            first_line: None,
-            declared_in: None,
-        }
-    }
-
-    pub fn place(&self) -> InterpretedPlace<'_> {
-        InterpretedPlace {
-            function: &self.function,
-            file: self.file.as_deref(),
-            line: self.line,
-            declared: self
-                .file
-                .as_deref()
-                .or(self.declared_in.as_deref())
-                .zip(self.first_line),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -673,15 +613,13 @@ impl Snapshotter {
         let mut seen = 0;
 
         for (loaded, info) in modules.iter().filter(|(loaded, _)| loaded.window.is_none()) {
-            let stop = LiveStop {
-                pid: self.pid,
-                bias: loaded.load_bias,
-                threads: threads.clone(),
-                pointers: &pointers,
-                tls: Some(&self.tls),
-                unlearned: RefCell::new(BTreeSet::new()),
-                blocks: None,
-            };
+            let stop = LiveStop::with_threads_and_tls(
+                self.pid,
+                loaded.load_bias,
+                threads.clone(),
+                &pointers,
+                Some(&self.tls),
+            );
 
             let detected = self.runtimes.entry(info.image.id()).or_insert_with(|| {
                 let image: Arc<dyn runtime_model::RuntimeImage + Send + Sync> =
@@ -716,7 +654,7 @@ impl Snapshotter {
                 }
             }
 
-            unlearned.append(&mut stop.unlearned.into_inner());
+            unlearned.append(&mut stop.take_unlearned());
         }
 
         if !unlearned.is_empty() {
@@ -753,15 +691,13 @@ impl Snapshotter {
         let pointers = BTreeMap::new();
 
         for (loaded, info) in modules.iter().filter(|(loaded, _)| loaded.window.is_none()) {
-            let stop = LiveStop {
-                pid: self.pid,
-                bias: loaded.load_bias,
-                threads: threads.clone(),
-                pointers: &pointers,
-                tls: None,
-                unlearned: RefCell::new(BTreeSet::new()),
-                blocks: None,
-            };
+            let stop = LiveStop::with_threads_and_tls(
+                self.pid,
+                loaded.load_bias,
+                threads.clone(),
+                &pointers,
+                None,
+            );
 
             let detected = self.runtimes.entry(info.image.id()).or_insert_with(|| {
                 let image: Arc<dyn runtime_model::RuntimeImage + Send + Sync> =
@@ -831,208 +767,6 @@ fn label(model: &dyn runtime_model::RuntimeModel, stop: &LiveStop<'_>, snapshot:
 
 pub fn exited(pid: u32) -> bool {
     crate::backend::process_exited(crate::model::Pid::new(pid))
-}
-
-fn threads(pid: u32) -> Vec<crate::ThreadId> {
-    let mut threads: Vec<crate::ThreadId> = std::fs::read_dir(format!("/proc/{pid}/task"))
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-        .map(crate::ThreadId::new)
-        .collect();
-    threads.sort_unstable();
-    threads
-}
-
-pub struct LiveStop<'a> {
-    pid: u32,
-    bias: crate::LoadBias,
-    threads: Vec<crate::ThreadId>,
-    pointers: &'a BTreeMap<u32, u64>,
-
-    tls: Option<&'a crate::backend::RunningTls>,
-
-    unlearned: RefCell<BTreeSet<u32>>,
-
-    blocks: Option<&'a crate::runtime_model::StopMemory>,
-}
-
-static NO_POINTERS: BTreeMap<u32, u64> = BTreeMap::new();
-
-impl LiveStop<'static> {
-    pub(super) fn for_threads(pid: u32, bias: crate::LoadBias) -> Self {
-        Self {
-            threads: threads(pid),
-            ..Self::memory(pid, bias)
-        }
-    }
-
-    pub fn for_thread(pid: u32, tid: u32, bias: crate::LoadBias) -> Self {
-        Self {
-            threads: vec![crate::ThreadId::new(u64::from(tid))],
-            ..Self::memory(pid, bias)
-        }
-    }
-
-    pub fn memory(pid: u32, bias: crate::LoadBias) -> Self {
-        Self {
-            pid,
-            bias,
-            threads: Vec::new(),
-            pointers: &NO_POINTERS,
-            tls: None,
-            unlearned: RefCell::new(BTreeSet::new()),
-            blocks: None,
-        }
-    }
-}
-
-impl<'a> LiveStop<'a> {
-    pub fn through<'b>(self, blocks: &'b crate::runtime_model::StopMemory) -> LiveStop<'b>
-    where
-        'a: 'b,
-    {
-        let stop: LiveStop<'b> = self;
-        LiveStop {
-            blocks: Some(blocks),
-            ..stop
-        }
-    }
-
-    pub fn for_stopped_thread(
-        pid: u32,
-        tid: u32,
-        pointers: &'a BTreeMap<u32, u64>,
-        bias: crate::LoadBias,
-    ) -> Self {
-        Self {
-            pid,
-            bias,
-            threads: vec![crate::ThreadId::new(u64::from(tid))],
-            pointers,
-            tls: None,
-            unlearned: RefCell::new(BTreeSet::new()),
-            blocks: None,
-        }
-    }
-}
-
-impl LiveStop<'_> {
-    fn stack(&self, tid: u32) -> Result<std::ops::Range<u64>, Arc<str>> {
-        let mut pointers = Vec::with_capacity(self.threads.len());
-        let mut unknown = Vec::new();
-        for thread in &self.threads {
-            let Ok(other) = u32::try_from(thread.get()) else {
-                continue;
-            };
-            match self.pointers.get(&other) {
-                Some(&pointer) => pointers.push((other, pointer)),
-                None => unknown.push(other.to_string()),
-            }
-        }
-        if !unknown.is_empty() {
-            return Err(format!(
-                "the stacks of threads {} are not known, as their thread pointers are not",
-                unknown.join(", ")
-            )
-            .into());
-        }
-        let others = pointers.iter().filter(|(other, _)| *other != tid);
-        if tid == self.pid {
-            let highest = others.map(|&(_, pointer)| pointer).max().unwrap_or(0);
-            return Ok(highest.saturating_add(1)..u64::MAX);
-        }
-        let own = pointers
-            .iter()
-            .find(|(other, _)| *other == tid)
-            .map(|&(_, pointer)| pointer)
-            .ok_or("its thread pointer is not known")?;
-        let below = others
-            .map(|&(_, pointer)| pointer)
-            .filter(|&pointer| pointer < own)
-            .max()
-            .unwrap_or(0);
-        Ok(below.saturating_add(1)..own)
-    }
-}
-
-impl RuntimeStop for LiveStop<'_> {
-    fn runs(&self) -> bool {
-        true
-    }
-
-    fn target_thread_id(&self, thread: crate::ThreadId) -> Option<runtime_model::TargetThreadId> {
-        if self.threads.binary_search(&thread).is_err() {
-            return None;
-        }
-        crate::backend::target_thread_id(self.pid, u32::try_from(thread.get()).ok()?)
-    }
-
-    fn target_thread_ids(
-        &self,
-        threads: &[crate::ThreadId],
-    ) -> Vec<(crate::ThreadId, runtime_model::TargetThreadId)> {
-        let threads = threads
-            .iter()
-            .filter(|thread| self.threads.binary_search(thread).is_ok())
-            .filter_map(|thread| u32::try_from(thread.get()).ok())
-            .collect::<Vec<_>>();
-        crate::backend::target_thread_ids(self.pid, &threads)
-            .into_iter()
-            .map(|(thread, target)| (crate::ThreadId::new(u64::from(thread)), target))
-            .collect()
-    }
-
-    fn memory(&self) -> Option<&crate::runtime_model::StopMemory> {
-        self.blocks
-    }
-
-    fn read(&self, address: crate::VirtualAddress, bytes: &mut [u8]) -> bool {
-        super::perf::read_memory(self.pid, address.get(), bytes)
-            .is_ok_and(|read| read == bytes.len())
-    }
-
-    fn read_each(&self, reads: &mut [(crate::VirtualAddress, &mut [u8])]) -> Vec<bool> {
-        super::perf::read_memory_each(self.pid, reads)
-    }
-
-    fn thread_pointer(&self, thread: crate::ThreadId) -> Option<u64> {
-        let tid = u32::try_from(thread.get()).ok()?;
-        let pointer = self.pointers.get(&tid).copied();
-        if pointer.is_none() {
-            self.unlearned.borrow_mut().insert(tid);
-        }
-
-        pointer
-    }
-
-    fn module_thread_local(
-        &self,
-        thread: crate::ThreadId,
-        offset: u64,
-    ) -> Result<crate::VirtualAddress, Arc<str>> {
-        let tls = self
-            .tls
-            .ok_or("a live read of memory alone finds no module's thread-local storage")?;
-        let pointer = self
-            .thread_pointer(thread)
-            .ok_or("the thread's thread pointer is unknown")?;
-        tls.address(pointer, self.bias, offset)
-            .map(crate::VirtualAddress::new)
-            .map_err(Arc::from)
-    }
-
-    fn instruction(&self, _thread: crate::ThreadId) -> Option<crate::VirtualAddress> {
-        None
-    }
-
-    fn load_bias(&self) -> crate::LoadBias {
-        self.bias
-    }
-
-    fn threads(&self) -> Vec<crate::ThreadId> {
-        self.threads.clone()
-    }
 }
 
 struct LivePages<'a> {

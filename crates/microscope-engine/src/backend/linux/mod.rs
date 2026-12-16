@@ -102,7 +102,7 @@ pub mod syscalls;
 pub(crate) mod tls;
 mod tracer;
 pub(crate) mod trap;
-mod vdso;
+pub(crate) mod vdso;
 mod wait_hub;
 mod watchpoints;
 mod writes;

@@ -292,36 +292,26 @@ struct Mapped {
     loaded: LoadedModule,
 }
 
+impl crate::process_atlas::IntervalMapped for Mapped {
+    fn start(&self) -> u64 {
+        self.start
+    }
+    fn end(&self) -> u64 {
+        self.end
+    }
+    fn set_start(&mut self, start: u64) {
+        self.start = start;
+    }
+    fn set_end(&mut self, end: u64) {
+        self.end = end;
+    }
+}
+
 fn is_dynamic_linker(name: &str) -> bool {
     name.starts_with("ld-linux") || name.starts_with("ld-musl") || name.starts_with("ld.so")
 }
 
-fn uncover(mapped: &mut Vec<Mapped>, start: u64, end: u64) {
-    let mut kept = Vec::with_capacity(mapped.len() + 1);
-
-    for piece in mapped.drain(..) {
-        if piece.end <= start || piece.start >= end {
-            kept.push(piece);
-            continue;
-        }
-
-        if piece.start < start {
-            kept.push(Mapped {
-                end: start,
-                ..piece
-            });
-        }
-
-        if piece.end > end {
-            kept.push(Mapped {
-                start: end,
-                ..piece
-            });
-        }
-    }
-
-    *mapped = kept;
-}
+use crate::process_atlas::uncover;
 
 #[derive(Debug, Default)]
 struct ProcessState {
@@ -845,43 +835,7 @@ impl Processor {
     }
 }
 
-fn mapped_executable_paths(pid: u32) -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/maps")) else {
-        return Vec::new();
-    };
-    let mut seen = BTreeSet::new();
-    for line in text.lines() {
-        let mut fields = line.split_ascii_whitespace();
-        let Some(_range) = fields.next() else {
-            continue;
-        };
-        let Some(perms) = fields.next() else {
-            continue;
-        };
-        if perms.as_bytes().get(2).is_none_or(|&b| b != b'x') {
-            continue;
-        }
-        let Some(_offset) = fields.next() else {
-            continue;
-        };
-        let Some(_dev) = fields.next() else {
-            continue;
-        };
-        let Some(_inode) = fields.next() else {
-            continue;
-        };
-        let Some(path) = fields.next() else {
-            continue;
-        };
-        if path.starts_with('/')
-            && !path.ends_with(" (deleted)")
-            && let Ok(canonical) = std::fs::canonicalize(path)
-        {
-            seen.insert(canonical);
-        }
-    }
-    seen.into_iter().collect()
-}
+use crate::process_atlas::mapped_executable_paths;
 
 impl Processor {
     pub fn program_v8_layout(
@@ -4076,28 +4030,11 @@ fn began_by(pid: u32, time: i64) -> bool {
     began <= i128::from(time)
 }
 
-pub use microscope_debuginfo::symbolize_line::{OwnedLine, symbolize_lines as symbolize};
-
-pub fn line_input(line: &OwnedLine) -> LineInput<'_> {
-    LineInput {
-        function: line.function(),
-        file: line.file(),
-        line: line.line(),
-        column: line.column(),
-        declared: line.declared(),
-        role: crate::capture::records::role_number(line.role()),
-    }
-}
+#[cfg(test)]
+pub use crate::process_atlas::OwnedLine;
+pub use crate::process_atlas::{hex, line_input, symbolize_lines as symbolize};
 #[cfg(test)]
 use microscope_debuginfo::symbolize_line::{is_anonymous_callable, qualify_anonymous_callable};
-
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    bytes.iter().fold(String::new(), |mut text, byte| {
-        let _ = write!(text, "{byte:02x}");
-        text
-    })
-}
 
 pub fn truncation_counts(capture: &Capture) -> Vec<(Truncation, u64)> {
     Truncation::ALL

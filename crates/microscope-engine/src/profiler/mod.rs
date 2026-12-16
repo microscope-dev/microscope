@@ -11,8 +11,6 @@ mod jit;
 pub mod ladder;
 mod probes;
 mod record;
-pub(crate) use record::{hex, line_input, symbolize as symbolize_lines};
-pub(crate) use symbols::locate;
 
 mod inspect;
 mod segments;
@@ -23,8 +21,6 @@ mod symbols;
 mod syscalls;
 pub use syscalls::{RecordedEvent, RecordedSyscalls, SyscallFrame, SyscallPlace};
 mod tasks;
-pub(crate) use interpreted::{Sampled, positions, read_record};
-pub(crate) use tasks::{InterpretedWait, LiveStop};
 mod zones;
 
 pub use crate::analysis::{Metric, MetricScale, symbol_norm};

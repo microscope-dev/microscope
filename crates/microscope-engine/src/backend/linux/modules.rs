@@ -477,19 +477,9 @@ pub fn load_bias_in(
 /// Reads `/proc/<pid>/maps`, falling back to any thread's `task/*/maps` when the
 /// leader's maps file is empty (for instance, after the leader exited as a zombie).
 pub fn read_maps(pid: Pid) -> std::io::Result<String> {
-    let maps = fs::read_to_string(format!("/proc/{pid}/maps"))?;
-    if !maps.is_empty() {
-        return Ok(maps);
-    }
-
-    let Ok(threads) = fs::read_dir(format!("/proc/{pid}/task")) else {
-        return Ok(maps);
-    };
-
-    Ok(threads
-        .filter_map(|thread| fs::read_to_string(thread.ok()?.path().join("maps")).ok())
-        .find(|maps| !maps.is_empty())
-        .unwrap_or(maps))
+    let raw = u32::try_from(pid.as_raw())
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidInput, error))?;
+    crate::process_atlas::maps::read_proc_maps_string(raw)
 }
 
 pub fn module_mappings(pid: Pid) -> Result<Vec<ModuleMapping>> {
@@ -527,22 +517,10 @@ pub fn process_mappings_in(maps: &str) -> Result<ProcessMappings> {
 }
 
 fn file_code(maps: &str) -> Vec<Range<u64>> {
-    maps.lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(6, char::is_whitespace);
-            let range = fields.next()?;
-            let permissions = fields.next()?;
-            let inode = fields.nth(2)?;
-            let name = fields.next().map_or("", str::trim_start);
-            if inode == "0"
-                || !name.starts_with('/')
-                || permissions.as_bytes().get(2) != Some(&b'x')
-            {
-                return None;
-            }
-            let (start, end) = range.split_once('-')?;
-            Some(u64::from_str_radix(start, 16).ok()?..u64::from_str_radix(end, 16).ok()?)
-        })
+    crate::process_atlas::maps::parse_maps_lines(maps.as_bytes())
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| entry.inode != 0 && entry.executable && entry.path.starts_with(b"/"))
+        .map(|entry| entry.start..entry.end)
         .collect()
 }
 
@@ -553,23 +531,16 @@ pub struct AnonymousCode {
 }
 
 fn anonymous_code(maps: &str) -> Vec<AnonymousCode> {
-    maps.lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(6, char::is_whitespace);
-            let range = fields.next()?;
-            let permissions = fields.next()?;
-            let inode = fields.nth(2)?;
-            let name = fields.next().map_or("", str::trim_start);
-            let anonymous = inode == "0" && (name.is_empty() || name.starts_with("[anon:"));
-            let permissions = permissions.as_bytes();
-            if !(anonymous && permissions.get(2) == Some(&b'x')) {
-                return None;
-            }
-            let (start, end) = range.split_once('-')?;
-            Some(AnonymousCode {
-                range: u64::from_str_radix(start, 16).ok()?..u64::from_str_radix(end, 16).ok()?,
-                writable: permissions.get(1) == Some(&b'w'),
-            })
+    crate::process_atlas::maps::parse_maps_lines(maps.as_bytes())
+        .filter_map(std::result::Result::ok)
+        .filter(|entry| {
+            entry.inode == 0
+                && entry.executable
+                && (entry.path.is_empty() || entry.path.starts_with(b"[anon:"))
+        })
+        .map(|entry| AnonymousCode {
+            range: entry.start..entry.end,
+            writable: entry.writable,
         })
         .collect()
 }
@@ -664,41 +635,28 @@ fn read_word_offset(ptrace: &impl InspectionOps, pid: Pid, base: u64, offset: u6
 pub fn parse_maps(maps: &str) -> Result<Vec<ModuleMapping>> {
     let mut mappings = Vec::new();
 
-    for line in maps.lines() {
-        let invalid = || backend_error(LinuxError::InvalidMapping(line.to_owned()));
-
-        let mut fields = line.splitn(6, char::is_whitespace);
-        let (Some(range), Some(permissions), Some(offset), Some(_device), Some(inode)) = (
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-        ) else {
-            return Err(invalid());
-        };
-
-        let Some(path) = fields.next().map(str::trim_start) else {
+    for parsed in crate::process_atlas::maps::parse_maps_lines(maps.as_bytes()) {
+        let entry = parsed.map_err(|raw| {
+            backend_error(LinuxError::InvalidMapping(
+                String::from_utf8_lossy(raw).into_owned(),
+            ))
+        })?;
+        let Some(path) = entry.path_str() else {
             continue;
         };
-
-        if inode == "0" || !path.starts_with('/') {
+        if entry.inode == 0 || !path.starts_with('/') {
             continue;
         }
-
         let (path, deleted) = path
             .strip_suffix(" (deleted)")
             .map_or((path, false), |path| (path, true));
         mappings.push(ModuleMapping {
             path: PathBuf::from(path),
-            inode: inode.parse().map_err(|_| invalid())?,
-            start: range
-                .split_once('-')
-                .and_then(|(start, _)| u64::from_str_radix(start, 16).ok())
-                .ok_or_else(invalid)?,
-            file_offset: u64::from_str_radix(offset, 16).map_err(|_| invalid())?,
+            inode: entry.inode,
+            start: entry.start,
+            file_offset: entry.file_offset,
             deleted,
-            executable: permissions.contains('x'),
+            executable: entry.executable,
         });
     }
 

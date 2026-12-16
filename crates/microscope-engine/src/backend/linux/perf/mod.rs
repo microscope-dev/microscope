@@ -2740,18 +2740,7 @@ fn gate(
 }
 
 pub fn own_vdso() -> Option<(Vec<u8>, u64)> {
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    let range = super::vdso::vdso_mapping(&maps)?;
-    let memory = std::fs::File::open("/proc/self/mem").ok()?;
-    let image = super::vdso::read_memory_image(range.start, range.end, |address, buffer| {
-        std::os::unix::fs::FileExt::read_exact_at(&memory, buffer, address).is_ok()
-    })
-    .ok()?;
-
-    let link = image
-        .load_bias
-        .wrapping_unload(crate::VirtualAddress::new(range.start));
-    Some((image.data, link.get()))
+    crate::process_atlas::maps::own_vdso()
 }
 
 pub fn is_vdso(mmap: &decode::Mmap<'_>) -> bool {
@@ -2807,68 +2796,28 @@ pub struct Mapped {
 }
 
 fn read_maps_bytes_in(proc_pid: &std::path::Path) -> std::io::Result<Vec<u8>> {
-    let maps = std::fs::read(proc_pid.join("maps"))?;
-    if !maps.is_empty() {
-        return Ok(maps);
-    }
-
-    let Ok(threads) = std::fs::read_dir(proc_pid.join("task")) else {
-        return Ok(maps);
-    };
-
-    Ok(threads
-        .filter_map(|thread| std::fs::read(thread.ok()?.path().join("maps")).ok())
-        .find(|maps| !maps.is_empty())
-        .unwrap_or(maps))
+    crate::process_atlas::maps::read_proc_maps_bytes_in(proc_pid)
 }
 
 pub fn mappings(pid: u32) -> std::io::Result<Vec<Mapped>> {
     let maps = read_maps_bytes_in(std::path::Path::new(&format!("/proc/{pid}")))?;
-    let mut mappings = Vec::new();
-
-    for line in maps.split(|byte| *byte == b'\n') {
-        let mut fields = line.splitn(6, |byte| *byte == b' ');
-        let (Some(range), Some(permissions), Some(offset), Some(_device), Some(inode)) = (
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-            fields.next(),
-        ) else {
-            continue;
-        };
-
-        let path = fields.next().unwrap_or_default().trim_ascii_start();
-        let hex = |text: &[u8]| u64::from_str_radix(std::str::from_utf8(text).ok()?, 16).ok();
-        let mut bounds = range.splitn(2, |byte| *byte == b'-');
-        let (Some(start), Some(end), Some(file_offset)) = (
-            bounds.next().and_then(hex),
-            bounds.next().and_then(hex),
-            hex(offset),
-        ) else {
-            continue;
-        };
-
-        let executable = permissions.get(2) == Some(&b'x');
-        let inode = std::str::from_utf8(inode)
-            .ok()
-            .and_then(|inode| inode.parse().ok());
-
-        let path = if path.is_empty() { b"//anon" } else { path };
-        if executable {
-            mappings.push(Mapped {
-                start,
-                end,
-                file_offset,
-                inode: inode.unwrap_or(0),
-                executable,
-                writable: permissions.get(1) == Some(&b'w'),
-                path: path.to_vec(),
-            });
-        }
-    }
-
-    Ok(mappings)
+    Ok(crate::process_atlas::maps::parse_maps_lines(&maps)
+        .filter_map(Result::ok)
+        .filter(|entry| entry.executable)
+        .map(|entry| Mapped {
+            start: entry.start,
+            end: entry.end,
+            file_offset: entry.file_offset,
+            inode: entry.inode,
+            executable: entry.executable,
+            writable: entry.writable,
+            path: if entry.path.is_empty() {
+                b"//anon".to_vec()
+            } else {
+                entry.path.to_vec()
+            },
+        })
+        .collect())
 }
 
 pub fn mapping_at(pid: u32, address: u64) -> std::io::Result<Option<Mapped>> {
@@ -2989,7 +2938,7 @@ pub fn stored_code_of(
     if keepers.is_empty() {
         return Vec::new();
     }
-    let stop = crate::profiler::LiveStop::memory(pid, loaded.load_bias);
+    let stop = crate::process_atlas::LiveProcessMemory::memory(pid, loaded.load_bias);
     keepers
         .iter()
         .flat_map(|model| model.process_code(&stop))
