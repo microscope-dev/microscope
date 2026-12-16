@@ -2,6 +2,7 @@ pub mod diff;
 pub mod inspect;
 pub mod kernel;
 pub mod keys;
+mod lanes;
 pub mod metric;
 pub mod query;
 pub mod recorded_syscalls;
