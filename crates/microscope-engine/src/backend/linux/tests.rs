@@ -1,16 +1,26 @@
 mod agent_model;
 mod session_model;
 
-use crate::debug_info::{VariableContext, VariableRuntime};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use nix::errno::Errno;
+use nix::libc;
+
+use crate::debug_info::{UnwindInfo, VariableContext, VariableInfo, VariableRuntime};
 use crate::inspection::InspectionBudget;
 use crate::protocol::{
-    BreakpointHit, BreakpointSpec, FramePresentation, ResolvedBreakpointLocation, ResumeScope,
+    Breakpoint, BreakpointHit, BreakpointId, BreakpointSpec, DebuggerEvent, ExitStatus,
+    FramePresentation, InferiorState, ResolvedBreakpointLocation, ResumeScope, StateSnapshot,
+    StepKind, StopReason, Watchpoint,
 };
 
 use crate::unwind::{MemoryReader, RegisterFile};
 use crate::{
-    AddressRange, CodeInstanceKind, ExceptionDisposition, ImageAddress, LaunchOptions, Path,
-    PresentedFrame, VariableQuery, WatchpointHit, WatchpointOptions, WatchpointSpec,
+    AddressRange, CodeInstanceId, CodeInstanceKind, ExceptionDisposition, ImageAddress,
+    LaunchOptions, Path, PresentedFrame, SourceLocation, UnwindTermination, VariableQuery,
+    VirtualAddress, WatchpointHit, WatchpointOptions, WatchpointSpec,
 };
 
 use std::cell::RefCell;
@@ -21,9 +31,11 @@ use super::classify::{WatchStatus, classify_stop_evidence};
 use super::memory::{MemoryAccessError, read_logical_memory_with};
 use super::modules::{ModuleMapping, parse_maps};
 use super::native::{
-    InspectionOps, ProcessDiscovery, PtraceOps, RuntimeEnvOps, interrupt_outcome, queued_in_status,
+    InspectionOps, ProcessDiscovery, PtraceOps, RuntimeEnvOps, interrupt_outcome,
+    is_vanished_tracee, queued_in_status,
 };
 use super::session::Startup;
+use super::trap::{AtTrap, Lift, Trap};
 
 use super::arch::GENERAL_REGISTER_COUNT;
 use super::*;

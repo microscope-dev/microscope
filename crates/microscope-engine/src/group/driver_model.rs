@@ -6,9 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use proptest::prelude::*;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
+use super::driver::Internal;
 use super::{
-    Command, Driver, GroupEvent, GroupExecutionId, Internal, Member, MemberNumber, MemberState,
-    Shared,
+    Command, Driver, GroupEvent, GroupExecutionId, Member, MemberNumber, MemberState, Shared,
 };
 use crate::backend::{ControllerJoin, EventSender, GroupNotice, Joined, Started};
 use crate::{
