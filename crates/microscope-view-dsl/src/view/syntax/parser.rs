@@ -1,545 +1,38 @@
-//! Parser and AST for `.views` visualizer definition files (`microscope-views 1`).
-//!
-//! Embedded expressions are parsed with `eval::syntax::Dialect::View`.
+//! Top-down parser for `.views` files, statements, formats, and shapes.
 
 use std::sync::Arc;
 
-use microscope_core::IntegerValue;
 use microscope_expr::eval::syntax::Expression;
 
-pub const VERSION: u32 = 1;
+use super::pattern::{outside_backticks, parse_pattern};
+use super::{
+    Clause, Count, DynamicType, Error, Expr, Format, Generator, Input, InputValue, Item,
+    KERNEL_NAME, Language, Link, MAX_ARMS, MAX_CLAUSES, MAX_INPUTS, MAX_RECORD_MEMBERS,
+    MAX_SHAPE_DEPTH, MAX_STATEMENTS, Piece, RENDERER_NAME, Shape, Statement, TimeUnit, VERSION,
+    View, Visualize, is_kernel_name, is_renderer_name,
+};
 
-pub const MAX_FILE_BYTES: usize = 256 * 1024;
+pub(super) struct Parser<'a> {
+    pub(super) source: &'a Arc<str>,
+    pub(super) text: &'a str,
+    pub(super) position: usize,
 
-pub const MAX_VIEWS: usize = 1024;
+    pub(super) lines: Vec<usize>,
 
-const MAX_STATEMENTS: usize = 256;
-
-const MAX_SHAPE_DEPTH: usize = 16;
-
-pub const MAX_RECORD_MEMBERS: usize = 64;
-
-const MAX_ARMS: usize = 64;
-
-const MAX_PATTERN_DEPTH: usize = 16;
-
-pub const MAX_CLAUSES: usize = 4;
-
-pub const KERNEL_NAME: &str = "a kernel's name is 1 to 64 letters, digits, `_`, and `-`";
-
-pub const RENDERER_NAME: &str = "a renderer's name is 1 to 64 letters, digits, `_`, and `-`";
-
-pub const MAX_INPUTS: usize = 64;
-
-#[must_use]
-pub fn is_kernel_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "_-".contains(character))
+    pub(super) members: bool,
 }
 
-#[must_use]
-pub fn is_renderer_name(name: &str) -> bool {
-    is_kernel_name(name)
-}
+pub(super) type Parsed<T> = Result<T, Error>;
 
-const STOP_WORDS: [&str; 5] = ["or", "for", "if", "else", "let"];
-
-const STATEMENTS: [&str; 13] = [
-    "let",
-    "type",
-    "check",
-    "summary",
-    "field",
-    "show",
-    "if",
-    "match",
-    "hide",
-    "format",
-    "visualize",
-    "view",
-    "extend",
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Language {
-    C,
-    Cpp,
-    Rust,
-    Go,
-    Zig,
-    Odin,
-    D,
-    Nim,
-    Ada,
-
-    Python,
-
-    JavaScript,
-
-    Any,
-}
-
-impl Language {
-    fn parse(word: &str) -> Option<Self> {
-        Some(match word {
-            "c" => Self::C,
-            "c++" => Self::Cpp,
-            "rust" => Self::Rust,
-            "go" => Self::Go,
-            "zig" => Self::Zig,
-            "odin" => Self::Odin,
-            "d" => Self::D,
-            "nim" => Self::Nim,
-            "ada" => Self::Ada,
-            "python" => Self::Python,
-            "javascript" => Self::JavaScript,
-            "any" => Self::Any,
-            _ => return None,
-        })
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Error {
-    pub source: Arc<str>,
-    pub line: u32,
-    pub column: u32,
-    pub message: String,
-}
-
-impl std::fmt::Display for Error {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{}:{}:{}: {}",
-            self.source, self.line, self.column, self.message
-        )
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct File {
-    pub views: Vec<Arc<View>>,
-    pub errors: Vec<Error>,
-}
-
-#[derive(Debug, Clone)]
-pub struct View {
-    pub source: Arc<str>,
-
-    pub line: u32,
-    pub language: Language,
-    pub pattern: Pattern,
-
-    pub header: Arc<str>,
-
-    pub extend: bool,
-    pub statements: Vec<Statement>,
-}
-
-impl View {
-    #[must_use]
-    pub fn kernel_names(&self) -> Vec<&str> {
-        fn walk<'v>(shape: &'v Shape, names: &mut Vec<&'v str>) {
-            match shape {
-                Shape::Sequence { clauses, .. } | Shape::Map { clauses, .. } => {
-                    names.extend(clauses.iter().filter_map(|clause| match &clause.generator {
-                        Generator::Kernel { name, .. } => Some(name.as_str()),
-                        _ => None,
-                    }));
-                }
-
-                Shape::If {
-                    then, otherwise, ..
-                } => {
-                    walk(then, names);
-                    walk(otherwise, names);
-                }
-                _ => {}
-            }
-        }
-
-        let mut names = Vec::new();
-        for statement in &self.statements {
-            if let Statement::Show(shape) = statement {
-                walk(shape, &mut names);
-            }
-        }
-
-        names
-    }
-
-    #[must_use]
-    pub fn renderer_names(&self) -> Vec<&str> {
-        self.statements
-            .iter()
-            .filter_map(|statement| match statement {
-                Statement::Visualize(visualize) => Some(visualize.name.as_str()),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct Expr {
-    pub expression: Expression,
-    pub line: u32,
-}
-
-impl Expr {
-    #[must_use]
-    pub fn text(&self) -> &str {
-        self.expression.text().trim()
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum TypeExpr {
-    Named { name: String, pointers: u8 },
-
-    TypeOf(Expr),
-
-    Arg { of: Box<Self>, index: u32 },
-
-    Nested { of: Box<Self>, name: String },
-}
-
-#[derive(Debug, Clone)]
-pub enum Piece {
-    Literal(String),
-
-    /// `{EXPR}`, or `{EXPR as FORMAT}`.
-    Hole {
-        value: Expr,
-        format: Option<Format>,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub enum Statement {
-    Let {
-        name: String,
-        alternatives: Vec<Expr>,
-        line: u32,
-    },
-
-    Type {
-        name: String,
-        alternatives: Vec<TypeExpr>,
-        line: u32,
-    },
-
-    /// `check EXPR`: an invariant checked before the value is presented.
-    Check(Expr),
-
-    /// `summary "TEXT {EXPR} TEXT"`.
-    Summary(Vec<Piece>),
-
-    /// `field NAME = EXPR`: a named child.
-    Field { name: String, value: Expr },
-
-    /// `show SHAPE`.
-    Show(Shape),
-
-    /// `hide NAME, …`: members and fields left out of the children.
-    Hide { names: Vec<String>, line: u32 },
-
-    Format {
-        names: Vec<String>,
-        format: Format,
-        line: u32,
-    },
-
-    /// `visualize NAME { ... }`: custom drawing produced by renderer `NAME`.
-    Visualize(Visualize),
-}
-
-#[derive(Debug, Clone)]
-pub struct Visualize {
-    pub name: String,
-    pub line: u32,
-    pub inputs: Vec<Input>,
-}
-
-#[derive(Debug, Clone)]
-pub struct Input {
-    pub name: String,
-    pub line: u32,
-    pub value: InputValue,
-}
-
-#[derive(Debug, Clone)]
-pub enum InputValue {
-    Value(Vec<Expr>),
-
-    Bytes { pointer: Expr, length: Expr },
-
-    Text(String),
-}
-
-#[derive(Debug, Clone)]
-pub enum Format {
-    Hex,
-
-    Char,
-
-    Bytes,
-
-    Utf8,
-
-    Utf16,
-
-    Flags(TypeExpr),
-
-    Enum(TypeExpr),
-
-    Duration(TimeUnit),
-
-    Time(TimeUnit),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimeUnit {
-    Nanoseconds,
-    Microseconds,
-    Milliseconds,
-    Seconds,
-}
-
-impl TimeUnit {
-    fn parse(word: &str) -> Option<Self> {
-        Some(match word {
-            "ns" => Self::Nanoseconds,
-            "us" => Self::Microseconds,
-            "ms" => Self::Milliseconds,
-            "s" => Self::Seconds,
-            _ => return None,
-        })
-    }
-
-    #[must_use]
-    pub const fn nanoseconds(self) -> u128 {
-        match self {
-            Self::Nanoseconds => 1,
-            Self::Microseconds => 1_000,
-            Self::Milliseconds => 1_000_000,
-            Self::Seconds => 1_000_000_000,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum Count {
-    Known(Expr),
-
-    Unknown,
-}
-
-#[derive(Debug, Clone)]
-pub struct Link {
-    pub parameter: String,
-    pub expression: Expr,
-}
-
-#[derive(Debug, Clone)]
-pub enum Generator {
-    /// `range(N)`: 0, 1, …, N - 1.
-    Range(Expr),
-
-    /// `list(HEAD, P => NEXT)`: walks `HEAD` and each node's `NEXT` until null or returning to `HEAD` (other cycles fail with `ViewProblem::Cycle`).
-    List { head: Expr, next: Link },
-
-    /// `inorder(ROOT, P => LEFT, P => RIGHT)`: in-order traversal of a binary tree.
-    Inorder { root: Expr, left: Link, right: Link },
-
-    Kernel {
-        name: String,
-        line: u32,
-        arguments: Vec<Expr>,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub enum Item {
-    Filter(Expr),
-    Let { name: String, value: Expr },
-}
-
-#[derive(Debug, Clone)]
-pub struct Clause {
-    pub variables: Vec<String>,
-    pub generator: Generator,
-    pub items: Vec<Item>,
-}
-
-#[derive(Debug, Clone)]
-pub enum Shape {
-    /// `text(PTR [, LEN])`.
-    Text { pointer: Expr, length: Option<Expr> },
-
-    /// `value(EXPR)`: present the value as another.
-    Value(Expr),
-
-    /// `empty("TEXT {EXPR} TEXT")`: a value that holds nothing, summarized by the template.
-    Empty(Vec<Piece>),
-
-    Sequence {
-        count: Count,
-        clauses: Vec<Clause>,
-        element: Expr,
-    },
-
-    Map {
-        count: Count,
-        clauses: Vec<Clause>,
-        key: Expr,
-        value: Expr,
-    },
-
-    If {
-        condition: Expr,
-        then: Box<Self>,
-        otherwise: Box<Self>,
-    },
-
-    Record {
-        members: Vec<(String, Expr)>,
-        tuple: bool,
-    },
-
-    /// `dynamic(PTR, TYPE)`: dereferences `PTR` using a concrete type resolved at runtime.
-    Dynamic { pointer: Expr, ty: DynamicType },
-
-    /// Fallback emitted when a `match` has no `_` arm and no arm matches at runtime.
-    Unmatched(Expr),
-}
-
-#[derive(Debug, Clone)]
-pub enum DynamicType {
-    Fixed(TypeExpr),
-
-    Argument { of: TypeExpr, index: Expr },
-
-    Function { ty: TypeExpr, code: Expr },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Segment {
-    Name(String),
-
-    AnyRun,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pattern {
-    pub path: Vec<Segment>,
-    pub base: String,
-
-    pub arguments: Option<Vec<ArgumentPattern>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArgumentPattern {
-    Wildcard,
-
-    Capture(String),
-
-    Value(IntegerValue),
-
-    Type(Pattern),
-}
-
-#[must_use]
-pub fn parse(source: &str, text: &str) -> File {
-    let source: Arc<str> = source.into();
-    let mut parser = Parser::new(&source, text);
-    if text.len() > MAX_FILE_BYTES {
-        return File {
-            views: Vec::new(),
-            errors: vec![parser.error_at(
-                0,
-                format!("a view file may be at most {MAX_FILE_BYTES} bytes long"),
-            )],
-        };
-    }
-
-    let mut views = Vec::new();
-    let mut errors = Vec::new();
-    if let Err(error) = parser.header() {
-        return File {
-            views,
-            errors: vec![error],
-        };
-    }
-
-    loop {
-        parser.skip_blank();
-        if parser.at_end() {
-            break;
-        }
-
-        let start = parser.position;
-
-        match parser.view() {
-            Ok(view) => {
-                debug_assert!(
-                    parser.position > start,
-                    "the view at offset {start} was parsed without consuming it"
-                );
-                if views.len() == MAX_VIEWS {
-                    errors.push(parser.error_at(
-                        start,
-                        format!("a view file may hold at most {MAX_VIEWS} views"),
-                    ));
-                    break;
-                }
-
-                views.push(Arc::new(view));
-            }
-            Err(error) => {
-                errors.push(error);
-
-                parser.position = start;
-                let resumed = parser.skip_to_next_view();
-                debug_assert!(
-                    parser.position > start,
-                    "resuming after the view at offset {start} did not advance"
-                );
-                if !resumed {
-                    break;
-                }
-            }
-        }
-    }
-
-    File { views, errors }
-}
-
-struct Parser<'a> {
-    source: &'a Arc<str>,
-    text: &'a str,
-    position: usize,
-
-    lines: Vec<usize>,
-
-    members: bool,
-}
-
-type Parsed<T> = Result<T, Error>;
-
-const fn is_word_start(byte: u8) -> bool {
+pub(super) const fn is_word_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
-const fn is_word_continue(byte: u8) -> bool {
+pub(super) const fn is_word_continue(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
-fn follows_word(bytes: &[u8], index: usize) -> bool {
+pub(super) fn follows_word(bytes: &[u8], index: usize) -> bool {
     index
         .checked_sub(1)
         .and_then(|before| bytes.get(before))
@@ -548,7 +41,7 @@ fn follows_word(bytes: &[u8], index: usize) -> bool {
 }
 
 impl<'a> Parser<'a> {
-    fn new(source: &'a Arc<str>, text: &'a str) -> Self {
+    pub(super) fn new(source: &'a Arc<str>, text: &'a str) -> Self {
         let lines = std::iter::once(0)
             .chain(
                 text.bytes()
@@ -567,7 +60,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn location(&self, offset: usize) -> (u32, u32) {
+    pub(super) fn location(&self, offset: usize) -> (u32, u32) {
         let line = self.lines.partition_point(|&start| start <= offset);
 
         let start = line
@@ -585,7 +78,7 @@ impl<'a> Parser<'a> {
         )
     }
 
-    fn error_at(&self, offset: usize, message: impl Into<String>) -> Error {
+    pub(super) fn error_at(&self, offset: usize, message: impl Into<String>) -> Error {
         let (line, column) = self.location(offset);
         Error {
             source: Arc::clone(self.source),
@@ -595,23 +88,23 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn error(&self, message: impl Into<String>) -> Error {
+    pub(super) fn error(&self, message: impl Into<String>) -> Error {
         self.error_at(self.position, message)
     }
 
-    fn rest(&self) -> &'a str {
+    pub(super) fn rest(&self) -> &'a str {
         &self.text[self.position..]
     }
 
-    const fn at_end(&self) -> bool {
+    pub(super) const fn at_end(&self) -> bool {
         self.position >= self.text.len()
     }
 
-    fn peek(&self) -> Option<u8> {
+    pub(super) fn peek(&self) -> Option<u8> {
         self.text.as_bytes().get(self.position).copied()
     }
 
-    fn skip_inline(&mut self) {
+    pub(super) fn skip_inline(&mut self) {
         while let Some(byte) = self.peek() {
             match byte {
                 b' ' | b'\t' | b'\r' => self.position += 1,
@@ -621,7 +114,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_blank(&mut self) {
+    pub(super) fn skip_blank(&mut self) {
         while let Some(byte) = self.peek() {
             match byte {
                 b' ' | b'\t' | b'\r' | b'\n' => self.position += 1,
@@ -631,14 +124,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn skip_comment(&mut self) {
+    pub(super) fn skip_comment(&mut self) {
         self.position = self
             .rest()
             .find('\n')
             .map_or(self.text.len(), |end| self.position + end);
     }
 
-    fn peek_word(&self) -> Option<&'a str> {
+    pub(super) fn peek_word(&self) -> Option<&'a str> {
         let rest = self.rest();
         let bytes = rest.as_bytes();
         if !bytes.first().copied().is_some_and(is_word_start) {
@@ -652,13 +145,13 @@ impl<'a> Parser<'a> {
         Some(&rest[..length])
     }
 
-    fn word(&mut self) -> Option<&'a str> {
+    pub(super) fn word(&mut self) -> Option<&'a str> {
         let word = self.peek_word()?;
         self.position += word.len();
         Some(word)
     }
 
-    fn eat_word(&mut self, expected: &str) -> bool {
+    pub(super) fn eat_word(&mut self, expected: &str) -> bool {
         if self.peek_word() == Some(expected) {
             self.position += expected.len();
             true
@@ -667,7 +160,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect_word(&mut self, expected: &str, context: &str) -> Parsed<()> {
+    pub(super) fn expect_word(&mut self, expected: &str, context: &str) -> Parsed<()> {
         if self.eat_word(expected) {
             Ok(())
         } else {
@@ -675,7 +168,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn eat(&mut self, expected: &str) -> bool {
+    pub(super) fn eat(&mut self, expected: &str) -> bool {
         if self.rest().starts_with(expected) {
             self.position += expected.len();
             true
@@ -684,7 +177,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn expect(&mut self, expected: &str, context: &str) -> Parsed<()> {
+    pub(super) fn expect(&mut self, expected: &str, context: &str) -> Parsed<()> {
         if self.eat(expected) {
             Ok(())
         } else {
@@ -692,7 +185,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn unexpected(&self, expected: &str) -> Error {
+    pub(super) fn unexpected(&self, expected: &str) -> Error {
         let found = match self.rest().chars().next() {
             None => "the end of the file".to_owned(),
             Some('\n') => "the end of the line".to_owned(),
@@ -706,13 +199,13 @@ impl<'a> Parser<'a> {
         self.error(format!("expected {expected}, found {found}"))
     }
 
-    fn name(&mut self, what: &str) -> Parsed<String> {
+    pub(super) fn name(&mut self, what: &str) -> Parsed<String> {
         self.skip_inline();
         let word = self.word();
         word.map(str::to_owned).ok_or_else(|| self.unexpected(what))
     }
 
-    fn header(&mut self) -> Parsed<()> {
+    pub(super) fn header(&mut self) -> Parsed<()> {
         self.skip_blank();
         let start = self.position;
         if !self.eat("microscope-views") {
@@ -736,7 +229,7 @@ impl<'a> Parser<'a> {
         self.end_of_statement()
     }
 
-    fn skip_to_next_view(&mut self) -> bool {
+    pub(super) fn skip_to_next_view(&mut self) -> bool {
         self.position += self.rest().chars().next().map_or(1, char::len_utf8);
         while !self.at_end() {
             let line_start = self
@@ -766,7 +259,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn view(&mut self) -> Parsed<View> {
+    pub(super) fn view(&mut self) -> Parsed<View> {
         let start = self.position;
         let line = self.location(start).0;
         let extend = match self.peek_word() {
@@ -1547,7 +1040,7 @@ impl<'a> Parser<'a> {
         Ok(shape)
     }
 
-    fn eat_call(&mut self, name: &str) -> Parsed<bool> {
+    pub(super) fn eat_call(&mut self, name: &str) -> Parsed<bool> {
         let call = self.peek_word() == Some(name)
             && self.rest()[name.len()..].trim_start().starts_with('(');
         if call {
@@ -1558,12 +1051,12 @@ impl<'a> Parser<'a> {
         Ok(call)
     }
 
-    fn open_call(&mut self, name: &str) -> Parsed<()> {
+    pub(super) fn open_call(&mut self, name: &str) -> Parsed<()> {
         self.skip_inline();
         self.expect("(", &format!("after `{name}`"))
     }
 
-    fn close_call(&mut self, name: &str) -> Parsed<()> {
+    pub(super) fn close_call(&mut self, name: &str) -> Parsed<()> {
         self.skip_blank();
         self.expect(")", &format!("to close `{name}(`"))
     }
@@ -1669,487 +1162,5 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-    }
-
-    fn type_expr(&mut self, depth: usize) -> Parsed<TypeExpr> {
-        if depth > MAX_PATTERN_DEPTH {
-            return Err(self.error("the type nests too deeply"));
-        }
-
-        self.skip_inline();
-        let mut ty = self.type_operand(depth)?;
-
-        while matches!(
-            ty,
-            TypeExpr::TypeOf(_) | TypeExpr::Arg { .. } | TypeExpr::Nested { .. }
-        ) {
-            let separator = if self.rest().starts_with("::") {
-                2
-            } else if self.rest().starts_with('.') {
-                1
-            } else {
-                break;
-            };
-
-            self.position += separator;
-            let Some(name) = self.word() else {
-                return Err(self.unexpected("the name of a type declared inside it"));
-            };
-
-            ty = TypeExpr::Nested {
-                of: Box::new(ty),
-                name: name.to_owned(),
-            };
-        }
-
-        Ok(ty)
-    }
-
-    fn type_operand(&mut self, depth: usize) -> Parsed<TypeExpr> {
-        if self.eat_call("typeof")? {
-            let expression = self.expression()?;
-            self.close_call("typeof")?;
-            return Ok(TypeExpr::TypeOf(expression));
-        }
-
-        if self.eat_call("arg")? {
-            let of = self.type_expr(depth + 1)?;
-            self.skip_blank();
-            self.expect(",", "between `arg`'s type and position")?;
-            self.skip_blank();
-            let digits = self.rest().bytes().take_while(u8::is_ascii_digit).count();
-            let index = self.rest()[..digits]
-                .parse::<u32>()
-                .map_err(|_| self.unexpected("an argument's position"))?;
-            self.position += digits;
-            self.close_call("arg")?;
-            return Ok(TypeExpr::Arg {
-                of: Box::new(of),
-                index,
-            });
-        }
-
-        let start = self.position;
-        let end = self.scan_type_name();
-        let text = self.text[start..end].trim();
-        if text.is_empty() {
-            return Err(self.unexpected("a type"));
-        }
-
-        self.position = end;
-        let name =
-            text.trim_end_matches(|character: char| character == '*' || character.is_whitespace());
-        let pointers = text[name.len()..].matches('*').count();
-        Ok(TypeExpr::Named {
-            name: name.to_owned(),
-            pointers: u8::try_from(pointers).unwrap_or(u8::MAX),
-        })
-    }
-
-    fn scan_type_name(&self) -> usize {
-        let bytes = self.text.as_bytes();
-        let mut depth = 0_usize;
-        let mut index = self.position;
-
-        while let Some(&byte) = bytes.get(index) {
-            match byte {
-                b'`' => {
-                    index += 1 + self.text[index + 1..].find('`').unwrap_or(self.text.len());
-                }
-                b'<' | b'(' | b'[' => depth += 1,
-                b'>' | b']' => depth = depth.saturating_sub(1),
-                b')' | b',' | b'\n' | b'#' if depth == 0 => return index,
-                b')' => depth -= 1,
-                byte if depth == 0
-                    && is_word_start(byte)
-                    && !follows_word(bytes, index)
-                    && (self.text[index..].starts_with("or")
-                        || self.text[index..].starts_with("of"))
-                    && !bytes.get(index + 2).copied().is_some_and(is_word_continue) =>
-                {
-                    return index;
-                }
-                _ => {}
-            }
-
-            index += 1;
-        }
-
-        index.min(self.text.len())
-    }
-
-    fn expression(&mut self) -> Parsed<Expr> {
-        self.skip_inline();
-        let start = self.position;
-        let end = self.scan_expression_until(false);
-        let expression = self.expression_text(start, end)?;
-        self.position = end;
-        Ok(expression)
-    }
-
-    fn expression_text(&self, start: usize, end: usize) -> Parsed<Expr> {
-        let raw = &self.text[start..end];
-        if raw.trim().is_empty() {
-            return Err(self.error_at(start, "expected an expression"));
-        }
-
-        let text = blank_comments(raw)
-            .ok_or_else(|| self.error_at(start, "the text has no character here"))?;
-        let line = self.location(start).0;
-
-        Expression::parse_view(&text)
-            .map(|expression| Expr { expression, line })
-            .map_err(|error| {
-                let at = start + (error.span.start as usize).min(raw.len());
-                self.error_at(at, error.to_string())
-            })
-    }
-
-    fn scan_expression_until(&self, colon: bool) -> usize {
-        let bytes = self.text.as_bytes();
-        let mut depth = 0_usize;
-        let mut conditionals = 0_usize;
-        let mut index = self.position;
-        let mut end = index;
-
-        while let Some(&byte) = bytes.get(index) {
-            match byte {
-                b'?' if depth == 0 => conditionals += 1,
-                b':' if depth == 0 && bytes.get(index + 1) == Some(&b':') => {
-                    index += 2;
-                    end = index;
-                    continue;
-                }
-                b':' if depth == 0 && conditionals > 0 => conditionals -= 1,
-                b':' if depth == 0 && colon => return end,
-                b'"' | b'\'' => {
-                    index = skip_literal(self.text, index, byte);
-                    end = index;
-                    continue;
-                }
-                b'`' => {
-                    index = self.text[index + 1..]
-                        .find('`')
-                        .map_or(self.text.len(), |close| index + close + 2);
-                    end = index;
-                    continue;
-                }
-                b'#' => {
-                    index = self.text[index..]
-                        .find('\n')
-                        .map_or(self.text.len(), |line_end| index + line_end);
-                    continue;
-                }
-                b'(' | b'[' => depth += 1,
-                b')' | b']' | b'{' | b'}' | b',' | b';' if depth == 0 => return end,
-                b')' | b']' => depth -= 1,
-                b'=' if depth == 0 && bytes.get(index + 1) == Some(&b'>') => return end,
-                b'\n' if depth == 0 && self.statement_ends_before(index + 1) => return end,
-                byte if is_word_start(byte) && !follows_word(bytes, index) => {
-                    let length = bytes
-                        .iter()
-                        .skip(index)
-                        .take_while(|byte| is_word_continue(**byte))
-                        .count();
-                    let word = &self.text[index..index + length];
-                    if depth == 0 && STOP_WORDS.contains(&word) {
-                        return end;
-                    }
-
-                    index += length;
-                    end = index;
-                    continue;
-                }
-                _ => {}
-            }
-
-            index += 1;
-            if !matches!(byte, b' ' | b'\t' | b'\r' | b'\n') {
-                end = index;
-            }
-        }
-
-        end
-    }
-
-    fn statement_ends_before(&self, offset: usize) -> bool {
-        let mut rest = &self.text[offset.min(self.text.len())..];
-
-        loop {
-            let trimmed = rest.trim_start_matches([' ', '\t', '\r']);
-            if let Some(after) = trimmed.strip_prefix('\n') {
-                rest = after;
-                continue;
-            }
-
-            if trimmed.starts_with('#') {
-                match trimmed.find('\n') {
-                    Some(line_end) => {
-                        rest = &trimmed[line_end + 1..];
-                        continue;
-                    }
-                    None => return true,
-                }
-            }
-
-            if trimmed.is_empty() || trimmed.starts_with('}') {
-                return true;
-            }
-
-            let length = trimmed
-                .bytes()
-                .take_while(|byte| is_word_continue(*byte))
-                .count();
-
-            if self.members && length > 0 {
-                let after = trimmed[length..].trim_start_matches([' ', '\t']);
-                if after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>") {
-                    return true;
-                }
-            }
-
-            return STATEMENTS.contains(&&trimmed[..length]);
-        }
-    }
-}
-
-fn skip_literal(text: &str, start: usize, quote: u8) -> usize {
-    let bytes = text.as_bytes();
-    let mut index = start + 1;
-    while let Some(&byte) = bytes.get(index) {
-        match byte {
-            b'\\' => index += 2,
-            b'\n' => return index,
-            byte if byte == quote => return index + 1,
-            _ => index += 1,
-        }
-    }
-
-    text.len()
-}
-
-fn blank_comments(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut index = 0;
-
-    while let Some(&byte) = bytes.get(index) {
-        match byte {
-            quote @ (b'"' | b'\'') => {
-                let end = skip_literal(text, index, quote).min(text.len());
-                out.push_str(&text[index..end]);
-                index = end;
-            }
-            b'`' => {
-                let end = text[index + 1..]
-                    .find('`')
-                    .map_or(text.len(), |close| index + close + 2);
-                out.push_str(&text[index..end]);
-                index = end;
-            }
-            b'#' => {
-                let end = text[index..]
-                    .find('\n')
-                    .map_or(text.len(), |line_end| index + line_end);
-                out.extend(std::iter::repeat_n(' ', end - index));
-                index = end;
-            }
-            _ => {
-                let character = text[index..].chars().next()?;
-                out.push(character);
-                index += character.len_utf8();
-            }
-        }
-    }
-
-    Some(out)
-}
-
-pub fn type_pattern(text: &str) -> Result<Pattern, String> {
-    parse_pattern(text, 0)
-}
-
-fn parse_pattern(text: &str, depth: usize) -> Result<Pattern, String> {
-    if depth > MAX_PATTERN_DEPTH {
-        return Err("the pattern nests too deeply".to_owned());
-    }
-
-    let text = text.trim();
-    if text.is_empty() {
-        return Err("expected a type pattern".to_owned());
-    }
-
-    let (qualified, arguments) = split_arguments(text)?;
-    let mut segments = split_path(qualified.trim())?;
-    let base = match segments.pop() {
-        Some(Segment::Name(base)) => base,
-        Some(Segment::AnyRun) => return Err("`**` cannot end a pattern".to_owned()),
-        None => return Err("expected a type's name".to_owned()),
-    };
-
-    let arguments = arguments
-        .map(|arguments| {
-            arguments
-                .into_iter()
-                .map(|argument| parse_argument(argument, depth))
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?;
-
-    Ok(Pattern {
-        path: segments,
-        base,
-        arguments,
-    })
-}
-
-fn parse_argument(text: &str, depth: usize) -> Result<ArgumentPattern, String> {
-    let text = text.trim();
-    if text == "_" {
-        return Ok(ArgumentPattern::Wildcard);
-    }
-
-    if let Some(value) = microscope_core::type_identity::parse_integer(text) {
-        return Ok(ArgumentPattern::Value(value));
-    }
-
-    let capture = text.starts_with(|character: char| character.is_ascii_uppercase())
-        && text.bytes().all(is_word_continue);
-    if capture {
-        return Ok(ArgumentPattern::Capture(text.to_owned()));
-    }
-
-    parse_pattern(text, depth + 1).map(ArgumentPattern::Type)
-}
-
-fn split_arguments(text: &str) -> Result<(&str, Option<Vec<&str>>), String> {
-    let Some((open, opening)) =
-        outside_backticks(text).find(|(_, character)| matches!(character, '<' | '(' | '['))
-    else {
-        return Ok((text, None));
-    };
-
-    let close = match opening {
-        '<' => '>',
-        '(' => ')',
-        _ => ']',
-    };
-
-    let inner = text[open + 1..]
-        .strip_suffix(close)
-        .ok_or_else(|| format!("the arguments must end the pattern with `{close}`"))?;
-    let mut arguments = Vec::new();
-    let mut expected = Vec::<char>::new();
-    let mut start = 0;
-
-    for (index, character) in outside_backticks(inner) {
-        match character {
-            '<' => expected.push('>'),
-            '(' => expected.push(')'),
-            '[' => expected.push(']'),
-            '>' | ')' | ']' => {
-                if expected.pop() != Some(character) {
-                    return Err("the pattern's brackets do not balance".to_owned());
-                }
-            }
-            ',' if expected.is_empty() => {
-                arguments.push(&inner[start..index]);
-                start = index + 1;
-            }
-            _ => {}
-        }
-    }
-
-    if !expected.is_empty() {
-        return Err("the pattern's brackets do not balance".to_owned());
-    }
-
-    if !inner.trim().is_empty() {
-        arguments.push(&inner[start..]);
-    }
-
-    if arguments.iter().any(|argument| argument.trim().is_empty()) {
-        return Err("an argument is empty".to_owned());
-    }
-
-    Ok((&text[..open], Some(arguments)))
-}
-
-fn outside_backticks(text: &str) -> impl Iterator<Item = (usize, char)> + '_ {
-    let mut quoted = false;
-    text.char_indices().filter(move |(_, character)| {
-        if *character == '`' {
-            quoted = !quoted;
-            return false;
-        }
-        !quoted
-    })
-}
-
-fn split_path(text: &str) -> Result<Vec<Segment>, String> {
-    let text = text.strip_prefix("::").unwrap_or(text);
-    let mut parts = Vec::new();
-    let mut start = 0;
-    let mut skip = 0;
-
-    for (index, character) in outside_backticks(text) {
-        if index < skip {
-            continue;
-        }
-
-        if text[index..].starts_with("::") {
-            parts.push(&text[start..index]);
-            start = index + 2;
-            skip = start;
-        } else if character == '.' && !text[index..].starts_with("**") {
-            parts.push(&text[start..index]);
-            start = index + 1;
-        }
-    }
-
-    parts.push(&text[start..]);
-
-    let mut segments = Vec::new();
-
-    for part in parts {
-        let part = part.trim();
-        if part == "**" {
-            if segments.last() == Some(&Segment::AnyRun) {
-                return Err("`**` follows `**`".to_owned());
-            }
-
-            segments.push(Segment::AnyRun);
-            continue;
-        }
-
-        let name = part
-            .strip_prefix('`')
-            .and_then(|quoted| quoted.strip_suffix('`'))
-            .unwrap_or(part);
-        let plain = part.starts_with('`')
-            || name.bytes().next().is_some_and(is_word_start) && name.bytes().all(is_word_continue);
-        if name.is_empty() || !plain {
-            return Err(format!("`{part}` is not a name"));
-        }
-
-        segments.push(Segment::Name(name.to_owned()));
-    }
-
-    Ok(segments)
-}
-
-#[cfg(test)]
-mod split_arguments_tests {
-    use super::split_arguments;
-
-    #[test]
-    fn split_arguments_ignores_backticks_and_rejects_mismatched_brackets() {
-        let (head, args) =
-            split_arguments("Map<`foo,bar[1]`, Vec<int>>").expect("backticked comma/bracket");
-        assert_eq!(head, "Map");
-        assert_eq!(args, Some(vec!["`foo,bar[1]`", " Vec<int>"]));
-
-        assert!(split_arguments("Map<Foo<int], int>").is_err());
-        assert!(split_arguments("Map<Foo(int], int>").is_err());
     }
 }
