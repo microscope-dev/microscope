@@ -103,8 +103,9 @@ export function DisassemblyPane(props: { session: DebugSession }) {
     },
   );
 
-  const centerPc = () =>
+  const centerPc = () => {
     list?.querySelector("[aria-current='true']")?.scrollIntoView({ block: "center" });
+  };
   createEffect(rows, centerPc);
   // A pane in a background tab has no size when its rows arrive, so center again once it shows.
   const seen = new IntersectionObserver((entries) => {

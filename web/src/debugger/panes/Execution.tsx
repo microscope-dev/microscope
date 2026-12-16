@@ -197,7 +197,9 @@ export function Output(props: { session: DebugSession }) {
   // Follow new output, the way a terminal does.
   createEffect(
     () => s.output().length,
-    () => scroller?.scrollTo({ top: scroller.scrollHeight }),
+    () => {
+      scroller?.scrollTo({ top: scroller.scrollHeight });
+    },
   );
   return (
     <div class={styles.pane}>
