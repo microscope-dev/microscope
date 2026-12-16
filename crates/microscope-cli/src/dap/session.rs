@@ -720,39 +720,18 @@ impl Session {
             ));
         };
 
-        let program = launch.program.clone();
-        let title = format!("Loading {}", launch.program.display());
-        let debug_files = configuration.debug_files.clone();
-        let failed = |error: &dyn std::fmt::Display| {
-            ErrorBody::shown(format!(
-                "failed to load {}: {error}",
-                launch.program.display()
-            ))
-        };
-        let loaded = self
-            .with_progress(
-                title,
-                tokio::task::spawn_blocking(move || {
-                    microscope_engine::Program::load(&program, &debug_files)
-                }),
-            )
+        let target = crate::target::DebugTarget::Program(launch.program.clone());
+        let (owner, handle) = self
+            .open_dap_target(&target, &configuration)
             .await
-            .map_err(|error| ErrorBody::shown(error.to_string()))?
-            .map_err(|error| failed(&error))?;
-        let group = ProcessGroup::new(loaded, configuration.follow.clone())
-            .map_err(|error| failed(&error))?;
-        let handle = group.root();
+            .map_err(|error| {
+                ErrorBody::shown(format!(
+                    "failed to load {}: {error}",
+                    launch.program.display()
+                ))
+            })?;
 
-        self.adopt(
-            Owner::Group {
-                group,
-                routes: None,
-            },
-            handle,
-            configuration,
-            header,
-        )
-        .await
+        self.adopt(owner, handle, configuration, header).await
     }
 
     async fn attach(
@@ -773,43 +752,24 @@ impl Session {
                 member: None,
             } => {
                 let process = *process;
-                let attached = ProcessGroup::attach(
+                let target = crate::target::DebugTarget::Attach {
                     process,
-                    executable.as_deref(),
-                    configuration.follow.clone(),
-                    &configuration.debug_files,
-                );
-                let group = self
-                    .with_progress(format!("Attaching to process {process}"), attached)
+                    executable: executable.clone(),
+                };
+                self.open_dap_target(&target, &configuration)
                     .await
                     .map_err(|error| {
                         ErrorBody::shown(format!("failed to attach to process {process}: {error}"))
-                    })?;
-                let handle = group.root();
-                (
-                    Owner::Group {
-                        group,
-                        routes: None,
-                    },
-                    handle,
-                )
+                    })?
             }
             Start::Core(options) => {
                 let core = options.core.display().to_string();
-                let options = options.clone();
-                self.with_progress(
-                    format!("Opening {core}"),
-                    tokio::task::spawn_blocking(move || Debugger::open_core(&options)),
-                )
-                .await
-                .map_err(|error| ErrorBody::shown(error.to_string()))?
-                .map_err(|error| {
-                    ErrorBody::shown(format!("failed to open the core dump {core}: {error}"))
-                })
-                .map(|debugger| {
-                    let handle = debugger.handle();
-                    (Owner::Single(debugger), handle)
-                })?
+                let target = crate::target::DebugTarget::Core(options.clone());
+                self.open_dap_target(&target, &configuration)
+                    .await
+                    .map_err(|error| {
+                        ErrorBody::shown(format!("failed to open the core dump {core}: {error}"))
+                    })?
             }
             Start::Launch(_) => {
                 return Err(ErrorBody::new(
@@ -819,6 +779,32 @@ impl Session {
         };
 
         self.adopt(owner, handle, configuration, header).await
+    }
+
+    async fn open_dap_target(
+        &self,
+        target: &crate::target::DebugTarget,
+        configuration: &config::Configuration,
+    ) -> anyhow::Result<(Owner, DebuggerHandle)> {
+        let opened = self
+            .with_progress(
+                target.progress_title(),
+                crate::target::open_target(
+                    target,
+                    configuration.follow.clone(),
+                    &configuration.debug_files,
+                ),
+            )
+            .await?;
+        let handle = opened.handle();
+        let owner = match opened {
+            crate::target::OpenedTarget::Single(debugger) => Owner::Single(debugger),
+            crate::target::OpenedTarget::Group(group) => Owner::Group {
+                group,
+                routes: None,
+            },
+        };
+        Ok((owner, handle))
     }
 
     fn member(&self, member: &config::MemberRoute) -> Result<(Owner, DebuggerHandle), ErrorBody> {

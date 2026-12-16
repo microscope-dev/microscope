@@ -17,6 +17,7 @@ mod cli;
 pub mod dap;
 pub mod local_store;
 mod present;
+mod target;
 pub mod telemetry_cli;
 mod termination;
 mod views;
@@ -281,7 +282,7 @@ fn write_timings(
 async fn run(session: Session, renderers: Renderers) -> Result<Option<SignalKind>> {
     let terminated = termination::first_of([SignalKind::terminate(), SignalKind::hangup()])
         .context("failed to listen for SIGTERM and SIGHUP")?;
-    let opened = open_target(&session).await?;
+    let opened = open_cli_target(&session).await?;
     let handle = opened
         .handle()
         .with_source_paths(session.source_paths.clone());
@@ -291,7 +292,7 @@ async fn run(session: Session, renderers: Renderers) -> Result<Option<SignalKind
         session.settings.clone(),
         session.launch.clone(),
     );
-    if let Opened::Group(group) = &opened {
+    if let target::OpenedTarget::Group(group) = &opened {
         cli = cli.with_group(group.handle(), session.source_paths.clone());
     }
 
@@ -308,62 +309,28 @@ async fn run(session: Session, renderers: Renderers) -> Result<Option<SignalKind
     Ok(signal)
 }
 
-enum Opened {
-    Single(Debugger),
-    Group(microscope_engine::ProcessGroup),
-}
-
-impl Opened {
-    fn handle(&self) -> microscope_engine::DebuggerHandle {
-        match self {
-            Self::Single(debugger) => debugger.handle(),
-            Self::Group(group) => group.root(),
-        }
-    }
-
-    async fn shutdown(self) -> microscope_engine::Result<()> {
-        match self {
-            Self::Single(debugger) => debugger.shutdown().await,
-            Self::Group(group) => group.shutdown().await,
-        }
-    }
-}
-
-async fn open_target(session: &Session) -> Result<Opened> {
+async fn open_cli_target(session: &Session) -> Result<target::OpenedTarget> {
     let policy = session.settings.config.follow.policy(&[]);
-    match &session.target {
-        Target::Program(executable) => {
-            let program = microscope_engine::Program::load(executable, &session.debug_files)
-                .with_context(|| {
-                    format!("failed to initialize debugger for {}", executable.display())
-                })?;
-            Ok(Opened::Group(
-                microscope_engine::ProcessGroup::new(program, policy).with_context(|| {
-                    format!("failed to initialize debugger for {}", executable.display())
-                })?,
-            ))
-        }
-        Target::Attach {
-            process,
-            executable,
-        } => microscope_engine::ProcessGroup::attach(
-            *process,
-            executable.as_deref(),
-            policy,
-            &session.debug_files,
-        )
+    target::open_target(&session.target, policy, &session.debug_files)
         .await
-        .map(Opened::Group)
-        .with_context(|| match executable {
-            Some(_) => format!("failed to attach to process {process}"),
-            None => format!(
+        .with_context(|| match &session.target {
+            Target::Program(executable) => {
+                format!("failed to initialize debugger for {}", executable.display())
+            }
+            Target::Attach {
+                process,
+                executable: Some(_),
+            } => format!("failed to attach to process {process}"),
+            Target::Attach {
+                process,
+                executable: None,
+            } => format!(
                 "failed to attach to process {process}; if automatic /proc executable discovery is unavailable, pass PROGRAM explicitly"
             ),
-        }),
-        Target::Core(_) => open_debugger(&session.target, &session.debug_files)
-            .await
-            .map(Opened::Single),
-    }
+            Target::Core(options) => {
+                format!("failed to open core dump {}", options.core.display())
+            }
+        })
 }
 
 const MAX_RECORDING_BYTES: u64 = 64 * 1024 * 1024;
@@ -468,43 +435,6 @@ async fn run_views(args: &ViewsArgs, color: Option<ColorChoice>) -> Result<bool>
     shutdown?;
 
     Ok(succeeded && usable)
-}
-
-async fn open_debugger(
-    target: &Target,
-    debug_files: &microscope_engine::DebugFileOptions,
-) -> Result<Debugger> {
-    match target {
-        Target::Core(options) => {
-            let options = microscope_engine::CoreDumpOptions {
-                debug_files: debug_files.clone(),
-                ..options.clone()
-            };
-
-            Debugger::open_core(&options)
-                .with_context(|| format!("failed to open core dump {}", options.core.display()))
-        }
-
-        Target::Attach {
-            process,
-            executable: Some(executable),
-        } => Debugger::attach_with(*process, Some(executable), debug_files)
-            .await
-            .with_context(|| format!("failed to attach to process {process}")),
-        Target::Attach {
-            process,
-            executable: None,
-        } => Debugger::attach_with(*process, None, debug_files)
-            .await
-            .with_context(|| {
-                format!(
-                    "failed to attach to process {process}; if automatic /proc executable discovery is unavailable, pass PROGRAM explicitly"
-                )
-            }),
-        Target::Program(executable) => Debugger::new_with(executable, debug_files).with_context(|| {
-            format!("failed to initialize debugger for {}", executable.display())
-        }),
-    }
 }
 
 fn print_config_paths(start: &std::path::Path, user: Option<&std::path::Path>) {

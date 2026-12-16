@@ -20,14 +20,7 @@ use super::terminal::ColorChoice;
 use super::terminal::{ColorEnvironment, Renderer, Role};
 use crate::args::DebugArgs;
 
-pub enum Target {
-    Program(PathBuf),
-    Attach {
-        process: ProcessId,
-        executable: Option<PathBuf>,
-    },
-    Core(CoreDumpOptions),
-}
+pub use crate::target::DebugTarget as Target;
 
 pub struct Session {
     pub settings: Settings,
