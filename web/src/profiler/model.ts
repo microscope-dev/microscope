@@ -1,5 +1,5 @@
 /**
- * The shapes CaptureView answers with (crates/microscope-data/src/view/protocol.rs), and the
+ * The shapes CaptureView answers with (crates/microscope-capture/src/view/protocol.rs), and the
  * decoding of a call tree's binary columns into the flamegraph's typed arrays.
  */
 import type { FlameData } from "../charts/flame/data";
