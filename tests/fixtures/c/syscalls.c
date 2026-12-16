@@ -443,7 +443,7 @@ static long since(const struct timespec *start) {
 static __attribute__((noinline)) void burn(void) {
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    volatile unsigned long sum = 0;
+    __attribute__((unused)) volatile unsigned long sum = 0;
     while (since(&start) < 2000000) {
         for (int i = 0; i < 1000; i++) {
             sum += i;

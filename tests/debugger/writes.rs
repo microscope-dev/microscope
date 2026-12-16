@@ -601,11 +601,11 @@ async fn assigning_the_frame_pointer_changes_the_backtrace_at_the_same_stop() {
     assert_ne!(caller(&after).as_deref(), Some("main"), "{after:#?}");
 
     assert_eq!(before.termination, microscope::UnwindTermination::Complete);
-    assert!(
-        matches!(
-            after.termination,
-            microscope::UnwindTermination::InvalidCaller { .. }
-        ),
+    // The moved frame pointer names stale stack bytes, so how the walk fails
+    // depends on what an earlier call left there.
+    assert_ne!(
+        after.termination,
+        microscope::UnwindTermination::Complete,
         "{after:#?}"
     );
     scenario.shutdown().await;

@@ -3,9 +3,9 @@
   "measurement": "cold-load/jobs=1/system-alloc=false/debug-assertions=true",
   "workloads": {
     "cpp": {
-      "sha256": "4c46e70fb9d0958c777c1b71ac71de43c9b95297133d83bcd29c673cd6fad909",
-      "allocations": 56000,
-      "allocated_bytes": 13200000
+      "sha256": "2d04295005e274abd41500d5e39a2984eba1a760f2039c977dc24a29cb51e9f2",
+      "allocations": 54000,
+      "allocated_bytes": 12800000
     },
     "go": {
       "sha256": "e00910fd76a043d46fb4a1002cdcc021e0d5b34ca1bb47ffeca5ba8a07b04420",
@@ -13,13 +13,13 @@
       "allocated_bytes": 62300000
     },
     "rust": {
-      "sha256": "06b521ed47e62611fdd4cb369ab950b668722d0b24ddf9da76c3933abcb39f8d",
+      "sha256": "6d5722a9ab8befa66153a05a972d277a2ba0894ae097cfd19ce579c865ddbbb9",
       "allocations": 677000,
       "allocated_bytes": 150500000
     },
     "zig": {
       "sha256": "bb40d53fc38fb73965bc41b9b57d15192ca912253c09a99ea605feb6423c43a8",
-      "allocations": 324000,
+      "allocations": 327000,
       "allocated_bytes": 106600000
     }
   }
