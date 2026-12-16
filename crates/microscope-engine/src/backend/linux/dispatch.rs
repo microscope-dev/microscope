@@ -17,11 +17,13 @@ use std::sync::Arc;
 
 use super::{
     ClassifiedStop, Controller, Edit, Ending, ExpectedStop, Inferior, LinuxError,
-    NativeThreadState, PANIC_AFTER, Start, assignments, awaits, backend_error, breakpoints,
-    catchpoints, classify, debug_pid, debug_thread_id, evaluation, exception_info, follow,
-    inspector, internal_stops, invariants, lifecycle, process_id, run_control, runtime_agents,
-    session, wait_hub, watchpoints, writes,
+    NativeThreadState, Start, assignments, awaits, backend_error, breakpoints, catchpoints,
+    classify, debug_pid, debug_thread_id, evaluation, exception_info, follow, inspector,
+    internal_stops, invariants, lifecycle, process_id, run_control, runtime_agents, session,
+    watchpoints, writes,
 };
+#[cfg(debug_assertions)]
+use super::{PANIC_AFTER, wait_hub};
 
 impl<P: LinuxTraceOps> Controller<P> {
     pub fn handle_message(&mut self, message: ControllerMessage) -> bool {
