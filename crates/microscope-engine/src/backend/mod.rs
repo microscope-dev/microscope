@@ -11,7 +11,7 @@ use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::debug_info::DebugInfo;
-use crate::protocol::{CoreDumpOptions, DebuggerEvent, Request};
+use crate::protocol::{ControlRequest, DebuggerEvent, InspectRequest, Request};
 use crate::{Error, ProcessId, Result};
 
 pub use linux::ControllerJoin;
@@ -24,8 +24,12 @@ pub(crate) use linux::reaped;
 pub use linux::resume_address;
 pub use linux::syscalls as syscall_engines;
 pub use linux::trace_on_exec;
-pub use linux::{Asleep, ThreadFiles};
-pub use linux::{Capacity, GroupBackend, GroupNotice, Joined, Started, spawn_group};
+pub use linux::{
+    Asleep, Capacity, GroupBackend, GroupNotice, Joined, Started, ThreadFiles, fuzz_core_dump,
+    open_core, process_exited, process_start_time, processes_named, running_thread_pointers,
+    spawn_controller, spawn_group, target_thread_id, target_thread_ids, thread_start_time,
+    watchpoint_capabilities,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileIdentity {
@@ -272,18 +276,6 @@ fn read_executable_source(
     })
 }
 
-pub fn thread_start_time(process: crate::model::Pid, thread: crate::model::Tid) -> Option<u64> {
-    linux::thread_start_time(process, thread)
-}
-
-pub fn process_exited(process: crate::model::Pid) -> bool {
-    linux::process_exited(process)
-}
-
-pub fn process_start_time(process: i32) -> Option<u64> {
-    linux::process_start_time(process)
-}
-
 pub enum ControllerMessage {
     Request(Request),
     Wait(linux::WaitEvent),
@@ -301,14 +293,15 @@ impl ControllerMessage {
             Self::AgentTimeout
                 | Self::Wait(_)
                 | Self::Request(
-                    Request::Continue { .. }
-                        | Request::Step { .. }
-                        | Request::Advance { .. }
-                        | Request::Jump { .. }
-                        | Request::Pause { .. }
-                        | Request::Kill { .. }
-                        | Request::Terminate { .. }
-                        | Request::Shutdown { .. }
+                    Request::Control(
+                        ControlRequest::Continue { .. }
+                            | ControlRequest::Step { .. }
+                            | ControlRequest::Advance { .. }
+                            | ControlRequest::Jump { .. }
+                            | ControlRequest::Pause { .. }
+                            | ControlRequest::Kill { .. }
+                            | ControlRequest::Terminate { .. }
+                    ) | Request::Shutdown { .. }
                 )
         )
     }
@@ -317,27 +310,28 @@ impl ControllerMessage {
         matches!(
             self,
             Self::Request(
-                Request::Variables { .. }
-                    | Request::Evaluate {
-                        mode: crate::EvaluationMode::Read,
-                        ..
-                    }
-                    | Request::ExpressionType { .. }
-                    | Request::ExplainView { .. }
-                    | Request::RecordKernels { .. }
-                    | Request::Dereference { .. }
-                    | Request::ValueChildren { .. }
-                    | Request::VisualizerInputs { .. }
-                    | Request::Numbers { .. }
-                    | Request::Backtrace { .. }
-                    | Request::Registers { .. }
-                    | Request::ReadMemory { .. }
-                    | Request::Disassemble { .. }
-                    | Request::DescribeAddress { .. }
-                    | Request::StoppedLocation { .. }
-                    | Request::Tasks { .. }
-                    | Request::StepTargets { .. }
-                    | Request::ResolveWatchTarget { .. }
+                Request::Inspect(
+                    InspectRequest::Variables { .. }
+                        | InspectRequest::Evaluate {
+                            mode: crate::EvaluationMode::Read,
+                            ..
+                        }
+                        | InspectRequest::ExpressionType { .. }
+                        | InspectRequest::ExplainView { .. }
+                        | InspectRequest::RecordKernels { .. }
+                        | InspectRequest::Dereference { .. }
+                        | InspectRequest::ValueChildren { .. }
+                        | InspectRequest::VisualizerInputs { .. }
+                        | InspectRequest::Numbers { .. }
+                        | InspectRequest::Backtrace { .. }
+                        | InspectRequest::Registers { .. }
+                        | InspectRequest::ReadMemory { .. }
+                        | InspectRequest::Disassemble { .. }
+                        | InspectRequest::DescribeAddress { .. }
+                        | InspectRequest::StoppedLocation { .. }
+                        | InspectRequest::Tasks { .. }
+                        | InspectRequest::StepTargets { .. }
+                ) | Request::Control(ControlRequest::ResolveWatchTarget { .. })
             )
         )
     }
@@ -386,28 +380,6 @@ impl From<broadcast::Sender<DebuggerEvent>> for EventSender {
     }
 }
 
-pub fn spawn_controller(
-    executable: Executable,
-    debug_info: DebugInfo,
-    channels: ControllerChannels,
-) -> Result<(
-    tokio::sync::watch::Receiver<Arc<crate::ModuleImage>>,
-    ControllerJoin,
-)> {
-    linux::spawn_controller(executable, debug_info, channels)
-}
-
-pub fn open_core(
-    options: &CoreDumpOptions,
-    channels: ControllerChannels,
-) -> Result<PostMortemSession> {
-    linux::open_core(options, channels)
-}
-
-pub fn processes_named(name: &str) -> Result<Vec<crate::NamedProcess>> {
-    linux::processes_named(name)
-}
-
 pub fn signal_named(name: &str) -> Option<u64> {
     linux::Signal::named(name).map(linux::Signal::code)
 }
@@ -418,30 +390,6 @@ pub fn signal_name(code: u64) -> Option<String> {
 
 pub fn signal_codes() -> impl Iterator<Item = u64> {
     linux::Signal::all().map(linux::Signal::code)
-}
-
-pub fn running_thread_pointers(pid: u32) -> std::result::Result<Vec<(u32, u64)>, String> {
-    linux::running_thread_pointers(pid)
-}
-
-pub fn target_thread_ids(
-    process: u32,
-    threads: &[u32],
-) -> Vec<(u32, crate::runtime_model::TargetThreadId)> {
-    linux::target_thread_ids(process, threads)
-}
-
-pub fn target_thread_id(process: u32, thread: u32) -> Option<crate::runtime_model::TargetThreadId> {
-    linux::target_thread_id(process, thread)
-}
-
-pub fn watchpoint_capabilities() -> crate::WatchpointCapabilities {
-    linux::watchpoint_capabilities()
-}
-
-#[doc(hidden)]
-pub fn fuzz_core_dump(data: &[u8]) {
-    linux::fuzz_core_dump(data);
 }
 
 #[cfg(test)]
@@ -507,7 +455,7 @@ mod tests {
 
         let (reply, _) = tokio::sync::oneshot::channel();
         assert!(
-            ControllerMessage::Request(Request::Advance {
+            ControllerMessage::Request(Request::Control(ControlRequest::Advance {
                 process_id,
                 stop_id: stop,
                 context,
@@ -516,53 +464,53 @@ mod tests {
                 scope: crate::protocol::ResumeScope::Process(process_id),
                 exception: crate::ExceptionDisposition::Pass,
                 reply,
-            })
+            }))
             .preempts_inspection()
         );
 
         let (reply, _) = tokio::sync::oneshot::channel();
         assert!(
-            ControllerMessage::Request(Request::Jump {
+            ControllerMessage::Request(Request::Control(ControlRequest::Jump {
                 process_id,
                 stop_id: stop,
                 context,
                 spec,
                 reply,
-            })
+            }))
             .preempts_inspection()
         );
 
         let (reply, _) = tokio::sync::oneshot::channel();
         assert!(
-            ControllerMessage::Request(Request::Tasks {
+            ControllerMessage::Request(Request::Inspect(InspectRequest::Tasks {
                 stop_id: stop,
                 from: None,
                 limit: 16,
                 program_only: false,
                 reply,
-            })
+            }))
             .reads_one_stop()
         );
 
         let (reply, _) = tokio::sync::oneshot::channel();
         assert!(
-            ControllerMessage::Request(Request::StepTargets {
+            ControllerMessage::Request(Request::Inspect(InspectRequest::StepTargets {
                 stop_id: stop,
                 context,
                 reply,
-            })
+            }))
             .reads_one_stop()
         );
 
         let (reply, _) = tokio::sync::oneshot::channel();
         assert!(
-            ControllerMessage::Request(Request::ResolveWatchTarget {
+            ControllerMessage::Request(Request::Control(ControlRequest::ResolveWatchTarget {
                 stop_id: stop,
                 context,
                 frame,
                 expression: crate::Expression::parse("x").expect("expr"),
                 reply,
-            })
+            }))
             .reads_one_stop()
         );
     }

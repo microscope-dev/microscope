@@ -22,8 +22,7 @@ use super::vdso::{AT_SYSINFO_EHDR, VDSO_NAME, read_memory_image};
 use super::{
     Controller, ControllerChannels, ExpectedStop, FileIdentity, FloatingRegisters, Inferior,
     InferiorOrigin, InspectionOps, LinuxError, MemoryAccessError, NativeThreadState, PublicStop,
-    Reply, RuntimeModule, SessionLease, TraceThread, allocate_stop_id, backend_error,
-    loader_link_maps,
+    RuntimeModule, SessionLease, TraceThread, allocate_stop_id, backend_error, loader_link_maps,
 };
 
 use crate::backend::ControllerMessage;
@@ -1017,51 +1016,15 @@ impl<P: InspectionOps> Controller<P> {
                 let _ = reply.send(Ok(()));
                 return false;
             }
-
-            Request::AddBreakpoint { reply, .. }
-            | Request::RemoveBreakpoint { reply, .. }
-            | Request::SetBreakpointEnabled { reply, .. }
-            | Request::SetBreakpointHitCondition { reply, .. }
-            | Request::SetBreakpointCondition { reply, .. }
-            | Request::SetBreakpointLogMessage { reply, .. } => reject(reply),
-            Request::RemoveAllBreakpoints { reply } => reject(reply),
-            Request::ResolveWatchTarget { reply, .. } => reject(reply),
-            Request::AddWatchpoint { reply, .. }
-            | Request::RemoveWatchpoint { reply, .. }
-            | Request::SetWatchpointEnabled { reply, .. }
-            | Request::SetWatchpointHitCondition { reply, .. }
-            | Request::SetWatchpointCondition { reply, .. } => reject(reply),
-            Request::RemoveAllWatchpoints { reply } => reject(reply),
-            Request::AddCatchpoint { reply, .. } | Request::RemoveCatchpoint { reply, .. } => {
-                reject(reply);
+            Request::Control(control) => control.reject_post_mortem(),
+            Request::Snapshot { reply } => {
+                let _ = reply.send(Ok(self.snapshot()));
             }
-
-            Request::Launch { reply, .. }
-            | Request::LaunchByExec { reply, .. }
-            | Request::Continue { reply, .. }
-            | Request::Step { reply, .. }
-            | Request::Advance { reply, .. }
-            | Request::Jump { reply, .. }
-            | Request::Pause { reply, .. } => reject(reply),
-            Request::Attach { reply, .. } => reject(reply),
-            Request::Kill { reply }
-            | Request::Terminate { reply }
-            | Request::ReleaseOnShutdown { reply } => reject(reply),
-            Request::WriteMemory { reply, .. } => reject(reply),
-            Request::SetExceptionStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
-            }
-            Request::SetExecStops { stops, reply } => {
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
-            }
-            request => self.handle_inspection_request(request),
+            Request::SessionConfig(config) => self.handle_post_mortem_config(config),
+            Request::Inspect(inspect) => self.handle_inspect_request(inspect),
         }
         true
     }
-}
-
-fn reject<T>(reply: Reply<T>) {
-    let _ = reply.send(Err(Error::PostMortemTarget));
 }
 
 fn core_exception(thread: &CoreThread) -> Option<ExceptionInfo> {
@@ -1166,12 +1129,14 @@ mod tests {
         assert!(
             harness
                 .controller
-                .handle_post_mortem_request(Request::LaunchByExec {
-                    process_id: crate::ProcessId::new(1),
-                    stop_at_entry: false,
-                    release: Box::new(|| {}),
-                    reply,
-                })
+                .handle_post_mortem_request(Request::Control(
+                    crate::protocol::ControlRequest::LaunchByExec {
+                        process_id: crate::ProcessId::new(1),
+                        stop_at_entry: false,
+                        release: Box::new(|| {}),
+                        reply,
+                    }
+                ))
         );
         assert!(matches!(
             receiver.try_recv(),

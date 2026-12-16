@@ -303,7 +303,9 @@ impl World {
                 let _ = reply.send(Ok(fake.snapshot()));
                 true
             }
-            Request::Continue { stop_id, reply, .. } => {
+            Request::Control(crate::protocol::ControlRequest::Continue {
+                stop_id, reply, ..
+            }) => {
                 let continued = match fake.truth {
                     Truth::Stopped { stop, kind } if stop == stop_id => {
                         if !by_client {
@@ -334,7 +336,7 @@ impl World {
                 let _ = reply.send(continued);
                 true
             }
-            Request::Pause { reply, .. } => {
+            Request::Control(crate::protocol::ControlRequest::Pause { reply, .. }) => {
                 let paused = match &mut fake.truth {
                     Truth::Running { execution, pausing } => {
                         *pausing = true;
@@ -346,7 +348,7 @@ impl World {
                 let _ = reply.send(paused);
                 true
             }
-            Request::ReleaseOnShutdown { reply } => {
+            Request::Control(crate::protocol::ControlRequest::ReleaseOnShutdown { reply }) => {
                 fake.released = true;
                 let _ = reply.send(Ok(()));
                 true

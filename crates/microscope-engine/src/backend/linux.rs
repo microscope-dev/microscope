@@ -25,11 +25,11 @@ use tokio::sync::{mpsc, watch};
 
 use crate::debug_info::{DebugInfo, UnwindInfo, VariableInfo};
 use crate::protocol::{
-    Breakpoint, BreakpointId, DebuggerEvent, ExceptionInfo, ExecutionId, ExitStatus,
-    FramePresentation, FrameScopeEvidence, InferiorState, ProcessId, Reply, Request, ResumeScope,
-    StateSnapshot, StepKind, StopId, StopReason, ThreadSnapshot,
-    ThreadState as ObservableThreadState, WatchAccess, Watchpoint, WatchpointCapabilities,
-    WatchpointId,
+    Breakpoint, BreakpointId, ConfigRequest, ControlRequest, DebuggerEvent, ExceptionInfo,
+    ExecutionId, ExitStatus, FramePresentation, FrameScopeEvidence, InferiorState, InspectRequest,
+    ProcessId, Reply, Request, ResumeScope, StateSnapshot, StepKind, StopId, StopReason,
+    ThreadSnapshot, ThreadState as ObservableThreadState, WatchAccess, Watchpoint,
+    WatchpointCapabilities, WatchpointId,
 };
 
 use crate::{
@@ -1796,13 +1796,84 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exhaustive request dispatcher keeps protocol routing in one place"
-    )]
     fn handle_request(&mut self, request: Request) -> bool {
         match request {
-            Request::AddBreakpoint {
+            Request::Shutdown { reply } => {
+                let idle = self.session.is_idle();
+                match &mut self.shutdown {
+                    None => self.begin_shutdown(Some(reply)),
+                    Some(_) if idle => {
+                        let _ = reply.send(Ok(()));
+                    }
+
+                    Some(Shutdown {
+                        reply: waiting @ None,
+                    }) => *waiting = Some(reply),
+                    Some(_) => {
+                        let _ = reply.send(Err(Error::RequestCancelled));
+                    }
+                }
+
+                return !self.session.is_idle();
+            }
+            Request::Snapshot { reply } => {
+                let _ = reply.send(Ok(self.snapshot()));
+            }
+            Request::Control(control) => self.handle_control_request(control),
+            Request::SessionConfig(config) => self.handle_live_config_request(config),
+            Request::Inspect(InspectRequest::Evaluate {
+                expression,
+                mode: crate::EvaluationMode::Assign,
+                limits,
+                stop_id,
+                context,
+                frame,
+                reply,
+            }) => {
+                let result = self.stack_root(stop_id, context).and_then(|root| {
+                    self.evaluate_assigning(stop_id, &root, frame, &expression, limits)
+                });
+                match result {
+                    Ok(evaluation::Assigning::Made(evaluation, moved)) => {
+                        let _ = reply.send(Ok(*evaluation));
+                        if let Some(moved) = moved {
+                            let _ = self.events.send(moved);
+                        }
+                    }
+
+                    Ok(evaluation::Assigning::Running) => self.await_assignment(reply),
+                    Err(error) => {
+                        let _ = reply.send(Err(error));
+                    }
+                }
+            }
+            Request::Inspect(inspect) => self.handle_inspect_request(inspect),
+        }
+
+        true
+    }
+
+    fn handle_live_config_request(&mut self, config: ConfigRequest) {
+        match config {
+            ConfigRequest::SetExceptionStops { stops, reply } => {
+                self.share(follow::Setting::ExceptionStops(stops));
+                self.edit(Edit::SetExceptionStops { stops, reply });
+            }
+            ConfigRequest::SetExecStops { stops, reply } => {
+                self.share(follow::Setting::ExecStops(stops));
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
+            }
+            config => self.handle_shared_config_request(config),
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the exhaustive control dispatcher keeps live protocol routing in one place"
+    )]
+    fn handle_control_request(&mut self, request: ControlRequest) {
+        match request {
+            ControlRequest::AddBreakpoint {
                 spec,
                 options,
                 reply,
@@ -1814,7 +1885,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 });
             }
 
-            Request::SetBreakpointCondition {
+            ControlRequest::SetBreakpointCondition {
                 id,
                 condition,
                 reply,
@@ -1822,7 +1893,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 let _ = reply.send(self.set_breakpoint_condition(id, condition));
             }
 
-            Request::SetBreakpointHitCondition {
+            ControlRequest::SetBreakpointHitCondition {
                 id,
                 hit_condition,
                 reply,
@@ -1830,24 +1901,37 @@ impl<P: LinuxTraceOps> Controller<P> {
                 let _ = reply.send(self.set_breakpoint_hit_condition(id, hit_condition));
             }
 
-            Request::SetBreakpointLogMessage {
+            ControlRequest::SetBreakpointLogMessage {
                 id,
                 log_message,
                 reply,
             } => {
                 let _ = reply.send(self.set_breakpoint_log_message(id, log_message));
             }
-            Request::SetBreakpointEnabled { id, enabled, reply } => {
+            ControlRequest::SetBreakpointEnabled { id, enabled, reply } => {
                 self.edit(Edit::SetBreakpointEnabled { id, enabled, reply });
             }
-            Request::RemoveBreakpoint { id, reply } => {
+            ControlRequest::RemoveBreakpoint { id, reply } => {
                 self.edit(Edit::RemoveBreakpoint { id, reply });
             }
-            Request::RemoveAllBreakpoints { reply } => {
+            ControlRequest::RemoveAllBreakpoints { reply } => {
                 self.edit(Edit::RemoveAllBreakpoints { reply });
             }
 
-            Request::AddWatchpoint {
+            ControlRequest::ResolveWatchTarget {
+                expression,
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let _ =
+                    reply.send(self.context_thread(stop_id, context).and_then(|pid| {
+                        self.resolve_watch_target(stop_id, pid, frame, &expression)
+                    }));
+            }
+
+            ControlRequest::AddWatchpoint {
                 spec,
                 access,
                 options,
@@ -1861,7 +1945,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 });
             }
 
-            Request::SetWatchpointCondition {
+            ControlRequest::SetWatchpointCondition {
                 id,
                 condition,
                 reply,
@@ -1869,36 +1953,28 @@ impl<P: LinuxTraceOps> Controller<P> {
                 let _ = reply.send(self.set_watchpoint_condition(id, condition));
             }
 
-            Request::SetWatchpointHitCondition {
+            ControlRequest::SetWatchpointHitCondition {
                 id,
                 hit_condition,
                 reply,
             } => {
                 let _ = reply.send(self.set_watchpoint_hit_condition(id, hit_condition));
             }
-            Request::SetWatchpointEnabled { id, enabled, reply } => {
+            ControlRequest::SetWatchpointEnabled { id, enabled, reply } => {
                 self.edit(Edit::SetWatchpointEnabled { id, enabled, reply });
             }
-            Request::RemoveWatchpoint { id, reply } => {
+            ControlRequest::RemoveWatchpoint { id, reply } => {
                 self.edit(Edit::RemoveWatchpoint { id, reply });
             }
-            Request::RemoveAllWatchpoints { reply } => {
+            ControlRequest::RemoveAllWatchpoints { reply } => {
                 self.edit(Edit::RemoveAllWatchpoints { reply });
             }
-            Request::SetExceptionStops { stops, reply } => {
-                self.share(follow::Setting::ExceptionStops(stops));
-                self.edit(Edit::SetExceptionStops { stops, reply });
-            }
-            Request::SetExecStops { stops, reply } => {
-                self.share(follow::Setting::ExecStops(stops));
-                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
-            }
-            Request::ReleaseOnShutdown { reply } => {
+            ControlRequest::ReleaseOnShutdown { reply } => {
                 self.ending = Ending::Release;
                 let _ = reply.send(Ok(()));
             }
 
-            Request::AddCatchpoint {
+            ControlRequest::AddCatchpoint {
                 calls,
                 phase,
                 condition,
@@ -1910,11 +1986,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 condition,
                 reply,
             }),
-            Request::RemoveCatchpoint { id, reply } => {
+            ControlRequest::RemoveCatchpoint { id, reply } => {
                 self.edit(Edit::RemoveCatchpoint { id, reply });
             }
-            Request::Launch { options, reply } => self.start(Start::Launch(*options, reply)),
-            Request::Attach {
+            ControlRequest::Launch { options, reply } => self.start(Start::Launch(*options, reply)),
+            ControlRequest::Attach {
                 process_id,
                 observe,
                 reply,
@@ -1923,7 +1999,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 observe,
                 reply,
             }),
-            Request::LaunchByExec {
+            ControlRequest::LaunchByExec {
                 process_id,
                 stop_at_entry,
                 release,
@@ -1934,14 +2010,14 @@ impl<P: LinuxTraceOps> Controller<P> {
                 release,
                 reply,
             }),
-            Request::Continue {
+            ControlRequest::Continue {
                 process_id,
                 stop_id,
                 scope,
                 exception,
                 reply,
             } => self.resume(process_id, stop_id, scope, exception, reply),
-            Request::Step {
+            ControlRequest::Step {
                 process_id,
                 stop_id,
                 context,
@@ -1977,7 +2053,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     let _ = reply.send(Err(error));
                 }
             },
-            Request::Advance {
+            ControlRequest::Advance {
                 process_id,
                 stop_id,
                 context,
@@ -1994,7 +2070,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                     let _ = reply.send(Err(error));
                 }
             },
-            Request::Jump {
+            ControlRequest::Jump {
                 process_id,
                 stop_id,
                 context,
@@ -2006,11 +2082,10 @@ impl<P: LinuxTraceOps> Controller<P> {
                     let _ = reply.send(Err(error));
                 }
             },
-            Request::Pause { process_id, reply } => {
+            ControlRequest::Pause { process_id, reply } => {
                 let _ = reply.send(self.begin_pause(process_id));
             }
-
-            Request::WriteMemory {
+            ControlRequest::WriteMemory {
                 process_id,
                 stop_id,
                 address,
@@ -2019,382 +2094,49 @@ impl<P: LinuxTraceOps> Controller<P> {
             } => {
                 let _ = reply.send(self.write_memory(process_id, stop_id, address, &bytes));
             }
-
-            Request::Evaluate {
-                expression,
-                mode: crate::EvaluationMode::Assign,
-                limits,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self.stack_root(stop_id, context).and_then(|root| {
-                    self.evaluate_assigning(stop_id, &root, frame, &expression, limits)
-                });
-                match result {
-                    Ok(evaluation::Assigning::Made(evaluation, moved)) => {
-                        let _ = reply.send(Ok(*evaluation));
-                        if let Some(moved) = moved {
-                            let _ = self.events.send(moved);
-                        }
-                    }
-
-                    Ok(evaluation::Assigning::Running) => self.await_assignment(reply),
-                    Err(error) => {
-                        let _ = reply.send(Err(error));
-                    }
-                }
-            }
-            Request::Shutdown { reply } => {
-                let idle = self.session.is_idle();
-                match &mut self.shutdown {
-                    None => self.begin_shutdown(Some(reply)),
-                    Some(_) if idle => {
-                        let _ = reply.send(Ok(()));
-                    }
-
-                    Some(Shutdown {
-                        reply: waiting @ None,
-                    }) => *waiting = Some(reply),
-                    Some(_) => {
-                        let _ = reply.send(Err(Error::RequestCancelled));
-                    }
-                }
-
-                return !self.session.is_idle();
-            }
-            Request::Kill { reply } => self.kill(reply),
-            Request::Terminate { reply } => {
+            ControlRequest::Kill { reply } => self.kill(reply),
+            ControlRequest::Terminate { reply } => {
                 let _ = reply.send(self.terminate());
             }
-            request => self.handle_inspection_request(request),
         }
-
-        true
     }
 }
 
 impl<P: InspectionOps> Controller<P> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exhaustive inspection dispatcher keeps protocol routing in one place"
-    )]
-    fn handle_inspection_request(&mut self, request: Request) {
-        match request {
-            Request::ReadMemory {
-                process_id,
-                stop_id,
-                address,
-                byte_count,
-                reply,
-            } => {
-                let _ = reply.send(self.read_memory(process_id, stop_id, address, byte_count));
+    fn handle_post_mortem_config(&mut self, config: ConfigRequest) {
+        match config {
+            ConfigRequest::SetExceptionStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
             }
+            ConfigRequest::SetExecStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
+            }
+            config => self.handle_shared_config_request(config),
+        }
+    }
 
-            Request::Tasks {
-                stop_id,
-                from,
-                limit,
-                program_only,
-                reply,
-            } => {
-                let _ = reply.send(self.tasks(stop_id, from, limit, program_only));
-            }
-            Request::LoadedModule { reply } => {
-                let _ = reply.send(self.loaded_module());
-            }
-            Request::LoadedModules { reply } => {
-                let _ = reply.send(self.loaded_modules());
-            }
-            Request::ModuleImage { module, reply } => {
-                let _ = reply.send(
-                    self.modules
-                        .get(&module)
-                        .map(|module| Arc::clone(&module.image))
-                        .ok_or(Error::ModuleNotLoaded(module)),
-                );
-            }
-
-            Request::Disassemble {
-                query,
-                stop_id,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.context_thread(stop_id, context)
-                        .and_then(|pid| self.disassemble(stop_id, pid, query)),
-                );
-            }
-
-            Request::DescribeAddress {
-                stop_id,
-                address,
-                reply,
-            } => {
-                let _ = reply.send(self.describe_address(stop_id, address));
-            }
-
-            Request::StoppedLocation {
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.stopped_location(stop_id, &root, frame)),
-                );
-            }
-            Request::Snapshot { reply } => {
-                let _ = reply.send(Ok(self.snapshot()));
-            }
-            Request::StoppedSelection { reply } => {
-                let _ = reply.send(self.stopped_selection().map(|mut selection| {
-                    selection.interpreted = self.selects_interpreted(&selection);
-                    selection
-                }));
-            }
-
-            Request::Backtrace {
-                stop_id,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.backtrace(stop_id, &root)),
-                );
-            }
-
-            Request::StepTargets {
-                stop_id,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.context_thread(stop_id, context)
-                        .and_then(|pid| self.step_targets(stop_id, pid)),
-                );
-            }
-
-            Request::Registers {
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.registers(stop_id, &root, frame)),
-                );
-            }
-
-            Request::Variables {
-                query,
-                limits,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self
-                    .stack_root(stop_id, context)
-                    .and_then(|root| self.variables(stop_id, &root, frame, &query, limits));
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Variables {
-                        query,
-                        limits,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            Request::Evaluate {
-                expression,
-                mode,
-                limits,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self.stack_root(stop_id, context).and_then(|root| {
-                    self.evaluate(stop_id, &root, frame, &expression, mode, limits)
-                });
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Evaluate {
-                        expression,
-                        mode,
-                        limits,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            Request::ExpressionType {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.expression_type(stop_id, &root, frame, &expression)),
-                );
-            }
-
-            Request::Dereference {
-                reference,
-                limits,
-                reply,
-            } => {
-                let result = self.dereference(&reference, limits);
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Dereference {
-                        reference,
-                        limits,
-                        reply,
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            Request::ValueChildren {
-                reference,
-                query,
-                limits,
-                reply,
-            } => {
-                let result = self.value_children(&reference, &query, limits);
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::ValueChildren {
-                        reference,
-                        query,
-                        limits,
-                        reply,
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            Request::VisualizerInputs {
-                reference,
-                limits,
-                reply,
-            } => {
-                let result = self.visualizer_inputs(&reference, limits);
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::VisualizerInputs {
-                        reference,
-                        limits,
-                        reply,
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            Request::Numbers {
-                reference,
-                most_bytes,
-                reply,
-            } => {
-                let _ = reply.send(self.numbers(&reference, most_bytes));
-            }
-            Request::Renderers { reply } => {
-                let _ = reply.send(Ok(self.renderers()));
-            }
-            Request::Globals { query, reply } => {
-                let _ = reply.send(self.globals(&query));
-            }
-            Request::SetViews { views, reply } => {
+    fn handle_shared_config_request(&mut self, config: ConfigRequest) {
+        match config {
+            ConfigRequest::SetViews { views, reply } => {
                 self.share(follow::Setting::Views(Arc::clone(&views)));
                 self.views.replace(views);
                 let _ = reply.send(Ok(()));
             }
-            Request::EnableViews { enabled, reply } => {
+            ConfigRequest::EnableViews { enabled, reply } => {
                 self.share(follow::Setting::ViewsEnabled(enabled));
                 self.views.enabled = enabled;
                 let _ = reply.send(Ok(()));
             }
-            Request::SetStepIntoRuntime { enter, reply } => {
+            ConfigRequest::SetStepIntoRuntime { enter, reply } => {
                 self.share(follow::Setting::StepIntoRuntime(enter));
                 let _ = reply.send(Ok(std::mem::replace(&mut self.step_into_runtime, enter)));
             }
-            Request::SetStepSkips { skips, reply } => {
+            ConfigRequest::SetStepSkips { skips, reply } => {
                 self.share(follow::Setting::StepSkips(skips.clone()));
                 self.step_skips = skips;
                 let _ = reply.send(Ok(()));
             }
-            Request::ExplainType { name, reply } => {
-                let _ = reply.send(Ok(self.explain_type(&name)));
-            }
-            Request::CheckViews { reply } => {
-                let _ = reply.send(Ok(self.check_views()));
-            }
-
-            Request::ExplainView {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self
-                    .stack_root(stop_id, context)
-                    .and_then(|root| self.explain_view(stop_id, &root, frame, &expression));
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::ExplainView {
-                        expression,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            Request::RecordKernels {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self
-                    .stack_root(stop_id, context)
-                    .and_then(|root| self.record_kernels(stop_id, &root, frame, &expression));
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::RecordKernels {
-                        expression,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    });
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            Request::SelectContext {
+            ConfigRequest::SelectContext {
                 stop_id,
                 context,
                 reply,
@@ -2402,8 +2144,7 @@ impl<P: InspectionOps> Controller<P> {
                 let result = self.select_context(stop_id, context);
                 let _ = reply.send(result);
             }
-
-            Request::SelectFrame {
+            ConfigRequest::SelectFrame {
                 stop_id,
                 context,
                 frame,
@@ -2412,28 +2153,7 @@ impl<P: InspectionOps> Controller<P> {
                 let result = self.select_frame(stop_id, context, frame);
                 let _ = reply.send(result);
             }
-
-            Request::ResolveWatchTarget {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ =
-                    reply.send(self.context_thread(stop_id, context).and_then(|pid| {
-                        self.resolve_watch_target(stop_id, pid, frame, &expression)
-                    }));
-            }
-            Request::SignalPolicy { signal, reply } => {
-                let _ = reply.send(
-                    Signal::from_code(signal)
-                        .map(|signal| self.signals.get(signal))
-                        .ok_or(Error::UnknownSignal(signal)),
-                );
-            }
-
-            Request::SetSignalPolicy {
+            ConfigRequest::SetSignalPolicy {
                 signal,
                 policy,
                 reply,
@@ -2446,40 +2166,316 @@ impl<P: InspectionOps> Controller<P> {
                     None => Err(Error::UnknownSignal(signal)),
                 });
             }
+            ConfigRequest::SetExceptionStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
+            }
+            ConfigRequest::SetExecStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
+            }
+        }
+    }
 
-            Request::AddBreakpoint { .. }
-            | Request::SetBreakpointHitCondition { .. }
-            | Request::SetBreakpointCondition { .. }
-            | Request::SetBreakpointLogMessage { .. }
-            | Request::SetBreakpointEnabled { .. }
-            | Request::RemoveBreakpoint { .. }
-            | Request::RemoveAllBreakpoints { .. }
-            | Request::AddWatchpoint { .. }
-            | Request::SetWatchpointCondition { .. }
-            | Request::SetWatchpointHitCondition { .. }
-            | Request::SetWatchpointEnabled { .. }
-            | Request::RemoveWatchpoint { .. }
-            | Request::RemoveAllWatchpoints { .. }
-            | Request::SetExceptionStops { .. }
-            | Request::SetExecStops { .. }
-            | Request::ReleaseOnShutdown { .. }
-            | Request::AddCatchpoint { .. }
-            | Request::RemoveCatchpoint { .. }
-            | Request::Launch { .. }
-            | Request::Attach { .. }
-            | Request::LaunchByExec { .. }
-            | Request::Continue { .. }
-            | Request::Step { .. }
-            | Request::Advance { .. }
-            | Request::Jump { .. }
-            | Request::Pause { .. }
-            | Request::WriteMemory { .. }
-            | Request::Kill { .. }
-            | Request::Terminate { .. }
-            | Request::Shutdown { .. } => {
-                debug_assert!(
-                    false,
-                    "run-control requests are routed by the session dispatcher"
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the exhaustive inspection dispatcher keeps protocol routing in one place"
+    )]
+    fn handle_inspect_request(&self, request: InspectRequest) {
+        match request {
+            InspectRequest::ReadMemory {
+                process_id,
+                stop_id,
+                address,
+                byte_count,
+                reply,
+            } => {
+                let _ = reply.send(self.read_memory(process_id, stop_id, address, byte_count));
+            }
+
+            InspectRequest::Tasks {
+                stop_id,
+                from,
+                limit,
+                program_only,
+                reply,
+            } => {
+                let _ = reply.send(self.tasks(stop_id, from, limit, program_only));
+            }
+            InspectRequest::LoadedModule { reply } => {
+                let _ = reply.send(self.loaded_module());
+            }
+            InspectRequest::LoadedModules { reply } => {
+                let _ = reply.send(self.loaded_modules());
+            }
+            InspectRequest::ModuleImage { module, reply } => {
+                let _ = reply.send(
+                    self.modules
+                        .get(&module)
+                        .map(|module| Arc::clone(&module.image))
+                        .ok_or(Error::ModuleNotLoaded(module)),
+                );
+            }
+
+            InspectRequest::Disassemble {
+                query,
+                stop_id,
+                context,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.context_thread(stop_id, context)
+                        .and_then(|pid| self.disassemble(stop_id, pid, query)),
+                );
+            }
+
+            InspectRequest::DescribeAddress {
+                stop_id,
+                address,
+                reply,
+            } => {
+                let _ = reply.send(self.describe_address(stop_id, address));
+            }
+
+            InspectRequest::StoppedLocation {
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.stack_root(stop_id, context)
+                        .and_then(|root| self.stopped_location(stop_id, &root, frame)),
+                );
+            }
+            InspectRequest::StoppedSelection { reply } => {
+                let _ = reply.send(self.stopped_selection().map(|mut selection| {
+                    selection.interpreted = self.selects_interpreted(&selection);
+                    selection
+                }));
+            }
+
+            InspectRequest::Backtrace {
+                stop_id,
+                context,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.stack_root(stop_id, context)
+                        .and_then(|root| self.backtrace(stop_id, &root)),
+                );
+            }
+
+            InspectRequest::StepTargets {
+                stop_id,
+                context,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.context_thread(stop_id, context)
+                        .and_then(|pid| self.step_targets(stop_id, pid)),
+                );
+            }
+
+            InspectRequest::Registers {
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.stack_root(stop_id, context)
+                        .and_then(|root| self.registers(stop_id, &root, frame)),
+                );
+            }
+
+            InspectRequest::Variables {
+                query,
+                limits,
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let result = self
+                    .stack_root(stop_id, context)
+                    .and_then(|root| self.variables(stop_id, &root, frame, &query, limits));
+                if matches!(result, Err(Error::Interrupted)) {
+                    self.serve_later(Request::Inspect(InspectRequest::Variables {
+                        query,
+                        limits,
+                        stop_id,
+                        context,
+                        frame,
+                        reply,
+                    }));
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+
+            InspectRequest::Evaluate {
+                expression,
+                mode,
+                limits,
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let result = self.stack_root(stop_id, context).and_then(|root| {
+                    self.evaluate(stop_id, &root, frame, &expression, mode, limits)
+                });
+                if matches!(result, Err(Error::Interrupted)) {
+                    self.serve_later(Request::Inspect(InspectRequest::Evaluate {
+                        expression,
+                        mode,
+                        limits,
+                        stop_id,
+                        context,
+                        frame,
+                        reply,
+                    }));
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+
+            InspectRequest::ExpressionType {
+                expression,
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let _ = reply.send(
+                    self.stack_root(stop_id, context)
+                        .and_then(|root| self.expression_type(stop_id, &root, frame, &expression)),
+                );
+            }
+
+            InspectRequest::Dereference {
+                reference,
+                limits,
+                reply,
+            } => {
+                let result = self.dereference(&reference, limits);
+                if matches!(result, Err(Error::Interrupted)) {
+                    self.serve_later(Request::Inspect(InspectRequest::Dereference {
+                        reference,
+                        limits,
+                        reply,
+                    }));
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+
+            InspectRequest::ValueChildren {
+                reference,
+                query,
+                limits,
+                reply,
+            } => {
+                let result = self.value_children(&reference, &query, limits);
+                if matches!(result, Err(Error::Interrupted)) {
+                    self.serve_later(Request::Inspect(InspectRequest::ValueChildren {
+                        reference,
+                        query,
+                        limits,
+                        reply,
+                    }));
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+
+            InspectRequest::VisualizerInputs {
+                reference,
+                limits,
+                reply,
+            } => {
+                let result = self.visualizer_inputs(&reference, limits);
+                if matches!(result, Err(Error::Interrupted)) {
+                    self.serve_later(Request::Inspect(InspectRequest::VisualizerInputs {
+                        reference,
+                        limits,
+                        reply,
+                    }));
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+
+            InspectRequest::Numbers {
+                reference,
+                most_bytes,
+                reply,
+            } => {
+                let _ = reply.send(self.numbers(&reference, most_bytes));
+            }
+            InspectRequest::Renderers { reply } => {
+                let _ = reply.send(Ok(self.renderers()));
+            }
+            InspectRequest::Globals { query, reply } => {
+                let _ = reply.send(self.globals(&query));
+            }
+            InspectRequest::ExplainType { name, reply } => {
+                let _ = reply.send(Ok(self.explain_type(&name)));
+            }
+            InspectRequest::CheckViews { reply } => {
+                let _ = reply.send(Ok(self.check_views()));
+            }
+
+            InspectRequest::ExplainView {
+                expression,
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let result = self
+                    .stack_root(stop_id, context)
+                    .and_then(|root| self.explain_view(stop_id, &root, frame, &expression));
+                if matches!(result, Err(Error::Interrupted)) {
+                    self.serve_later(Request::Inspect(InspectRequest::ExplainView {
+                        expression,
+                        stop_id,
+                        context,
+                        frame,
+                        reply,
+                    }));
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+
+            InspectRequest::RecordKernels {
+                expression,
+                stop_id,
+                context,
+                frame,
+                reply,
+            } => {
+                let result = self
+                    .stack_root(stop_id, context)
+                    .and_then(|root| self.record_kernels(stop_id, &root, frame, &expression));
+                if matches!(result, Err(Error::Interrupted)) {
+                    self.serve_later(Request::Inspect(InspectRequest::RecordKernels {
+                        expression,
+                        stop_id,
+                        context,
+                        frame,
+                        reply,
+                    }));
+                } else {
+                    let _ = reply.send(result);
+                }
+            }
+
+            InspectRequest::SignalPolicy { signal, reply } => {
+                let _ = reply.send(
+                    Signal::from_code(signal)
+                        .map(|signal| self.signals.get(signal))
+                        .ok_or(Error::UnknownSignal(signal)),
                 );
             }
         }

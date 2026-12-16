@@ -12,10 +12,10 @@ fn launch(harness: &mut WatchHarness) -> (bool, Reader) {
     let (reply, receiver) = oneshot::channel();
     let running = send(
         harness,
-        Request::Launch {
+        Request::Control(crate::protocol::ControlRequest::Launch {
             options: Box::default(),
             reply,
-        },
+        }),
     );
     (running, reader(receiver))
 }
@@ -25,18 +25,21 @@ fn attach(harness: &mut WatchHarness) -> (bool, Reader) {
     harness.trace().listed_threads.replace(vec![ATTACHED]);
     let running = send(
         harness,
-        Request::Attach {
+        Request::Control(crate::protocol::ControlRequest::Attach {
             process_id: process_id(ATTACHED),
             observe: false,
             reply,
-        },
+        }),
     );
     (running, reader(receiver))
 }
 
 fn kill(harness: &mut WatchHarness) -> (bool, Reader) {
     let (reply, receiver) = oneshot::channel();
-    let running = send(harness, Request::Kill { reply });
+    let running = send(
+        harness,
+        Request::Control(crate::protocol::ControlRequest::Kill { reply }),
+    );
     (running, reader(receiver))
 }
 
@@ -533,13 +536,13 @@ impl Session {
                 let stop_id = self.harness.stop_id();
                 let running = send(
                     &mut self.harness,
-                    Request::Continue {
+                    Request::Control(crate::protocol::ControlRequest::Continue {
                         process_id: process_id(pid),
                         stop_id,
                         scope: ResumeScope::Process(process_id(pid)),
                         exception: ExceptionDisposition::Pass,
                         reply,
-                    },
+                    }),
                 );
                 self.ask((running, reader(receiver)))
             }
@@ -1020,13 +1023,13 @@ mod multi_thread {
             let stop_id = self.harness.stop_id();
             let _ = send(
                 &mut self.harness,
-                Request::Continue {
+                Request::Control(crate::protocol::ControlRequest::Continue {
                     process_id: process_id(self.leader),
                     stop_id,
                     scope,
                     exception: ExceptionDisposition::Pass,
                     reply,
-                },
+                }),
             );
             let mut read = reader(receiver);
             assert_eq!(read(), "ok", "{label} should succeed");
@@ -1072,10 +1075,10 @@ mod multi_thread {
                     let (reply, receiver) = tokio::sync::oneshot::channel();
                     let _ = send(
                         &mut self.harness,
-                        Request::Pause {
+                        Request::Control(crate::protocol::ControlRequest::Pause {
                             process_id: process_id(self.leader),
                             reply,
-                        },
+                        }),
                     );
                     let _ = reader(receiver);
                 }

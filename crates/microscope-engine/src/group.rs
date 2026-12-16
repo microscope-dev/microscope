@@ -215,10 +215,12 @@ impl ProcessGroup {
         let mut events = group.subscribe();
         let attached = group
             .root
-            .request(|reply| crate::protocol::Request::Attach {
-                process_id: process,
-                observe: false,
-                reply,
+            .request(|reply| {
+                crate::protocol::Request::Control(crate::protocol::ControlRequest::Attach {
+                    process_id: process,
+                    observe: false,
+                    reply,
+                })
             })
             .await;
 
@@ -1517,7 +1519,11 @@ impl Driver {
         }
 
         live.handle
-            .request(|reply| crate::protocol::Request::ReleaseOnShutdown { reply })
+            .request(|reply| {
+                crate::protocol::Request::Control(
+                    crate::protocol::ControlRequest::ReleaseOnShutdown { reply },
+                )
+            })
             .await?;
         let Some(live) = self.members.remove(&number) else {
             return Err(Error::UnknownMember(number));

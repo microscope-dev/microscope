@@ -481,10 +481,12 @@ impl Debugger {
         let debugger = Self::for_program(program)?;
         let attached = debugger
             .handle
-            .request(|reply| Request::Attach {
-                process_id: process,
-                observe: false,
-                reply,
+            .request(|reply| {
+                Request::Control(protocol::ControlRequest::Attach {
+                    process_id: process,
+                    observe: false,
+                    reply,
+                })
             })
             .await;
         if let Err(error) = attached {
@@ -634,10 +636,12 @@ impl DebuggerHandle {
         spec: BreakpointSpec,
         options: BreakpointOptions,
     ) -> Result<Breakpoint> {
-        self.request(|reply| Request::AddBreakpoint {
-            spec,
-            options: Box::new(options),
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::AddBreakpoint {
+                spec,
+                options: Box::new(options),
+                reply,
+            })
         })
         .await
     }
@@ -662,10 +666,12 @@ impl DebuggerHandle {
         id: BreakpointId,
         hit_condition: Option<HitCondition>,
     ) -> Result<Breakpoint> {
-        self.request(|reply| Request::SetBreakpointHitCondition {
-            id,
-            hit_condition,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::SetBreakpointHitCondition {
+                id,
+                hit_condition,
+                reply,
+            })
         })
         .await
     }
@@ -675,10 +681,12 @@ impl DebuggerHandle {
         id: BreakpointId,
         condition: Option<Condition>,
     ) -> Result<Breakpoint> {
-        self.request(|reply| Request::SetBreakpointCondition {
-            id,
-            condition,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::SetBreakpointCondition {
+                id,
+                condition,
+                reply,
+            })
         })
         .await
     }
@@ -688,10 +696,12 @@ impl DebuggerHandle {
         id: BreakpointId,
         log_message: Option<LogMessage>,
     ) -> Result<Breakpoint> {
-        self.request(|reply| Request::SetBreakpointLogMessage {
-            id,
-            log_message,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::SetBreakpointLogMessage {
+                id,
+                log_message,
+                reply,
+            })
         })
         .await
     }
@@ -701,18 +711,24 @@ impl DebuggerHandle {
         id: BreakpointId,
         enabled: bool,
     ) -> Result<Breakpoint> {
-        self.request(|reply| Request::SetBreakpointEnabled { id, enabled, reply })
-            .await
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::SetBreakpointEnabled { id, enabled, reply })
+        })
+        .await
     }
 
     pub async fn remove_breakpoint(&self, id: BreakpointId) -> Result<Breakpoint> {
-        self.request(|reply| Request::RemoveBreakpoint { id, reply })
-            .await
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::RemoveBreakpoint { id, reply })
+        })
+        .await
     }
 
     pub async fn remove_all_breakpoints(&self) -> Result<Arc<[Breakpoint]>> {
-        self.request(|reply| Request::RemoveAllBreakpoints { reply })
-            .await
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::RemoveAllBreakpoints { reply })
+        })
+        .await
     }
 
     #[must_use]
@@ -742,11 +758,13 @@ impl DebuggerHandle {
         access: WatchAccess,
         options: WatchpointOptions,
     ) -> Result<Watchpoint> {
-        self.request(|reply| Request::AddWatchpoint {
-            spec,
-            access,
-            options,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::AddWatchpoint {
+                spec,
+                access,
+                options,
+                reply,
+            })
         })
         .await
     }
@@ -772,10 +790,12 @@ impl DebuggerHandle {
         id: WatchpointId,
         hit_condition: Option<HitCondition>,
     ) -> Result<Watchpoint> {
-        self.request(|reply| Request::SetWatchpointHitCondition {
-            id,
-            hit_condition,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::SetWatchpointHitCondition {
+                id,
+                hit_condition,
+                reply,
+            })
         })
         .await
     }
@@ -785,10 +805,12 @@ impl DebuggerHandle {
         id: WatchpointId,
         condition: Option<Condition>,
     ) -> Result<Watchpoint> {
-        self.request(|reply| Request::SetWatchpointCondition {
-            id,
-            condition,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::SetWatchpointCondition {
+                id,
+                condition,
+                reply,
+            })
         })
         .await
     }
@@ -798,13 +820,17 @@ impl DebuggerHandle {
         id: WatchpointId,
         enabled: bool,
     ) -> Result<Watchpoint> {
-        self.request(|reply| Request::SetWatchpointEnabled { id, enabled, reply })
-            .await
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::SetWatchpointEnabled { id, enabled, reply })
+        })
+        .await
     }
 
     pub async fn remove_watchpoint(&self, id: WatchpointId) -> Result<Watchpoint> {
-        self.request(|reply| Request::RemoveWatchpoint { id, reply })
-            .await
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::RemoveWatchpoint { id, reply })
+        })
+        .await
     }
 
     pub async fn add_catchpoint(
@@ -813,28 +839,36 @@ impl DebuggerHandle {
         phase: CatchPhase,
         condition: Option<Condition>,
     ) -> Result<Catchpoint> {
-        self.request(|reply| Request::AddCatchpoint {
-            calls,
-            phase,
-            condition,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::AddCatchpoint {
+                calls,
+                phase,
+                condition,
+                reply,
+            })
         })
         .await
     }
 
     pub async fn remove_catchpoint(&self, id: CatchpointId) -> Result<Catchpoint> {
-        self.request(|reply| Request::RemoveCatchpoint { id, reply })
-            .await
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::RemoveCatchpoint { id, reply })
+        })
+        .await
     }
 
     pub async fn remove_all_watchpoints(&self) -> Result<Arc<[Watchpoint]>> {
-        self.request(|reply| Request::RemoveAllWatchpoints { reply })
-            .await
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::RemoveAllWatchpoints { reply })
+        })
+        .await
     }
 
     pub async fn signal_policy(&self, signal: u64) -> Result<SignalPolicy> {
-        self.request(|reply| Request::SignalPolicy { signal, reply })
-            .await
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::SignalPolicy { signal, reply })
+        })
+        .await
     }
 
     pub async fn set_signal_policy(
@@ -842,30 +876,38 @@ impl DebuggerHandle {
         signal: u64,
         policy: SignalPolicy,
     ) -> Result<SignalPolicy> {
-        self.request(|reply| Request::SetSignalPolicy {
-            signal,
-            policy,
-            reply,
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SetSignalPolicy {
+                signal,
+                policy,
+                reply,
+            })
         })
         .await
     }
 
     pub async fn set_exception_stops(&self, stops: ExceptionStops) -> Result<ExceptionStops> {
-        self.request(|reply| Request::SetExceptionStops { stops, reply })
-            .await
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SetExceptionStops { stops, reply })
+        })
+        .await
     }
 
     pub async fn set_exec_stops(&self, stops: bool) -> Result<bool> {
-        self.request(|reply| Request::SetExecStops { stops, reply })
-            .await
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SetExecStops { stops, reply })
+        })
+        .await
     }
 
     pub async fn kill(&self) -> Result<()> {
-        self.request(|reply| Request::Kill { reply }).await
+        self.request(|reply| Request::Control(protocol::ControlRequest::Kill { reply }))
+            .await
     }
 
     pub async fn terminate(&self) -> Result<()> {
-        self.request(|reply| Request::Terminate { reply }).await
+        self.request(|reply| Request::Control(protocol::ControlRequest::Terminate { reply }))
+            .await
     }
 
     pub async fn launch(&self) -> Result<ExecutionId> {
@@ -873,9 +915,11 @@ impl DebuggerHandle {
     }
 
     pub async fn launch_with(&self, options: LaunchOptions) -> Result<ExecutionId> {
-        self.request(|reply| Request::Launch {
-            options: Box::new(options),
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Launch {
+                options: Box::new(options),
+                reply,
+            })
         })
         .await
     }
@@ -886,29 +930,35 @@ impl DebuggerHandle {
         stop_at_entry: bool,
         release: impl FnOnce() + Send + 'static,
     ) -> Result<ExecutionId> {
-        self.request(|reply| Request::LaunchByExec {
-            process_id,
-            stop_at_entry,
-            release: Box::new(release),
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::LaunchByExec {
+                process_id,
+                stop_at_entry,
+                release: Box::new(release),
+                reply,
+            })
         })
         .await
     }
 
     pub async fn attach_process(&self, process_id: ProcessId) -> Result<StopId> {
-        self.request(|reply| Request::Attach {
-            process_id,
-            observe: false,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Attach {
+                process_id,
+                observe: false,
+                reply,
+            })
         })
         .await
     }
 
     pub async fn observe_process(&self, process_id: ProcessId) -> Result<StopId> {
-        self.request(|reply| Request::Attach {
-            process_id,
-            observe: true,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Attach {
+                process_id,
+                observe: true,
+                reply,
+            })
         })
         .await
     }
@@ -935,12 +985,14 @@ impl DebuggerHandle {
             ResumeScope::Thread(_) => self.stopped_selection().await?.process,
         };
 
-        self.request(|reply| Request::Continue {
-            process_id,
-            stop_id,
-            scope,
-            exception,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Continue {
+                process_id,
+                stop_id,
+                scope,
+                exception,
+                reply,
+            })
         })
         .await
     }
@@ -978,16 +1030,18 @@ impl DebuggerHandle {
         let process_id = self.stopped_selection().await?.process;
         let context = context.into();
 
-        self.request(|reply| Request::Step {
-            process_id,
-            stop_id,
-            context,
-            frame,
-            kind,
-            call: None,
-            scope,
-            exception,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Step {
+                process_id,
+                stop_id,
+                context,
+                frame,
+                kind,
+                call: None,
+                scope,
+                exception,
+                reply,
+            })
         })
         .await
     }
@@ -1003,16 +1057,18 @@ impl DebuggerHandle {
         let process_id = self.stopped_selection().await?.process;
         let context = context.into();
 
-        self.request(|reply| Request::Step {
-            process_id,
-            stop_id,
-            context,
-            frame: StackFrameId::INNERMOST,
-            kind: StepKind::IntoSource,
-            call: Some(call),
-            scope,
-            exception,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Step {
+                process_id,
+                stop_id,
+                context,
+                frame: StackFrameId::INNERMOST,
+                kind: StepKind::IntoSource,
+                call: Some(call),
+                scope,
+                exception,
+                reply,
+            })
         })
         .await
     }
@@ -1088,15 +1144,17 @@ impl DebuggerHandle {
         let process_id = self.stopped_selection().await?.process;
         let context = context.into();
 
-        self.request(|reply| Request::Advance {
-            process_id,
-            stop_id,
-            context,
-            frame,
-            spec,
-            scope,
-            exception,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Advance {
+                process_id,
+                stop_id,
+                context,
+                frame,
+                spec,
+                scope,
+                exception,
+                reply,
+            })
         })
         .await
     }
@@ -1110,12 +1168,14 @@ impl DebuggerHandle {
         let process_id = self.stopped_selection().await?.process;
         let context = context.into();
 
-        self.request(|reply| Request::Jump {
-            process_id,
-            stop_id,
-            context,
-            spec,
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::Jump {
+                process_id,
+                stop_id,
+                context,
+                spec,
+                reply,
+            })
         })
         .await
     }
@@ -1145,7 +1205,9 @@ impl DebuggerHandle {
 
         let mut events = self.subscribe();
         let execution = self
-            .request(|reply| Request::Pause { process_id, reply })
+            .request(|reply| {
+                Request::Control(protocol::ControlRequest::Pause { process_id, reply })
+            })
             .await?;
 
         self.wait_for_execution(&mut events, execution).await
@@ -1168,12 +1230,14 @@ impl DebuggerHandle {
     ) -> Result<MemoryRead> {
         let selection = self.stopped_selection().await?;
 
-        self.request(|reply| Request::ReadMemory {
-            process_id: selection.process,
-            stop_id: stop,
-            address,
-            byte_count,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::ReadMemory {
+                process_id: selection.process,
+                stop_id: stop,
+                address,
+                byte_count,
+                reply,
+            })
         })
         .await
     }
@@ -1219,12 +1283,14 @@ impl DebuggerHandle {
     ) -> Result<u64> {
         let selection = self.stopped_selection().await?;
 
-        self.request(|reply| Request::WriteMemory {
-            process_id: selection.process,
-            stop_id: stop,
-            address,
-            bytes: bytes.into(),
-            reply,
+        self.request(|reply| {
+            Request::Control(protocol::ControlRequest::WriteMemory {
+                process_id: selection.process,
+                stop_id: stop,
+                address,
+                bytes: bytes.into(),
+                reply,
+            })
         })
         .await
     }
@@ -1271,10 +1337,12 @@ impl DebuggerHandle {
     pub async fn describe_address(&self, address: VirtualAddress) -> Result<AddressDescription> {
         let selection = self.stopped_selection().await?;
 
-        self.request(|reply| Request::DescribeAddress {
-            stop_id: selection.stop,
-            address,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::DescribeAddress {
+                stop_id: selection.stop,
+                address,
+                reply,
+            })
         })
         .await
     }
@@ -1410,12 +1478,14 @@ impl DebuggerHandle {
         from: Option<TaskCursor>,
         limit: usize,
     ) -> Result<TaskPage> {
-        self.request(|reply| Request::Tasks {
-            stop_id: stop,
-            from,
-            limit,
-            program_only: true,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::Tasks {
+                stop_id: stop,
+                from,
+                limit,
+                program_only: true,
+                reply,
+            })
         })
         .await
     }
@@ -1427,12 +1497,14 @@ impl DebuggerHandle {
         program_only: bool,
     ) -> Result<TaskPage> {
         let selection = self.stopped_selection().await?;
-        self.request(|reply| Request::Tasks {
-            stop_id: selection.stop,
-            from,
-            limit,
-            program_only,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::Tasks {
+                stop_id: selection.stop,
+                from,
+                limit,
+                program_only,
+                reply,
+            })
         })
         .await
     }
@@ -1531,35 +1603,46 @@ impl DebuggerHandle {
         let views = Arc::new(views);
         let errors: Arc<[ViewFileError]> = views.errors().into();
 
-        self.request(|reply| Request::SetViews { views, reply })
-            .await?;
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SetViews { views, reply })
+        })
+        .await?;
 
         Ok(errors)
     }
 
     pub async fn explain_type(&self, name: &str) -> Result<Vec<TypeViews>> {
         let name = name.to_owned();
-        self.request(|reply| Request::ExplainType { name, reply })
-            .await
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::ExplainType { name, reply })
+        })
+        .await
     }
 
     pub async fn check_views(&self) -> Result<ViewCheck> {
-        self.request(|reply| Request::CheckViews { reply }).await
+        self.request(|reply| Request::Inspect(protocol::InspectRequest::CheckViews { reply }))
+            .await
     }
 
     pub async fn enable_views(&self, enabled: bool) -> Result<()> {
-        self.request(|reply| Request::EnableViews { enabled, reply })
-            .await
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::EnableViews { enabled, reply })
+        })
+        .await
     }
 
     pub async fn set_step_into_runtime(&self, enter: bool) -> Result<bool> {
-        self.request(|reply| Request::SetStepIntoRuntime { enter, reply })
-            .await
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SetStepIntoRuntime { enter, reply })
+        })
+        .await
     }
 
     pub async fn set_step_skips(&self, skips: StepSkips) -> Result<()> {
-        self.request(|reply| Request::SetStepSkips { skips, reply })
-            .await
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SetStepSkips { skips, reply })
+        })
+        .await
     }
 
     pub async fn inspect(&self, expression: &Expression) -> Result<InspectedValue> {
@@ -1609,10 +1692,12 @@ impl DebuggerHandle {
         reference: Box<DereferenceReference>,
         limits: InspectionLimits,
     ) -> Result<DereferencedValue> {
-        self.request(|reply| Request::Dereference {
-            reference,
-            limits,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::Dereference {
+                reference,
+                limits,
+                reply,
+            })
         })
         .await
     }
@@ -1632,11 +1717,13 @@ impl DebuggerHandle {
         query: ValueChildQuery,
         limits: InspectionLimits,
     ) -> Result<ValueChildPage> {
-        self.request(|reply| Request::ValueChildren {
-            reference,
-            query,
-            limits,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::ValueChildren {
+                reference,
+                query,
+                limits,
+                reply,
+            })
         })
         .await
     }
@@ -1646,10 +1733,12 @@ impl DebuggerHandle {
         reference: Arc<VisualizerReference>,
         limits: InspectionLimits,
     ) -> Result<VisualizerInputs> {
-        self.request(|reply| Request::VisualizerInputs {
-            reference,
-            limits,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::VisualizerInputs {
+                reference,
+                limits,
+                reply,
+            })
         })
         .await
     }
@@ -1659,40 +1748,48 @@ impl DebuggerHandle {
         reference: Arc<ValueChildrenReference>,
         most_bytes: u64,
     ) -> Result<Option<Numbers>> {
-        self.request(|reply| Request::Numbers {
-            reference,
-            most_bytes,
-            reply,
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::Numbers {
+                reference,
+                most_bytes,
+                reply,
+            })
         })
         .await
     }
 
     pub async fn renderers(&self) -> Result<Arc<[Arc<Renderer>]>> {
-        self.request(|reply| Request::Renderers { reply }).await
+        self.request(|reply| Request::Inspect(protocol::InspectRequest::Renderers { reply }))
+            .await
     }
 
     pub async fn globals(&self, query: GlobalVariableQuery) -> Result<GlobalVariablePage> {
-        self.request(|reply| Request::Globals { query, reply })
+        self.request(|reply| Request::Inspect(protocol::InspectRequest::Globals { query, reply }))
             .await
     }
 
     pub async fn loaded_modules(&self) -> Result<LoadedModuleSnapshot> {
-        self.request(|reply| Request::LoadedModules { reply }).await
+        self.request(|reply| Request::Inspect(protocol::InspectRequest::LoadedModules { reply }))
+            .await
     }
 
     pub async fn loaded_module_image(&self, module: ModuleId) -> Result<Arc<ModuleImage>> {
-        self.request(|reply| Request::ModuleImage { module, reply })
-            .await
+        self.request(|reply| {
+            Request::Inspect(protocol::InspectRequest::ModuleImage { module, reply })
+        })
+        .await
     }
 
     pub async fn select_frame(&self, frame: StackFrameId) -> Result<StackFrame> {
         let selection = self.stopped_selection().await?;
 
-        self.request(|reply| Request::SelectFrame {
-            stop_id: selection.stop,
-            context: selection.execution,
-            frame,
-            reply,
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SelectFrame {
+                stop_id: selection.stop,
+                context: selection.execution,
+                frame,
+                reply,
+            })
         })
         .await
     }
@@ -1701,16 +1798,19 @@ impl DebuggerHandle {
         let selection = self.stopped_selection().await?;
         let context = context.into();
 
-        self.request(|reply| Request::SelectContext {
-            stop_id: selection.stop,
-            context,
-            reply,
+        self.request(|reply| {
+            Request::SessionConfig(protocol::ConfigRequest::SelectContext {
+                stop_id: selection.stop,
+                context,
+                reply,
+            })
         })
         .await
     }
 
     async fn loaded_module(&self) -> Result<LoadedModule> {
-        self.request(|reply| Request::LoadedModule { reply }).await
+        self.request(|reply| Request::Inspect(protocol::InspectRequest::LoadedModule { reply }))
+            .await
     }
 
     async fn selected(&self) -> Result<StopView<'_>> {
@@ -1731,7 +1831,7 @@ impl DebuggerHandle {
     }
 
     async fn stopped_selection(&self) -> Result<StoppedSelection> {
-        self.request(|reply| Request::StoppedSelection { reply })
+        self.request(|reply| Request::Inspect(protocol::InspectRequest::StoppedSelection { reply }))
             .await
     }
 
@@ -1828,10 +1928,12 @@ impl StopView<'_> {
     pub async fn backtrace(&self) -> Result<Backtrace> {
         let context = self.context;
         self.handle
-            .request(|reply| Request::Backtrace {
-                stop_id: context.stop,
-                context: context.execution,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::Backtrace {
+                    stop_id: context.stop,
+                    context: context.execution,
+                    reply,
+                })
             })
             .await
     }
@@ -1839,11 +1941,13 @@ impl StopView<'_> {
     pub async fn registers(&self) -> Result<RegisterSnapshot> {
         let context = self.context;
         self.handle
-            .request(|reply| Request::Registers {
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::Registers {
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -1857,10 +1961,12 @@ impl StopView<'_> {
         }
 
         self.handle
-            .request(|reply| Request::StepTargets {
-                stop_id: context.stop,
-                context: context.execution,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::StepTargets {
+                    stop_id: context.stop,
+                    context: context.execution,
+                    reply,
+                })
             })
             .await
     }
@@ -1868,11 +1974,13 @@ impl StopView<'_> {
     pub async fn location(&self) -> Result<ExecutionLocation> {
         let context = self.context;
         self.handle
-            .request(|reply| Request::StoppedLocation {
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::StoppedLocation {
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -1973,13 +2081,15 @@ impl StopView<'_> {
     ) -> Result<VariableSnapshot> {
         let context = self.context;
         self.handle
-            .request(|reply| Request::Variables {
-                query,
-                limits,
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::Variables {
+                    query,
+                    limits,
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -2003,14 +2113,16 @@ impl StopView<'_> {
         let expression = expression.clone();
 
         self.handle
-            .request(|reply| Request::Evaluate {
-                expression,
-                mode,
-                limits,
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::Evaluate {
+                    expression,
+                    mode,
+                    limits,
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -2020,12 +2132,14 @@ impl StopView<'_> {
         let expression = expression.clone();
 
         self.handle
-            .request(|reply| Request::ExplainView {
-                expression,
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::ExplainView {
+                    expression,
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -2035,12 +2149,14 @@ impl StopView<'_> {
         let expression = expression.clone();
 
         self.handle
-            .request(|reply| Request::RecordKernels {
-                expression,
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::RecordKernels {
+                    expression,
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -2050,12 +2166,14 @@ impl StopView<'_> {
         let expression = expression.clone();
 
         self.handle
-            .request(|reply| Request::ExpressionType {
-                expression,
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::ExpressionType {
+                    expression,
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -2081,12 +2199,14 @@ impl StopView<'_> {
         let expression = expression.clone();
 
         self.handle
-            .request(|reply| Request::ResolveWatchTarget {
-                expression,
-                stop_id: context.stop,
-                context: context.execution,
-                frame: context.frame,
-                reply,
+            .request(|reply| {
+                Request::Control(protocol::ControlRequest::ResolveWatchTarget {
+                    expression,
+                    stop_id: context.stop,
+                    context: context.execution,
+                    frame: context.frame,
+                    reply,
+                })
             })
             .await
     }
@@ -2094,11 +2214,13 @@ impl StopView<'_> {
     pub async fn disassemble(&self, query: DisassemblyQuery) -> Result<Disassembly> {
         let context = self.context;
         self.handle
-            .request(|reply| Request::Disassemble {
-                query,
-                stop_id: context.stop,
-                context: context.execution,
-                reply,
+            .request(|reply| {
+                Request::Inspect(protocol::InspectRequest::Disassemble {
+                    query,
+                    stop_id: context.stop,
+                    context: context.execution,
+                    reply,
+                })
             })
             .await
     }

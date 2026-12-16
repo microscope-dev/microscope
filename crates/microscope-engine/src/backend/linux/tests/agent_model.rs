@@ -179,7 +179,10 @@ impl Run {
     fn pause(&mut self) -> Reader {
         let (reply, receiver) = tokio::sync::oneshot::channel();
         let process_id = self.process();
-        send(&mut self.harness, Request::Pause { process_id, reply });
+        send(
+            &mut self.harness,
+            Request::Control(crate::protocol::ControlRequest::Pause { process_id, reply }),
+        );
         reader(receiver)
     }
 
@@ -189,13 +192,13 @@ impl Run {
         let stop_id = self.stop_id();
         send(
             &mut self.harness,
-            Request::Continue {
+            Request::Control(crate::protocol::ControlRequest::Continue {
                 process_id,
                 stop_id,
                 scope: ResumeScope::Process(process_id),
                 exception: ExceptionDisposition::Pass,
                 reply,
-            },
+            }),
         );
         reader(receiver)
     }
@@ -429,14 +432,14 @@ impl Session {
         let (reply, receiver) = tokio::sync::oneshot::channel();
         send(
             &mut self.run.harness,
-            Request::AddBreakpoint {
+            Request::Control(crate::protocol::ControlRequest::AddBreakpoint {
                 spec: BreakpointSpec::Source {
                     path: "app.scripted".into(),
                     line: crate::LineNumber::new(line).expect("a line"),
                 },
                 options: Box::default(),
                 reply,
-            },
+            }),
         );
         self.run.settle();
         reader(receiver)
@@ -446,10 +449,10 @@ impl Session {
         let (reply, receiver) = tokio::sync::oneshot::channel();
         send(
             &mut self.run.harness,
-            Request::RemoveBreakpoint {
+            Request::Control(crate::protocol::ControlRequest::RemoveBreakpoint {
                 id: BreakpointId::new(id),
                 reply,
-            },
+            }),
         );
         self.run.settle();
         reader(receiver)
@@ -475,13 +478,13 @@ impl Session {
         let stop_id = self.run.stop_id();
         send(
             &mut self.run.harness,
-            Request::Continue {
+            Request::Control(crate::protocol::ControlRequest::Continue {
                 process_id,
                 stop_id,
                 scope: ResumeScope::Thread(debug_thread_id(LEADER)),
                 exception: ExceptionDisposition::Pass,
                 reply,
-            },
+            }),
         );
         self.run.settle();
         reader(receiver)
