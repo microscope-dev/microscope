@@ -23,7 +23,11 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use microscope_agent::telemetry::{
+use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
+use microscope_engine::profiler::{
+    Preset, ProbeSelection, RecordOptions, SyscallLevel, Watch, record_attached,
+};
+use microscope_telemetry::{
     TelemetryConfig, TelemetryRuntime,
     logs_tail::line_to_raw_log,
     normalizer::{
@@ -31,10 +35,6 @@ use microscope_agent::telemetry::{
         unix_now_ns,
     },
     prometheus::{DynamicScrapeTargets, ScrapeTarget, parse_prometheus_text},
-};
-use microscope_data::sanitize::{Builtin, HashKey, Sanitizer};
-use microscope_engine::profiler::{
-    Preset, ProbeSelection, RecordOptions, SyscallLevel, Watch, record_attached,
 };
 use nix::sys::time::TimeValLike as _;
 use nix::time::{ClockId, clock_gettime};

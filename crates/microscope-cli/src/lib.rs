@@ -39,6 +39,16 @@ use cli::{Cli, LaunchSettings, Renderers};
 
 #[must_use]
 pub fn main() -> ExitCode {
+    main_with_agent(|_| {
+        eprintln!("error: agent subcommand is not linked in this binary");
+        ExitCode::from(2)
+    })
+}
+
+#[must_use]
+pub fn main_with_agent(
+    run_agent: impl FnOnce(&microscope_cloud_wire::AgentArgs) -> ExitCode,
+) -> ExitCode {
     // SAFETY: the process has no other thread yet.
     #[allow(unsafe_code, reason = "mimalloc's options are set unsynchronized")]
     unsafe {
@@ -59,7 +69,7 @@ pub fn main() -> ExitCode {
         .any(|argument| argument == "agent")
         && let Tool::Agent(agent) = parse_args().tool
     {
-        return microscope_agent::main(&agent);
+        return run_agent(&agent);
     }
 
     #[cfg(debug_assertions)]

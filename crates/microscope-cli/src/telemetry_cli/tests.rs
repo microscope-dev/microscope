@@ -5,11 +5,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use microscope_agent::telemetry::normalizer::{NormalizedBatch, unix_now_ns};
 use microscope_data::object::{
     LogRecord, LogsChunk, MetricPointRecord, MetricSeriesRecord, MetricsChunk, SpanRecord,
     TracesChunk, compute_series_hash,
 };
+use microscope_telemetry::normalizer::{NormalizedBatch, unix_now_ns};
 use tokio::sync::broadcast;
 
 use super::{

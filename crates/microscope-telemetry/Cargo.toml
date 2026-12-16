@@ -1,0 +1,39 @@
+[package]
+name = "microscope-telemetry"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Unified OTLP, Prometheus, StatsD, log, journald, kmsg, and host-metrics telemetry pipeline"
+repository = "https://github.com/microscope-dev/microscope"
+readme = "../../README.md"
+publish = false
+
+[dependencies]
+anyhow = "1.0"
+aws-lc-rs = "1.19"
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+base64 = "0.22"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+lz4_flex = { version = "0.12", default-features = false }
+microscope-cloud-wire = { path = "../microscope-cloud-wire" }
+microscope-data = { path = "../microscope-data" }
+microscope-engine = { path = "../microscope-engine" }
+nix = { version = "0.31", features = ["feature", "fs", "net", "process", "socket", "time"] }
+notify = { version = "8.2", default-features = false }
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs", "metrics", "trace"] }
+prost = "0.14"
+regex = "1.13"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = "1.0"
+snap = "1.1"
+tokio = { version = "1.52", features = ["fs", "io-std", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "server", "transport", "zstd"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
+zstd = "0.14"
+
+[dev-dependencies]
+getrandom = "0.3"
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
+
+[lints]
+workspace = true

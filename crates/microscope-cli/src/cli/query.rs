@@ -229,7 +229,7 @@ fn execute(args: &ProfilesArgs) -> Result<()> {
 
 fn build_scope(
     agent: &ureq::Agent,
-    server: &microscope_agent::wire::Server,
+    server: &microscope_cloud_wire::wire::Server,
     token: &str,
     args: &ScopeArgs,
 ) -> Result<Value> {
@@ -479,11 +479,7 @@ fn parse_filter(raw: &str) -> Result<Value> {
     }))
 }
 
-fn unix_now_ns() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
-}
+use microscope_cloud_wire::unix_now_ns;
 
 #[expect(
     clippy::too_many_lines,

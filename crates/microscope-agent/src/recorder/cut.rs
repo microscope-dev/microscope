@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Condvar, Mutex, PoisonError},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use microscope_data::{
@@ -18,11 +17,7 @@ use microscope_engine::profiler::{Preset, Profile};
 
 use crate::{config::RecordConfig, select::SelectedProcess};
 
-pub fn unix_now_ns() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
-}
+pub use microscope_cloud_wire::unix_now_ns;
 
 fn monotonic_ns() -> i64 {
     nix::time::clock_gettime(nix::time::ClockId::CLOCK_MONOTONIC).map_or(0, |ts| {

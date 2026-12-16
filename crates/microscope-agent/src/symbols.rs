@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use aws_lc_rs::digest::{SHA256, digest};
 use microscope_data::symbols::{
     BuildId, extract_build_id, has_debug_or_symtab, read_elf_build_id_from_reader,
     strip_to_debug_elf,
@@ -481,15 +480,7 @@ pub fn upload_compressed_symbol(
     UploadOutcome::Done
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let d = digest(&SHA256, bytes);
-    let mut out = String::with_capacity(64);
-    for b in d.as_ref() {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
+use microscope_cloud_wire::sha256_hex;
 
 #[cfg(test)]
 mod tests {

@@ -11,12 +11,12 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use duckdb::{AccessMode, Config, Connection, params_from_iter, types::ValueRef};
-use microscope_agent::telemetry::normalizer::NormalizedBatch;
 use microscope_data::object::MetricSeriesRecord;
 use microscope_sql::{
     ColumnType, DUCKDB_SCHEMA_SQL, Dataset, DuckParam, EvalContext, HistogramRow, Identity, Plan,
     QueryResult, Severity, SpanKind, SpanStatus, Value, duckdb as sql_duckdb, eval_query,
 };
+use microscope_telemetry::normalizer::NormalizedBatch;
 
 /// Counts of rows inserted into `LocalStore` from one `NormalizedBatch`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

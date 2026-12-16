@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::Args;
-use microscope_agent::wire::Server;
+use microscope_cloud_wire::wire::Server;
 use microscope_engine::object::OBJECT_MAGIC;
 use microscope_engine::profiler::Profile;
 

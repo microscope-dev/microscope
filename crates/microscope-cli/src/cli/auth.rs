@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Subcommand};
-use microscope_agent::wire::Server;
+use microscope_cloud_wire::wire::Server;
 use microscope_engine::credentials::{self, Credentials};
 use serde::{Deserialize, Serialize};
 
@@ -166,7 +166,7 @@ pub fn http_agent(timeout: Duration, ca_file: Option<&Path>) -> Result<ureq::Age
         .http_status_as_error(false)
         .max_redirects(0)
         .user_agent(format!("microscope-cli/{}", env!("CARGO_PKG_VERSION")))
-        .tls_config(microscope_agent::client::tls_config(ca_file)?);
+        .tls_config(microscope_cloud_wire::tls_config(ca_file)?);
     Ok(builder.build().new_agent())
 }
 

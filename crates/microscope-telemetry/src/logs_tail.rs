@@ -999,8 +999,10 @@ fn expand_glob(pattern: &str) -> Vec<PathBuf> {
                     continue;
                 };
                 for entry in entries.flatten() {
-                    if crate::select::glob_matches(&part, &entry.file_name().to_string_lossy())
-                        && entry.file_type().is_ok_and(|t| !t.is_symlink())
+                    if microscope_cloud_wire::select::glob_matches(
+                        &part,
+                        &entry.file_name().to_string_lossy(),
+                    ) && entry.file_type().is_ok_and(|t| !t.is_symlink())
                     {
                         matches.push(entry.path());
                     }

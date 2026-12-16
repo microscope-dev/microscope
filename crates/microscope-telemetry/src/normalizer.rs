@@ -6,10 +6,12 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError, RwLock},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::select::{ProcessMetadata, RuleAction, SelectionRule, SignalSet, rule_matches};
+use microscope_cloud_wire::select::{
+    ProcessMetadata, RuleAction, SelectionRule, SignalSet, rule_matches,
+};
+pub use microscope_cloud_wire::unix_now_ns;
 use microscope_data::{
     object::{
         DEFAULT_ZSTD_LEVEL, LogRecord, LogsChunk, MAX_ATTR_VALUE_BYTES, MAX_ATTRS_PER_RECORD,
@@ -26,16 +28,6 @@ use super::counters::{
     CounterRestartGap, CounterStateMachine, DEFAULT_IDLE_TTL_NS, DEFAULT_MAX_ENTRIES, ExpHistInput,
     ExplicitHistInput,
 };
-
-/// Current wall-clock time in Unix nanoseconds.
-#[must_use]
-pub fn unix_now_ns() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_nanos()).ok())
-        .unwrap_or(0)
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MetricKindTag {
@@ -1135,7 +1127,7 @@ mod tests {
     #[test]
     fn excludes_only_matching_signals_and_prefers_explicit_projects() {
         let rule = SelectionRule {
-            kind: crate::select::RuleKind::Process,
+            kind: microscope_cloud_wire::select::RuleKind::Process,
             pattern: "checkout*".into(),
             action: RuleAction::Record,
             project: Some("orders".into()),

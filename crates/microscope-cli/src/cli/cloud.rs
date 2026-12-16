@@ -1,10 +1,9 @@
-use std::fmt::Write as _;
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use aws_lc_rs::digest::{SHA256, digest};
-use microscope_agent::wire::{SanitizerPolicyDirective, Server};
+use microscope_cloud_wire::sha256_hex;
+use microscope_cloud_wire::wire::{SanitizerPolicyDirective, Server};
 use microscope_data::capture::{Capture, file::write as write_capture};
 use microscope_engine::credentials::{self, Credentials};
 use microscope_engine::sanitize::{Sanitizer, sanitize_capture};
@@ -415,16 +414,6 @@ pub fn extract_error(text: &str) -> String {
     } else {
         trimmed.chars().take(240).collect()
     }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let hash = digest(&SHA256, bytes);
-    hash.as_ref()
-        .iter()
-        .fold(String::with_capacity(64), |mut acc, b| {
-            let _ = write!(acc, "{b:02x}");
-            acc
-        })
 }
 
 #[cfg(test)]

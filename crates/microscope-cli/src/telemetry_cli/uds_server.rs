@@ -23,8 +23,8 @@ use axum::{
     routing::post,
 };
 use http_body::Frame;
-use microscope_agent::telemetry::normalizer::unix_now_ns;
 use microscope_sql::{PlanOptions, TimeWindow, Value, check, parse, plan};
+use microscope_telemetry::normalizer::unix_now_ns;
 use serde::{Deserialize, Serialize};
 use tokio::{
     net::UnixListener,

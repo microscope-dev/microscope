@@ -5,8 +5,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use aws_lc_rs::digest::{SHA256, digest};
-use microscope_agent::wire::Server;
+use microscope_cloud_wire::sha256_hex;
+use microscope_cloud_wire::wire::Server;
 use microscope_data::symbols::{
     BuildId, extract_build_id, has_debug_or_symtab, has_dwarf_sections, strip_to_debug_elf,
 };
@@ -462,16 +462,6 @@ pub fn detect_git_commit() -> Option<String> {
     let sha = String::from_utf8(output.stdout).ok()?;
     let trimmed = sha.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let d = digest(&SHA256, bytes);
-    let mut out = String::with_capacity(64);
-    for b in d.as_ref() {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
 }
 
 #[cfg(test)]

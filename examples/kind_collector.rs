@@ -86,6 +86,9 @@ fn main() -> anyhow::Result<()> {
             }),
         )?;
         runtime.start_sources(&cfg, dir, &node, None, cluster);
+        if cfg.k8s.enabled {
+            microscope_agent::telemetry::k8s::start(&runtime, &node, dir, cluster, None);
+        }
         runtimes.push(runtime);
     }
     fs::write(dir.join("started"), [])?;

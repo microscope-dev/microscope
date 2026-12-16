@@ -11,8 +11,8 @@ use axum::{
     response::{IntoResponse as _, Response},
     routing::{get, post},
 };
-use microscope_agent::telemetry::normalizer::unix_now_ns;
 use microscope_sql::{format_query, parse};
+use microscope_telemetry::normalizer::unix_now_ns;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, watch};

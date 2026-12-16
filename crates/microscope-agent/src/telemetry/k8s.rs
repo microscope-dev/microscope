@@ -505,6 +505,55 @@ pub fn spawn_node_pod_watch(
     });
 }
 
+/// Spawns the node pod watcher or cluster-wide Kubernetes watchers on `rt`
+/// when Kubernetes telemetry is enabled.
+pub fn start(
+    rt: &super::TelemetryRuntime,
+    node: &str,
+    state_dir: &Path,
+    cluster: bool,
+    default_project: Option<String>,
+) {
+    let default_project = rt.effective_project(default_project);
+    let node = node.to_owned();
+    let rv = state_dir.join("k8s_resource_version");
+    let tx = rt.sender();
+    let stats = Arc::clone(&rt.stats);
+    let stop = rt.stop_receiver();
+    let ips = rt.pod_ips();
+    let targets = rt.dynamic_scrapes();
+    rt.spawn_async(async move {
+        // Never use a developer's ambient kubeconfig for automatic node discovery.
+        let client = if cluster {
+            kube::Client::try_default().await
+        } else {
+            match kube::Config::incluster() {
+                Ok(config) => kube::Client::try_from(config),
+                Err(e) => {
+                    stats.set_receiver_status("k8s_pod_watch", format!("disabled: {e}"));
+                    return;
+                }
+            }
+        };
+        match client {
+            Ok(client) if cluster => {
+                spawn_cluster_watchers(client, default_project, Some(rv), tx, stats, stop);
+            }
+            Ok(client) => {
+                spawn_node_pod_watch(client, node, default_project, ips, targets, tx, stats, stop);
+            }
+            Err(e) => stats.set_receiver_status(
+                if cluster {
+                    "k8s_cluster_events"
+                } else {
+                    "k8s_pod_watch"
+                },
+                format!("disabled: {e}"),
+            ),
+        }
+    });
+}
+
 /// Spawns the cluster-wide watchers (`v1/Event`, `events.k8s.io/v1/Event`, `v1/Node`)
 /// used by `microscope agent run --cluster`.
 pub fn spawn_cluster_watchers(

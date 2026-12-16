@@ -10,8 +10,8 @@ use std::{
 
 use anyhow::Result;
 use clap::Args;
-use microscope_agent::telemetry::normalizer::unix_now_ns;
 use microscope_sql::{Severity, TableName, catalog};
+use microscope_telemetry::normalizer::unix_now_ns;
 use serde::Serialize;
 
 use super::uds_server::SCHEMA_VERSION;

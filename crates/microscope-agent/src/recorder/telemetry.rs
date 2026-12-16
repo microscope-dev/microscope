@@ -192,5 +192,14 @@ pub(super) fn start(
         record.default_project.clone(),
         cluster,
     );
+    if cfg.k8s.enabled {
+        crate::telemetry::k8s::start(
+            &runtime,
+            node,
+            &config.state_dir,
+            cluster,
+            record.default_project.clone(),
+        );
+    }
     Ok(runtime)
 }

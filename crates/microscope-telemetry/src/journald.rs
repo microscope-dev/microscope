@@ -556,10 +556,7 @@ pub(super) mod tests {
 
     /// Builds a valid synthetic systemd binary `.journal` buffer with selectable
     /// compression per data object (0=none, 1=xz, 2=lz4, 4=zstd).
-    pub(in crate::telemetry) fn build_synthetic_journal(
-        entries: &[SyntheticEntry<'_>],
-        compact: bool,
-    ) -> Vec<u8> {
+    pub fn build_synthetic_journal(entries: &[SyntheticEntry<'_>], compact: bool) -> Vec<u8> {
         let header_size = 240_usize;
         let mut buf = vec![0_u8; header_size];
         buf[..8].copy_from_slice(JOURNAL_MAGIC);

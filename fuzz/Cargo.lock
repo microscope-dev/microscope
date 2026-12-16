@@ -2012,8 +2012,10 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "lz4_flex",
+ "microscope-cloud-wire",
  "microscope-data",
  "microscope-engine",
+ "microscope-telemetry",
  "nix",
  "notify",
  "object",
@@ -2068,10 +2070,11 @@ dependencies = [
  "duckdb",
  "getrandom 0.3.4",
  "http-body",
- "microscope-agent",
+ "microscope-cloud-wire",
  "microscope-data",
  "microscope-engine",
  "microscope-sql",
+ "microscope-telemetry",
  "nix",
  "regex",
  "rustix 1.1.6",
@@ -2082,6 +2085,22 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "ureq",
+]
+
+[[package]]
+name = "microscope-cloud-wire"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "clap",
+ "getrandom 0.3.4",
+ "microscope-sanitize",
+ "rustls",
+ "serde",
+ "thiserror",
  "ureq",
 ]
 
@@ -2296,6 +2315,33 @@ dependencies = [
  "regex",
  "serde",
  "thiserror",
+]
+
+[[package]]
+name = "microscope-telemetry"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aws-lc-rs",
+ "axum",
+ "base64 0.22.1",
+ "flate2",
+ "lz4_flex",
+ "microscope-cloud-wire",
+ "microscope-data",
+ "microscope-engine",
+ "nix",
+ "notify",
+ "opentelemetry-proto",
+ "prost",
+ "regex",
+ "serde",
+ "serde_json",
+ "snap",
+ "tokio",
+ "tonic",
+ "ureq",
+ "zstd",
 ]
 
 [[package]]

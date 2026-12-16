@@ -18,8 +18,8 @@ use std::{
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, ValueEnum};
-use microscope_agent::telemetry::normalizer::unix_now_ns;
 use microscope_sql::{PlanOptions, TimeWindow, check, parse, plan};
+use microscope_telemetry::normalizer::unix_now_ns;
 use serde::{Deserialize, Serialize};
 
 use crate::{

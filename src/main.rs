@@ -16,5 +16,5 @@ static ALLOCATOR: microscope::timings::alloc::Counting<microscope::timings::allo
     microscope::timings::alloc::selected();
 
 fn main() -> std::process::ExitCode {
-    microscope_cli::main()
+    microscope_cli::main_with_agent(microscope_agent::main)
 }

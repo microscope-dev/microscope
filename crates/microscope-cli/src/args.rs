@@ -106,7 +106,7 @@ pub enum Tool {
     Upload(cli::upload::UploadArgs),
 
     /// Run the agent that registers this host with a Microscope server.
-    Agent(microscope_agent::AgentArgs),
+    Agent(microscope_cloud_wire::AgentArgs),
 
     /// Show, check, and create settings files, and trust projects.
     Config(ConfigArgs),

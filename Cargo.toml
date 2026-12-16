@@ -5,6 +5,7 @@ members = [
     "crates/microscope-agent",
     "crates/microscope-capture",
     "crates/microscope-cli",
+    "crates/microscope-cloud-wire",
     "crates/microscope-core",
     "crates/microscope-data",
     "crates/microscope-debuginfo",
@@ -17,6 +18,7 @@ members = [
     "crates/microscope-sql",
     "crates/microscope-symbols",
     "crates/microscope-syscalls",
+    "crates/microscope-telemetry",
     "crates/microscope-tools",
     "crates/microscope-wasm",
 ]
@@ -25,6 +27,7 @@ default-members = [
     "crates/microscope-agent",
     "crates/microscope-capture",
     "crates/microscope-cli",
+    "crates/microscope-cloud-wire",
     "crates/microscope-core",
     "crates/microscope-data",
     "crates/microscope-debuginfo",
@@ -37,6 +40,7 @@ default-members = [
     "crates/microscope-sql",
     "crates/microscope-symbols",
     "crates/microscope-syscalls",
+    "crates/microscope-telemetry",
     "crates/microscope-tools",
     "crates/microscope-wasm",
 ]
@@ -150,6 +154,14 @@ opt-level = 1
 debug = 0
 
 [profile.test.package.microscope-agent]
+opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-cloud-wire]
+opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-telemetry]
 opt-level = 0
 debug = 0
 

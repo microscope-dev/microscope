@@ -511,7 +511,7 @@ pub struct ProjectPolicyDirective {
     pub time_unit: String,
 }
 
-pub use microscope_data::sanitize::{SanitizerPolicyDirective, SanitizerRuleDirective};
+pub use microscope_sanitize::{SanitizerPolicyDirective, SanitizerRuleDirective};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyDirective {
