@@ -5,7 +5,7 @@ use foldhash::HashMap;
 use serde_json::Value;
 
 use crate::analysis::{
-    ChosenZones, DiffCost, Granularity, KeyKind, Keys, Lanes, Look, Query, Side, Source, Transform,
+    ChosenZones, DiffCost, Granularity, KeyKind, Keys, Lanes, Query, Side, Source, Transform,
     ZoneScope, density_lanes, diff_costs, diff_trees, kernel_active_threads, kernel_lanes, off_cpu,
     off_cpu_lanes, plot_series, sites_named, zone_blocks, zone_stats as analyze_zone_stats,
 };
@@ -14,27 +14,18 @@ use crate::capture::records::{AccountKind, FrameKind, GapReason, MarkerKind, NON
 
 use super::protocol::{
     ProfileBaseWeight, ProfileCost, ProfileCount, ProfileFunctionQuery, ProfileFunctions,
-    ProfileGranularity, ProfileKey, ProfileKeyKind, ProfileLabelValue, ProfileLane, ProfileLines,
-    ProfileLook, ProfileMark, ProfileMarkKind, ProfileMarker, ProfilePlot, ProfileProbes,
-    ProfileQuery, ProfileSetting, ProfileSource, ProfileSourceFile, ProfileSummary, ProfileTask,
-    ProfileThread, ProfileTimeline, ProfileTimelineQuery, ProfileTree, ProfileWait, ProfileZoneAt,
-    ProfileZoneScope, ProfileZoneSite, ProfileZoneStats, ProfileZoneStatsQuery, ProfileZones,
-    ProfileZonesQuery, TransformOp,
+    ProfileKey, ProfileKeyKind, ProfileLabelValue, ProfileLane, ProfileLines, ProfileMark,
+    ProfileMarkKind, ProfileMarker, ProfilePlot, ProfileProbes, ProfileQuery, ProfileSetting,
+    ProfileSourceFile, ProfileSummary, ProfileTask, ProfileThread, ProfileTimeline,
+    ProfileTimelineQuery, ProfileTree, ProfileWait, ProfileZoneAt, ProfileZoneScope,
+    ProfileZoneSite, ProfileZoneStats, ProfileZoneStatsQuery, ProfileZones, ProfileZonesQuery,
+    TransformOp,
 };
 use super::{AnswerOptions, BaseLookup, CaptureView, SourceLines, ViewError, inspect, syscalls};
 
 const MOST_BUCKETS: u32 = 4096;
 const MOST_MARKS: usize = 4096;
 const SOURCE_MARGIN: u64 = 5;
-
-pub(super) const fn granularity(granularity: ProfileGranularity) -> Granularity {
-    match granularity {
-        ProfileGranularity::Function => Granularity::Function,
-        ProfileGranularity::Physical => Granularity::PhysicalFunction,
-        ProfileGranularity::Line => Granularity::Line,
-        ProfileGranularity::Address => Granularity::Address,
-    }
-}
 
 pub(super) fn resolve(
     capture: &Capture,
@@ -135,10 +126,7 @@ fn resolve_in(
     }
 
     Ok(Query {
-        source: match query.source {
-            ProfileSource::Samples => Source::Samples,
-            ProfileSource::Waits => Source::Waits,
-        },
+        source: query.source,
         range: query
             .range
             .map(|[from, to]| (start.saturating_add(from), start.saturating_add(to))),
@@ -165,11 +153,7 @@ fn resolve_in(
             .transpose()?,
         transforms,
         invert: query.invert,
-        look: match query.look {
-            ProfileLook::Tasks => Look::Tasks,
-            ProfileLook::Native => Look::Native,
-            ProfileLook::Code => Look::Code,
-        },
+        look: query.look,
         by_task: query.by_task,
         during: None,
         calls: query.syscall_leaves,
@@ -568,7 +552,7 @@ pub(super) fn tree(
     query: &ProfileQuery,
     base_lookup: Option<BaseLookup<'_>>,
 ) -> Result<(Value, Vec<u8>), ViewError> {
-    let gran = granularity(query.granularity);
+    let gran = query.granularity;
     let keys = view.keys(gran);
     let tree = keys.aggregate(&resolve_view(view, &keys, query)?);
     let base = resolve_base_view(view, query, base_lookup)?;
@@ -641,7 +625,7 @@ pub(super) fn functions(
     query: &ProfileQuery,
     base_lookup: Option<BaseLookup<'_>>,
 ) -> Result<ProfileFunctions, ViewError> {
-    let gran = granularity(query.granularity);
+    let gran = query.granularity;
     let keys = view.keys(gran);
     let costs = keys.functions(&resolve_view(view, &keys, query)?);
     let Some((base, of_base)) = resolve_base_view(view, query, base_lookup)? else {
@@ -732,7 +716,7 @@ pub(super) fn timeline(
     opts: AnswerOptions<'_>,
 ) -> Result<ProfileTimeline, ViewError> {
     let capture = &view.capture;
-    let keys = view.keys(granularity(timeline.query.granularity));
+    let keys = view.keys(timeline.query.granularity);
     let mut resolved = resolve_view(view, &keys, &timeline.query)?;
     let (start, end) = capture.span();
     let range = resolved
@@ -740,7 +724,7 @@ pub(super) fn timeline(
         .unwrap_or_else(|| (start, end.saturating_add(1)));
     resolved.range = Some(range);
     let mut buckets = timeline.buckets.clamp(1, MOST_BUCKETS) as usize;
-    let by_task = timeline.task_lanes || timeline.query.source == ProfileSource::Waits;
+    let by_task = timeline.task_lanes || timeline.query.source == Source::Waits;
     let of = if by_task {
         Lanes::Tasks
     } else {

@@ -1,29 +1,83 @@
-//! Rebuilds chronological `TraceEvent` streams from capture syscall and note tables.
-//!
-//! Interleaves `capture.syscall_notes` into `capture.syscalls` using each
-//! note's `calls` index so `FdTable` and `ProcessTree` replay events in order.
+//! Rebuilds chronological `TraceEvent` streams and call-site attributions from
+//! capture syscall, note, and stat tables.
 
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
+use microscope_primitives::rust_std::{standard_library, standard_library_function};
+
+use super::keys::{address_name, module_basename};
 use crate::capture::Capture;
 use crate::capture::records::{
-    self, AccountKind, CallOutcome, NONE, NoteKind, UNSEEN, note_flags as flags,
+    self, AccountKind, CallOutcome, FrameKind, NONE, NoteKind, Truncation, UNSEEN,
+    note_flags as flags,
 };
-use crate::syscalls::stats::{Folded, SyscallStats};
+use crate::syscalls::stats::{Folded, SyscallStats, bytes_moved};
 use crate::syscalls::{
     Abi, Device, Errno, EventFlags, Loss, Losses, Outcome, Pid, ProcessEnd, SyscallEvent,
     SyscallId, Tid, TraceEvent,
 };
 
-use super::RecordedEvent;
+const C_LIBRARY: [&str; 5] = [
+    "libc.so",
+    "libpthread.so",
+    "ld-linux",
+    "ld-musl",
+    "libc.musl",
+];
 
-pub(super) struct RecordedSyscalls {
-    pub(super) events: Vec<RecordedEvent>,
-    pub(super) counted: Folded,
-    pub(super) lost: Losses,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedEvent {
+    pub event: TraceEvent,
+    pub stack: Option<u32>,
 }
 
-pub(in crate::view) fn syscalls_lost(capture: &Capture) -> Losses {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordedSyscalls {
+    pub events: Vec<RecordedEvent>,
+    pub counted: Folded,
+    pub lost: Losses,
+}
+
+impl RecordedSyscalls {
+    #[must_use]
+    pub fn stats(&self) -> Folded {
+        let mut folded = self.counted.clone();
+        for event in &self.events {
+            if let TraceEvent::Call(call) = &event.event
+                && !call.flags.kept()
+            {
+                folded.add(call);
+            }
+        }
+        folded
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyscallPlace<'a> {
+    pub function: &'a str,
+    pub file: &'a str,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyscallFrame {
+    pub function: String,
+    pub place: Option<(String, u32)>,
+    pub interpreted: bool,
+}
+
+#[must_use]
+pub const fn has_syscalls(capture: &Capture) -> bool {
+    !capture.syscalls.is_empty()
+        || !capture.syscall_notes.is_empty()
+        || !capture.syscall_stats.is_empty()
+}
+
+#[must_use]
+pub fn syscalls_lost(capture: &Capture) -> Losses {
     let account = |kind: AccountKind| capture.account(kind as u32);
     Losses {
         dropped: account(AccountKind::SyscallsLost),
@@ -34,7 +88,8 @@ pub(in crate::view) fn syscalls_lost(capture: &Capture) -> Losses {
     }
 }
 
-pub(in crate::view) fn syscall_count(capture: &Capture) -> u64 {
+#[must_use]
+pub fn syscall_count(capture: &Capture) -> u64 {
     let kept = EventFlags::KEPT_FAILED.0 | EventFlags::KEPT_SLOW.0;
     capture
         .syscalls
@@ -48,7 +103,8 @@ pub(in crate::view) fn syscall_count(capture: &Capture) -> u64 {
             .sum::<u64>()
 }
 
-pub(in crate::view) fn syscall_name(capture: &Capture, row: u32) -> String {
+#[must_use]
+pub fn syscall_name(capture: &Capture, row: u32) -> String {
     capture.syscalls.get(row as usize).map_or_else(
         || "?".to_owned(),
         |call| {
@@ -76,7 +132,8 @@ const fn end(status: i64) -> ProcessEnd {
     }
 }
 
-pub(super) fn extract_syscalls(capture: &Capture) -> RecordedSyscalls {
+#[must_use]
+pub fn extract_syscalls(capture: &Capture) -> RecordedSyscalls {
     let ids = |thread: u32| {
         capture
             .threads
@@ -284,4 +341,172 @@ fn decode_note<'a>(
         event,
         stack: (note.stack.get() != NONE).then_some(note.stack.get()),
     }
+}
+
+fn function_name(capture: &Capture, function: u32) -> &str {
+    capture
+        .functions
+        .get(function as usize)
+        .map_or("", |row| capture.string(row.name.get()))
+}
+
+#[must_use]
+pub fn stack_names(capture: &Capture, stack: u32) -> (Vec<String>, Option<String>) {
+    let mut functions = Vec::new();
+    let mut truncated = None;
+    for frame in capture.stack_frames(stack) {
+        let record = capture.frame(frame);
+        if record.kind == FrameKind::Truncated as u8 {
+            let reason = Truncation::from_number(record.address.get())
+                .map_or("unknown", Truncation::describe);
+            truncated = Some(reason.to_owned());
+            continue;
+        }
+
+        let lines = capture.frame_lines(frame);
+        if lines.is_empty() {
+            functions.push(address_name(capture, frame));
+        }
+        for line in lines {
+            functions.push(function_name(capture, line.function.get()).to_owned());
+        }
+    }
+    (functions, truncated)
+}
+
+#[must_use]
+pub fn syscall_frames(capture: &Capture, row: u32) -> Vec<SyscallFrame> {
+    let mut frames = Vec::new();
+    for frame in capture.stack_frames(row) {
+        let record = capture.frame(frame);
+        if record.kind == FrameKind::Truncated as u8 {
+            continue;
+        }
+
+        let interpreted = record.kind == FrameKind::Interpreted as u8;
+        let lines = capture.frame_lines(frame);
+        if lines.is_empty() {
+            frames.push(SyscallFrame {
+                function: address_name(capture, frame),
+                place: None,
+                interpreted,
+            });
+        }
+
+        for line in lines {
+            let file = line.file.get();
+            frames.push(SyscallFrame {
+                function: function_name(capture, line.function.get()).to_owned(),
+                place: (file != NONE).then(|| (capture.string(file).to_owned(), line.number.get())),
+                interpreted,
+            });
+        }
+    }
+    frames
+}
+
+#[must_use]
+pub fn syscall_place(capture: &Capture, row: u32) -> Option<SyscallPlace<'_>> {
+    let interpreted = |frame: &u32| {
+        capture
+            .frames
+            .get(*frame as usize)
+            .is_some_and(|frame| frame.kind == FrameKind::Interpreted as u8)
+    };
+    let place = |frame: u32| {
+        let line = capture.frame_lines(frame).iter().find(|line| {
+            line.file.get() != NONE && !standard_library(Path::new(capture.string(line.file.get())))
+        })?;
+        Some(SyscallPlace {
+            function: function_name(capture, line.function.get()),
+            file: capture.string(line.file.get()),
+            line: line.number.get(),
+        })
+    };
+
+    capture
+        .stack_frames(row)
+        .filter(interpreted)
+        .find_map(place)
+        .or_else(|| capture.stack_frames(row).find_map(place))
+}
+
+fn caller_of_c_library(capture: &Capture, row: u32) -> Option<String> {
+    let names: Vec<String> = capture
+        .stack_frames(row)
+        .filter(|&frame| {
+            let record = capture.frame(frame);
+            let module = record.module.get();
+            record.kind != FrameKind::Truncated as u8
+                && (module == NONE || {
+                    let path = capture.string(capture.module(module).path.get());
+                    let name = module_basename(path);
+                    !C_LIBRARY.iter().any(|prefix| name.starts_with(prefix))
+                })
+        })
+        .flat_map(|frame| {
+            let lines = capture.frame_lines(frame);
+            if lines.is_empty() {
+                return vec![address_name(capture, frame)];
+            }
+            lines
+                .iter()
+                .map(|line| function_name(capture, line.function.get()).to_owned())
+                .collect()
+        })
+        .collect();
+
+    let own = |name: &&String| !standard_library_function(name);
+    names.iter().find(own).or_else(|| names.first()).cloned()
+}
+
+#[must_use]
+pub fn syscall_site(capture: &Capture, row: u32) -> Option<String> {
+    let Some(place) = syscall_place(capture, row) else {
+        return caller_of_c_library(capture, row);
+    };
+    let file = module_basename(place.file);
+    Some(format!("{} · {file}:{}", place.function, place.line))
+}
+
+#[must_use]
+pub fn syscall_site_name(capture: &Capture, row: u32) -> String {
+    syscall_site(capture, row).unwrap_or_else(|| {
+        stack_names(capture, row)
+            .0
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "?".to_owned())
+    })
+}
+
+#[must_use]
+pub fn syscall_sites(
+    capture: &Capture,
+    syscalls: &RecordedSyscalls,
+) -> BTreeMap<String, SyscallStats> {
+    let mut names: HashMap<u32, String> = HashMap::new();
+    let mut sites: BTreeMap<String, SyscallStats> = BTreeMap::new();
+
+    for event in &syscalls.events {
+        let TraceEvent::Call(call) = &event.event else {
+            continue;
+        };
+
+        let site = event.stack.map_or_else(
+            || "no stack".to_owned(),
+            |row| {
+                names
+                    .entry(row)
+                    .or_insert_with(|| syscall_site_name(capture, row))
+                    .clone()
+            },
+        );
+        sites
+            .entry(site)
+            .or_default()
+            .add(call.outcome, call.duration(), bytes_moved(call));
+    }
+
+    sites
 }

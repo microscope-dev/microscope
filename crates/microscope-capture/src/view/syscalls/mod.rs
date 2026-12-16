@@ -1,10 +1,11 @@
-mod extract;
 mod queries;
-mod sites;
 
 use std::collections::{BTreeMap, HashMap};
 
 use crate::analysis::Keys;
+use crate::analysis::recorded_syscalls::{
+    self, RecordedEvent, extract_syscalls, syscall_site_name,
+};
 use crate::capture::Capture;
 use crate::syscalls::fds::FdTable;
 use crate::syscalls::filter::{self, Filter};
@@ -20,8 +21,8 @@ use super::protocol::{
     SyscallToken,
 };
 
-pub(super) use extract::{syscall_count, syscall_name, syscalls_lost};
 pub(super) use queries::{call, detail, files, heatmap, log, network, processes, summary};
+pub(super) use recorded_syscalls::{syscall_count, syscall_name, syscalls_lost};
 
 const AT_FDCWD: i64 = -100;
 const MOST_BUCKETS: u32 = 4096;
@@ -40,11 +41,6 @@ const CLASSES: [Class; 8] = [
     Class::Clock,
 ];
 
-pub(super) struct RecordedEvent {
-    pub(super) event: TraceEvent,
-    pub(super) stack: Option<u32>,
-}
-
 pub(super) struct Trace {
     pub(super) events: Vec<RecordedEvent>,
     pub(super) counted: Folded,
@@ -59,7 +55,7 @@ pub(super) struct Trace {
 impl Trace {
     pub(super) fn of(capture: &Capture) -> Self {
         let _span = crate::span!("web syscall trace");
-        let recorded = extract::extract_syscalls(capture);
+        let recorded = extract_syscalls(capture);
         let (start, end) = capture.span();
         let mut processes = ProcessTree::default();
         let mut calls = 0;
@@ -122,7 +118,7 @@ pub(super) fn in_flight(capture: &Capture, live: bool) -> SyscallInFlight {
         .setting(BLOCKED_AT)
         .and_then(|at| at.parse().ok())
         .unwrap_or_else(|| capture.span().1.cast_unsigned());
-    let calls = extract::extract_syscalls(capture)
+    let calls = extract_syscalls(capture)
         .events
         .iter()
         .filter_map(|event| match &event.event {
@@ -184,7 +180,7 @@ impl Selection {
             unranged.range = None;
             unranged.during = None;
             unranged.syscall_leaves = false;
-            let keys = Keys::new(capture, super::profile::granularity(link.granularity));
+            let keys = Keys::new(capture, link.granularity);
             let resolved = super::profile::resolve(capture, &keys, &unranged)?;
             Some(keys.syscalls(&resolved))
         } else {
@@ -347,7 +343,7 @@ pub(super) fn site<'a>(
 ) -> &'a String {
     sites_map
         .entry(row)
-        .or_insert_with(|| sites::syscall_site_name(capture, row))
+        .or_insert_with(|| syscall_site_name(capture, row))
 }
 
 pub(super) fn named_path(call: &SyscallEvent, fds: &FdTable) -> Option<String> {

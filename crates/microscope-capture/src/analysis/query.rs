@@ -7,13 +7,15 @@
 use std::collections::BTreeMap;
 
 use foldhash::HashMap;
+use serde::Deserialize;
 
 use super::{Keys, index};
 use crate::CodeRole;
 use crate::capture::Capture;
 use crate::capture::records::{NONE, UNSEEN};
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Source {
     #[default]
     Samples,
@@ -161,7 +163,8 @@ impl Inside {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Look {
     #[default]
     Native,

@@ -8,6 +8,8 @@ use std::borrow::Cow;
 
 use foldhash::HashMap;
 
+use serde::Deserialize;
+
 use super::{CallTree, Costs, Query, index};
 use crate::CodeRole;
 use crate::capture::Capture;
@@ -15,11 +17,13 @@ use crate::capture::records::{FrameKind, NONE, Truncation, role_of};
 
 /// `Function` expands full inline chains, whereas `PhysicalFunction` keeps only
 /// the outermost (non-inlined) frame in `frame_lines`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Granularity {
     #[default]
     Function,
 
+    #[serde(rename = "physical")]
     PhysicalFunction,
 
     Line,
@@ -84,7 +88,7 @@ impl LabelSpan {
     clippy::struct_excessive_bools,
     reason = "compact feature flags avoid scanning all frames during query fast-path dispatch"
 )]
-pub(crate) struct KeysIndex {
+pub struct KeysIndex {
     granularity: Granularity,
     canonical: Vec<u32>,
     starts: Vec<u32>,
@@ -251,7 +255,8 @@ impl KeysIndex {
         clippy::too_many_lines,
         reason = "builds all key tables, role flags, tasks, and label spans in one pass"
     )]
-    pub(crate) fn new(capture: &Capture, granularity: Granularity) -> Self {
+    #[must_use]
+    pub fn new(capture: &Capture, granularity: Granularity) -> Self {
         let _span = crate::span!("analysis keys");
         let est_keys = capture.functions.len().max(capture.frames.len() / 2);
         let mut kinds = Vec::with_capacity(est_keys);
@@ -393,7 +398,7 @@ impl<'a> Keys<'a> {
     }
 
     #[must_use]
-    pub(crate) fn from_index(capture: &'a Capture, index: &'a KeysIndex) -> Self {
+    pub fn from_index(capture: &'a Capture, index: &'a KeysIndex) -> Self {
         let labels = if index.label_spans.is_empty() {
             Vec::new()
         } else {
@@ -1109,21 +1114,31 @@ impl<'a> Keys<'a> {
     }
 
     fn address_name(&self, frame: u32) -> String {
-        let record = self.capture.frame(frame);
-        let address = record.address.get();
-        self.module_name(record.module.get()).map_or_else(
-            || format!("{address:#x}"),
-            |module| format!("{module}+{address:#x}"),
-        )
+        address_name(self.capture, frame)
     }
 
     fn module_name(&self, module: u32) -> Option<&'a str> {
         let capture = self.capture;
-        (module != NONE).then(|| {
-            let path = capture.string(capture.module(module).path.get());
-            path.rsplit('/').next().unwrap_or(path)
-        })
+        (module != NONE).then(|| module_basename(capture.string(capture.module(module).path.get())))
     }
+}
+
+#[must_use]
+pub fn module_basename(path: &str) -> &str {
+    path.rsplit('/').find(|s| !s.is_empty()).unwrap_or(path)
+}
+
+#[must_use]
+pub fn address_name(capture: &Capture, frame: u32) -> String {
+    let record = capture.frame(frame);
+    let address = record.address.get();
+    let module = record.module.get();
+    if module == NONE {
+        return format!("{address:#x}");
+    }
+    let path = capture.string(capture.module(module).path.get());
+    let name = module_basename(path);
+    format!("{name}+{address:#x}")
 }
 
 struct Found {

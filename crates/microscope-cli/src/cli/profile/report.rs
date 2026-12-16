@@ -2,34 +2,29 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use super::symbol_norm::{
-    PairedMatch, grouped_display_name, pair_normalized_diffs, paired_display_name,
+use anyhow::{Context as _, Result, ensure};
+pub use microscope_engine::profiler::Metric;
+use microscope_engine::profiler::symbol_norm::{
+    PairedDiffCost, PairedMatch, grouped_display_name, pair_normalized_diffs, paired_display_name,
 };
-use anyhow::{Context as _, Result, bail, ensure};
 use microscope_engine::profiler::{
     CallTree, CodeBlock, Cost, Costs, DiffTree, Disassembly, Granularity, InstructionCost, Keys,
-    Look, NO_KEY, Profile, Query, Side, Source, Transform, diff_costs, diff_trees,
+    Look, MetricScale as CoreMetricScale, NO_KEY, Profile, Query, Side, Source, Transform,
+    diff_costs, diff_trees,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Metric {
-    Time,
-    Cycles,
-    Instructions,
-}
-
 #[derive(Debug, Clone)]
-pub struct MetricScale<'a> {
-    pub unit: Cow<'a, str>,
-    pub numerator: u128,
-    pub denominator: u128,
+pub struct MetricScale<'a>(CoreMetricScale<'a>);
+
+impl<'a> std::ops::Deref for MetricScale<'a> {
+    type Target = CoreMetricScale<'a>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl<'a> MetricScale<'a> {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "resolves time, cycles, and instructions metrics across native and PMU-scaled profiles"
-    )]
     pub fn resolve_for_event(
         profile: &'a Profile,
         source: Source,
@@ -47,140 +42,24 @@ impl<'a> MetricScale<'a> {
         } else {
             Cow::Borrowed(unit(profile, source))
         };
-        let Some(metric) = requested else {
-            return Ok(Self {
-                unit: native,
-                numerator: 1,
-                denominator: 1,
-            });
-        };
-        if source == Source::Waits {
-            ensure!(
-                metric == Metric::Time,
-                "--metric {} cannot be used with --waits",
-                match metric {
-                    Metric::Time => "time",
-                    Metric::Cycles => "cycles",
-                    Metric::Instructions => "instructions",
-                }
-            );
-            return Ok(Self {
-                unit: Cow::Borrowed("nanoseconds"),
-                numerator: 1,
-                denominator: 1,
-            });
-        }
         let denominator =
             event.map_or_else(|| profile.total_weight(), |ev| profile.event_totals(ev).1);
-        match metric {
-            Metric::Time => {
-                if native == "nanoseconds" {
-                    Ok(Self {
-                        unit: Cow::Borrowed("nanoseconds"),
-                        numerator: 1,
-                        denominator: 1,
-                    })
-                } else {
-                    bail!(
-                        "--metric time requires a time-weighted profile (this profile was recorded in {native})"
-                    );
-                }
-            }
-            Metric::Cycles => {
-                if native == "cycles" {
-                    return Ok(Self {
-                        unit: Cow::Borrowed("cycles"),
-                        numerator: 1,
-                        denominator: 1,
-                    });
-                }
-                ensure!(
-                    native == "nanoseconds",
-                    "--metric cycles requires a cycles or cpu-clock profile (this profile was recorded in {native})"
-                );
-                let pmu = profile
-                    .setting("pmu cycles")
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .filter(|&c| c > 0)
-                    .context(
-                        "--metric cycles requires hardware cycle counters (no recorded PMU cycles in profile)",
-                    )?;
-                Ok(Self {
-                    unit: Cow::Borrowed("cycles"),
-                    numerator: u128::from(pmu),
-                    denominator: u128::from(denominator),
-                })
-            }
-            Metric::Instructions => {
-                if native == "instructions" {
-                    return Ok(Self {
-                        unit: Cow::Borrowed("instructions"),
-                        numerator: 1,
-                        denominator: 1,
-                    });
-                }
-                ensure!(
-                    native == "nanoseconds",
-                    "--metric instructions requires an instructions or cpu-clock profile (this profile was recorded in {native})"
-                );
-                let pmu = profile
-                    .setting("pmu instructions")
-                    .and_then(|v| v.parse::<u64>().ok())
-                    .filter(|&c| c > 0)
-                    .context(
-                        "--metric instructions requires hardware instruction counters (no recorded PMU instructions in profile)",
-                    )?;
-                Ok(Self {
-                    unit: Cow::Borrowed("instructions"),
-                    numerator: u128::from(pmu),
-                    denominator: u128::from(denominator),
-                })
-            }
-        }
-    }
-
-    #[must_use]
-    pub const fn is_identity(&self) -> bool {
-        self.numerator == self.denominator
-    }
-
-    #[must_use]
-    pub fn scale(&self, value: u64) -> u64 {
-        if self.is_identity() {
-            return value;
-        }
-        if value == 0 || self.denominator == 0 {
-            return 0;
-        }
-        let scaled = (u128::from(value)
-            .saturating_mul(self.numerator)
-            .saturating_add(self.denominator / 2))
-            / self.denominator;
-        u64::try_from(scaled).unwrap_or(u64::MAX)
-    }
-
-    pub fn scale_costs(&self, costs: &mut Costs) {
-        if self.is_identity() {
-            return;
-        }
-        costs.weight = self.scale(costs.weight);
-        for row in &mut costs.rows {
-            row.own = self.scale(row.own);
-            row.total = self.scale(row.total);
-        }
-    }
-
-    pub fn scale_tree(&self, tree: &mut CallTree) {
-        if self.is_identity() {
-            return;
-        }
-        tree.weight = self.scale(tree.weight);
-        for own in &mut tree.own {
-            *own = self.scale(*own);
-        }
-        for total in &mut tree.total {
-            *total = self.scale(*total);
-        }
+        let pmu_cycles = profile
+            .setting("pmu cycles")
+            .and_then(|v| v.parse::<u64>().ok());
+        let pmu_instructions = profile
+            .setting("pmu instructions")
+            .and_then(|v| v.parse::<u64>().ok());
+        CoreMetricScale::resolve(
+            native,
+            source,
+            requested,
+            denominator,
+            pmu_cycles,
+            pmu_instructions,
+        )
+        .map(Self)
+        .map_err(anyhow::Error::msg)
     }
 
     #[allow(
@@ -1160,11 +1039,7 @@ const fn on_side<'a, 'b>(current: &'a Keys<'b>, base: &'a Keys<'b>, side: Side) 
     }
 }
 
-fn display_diff_row(
-    keys: &Keys<'_>,
-    base_keys: &Keys<'_>,
-    row: &super::symbol_norm::PairedDiffCost,
-) -> String {
+fn display_diff_row(keys: &Keys<'_>, base_keys: &Keys<'_>, row: &PairedDiffCost) -> String {
     match &row.matched {
         PairedMatch::Exact => on_side(keys, base_keys, row.cost.side).exact_name(row.cost.key),
         PairedMatch::Renamed { base_key } => {

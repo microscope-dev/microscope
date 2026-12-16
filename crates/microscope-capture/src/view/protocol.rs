@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 
+use crate::analysis::{Granularity, Look, Source};
 use crate::syscalls::Losses;
+
+const fn default_look() -> Look {
+    Look::Code
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -11,7 +16,7 @@ pub struct ProfileRef {
     pub revision: u32,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileQuery {
     #[serde(default)]
@@ -23,7 +28,7 @@ pub struct ProfileQuery {
     #[serde(default)]
     pub threads: Option<Vec<u32>>,
     #[serde(default)]
-    pub source: ProfileSource,
+    pub source: Source,
     #[serde(default)]
     pub tasks: Option<Vec<Option<u32>>>,
     #[serde(default)]
@@ -36,10 +41,10 @@ pub struct ProfileQuery {
     pub transforms: Vec<ProfileTransform>,
     #[serde(default)]
     pub invert: bool,
+    #[serde(default = "default_look")]
+    pub look: Look,
     #[serde(default)]
-    pub look: ProfileLook,
-    #[serde(default)]
-    pub granularity: ProfileGranularity,
+    pub granularity: Granularity,
     #[serde(default)]
     pub zones: Option<ProfileZoneScope>,
     #[serde(default)]
@@ -48,6 +53,30 @@ pub struct ProfileQuery {
     pub during: Option<ProfileDuring>,
     #[serde(default)]
     pub syscall_leaves: bool,
+}
+
+impl Default for ProfileQuery {
+    fn default() -> Self {
+        Self {
+            profile: String::new(),
+            revision: 0,
+            range: None,
+            threads: None,
+            source: Source::default(),
+            tasks: None,
+            by_task: false,
+            labels: Vec::new(),
+            by_label: None,
+            transforms: Vec::new(),
+            invert: false,
+            look: default_look(),
+            granularity: Granularity::default(),
+            zones: None,
+            base: None,
+            during: None,
+            syscall_leaves: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,14 +112,6 @@ pub struct ProfileBaseWeight {
     pub samples: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ProfileSource {
-    #[default]
-    Samples,
-    Waits,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProfileTransform {
     pub op: TransformOp,
@@ -105,25 +126,6 @@ pub enum TransformOp {
     Merge,
     Drop,
     CollapseCycles,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ProfileLook {
-    #[default]
-    Code,
-    Tasks,
-    Native,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ProfileGranularity {
-    #[default]
-    Function,
-    Physical,
-    Line,
-    Address,
 }
 
 #[derive(Debug, Clone, Deserialize)]

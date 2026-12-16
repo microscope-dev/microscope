@@ -27,6 +27,7 @@ pub(crate) use interpreted::{Sampled, positions, read_record};
 pub(crate) use tasks::{InterpretedWait, LiveStop};
 mod zones;
 
+pub use crate::analysis::{Metric, MetricScale, symbol_norm};
 pub use crate::backend::perf::{CpuList, PreciseLevel, SamplingPrecision};
 pub use crate::capture::records::GapReason;
 
@@ -1511,17 +1512,7 @@ impl Profile {
     }
 
     fn address_name(&self, frame: u32) -> String {
-        let record = self.capture.frame(frame);
-        let module = record.module.get();
-        if module == NONE {
-            return format!("{:#x}", record.address.get());
-        }
-
-        let path = self.capture.string(self.capture.module(module).path.get());
-        let name = Path::new(path)
-            .file_name()
-            .map_or_else(|| path.into(), |name| name.to_string_lossy());
-        format!("{name}+{:#x}", record.address.get())
+        crate::analysis::address_name(&self.capture, frame)
     }
 
     fn check_bias(&self, program: &Path, expected: crate::LoadBias) -> Result<(), RecordError> {

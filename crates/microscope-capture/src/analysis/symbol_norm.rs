@@ -9,7 +9,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use microscope_engine::profiler::{DiffCost, Keys, Side};
+use super::{DiffCost, Keys, Side};
 
 const MAX_LINE_PROXIMITY: u32 = 50;
 

@@ -110,7 +110,7 @@ impl CaptureView {
         &self,
         query: &protocol::ProfileQuery,
     ) -> Result<crate::analysis::Query, ViewError> {
-        let keys = self.keys(profile::granularity(query.granularity));
+        let keys = self.keys(query.granularity);
         profile::resolve_view(self, &keys, query)
     }
 

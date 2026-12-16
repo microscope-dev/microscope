@@ -1,18 +1,25 @@
 pub mod diff;
+pub mod inspect;
 pub mod kernel;
 pub mod keys;
+pub mod metric;
 pub mod query;
+pub mod recorded_syscalls;
+pub mod symbol_norm;
 #[cfg(test)]
 mod tests;
 pub mod zones;
 
 pub use diff::{DiffCost, DiffTree, Side, diff_costs, diff_trees};
+pub use inspect::{InspectedCommand, InspectedModule, InspectedProcess, Inspection};
 pub use kernel::{KernelLane, kernel_active_threads, kernel_lanes};
-pub use keys::{Granularity, KeyKind, Keys};
+pub use keys::{Granularity, KeyKind, Keys, KeysIndex, address_name, module_basename};
+pub use metric::{Metric, MetricScale};
 pub use query::{
     CallTree, Cost, Costs, Lanes, Look, OffCpuLane, Query, Source, Transform, ZoneScope, aggregate,
     density, density_lanes, functions, off_cpu, off_cpu_lanes, syscalls,
 };
+pub use recorded_syscalls::{RecordedEvent, RecordedSyscalls, SyscallFrame, SyscallPlace};
 
 pub use zones::{
     ChosenZones, PlotBin, PlotSeries, ZoneAt, ZoneBlock, ZoneStats, plot_series, sites_named,

@@ -16,6 +16,7 @@
 
 pub mod catalog;
 pub mod model;
+pub mod rust_std;
 pub mod spans;
 pub mod strings;
 

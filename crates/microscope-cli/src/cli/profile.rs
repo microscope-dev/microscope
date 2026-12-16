@@ -20,7 +20,6 @@ use microscope_engine::profiler::{
 mod calls;
 pub(super) mod json;
 pub(super) mod report;
-pub(super) mod symbol_norm;
 
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 pub enum PresetArg {

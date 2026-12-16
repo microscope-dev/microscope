@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::analysis::recorded_syscalls as sites;
 use crate::capture::Capture;
 use crate::syscalls::fds::{FdTable, Kind as FdKind};
 use crate::syscalls::filter;
@@ -17,7 +18,7 @@ use super::super::protocol::{
 use super::super::{SourceLines, ViewError};
 use super::{
     CLASSES, Grouping, MOST_BUCKETS, MOST_LINES, SITE_MARGIN, Seen, Selection, Trace, calls,
-    counts, end_text, is_connect, known, named_path, row, site, sites, tokens, walk,
+    counts, end_text, is_connect, known, named_path, row, site, tokens, walk,
 };
 
 pub(in crate::view) fn summary(

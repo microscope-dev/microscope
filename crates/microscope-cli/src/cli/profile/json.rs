@@ -3,15 +3,15 @@
 use std::io::Write;
 
 use anyhow::Result;
+use microscope_engine::profiler::symbol_norm::{
+    PairedDiffCost, PairedMatch, grouped_display_name, pair_normalized_diffs,
+};
 use microscope_engine::profiler::{
-    Costs, Keys, Profile, Query, Side, Source, diff_costs, pmu_keys,
+    Costs, Keys, Metric, Profile, Query, Side, Source, diff_costs, pmu_keys,
 };
 use serde::Serialize;
 
-use super::report::{Metric, MetricScale, effective_clock_ghz};
-use super::symbol_norm::{
-    PairedDiffCost, PairedMatch, grouped_display_name, pair_normalized_diffs,
-};
+use super::report::{MetricScale, effective_clock_ghz};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
