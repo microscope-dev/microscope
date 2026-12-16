@@ -1,3 +1,5 @@
+#![allow(clippy::expect_used, clippy::panic)]
+
 use proptest::prelude::*;
 
 macro_rules! edges {
