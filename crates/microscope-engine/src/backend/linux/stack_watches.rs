@@ -236,7 +236,7 @@ pub(super) fn sync_stack_movers<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> R
             .into_iter()
             .filter(|runtime| watched.iter().any(|task| task.runtime == runtime.id))
             .filter_map(|runtime| {
-                let entry = runtime.model.stack_mover()?;
+                let entry = runtime.model.stack_switching()?.stack_mover()?;
                 Some((runtime.module.virtual_address(entry).ok()?, runtime.id))
             })
             .collect::<BTreeMap<_, _>>();
@@ -314,7 +314,13 @@ pub(super) fn note_stack_move<P: LinuxTraceOps>(
             &ctrl.process_view(inferior),
             &runtime,
             pid,
-            |stop| runtime.model.moving_task(stop, &registers.register_file()),
+            |stop| {
+                runtime
+                    .model
+                    .stack_switching()
+                    .ok_or_else(|| std::sync::Arc::<str>::from("the runtime moves no task"))?
+                    .moving_task(stop, &registers.register_file())
+            },
         );
         let task = match task {
             Ok(number) => TaskId {

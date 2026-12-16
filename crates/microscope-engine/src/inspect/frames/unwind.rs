@@ -970,15 +970,21 @@ pub fn caller_provider<'a, P: InspectionOps>(
             .into_iter()
             .flatten()
             .chain(runtimes.iter().flat_map(|runtime| {
-                runtime.model.frame_pointer_code().into_iter().map(|range| {
-                    crate::inspect::runtimes::ProcessCode {
+                runtime
+                    .model
+                    .jit_code()
+                    .map_or_else(
+                        Vec::new,
+                        crate::runtime_model::JitCodeRuntime::frame_pointer_code,
+                    )
+                    .into_iter()
+                    .map(|range| crate::inspect::runtimes::ProcessCode {
                         process: crate::AddressRange {
                             start: VirtualAddress::new(0),
                             end: VirtualAddress::new(0),
                         },
                         image: Some((runtime.module.image, range)),
-                    }
-                })
+                    })
             }))
             .collect(),
     }

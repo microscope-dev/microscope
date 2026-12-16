@@ -150,7 +150,10 @@ pub(in crate::backend::linux) fn task_entries<P: LinuxTraceOps>(
         &runtime,
         reader,
         |stop| {
-            runtime.model.task_entries(
+            let Some(futures) = runtime.model.async_futures() else {
+                return Ok(None);
+            };
+            futures.task_entries(
                 stop,
                 crate::inspect::runtimes::task_ref(&ctrl.process_view(inferior), task),
             )
@@ -199,13 +202,17 @@ fn task_code_reached<P: LinuxTraceOps>(
     });
     let entered = !returned
         && with_task_runtime(ctrl, pid, task, |runtime, stop| {
-            Ok(runtime.takes_up(stop, &entries, address, &registers.register_file()))
+            Ok(runtime
+                .async_futures()
+                .is_some_and(|f| f.takes_up(stop, &entries, address, &registers.register_file())))
         }) == Ok(true);
 
     let ends = returned || entered && entries.frees.contains(&address);
     if ends {
         let end = with_task_runtime(ctrl, pid, task, |runtime, stop| {
-            runtime.task_end(stop, &entries)
+            runtime
+                .async_futures()
+                .map_or(Ok(None), |f| f.task_end(stop, &entries))
         });
         let reason = match end {
             Ok(Some(end)) => {
@@ -388,7 +395,9 @@ fn future_dropped<P: LinuxTraceOps>(
     let Some(dropper) = dropper else {
         let ended = entries.and_then(|(task, entries)| {
             let end = with_task_runtime(ctrl, pid, task, |runtime, stop| {
-                runtime.task_end(stop, &entries)
+                runtime
+                    .async_futures()
+                    .map_or(Ok(None), |f| f.task_end(stop, &entries))
             });
             Some((task, end.ok()??))
         });

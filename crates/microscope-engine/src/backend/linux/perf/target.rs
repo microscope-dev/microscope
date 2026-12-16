@@ -1252,7 +1252,8 @@ pub fn stored_code_of(
     let stop = crate::process_atlas::LiveProcessMemory::memory(pid, loaded.load_bias);
     keepers
         .iter()
-        .flat_map(|model| model.process_code(&stop))
+        .filter_map(|model| model.jit_code())
+        .flat_map(|jit| jit.process_code(&stop))
         .filter(|range| mapped.start <= range.start.get() && range.end.get() <= mapped.end)
         .map(|range| {
             (

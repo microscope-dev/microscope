@@ -9,7 +9,7 @@ use super::super::threads::ThreadState;
 use super::super::values::Types;
 use super::values::with_values;
 use super::{FRAME_SIZE, Process, layout};
-use crate::runtime_model::TaskState;
+use microscope_core::TaskState;
 use microscope_core::{InspectionLimits, ThreadId, VirtualAddress};
 use microscope_debuginfo::image::python::{Constant, Field, PythonLayout};
 
@@ -506,7 +506,7 @@ fn a_task_reported_as_running_twice_has_no_guessed_owner() {
 
 #[test]
 fn current_task_and_context_use_proven_identity_and_refuse_missing_proof() {
-    use crate::runtime_model::{RuntimeModel as _, TaskContext, TaskRef, ThreadActivity};
+    use crate::runtime_model::{TaskContext, TaskRef, TaskRuntime as _, ThreadActivity};
     let (mut process, types, ty) = world(TASK_SIZE);
     process.layout.set_field(Field::ThreadSize, STATE_SIZE);
     let name = process.str_object(types.str, "worker");
@@ -560,7 +560,7 @@ fn current_task_and_context_use_proven_identity_and_refuse_missing_proof() {
 
 #[test]
 fn a_tasks_context_is_its_own_node_and_the_running_tasks() {
-    use crate::runtime_model::{RuntimeModel as _, TaskContext, TaskRef};
+    use crate::runtime_model::{TaskContext, TaskRef, TaskRuntime as _};
     let (mut process, types, ty) = world(TASK_SIZE);
     process.layout.set_field(Field::ThreadSize, STATE_SIZE);
     let code = process.code("leaf", 1, &[(1, 0)]);
@@ -792,7 +792,7 @@ fn a_task_two_lists_lead_to_or_one_freed_is_listed_once_or_not_at_all() {
 }
 
 fn paged(laid: &Laid, limit: usize) -> (Vec<u64>, Vec<String>) {
-    use crate::runtime_model::RuntimeModel as _;
+    use crate::runtime_model::TaskRuntime as _;
     let model = model(&laid.process, &laid.types, laid.runtime);
     let (mut numbers, mut gaps) = (Vec::new(), Vec::new());
     let mut start = Some(0);
@@ -810,7 +810,7 @@ fn paged(laid: &Laid, limit: usize) -> (Vec<u64>, Vec<String>) {
 }
 
 fn context(laid: &Laid, task: u64) -> Result<Option<crate::runtime_model::TaskContext>, Arc<str>> {
-    use crate::runtime_model::RuntimeModel as _;
+    use crate::runtime_model::TaskRuntime as _;
     model(&laid.process, &laid.types, laid.runtime).task_context(
         &laid.process.memory,
         crate::runtime_model::TaskRef {

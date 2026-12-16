@@ -777,7 +777,12 @@ pub(super) fn observe<P: InspectionOps>(
         return Ok((bytes, None));
     };
 
-    let object = match bound.model.interpreted_watched(word) {
+    let object = match bound
+        .model
+        .interpreted_runtime()
+        .ok_or_else(|| Arc::<str>::from("the runtime interprets no frames"))
+        .and_then(|interp| interp.interpreted_watched(word))
+    {
         Ok(object) => object,
         Err(reason) => return Ok((bytes, Some(reason))),
     };
@@ -791,7 +796,16 @@ pub(super) fn observe<P: InspectionOps>(
                 &ctrl.process_view(inferior),
                 &bound,
                 inferior.memory_thread(),
-                |stop| bound.model.interpreted_value(stop, object, &mut budget),
+                |stop| {
+                    bound.model.interpreted_runtime().map_or_else(
+                        || {
+                            crate::runtime_model::InterpretedSlot::Unreadable(
+                                "the runtime interprets no objects".into(),
+                            )
+                        },
+                        |interp| interp.interpreted_value(stop, object, &mut budget),
+                    )
+                },
             );
 
             match slot {
@@ -980,6 +994,8 @@ pub fn interpreted_watch_live<P: InspectionOps>(
         |stop| {
             bound
                 .model
+                .interpreted_runtime()
+                .ok_or_else(|| Arc::<str>::from("the runtime interprets no frames"))?
                 .interpreted_frame_runs(stop, thread, frame, code, record.watchpoint.address)
         },
     ) {

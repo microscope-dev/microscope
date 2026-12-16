@@ -122,7 +122,10 @@ pub(in crate::backend::linux) fn arm_inspector<P: LinuxTraceOps>(
             .into_iter()
             .find(|bound| bound.id == runtime)
             .and_then(|bound| {
-                let entry = bound.model.inspector_message_received()?;
+                let entry = bound
+                    .model
+                    .native_inspector()?
+                    .inspector_message_received()?;
                 bound.module.virtual_address(entry).ok()
             });
     let inferior = ctrl

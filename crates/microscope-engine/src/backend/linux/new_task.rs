@@ -72,7 +72,10 @@ pub(super) fn task_starters<P: LinuxTraceOps>(
     for runtime in
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
     {
-        for starter in runtime.model.task_starters() {
+        let Some(tasks) = runtime.model.task_runtime() else {
+            continue;
+        };
+        for starter in tasks.task_starters() {
             if let Ok(address) = runtime.module.virtual_address(starter.entry) {
                 starters.insert(
                     address,
@@ -219,9 +222,9 @@ fn started_task<P: LinuxTraceOps>(
                 &bound,
                 pid,
                 |stop| {
-                    bound
-                        .model
-                        .started_task(stop, starter.entry, &registers.register_file())
+                    bound.model.task_runtime().map_or(Ok(None), |tasks| {
+                        tasks.started_task(stop, starter.entry, &registers.register_file())
+                    })
                 },
             )
         })

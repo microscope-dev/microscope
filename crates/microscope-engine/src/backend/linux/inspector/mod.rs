@@ -387,7 +387,9 @@ pub(super) fn sync_inspector_hooks<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
             .into_iter()
             .filter_map(|bound| {
-                let entry = bound.module.virtual_address(bound.model.inspector_hook()?);
+                let entry = bound
+                    .module
+                    .virtual_address(bound.model.native_inspector()?.inspector_hook()?);
                 Some((entry.ok()?, bound.id))
             })
             .collect::<BTreeMap<_, _>>();
@@ -481,7 +483,11 @@ pub(super) fn open_inspectors<P: LinuxTraceOps>(ctrl: &mut Controller<P>) {
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior));
     for bound in runtimes {
         let runtime = bound.id;
-        if bound.model.inspector_hook().is_none()
+        if bound
+            .model
+            .native_inspector()
+            .and_then(crate::runtime_model::NativeInspectorRuntime::inspector_hook)
+            .is_none()
             || ctrl.session.inferior().is_some_and(|inferior| {
                 inferior
                     .runtimes
@@ -501,7 +507,12 @@ pub(super) fn open_inspectors<P: LinuxTraceOps>(ctrl: &mut Controller<P>) {
             &ctrl.process_view(inferior),
             &bound,
             pid,
-            |stop| bound.model.inspector_endpoint(stop),
+            |stop| {
+                bound
+                    .model
+                    .native_inspector()
+                    .map_or(Ok(None), |inspector| inspector.inspector_endpoint(stop))
+            },
         );
         let existing = match existing {
             Ok(existing) => existing,
@@ -541,7 +552,8 @@ fn activate_inspector<P: LinuxTraceOps>(
     let mut interrupted = None;
     let opened = bound
         .model
-        .inspector_signal_handler()
+        .native_inspector()
+        .and_then(crate::runtime_model::NativeInspectorRuntime::inspector_signal_handler)
         .and_then(|address| bound.module.virtual_address(address).ok())
         .ok_or_else(|| {
             Arc::<str>::from("Node's native SIGUSR1 handler cannot be proven from this image")
@@ -626,11 +638,13 @@ pub(super) fn note_inspector_hook<P: LinuxTraceOps>(
         &bound,
         pid,
         |stop| {
-            bound.model.inspector_target(
-                stop,
-                caller,
-                VirtualAddress::new(registers.arguments()[1]),
-            )
+            bound
+                .model
+                .native_inspector()
+                .ok_or_else(|| {
+                    Arc::<str>::from("the runtime cannot prove its inspector target caller")
+                })?
+                .inspector_target(stop, caller, VirtualAddress::new(registers.arguments()[1]))
         },
     )
     .map_err(Error::RuntimeAgent)?;

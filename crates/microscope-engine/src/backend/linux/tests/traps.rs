@@ -427,134 +427,130 @@ impl ScriptedRuntime {
 
 impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
     fn agent(&self) -> Option<&dyn crate::runtime_model::RuntimeAgent> {
-        self.agent.as_deref()
+        self.agent.is_some().then_some(self)
     }
 
-    fn tasks(
+    fn interpreted_runtime(&self) -> Option<&dyn crate::runtime_model::InterpretedRuntime> {
+        Some(self)
+    }
+
+    fn native_inspector(&self) -> Option<&dyn crate::runtime_model::NativeInspectorRuntime> {
+        self.inspector_hook.is_some().then_some(self)
+    }
+}
+
+impl crate::runtime_model::RuntimeAgent for ScriptedRuntime {
+    fn library(&self) -> Vec<u8> {
+        self.agent.as_deref().expect("scripted agent").library()
+    }
+
+    fn control_symbol(&self) -> &'static str {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .control_symbol()
+    }
+
+    fn entries(&self) -> &[ImageAddress] {
+        self.agent.as_deref().expect("scripted agent").entries()
+    }
+
+    fn eligible_thread(
         &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _start: u64,
-        _limit: usize,
-        _program_only: bool,
-    ) -> crate::runtime_model::Partial<crate::runtime_model::TaskPage> {
-        crate::runtime_model::Partial {
-            value: crate::runtime_model::TaskPage {
-                tasks: Vec::new(),
-                next: None,
-            },
-            gaps: Vec::new(),
-        }
+        stop: &dyn crate::runtime_model::RuntimeStop,
+        preferred: Option<crate::ThreadId>,
+        arming: &crate::runtime_model::Arming<'_>,
+    ) -> std::result::Result<crate::ThreadId, crate::runtime_model::AgentFailure> {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .eligible_thread(stop, preferred, arming)
     }
 
-    fn thread_activity(
+    fn script(
         &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _thread: crate::ThreadId,
-    ) -> crate::runtime_model::ThreadActivity {
-        crate::runtime_model::ThreadActivity::Idle
+        stop: &dyn crate::runtime_model::RuntimeStop,
+        library: &str,
+        generation: u64,
+        process: crate::runtime_model::TargetProcessId,
+        arming: &crate::runtime_model::Arming<'_>,
+    ) -> std::result::Result<String, Arc<str>> {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .script(stop, library, generation, process, arming)
     }
 
-    fn task_context(
+    fn inject(
         &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _task: crate::runtime_model::TaskRef,
-    ) -> std::result::Result<Option<crate::runtime_model::TaskContext>, Arc<str>> {
-        Ok(None)
+        stop: &dyn crate::runtime_model::RuntimeStop,
+        script: &str,
+        thread: crate::ThreadId,
+        arming: &crate::runtime_model::Arming<'_>,
+    ) -> std::result::Result<
+        crate::runtime_model::PreparedAgentRequest,
+        crate::runtime_model::AgentFailure,
+    > {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .inject(stop, script, thread, arming)
     }
 
-    fn thread_stacks(
+    fn command(
         &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _thread: crate::ThreadId,
-    ) -> std::result::Result<Vec<(std::ops::Range<u64>, crate::StackSegment)>, Arc<str>> {
-        Ok(Vec::new())
+        stop: &dyn crate::runtime_model::RuntimeStop,
+        control: VirtualAddress,
+        previous: u64,
+        generation: u64,
+        arming: &crate::runtime_model::Arming<'_>,
+    ) -> std::result::Result<Vec<crate::runtime_model::RuntimeWrite>, Arc<str>> {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .command(stop, control, previous, generation, arming)
     }
 
-    fn cross(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _thread: crate::ThreadId,
-        _frame: &RegisterFile,
-        _after_call: bool,
-    ) -> std::result::Result<crate::runtime_model::Crossing, Arc<str>> {
-        Ok(crate::runtime_model::Crossing::Stay)
+    fn process_scope_required(&self) -> bool {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .process_scope_required()
     }
 
-    fn signals(&self) -> crate::runtime_model::RuntimeSignals {
-        crate::runtime_model::RuntimeSignals::default()
+    fn assignments_refused(&self) -> Option<&'static str> {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .assignments_refused()
     }
 
-    fn hooks(&self) -> &[crate::runtime_model::RuntimeHook] {
-        &[]
-    }
-
-    fn exception(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _hook: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> std::result::Result<crate::runtime_model::RuntimeException, Arc<str>> {
-        Err("the script has no exceptions".into())
-    }
-
-    fn dynamic_value(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _representation: &str,
-        _value: crate::runtime_model::StoredValue<'_>,
-    ) -> Option<std::result::Result<crate::runtime_model::DynamicValue, Arc<str>>> {
-        None
-    }
-
-    fn stack_mover(&self) -> Option<ImageAddress> {
-        None
-    }
-
-    fn moving_task(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _registers: &RegisterFile,
-    ) -> std::result::Result<u64, Arc<str>> {
-        Err("the script moves no stacks".into())
-    }
-
-    fn task_stack(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _task: crate::runtime_model::TaskRef,
-    ) -> std::result::Result<Option<std::ops::Range<u64>>, Arc<str>> {
-        Ok(None)
-    }
-
-    fn call_out(
-        &self,
-        _entry: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Option<std::result::Result<VirtualAddress, Arc<str>>> {
-        None
-    }
-
-    fn task_starters(&self) -> Vec<crate::runtime_model::TaskStarter> {
-        Vec::new()
-    }
-
-    fn started_task(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _starter: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> std::result::Result<Option<crate::runtime_model::StartedTask>, Arc<str>> {
-        Err("the script starts no tasks".into())
-    }
-
-    fn task_noun(&self) -> &'static str {
-        "task"
+    fn wanted(&self, arming: &crate::runtime_model::Arming<'_>) -> bool {
+        self.agent
+            .as_deref()
+            .expect("scripted agent")
+            .wanted(arming)
     }
 
     fn internal_hooks(&self) -> &[crate::runtime_model::HookPlace] {
         &self.internal
     }
 
+    fn hook_event(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _hook: crate::runtime_model::HookPlace,
+        _registers: &RegisterFile,
+    ) -> std::result::Result<crate::runtime_model::HookEvent, Arc<str>> {
+        self.events
+            .lock()
+            .expect("the script")
+            .pop_front()
+            .unwrap_or_else(|| Err("the script reports no more hits".into()))
+    }
+}
+
+impl crate::runtime_model::NativeInspectorRuntime for ScriptedRuntime {
     fn inspector_hook(&self) -> Option<ImageAddress> {
         self.inspector_hook
     }
@@ -600,18 +596,11 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
     ) -> std::result::Result<bool, Arc<str>> {
         Ok(true)
     }
+}
 
-    fn hook_event(
-        &self,
-        _stop: &dyn crate::runtime_model::RuntimeStop,
-        _hook: crate::runtime_model::HookPlace,
-        _registers: &RegisterFile,
-    ) -> std::result::Result<crate::runtime_model::HookEvent, Arc<str>> {
-        self.events
-            .lock()
-            .expect("the script")
-            .pop_front()
-            .unwrap_or_else(|| Err("the script reports no more hits".into()))
+impl crate::runtime_model::InterpretedRuntime for ScriptedRuntime {
+    fn interpreted_language(&self) -> crate::SourceLanguage {
+        crate::SourceLanguage::Python
     }
 
     fn resolve_breakpoint(
@@ -635,6 +624,184 @@ impl crate::runtime_model::RuntimeModel for ScriptedRuntime {
                 line: u32::try_from(line.get()).expect("a small line"),
             }])
         })
+    }
+
+    fn interpreted_locals(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _frame: crate::runtime_model::InterpretedFrameRef,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<Vec<crate::runtime_model::InterpretedLocal>, Arc<str>> {
+        Err("the script interprets no frames".into())
+    }
+
+    fn interpreted_children(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _target: (crate::runtime_model::InterpretedHandle, &[u64]),
+        _range: std::ops::Range<u64>,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<Vec<crate::runtime_model::InterpretedChild>, Arc<str>> {
+        Err("the script interprets no objects".into())
+    }
+
+    fn interpreted_name(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _frame: crate::runtime_model::InterpretedFrameRef,
+        _name: &str,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<
+        Option<crate::runtime_model::InterpretedName>,
+        crate::runtime_model::InterpretedFailure,
+    > {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn interpreted_variable(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _frame: crate::runtime_model::InterpretedFrameRef,
+        _slot: u32,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<
+        crate::runtime_model::InterpretedHandle,
+        crate::runtime_model::InterpretedFailure,
+    > {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn interpreted_watch(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _frame: crate::runtime_model::InterpretedFrameRef,
+        _slot: u32,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<
+        crate::runtime_model::InterpretedWatch,
+        crate::runtime_model::InterpretedFailure,
+    > {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn interpreted_frame_runs(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _thread: crate::ThreadId,
+        _frame: VirtualAddress,
+        _code: VirtualAddress,
+        _watched: VirtualAddress,
+    ) -> std::result::Result<bool, Arc<str>> {
+        Err("the script interprets no frames".into())
+    }
+
+    fn interpreted_watched(
+        &self,
+        _bits: u64,
+    ) -> std::result::Result<Option<crate::runtime_model::InterpretedHandle>, Arc<str>> {
+        Err("the script interprets no frames".into())
+    }
+
+    fn interpreted_step(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _object: crate::runtime_model::InterpretedHandle,
+        _taken: crate::runtime_model::InterpretedStep<'_>,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<
+        crate::runtime_model::InterpretedHandle,
+        crate::runtime_model::InterpretedFailure,
+    > {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn interpreted_operand(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _object: crate::runtime_model::InterpretedHandle,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<
+        crate::runtime_model::InterpretedOperand,
+        crate::runtime_model::InterpretedFailure,
+    > {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn interpreted_length(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _object: crate::runtime_model::InterpretedHandle,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<u64, crate::runtime_model::InterpretedFailure> {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn object_types(&self) -> Option<crate::runtime_model::ObjectTypes> {
+        None
+    }
+
+    fn interpreted_address(
+        &self,
+        _handle: crate::runtime_model::InterpretedHandle,
+    ) -> Option<VirtualAddress> {
+        None
+    }
+
+    fn interpreted_handle(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _address: VirtualAddress,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<
+        crate::runtime_model::InterpretedHandle,
+        crate::runtime_model::InterpretedFailure,
+    > {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn interpreted_lineage(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _class: crate::runtime_model::InterpretedHandle,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> std::result::Result<
+        Vec<microscope_core::TypeIdentity>,
+        crate::runtime_model::InterpretedFailure,
+    > {
+        Err(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the script interprets no code".into(),
+        ))
+    }
+
+    fn interpreted_value(
+        &self,
+        _stop: &dyn crate::runtime_model::RuntimeStop,
+        _object: crate::runtime_model::InterpretedHandle,
+        _budget: &mut crate::inspection::InspectionBudget,
+    ) -> crate::runtime_model::InterpretedSlot {
+        crate::runtime_model::InterpretedSlot::Unreadable("the script interprets no objects".into())
     }
 }
 

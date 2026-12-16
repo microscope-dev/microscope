@@ -347,7 +347,10 @@ pub fn runtime_process_code<'a, P: InspectionOps>(
         .iter()
         .map(|runtime| {
             let ranges = with_runtime_stop(view, process, runtime, reader, |stop| {
-                runtime.model.process_code(stop)
+                runtime
+                    .model
+                    .jit_code()
+                    .map_or_else(Vec::new, |jit| jit.process_code(stop))
             });
             ranges
                 .into_iter()
@@ -518,7 +521,10 @@ fn find_task_sets<'a, P: InspectionOps>(
         };
 
         if expanded.trace.termination != UnwindTermination::Complete
-            && runtimes.iter().any(|runtime| runtime.model.has_task_sets())
+            && runtimes
+                .iter()
+                .filter_map(|r| r.model.async_futures())
+                .any(runtime_model::AsyncFutureRuntime::has_task_sets)
         {
             gaps.push(
                 format!(
@@ -544,8 +550,11 @@ fn find_task_sets<'a, P: InspectionOps>(
             view, process, &root, &stack, &modules, &expanded,
         );
         let may_run = |ty: &crate::TypeReference| {
-            runtimes.iter().any(|runtime| {
-                runtime.module.image == ty.image && runtime.model.may_run_task_set(*ty)
+            runtimes.iter().any(|r| {
+                r.module.image == ty.image
+                    && r.model
+                        .async_futures()
+                        .is_some_and(|f| f.may_run_task_set(*ty))
             })
         };
         if driven.is_empty()
@@ -557,27 +566,50 @@ fn find_task_sets<'a, P: InspectionOps>(
         }
 
         for (module, future) in &driven {
-            for runtime in runtimes
-                .iter()
-                .filter(|runtime| runtime.module.image == module.loaded.image)
-            {
-                let held = with_runtime_stop(view, process, runtime, reader, |stop| {
-                    runtime.model.held_task_sets(stop, future)
-                });
-                for reason in &held.gaps {
-                    unread_set(&mut gaps, reason);
-                }
-
-                for set in held.value {
-                    if !sets.contains(&set) {
-                        sets.push(set);
-                    }
-                }
-            }
+            collect_held_sets(
+                view,
+                process,
+                reader,
+                &runtimes,
+                module.loaded.image,
+                future,
+                &mut sets,
+                |reason| unread_set(&mut gaps, reason),
+            );
         }
     }
 
     (sets, gaps)
+}
+
+#[expect(clippy::too_many_arguments)]
+fn collect_held_sets<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    reader: Pid,
+    runtimes: &[BoundRuntime],
+    image: crate::ModuleImageId,
+    future: &runtime_model::DrivenFuture,
+    sets: &mut Vec<u64>,
+    mut on_gap: impl FnMut(&str),
+) {
+    for (runtime, futures) in runtimes
+        .iter()
+        .filter(|r| r.module.image == image)
+        .filter_map(|r| Some((r, r.model.async_futures()?)))
+    {
+        let held = with_runtime_stop(view, process, runtime, reader, |stop| {
+            futures.held_task_sets(stop, future)
+        });
+        for reason in &held.gaps {
+            on_gap(reason);
+        }
+        for set in held.value {
+            if !sets.contains(&set) {
+                sets.push(set);
+            }
+        }
+    }
 }
 
 pub fn task_ref(process: &ProcessView<'_>, task: TaskId) -> TaskRef {
@@ -619,11 +651,16 @@ pub fn tasks<P: InspectionOps>(
     let usage = Cell::new(InspectionUsage::default());
 
     while let Some(runtime) = runtimes.get(cursor.runtime) {
+        let Some(task_rt) = runtime.model.task_runtime() else {
+            cursor = TaskCursor {
+                runtime: cursor.runtime + 1,
+                position: 0,
+            };
+            continue;
+        };
         let page =
             with_counted_runtime_stop(view, process, runtime, reader, Some(&usage), |stop| {
-                runtime
-                    .model
-                    .tasks(stop, cursor.position, limit - tasks.len(), program_only)
+                task_rt.tasks(stop, cursor.position, limit - tasks.len(), program_only)
             });
         gaps.extend(page.gaps);
         if let Some(stop) = process.stop {
@@ -696,7 +733,10 @@ fn task_snapshot<'a, P: InspectionOps>(
     let code = |code: CodeAddress| task_location(view, process, code);
     TaskSnapshot {
         id: id(task.number),
-        noun: runtime.model.task_noun(),
+        noun: runtime
+            .model
+            .task_runtime()
+            .map_or("task", runtime_model::TaskRuntime::task_noun),
         state: task.state.clone(),
         detail: task.detail.clone(),
         thread: task.thread,
@@ -850,8 +890,11 @@ pub fn current_task<'a, P: InspectionOps>(
         );
 
     for runtime in &runtimes {
+        let Some(task_rt) = runtime.model.task_runtime() else {
+            continue;
+        };
         let current = with_runtime_stop(view, process, runtime, pid, |stop| {
-            runtime.model.current_task(stop, debug_thread_id(pid))
+            task_rt.current_task(stop, debug_thread_id(pid))
         });
         match current {
             Ok(Some(number)) => {
@@ -903,9 +946,12 @@ fn read_thread_labels<'a, P: InspectionOps>(
         .iter()
         .filter(|runtime| !copies.contains(&runtime.module.id))
     {
+        let Some(jit) = runtime.model.jit_code() else {
+            continue;
+        };
         for &pid in &stopped {
             let holding = with_runtime_stop(view, process, runtime, pid, |stop| {
-                runtime.model.thread_holding(stop, debug_thread_id(pid))
+                jit.thread_holding(stop, debug_thread_id(pid))
             });
             let holding = match holding {
                 None => None,
@@ -974,8 +1020,11 @@ fn read_thread_activity<'a, P: InspectionOps>(
         );
 
     for runtime in &runtimes {
+        let Some(task_rt) = runtime.model.task_runtime() else {
+            continue;
+        };
         let activity = with_runtime_stop(view, process, runtime, pid, |stop| {
-            runtime.model.thread_activity(stop, debug_thread_id(pid))
+            task_rt.thread_activity(stop, debug_thread_id(pid))
         });
         match activity {
             runtime_model::ThreadActivity::Task { number, stack } => {
@@ -1014,8 +1063,9 @@ pub fn task_stack<'a, P: InspectionOps>(
     let runtime = crate::inspect::runtimes::runtimes(view, process)
         .into_iter()
         .find(|runtime| runtime.id == task.runtime)?;
+    let switching = runtime.model.stack_switching()?;
     let stacks = with_runtime_stop(view, process, &runtime, pid, |stop| {
-        runtime.model.thread_stacks(stop, debug_thread_id(pid))
+        switching.thread_stacks(stop, debug_thread_id(pid))
     });
 
     stacks
@@ -1039,7 +1089,12 @@ pub fn task_stack_bounds<'a, P: InspectionOps>(
         .find(|runtime| runtime.id == task.runtime)
         .ok_or("the task's runtime is no longer loaded")?;
     with_runtime_stop(view, process, &runtime, process.memory_thread(), |stop| {
-        runtime.model.task_stack(stop, task_ref(process, task))
+        runtime
+            .model
+            .stack_switching()
+            .map_or(Ok(None), |switching| {
+                switching.task_stack(stop, task_ref(process, task))
+            })
     })
 }
 
@@ -1092,7 +1147,9 @@ pub fn task_root<'a, P: InspectionOps>(
 
     task_sets(view, process);
     let found = with_runtime_stop(view, process, &runtime, reader, |stop| {
-        runtime.model.task_context(stop, task_ref(process, task))
+        runtime.model.task_runtime().map_or(Ok(None), |tasks| {
+            tasks.task_context(stop, task_ref(process, task))
+        })
     });
     let origin = match found {
         Ok(Some(TaskContext::OnThread(thread))) => RootOrigin::Thread(debug_pid(thread)?),

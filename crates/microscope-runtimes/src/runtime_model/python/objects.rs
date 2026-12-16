@@ -17,6 +17,7 @@ const MAX_C_STRING: u64 = 256;
 
 const HEAD: usize = 64;
 
+#[cfg(test)]
 pub(super) const BLOCK: usize = StopMemory::BLOCK;
 
 pub(super) type Problem = Arc<str>;
@@ -67,59 +68,20 @@ impl<'a> Reader<'a> {
     }
 
     fn read_some(&self, address: VirtualAddress, bytes: &mut [u8]) -> Result<bool, Problem> {
-        let length = bytes.len() as u64;
-        if let Some(blocks) = self.blocks
-            && length <= BLOCK as u64
-            && address.get().checked_add(length).is_some()
-        {
-            let mut done = 0;
-
-            while let Some(rest) = bytes.get_mut(done..)
-                && !rest.is_empty()
-            {
-                match self.copy_block(blocks, address.get() + done as u64, rest)? {
-                    Some(copied) => {
-                        debug_assert!(
-                            copied > 0,
-                            "the block cache copied nothing at virtual {:#x}",
-                            address.get() + done as u64,
-                        );
-                        debug_assert!(
-                            copied <= rest.len(),
-                            "the block cache copied {copied} bytes into {} at virtual {address:#x}",
-                            rest.len(),
-                        );
-                        done += copied;
-                    }
-                    None => break,
-                }
-            }
-
-            if done == bytes.len() {
-                return Ok(true);
-            }
-        }
-
-        if let Some(charge) = self.charge {
-            charge.charge(bytes.len())?;
-        }
-
-        Ok(self.stop.read(address, bytes))
-    }
-
-    fn copy_block(
-        &self,
-        blocks: &StopMemory,
-        at: u64,
-        into: &mut [u8],
-    ) -> Result<Option<usize>, Problem> {
-        blocks.copy(at, into, |start, bytes| {
+        let charge_fn = |len: usize| {
             if let Some(charge) = self.charge {
-                charge.charge(bytes.len())?;
+                charge.charge(len)?;
             }
-
-            Ok(self.stop.read(start, bytes))
-        })
+            Ok(())
+        };
+        let reader = crate::runtime_model::StopReader::with_charge(
+            self.stop,
+            self.blocks,
+            self.charge
+                .is_some()
+                .then_some(&charge_fn as &dyn Fn(usize) -> Result<(), Problem>),
+        );
+        reader.read_some(address, bytes)
     }
 
     pub(super) fn c_string(&self, address: VirtualAddress) -> Result<Arc<str>, Problem> {

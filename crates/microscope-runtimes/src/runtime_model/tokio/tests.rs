@@ -6,7 +6,7 @@ use proptest::prelude::*;
 use super::layout::{Context, Flavor, Guarded, Queues, Runtime};
 use super::{CANCELLED, COMPLETE, NOTIFIED, POLL, RUNNING, TokioRuntime};
 use crate::runtime_model::{
-    ImageSymbol, Member, RuntimeImage, RuntimeModel, RuntimeStop, RuntimeTask, TaskRef,
+    ImageSymbol, Member, RuntimeImage, RuntimeStop, RuntimeTask, TaskRef, TaskRuntime as _,
     ThreadActivity,
 };
 
@@ -145,59 +145,7 @@ impl RuntimeImage for Image {
     }
 }
 
-#[derive(Default)]
-struct Memory {
-    bytes: BTreeMap<u64, u8>,
-    threads: BTreeMap<ThreadId, u64>,
-}
-
-impl Memory {
-    fn write(&mut self, address: u64, value: u64, size: usize) {
-        for (index, byte) in (0..).zip(&value.to_le_bytes()[..size]) {
-            let at = address
-                .checked_add(index)
-                .expect("within the address space");
-            self.bytes.insert(at, *byte);
-        }
-    }
-
-    fn word(&mut self, address: u64, value: u64) {
-        self.write(address, value, 8);
-    }
-}
-
-impl RuntimeStop for Memory {
-    fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-        for (index, byte) in (0..).zip(bytes.iter_mut()) {
-            let Some(read) = address
-                .get()
-                .checked_add(index)
-                .and_then(|at| self.bytes.get(&at))
-            else {
-                return false;
-            };
-            *byte = *read;
-        }
-
-        true
-    }
-
-    fn thread_pointer(&self, thread: ThreadId) -> Option<u64> {
-        self.threads.get(&thread).copied()
-    }
-
-    fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-        None
-    }
-
-    fn load_bias(&self) -> microscope_core::LoadBias {
-        microscope_core::LoadBias::default()
-    }
-
-    fn threads(&self) -> Vec<ThreadId> {
-        self.threads.keys().copied().collect()
-    }
-}
+type Memory = crate::runtime_model::MemoryStop;
 
 #[derive(Debug, Clone)]
 struct Written {

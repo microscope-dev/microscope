@@ -114,52 +114,11 @@ pub(super) fn job(thread: ThreadId) -> RuntimeTask {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::super::objects::Reader;
-    use crate::runtime_model::RuntimeStop;
-    use microscope_core::{ImageAddress, LoadBias, ThreadId, VirtualAddress};
+    use microscope_core::ImageAddress;
     use microscope_debuginfo::image::v8::{UvPool, V8Version};
 
-    #[derive(Default)]
-    struct Memory(HashMap<u64, u8>);
-
-    impl Memory {
-        fn bytes(&mut self, address: u64, bytes: &[u8]) {
-            for (at, byte) in (0..).zip(bytes) {
-                self.0.insert(address + at, *byte);
-            }
-        }
-    }
-
-    impl RuntimeStop for Memory {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            for (at, byte) in (0..).zip(bytes.iter_mut()) {
-                let Some(read) = address.get().checked_add(at).and_then(|at| self.0.get(&at))
-                else {
-                    return false;
-                };
-                *byte = *read;
-            }
-            true
-        }
-
-        fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-            None
-        }
-
-        fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-
-        fn load_bias(&self) -> LoadBias {
-            LoadBias::default()
-        }
-
-        fn threads(&self) -> Vec<ThreadId> {
-            Vec::new()
-        }
-    }
+    type Memory = crate::runtime_model::MemoryStop;
 
     #[test]
     fn a_thread_array_near_the_top_of_the_address_space_is_unreadable() {

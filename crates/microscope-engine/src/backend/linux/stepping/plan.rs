@@ -840,7 +840,7 @@ pub(in crate::backend::linux) fn call_out<P: LinuxTraceOps>(
             .into_iter()
             .find_map(|runtime| {
                 let entry = runtime.module.image_address(rip).ok()?;
-                runtime.model.call_out(entry, &file)
+                runtime.model.stack_switching()?.call_out(entry, &file)
             })?;
     match target {
         Ok(target) if ctrl.ptrace.executable(pid, target).unwrap_or(false) => Some(target),

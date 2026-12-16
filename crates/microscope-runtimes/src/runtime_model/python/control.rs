@@ -459,6 +459,103 @@ impl RuntimeAgent for PythonRuntime {
             || arming.assignment.is_some()
             || exceptions::bits(arming.exceptions) != 0
     }
+
+    fn internal_hooks(&self) -> &[crate::runtime_model::HookPlace] {
+        &[crate::runtime_model::HookPlace::Companion(hook::SYMBOL)]
+    }
+
+    fn hook_event(
+        &self,
+        stop: &dyn RuntimeStop,
+        hook: crate::runtime_model::HookPlace,
+        registers: &microscope_debuginfo::unwind::RegisterFile,
+    ) -> Result<crate::runtime_model::HookEvent, Arc<str>> {
+        if matches!(hook, crate::runtime_model::HookPlace::Own(address) if self.entries.contains(&address))
+        {
+            return Ok(crate::runtime_model::HookEvent::AgentEntry);
+        }
+        if hook != crate::runtime_model::HookPlace::Companion(hook::SYMBOL) {
+            return Err("not Python's agent hook".into());
+        }
+        let [first, second, third, ..] = microscope_debuginfo::unwind::ARGUMENTS;
+        let argument = |register| {
+            registers.get(register).ok_or_else(|| -> Arc<str> {
+                format!("Python agent hook argument register {register} is unavailable").into()
+            })
+        };
+        let report = agent::decode(argument(first)?, argument(second)?, argument(third)?)?;
+
+        Ok(match report {
+            agent::Report::Armed { generation } => {
+                crate::runtime_model::HookEvent::Armed { generation }
+            }
+            agent::Report::Failed {
+                generation,
+                failure,
+            } => crate::runtime_model::HookEvent::AgentFailed {
+                generation,
+                description: format!(
+                    "Python agent generation {generation}: {}",
+                    failure.description()
+                )
+                .into(),
+            },
+            agent::Report::Breakpoint { number } => crate::runtime_model::HookEvent::Breakpoint {
+                numbers: vec![number - 1],
+            },
+            agent::Report::Breakpoints { count, address } => {
+                let mut bytes = vec![0; count * 8];
+                if !stop.read(VirtualAddress::new(address), &mut bytes) {
+                    return Err(format!(
+                        "the Python agent's {count} breakpoint hits at {address:#x} are unreadable"
+                    )
+                    .into());
+                }
+                let numbers = bytes
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|word| u64::from_le_bytes(*word).checked_sub(1))
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| {
+                        Arc::<str>::from("the Python agent reported breakpoint hit zero")
+                    })?;
+
+                crate::runtime_model::HookEvent::Breakpoint { numbers }
+            }
+            agent::Report::StepEnded { number } => {
+                crate::runtime_model::HookEvent::StepEnded { number: number - 1 }
+            }
+            agent::Report::StepLost { number, reason } => {
+                crate::runtime_model::HookEvent::StepIncomplete {
+                    number: number - 1,
+                    description: reason.description().into(),
+                }
+            }
+            agent::Report::StepCalls { number, callable } => self
+                .reading()?
+                .native_callee(stop, VirtualAddress::new(callable))?
+                .map_or(crate::runtime_model::HookEvent::Continue, |target| {
+                    crate::runtime_model::HookEvent::StepCalls {
+                        number: number - 1,
+                        target,
+                    }
+                }),
+            agent::Report::Assigned { number, failure } => {
+                crate::runtime_model::HookEvent::Assigned {
+                    number: number - 1,
+                    failure: failure.map(|failure| failure.description().into()),
+                }
+            }
+            agent::Report::Exception { bit, address } => {
+                crate::runtime_model::HookEvent::Exception {
+                    filter: exceptions::filter(bit)
+                        .ok_or_else(|| Arc::<str>::from("invalid Python agent exception report"))?,
+                    report: exceptions::read(stop, address)?,
+                }
+            }
+        })
+    }
 }
 
 pub(super) fn command(

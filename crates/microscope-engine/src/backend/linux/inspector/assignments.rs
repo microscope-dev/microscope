@@ -544,12 +544,18 @@ pub(in crate::backend::linux) fn javascript_assignment<P: LinuxTraceOps>(
             InterpretedFailure::Unavailable(reason) => reason.to_string().into(),
         }
     };
+    let interp = bound.model.interpreted_runtime().ok_or_else(|| {
+        unavailable(crate::runtime_model::InterpretedFailure::Refused(
+            crate::ExpressionErrorKind::Unsupported,
+            "the runtime interprets no code".into(),
+        ))
+    })?;
     let binding = crate::inspect::runtimes::with_runtime_stop(
         &ctrl.target_view(),
         &ctrl.process_view(inferior),
         &bound,
         pid,
-        |stop| bound.model.assigned_binding(stop, frame, slot, &mut budget),
+        |stop| interp.assigned_binding(stop, frame, slot, &mut budget),
     )
     .map_err(unavailable)?;
 
@@ -561,7 +567,7 @@ pub(in crate::backend::linux) fn javascript_assignment<P: LinuxTraceOps>(
                 &ctrl.process_view(inferior),
                 &bound,
                 pid,
-                |stop| bound.model.interpreted_operand(stop, object, &mut budget),
+                |stop| interp.interpreted_operand(stop, object, &mut budget),
             )
             .map_err(unavailable)?;
             given_operand(&operand, assigned_name)?

@@ -564,7 +564,13 @@ fn task_left_step<P: LinuxTraceOps>(
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
             .into_iter()
             .find(|runtime| runtime.id == task.runtime)
-            .map_or("task", |runtime| runtime.model.task_noun());
+            .and_then(|runtime| {
+                runtime
+                    .model
+                    .task_runtime()
+                    .map(crate::runtime_model::TaskRuntime::task_noun)
+            })
+            .unwrap_or("task");
     Some(format!(
         "{noun} {} stopped running on thread {pid} during the step",
         task.number

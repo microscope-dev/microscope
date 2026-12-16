@@ -118,7 +118,15 @@ pub(super) fn capture_inspector_ownership<P: LinuxTraceOps>(ctrl: &mut Controlle
             &ctrl.process_view(inferior),
             &bound,
             inferior.memory_thread(),
-            |stop| bound.model.inspector_agent(stop),
+            |stop| {
+                bound
+                    .model
+                    .native_inspector()
+                    .ok_or_else(|| {
+                        Arc::<str>::from("the runtime cannot identify its native inspector agent")
+                    })?
+                    .inspector_agent(stop)
+            },
         );
         let Ok(Some((agent, id))) = identity else {
             continue;
@@ -199,8 +207,11 @@ pub(in crate::backend::linux) fn begin_inspector_cleanup<P: LinuxTraceOps>(
         return start_inspector_cleanup(ctrl, Cleanup::starting(runtime, deadline));
     };
     let generation = link.generation;
+    let native = bound.model.native_inspector().ok_or_else(|| {
+        Error::RuntimeAgent("the runtime cannot identify its native inspector agent".into())
+    })?;
     let (dispatch, stop) = if created {
-        let (dispatch, stop) = bound.model.inspector_close_functions().ok_or_else(|| {
+        let (dispatch, stop) = native.inspector_close_functions().ok_or_else(|| {
             Error::RuntimeAgent("Node's native inspector close functions are unavailable".into())
         })?;
         (
@@ -215,7 +226,7 @@ pub(in crate::backend::linux) fn begin_inspector_cleanup<P: LinuxTraceOps>(
         &ctrl.process_view(inferior),
         &bound,
         inferior.memory_thread(),
-        |stop| bound.model.inspector_agent(stop),
+        |stop| native.inspector_agent(stop),
     )
     .map_err(Error::RuntimeAgent)?;
     let (agent, id) = identity
@@ -371,11 +382,17 @@ pub(super) fn note_inspector_cleanup_hook<P: LinuxTraceOps>(
                 &bound,
                 pid,
                 |stop| {
-                    bound.model.inspector_message_matches(
-                        stop,
-                        VirtualAddress::new(registers.arguments()[1]),
-                        &cleanup.message,
-                    )
+                    bound
+                        .model
+                        .native_inspector()
+                        .ok_or_else(|| {
+                            Arc::<str>::from("the runtime cannot read a native inspector message")
+                        })?
+                        .inspector_message_matches(
+                            stop,
+                            VirtualAddress::new(registers.arguments()[1]),
+                            &cleanup.message,
+                        )
                 },
             )
             .map_err(Error::RuntimeAgent)?;
@@ -497,7 +514,15 @@ fn redirect_inspector_cleanup<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> Res
         &ctrl.process_view(inferior),
         &bound,
         pid,
-        |stop| bound.model.inspector_agent(stop),
+        |stop| {
+            bound
+                .model
+                .native_inspector()
+                .ok_or_else(|| {
+                    Arc::<str>::from("the runtime cannot identify its native inspector agent")
+                })?
+                .inspector_agent(stop)
+        },
     )
     .map_err(Error::RuntimeAgent)?;
     if identity != cleanup.identity {
@@ -574,7 +599,17 @@ pub(in crate::backend::linux) fn inspector_cleanup_barrier<P: LinuxTraceOps>(
                 &ctrl.process_view(inferior),
                 &bound,
                 inferior.memory_thread(),
-                |stop| bound.model.inspector_agent(stop),
+                |stop| {
+                    bound
+                        .model
+                        .native_inspector()
+                        .ok_or_else(|| {
+                            Arc::<str>::from(
+                                "the runtime cannot identify its native inspector agent",
+                            )
+                        })?
+                        .inspector_agent(stop)
+                },
             ) {
                 Ok(Some(identity))
                     if cleanup.stop.is_none() && Some(&identity) == cleanup.identity.as_ref() =>

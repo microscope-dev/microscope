@@ -86,7 +86,11 @@ pub(super) fn stack_frame_left<P: InspectionOps>(
     (pid, hit): (Pid, bool),
     frame: VirtualAddress,
 ) -> Result<bool> {
-    let Some(builders) = runtime.model.stack_frame_builders() else {
+    let Some(builders) = runtime
+        .model
+        .jit_code()
+        .and_then(crate::runtime_model::JitCodeRuntime::stack_frame_builders)
+    else {
         return Ok(false);
     };
     let registers = ctrl.ptrace.registers(pid)?;
@@ -140,7 +144,11 @@ pub(super) fn stack_frame_left<P: InspectionOps>(
         unwind_module_for(&modules, instruction).map_or((false, false), |(module, address)| {
             let own_image = module.loaded.image == runtime.module.image;
             (
-                (own_image && runtime.model.owns_code(address))
+                (own_image
+                    && runtime
+                        .model
+                        .jit_code()
+                        .is_some_and(|jit| jit.owns_code(address)))
                     || super::code_copies::generated_code_modules(ctrl).contains(&module.loaded.id),
                 own_image && builders.iter().any(|range| range.contains(address)),
             )
@@ -192,11 +200,15 @@ fn frame_slots<P: LinuxTraceOps>(
                             bound,
                             reader,
                             |stop| {
-                                bound.model.interpreted_place(
-                                    stop,
-                                    frame,
-                                    record.watchpoint.address,
-                                )
+                                bound
+                                    .model
+                                    .jit_code()
+                                    .ok_or_else(|| {
+                                        std::sync::Arc::<str>::from(
+                                            "the runtime moves no interpreted frame's objects",
+                                        )
+                                    })?
+                                    .interpreted_place(stop, frame, record.watchpoint.address)
                             }
                         ),
                         Ok(InterpretedPlace::Scope { .. })
@@ -207,6 +219,36 @@ fn frame_slots<P: LinuxTraceOps>(
     }
     frame_slots
 }
+fn collect_frame_replacers(
+    runtimes: &[BoundRuntime],
+    watchpoints: &BTreeMap<WatchpointId, super::WatchRecord>,
+    frame_slots: &BTreeMap<WatchpointId, bool>,
+    mappings: &[crate::LoadedModule],
+) -> BTreeMap<VirtualAddress, (RuntimeId, u8)> {
+    let mut replacers = BTreeMap::new();
+    for runtime in runtimes.iter().filter(|runtime| {
+        watchpoints.iter().any(|(id, record)| {
+            matches!(record.watchpoint.scope, WatchScope::Interpreted { runtime: watched, .. } if watched == runtime.id)
+                && frame_slots.get(id).copied().unwrap_or(true)
+        })
+    }) {
+        let Some(jit) = runtime.model.jit_code() else {
+            continue;
+        };
+        for replacer in jit.frame_replacers() {
+            for module in mappings
+                .iter()
+                .filter(|module| module.image == runtime.module.image)
+            {
+                if let Ok(address) = module.virtual_address(replacer.entry) {
+                    replacers.insert(address, (runtime.id, replacer.links));
+                }
+            }
+        }
+    }
+    replacers
+}
+
 pub(super) fn sync_interpreted_movers<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let Some(inferior) = ctrl.session.inferior() else {
         return Ok(());
@@ -222,7 +264,7 @@ pub(super) fn sync_interpreted_movers<P: LinuxTraceOps>(ctrl: &mut Controller<P>
     let collectors = runtimes
         .iter()
         .filter_map(|runtime| {
-            let entry = runtime.model.collector()?;
+            let entry = runtime.model.jit_code()?.collector()?;
             Some((runtime.module.virtual_address(entry).ok()?, runtime.id))
         })
         .collect::<BTreeMap<_, _>>();
@@ -230,24 +272,12 @@ pub(super) fn sync_interpreted_movers<P: LinuxTraceOps>(ctrl: &mut Controller<P>
         crate::inspect::runtimes::loaded_images(&ctrl.target_view(), &ctrl.process_view(inferior))
             .map(|(module, _)| module)
             .collect::<Vec<_>>();
-    let mut replacers = BTreeMap::new();
-    for runtime in runtimes.iter().filter(|runtime| {
-        inferior.traps.watch.watchpoints.iter().any(|(id, record)| {
-            matches!(record.watchpoint.scope, WatchScope::Interpreted { runtime: watched, .. } if watched == runtime.id)
-                && frame_slots.get(id).copied().unwrap_or(true)
-        })
-    }) {
-        for replacer in runtime.model.frame_replacers() {
-            for module in mappings
-                .iter()
-                .filter(|module| module.image == runtime.module.image)
-            {
-                if let Ok(address) = module.virtual_address(replacer.entry) {
-                    replacers.insert(address, (runtime.id, replacer.links));
-                }
-            }
-        }
-    }
+    let replacers = collect_frame_replacers(
+        &runtimes,
+        &inferior.traps.watch.watchpoints,
+        &frame_slots,
+        &mappings,
+    );
 
     let inferior = ctrl.session.inferior_mut().ok_or(Error::NotRunning)?;
     inferior.traps.interpreted_moves.frame_slots = frame_slots;
@@ -473,7 +503,17 @@ fn try_follow_interpreted<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> Result<
                 &ctrl.process_view(inferior),
                 &bound,
                 collection.thread,
-                |stop| bound.model.interpreted_placed(stop, frame, place),
+                |stop| {
+                    bound
+                        .model
+                        .jit_code()
+                        .ok_or_else(|| {
+                            std::sync::Arc::<str>::from(
+                                "the runtime moves no interpreted frame's objects",
+                            )
+                        })?
+                        .interpreted_placed(stop, frame, place)
+                },
             );
             let watch = match found {
                 Ok(watch) => watch,
@@ -627,6 +667,12 @@ fn note_replaced_frames<P: LinuxTraceOps>(
                 |stop| {
                     bound
                         .model
+                        .jit_code()
+                        .ok_or_else(|| {
+                            std::sync::Arc::<str>::from(
+                                "the runtime moves no interpreted frame's objects",
+                            )
+                        })?
                         .interpreted_place(stop, frame, record.watchpoint.address)
                 },
             );
@@ -692,6 +738,12 @@ fn note_collection_places<P: LinuxTraceOps>(
                 |stop| {
                     bound
                         .model
+                        .jit_code()
+                        .ok_or_else(|| {
+                            std::sync::Arc::<str>::from(
+                                "the runtime moves no interpreted frame's objects",
+                            )
+                        })?
                         .interpreted_place(stop, frame, record.watchpoint.address)
                 },
             );

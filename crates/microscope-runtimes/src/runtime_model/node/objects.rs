@@ -32,42 +32,9 @@ pub(super) fn address_at(address: u64, bytes: u64) -> Result<u64, Problem> {
 
 impl Reader<'_> {
     pub(super) fn bytes_into(&self, address: u64, bytes: &mut [u8]) -> Result<(), Problem> {
-        let unreadable = || format!("the memory at {address:#x} is unreadable").into();
-        if let Some(blocks) = self.blocks
-            && bytes.len() <= blocks.block()
-            && address.checked_add(bytes.len() as u64).is_some()
-        {
-            let mut done = 0;
-            while let Some(rest) = bytes.get_mut(done..)
-                && !rest.is_empty()
-            {
-                let copied = blocks.copy(address + done as u64, rest, |start, block| {
-                    if let Some(charge) = self.charge {
-                        charge(block.len())?;
-                    }
-                    Ok::<_, Problem>(self.stop.read(start, block))
-                })?;
-                match copied {
-                    Some(copied) if copied > 0 => done += copied,
-                    _ => break,
-                }
-                debug_assert!(
-                    done <= bytes.len(),
-                    "the block cache copied {done} bytes into {} at {address:#x}",
-                    bytes.len(),
-                );
-            }
-            if done == bytes.len() {
-                return Ok(());
-            }
-        }
-        if let Some(charge) = self.charge {
-            charge(bytes.len())?;
-        }
-        self.stop
-            .read(VirtualAddress::new(address), bytes)
-            .then_some(())
-            .ok_or_else(unreadable)
+        let reader =
+            crate::runtime_model::StopReader::with_charge(self.stop, self.blocks, self.charge);
+        reader.read_exact(VirtualAddress::new(address), bytes)
     }
 
     pub(super) fn word(&self, address: u64) -> Result<u64, Problem> {

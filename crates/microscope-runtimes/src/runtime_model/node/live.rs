@@ -538,58 +538,15 @@ fn is_builtin(reader: &Reader<'_>, context: &Context<'_>, address: ImageAddress)
 #[cfg(test)]
 mod tests {
 
-    use std::collections::HashMap;
-
     use super::super::objects::Reader;
     use super::super::positions::Encoding;
     use super::super::scripts::Table;
     use super::super::{DispatchTable, Statics};
     use super::*;
-    use microscope_core::{LoadBias, ThreadId};
+    use microscope_core::ThreadId;
     use microscope_debuginfo::image::v8::{V8Layout, V8Version};
 
-    #[derive(Default, Clone)]
-    struct Memory(HashMap<u64, u8>);
-
-    impl Memory {
-        fn word(&mut self, address: u64, word: u64) {
-            for (at, byte) in (address..).zip(word.to_le_bytes()) {
-                self.0.insert(at, byte);
-            }
-        }
-
-        fn byte(&mut self, address: u64, byte: u8) {
-            self.0.insert(address, byte);
-        }
-    }
-
-    impl RuntimeStop for Memory {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            for (at, byte) in (address.get()..).zip(bytes.iter_mut()) {
-                let Some(read) = self.0.get(&at) else {
-                    return false;
-                };
-                *byte = *read;
-            }
-            true
-        }
-
-        fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-            Some(THREAD_POINTER)
-        }
-
-        fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-
-        fn load_bias(&self) -> LoadBias {
-            LoadBias::default()
-        }
-
-        fn threads(&self) -> Vec<ThreadId> {
-            vec![THREAD]
-        }
-    }
+    type Memory = crate::runtime_model::MemoryStop;
 
     const VERSION: V8Version = V8Version {
         major: 14,
@@ -652,6 +609,7 @@ mod tests {
         let offset = |constant| at(layout, constant).cast_unsigned();
         let top = ISOLATE + offset(Constant::IsolateThreadLocalTopOffset);
         let mut memory = Memory::default();
+        memory.threads.insert(THREAD, THREAD_POINTER);
         memory.word(THREAD_POINTER.wrapping_add_signed(SLOT), ISOLATE);
         memory.word(top + offset(Constant::ThreadLocalTopIsolate), ISOLATE);
         memory.word(top + offset(Constant::ThreadLocalTopCEntryFp), EXIT);

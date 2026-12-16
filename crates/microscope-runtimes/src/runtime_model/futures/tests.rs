@@ -5,14 +5,14 @@ use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
 use super::{AsyncFrame, AsyncFrameKind, AwaitChain, ChainEnd, MAX_DEPTH, walk};
-use crate::runtime_model::{ImageSymbol, Member, RuntimeImage, RuntimeStop};
+use crate::runtime_model::{ImageSymbol, Member, RuntimeImage};
 use crate::test_strategies::hostile_address;
 use microscope_core::{
     Accessibility, ArgumentOrigin, CoroutineInfo, CoroutineKind, CoroutineState,
     CoroutineStateKind, ImageAddress, IntegerValue, LineNumber, ModuleImageId, RecordKind,
     RecordMember, RecordMemberLayout, SourceFileId, SourceLanguage, SourceLocation, StateMember,
-    ThreadId, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeReference, Variant,
-    VariantDiscriminant, VariantSelection, VariantSelector, VariantStorageKind, VirtualAddress,
+    TypeId, TypeIdentity, TypeInfo, TypeKind, TypeReference, Variant, VariantDiscriminant,
+    VariantSelection, VariantSelector, VariantStorageKind, VirtualAddress,
 };
 use microscope_debuginfo::ThreadLocal;
 
@@ -372,53 +372,7 @@ impl RuntimeImage for Types {
     }
 }
 
-#[derive(Default)]
-struct Memory(BTreeMap<u64, u8>);
-
-impl Memory {
-    fn byte(&mut self, address: u64, value: u8) {
-        self.0.insert(address, value);
-    }
-
-    fn word(&mut self, address: u64, value: u64) {
-        for (index, byte) in (0..).zip(value.to_le_bytes()) {
-            self.0.insert(address + index, byte);
-        }
-    }
-}
-
-impl RuntimeStop for Memory {
-    fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-        for (index, byte) in (0..).zip(bytes.iter_mut()) {
-            let Some(read) = address
-                .get()
-                .checked_add(index)
-                .and_then(|at| self.0.get(&at))
-            else {
-                return false;
-            };
-            *byte = *read;
-        }
-
-        true
-    }
-
-    fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-        None
-    }
-
-    fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-        None
-    }
-
-    fn load_bias(&self) -> microscope_core::LoadBias {
-        microscope_core::LoadBias::default()
-    }
-
-    fn threads(&self) -> Vec<ThreadId> {
-        Vec::new()
-    }
-}
+type Memory = crate::runtime_model::MemoryStop;
 
 fn coroutine_frame(
     object: u64,

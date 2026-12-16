@@ -418,7 +418,9 @@ impl Stacks {
         let runtime = self.interpreter(process);
         let mut stack = stack(&frames, end);
         if let Some((model, loaded)) = &runtime
-            && model.owns_generated_code()
+            && model
+                .jit_code()
+                .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
         {
             let pointers: BTreeMap<u32, u64> = thread_pointer
                 .map(|pointer| (thread, pointer))
@@ -434,11 +436,13 @@ impl Stacks {
 
         let modules = self.modules(process);
         if let Some((model, loaded)) = runtime
-            && let Some(read) = model.interpreted(&LiveStop::for_thread(
-                process.get(),
-                thread,
-                loaded.load_bias,
-            ))
+            && let Some(read) = model.interpreted_runtime().and_then(|interp| {
+                interp.interpreted(&LiveStop::for_thread(
+                    process.get(),
+                    thread,
+                    loaded.load_bias,
+                ))
+            })
         {
             let activations = activations(model.as_ref(), &modules, &frames);
             let thread = crate::ThreadId::new(u64::from(thread));
@@ -476,7 +480,12 @@ impl Stacks {
                         .into_iter()
                         .flatten()
                         .find(|model| {
-                            model.owns_generated_code() || model.walked_threads(&stop).is_some()
+                            model.jit_code().is_some_and(
+                                crate::runtime_model::JitCodeRuntime::owns_generated_code,
+                            ) || model
+                                .interpreted_runtime()
+                                .and_then(|interp| interp.walked_threads(&stop))
+                                .is_some()
                         })
                 });
             if let Some(model) = model {
@@ -497,7 +506,9 @@ impl Stacks {
         thread: u32,
         frames: &[SampledFrame],
     ) -> Vec<InterpretedCall> {
-        let stored = model.process_code(stop);
+        let stored = model
+            .jit_code()
+            .map_or_else(Vec::new, |jit| jit.process_code(stop));
         let mut calls = Vec::new();
         for (index, frame) in frames.iter().enumerate() {
             let Some((generated, registers)) = self.owned(process, model, runtime, &stored, frame)
@@ -535,7 +546,8 @@ impl Stacks {
                 entered,
                 registers: &registers,
             };
-            let Some(described) = model.code_frame(stop, &code) else {
+            let Some(described) = model.jit_code().and_then(|jit| jit.code_frame(stop, &code))
+            else {
                 continue;
             };
             let before = u32::try_from(index).unwrap_or(u32::MAX);
@@ -577,7 +589,9 @@ impl Stacks {
         let generated = mapped.generated;
         let owned = generated
             || (mapped.loaded.image == runtime.image
-                && model.owns_code(mapped.loaded.load_bias.wrapping_unload(address)))
+                && model.jit_code().is_some_and(|jit| {
+                    jit.owns_code(mapped.loaded.load_bias.wrapping_unload(address))
+                }))
             || stored
                 .iter()
                 .any(|range| range.start <= address && address < range.end);
@@ -627,7 +641,10 @@ impl Stacks {
                 bytecode: sampled.bytecode,
                 bytecode_offset: sampled.bytecode_offset,
             };
-            let Some(functions) = model.sampled_code_frame(stop, &frame) else {
+            let Some(functions) = model
+                .jit_code()
+                .and_then(|jit| jit.sampled_code_frame(stop, &frame))
+            else {
                 continue;
             };
             let before = u32::try_from(before).unwrap_or(u32::MAX);
@@ -644,7 +661,10 @@ impl Stacks {
 
     pub fn v8_layout(&mut self, process: Pid) -> Option<Result<sampler::RawV8Layout, String>> {
         let (model, _) = self.interpreter(process)?;
-        if !model.owns_generated_code() {
+        if !model
+            .jit_code()
+            .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
+        {
             return None;
         }
         let runtime = self.processes.get(&process)?.iter().find_map(|mapped| {
@@ -746,7 +766,9 @@ impl Stacks {
         let runtime = self.interpreter(process);
         let mut stack = stack(&frames, end);
         if let Some((model, loaded)) = runtime.clone()
-            && !model.owns_generated_code()
+            && !model
+                .jit_code()
+                .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
         {
             let modules = self.modules(process);
             let activations = activations(model.as_ref(), &modules, &frames);
@@ -774,7 +796,9 @@ impl Stacks {
                 .or_else(|| truncation.map(|reason| reason as u8));
         } else if let Some((model, loaded)) = runtime {
             let stop = LiveStop::memory(process.get(), loaded.load_bias);
-            let stored = model.process_code(&stop);
+            let stored = model
+                .jit_code()
+                .map_or_else(Vec::new, |jit| jit.process_code(&stop));
             let runs_v8 = frames.iter().any(|frame| {
                 self.owned_at(process, model.as_ref(), &loaded, &stored, frame.address)
                     .is_some()
@@ -1342,7 +1366,11 @@ fn activations(
             names
                 .get(index)
                 .and_then(Option::as_deref)
-                .is_some_and(|name| model.activation(name, inner))
+                .is_some_and(|name| {
+                    model
+                        .interpreted_runtime()
+                        .is_some_and(|interp| interp.activation(name, inner))
+                })
         })
         .collect()
 }

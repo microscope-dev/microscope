@@ -208,7 +208,11 @@ fn prepare_runtime_arming<P: LinuxTraceOps>(
         exceptions: ctrl.runtimes.exception_stops,
     };
 
-    if bound.model.inspector_hook().is_some() {
+    if bound
+        .model
+        .native_inspector()
+        .is_some_and(|inspector| inspector.inspector_hook().is_some())
+    {
         return super::inspector::arming::arm_inspector(ctrl, bound.id, &arming);
     }
     if bound.model.agent().is_some() {
@@ -226,8 +230,14 @@ pub(super) fn rearm_reporting_runtimes<P: LinuxTraceOps>(ctrl: &mut Controller<P
         crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
             .into_iter()
             .filter(|runtime| {
-                !runtime.model.internal_hooks().is_empty()
-                    || runtime.model.inspector_hook().is_some()
+                runtime
+                    .model
+                    .agent()
+                    .is_some_and(|agent| !agent.internal_hooks().is_empty())
+                    || runtime
+                        .model
+                        .native_inspector()
+                        .is_some_and(|inspector| inspector.inspector_hook().is_some())
             })
             .map(|runtime| runtime.id)
             .collect::<Vec<_>>();

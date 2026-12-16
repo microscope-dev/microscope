@@ -8,15 +8,9 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
-use super::{
-    Crossing, Partial, RuntimeException, RuntimeHook, RuntimeImage, RuntimeModel, RuntimeSignals,
-    RuntimeStop, StartedTask, StoredValue, TaskContext, TaskPage, TaskRef, TaskStarter,
-    ThreadActivity,
-};
+use super::{RuntimeException, RuntimeHook, RuntimeImage, RuntimeModel, RuntimeStop};
 
-use microscope_core::{
-    ExceptionFilter, ImageAddress, LanguageExceptionKind, StackSegment, ThreadId, VirtualAddress,
-};
+use microscope_core::{ExceptionFilter, ImageAddress, LanguageExceptionKind, VirtualAddress};
 use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
 
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 1] = [PANIC];
@@ -307,56 +301,6 @@ fn argument(ty: &str) -> Option<&str> {
 }
 
 impl RuntimeModel for RustRuntime {
-    fn tasks(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _start: u64,
-        _limit: usize,
-        _program_only: bool,
-    ) -> Partial<TaskPage> {
-        Partial {
-            value: TaskPage {
-                tasks: Vec::new(),
-                next: None,
-            },
-            gaps: Vec::new(),
-        }
-    }
-
-    fn thread_activity(&self, _stop: &dyn RuntimeStop, _thread: ThreadId) -> ThreadActivity {
-        ThreadActivity::Outside
-    }
-
-    fn task_context(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _task: TaskRef,
-    ) -> Result<Option<TaskContext>, Arc<str>> {
-        Ok(None)
-    }
-
-    fn thread_stacks(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-    ) -> Result<Vec<(std::ops::Range<u64>, StackSegment)>, Arc<str>> {
-        Ok(Vec::new())
-    }
-
-    fn cross(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-        _frame: &RegisterFile,
-        _after_call: bool,
-    ) -> Result<Crossing, Arc<str>> {
-        Ok(Crossing::Stay)
-    }
-
-    fn signals(&self) -> RuntimeSignals {
-        RuntimeSignals::default()
-    }
-
     fn hooks(&self) -> &[RuntimeHook] {
         &self.hooks
     }
@@ -422,60 +366,6 @@ impl RuntimeModel for RustRuntime {
         }
     }
 
-    fn dynamic_value(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _representation: &str,
-        _value: StoredValue<'_>,
-    ) -> Option<Result<super::DynamicValue, Arc<str>>> {
-        None
-    }
-
-    fn stack_mover(&self) -> Option<ImageAddress> {
-        None
-    }
-
-    fn moving_task(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _registers: &RegisterFile,
-    ) -> Result<u64, Arc<str>> {
-        Err("Rust's standard library moves no task".into())
-    }
-
-    fn task_stack(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _task: TaskRef,
-    ) -> Result<Option<std::ops::Range<u64>>, Arc<str>> {
-        Ok(None)
-    }
-
-    fn call_out(
-        &self,
-        _entry: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Option<Result<VirtualAddress, Arc<str>>> {
-        None
-    }
-
-    fn task_starters(&self) -> Vec<TaskStarter> {
-        Vec::new()
-    }
-
-    fn started_task(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _starter: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Result<Option<StartedTask>, Arc<str>> {
-        Err("Rust's standard library starts no task".into())
-    }
-
-    fn task_noun(&self) -> &'static str {
-        "task"
-    }
-
     fn own_source(&self, path: &Path) -> bool {
         standard_library(path)
     }
@@ -485,8 +375,6 @@ pub use microscope_primitives::rust_std::{standard_library, standard_library_fun
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use proptest::prelude::*;
 
     use super::*;
@@ -573,53 +461,7 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct Memory(BTreeMap<u64, u8>);
-
-    impl Memory {
-        fn word(&mut self, address: u64, value: u64) {
-            self.bytes(address, &value.to_le_bytes());
-        }
-
-        fn bytes(&mut self, address: u64, bytes: &[u8]) {
-            for (at, byte) in (address..).zip(bytes) {
-                self.0.insert(at, *byte);
-            }
-        }
-    }
-
-    impl RuntimeStop for Memory {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            for (index, byte) in (0..).zip(bytes.iter_mut()) {
-                let Some(read) = address
-                    .get()
-                    .checked_add(index)
-                    .and_then(|at| self.0.get(&at))
-                else {
-                    return false;
-                };
-                *byte = *read;
-            }
-
-            true
-        }
-
-        fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-            None
-        }
-
-        fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-
-        fn load_bias(&self) -> microscope_core::LoadBias {
-            microscope_core::LoadBias::default()
-        }
-
-        fn threads(&self) -> Vec<ThreadId> {
-            Vec::new()
-        }
-    }
+    type Memory = crate::runtime_model::MemoryStop;
 
     fn reported(memory: &Memory, data: u64, vtable: u64) -> Result<RuntimeException, Arc<str>> {
         let runtime = RustRuntime {

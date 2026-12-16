@@ -753,7 +753,10 @@ impl Snapshotter {
 }
 
 fn label(model: &dyn runtime_model::RuntimeModel, stop: &LiveStop<'_>, snapshot: &mut Snapshot) {
-    let labels = model.thread_labels(stop);
+    let Some(task_rt) = model.task_runtime() else {
+        return;
+    };
+    let labels = task_rt.thread_labels(stop);
     snapshot
         .problems
         .extend(labels.gaps.iter().map(ToString::to_string));
@@ -836,11 +839,14 @@ struct LiveRuntime<'a> {
 
 impl LiveRuntime<'_> {
     fn read(&self, snapshot: &mut Snapshot) -> usize {
-        let noun = self.model.task_noun();
+        let Some(task_rt) = self.model.task_runtime() else {
+            return 0;
+        };
+        let noun = task_rt.task_noun();
         let mut start = 0;
         let mut seen = 0;
         loop {
-            let page = self.model.tasks(self.stop, start, 256, false);
+            let page = task_rt.tasks(self.stop, start, 256, false);
             snapshot
                 .problems
                 .extend(page.gaps.iter().map(ToString::to_string));
@@ -890,11 +896,19 @@ impl LiveRuntime<'_> {
     }
 
     fn threads(&self, snapshot: &mut Snapshot) {
-        if self.model.owns_generated_code() {
+        if self
+            .model
+            .jit_code()
+            .is_some_and(runtime_model::JitCodeRuntime::owns_generated_code)
+        {
             self.published(snapshot);
             return;
         }
-        let Some(stacks) = self.model.interpreted(self.stop) else {
+        let Some(stacks) = self
+            .model
+            .interpreted_runtime()
+            .and_then(|interp| interp.interpreted(self.stop))
+        else {
             return;
         };
 
@@ -938,8 +952,11 @@ impl LiveRuntime<'_> {
             code_at(self.code, image, address)
         };
         let mut unread: BTreeMap<Arc<str>, Vec<u64>> = BTreeMap::new();
+        let Some(jit) = self.model.jit_code() else {
+            return;
+        };
         for &thread in &stop.threads {
-            if self.model.thread_holding(stop, thread).is_none() {
+            if jit.thread_holding(stop, thread).is_none() {
                 continue;
             }
             let number = thread.get();
@@ -1022,7 +1039,10 @@ impl LiveRuntime<'_> {
             stack,
             code,
         };
-        let read = self.model.live_frames(stop, &thread);
+        let read = self
+            .model
+            .jit_code()
+            .and_then(|jit| jit.live_frames(stop, &thread));
         let again = files.asleep().map_err(io)?;
         let after = files.switches().map_err(io)?;
         if again.as_ref() != Some(&asleep) || after != before {
@@ -1055,7 +1075,11 @@ impl LiveRuntime<'_> {
             locator: (task.locator != 0).then_some(task.locator),
         };
 
-        let context = || self.model.task_context(self.stop, task_ref);
+        let context = || {
+            self.model
+                .task_runtime()
+                .map_or(Ok(None), |tasks| tasks.task_context(self.stop, task_ref))
+        };
         let first = context().map_err(|error| error.to_string())?;
 
         let frames = match &first {

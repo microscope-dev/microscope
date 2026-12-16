@@ -16,14 +16,11 @@ use layout::{Context, Flavor, Layout, Locals, Owned, Storage, Tasks};
 
 use super::records::{self, Missing};
 use super::{
-    Crossing, Driven, DynamicValue, Partial, RuntimeException, RuntimeHook, RuntimeImage,
-    RuntimeModel, RuntimeSignals, RuntimeStop, StartedTask, StoredValue, TaskContext, TaskEnd,
+    Driven, Partial, RuntimeImage, RuntimeModel, RuntimeStop, StartedTask, TaskContext, TaskEnd,
     TaskEntries, TaskPage, TaskRef, TaskStarter, ThreadActivity,
 };
 
-use microscope_core::{
-    ImageAddress, StackSegment, TaskState, ThreadId, TypeReference, VirtualAddress,
-};
+use microscope_core::{ImageAddress, TaskState, ThreadId, TypeReference, VirtualAddress};
 use microscope_debuginfo::ThreadLocal;
 use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
 
@@ -577,6 +574,20 @@ fn alive(
 }
 
 impl RuntimeModel for TokioRuntime {
+    fn task_runtime(&self) -> Option<&dyn super::TaskRuntime> {
+        Some(self)
+    }
+
+    fn async_futures(&self) -> Option<&dyn super::AsyncFutureRuntime> {
+        Some(self)
+    }
+}
+
+impl super::TaskRuntime for TokioRuntime {
+    fn task_noun(&self) -> &'static str {
+        TASK_NOUN.0
+    }
+
     fn tasks(
         &self,
         stop: &dyn RuntimeStop,
@@ -654,100 +665,6 @@ impl RuntimeModel for TokioRuntime {
         }
     }
 
-    fn running_future(
-        &self,
-        stop: &dyn RuntimeStop,
-        thread: ThreadId,
-    ) -> Result<Option<(VirtualAddress, TypeReference)>, Arc<str>> {
-        let Some(number) = self.current_task(stop, thread)? else {
-            return Ok(None);
-        };
-
-        let census = self.census(stop)?;
-        let task = TaskRef {
-            number,
-            locator: None,
-        };
-        let Some(found) = self.find(stop, &census, task)? else {
-            return Ok(None);
-        };
-
-        self.future(stop, VirtualAddress::new(found.locator))
-            .map(Some)
-    }
-
-    fn thread_stacks(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-    ) -> Result<Vec<(std::ops::Range<u64>, StackSegment)>, Arc<str>> {
-        Ok(Vec::new())
-    }
-
-    fn cross(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-        _frame: &RegisterFile,
-        _after_call: bool,
-    ) -> Result<Crossing, Arc<str>> {
-        Ok(Crossing::Stay)
-    }
-
-    fn signals(&self) -> RuntimeSignals {
-        RuntimeSignals::default()
-    }
-
-    fn hooks(&self) -> &[RuntimeHook] {
-        &[]
-    }
-
-    fn exception(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _hook: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Result<RuntimeException, Arc<str>> {
-        Err("tokio reports no exception of its own".into())
-    }
-
-    fn dynamic_value(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _representation: &str,
-        _value: StoredValue<'_>,
-    ) -> Option<Result<DynamicValue, Arc<str>>> {
-        None
-    }
-
-    fn stack_mover(&self) -> Option<ImageAddress> {
-        None
-    }
-
-    fn moving_task(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _registers: &RegisterFile,
-    ) -> Result<u64, Arc<str>> {
-        Err("tokio moves no task's stack".into())
-    }
-
-    fn task_stack(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _task: TaskRef,
-    ) -> Result<Option<std::ops::Range<u64>>, Arc<str>> {
-        Ok(None)
-    }
-
-    fn call_out(
-        &self,
-        _entry: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Option<Result<VirtualAddress, Arc<str>>> {
-        None
-    }
-
     fn task_starters(&self) -> Vec<TaskStarter> {
         self.starters
             .iter()
@@ -776,8 +693,40 @@ impl RuntimeModel for TokioRuntime {
         self.started(stop, header, schedules)
     }
 
-    fn task_noun(&self) -> &'static str {
-        TASK_NOUN.0
+    fn driver_role(&self) -> Option<microscope_core::CodeRole> {
+        Some(microscope_core::CodeRole::RuntimeInternal)
+    }
+
+    fn driven(
+        &self,
+        frame: &microscope_core::StackFrame,
+        _inner: Option<&microscope_core::StackFrame>,
+    ) -> Option<Driven> {
+        future::driven_future(frame).map(|variable| Driven::Future { variable })
+    }
+}
+
+impl super::AsyncFutureRuntime for TokioRuntime {
+    fn running_future(
+        &self,
+        stop: &dyn RuntimeStop,
+        thread: ThreadId,
+    ) -> Result<Option<(VirtualAddress, TypeReference)>, Arc<str>> {
+        let Some(number) = super::TaskRuntime::current_task(self, stop, thread)? else {
+            return Ok(None);
+        };
+
+        let census = self.census(stop)?;
+        let task = TaskRef {
+            number,
+            locator: None,
+        };
+        let Some(found) = self.find(stop, &census, task)? else {
+            return Ok(None);
+        };
+
+        self.future(stop, VirtualAddress::new(found.locator))
+            .map(Some)
     }
 
     fn held_task_sets(
@@ -899,18 +848,6 @@ impl RuntimeModel for TokioRuntime {
             (false, Lifecycle::Complete) => Some(TaskEnd::Finished),
             (false, Lifecycle::Running | Lifecycle::Notified | Lifecycle::Idle) => None,
         })
-    }
-
-    fn driver_role(&self) -> Option<microscope_core::CodeRole> {
-        Some(microscope_core::CodeRole::RuntimeInternal)
-    }
-
-    fn driven(
-        &self,
-        frame: &microscope_core::StackFrame,
-        _inner: Option<&microscope_core::StackFrame>,
-    ) -> Option<Driven> {
-        future::driven_future(frame).map(|variable| Driven::Future { variable })
     }
 
     fn polling(&self, frame: &microscope_core::StackFrame) -> Option<&'static str> {

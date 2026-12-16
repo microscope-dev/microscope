@@ -84,7 +84,7 @@ fn interpreted<'a, P: InspectionOps>(
         process,
         runtime,
         root.reader(),
-        |stop| runtime.model.interpreted(stop),
+        |stop| runtime.model.interpreted_runtime()?.interpreted(stop),
     )
     .map(Arc::new);
     if let Some(stop) = stop {
@@ -416,7 +416,13 @@ pub fn interpreted_variables<'a, P: InspectionOps>(
         process,
         &bound,
         root.reader(),
-        |runtime_stop| bound.model.interpreted_locals(runtime_stop, frame, budget),
+        |runtime_stop| {
+            bound
+                .model
+                .interpreted_runtime()
+                .ok_or_else(|| Arc::<str>::from("the runtime interprets no frames"))?
+                .interpreted_locals(runtime_stop, frame, budget)
+        },
     )
     .map_err(Error::VariableRuntime)?;
     let frame = crate::inspect::frames::resolve_frame(view, process, root, resolved)?;
@@ -479,12 +485,16 @@ pub fn interpreted_children<'a, P: InspectionOps>(
         &bound,
         root.reader(),
         |runtime_stop| {
-            bound.model.interpreted_children(
-                runtime_stop,
-                (children.object, &children.part),
-                start..end,
-                budget,
-            )
+            bound
+                .model
+                .interpreted_runtime()
+                .ok_or_else(|| Arc::<str>::from("the runtime interprets no objects"))?
+                .interpreted_children(
+                    runtime_stop,
+                    (children.object, &children.part),
+                    start..end,
+                    budget,
+                )
         },
     )
     .map_err(Error::VariableRuntime)?;
@@ -556,7 +566,10 @@ pub fn present_slot(
         frame,
         runtime: runtime.id,
         module: runtime.module,
-        language: runtime.model.interpreted_language(),
+        language: runtime.model.interpreted_runtime().map_or(
+            SourceLanguage::Python,
+            crate::runtime_model::InterpretedRuntime::interpreted_language,
+        ),
     }
     .slot(slot)
 }
@@ -573,7 +586,10 @@ pub fn children_reference(
         frame,
         runtime: runtime.id,
         module: runtime.module,
-        language: runtime.model.interpreted_language(),
+        language: runtime.model.interpreted_runtime().map_or(
+            SourceLanguage::Python,
+            crate::runtime_model::InterpretedRuntime::interpreted_language,
+        ),
     }
     .children(object, (Arc::from([]), None), (elements, fields))
 }
@@ -860,7 +876,12 @@ pub fn interpreted_frame_at<P: InspectionOps>(
     if !interprets_on(view, process, &root)
         && !crate::inspect::runtimes::runtimes(view, process)
             .iter()
-            .any(|runtime| runtime.model.owns_generated_code())
+            .any(|runtime| {
+                runtime
+                    .model
+                    .jit_code()
+                    .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
+            })
     {
         return None;
     }

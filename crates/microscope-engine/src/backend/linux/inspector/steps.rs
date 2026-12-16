@@ -343,11 +343,19 @@ pub(super) fn note_step_gate<P: LinuxTraceOps>(
                 &bound,
                 pid,
                 |stop| {
-                    bound.model.inspector_received_matches(
-                        stop,
-                        crate::VirtualAddress::new(registers.arguments()[2]),
-                        message,
-                    )
+                    bound
+                        .model
+                        .native_inspector()
+                        .ok_or_else(|| {
+                            Arc::<str>::from(
+                                "the runtime cannot read a message its inspector received",
+                            )
+                        })?
+                        .inspector_received_matches(
+                            stop,
+                            crate::VirtualAddress::new(registers.arguments()[2]),
+                            message,
+                        )
                 },
             )
             .map_err(crate::Error::RuntimeAgent)?;

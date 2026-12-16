@@ -288,7 +288,13 @@ fn assignable<P: LinuxTraceOps>(
         &ctrl.process_view(inferior),
         &bound,
         pid,
-        |stop| bound.model.sole_thread(stop, debug_thread_id(pid)),
+        |stop| {
+            bound
+                .model
+                .interpreted_runtime()
+                .ok_or_else(|| Arc::<str>::from("the runtime cannot say which threads run it"))?
+                .sole_thread(stop, debug_thread_id(pid))
+        },
     )
     .map_err(|reason| {
         refused(

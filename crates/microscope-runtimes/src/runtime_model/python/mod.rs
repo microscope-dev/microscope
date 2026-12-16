@@ -32,12 +32,11 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    Crossing, Driven, DynamicValue, InterpretedChild, InterpretedFailure, InterpretedFrame,
-    InterpretedFrameRef, InterpretedHandle, InterpretedLocal, InterpretedName, InterpretedOperand,
-    InterpretedSlot, InterpretedStacks, InterpretedStep, InterpretedThread, InterpretedWatch,
-    Partial, RuntimeException, RuntimeHook, RuntimeImage, RuntimeModel, RuntimeSignals,
-    RuntimeStop, SampledFrame, StartedTask, StopMemory, StoredValue, TaskContext, TaskPage,
-    TaskRef, TaskStarter, ThreadActivity, ThreadLabels, Unbound, WalkedThread,
+    Driven, InterpretedChild, InterpretedFailure, InterpretedFrame, InterpretedFrameRef,
+    InterpretedHandle, InterpretedLocal, InterpretedName, InterpretedOperand, InterpretedSlot,
+    InterpretedStacks, InterpretedStep, InterpretedThread, InterpretedWatch, Partial, RuntimeImage,
+    RuntimeModel, RuntimeStop, SampledFrame, StopMemory, TaskContext, TaskPage, TaskRef,
+    ThreadActivity, ThreadLabels, Unbound, WalkedThread,
 };
 use microscope_core::demangle::split_from;
 use microscope_core::inspection::InspectionBudget;
@@ -47,7 +46,6 @@ use microscope_core::{
 use microscope_debuginfo::image::python::{
     EVALUATION_LOOP, Field, PyVersion, PythonLayout, TAIL_CALL_PREFIX,
 };
-use microscope_debuginfo::unwind::RegisterFile;
 
 pub(super) const fn address(object: InterpretedHandle) -> VirtualAddress {
     VirtualAddress::new(object.get())
@@ -773,151 +771,22 @@ fn walk_threads(
 }
 
 impl RuntimeModel for PythonRuntime {
-    fn agent(&self) -> Option<&dyn super::RuntimeAgent> {
+    fn task_runtime(&self) -> Option<&dyn super::TaskRuntime> {
         Some(self)
     }
 
-    fn resolve_breakpoint(
-        &self,
-        _stop: &dyn RuntimeStop,
-        spec: &microscope_core::BreakpointSpec,
-    ) -> Option<Result<Vec<microscope_core::ManagedPlace>, Arc<str>>> {
-        let place = match spec {
-            microscope_core::BreakpointSpec::Source { path, line }
-                if path.extension().is_some_and(|extension| extension == "py") =>
-            {
-                let path = path
-                    .components()
-                    .filter(|component| *component != std::path::Component::CurDir)
-                    .collect::<std::path::PathBuf>();
-                let Some(path) = path.to_str() else {
-                    return Some(Err("the Python source path is not UTF-8".into()));
-                };
-                let Ok(line) = u32::try_from(line.get()) else {
-                    return Some(Err("the Python source line exceeds 32 bits".into()));
-                };
-                microscope_core::ManagedPlace::Line {
-                    path: path.into(),
-                    line,
-                }
-            }
-            microscope_core::BreakpointSpec::Function(name)
-                if let Some(name) = name.strip_prefix("py:")
-                    && !name.starts_with(':') =>
-            {
-                if name.is_empty() {
-                    return Some(Err(
-                        "a Python function breakpoint needs a function name".into()
-                    ));
-                }
-                microscope_core::ManagedPlace::Function { name: name.into() }
-            }
-            _ => return None,
-        };
-        Some(Ok(vec![place]))
+    fn interpreted_runtime(&self) -> Option<&dyn super::InterpretedRuntime> {
+        Some(self)
     }
 
-    fn breakpoint_problem(&self, spec: &microscope_core::BreakpointSpec) -> Option<Arc<str>> {
-        let is_python = match spec {
-            microscope_core::BreakpointSpec::Source { path, .. } => {
-                path.extension().is_some_and(|extension| extension == "py")
-            }
-            microscope_core::BreakpointSpec::Function(name) => name
-                .strip_prefix("py:")
-                .is_some_and(|rest| !rest.starts_with(':')),
-            _ => false,
-        };
-        is_python
-            .then(|| self.reading.as_ref().err().cloned())
-            .flatten()
+    fn agent(&self) -> Option<&dyn super::RuntimeAgent> {
+        Some(self)
     }
+}
 
-    fn internal_hooks(&self) -> &[super::HookPlace] {
-        &[super::HookPlace::Companion(hook::SYMBOL)]
-    }
-
-    fn hook_event(
-        &self,
-        stop: &dyn RuntimeStop,
-        hook: super::HookPlace,
-        registers: &RegisterFile,
-    ) -> Result<super::HookEvent, Arc<str>> {
-        if matches!(hook, super::HookPlace::Own(address) if self.entries.contains(&address)) {
-            return Ok(super::HookEvent::AgentEntry);
-        }
-        if hook != super::HookPlace::Companion(hook::SYMBOL) {
-            return Err("not Python's agent hook".into());
-        }
-        let [first, second, third, ..] = microscope_debuginfo::unwind::ARGUMENTS;
-        let argument = |register| {
-            registers.get(register).ok_or_else(|| -> Arc<str> {
-                format!("Python agent hook argument register {register} is unavailable").into()
-            })
-        };
-        let report = agent::decode(argument(first)?, argument(second)?, argument(third)?)?;
-
-        Ok(match report {
-            agent::Report::Armed { generation } => super::HookEvent::Armed { generation },
-            agent::Report::Failed {
-                generation,
-                failure,
-            } => super::HookEvent::AgentFailed {
-                generation,
-                description: format!(
-                    "Python agent generation {generation}: {}",
-                    failure.description()
-                )
-                .into(),
-            },
-            agent::Report::Breakpoint { number } => super::HookEvent::Breakpoint {
-                numbers: vec![number - 1],
-            },
-            agent::Report::Breakpoints { count, address } => {
-                let mut bytes = vec![0; count * 8];
-                if !stop.read(microscope_core::VirtualAddress::new(address), &mut bytes) {
-                    return Err(format!(
-                        "the Python agent's {count} breakpoint hits at {address:#x} are unreadable"
-                    )
-                    .into());
-                }
-                let numbers = bytes
-                    .as_chunks::<8>()
-                    .0
-                    .iter()
-                    .map(|word| u64::from_le_bytes(*word).checked_sub(1))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| {
-                        Arc::<str>::from("the Python agent reported breakpoint hit zero")
-                    })?;
-
-                super::HookEvent::Breakpoint { numbers }
-            }
-            agent::Report::StepEnded { number } => {
-                super::HookEvent::StepEnded { number: number - 1 }
-            }
-            agent::Report::StepLost { number, reason } => super::HookEvent::StepIncomplete {
-                number: number - 1,
-                description: reason.description().into(),
-            },
-            agent::Report::StepCalls { number, callable } => self
-                .reading()?
-                .native_callee(stop, microscope_core::VirtualAddress::new(callable))?
-                .map_or(super::HookEvent::Continue, |target| {
-                    super::HookEvent::StepCalls {
-                        number: number - 1,
-                        target,
-                    }
-                }),
-            agent::Report::Assigned { number, failure } => super::HookEvent::Assigned {
-                number: number - 1,
-                failure: failure.map(|failure| failure.description().into()),
-            },
-            agent::Report::Exception { bit, address } => super::HookEvent::Exception {
-                filter: exceptions::filter(bit)
-                    .ok_or_else(|| Arc::<str>::from("invalid Python agent exception report"))?,
-                report: exceptions::read(stop, address)?,
-            },
-        })
+impl super::TaskRuntime for PythonRuntime {
+    fn task_noun(&self) -> &'static str {
+        "task"
     }
 
     fn tasks(
@@ -1062,95 +931,6 @@ impl RuntimeModel for PythonRuntime {
         })?
     }
 
-    fn thread_stacks(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-    ) -> Result<Vec<(std::ops::Range<u64>, StackSegment)>, Arc<str>> {
-        Ok(Vec::new())
-    }
-
-    fn cross(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-        _frame: &RegisterFile,
-        _after_call: bool,
-    ) -> Result<Crossing, Arc<str>> {
-        Ok(Crossing::Stay)
-    }
-
-    fn signals(&self) -> RuntimeSignals {
-        RuntimeSignals::default()
-    }
-
-    fn hooks(&self) -> &[RuntimeHook] {
-        &[]
-    }
-
-    fn exception(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _hook: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Result<RuntimeException, Arc<str>> {
-        Err("CPython reports no exceptions to the debugger".into())
-    }
-
-    fn dynamic_value(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _representation: &str,
-        _value: StoredValue<'_>,
-    ) -> Option<Result<DynamicValue, Arc<str>>> {
-        None
-    }
-
-    fn stack_mover(&self) -> Option<ImageAddress> {
-        None
-    }
-
-    fn moving_task(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _registers: &RegisterFile,
-    ) -> Result<u64, Arc<str>> {
-        Err("CPython moves no task".into())
-    }
-
-    fn task_stack(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _task: TaskRef,
-    ) -> Result<Option<std::ops::Range<u64>>, Arc<str>> {
-        Ok(None)
-    }
-
-    fn call_out(
-        &self,
-        _entry: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Option<Result<VirtualAddress, Arc<str>>> {
-        None
-    }
-
-    fn task_starters(&self) -> Vec<TaskStarter> {
-        Vec::new()
-    }
-
-    fn started_task(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _starter: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Result<Option<StartedTask>, Arc<str>> {
-        Ok(None)
-    }
-
-    fn task_noun(&self) -> &'static str {
-        "task"
-    }
-
     fn driver_role(&self) -> Option<CodeRole> {
         Some(CodeRole::Interpreter)
     }
@@ -1165,8 +945,79 @@ impl RuntimeModel for PythonRuntime {
             Some(split_from(name))
         }
 
-        self.activation(name(frame)?, inner.and_then(name))
+        super::InterpretedRuntime::activation(self, name(frame)?, inner.and_then(name))
             .then_some(Driven::Interpreted)
+    }
+
+    fn thread_labels(&self, stop: &dyn RuntimeStop) -> Partial<Vec<ThreadLabels>> {
+        match &self.reading {
+            Ok(reading) => reading.thread_labels(stop, self.version),
+            Err(reason) => Partial {
+                value: Vec::new(),
+                gaps: vec![Arc::clone(reason)],
+            },
+        }
+    }
+}
+
+impl super::InterpretedRuntime for PythonRuntime {
+    fn interpreted_language(&self) -> microscope_core::SourceLanguage {
+        microscope_core::SourceLanguage::Python
+    }
+
+    fn resolve_breakpoint(
+        &self,
+        _stop: &dyn RuntimeStop,
+        spec: &microscope_core::BreakpointSpec,
+    ) -> Option<Result<Vec<microscope_core::ManagedPlace>, Arc<str>>> {
+        let place = match spec {
+            microscope_core::BreakpointSpec::Source { path, line }
+                if path.extension().is_some_and(|extension| extension == "py") =>
+            {
+                let path = path
+                    .components()
+                    .filter(|component| *component != std::path::Component::CurDir)
+                    .collect::<std::path::PathBuf>();
+                let Some(path) = path.to_str() else {
+                    return Some(Err("the Python source path is not UTF-8".into()));
+                };
+                let Ok(line) = u32::try_from(line.get()) else {
+                    return Some(Err("the Python source line exceeds 32 bits".into()));
+                };
+                microscope_core::ManagedPlace::Line {
+                    path: path.into(),
+                    line,
+                }
+            }
+            microscope_core::BreakpointSpec::Function(name)
+                if let Some(name) = name.strip_prefix("py:")
+                    && !name.starts_with(':') =>
+            {
+                if name.is_empty() {
+                    return Some(Err(
+                        "a Python function breakpoint needs a function name".into()
+                    ));
+                }
+                microscope_core::ManagedPlace::Function { name: name.into() }
+            }
+            _ => return None,
+        };
+        Some(Ok(vec![place]))
+    }
+
+    fn breakpoint_problem(&self, spec: &microscope_core::BreakpointSpec) -> Option<Arc<str>> {
+        let is_python = match spec {
+            microscope_core::BreakpointSpec::Source { path, .. } => {
+                path.extension().is_some_and(|extension| extension == "py")
+            }
+            microscope_core::BreakpointSpec::Function(name) => name
+                .strip_prefix("py:")
+                .is_some_and(|rest| !rest.starts_with(':')),
+            _ => false,
+        };
+        is_python
+            .then(|| self.reading.as_ref().err().cloned())
+            .flatten()
     }
 
     fn activation(&self, name: &str, inner: Option<&str>) -> bool {
@@ -1204,16 +1055,6 @@ impl RuntimeModel for PythonRuntime {
         match &self.reading {
             Ok(reading) => reading.sampled_frames(stop, frames),
             Err(reason) => (Vec::new(), Some(Arc::clone(reason))),
-        }
-    }
-
-    fn thread_labels(&self, stop: &dyn RuntimeStop) -> Partial<Vec<ThreadLabels>> {
-        match &self.reading {
-            Ok(reading) => reading.thread_labels(stop, self.version),
-            Err(reason) => Partial {
-                value: Vec::new(),
-                gaps: vec![Arc::clone(reason)],
-            },
         }
     }
 

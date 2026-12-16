@@ -35,7 +35,12 @@ pub(super) fn interpreted_frame<P: InspectionOps>(
         &root,
     ) && !crate::inspect::runtimes::runtimes(&ctrl.target_view(), &ctrl.process_view(inferior))
         .iter()
-        .any(|runtime| runtime.model.owns_generated_code())
+        .any(|runtime| {
+            runtime
+                .model
+                .jit_code()
+                .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
+        })
     {
         return None;
     }
@@ -358,7 +363,7 @@ pub(super) fn return_to_runtime<P: LinuxTraceOps>(ctrl: &mut Controller<P>, pid:
                     &ctrl.process_view(inferior),
                     &bound,
                     pid,
-                    |stop| bound.model.interpreted(stop),
+                    |stop| bound.model.interpreted_runtime()?.interpreted(stop),
                 )?;
                 let on = stacks.value.threads.iter().find(|on| on.thread == thread)?;
                 let frame = stacks

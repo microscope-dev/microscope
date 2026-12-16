@@ -223,7 +223,9 @@ fn pending_runtime_reason<P: InspectionOps>(
     for image in &images {
         for runtime in crate::inspect::runtimes::bind_runtimes(&ctrl.target_view(), image) {
             if let Ok(model) = runtime
-                && let Some(reason) = model.breakpoint_problem(spec)
+                && let Some(reason) = model
+                    .interpreted_runtime()
+                    .and_then(|interp| interp.breakpoint_problem(spec))
             {
                 return Some(reason);
             }
@@ -460,7 +462,12 @@ fn resolve_managed<P: LinuxTraceOps>(
             &ctrl.process_view(inferior),
             &runtime,
             inferior.memory_thread(),
-            |stop| runtime.model.resolve_breakpoint(stop, spec),
+            |stop| {
+                runtime
+                    .model
+                    .interpreted_runtime()?
+                    .resolve_breakpoint(stop, spec)
+            },
         );
         match resolved {
             None => {}

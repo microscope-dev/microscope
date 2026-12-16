@@ -402,6 +402,49 @@ impl GoRuntime {
 }
 
 impl RuntimeModel for GoRuntime {
+    fn signals(&self) -> RuntimeSignals {
+        SIGNALS
+    }
+
+    fn hooks(&self) -> &[RuntimeHook] {
+        self.hooks.all()
+    }
+
+    fn exception(
+        &self,
+        stop: &dyn RuntimeStop,
+        hook: ImageAddress,
+        registers: &RegisterFile,
+    ) -> Result<RuntimeException, Arc<str>> {
+        exceptions::exception(&self.hooks, &self.exceptions, stop, hook, registers)
+    }
+
+    fn dynamic_value(
+        &self,
+        stop: &dyn RuntimeStop,
+        representation: &str,
+        value: StoredValue<'_>,
+    ) -> Option<Result<DynamicValue, Arc<str>>> {
+        match &self.interfaces {
+            Ok(interfaces) => interfaces.value(stop, representation, value),
+            Err(missing) => Some(Err(Arc::clone(missing))),
+        }
+    }
+
+    fn task_runtime(&self) -> Option<&dyn super::TaskRuntime> {
+        Some(self)
+    }
+
+    fn stack_switching(&self) -> Option<&dyn super::StackSwitchingRuntime> {
+        Some(self)
+    }
+}
+
+impl super::TaskRuntime for GoRuntime {
+    fn task_noun(&self) -> &'static str {
+        TASK_NOUN.0
+    }
+
     fn tasks(
         &self,
         stop: &dyn RuntimeStop,
@@ -477,60 +520,6 @@ impl RuntimeModel for GoRuntime {
         }))
     }
 
-    fn thread_stacks(
-        &self,
-        stop: &dyn RuntimeStop,
-        thread: ThreadId,
-    ) -> Result<Vec<(std::ops::Range<u64>, StackSegment)>, Arc<str>> {
-        let Some(gs) = self.thread_gs(stop, thread)? else {
-            return Ok(Vec::new());
-        };
-
-        let mut stacks = Vec::new();
-        for (g, segment) in [
-            (gs.curg, StackSegment::Task),
-            (gs.g0, StackSegment::System),
-            (gs.gsignal, StackSegment::Signal),
-        ] {
-            if g == 0 {
-                continue;
-            }
-
-            let stack = self.stack(stop, g)?;
-            if !stack.is_empty() {
-                stacks.push((stack, segment));
-            }
-        }
-
-        Ok(stacks)
-    }
-
-    fn task_noun(&self) -> &'static str {
-        TASK_NOUN.0
-    }
-
-    fn stack_mover(&self) -> Option<ImageAddress> {
-        self.copystack
-    }
-
-    fn moving_task(
-        &self,
-        stop: &dyn RuntimeStop,
-        registers: &RegisterFile,
-    ) -> Result<u64, Arc<str>> {
-        let g = registers
-            .get(RAX)
-            .ok_or("the goroutine copystack moves is unavailable")?;
-        if !self.allgs(stop)?.contains(&g) {
-            return Err(format!("copystack moves {g:#x}, which is no goroutine").into());
-        }
-
-        let names = self.names(stop);
-        self.goroutine(stop, names, g)?
-            .map(|task| task.number)
-            .ok_or_else(|| format!("copystack moves {g:#x}, which runs no goroutine").into())
-    }
-
     fn task_starters(&self) -> Vec<TaskStarter> {
         self.newproc1
             .map(|entry| TaskStarter {
@@ -564,6 +553,58 @@ impl RuntimeModel for GoRuntime {
             })
             .ok_or_else(|| format!("newproc1 returns {g:#x}, which is dead").into())
     }
+}
+
+impl super::StackSwitchingRuntime for GoRuntime {
+    fn thread_stacks(
+        &self,
+        stop: &dyn RuntimeStop,
+        thread: ThreadId,
+    ) -> Result<Vec<(std::ops::Range<u64>, StackSegment)>, Arc<str>> {
+        let Some(gs) = self.thread_gs(stop, thread)? else {
+            return Ok(Vec::new());
+        };
+
+        let mut stacks = Vec::new();
+        for (g, segment) in [
+            (gs.curg, StackSegment::Task),
+            (gs.g0, StackSegment::System),
+            (gs.gsignal, StackSegment::Signal),
+        ] {
+            if g == 0 {
+                continue;
+            }
+
+            let stack = self.stack(stop, g)?;
+            if !stack.is_empty() {
+                stacks.push((stack, segment));
+            }
+        }
+
+        Ok(stacks)
+    }
+
+    fn stack_mover(&self) -> Option<ImageAddress> {
+        self.copystack
+    }
+
+    fn moving_task(
+        &self,
+        stop: &dyn RuntimeStop,
+        registers: &RegisterFile,
+    ) -> Result<u64, Arc<str>> {
+        let g = registers
+            .get(RAX)
+            .ok_or("the goroutine copystack moves is unavailable")?;
+        if !self.allgs(stop)?.contains(&g) {
+            return Err(format!("copystack moves {g:#x}, which is no goroutine").into());
+        }
+
+        let names = self.names(stop);
+        self.goroutine(stop, names, g)?
+            .map(|task| task.number)
+            .ok_or_else(|| format!("copystack moves {g:#x}, which runs no goroutine").into())
+    }
 
     fn call_out(
         &self,
@@ -590,35 +631,6 @@ impl RuntimeModel for GoRuntime {
         self.find(stop, task)?
             .map(|(g, _)| self.stack(stop, g))
             .transpose()
-    }
-
-    fn dynamic_value(
-        &self,
-        stop: &dyn RuntimeStop,
-        representation: &str,
-        value: StoredValue<'_>,
-    ) -> Option<Result<DynamicValue, Arc<str>>> {
-        match &self.interfaces {
-            Ok(interfaces) => interfaces.value(stop, representation, value),
-            Err(missing) => Some(Err(Arc::clone(missing))),
-        }
-    }
-
-    fn signals(&self) -> RuntimeSignals {
-        SIGNALS
-    }
-
-    fn hooks(&self) -> &[RuntimeHook] {
-        self.hooks.all()
-    }
-
-    fn exception(
-        &self,
-        stop: &dyn RuntimeStop,
-        hook: ImageAddress,
-        registers: &RegisterFile,
-    ) -> Result<RuntimeException, Arc<str>> {
-        exceptions::exception(&self.hooks, &self.exceptions, stop, hook, registers)
     }
 
     /// Follows Go stack switches (`systemstack`, `morestack`, `mcall`, `gogo`,

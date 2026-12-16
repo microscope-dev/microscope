@@ -43,9 +43,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::{
-    CodeFrame, Crossing, DescribedFrame, HeldIdentity, Partial, RuntimeException, RuntimeHook,
-    RuntimeImage, RuntimeModel, RuntimeSignals, RuntimeStop, StartedTask, StopMemory, StoredValue,
-    TaskContext, TaskPage, TaskRef, TaskStarter, ThreadActivity, ThreadHolding, Unbound,
+    CodeFrame, DescribedFrame, HeldIdentity, Partial, RuntimeImage, RuntimeModel, RuntimeStop,
+    StopMemory, TaskContext, TaskPage, TaskRef, ThreadActivity, ThreadHolding, Unbound,
 };
 use crate::runtime_model::{
     AssignedBinding, BindingReach, FrameReplacer, InterpretedChild, InterpretedFailure,
@@ -566,6 +565,85 @@ impl NodeRuntime {
 }
 
 impl RuntimeModel for NodeRuntime {
+    fn own_source(&self, path: &Path) -> bool {
+        path.to_str().is_some_and(|path| path.starts_with("node:"))
+    }
+
+    fn task_runtime(&self) -> Option<&dyn super::TaskRuntime> {
+        Some(self)
+    }
+
+    fn interpreted_runtime(&self) -> Option<&dyn super::InterpretedRuntime> {
+        Some(self)
+    }
+
+    fn jit_code(&self) -> Option<&dyn super::JitCodeRuntime> {
+        Some(self)
+    }
+
+    fn native_inspector(&self) -> Option<&dyn super::NativeInspectorRuntime> {
+        Some(self)
+    }
+}
+
+impl super::JitCodeRuntime for NodeRuntime {
+    fn frame_pointer_code(&self) -> Vec<AddressRange<ImageAddress>> {
+        self.statics.handlers.clone()
+    }
+
+    fn thread_holding(&self, stop: &dyn RuntimeStop, thread: ThreadId) -> Option<ThreadHolding> {
+        let identity = match &self.statics.isolate {
+            Some(Ok(place)) => match current_isolate(stop, thread, *place) {
+                Ok(0) => return None,
+                Ok(isolate) => Ok(HeldIdentity::new(isolate)),
+                Err(reason) => Err(reason),
+            },
+            Some(Err(reason)) => Err(format!("its variable cannot be found: {reason}").into()),
+            None => Err("the module names no current isolate".into()),
+        };
+        Some(ThreadHolding {
+            kind: "isolate",
+            identity,
+        })
+    }
+
+    fn collector(&self) -> Option<ImageAddress> {
+        self.collector
+    }
+
+    fn stack_frame_builders(&self) -> Option<Vec<AddressRange<ImageAddress>>> {
+        Some(self.frame_builders.clone())
+    }
+
+    fn frame_replacers(&self) -> Vec<FrameReplacer> {
+        self.replacers.clone()
+    }
+
+    fn interpreted_place(
+        &self,
+        stop: &dyn RuntimeStop,
+        frame: VirtualAddress,
+        watched: VirtualAddress,
+    ) -> Result<InterpretedPlace, Arc<str>> {
+        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
+        self.reading(stop, &mut budget, |reader| {
+            watches::place(reader, frame.get(), watched.get())?
+                .ok_or_else(|| "the frame no longer reaches the watched word".into())
+        })
+    }
+
+    fn interpreted_placed(
+        &self,
+        stop: &dyn RuntimeStop,
+        frame: VirtualAddress,
+        place: InterpretedPlace,
+    ) -> Result<InterpretedWatch, Arc<str>> {
+        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
+        self.reading(stop, &mut budget, |reader| {
+            watches::placed(reader, frame.get(), place)
+        })
+    }
+
     fn owns_code(&self, address: ImageAddress) -> bool {
         self.builtins
             .is_some_and(|range| range.start <= address && address < range.end)
@@ -708,6 +786,12 @@ impl RuntimeModel for NodeRuntime {
             frame,
         )
     }
+}
+
+impl super::TaskRuntime for NodeRuntime {
+    fn task_noun(&self) -> &'static str {
+        TASK_NOUN.0
+    }
 
     fn tasks(
         &self,
@@ -741,22 +825,6 @@ impl RuntimeModel for NodeRuntime {
         }
     }
 
-    fn thread_holding(&self, stop: &dyn RuntimeStop, thread: ThreadId) -> Option<ThreadHolding> {
-        let identity = match &self.statics.isolate {
-            Some(Ok(place)) => match current_isolate(stop, thread, *place) {
-                Ok(0) => return None,
-                Ok(isolate) => Ok(HeldIdentity::new(isolate)),
-                Err(reason) => Err(reason),
-            },
-            Some(Err(reason)) => Err(format!("its variable cannot be found: {reason}").into()),
-            None => Err("the module names no current isolate".into()),
-        };
-        Some(ThreadHolding {
-            kind: "isolate",
-            identity,
-        })
-    }
-
     fn task_context(
         &self,
         stop: &dyn RuntimeStop,
@@ -785,59 +853,9 @@ impl RuntimeModel for NodeRuntime {
         }
         Ok(None)
     }
+}
 
-    fn thread_stacks(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-    ) -> Result<Vec<(std::ops::Range<u64>, StackSegment)>, Arc<str>> {
-        Ok(Vec::new())
-    }
-
-    fn cross(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _thread: ThreadId,
-        _frame: &RegisterFile,
-        _after_call: bool,
-    ) -> Result<Crossing, Arc<str>> {
-        Ok(Crossing::Stay)
-    }
-
-    fn signals(&self) -> RuntimeSignals {
-        RuntimeSignals::default()
-    }
-
-    fn hooks(&self) -> &[RuntimeHook] {
-        &[]
-    }
-
-    fn exception(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _hook: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Result<RuntimeException, Arc<str>> {
-        Err("V8 has no exception hook yet".into())
-    }
-
-    fn dynamic_value(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _representation: &str,
-        _value: StoredValue<'_>,
-    ) -> Option<Result<super::DynamicValue, Arc<str>>> {
-        None
-    }
-
-    fn stack_mover(&self) -> Option<ImageAddress> {
-        None
-    }
-
-    fn frame_pointer_code(&self) -> Vec<AddressRange<ImageAddress>> {
-        self.statics.handlers.clone()
-    }
-
+impl super::NativeInspectorRuntime for NodeRuntime {
     fn inspector_hook(&self) -> Option<ImageAddress> {
         self.inspector_hook
     }
@@ -936,48 +954,9 @@ impl RuntimeModel for NodeRuntime {
     ) -> Result<Option<(std::net::SocketAddr, Arc<str>)>, Arc<str>> {
         native_inspector::endpoint(self.native_inspector.as_ref().map_err(Clone::clone)?, stop)
     }
+}
 
-    fn moving_task(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _registers: &RegisterFile,
-    ) -> Result<u64, Arc<str>> {
-        Err("V8 moves no task between stacks".into())
-    }
-
-    fn task_stack(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _task: TaskRef,
-    ) -> Result<Option<std::ops::Range<u64>>, Arc<str>> {
-        Ok(None)
-    }
-
-    fn call_out(
-        &self,
-        _entry: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Option<Result<VirtualAddress, Arc<str>>> {
-        None
-    }
-
-    fn task_starters(&self) -> Vec<TaskStarter> {
-        Vec::new()
-    }
-
-    fn started_task(
-        &self,
-        _stop: &dyn RuntimeStop,
-        _starter: ImageAddress,
-        _registers: &RegisterFile,
-    ) -> Result<Option<StartedTask>, Arc<str>> {
-        Err("V8 starts no task microscope follows".into())
-    }
-
-    fn task_noun(&self) -> &'static str {
-        TASK_NOUN.0
-    }
-
+impl super::InterpretedRuntime for NodeRuntime {
     fn resolve_breakpoint(
         &self,
         _stop: &dyn RuntimeStop,
@@ -1015,10 +994,6 @@ impl RuntimeModel for NodeRuntime {
             path: path.into(),
             line,
         }]))
-    }
-
-    fn own_source(&self, path: &Path) -> bool {
-        path.to_str().is_some_and(|path| path.starts_with("node:"))
     }
 
     fn interpreted_language(&self) -> microscope_core::SourceLanguage {
@@ -1182,43 +1157,6 @@ impl RuntimeModel for NodeRuntime {
         let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
         self.reading(stop, &mut budget, |reader| {
             watches::runs(reader, frame.get(), code.get(), watched.get())
-        })
-    }
-
-    fn collector(&self) -> Option<ImageAddress> {
-        self.collector
-    }
-
-    fn stack_frame_builders(&self) -> Option<Vec<AddressRange<ImageAddress>>> {
-        Some(self.frame_builders.clone())
-    }
-
-    fn frame_replacers(&self) -> Vec<FrameReplacer> {
-        self.replacers.clone()
-    }
-
-    fn interpreted_place(
-        &self,
-        stop: &dyn RuntimeStop,
-        frame: VirtualAddress,
-        watched: VirtualAddress,
-    ) -> Result<InterpretedPlace, Arc<str>> {
-        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
-        self.reading(stop, &mut budget, |reader| {
-            watches::place(reader, frame.get(), watched.get())?
-                .ok_or_else(|| "the frame no longer reaches the watched word".into())
-        })
-    }
-
-    fn interpreted_placed(
-        &self,
-        stop: &dyn RuntimeStop,
-        frame: VirtualAddress,
-        place: InterpretedPlace,
-    ) -> Result<InterpretedWatch, Arc<str>> {
-        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
-        self.reading(stop, &mut budget, |reader| {
-            watches::placed(reader, frame.get(), place)
         })
     }
 

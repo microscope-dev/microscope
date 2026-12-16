@@ -223,7 +223,17 @@ pub fn read_record(
     record: Option<&[u8]>,
 ) -> Sampled {
     read_record_with(
-        |stop, frames| model.sampled_frames(stop, frames),
+        |stop, frames| {
+            model.interpreted_runtime().map_or_else(
+                || {
+                    (
+                        Vec::new(),
+                        Some("the runtime reads no sampled frames".into()),
+                    )
+                },
+                |interp| interp.sampled_frames(stop, frames),
+            )
+        },
         stop,
         record,
     )

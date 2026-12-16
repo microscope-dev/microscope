@@ -288,6 +288,32 @@ pub fn suspended_frame<P: InspectionOps>(
     }
 }
 
+fn driver_role(runtime: &crate::inspect::runtimes::BoundRuntime) -> Option<crate::CodeRole> {
+    runtime
+        .model
+        .task_runtime()
+        .and_then(crate::runtime_model::TaskRuntime::driver_role)
+}
+
+fn polling_variable(
+    runtimes: &[crate::inspect::runtimes::BoundRuntime],
+    frame: &StackFrame,
+    inner: Option<&StackFrame>,
+) -> Option<&'static str> {
+    runtimes
+        .iter()
+        .filter(|rt| Some(rt.module.id) == frame.module && driver_role(rt) == Some(frame.role))
+        .find_map(|rt| {
+            rt.model
+                .async_futures()
+                .and_then(|futures| futures.polling(frame))
+                .or_else(|| match rt.model.task_runtime()?.driven(frame, inner) {
+                    Some(Driven::Future { variable }) => Some(variable),
+                    _ => None,
+                })
+        })
+}
+
 pub fn splice_driven<'a, P: InspectionOps>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
@@ -298,14 +324,10 @@ pub fn splice_driven<'a, P: InspectionOps>(
 ) -> Result<Expanded> {
     let runtimes = crate::inspect::runtimes::runtimes(view, process);
     let drivers = drivers(&expanded.trace.frames, |frame, inner| {
-        runtimes
-            .iter()
-            .enumerate()
-            .filter(|(_, runtime)| {
-                Some(runtime.module.id) == frame.module
-                    && runtime.model.driver_role() == Some(frame.role)
-            })
-            .find_map(|(index, runtime)| Some((runtime.model.driven(frame, inner)?, index)))
+        runtimes.iter().enumerate().find_map(|(index, rt)| {
+            (Some(rt.module.id) == frame.module && driver_role(rt) == Some(frame.role))
+                .then(|| Some((rt.model.task_runtime()?.driven(frame, inner)?, index)))?
+        })
     });
 
     let mut placement =
@@ -431,7 +453,9 @@ fn driving_root<'a, P: InspectionOps>(
         .find_map(|runtime| {
             let (future, ty) =
                 crate::inspect::runtimes::with_runtime_stop(view, process, runtime, pid, |stop| {
-                    runtime.model.running_future(stop, debug_thread_id(pid))
+                    runtime.model.async_futures().map_or(Ok(None), |futures| {
+                        futures.running_future(stop, debug_thread_id(pid))
+                    })
                 })
                 .ok()??;
             Some((view.module_of(ty)?, future, ty))
@@ -483,22 +507,7 @@ pub fn polled_future<P: InspectionOps>(
     let mut driver = None;
     for (index, frame) in frames.iter().enumerate().skip(body) {
         let inner = index.checked_sub(1).and_then(|inner| frames.get(inner));
-        let polls = runtimes
-            .iter()
-            .filter(|runtime| {
-                Some(runtime.module.id) == frame.module
-                    && runtime.model.driver_role() == Some(frame.role)
-            })
-            .find_map(|runtime| {
-                runtime
-                    .model
-                    .polling(frame)
-                    .or_else(|| match runtime.model.driven(frame, inner) {
-                        Some(Driven::Future { variable }) => Some(variable),
-                        _ => None,
-                    })
-            });
-        if let Some(variable) = polls {
+        if let Some(variable) = polling_variable(&runtimes, frame, inner) {
             driver = Some((index, variable));
             break;
         }
@@ -598,8 +607,7 @@ pub fn driven_futures<'a, P: InspectionOps>(
         runtimes
             .iter()
             .filter(move |runtime| {
-                Some(runtime.module.id) == frame.module
-                    && runtime.model.driver_role() == Some(frame.role)
+                Some(runtime.module.id) == frame.module && driver_role(runtime) == Some(frame.role)
             })
             .collect::<Vec<_>>()
     };
@@ -618,21 +626,23 @@ pub fn driven_futures<'a, P: InspectionOps>(
     let mut unread = Vec::new();
     for (index, frame) in frames.iter().enumerate() {
         let inner = index.checked_sub(1).and_then(|inner| frames.get(inner));
-        let Some(variable) =
-            in_role(frame)
-                .iter()
-                .find_map(|runtime| match runtime.model.driven(frame, inner) {
-                    Some(Driven::Future { variable }) => Some(variable),
-                    _ => None,
-                })
-        else {
+        let Some(variable) = in_role(frame).iter().find_map(|runtime| {
+            match runtime.model.task_runtime()?.driven(frame, inner) {
+                Some(Driven::Future { variable }) => Some(variable),
+                _ => None,
+            }
+        }) else {
             continue;
         };
 
         let polls = |frame: &StackFrame| {
-            in_role(frame)
-                .iter()
-                .any(|runtime| runtime.model.polling(frame).is_some())
+            in_role(frame).iter().any(|runtime| {
+                runtime
+                    .model
+                    .async_futures()
+                    .and_then(|futures| futures.polling(frame))
+                    .is_some()
+            })
         };
         let bodies = bodies(frames, index, polls, runs);
 

@@ -200,7 +200,7 @@ enum V8CodeOwner {
 impl V8CodeOwner {
     fn owns_code(&self, address: crate::ImageAddress) -> bool {
         match self {
-            Self::Model(model) => model.owns_code(address),
+            Self::Model(model) => model.jit_code().is_some_and(|jit| jit.owns_code(address)),
             Self::Early(early) => early.owns_code(address),
         }
     }
@@ -342,7 +342,12 @@ impl Interpreted {
                 let model = runtime_model::detect(&image)
                     .into_iter()
                     .flatten()
-                    .find(|model| model.walked_threads(&stop).is_some())?;
+                    .find(|model| {
+                        model
+                            .interpreted_runtime()
+                            .and_then(|interp| interp.walked_threads(&stop))
+                            .is_some()
+                    })?;
                 return Some(Runtime {
                     bias: loaded.load_bias,
                     kind: Kind::Python {
@@ -380,9 +385,9 @@ impl Interpreted {
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
             .is_some_and(|runtime| match &runtime.kind {
-                Kind::Python { model, .. } | Kind::V8 { model, .. } => {
-                    model.activation(name, inner)
-                }
+                Kind::Python { model, .. } | Kind::V8 { model, .. } => model
+                    .interpreted_runtime()
+                    .is_some_and(|interp| interp.activation(name, inner)),
                 Kind::Go { .. } => false,
             })
     }
@@ -431,7 +436,11 @@ impl Interpreted {
                     let mut name = |frame: &SampledCodeFrame| {
                         named
                             .entry((pid, NamedFrame::of(frame)))
-                            .or_insert_with(|| model.sampled_code_frame(&stop, frame))
+                            .or_insert_with(|| {
+                                model
+                                    .jit_code()
+                                    .and_then(|jit| jit.sampled_code_frame(&stop, frame))
+                            })
                             .clone()
                     };
                     v8_record(Some(&aligned))
@@ -603,7 +612,7 @@ impl Interpreted {
             }
         };
 
-        let mut walked = model.walked_threads(&stop)?;
+        let mut walked = model.interpreted_runtime()?.walked_threads(&stop)?;
         let threads = mapped_threads(&mut walked, &hosts);
 
         Some(Walked {
@@ -746,7 +755,11 @@ fn v8_runtime(image: &Arc<dyn RuntimeImage + Send + Sync>, bias: Option<LoadBias
     let model = runtime_model::detect(image)
         .into_iter()
         .flatten()
-        .find(|model| model.owns_generated_code())?;
+        .find(|model| {
+            model
+                .jit_code()
+                .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
+        })?;
     let isolate = image.thread_local(crate::image::v8::CURRENT_ISOLATE);
     let (layout, unplaced) = bind_v8_layout(&v8.layout, isolate.as_ref(), bias);
     Some(Kind::V8 {
@@ -787,7 +800,11 @@ fn owner(
     code: &dyn Fn(u64) -> Option<CodeAt>,
     address: u64,
 ) -> Option<Owner> {
-    owner_with(|image| model.owns_code(image), code, address)
+    owner_with(
+        |image| model.jit_code().is_some_and(|jit| jit.owns_code(image)),
+        code,
+        address,
+    )
 }
 
 #[derive(Debug)]
@@ -935,7 +952,11 @@ fn drain_v8_record(
     drain_v8(
         &stack,
         &|address| owner(model, code, address),
-        &mut |frame| model.sampled_code_frame(stop, frame),
+        &mut |frame| {
+            model
+                .jit_code()
+                .and_then(|jit| jit.sampled_code_frame(stop, frame))
+        },
     )
 }
 

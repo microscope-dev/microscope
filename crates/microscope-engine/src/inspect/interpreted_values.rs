@@ -38,7 +38,16 @@ impl<P: InspectionOps> Frame<'_, P> {
 
         let mut budget = InspectionBudget::new(InspectionLimits::default());
         let found = self.with_stop(&bound, |stop| {
-            bound.model.interpreted_name(stop, frame, name, &mut budget)
+            bound
+                .model
+                .interpreted_runtime()
+                .ok_or_else(|| {
+                    InterpretedFailure::Refused(
+                        crate::ExpressionErrorKind::Unsupported,
+                        "the runtime interprets no code".into(),
+                    )
+                })?
+                .interpreted_name(stop, frame, name, &mut budget)
         });
 
         match found {
@@ -65,7 +74,8 @@ impl<P: InspectionOps> Frame<'_, P> {
             .find(|bound| {
                 bound
                     .model
-                    .object_types()
+                    .interpreted_runtime()
+                    .and_then(crate::runtime_model::InterpretedRuntime::object_types)
                     .is_some_and(|types| types.cast == name)
             })
             .map(|bound| bound.id)
@@ -114,7 +124,16 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
             InterpretedName::Object(object) => object,
             InterpretedName::Variable(slot) => self
                 .interpreted(runtime, |bound, stop, budget| {
-                    bound.model.interpreted_variable(stop, frame, slot, budget)
+                    bound
+                        .model
+                        .interpreted_runtime()
+                        .ok_or_else(|| {
+                            InterpretedFailure::Refused(
+                                crate::ExpressionErrorKind::Unsupported,
+                                "the runtime interprets no code".into(),
+                            )
+                        })?
+                        .interpreted_variable(stop, frame, slot, budget)
                 })?
                 .map_err(stop)?,
         };
@@ -135,7 +154,16 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
 
         let reached = self
             .interpreted(runtime, |bound, stop, budget| {
-                bound.model.interpreted_step(stop, object, step, budget)
+                bound
+                    .model
+                    .interpreted_runtime()
+                    .ok_or_else(|| {
+                        InterpretedFailure::Refused(
+                            crate::ExpressionErrorKind::Unsupported,
+                            "the runtime interprets no code".into(),
+                        )
+                    })?
+                    .interpreted_step(stop, object, step, budget)
             })?
             .map_err(stop)?;
         Ok(Place::Interpreted {
@@ -152,7 +180,8 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         let bound = self.frame.bound(runtime).map_err(Stop::Failed)?;
         bound
             .model
-            .interpreted_address(object)
+            .interpreted_runtime()
+            .and_then(|interp| interp.interpreted_address(object))
             .map(VirtualAddress::get)
             .ok_or_else(|| {
                 Stop::Refused(Refusal::new(
@@ -169,7 +198,16 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
     ) -> Result<Place, Stop> {
         let object = self
             .interpreted(runtime, |bound, stop, budget| {
-                bound.model.interpreted_handle(stop, address, budget)
+                bound
+                    .model
+                    .interpreted_runtime()
+                    .ok_or_else(|| {
+                        InterpretedFailure::Refused(
+                            crate::ExpressionErrorKind::Unsupported,
+                            "the runtime interprets no code".into(),
+                        )
+                    })?
+                    .interpreted_handle(stop, address, budget)
             })?
             .map_err(stop)?;
         Ok(Place::Interpreted { runtime, object })
@@ -181,7 +219,16 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         object: InterpretedHandle,
     ) -> Result<u64, Stop> {
         self.interpreted(runtime, |bound, stop, budget| {
-            bound.model.interpreted_length(stop, object, budget)
+            bound
+                .model
+                .interpreted_runtime()
+                .ok_or_else(|| {
+                    InterpretedFailure::Refused(
+                        crate::ExpressionErrorKind::Unsupported,
+                        "the runtime interprets no code".into(),
+                    )
+                })?
+                .interpreted_length(stop, object, budget)
         })?
         .map_err(stop)
     }
@@ -192,9 +239,18 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         object: InterpretedHandle,
     ) -> Result<Loaded, Stop> {
         let (operand, language) = self.interpreted(runtime, |bound, stop, budget| {
+            let Some(interp) = bound.model.interpreted_runtime() else {
+                return (
+                    Err(InterpretedFailure::Refused(
+                        crate::ExpressionErrorKind::Unsupported,
+                        "the runtime interprets no code".into(),
+                    )),
+                    crate::SourceLanguage::Python,
+                );
+            };
             (
-                bound.model.interpreted_operand(stop, object, budget),
-                bound.model.interpreted_language(),
+                interp.interpreted_operand(stop, object, budget),
+                interp.interpreted_language(),
             )
         })?;
         let operand = operand.map_err(stop)?;
@@ -255,7 +311,8 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
             .find(|bound| {
                 bound
                     .model
-                    .object_types()
+                    .interpreted_runtime()
+                    .and_then(crate::runtime_model::InterpretedRuntime::object_types)
                     .is_some_and(|types| names.iter().any(|name| **name == *types.native))
             })
         else {
@@ -264,8 +321,11 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
 
         let budget = &mut *self.budget;
         let slot = frame.with_stop(&bound, |stop| {
-            match bound.model.interpreted_handle(stop, object, budget) {
-                Ok(object) => Ok(Some(bound.model.interpreted_value(stop, object, budget))),
+            let Some(interp) = bound.model.interpreted_runtime() else {
+                return Ok(None);
+            };
+            match interp.interpreted_handle(stop, object, budget) {
+                Ok(object) => Ok(Some(interp.interpreted_value(stop, object, budget))),
                 Err(InterpretedFailure::Refused(..)) => Ok(None),
                 Err(failure) => Err(failure),
             }
@@ -287,7 +347,14 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
     ) -> Result<InspectedValue, Stop> {
         let bound = self.frame.bound(runtime).map_err(Stop::Failed)?;
         let slot = self.interpreted(runtime, |bound, stop, budget| {
-            bound.model.interpreted_value(stop, object, budget)
+            bound.model.interpreted_runtime().map_or_else(
+                || {
+                    crate::runtime_model::InterpretedSlot::Unreadable(
+                        "the runtime interprets no objects".into(),
+                    )
+                },
+                |interp| interp.interpreted_value(stop, object, budget),
+            )
         })?;
 
         let (type_info, state) = self.present_interpreted(&bound, slot)?;
@@ -301,7 +368,14 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
     ) -> Result<InspectedValue, Stop> {
         let frame = self.frame;
         let (type_info, state) = self.interpreted(runtime, |bound, stop, budget| {
-            let slot = bound.model.interpreted_value(stop, object, budget);
+            let slot = bound.model.interpreted_runtime().map_or_else(
+                || {
+                    crate::runtime_model::InterpretedSlot::Unreadable(
+                        "the runtime interprets no objects".into(),
+                    )
+                },
+                |interp| interp.interpreted_value(stop, object, budget),
+            );
             super::interpreted::present_slot(
                 (frame.stop_id, frame.root().context, frame.resolved().id),
                 bound,

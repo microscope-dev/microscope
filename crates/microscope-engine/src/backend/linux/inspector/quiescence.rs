@@ -98,9 +98,13 @@ pub(super) fn prepare_inspector_startup<P: LinuxTraceOps>(
     ctrl: &mut Controller<P>,
     bound: &crate::backend::linux::runtimes::BoundRuntime,
 ) -> Result<()> {
-    let addresses = bound.model.inspector_startup_hooks().ok_or_else(|| {
-        Error::RuntimeAgent("Node's inspector startup quiescence cannot be proven".into())
-    })?;
+    let addresses = bound
+        .model
+        .native_inspector()
+        .and_then(crate::runtime_model::NativeInspectorRuntime::inspector_startup_hooks)
+        .ok_or_else(|| {
+            Error::RuntimeAgent("Node's inspector startup quiescence cannot be proven".into())
+        })?;
     let sites = addresses
         .map(|address| bound.module.virtual_address(address))
         .into_iter()
@@ -234,7 +238,17 @@ pub(super) fn verify_inspector_startup<P: LinuxTraceOps>(
         &ctrl.process_view(inferior),
         &bound,
         inferior.memory_thread(),
-        |stop| bound.model.inspector_startup_pending(stop, agent),
+        |stop| {
+            bound
+                .model
+                .native_inspector()
+                .ok_or_else(|| {
+                    std::sync::Arc::<str>::from(
+                        "the runtime cannot prove inspector startup quiescence",
+                    )
+                })?
+                .inspector_startup_pending(stop, agent)
+        },
     )
     .map_err(Error::RuntimeAgent)?;
     let drain = ctrl

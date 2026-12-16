@@ -912,7 +912,7 @@ fn a_thread_list_that_loops_is_a_gap_and_keeps_the_threads_before_it() {
 
 #[test]
 fn a_stops_threads_are_in_the_order_of_their_ids_not_their_native_ids() {
-    use crate::runtime_model::RuntimeModel;
+    use crate::runtime_model::InterpretedRuntime as _;
 
     let mut process = Process::new(layout());
     let frame = |process: &mut Process, name: &str| {
@@ -992,7 +992,7 @@ mod values;
 
 #[test]
 fn a_thread_whose_frames_change_while_read_is_read_again() {
-    use crate::runtime_model::RuntimeModel;
+    use crate::runtime_model::InterpretedRuntime as _;
 
     let reads = super::LIVE_READS;
     for (field, torn) in [
@@ -1065,7 +1065,7 @@ fn a_thread_whose_frames_change_while_read_is_read_again() {
 
 #[test]
 fn an_unreadable_runtime_finds_its_loop_and_says_why_its_frames_are_missing() {
-    use crate::runtime_model::{Driven, RuntimeModel};
+    use crate::runtime_model::{Driven, InterpretedRuntime as _, TaskRuntime as _};
 
     let reason: Arc<str> =
         "the Python frames cannot be read: CPython 3.16.0 is not supported".into();
@@ -1190,7 +1190,7 @@ fn reads_in_a_block_read_before_cost_nothing_and_bytes_in_a_block_not_mapped_who
 
 #[test]
 fn agent_reports_are_read_from_the_calling_threads_registers() {
-    use crate::runtime_model::{HookEvent, HookPlace, RuntimeModel as _};
+    use crate::runtime_model::{HookEvent, HookPlace, RuntimeAgent as _};
     use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
     let model = super::PythonRuntime {
         free_threaded: false,
@@ -1316,7 +1316,7 @@ fn exited_process_samples_resolve_from_cached_proven_code_objects() {
 
 #[test]
 fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
-    use crate::runtime_model::RuntimeModel;
+    use crate::runtime_model::InterpretedRuntime as _;
 
     let reason: Arc<str> =
         "the Python frames cannot be read: CPython 3.16.0 is not supported".into();

@@ -78,7 +78,7 @@ pub fn describe_code_frames<'a, P: InspectionOps>(
             process,
             owner,
             root.reader(),
-            |stop| owner.model.code_frame(stop, &frame),
+            |stop| owner.model.jit_code()?.code_frame(stop, &frame),
         );
         if let Some(description) = description {
             described.push((activation, owner.id, description));
@@ -114,13 +114,22 @@ fn owner<'a>(
         return owned
             .runtimes
             .iter()
-            .find(|runtime| runtime.model.owns_generated_code())
+            .find(|runtime| {
+                runtime
+                    .model
+                    .jit_code()
+                    .is_some_and(crate::runtime_model::JitCodeRuntime::owns_generated_code)
+            })
             .map(|runtime| (runtime, true, None));
     }
 
     let by_image = in_module.and_then(|(module, address)| {
         owned.runtimes.iter().find(|runtime| {
-            runtime.module.image == module.loaded.image && runtime.model.owns_code(address)
+            runtime.module.image == module.loaded.image
+                && runtime
+                    .model
+                    .jit_code()
+                    .is_some_and(|jit| jit.owns_code(address))
         })
     });
     let code = in_module.map(|(module, address)| (module.loaded.image, address));

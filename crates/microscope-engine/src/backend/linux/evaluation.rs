@@ -422,6 +422,13 @@ fn resolve_interpreted_watch<P: InspectionOps>(
         |stop| {
             bound
                 .model
+                .interpreted_runtime()
+                .ok_or_else(|| {
+                    crate::runtime_model::InterpretedFailure::Refused(
+                        crate::ExpressionErrorKind::Unsupported,
+                        "the runtime interprets no code".into(),
+                    )
+                })?
                 .interpreted_watch(stop, *frame, *slot, &mut budget)
         },
     )

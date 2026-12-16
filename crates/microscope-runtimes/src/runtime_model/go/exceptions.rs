@@ -594,15 +594,12 @@ fn go_complex(real: f64, imaginary: f64, single: bool) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::OnceLock;
 
     use proptest::prelude::*;
 
     use super::{Layout, Reader, Scalar, go_complex, go_float};
-    use crate::runtime_model::RuntimeStop;
     use crate::test_strategies::hostile_address;
-    use microscope_core::{ThreadId, VirtualAddress};
 
     const DATA: u64 = 0x1000;
     const PANICS: u64 = 0x1_0000;
@@ -624,53 +621,7 @@ mod tests {
         })
     }
 
-    #[derive(Default)]
-    struct Memory(BTreeMap<u64, u8>);
-
-    impl Memory {
-        fn bytes(&mut self, address: u64, bytes: &[u8]) {
-            for (at, byte) in (address..).zip(bytes) {
-                self.0.insert(at, *byte);
-            }
-        }
-
-        fn word(&mut self, address: u64, value: u64) {
-            self.bytes(address, &value.to_le_bytes());
-        }
-    }
-
-    impl RuntimeStop for Memory {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            for (index, byte) in (0..).zip(bytes.iter_mut()) {
-                let Some(read) = address
-                    .get()
-                    .checked_add(index)
-                    .and_then(|at| self.0.get(&at))
-                else {
-                    return false;
-                };
-                *byte = *read;
-            }
-
-            true
-        }
-
-        fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-            None
-        }
-
-        fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-
-        fn load_bias(&self) -> microscope_core::LoadBias {
-            microscope_core::LoadBias::default()
-        }
-
-        fn threads(&self) -> Vec<ThreadId> {
-            Vec::new()
-        }
-    }
+    type Memory = crate::runtime_model::MemoryStop;
 
     fn printed(bytes: [u8; 16]) -> Vec<(u64, Option<String>)> {
         let kinds = layout().kinds;

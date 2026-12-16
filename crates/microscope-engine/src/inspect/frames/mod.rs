@@ -332,7 +332,10 @@ pub fn walk_stack<'a, T, P: InspectionOps>(
             |stop| {
                 runtime
                     .model
-                    .cross(stop, debug_thread_id(pid), registers, after_call)
+                    .stack_switching()
+                    .map_or(Ok(crate::runtime_model::Crossing::Stay), |switching| {
+                        switching.cross(stop, debug_thread_id(pid), registers, after_call)
+                    })
             },
         ))
     };
@@ -375,7 +378,10 @@ fn thread_stacks<'a, P: InspectionOps>(
         .iter()
         .filter_map(|runtime| {
             crate::inspect::runtimes::with_runtime_stop(view, process, runtime, pid, |stop| {
-                runtime.model.thread_stacks(stop, debug_thread_id(pid))
+                runtime.model.stack_switching().map_or_else(
+                    || Ok(Vec::new()),
+                    |switching| switching.thread_stacks(stop, debug_thread_id(pid)),
+                )
             })
             .ok()
         })

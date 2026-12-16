@@ -49,7 +49,7 @@ fn native_entry<P: LinuxTraceOps>(
             .find(|bound| bound.id == runtime)?;
     bound
         .module
-        .virtual_address(bound.model.native_entry()?)
+        .virtual_address(bound.model.native_inspector()?.native_entry()?)
         .ok()
 }
 pub(in crate::backend::linux) fn install_native_entry<P: LinuxTraceOps>(
@@ -115,7 +115,14 @@ pub(in crate::backend::linux) fn reach_native_entry<P: LinuxTraceOps>(
         ctrl,
         pid,
         runtime,
-        |model, stop, registers| model.native_callee(stop, registers),
+        |model, stop, registers| {
+            model
+                .native_inspector()
+                .ok_or_else(|| {
+                    Arc::<str>::from("the runtime enters no native functions of the program's")
+                })?
+                .native_callee(stop, registers)
+        },
     ) {
         Ok(target) => target,
         Err(reason) => {

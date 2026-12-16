@@ -325,7 +325,10 @@ impl<'a> World<'a> {
 type Listed = (u64, TaskState, Option<String>);
 
 fn listed(model: &dyn RuntimeModel, stop: &Memory) -> (Vec<Listed>, Vec<String>) {
-    let page = model.tasks(stop, 0, 64, false);
+    let page = model
+        .task_runtime()
+        .expect("tasks")
+        .tasks(stop, 0, 64, false);
     let tasks = page
         .value
         .tasks
@@ -461,7 +464,12 @@ fn a_threads_goroutine_is_found_by_each_way_of_keeping_it() {
         world.memory.word(slot, below.wrapping_neg());
         world.memory.threads.insert(thread, pointer);
         let model = world.model();
-        let activity = |memory: &Memory| model.thread_activity(memory, thread);
+        let activity = |memory: &Memory| {
+            model
+                .task_runtime()
+                .expect("tasks")
+                .thread_activity(memory, thread)
+        };
 
         world.memory.word(place, places[0]);
         assert_eq!(
@@ -505,7 +513,10 @@ fn a_missing_name_makes_only_what_needs_it_unavailable() {
         world.memory.word(HEAP + 0x50_0000 - 8, 0);
         let model = world.model();
         let (tasks, gaps) = listed(model.as_ref(), &world.memory);
-        let activity = model.thread_activity(&world.memory, thread);
+        let activity = model
+            .task_runtime()
+            .expect("tasks")
+            .thread_activity(&world.memory, thread);
 
         (tasks.len(), gaps, activity)
     };

@@ -73,7 +73,8 @@ pub(super) fn sync_runtime_hooks<P: LinuxTraceOps>(ctrl: &mut Controller<P>) -> 
                 });
             let internal = runtime
                 .model
-                .internal_hooks()
+                .agent()
+                .map_or(&[][..], crate::runtime_model::RuntimeAgent::internal_hooks)
                 .iter()
                 .copied()
                 .chain(super::runtime_agents::agent_entry_hooks(ctrl, runtime))
@@ -192,7 +193,10 @@ pub(super) fn runtime_hook_stop<P: LinuxTraceOps>(
         }
         HookPurpose::Internal(hook) => {
             let event = read_hook(ctrl, pid, site.runtime, |model, stop, registers| {
-                model.hook_event(stop, hook, registers)
+                model
+                    .agent()
+                    .ok_or_else(|| Arc::<str>::from("the runtime has no internal hooks"))?
+                    .hook_event(stop, hook, registers)
             });
 
             match event {

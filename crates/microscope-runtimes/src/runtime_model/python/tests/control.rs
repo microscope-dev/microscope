@@ -267,7 +267,7 @@ fn partial_unresumed_publication_is_retired_but_foreign_and_incomplete_state_is_
 
 #[test]
 fn a_python_function_breakpoint_needs_a_name() {
-    use crate::runtime_model::RuntimeModel as _;
+    use crate::runtime_model::InterpretedRuntime as _;
     let model = super::super::PythonRuntime {
         version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Err("not needed to resolve".into()),
@@ -298,7 +298,7 @@ fn a_python_function_breakpoint_needs_a_name() {
 
 #[test]
 fn a_python_line_breakpoint_path_ignores_its_dot_components() {
-    use crate::runtime_model::RuntimeModel as _;
+    use crate::runtime_model::InterpretedRuntime as _;
     let model = super::super::PythonRuntime {
         version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Err("not needed to resolve".into()),

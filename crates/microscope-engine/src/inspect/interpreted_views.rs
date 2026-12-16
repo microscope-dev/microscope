@@ -135,7 +135,16 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         let budget = &mut *self.budget;
         let lineage = frame
             .with_stop(runtime, |stop| {
-                runtime.model.interpreted_lineage(stop, class, budget)
+                runtime
+                    .model
+                    .interpreted_runtime()
+                    .ok_or_else(|| {
+                        crate::runtime_model::InterpretedFailure::Refused(
+                            crate::ExpressionErrorKind::Unsupported,
+                            "the runtime interprets no code".into(),
+                        )
+                    })?
+                    .interpreted_lineage(stop, class, budget)
             })
             .ok();
         let choice = Arc::new(

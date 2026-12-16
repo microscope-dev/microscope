@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime_model::{RuntimeModel as _, TargetThreadId};
+use crate::runtime_model::{InterpretedRuntime as _, TargetThreadId, TaskRuntime as _};
 
 const HOST: ThreadId = ThreadId::new(5000);
 const COLLISION: ThreadId = ThreadId::new(7);

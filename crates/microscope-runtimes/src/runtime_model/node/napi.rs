@@ -49,51 +49,10 @@ pub(super) fn callback(reader: &Reader<'_>, version: V8Version, info: u64) -> Re
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::super::objects::Reader;
-    use crate::runtime_model::RuntimeStop;
-    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
     use microscope_debuginfo::image::v8::{V8Layout, V8Version};
 
-    #[derive(Default)]
-    struct Memory(HashMap<u64, u8>);
-
-    impl Memory {
-        fn word(&mut self, address: u64, word: u64) {
-            for (at, byte) in (address..).zip(word.to_le_bytes()) {
-                self.0.insert(at, byte);
-            }
-        }
-    }
-
-    impl RuntimeStop for Memory {
-        fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
-            for (at, byte) in (address.get()..).zip(bytes.iter_mut()) {
-                let Some(read) = self.0.get(&at) else {
-                    return false;
-                };
-                *byte = *read;
-            }
-            true
-        }
-
-        fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
-            None
-        }
-
-        fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
-            None
-        }
-
-        fn load_bias(&self) -> LoadBias {
-            LoadBias::default()
-        }
-
-        fn threads(&self) -> Vec<ThreadId> {
-            Vec::new()
-        }
-    }
+    type Memory = crate::runtime_model::MemoryStop;
 
     fn reader<'a>(memory: &'a Memory, layout: &'a V8Layout, major: u32) -> Reader<'a> {
         Reader {

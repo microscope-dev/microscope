@@ -7,8 +7,9 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use super::{Arming, RuntimeStop, RuntimeWrite};
+use super::{Arming, HookEvent, HookPlace, RuntimeStop, RuntimeWrite};
 use microscope_core::{ImageAddress, ThreadId, VirtualAddress};
+use microscope_debuginfo::unwind::RegisterFile;
 
 /// Process ID as observed inside the target's PID namespace.
 ///
@@ -159,5 +160,18 @@ pub trait RuntimeAgent: std::fmt::Debug + Send + Sync {
 
     fn wanted(&self, arming: &Arming<'_>) -> bool {
         !arming.breakpoints.is_empty() || arming.step.is_some()
+    }
+
+    fn internal_hooks(&self) -> &[HookPlace] {
+        &[]
+    }
+
+    fn hook_event(
+        &self,
+        _stop: &dyn RuntimeStop,
+        _hook: HookPlace,
+        _registers: &RegisterFile,
+    ) -> Result<HookEvent, Arc<str>> {
+        Err("the runtime has no internal hooks".into())
     }
 }
