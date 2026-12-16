@@ -757,13 +757,7 @@ fn normalize_legacy_clock(data: &mut ChunkData) {
         return;
     }
     let span_end = data.capture.span().1;
-    let sample_max = data
-        .capture
-        .samples
-        .iter()
-        .map(|sample| sample.time.get())
-        .max()
-        .unwrap_or(0);
+    let sample_max = data.capture.samples.time.iter().copied().max().unwrap_or(0);
     let event_max = span_end.max(sample_max);
     if event_max <= 0 || event_max >= WALL_CLOCK_MIN_NS {
         return;
@@ -1313,12 +1307,7 @@ mod tests {
         let sections = reader.part_sections(0, None).expect("sections");
         let decoded = decode_tables(&sections).expect("decode");
         assert_eq!(decoded.capture.samples.len(), 2);
-        let times: Vec<i64> = decoded
-            .capture
-            .samples
-            .iter()
-            .map(|s| s.time.get())
-            .collect();
+        let times = &decoded.capture.samples.time;
         assert!(
             times.iter().all(|&t| t >= WALL_CLOCK_MIN_NS),
             "all samples must be wall-clock: {times:?}"

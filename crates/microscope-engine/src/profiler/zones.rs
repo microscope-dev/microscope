@@ -90,23 +90,23 @@ impl Profile {
         let mut zones = Vec::with_capacity(capture.zones.len());
 
         for range in &capture.zone_ranges {
-            let thread = capture.thread(range.thread.get());
-            let pid = capture.process(thread.process.get()).pid.get();
-            let tid = thread.tid.get();
+            let thread = capture.thread(range.thread);
+            let pid = capture.process(thread.process).pid;
+            let tid = thread.tid;
 
             for zone in capture.range_zones(range) {
-                let value = zone.value.get();
-                let site = capture.sites.get(zone.site.get() as usize);
+                let value = zone.value;
+                let site = capture.sites.get(zone.site as usize);
                 zones.push(ProfileZone {
                     pid,
                     tid,
-                    depth: range.depth.get(),
-                    name: self.site_name(zone.site.get()),
+                    depth: range.depth,
+                    name: self.site_name(zone.site),
                     value: (value != NONE).then(|| capture.string(value).to_owned()),
-                    start: zone.start.get(),
-                    end: zone.end.get(),
-                    flags: zone.flags.get(),
-                    runtime: site.is_some_and(|site| site.module.get() == NONE),
+                    start: zone.start,
+                    end: zone.end,
+                    flags: zone.flags,
+                    runtime: site.is_some_and(|site| site.module == NONE),
                 });
             }
         }
@@ -121,10 +121,10 @@ impl Profile {
             .plots
             .iter()
             .map(|plot| PlotValue {
-                name: self.site_name(plot.site.get()),
-                tid: self.tid(plot.thread.get()),
-                time: plot.time.get(),
-                value: f64::from_bits(plot.value.get()),
+                name: self.site_name(plot.site),
+                tid: self.tid(plot.thread),
+                time: plot.time,
+                value: f64::from_bits(plot.value),
             })
             .collect()
     }
@@ -142,17 +142,15 @@ impl Profile {
                     MarkerKind::Frame | MarkerKind::Message | MarkerKind::Trigger
                 )
                 .then(|| {
-                    let thread = capture.threads.get(marker.thread.get() as usize);
+                    let thread = capture.threads.get(marker.thread as usize);
                     ProgramMarker {
                         kind,
-                        thread: thread.map(|_| marker.thread.get()),
-                        pid: thread
-                            .map_or(0, |thread| capture.process(thread.process.get()).pid.get()),
-                        tid: thread.map_or(0, |thread| thread.tid.get()),
-                        time: marker.time.get(),
-                        name: self.site_name(marker.site.get()),
-                        text: (marker.text.get() != NONE)
-                            .then(|| capture.string(marker.text.get()).to_owned()),
+                        thread: thread.map(|_| marker.thread),
+                        pid: thread.map_or(0, |thread| capture.process(thread.process).pid),
+                        tid: thread.map_or(0, |thread| thread.tid),
+                        time: marker.time,
+                        name: self.site_name(marker.site),
+                        text: (marker.text != NONE).then(|| capture.string(marker.text).to_owned()),
                     }
                 })
             })
@@ -185,12 +183,12 @@ impl Profile {
         let marks = capture
             .markers
             .iter()
-            .filter(|marker| marker.site.get() != NONE)
-            .map(|marker| (marker.time.get(), marker.time.get()));
+            .filter(|marker| marker.site != NONE)
+            .map(|marker| (marker.time, marker.time));
         capture
             .zones
             .iter()
-            .map(|zone| (zone.start.get(), zone.end.get()))
+            .map(|zone| (zone.start, zone.end))
             .chain(marks)
             .reduce(|(start, end), (from, to)| (start.min(from), end.max(to)))
     }
@@ -201,8 +199,8 @@ impl Profile {
         let mut sites: Vec<ZoneSite> = Vec::new();
 
         for zone in &capture.zones {
-            let site = capture.site(zone.site.get());
-            let name = capture.string(site.name.get());
+            let site = capture.site(zone.site);
+            let name = capture.string(site.name);
             let label = site.kind == microscope_probes::abi::SITE_LABEL;
             let position = sites
                 .iter()
@@ -219,14 +217,14 @@ impl Profile {
                     sites.len() - 1
                 });
 
-            let length = u64::try_from(zone.end.get() - zone.start.get()).unwrap_or(0);
+            let length = u64::try_from(zone.end - zone.start).unwrap_or(0);
             let Some(entry) = sites.get_mut(position) else {
                 continue;
             };
             entry.count += 1;
             entry.total += length;
             entry.longest = entry.longest.max(length);
-            entry.flagged += u64::from(zone.flags.get() != 0);
+            entry.flagged += u64::from(zone.flags != 0);
         }
 
         sites.sort_by(|a, b| (b.total, &a.name).cmp(&(a.total, &b.name)));
@@ -300,15 +298,18 @@ impl Profile {
     fn site_name(&self, site: u32) -> String {
         self.capture
             .sites
+            .name
             .get(site as usize)
-            .map(|site| self.capture.string(site.name.get()).to_owned())
+            .map(|&name| self.capture.string(name).to_owned())
             .unwrap_or_default()
     }
 
     fn tid(&self, thread: u32) -> u32 {
         self.capture
             .threads
+            .tid
             .get(thread as usize)
-            .map_or(0, |thread| thread.tid.get())
+            .copied()
+            .unwrap_or(0)
     }
 }

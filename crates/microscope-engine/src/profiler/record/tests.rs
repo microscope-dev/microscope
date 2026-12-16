@@ -1329,38 +1329,32 @@ fn check_kernel_sample(kernel: bool, metadata: Option<(u64, u32)>, expected: Opt
     processor.ingest(&output, Some(9_000));
     processor.ingest(&[], None);
     let capture = processor.finish();
-    let frames: Vec<_> = capture
-        .stack_frames(capture.samples[0].stack.get())
-        .collect();
+    let frames: Vec<_> = capture.stack_frames(capture.samples.stack[0]).collect();
     if let Some(expected) = expected {
         let leaf = capture.frame_lines(frames[0]);
         assert_eq!(
-            capture.frames[frames[0] as usize].kind,
+            capture.frames.kind[frames[0] as usize],
             FrameKind::Kernel as u8
         );
         assert_eq!(
-            capture.string(
-                capture.functions[leaf[0].function.get() as usize]
-                    .name
-                    .get()
-            ),
+            capture.string(capture.functions.name[leaf.function[0] as usize]),
             expected
         );
     } else {
         assert!(
             frames
                 .iter()
-                .all(|frame| capture.frames[*frame as usize].kind != FrameKind::Kernel as u8)
+                .all(|frame| capture.frames.kind[*frame as usize] != FrameKind::Kernel as u8)
         );
     }
     assert!(frames.iter().any(|frame| {
-        let frame = &capture.frames[*frame as usize];
-        frame.kind == FrameKind::Native as u8 && frame.address.get() == 0x0040_1000
+        let frame = capture.frames.row(*frame as usize);
+        frame.kind == FrameKind::Native as u8 && frame.address == 0x0040_1000
     }));
     assert!(
         !frames
             .iter()
-            .any(|frame| capture.frames[*frame as usize].address.get() == 0xffff_ffff_8100_0000)
+            .any(|frame| capture.frames.address[*frame as usize] == 0xffff_ffff_8100_0000)
     );
 }
 
@@ -1368,7 +1362,7 @@ fn gil_spans(capture: &Capture) -> Vec<(i64, i64)> {
     let mut spans: Vec<(i64, i64)> = capture
         .zones
         .iter()
-        .map(|zone| (zone.start.get(), zone.end.get()))
+        .map(|zone| (zone.start, zone.end))
         .collect();
     spans.sort_unstable();
     spans
@@ -1451,7 +1445,7 @@ fn samples_stand_for_the_samples_their_period_dropped_once_per_capture() {
         capture
             .samples
             .iter()
-            .map(|sample| (sample.time.get(), sample.weight.get()))
+            .map(|sample| (sample.time, sample.weight))
             .collect::<Vec<_>>()
     };
     let expected = [
@@ -1493,13 +1487,7 @@ fn samples_add_up_to_the_cpu_time_the_events_counted() {
         );
         processor
     };
-    let weights = |capture: &crate::capture::Capture| {
-        capture
-            .samples
-            .iter()
-            .map(|sample| sample.weight.get())
-            .collect::<Vec<_>>()
-    };
+    let weights = |capture: &crate::capture::Capture| capture.samples.weight.clone();
 
     let mut processor = recorded(None);
     assert_eq!(weights(&processor.snapshot()), [75, 175, 250]);
@@ -1538,12 +1526,12 @@ fn parallel_sample_run_matches_sequential_ingestion() {
     let par_pairs: Vec<_> = par
         .samples
         .iter()
-        .map(|s| (s.time.get(), s.weight.get(), s.stack.get()))
+        .map(|s| (s.time, s.weight, s.stack))
         .collect();
     let seq_pairs: Vec<_> = seq
         .samples
         .iter()
-        .map(|s| (s.time.get(), s.weight.get(), s.stack.get()))
+        .map(|s| (s.time, s.weight, s.stack))
         .collect();
     assert_eq!(par_pairs, seq_pairs);
 }

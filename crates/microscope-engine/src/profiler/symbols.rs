@@ -29,18 +29,20 @@ impl Profile {
             .enumerate()
             .filter(|(frame, row)| {
                 row.kind == FrameKind::Native as u8
-                    && row.module.get() != NONE
+                    && row.module != NONE
                     && capture
                         .frame_symbols
+                        .count
                         .get(*frame)
-                        .is_none_or(|range| range.count.get() == 0)
+                        .is_none_or(|&count| count == 0)
             })
-            .map(|(_, row)| row.module.get())
+            .map(|(_, row)| row.module)
             .filter(|&module| {
                 capture
                     .modules
+                    .path
                     .get(module as usize)
-                    .is_some_and(|row| !capture.string(row.path.get()).starts_with('['))
+                    .is_some_and(|&path| !capture.string(path).starts_with('['))
             })
             .collect::<Vec<_>>();
         modules.sort_unstable();
@@ -70,9 +72,9 @@ impl Profile {
             let Some(row) = capture.modules.get(module as usize) else {
                 continue;
             };
-            let path = capture.string(row.path.get()).to_owned();
-            let build_id = (row.build_id.get() != NONE).then(|| capture.string(row.build_id.get()));
-            let new = builder.module(&path, build_id, row.digest, row.size.get());
+            let path = capture.string(row.path).to_owned();
+            let build_id = (row.build_id != NONE).then(|| capture.string(row.build_id));
+            let new = builder.module(&path, build_id, row.digest, row.size);
             let frames = unsymbolized_module_frames(&builder, new);
             if frames.is_empty() {
                 continue;
@@ -103,8 +105,8 @@ fn unsymbolized_module_frames(builder: &CaptureBuilder, module: u32) -> Vec<(u32
         .frames()
         .iter()
         .enumerate()
-        .filter(|(_, frame)| frame.kind == FrameKind::Native as u8 && frame.module.get() == module)
-        .filter_map(|(index, frame)| Some((u32::try_from(index).ok()?, frame.address.get())))
+        .filter(|(_, frame)| frame.kind == FrameKind::Native as u8 && frame.module == module)
+        .filter_map(|(index, frame)| Some((u32::try_from(index).ok()?, frame.address)))
         .filter(|&(frame, _)| !builder.symbolized(frame))
         .collect()
 }

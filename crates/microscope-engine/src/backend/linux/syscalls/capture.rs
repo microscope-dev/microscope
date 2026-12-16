@@ -4,8 +4,6 @@ use crate::capture::records::{
     UNSEEN, note_flags as flags,
 };
 
-use zerocopy::little_endian::{I64, U32, U64};
-
 use crate::capture::Capture;
 use crate::syscalls::stats::Folded;
 use crate::syscalls::{
@@ -38,19 +36,18 @@ const fn signed(time: u64) -> i64 {
 
 const fn blank(time: i64) -> SyscallNote {
     SyscallNote {
-        time: I64::new(time),
-        value: I64::new(0),
-        extra: U64::new(0),
-        thread: U32::new(NONE),
-        process: U32::new(NONE),
-        text: U32::new(NONE),
-        stack: U32::new(NONE),
-        blob: U32::new(NONE),
-        blob_len: U32::new(0),
-        calls: U32::new(0),
+        time,
+        value: 0,
+        extra: 0,
+        thread: NONE,
+        process: NONE,
+        text: NONE,
+        stack: NONE,
+        blob: NONE,
+        blob_len: 0,
+        calls: 0,
         kind: 0,
         flags: 0,
-        reserved: [0; 10],
     }
 }
 
@@ -117,10 +114,10 @@ impl SyscallCapture {
                 ..
             } => {
                 note.kind = NoteKind::Signal as u8;
-                note.thread = self.builder.thread(*process, *thread, at).into();
-                note.process = self.builder.process(*process, at).into();
-                note.value = i64::from(*signal).into();
-                note.stack = self.stack(*process, stack.as_ref()).into();
+                note.thread = self.builder.thread(*process, *thread, at);
+                note.process = self.builder.process(*process, at);
+                note.value = i64::from(*signal);
+                note.stack = self.stack(*process, stack.as_ref());
                 let code = code.map_or(0, |code| {
                     note.flags |= flags::SIGNAL_CODE;
                     u64::from(code.cast_unsigned())
@@ -129,7 +126,7 @@ impl SyscallCapture {
                     note.flags |= flags::SIGNAL_SENDER;
                     u64::from(sender.get())
                 });
-                note.extra = (code | sender << 32).into();
+                note.extra = code | sender << 32;
                 bytes = info.as_deref().unwrap_or_default();
             }
 
@@ -143,9 +140,9 @@ impl SyscallCapture {
                 ..
             } => {
                 note.kind = NoteKind::Descriptor as u8;
-                note.process = self.builder.process(*process, at).into();
-                note.value = (*fd).into();
-                note.text = self.builder.string(text).into();
+                note.process = self.builder.process(*process, at);
+                note.value = *fd;
+                note.text = self.builder.string(text);
                 for (set, flag) in [
                     (*cloexec, flags::FD_CLOEXEC),
                     (*made, flags::FD_MADE),
@@ -157,10 +154,9 @@ impl SyscallCapture {
                 }
 
                 if let Some(device) = device {
-                    note.extra = (u64::from(device.block) << 63
+                    note.extra = u64::from(device.block) << 63
                         | u64::from(device.major) << 32
-                        | u64::from(device.minor))
-                    .into();
+                        | u64::from(device.minor);
                 }
             }
             _ => self.life(event, &mut note, at),
@@ -179,9 +175,9 @@ impl SyscallCapture {
                 ..
             } => {
                 note.kind = NoteKind::Spawn as u8;
-                note.thread = self.builder.thread(*parent, *parent_thread, at).into();
-                note.process = self.builder.process(*parent, at).into();
-                note.value = i64::from(child.get()).into();
+                note.thread = self.builder.thread(*parent, *parent_thread, at);
+                note.process = self.builder.process(*parent, at);
+                note.value = i64::from(child.get());
                 if *thread {
                     note.flags = flags::SPAWN_THREAD;
                     self.builder.thread(*parent, *child, at);
@@ -203,16 +199,16 @@ impl SyscallCapture {
                 ..
             } => {
                 note.kind = NoteKind::Exec as u8;
-                note.thread = self.builder.thread(*process, *thread, at).into();
-                note.process = self.builder.process(*process, at).into();
-                note.text = self.builder.string(path).into();
+                note.thread = self.builder.thread(*process, *thread, at);
+                note.process = self.builder.process(*process, at);
+                note.text = self.builder.string(path);
                 let name = path.rsplit('/').next().unwrap_or_default();
-                self.builder.process_name(note.process.get(), name);
+                self.builder.process_name(note.process, name);
             }
             TraceEvent::Exit { process, end, .. } => {
                 note.kind = NoteKind::Exit as u8;
-                note.process = self.builder.process(*process, at).into();
-                note.value = status(*end).into();
+                note.process = self.builder.process(*process, at);
+                note.value = status(*end);
                 self.builder.process_exit(*process, at);
             }
 
@@ -223,14 +219,14 @@ impl SyscallCapture {
                 ..
             } => {
                 note.kind = NoteKind::ThreadExit as u8;
-                note.thread = self.builder.thread(*process, *thread, at).into();
-                note.process = self.builder.process(*process, at).into();
-                note.value = status(*end).into();
+                note.thread = self.builder.thread(*process, *thread, at);
+                note.process = self.builder.process(*process, at);
+                note.value = status(*end);
                 self.builder.thread_exit(*thread, at);
             }
             TraceEvent::Lost { count, why, .. } => {
                 note.kind = NoteKind::Lost as u8;
-                note.value = count.cast_signed().into();
+                note.value = count.cast_signed();
                 let (extra, account) = match why {
                     Loss::Dropped => (0, AccountKind::SyscallsLost),
                     Loss::Unseen => (1, AccountKind::SyscallsUnseen),
@@ -238,7 +234,7 @@ impl SyscallCapture {
                     Loss::Overflowed => (3, AccountKind::SyscallsOverflowed),
                     Loss::Skipped => (4, AccountKind::SyscallsSkipped),
                 };
-                note.extra = U64::new(extra);
+                note.extra = extra;
                 self.builder.count(account as u32, *count);
             }
             TraceEvent::Call(_) | TraceEvent::Signal { .. } | TraceEvent::Descriptor { .. } => {}
@@ -284,19 +280,18 @@ impl SyscallCapture {
 
         let time = |time: Option<u64>| time.map_or(UNSEEN, signed);
         let row = Syscall {
-            entered: time(call.entered).into(),
-            exited: time(call.exited).into(),
-            ret: ret.into(),
-            args: call.args.map(Into::into),
-            thread: thread.into(),
-            number: call.call.number.into(),
-            stack: stack.into(),
-            captures: NONE.into(),
-            captures_len: 0.into(),
+            entered: time(call.entered),
+            exited: time(call.exited),
+            ret,
+            args: call.args,
+            thread,
+            number: call.call.number,
+            stack,
+            captures: NONE,
+            captures_len: 0,
             abi: call.call.abi as u8,
             outcome: outcome as u8,
             flags: call.flags.0,
-            reserved: 0,
         };
 
         if let Some(entered) = call.entered {
@@ -314,38 +309,32 @@ impl SyscallCapture {
             let errnos: Vec<SyscallErrno> = stats
                 .errors_by_errno
                 .iter()
-                .map(|(&errno, &count)| SyscallErrno {
-                    count: count.into(),
-                    errno: errno.into(),
-                    reserved: [0; 6],
-                })
+                .map(|(&errno, &count)| SyscallErrno { count, errno })
                 .collect();
-            let mut log2_ns = [0.into(); crate::syscalls::stats::BUCKETS];
+            let mut log2_ns = [0_u64; crate::syscalls::stats::BUCKETS];
             for (bucket, &count) in log2_ns.iter_mut().zip(&stats.log2_ns) {
-                *bucket = count.into();
+                *bucket = count;
             }
 
             let row = SyscallStat {
-                calls: stats.calls.into(),
-                errors: stats.errors.into(),
-                timed: stats.timed.into(),
-                total_ns: stats.total_ns.into(),
-                min_ns: stats.min_ns.into(),
-                max_ns: stats.max_ns.into(),
-                bytes: stats.bytes.into(),
+                calls: stats.calls,
+                errors: stats.errors,
+                timed: stats.timed,
+                total_ns: stats.total_ns,
+                min_ns: stats.min_ns,
+                max_ns: stats.max_ns,
+                bytes: stats.bytes,
                 log2_ns,
-                process: self.builder.process(process, at).into(),
+                process: self.builder.process(process, at),
                 thread: if thread.get() == 0 {
                     NONE
                 } else {
                     self.builder.thread(process, thread, at)
-                }
-                .into(),
-                number: call.number.into(),
-                errnos: 0.into(),
-                errno_count: 0.into(),
+                },
+                number: call.number,
+                errnos: 0,
+                errno_count: 0,
                 abi: call.abi as u8,
-                reserved: [0; 3],
             };
 
             self.builder.syscall_stat(row, &errnos);

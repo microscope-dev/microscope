@@ -141,17 +141,11 @@ fn canonical_functions(capture: &Capture) -> Vec<u32> {
     (0..)
         .zip(&capture.functions)
         .map(|(function, record)| {
-            let path = match record.module.get() {
+            let path = match record.module {
                 NONE => NONE,
-                module => capture.module(module).path.get(),
+                module => capture.module(module).path,
             };
-            let identity = (
-                record.name.get(),
-                path,
-                record.file.get(),
-                record.line.get(),
-                record.role,
-            );
+            let identity = (record.name, path, record.file, record.line, record.role);
             *first.entry(identity).or_insert(function)
         })
         .collect()
@@ -167,10 +161,10 @@ fn frame_keys(
 ) {
     let record = capture.frame(frame);
     if record.kind == FrameKind::Truncated as u8 {
-        let reason = Truncation::from_number(record.address.get()).map_or(0, |reason| reason as u8);
+        let reason = Truncation::from_number(record.address).map_or(0, |reason| reason as u8);
         flat.push(key(KeyKind::Truncation {
             reason,
-            module: record.module.get(),
+            module: record.module,
         }));
         return;
     }
@@ -179,8 +173,14 @@ fn frame_keys(
     let named = FrameKind::from_number(record.kind).is_some_and(FrameKind::named);
     let lines = match granularity {
         Granularity::Address if named => lines,
-        Granularity::Address => &[][..],
-        Granularity::PhysicalFunction => lines.last().map_or(&[][..], std::slice::from_ref),
+        Granularity::Address => crate::capture::records::LinesView::default(),
+        Granularity::PhysicalFunction => {
+            if lines.is_empty() {
+                lines
+            } else {
+                lines.slice(lines.len() - 1..lines.len())
+            }
+        }
         Granularity::Function | Granularity::Line => lines,
     };
 
@@ -195,12 +195,12 @@ fn frame_keys(
             clippy::indexing_slicing,
             reason = "`canonical` has an entry per function, and `validate` checks a line's"
         )]
-        let function = canonical[line.function.get() as usize];
+        let function = canonical[line.function as usize];
         flat.push(key(if by_line {
             KeyKind::Line {
                 function,
-                file: line.file.get(),
-                line: line.number.get(),
+                file: line.file,
+                line: line.number,
             }
         } else {
             KeyKind::Function { function }
@@ -346,7 +346,7 @@ impl KeysIndex {
         for call in &capture.syscalls {
             let kind = KeyKind::Syscall {
                 abi: call.abi,
-                number: call.number.get(),
+                number: call.number,
             };
             syscalls.entry(kind).or_insert_with(|| add(kind));
         }
@@ -825,10 +825,10 @@ impl<'a> Keys<'a> {
         let canonical = &self.idx().canonical;
         let mut funcs_at_line = std::collections::BTreeSet::new();
         for row in &self.capture.lines {
-            if row.number.get() == wanted_line && row.file.get() != NONE {
-                let file = self.capture.string(row.file.get());
+            if row.number == wanted_line && row.file != NONE {
+                let file = self.capture.string(row.file);
                 if file_matches(file) {
-                    let raw = row.function.get();
+                    let raw = row.function;
                     let canon = canonical.get(raw as usize).copied().unwrap_or(raw);
                     funcs_at_line.insert(canon);
                 }
@@ -858,17 +858,17 @@ impl<'a> Keys<'a> {
                 return false;
             };
             let record = self.capture.function(function);
-            let module_path = match record.module.get() {
+            let module_path = match record.module {
                 NONE => NONE,
-                module => self.capture.module(module).path.get(),
+                module => self.capture.module(module).path,
             };
-            let key_identity = (record.name.get(), module_path);
+            let key_identity = (record.name, module_path);
             match identity {
                 None => identity = Some(key_identity),
                 Some(first) if first != key_identity => return false,
                 Some(_) => {}
             }
-            let decl = (record.file.get(), record.line.get());
+            let decl = (record.file, record.line);
             if decl.0 != NONE {
                 match declared {
                     None => declared = Some(decl),
@@ -1013,12 +1013,8 @@ impl<'a> Keys<'a> {
             KeyKind::Group { task: NONE } => "[no task known]".to_owned(),
             KeyKind::Group { task } => {
                 let task = capture.task(task);
-                let name = format!(
-                    "{} {}",
-                    capture.string(task.runtime.get()),
-                    task.number.get()
-                );
-                match task.labels.get() {
+                let name = format!("{} {}", capture.string(task.runtime), task.number);
+                match task.labels {
                     NONE => name,
                     labels => {
                         let labels: Vec<&str> = capture.string(labels).lines().collect();
@@ -1052,12 +1048,12 @@ impl<'a> Keys<'a> {
     fn function_name(&self, function: u32) -> Cow<'a, str> {
         let capture = self.capture;
         let record = capture.function(function);
-        let name = capture.string(record.name.get());
-        if !name.is_empty() || record.module.get() != NONE {
+        let name = capture.string(record.name);
+        if !name.is_empty() || record.module != NONE {
             return Cow::Borrowed(name);
         }
 
-        match (record.file.get(), record.line.get()) {
+        match (record.file, record.line) {
             (NONE, _) => Cow::Borrowed("<anonymous>"),
             (file, 0) => format!("<anonymous {}>", short_file(capture.string(file))).into(),
             (file, line) => {
@@ -1073,11 +1069,11 @@ impl<'a> Keys<'a> {
             KeyKind::Line { file, line, .. } => (file, line),
             KeyKind::Function { function } => {
                 let function = capture.function(function);
-                (function.file.get(), function.line.get())
+                (function.file, function.line)
             }
             KeyKind::Task { function, .. } if function != NONE => {
                 let function = capture.function(function);
-                (function.file.get(), function.line.get())
+                (function.file, function.line)
             }
 
             KeyKind::Address { .. }
@@ -1102,10 +1098,8 @@ impl<'a> Keys<'a> {
             | KeyKind::Task {
                 function,
                 frame: NONE,
-            } => capture.function(function).module.get(),
-            KeyKind::Address { frame } | KeyKind::Task { frame, .. } => {
-                capture.frame(frame).module.get()
-            }
+            } => capture.function(function).module,
+            KeyKind::Address { frame } | KeyKind::Task { frame, .. } => capture.frame(frame).module,
             KeyKind::Truncation { module, .. } => module,
             KeyKind::Group { .. } | KeyKind::Label { .. } | KeyKind::Syscall { .. } => NONE,
         };
@@ -1119,7 +1113,7 @@ impl<'a> Keys<'a> {
 
     fn module_name(&self, module: u32) -> Option<&'a str> {
         let capture = self.capture;
-        (module != NONE).then(|| module_basename(capture.string(capture.module(module).path.get())))
+        (module != NONE).then(|| module_basename(capture.string(capture.module(module).path)))
     }
 }
 
@@ -1131,12 +1125,12 @@ pub fn module_basename(path: &str) -> &str {
 #[must_use]
 pub fn address_name(capture: &Capture, frame: u32) -> String {
     let record = capture.frame(frame);
-    let address = record.address.get();
-    let module = record.module.get();
+    let address = record.address;
+    let module = record.module;
     if module == NONE {
         return format!("{address:#x}");
     }
-    let path = capture.string(capture.module(module).path.get());
+    let path = capture.string(capture.module(module).path);
     let name = module_basename(path);
     format!("{name}+{address:#x}")
 }
@@ -1188,7 +1182,7 @@ fn labels(capture: &Capture) -> Found {
         .sites
         .iter()
         .any(|s| s.kind == microscope_probes::abi::SITE_LABEL);
-    let has_task_labels = capture.tasks.iter().any(|t| t.labels.get() != NONE);
+    let has_task_labels = capture.tasks.iter().any(|t| t.labels != NONE);
     if !has_label_sites && !has_task_labels {
         return Found {
             spans_meta: Vec::new(),
@@ -1216,18 +1210,18 @@ fn labels(capture: &Capture) -> Found {
     if has_label_sites {
         for range in &capture.zone_ranges {
             for zone in capture.range_zones(range) {
-                let site = capture.site(zone.site.get());
+                let site = capture.site(zone.site);
                 if site.kind != microscope_probes::abi::SITE_LABEL {
                     continue;
                 }
 
-                let key_off = site.name.get();
-                let val_off = zone.value.get();
+                let key_off = site.name;
+                let val_off = zone.value;
                 let (key, value) = (capture.string(key_off), capture.string(val_off));
                 let label = row(&mut found, key, key_off, value, val_off);
 
-                if let Some(spans) = found.spans.get_mut(range.thread.get() as usize) {
-                    spans.push((zone.start.get(), zone.end.get(), label));
+                if let Some(spans) = found.spans.get_mut(range.thread as usize) {
+                    spans.push((zone.start, zone.end, label));
                 }
             }
         }
@@ -1242,7 +1236,7 @@ fn labels(capture: &Capture) -> Found {
     if has_task_labels {
         let mut tasks = std::mem::take(&mut found.tasks);
         for (labels, record) in tasks.iter_mut().zip(&capture.tasks) {
-            let base_off = record.labels.get();
+            let base_off = record.labels;
             if base_off == NONE {
                 continue;
             }

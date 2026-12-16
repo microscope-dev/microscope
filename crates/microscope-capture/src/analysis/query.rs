@@ -78,11 +78,11 @@ impl ZoneScope {
         for zones in capture
             .zone_ranges
             .iter()
-            .filter(|zones| zones.thread.get() == thread)
+            .filter(|zones| zones.thread == thread)
         {
             for zone in capture.range_zones(zones) {
-                let (start, end) = (zone.start.get(), zone.end.get());
-                if self.sites.contains(&zone.site.get()) && end > start && self.holds(start, end) {
+                let (start, end) = (zone.start, zone.end);
+                if self.sites.contains(&zone.site) && end > start && self.holds(start, end) {
                     spans.push((start, end));
                 }
             }
@@ -117,14 +117,11 @@ fn call_spans(capture: &Capture, rows: &[u32]) -> HashMap<u32, Vec<(i64, i64)>> 
         .iter()
         .filter_map(|&row| capture.syscalls.get(row as usize))
     {
-        let (entered, exited) = (call.entered.get(), call.exited.get());
+        let (entered, exited) = (call.entered, call.exited);
         let start = if entered == UNSEEN { exited } else { entered };
         let end = if exited == UNSEEN { i64::MAX } else { exited };
         if start != UNSEEN && end > start {
-            spans
-                .entry(call.thread.get())
-                .or_default()
-                .push((start, end));
+            spans.entry(call.thread).or_default().push((start, end));
         }
     }
 
@@ -385,7 +382,7 @@ fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(
     match query.source {
         Source::Samples => {
             for range in &capture.sample_ranges {
-                let thread = range.thread.get();
+                let thread = range.thread;
                 if query
                     .threads
                     .as_ref()
@@ -413,17 +410,16 @@ fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(
                 let sample_events = capture.thread_sample_events(range);
                 let wanted_event = query.event.unwrap_or(0);
                 let filter_event = !capture.sample_events.is_empty() || query.event.is_some();
-                let (slice, offset) =
-                    in_range_with_offset(samples, |sample| sample.time.get(), query.range);
-                for (idx, sample) in slice.iter().enumerate() {
+                let window = time_bounds(samples.time, query.range);
+                let offset = window.start;
+                for (idx, sample) in samples.slice(window).iter().enumerate() {
                     if filter_event {
                         let event = sample_events.get(offset + idx).copied().unwrap_or(0);
                         if event != wanted_event {
                             continue;
                         }
                     }
-                    let (stack, task, time) =
-                        (sample.stack.get(), sample.task.get(), sample.time.get());
+                    let (stack, task, time) = (sample.stack, sample.task, sample.time);
                     if stack == NONE || !task_kept(task) {
                         continue;
                     }
@@ -453,7 +449,7 @@ fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(
                         task,
                         label,
                         stack,
-                        weight: sample.weight.get(),
+                        weight: sample.weight,
                     });
                 }
             }
@@ -464,8 +460,9 @@ fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(
             }
 
             let waits = &capture.task_waits;
-            for wait in in_range(waits, |wait| wait.time.get(), query.range) {
-                let (stack, task) = (wait.stack.get(), wait.task.get());
+            let window = time_bounds(&waits.time, query.range);
+            for wait in waits.slice(window) {
+                let (stack, task) = (wait.stack, wait.task);
                 if stack == NONE || !task_kept(task) {
                     continue;
                 }
@@ -483,12 +480,12 @@ fn each(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl FnMut(
                 };
 
                 take(Selected {
-                    time: wait.time.get(),
+                    time: wait.time,
                     thread: NONE,
                     task,
                     label,
                     stack,
-                    weight: wait.weight.get(),
+                    weight: wait.weight,
                 });
             }
         }
@@ -521,12 +518,12 @@ fn kept_calls(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl 
 
     let mut threads: BTreeMap<u32, Vec<(i64, usize)>> = BTreeMap::new();
     for (row, call) in capture.syscalls.iter().enumerate() {
-        let time = if call.exited.get() == UNSEEN {
-            call.entered.get()
+        let time = if call.exited == UNSEEN {
+            call.entered
         } else {
-            call.exited.get()
+            call.exited
         };
-        let thread = call.thread.get();
+        let thread = call.thread;
         let shown = query
             .threads
             .as_ref()
@@ -573,8 +570,8 @@ fn kept_calls(capture: &Capture, keys: &Keys<'_>, query: &Query, mut take: impl 
             if no_transforms {
                 take(row, label);
             } else {
-                let stack = call.stack.get();
-                let leaf = keys.syscall(call.abi, call.number.get());
+                let stack = call.stack;
+                let leaf = keys.syscall(call.abi, call.number);
                 let keep = *kept_cache
                     .entry((stack, leaf))
                     .or_insert_with(|| paths.of(stack, NONE, NONE, leaf).is_some());
@@ -594,12 +591,12 @@ fn call_groups(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Vec<Group> 
     if query.event.unwrap_or(0) != 0 {
         return Vec::new();
     }
-    let by_thread: HashMap<u32, (&[crate::capture::records::Sample], &[u32])> = capture
+    let by_thread: HashMap<u32, (crate::capture::records::SamplesView<'_>, &[u32])> = capture
         .sample_ranges
         .iter()
         .map(|range| {
             (
-                range.thread.get(),
+                range.thread,
                 (
                     capture.thread_samples(range),
                     capture.thread_sample_events(range),
@@ -613,33 +610,29 @@ fn call_groups(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Vec<Group> 
             return;
         };
 
-        let (entered, exited) = (call.entered.get(), call.exited.get());
+        let (entered, exited) = (call.entered, call.exited);
         if entered == UNSEEN || exited == UNSEEN || exited <= entered {
             return;
         }
 
-        let sampled: u64 = by_thread
-            .get(&call.thread.get())
-            .map_or(0, |&(samples, events)| {
-                let (slice, offset) = in_range_with_offset(
-                    samples,
-                    |sample| sample.time.get(),
-                    Some((entered, exited)),
-                );
-                slice
-                    .iter()
-                    .enumerate()
-                    .filter(|&(idx, _)| events.get(offset + idx).copied().unwrap_or(0) == 0)
-                    .map(|(_, sample)| sample.weight.get())
-                    .sum()
-            });
+        let sampled: u64 = by_thread.get(&call.thread).map_or(0, |&(samples, events)| {
+            let window = time_bounds(samples.time, Some((entered, exited)));
+            let offset = window.start;
+            samples
+                .slice(window)
+                .iter()
+                .enumerate()
+                .filter(|&(idx, _)| events.get(offset + idx).copied().unwrap_or(0) == 0)
+                .map(|(_, sample)| sample.weight)
+                .sum()
+        });
         let weight = (exited - entered).unsigned_abs().saturating_sub(sampled);
         if weight > 0 {
             groups.push(Group {
-                stack: call.stack.get(),
+                stack: call.stack,
                 task: NONE,
                 label,
-                leaf: keys.syscall(call.abi, call.number.get()),
+                leaf: keys.syscall(call.abi, call.number),
                 weight,
                 count: 0,
             });
@@ -722,26 +715,13 @@ fn select_samples(capture: &Capture, keys: &Keys<'_>, query: &Query) -> Vec<Grou
         .collect()
 }
 
-#[expect(
-    clippy::indexing_slicing,
-    reason = "`partition_point` returns at most the length"
-)]
-fn in_range_with_offset<T>(
-    rows: &[T],
-    time: impl Fn(&T) -> i64,
-    range: Option<(i64, i64)>,
-) -> (&[T], usize) {
+fn time_bounds(times: &[i64], range: Option<(i64, i64)>) -> std::ops::Range<usize> {
     let Some((start, end)) = range else {
-        return (rows, 0);
+        return 0..times.len();
     };
-
-    let first = rows.partition_point(|row| time(row) < start);
-    let last = rows.partition_point(|row| time(row) < end);
-    (&rows[first..last.max(first)], first)
-}
-
-fn in_range<T>(rows: &[T], time: impl Fn(&T) -> i64, range: Option<(i64, i64)>) -> &[T] {
-    in_range_with_offset(rows, time, range).0
+    let first = times.partition_point(|&t| t < start);
+    let last = times.partition_point(|&t| t < end);
+    first..last.max(first)
 }
 
 struct Paths<'a> {
@@ -987,7 +967,7 @@ pub fn aggregate(capture: &Capture, keys: &Keys<'_>, query: &Query) -> CallTree 
             chain.clear();
             while s != NONE && stack_to_node[s as usize] == UNRESOLVED {
                 chain.push(s);
-                s = capture.stacks[s as usize].parent.get();
+                s = capture.stacks.parent[s as usize];
             }
             let mut node = if s == NONE {
                 NONE
@@ -1000,7 +980,7 @@ pub fn aggregate(capture: &Capture, keys: &Keys<'_>, query: &Query) -> CallTree 
                 false
             };
             for &st in chain.iter().rev() {
-                let frame = capture.stacks[st as usize].frame.get();
+                let frame = capture.stacks.frame[st as usize];
                 for &step in keys.frame(frame).iter().rev() {
                     match prefix_mode {
                         1 => {
@@ -1372,7 +1352,7 @@ pub fn off_cpu(capture: &Capture, query: &Query, buckets: usize) -> Vec<OffCpuLa
 
     let mut lanes: std::collections::BTreeMap<u32, OffCpuLane> = std::collections::BTreeMap::new();
     for range in &capture.off_cpu_ranges {
-        let thread = range.thread.get();
+        let thread = range.thread;
         if query
             .threads
             .as_ref()
@@ -1382,17 +1362,16 @@ pub fn off_cpu(capture: &Capture, query: &Query, buckets: usize) -> Vec<OffCpuLa
         }
 
         let intervals = capture.thread_off_cpu(range);
-        let first_iv = intervals.partition_point(|iv| {
-            iv.time.get().saturating_add_unsigned(iv.duration.get()) <= start
-        });
-        let last_iv = intervals.partition_point(|iv| iv.time.get() < end);
-        let Some(window) = intervals.get(first_iv..last_iv.max(first_iv)) else {
+        let first_iv =
+            intervals.partition_point(|iv| iv.time.saturating_add_unsigned(iv.duration) <= start);
+        let last_iv = intervals.time.partition_point(|&t| t < end);
+        let Some(window) = intervals.get_slice(first_iv..last_iv.max(first_iv)) else {
             continue;
         };
 
         for interval in window {
-            let left = interval.time.get();
-            let back = left.saturating_add_unsigned(interval.duration.get());
+            let left = interval.time;
+            let back = left.saturating_add_unsigned(interval.duration);
             let (from, to) = (left.max(start), back.min(end));
             if from >= to {
                 continue;
@@ -1440,7 +1419,7 @@ pub fn off_cpu_lanes(capture: &Capture, query: &Query) -> Vec<u32> {
     };
     let mut active = Vec::new();
     for range in &capture.off_cpu_ranges {
-        let thread = range.thread.get();
+        let thread = range.thread;
         if query
             .threads
             .as_ref()
@@ -1449,8 +1428,8 @@ pub fn off_cpu_lanes(capture: &Capture, query: &Query) -> Vec<u32> {
             continue;
         }
         let any = capture.thread_off_cpu(range).iter().any(|interval| {
-            let left = interval.time.get();
-            let back = left.saturating_add_unsigned(interval.duration.get());
+            let left = interval.time;
+            let back = left.saturating_add_unsigned(interval.duration);
             left.max(start) < back.min(end)
         });
         if any {

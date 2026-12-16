@@ -221,19 +221,19 @@ fn check_checkout_samples(run: &Path, trace: &Value, start: i64) {
     let cap = read.capture;
     let mut leaves = std::collections::BTreeMap::new();
     for sample in &cap.samples {
-        if !(start..start + 400_000_000).contains(&sample.time.get()) {
+        if !(start..start + 400_000_000).contains(&sample.time) {
             continue;
         }
-        let stack = &cap.stacks[sample.stack.get() as usize];
+        let frame = cap.stacks.frame[sample.stack as usize];
         let leaf = cap
-            .frame_lines(stack.frame.get())
+            .frame_lines(frame)
             .first()
-            .map(|line| cap.string(cap.functions[line.function.get() as usize].name.get()))
+            .map(|line| cap.string(cap.functions.name[line.function as usize]))
             .filter(|s| !s.is_empty())
             .unwrap_or("<unknown>");
         let entry = leaves.entry(leaf).or_insert((0_u64, 0_u64));
         entry.0 += 1;
-        entry.1 += sample.weight.get();
+        entry.1 += sample.weight;
     }
     assert!(!leaves.is_empty());
     let hotspots = trace["profile_samples"].as_array().unwrap();

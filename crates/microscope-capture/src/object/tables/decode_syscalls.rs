@@ -7,10 +7,11 @@ use super::super::codec::{
 use super::super::{MAX_TOTAL_ROWS, ObjectError, SectionKind};
 use super::decode::{charge_rows, open_table_section};
 use super::{
-    NOTE_BLOBS_ARGUMENT, read_delta_u64_col, read_u8_col, read_u32_col, read_u64_col, u32_from_u64,
+    NOTE_BLOBS_ARGUMENT, prefix_sum_u32, read_delta_u64_col, read_u8_col, read_u32_col,
+    read_u64_col, u32_from_u64,
 };
 use crate::capture::Capture;
-use crate::capture::records::{NONE, Syscall, SyscallStat, UNSEEN};
+use crate::capture::records::{NONE, Syscall, SyscallStatsTable, SyscallsTable, UNSEEN};
 
 /// Decodes paged `(abi, number)`-grouped syscall columns, restoring `UNSEEN`
 /// timestamps from the 2-bit `unseen` mask where `exit_times` substituted
@@ -22,7 +23,7 @@ use crate::capture::records::{NONE, Syscall, SyscallStat, UNSEEN};
 pub(super) fn decode_syscalls(
     bytes: &[u8],
     budget: &DecodeBudget,
-) -> Result<Vec<Syscall>, ObjectError> {
+) -> Result<SyscallsTable, ObjectError> {
     struct DecodedGroup {
         abi: u8,
         number: u32,
@@ -40,8 +41,8 @@ pub(super) fn decode_syscalls(
 
     let reader = open_table_section(bytes, SectionKind::Syscalls, budget)?;
     let total = reader.rows as usize;
-    charge_rows::<Syscall>(&reader, total)?;
-    let mut syscalls = Vec::with_capacity(total);
+    reader.charge(total.saturating_mul(SyscallsTable::ROW_BYTES))?;
+    let mut syscalls = SyscallsTable::with_capacity(total);
     let mut delta_scratch: Vec<u64> = Vec::new();
 
     for page_idx in 0..reader.page_count() {
@@ -150,27 +151,26 @@ pub(super) fn decode_syscalls(
                 _ => (UNSEEN, UNSEEN),
             };
 
-            let mut call_args = [zerocopy::little_endian::U64::new(0); 6];
+            let mut call_args = [0_u64; 6];
             for (slot, col) in call_args.iter_mut().zip(&group.args) {
                 if let Some(val) = col.as_ref().and_then(|c| c.get(pos).copied()) {
-                    *slot = val.into();
+                    *slot = val;
                 }
             }
 
             syscalls.push(Syscall {
-                entered: entered.into(),
-                exited: exited.into(),
-                ret: group.rets.get(pos).copied().unwrap_or(0).into(),
+                entered,
+                exited,
+                ret: group.rets.get(pos).copied().unwrap_or(0),
                 args: call_args,
-                thread: group.threads.get(pos).copied().unwrap_or(NONE).into(),
-                number: group.number.into(),
-                stack: group.stacks.get(pos).copied().unwrap_or(NONE).into(),
-                captures: NONE.into(),
-                captures_len: group.cap_lens.get(pos).copied().unwrap_or(0).into(),
+                thread: group.threads.get(pos).copied().unwrap_or(NONE),
+                number: group.number,
+                stack: group.stacks.get(pos).copied().unwrap_or(NONE),
+                captures: NONE,
+                captures_len: group.cap_lens.get(pos).copied().unwrap_or(0),
                 abi: group.abi,
                 outcome: group.outcomes.get(pos).copied().unwrap_or(0),
                 flags: group.flags.get(pos).copied().unwrap_or(0),
-                reserved: 0,
             });
         }
 
@@ -336,21 +336,25 @@ pub(super) fn decode_syscall_blobs(
         blobs.reserve(page_payload_bytes);
         let mut order_pos = 0_usize;
         let mut retained_bytes = 0_usize;
-        let call_slice = capture
-            .syscalls
-            .get_mut(call_cursor..call_cursor + expected_calls)
-            .ok_or_else(|| ObjectError::Layout("syscall_blobs call slice out of bounds".into()))?;
-        call_cursor += expected_calls;
+        let end_cursor = call_cursor + expected_calls;
+        if end_cursor > capture.syscalls.len() {
+            return Err(ObjectError::Layout(
+                "syscall_blobs call slice out of bounds".into(),
+            ));
+        }
 
-        for (call, &cap_count) in call_slice.iter_mut().zip(&call_counts) {
+        for (rel_idx, &cap_count) in call_counts.iter().enumerate() {
+            let call_idx = call_cursor + rel_idx;
             if cap_count == 0 {
-                call.captures = NONE.into();
-                call.captures_len = 0.into();
+                capture.syscalls.captures[call_idx] = NONE;
+                capture.syscalls.captures_len[call_idx] = 0;
                 continue;
             }
 
             let start = u32::try_from(blobs.len())
                 .map_err(|_| ObjectError::Limit("syscall_blobs exceeds u32"))?;
+            let call_abi = capture.syscalls.abi[call_idx];
+            let call_number = capture.syscalls.number[call_idx];
             for _ in 0..cap_count {
                 let &gi_u32 = order
                     .get(order_pos)
@@ -370,8 +374,8 @@ pub(super) fn decode_syscall_blobs(
 
                 let hdr = group.headers.get(pos).copied().unwrap_or(0);
                 let arg = (hdr & 0xff) as u8;
-                if group.abi != call.abi
-                    || u32::from(group.number) != call.number.get()
+                if group.abi != call_abi
+                    || u32::from(group.number) != call_number
                     || group.argument != arg
                 {
                     return Err(ObjectError::Layout(
@@ -403,9 +407,10 @@ pub(super) fn decode_syscall_blobs(
             let len = u32::try_from(blobs.len())
                 .map_err(|_| ObjectError::Limit("syscall_blobs exceeds u32"))?
                 .saturating_sub(start);
-            call.captures = start.into();
-            call.captures_len = len.into();
+            capture.syscalls.captures[call_idx] = start;
+            capture.syscalls.captures_len[call_idx] = len;
         }
+        call_cursor = end_cursor;
 
         if order_pos != order.len() {
             return Err(ObjectError::Layout(
@@ -424,16 +429,17 @@ pub(super) fn decode_syscall_blobs(
             let mut idx = 0_usize;
             let mut off = 0_usize;
             while note_cursor < capture.syscall_notes.len() && idx < lengths.len() {
-                let note = &mut capture.syscall_notes[note_cursor];
+                let n_idx = note_cursor;
                 note_cursor += 1;
-                if note.blob_len.get() == 0 {
-                    note.blob = NONE.into();
+                let blob_len = capture.syscall_notes.blob_len[n_idx];
+                if blob_len == 0 {
+                    capture.syscall_notes.blob[n_idx] = NONE;
                     continue;
                 }
                 let &len = lengths
                     .get(idx)
                     .ok_or_else(|| ObjectError::Layout("missing note blob length".into()))?;
-                if note.blob_len.get() != len {
+                if blob_len != len {
                     return Err(ObjectError::Layout(
                         "note blob length disagrees with syscall_notes".into(),
                     ));
@@ -449,7 +455,7 @@ pub(super) fn decode_syscall_blobs(
                 r.charge(slice.len())?;
                 retained_bytes = retained_bytes.saturating_add(slice.len());
                 blobs.extend_from_slice(slice);
-                note.blob = start.into();
+                capture.syscall_notes.blob[n_idx] = start;
             }
             if idx != lengths.len() || off != data.len() {
                 return Err(ObjectError::Layout("unconsumed note blob data".into()));
@@ -465,9 +471,9 @@ pub(super) fn decode_syscall_blobs(
             "syscall_blobs did not cover all syscalls".into(),
         ));
     }
-    for note in capture.syscall_notes.iter_mut().skip(note_cursor) {
-        if note.blob_len.get() == 0 {
-            note.blob = NONE.into();
+    for n_idx in note_cursor..capture.syscall_notes.len() {
+        if capture.syscall_notes.blob_len[n_idx] == 0 {
+            capture.syscall_notes.blob[n_idx] = NONE;
         } else {
             return Err(ObjectError::Layout("missing note blob data".into()));
         }
@@ -480,10 +486,9 @@ pub(super) fn decode_syscall_blobs(
 pub(super) fn decode_syscall_stats(
     bytes: &[u8],
     budget: &DecodeBudget,
-) -> Result<Vec<SyscallStat>, ObjectError> {
+) -> Result<SyscallStatsTable, ObjectError> {
     let r = open_table_section(bytes, SectionKind::SyscallStats, budget)?;
     let n = r.rows as usize;
-    charge_rows::<SyscallStat>(&r, n)?;
     let p = r.read_single_page()?;
     let calls = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 0, n)?;
     let errors = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 1, n)?;
@@ -492,11 +497,11 @@ pub(super) fn decode_syscall_stats(
     let min_ns = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 4, n)?;
     let max_ns = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 5, n)?;
     let bytes_col = read_delta_u64_col(&p, WHOLE_SECTION_GROUP, 6, n)?;
-    let procs = read_u32_col(&p, WHOLE_SECTION_GROUP, 7, n)?;
-    let threads = read_u32_col(&p, WHOLE_SECTION_GROUP, 8, n)?;
-    let nums = read_u32_col(&p, WHOLE_SECTION_GROUP, 9, n)?;
-    let ecounts = read_u32_col(&p, WHOLE_SECTION_GROUP, 10, n)?;
-    let abis = read_u8_col(&p, WHOLE_SECTION_GROUP, 11, n)?;
+    let process = read_u32_col(&p, WHOLE_SECTION_GROUP, 7, n)?;
+    let thread = read_u32_col(&p, WHOLE_SECTION_GROUP, 8, n)?;
+    let number = read_u32_col(&p, WHOLE_SECTION_GROUP, 9, n)?;
+    let errno_count = read_u32_col(&p, WHOLE_SECTION_GROUP, 10, n)?;
+    let abi = read_u8_col(&p, WHOLE_SECTION_GROUP, 11, n)?;
 
     let hist_col = p.column(WHOLE_SECTION_GROUP, 12)?;
     if hist_col.coding != Coding::SparseHistogram40 {
@@ -504,38 +509,24 @@ pub(super) fn decode_syscall_stats(
             "syscall_stats histogram column must use SparseHistogram40 coding".into(),
         ));
     }
-    let hists = decode_sparse_histograms(hist_col.data, n, Some(budget))?;
+    let log2_ns = decode_sparse_histograms(hist_col.data, n, Some(budget))?;
+    charge_rows::<u32>(&r, n)?;
+    let errnos = prefix_sum_u32(&errno_count);
 
-    let mut next_errno = 0_u32;
-    Ok((0..n)
-        .map(|i| {
-            let mut log2_ns =
-                [zerocopy::little_endian::U64::new(0); crate::syscalls::stats::BUCKETS];
-            if let Some(h) = hists.get(i) {
-                for (slot, &val) in log2_ns.iter_mut().zip(h) {
-                    *slot = val.into();
-                }
-            }
-            let ecount = ecounts.get(i).copied().unwrap_or(0);
-            let errnos = next_errno;
-            next_errno = next_errno.saturating_add(ecount);
-            SyscallStat {
-                calls: calls.get(i).copied().unwrap_or(0).into(),
-                errors: errors.get(i).copied().unwrap_or(0).into(),
-                timed: timed.get(i).copied().unwrap_or(0).into(),
-                total_ns: total_ns.get(i).copied().unwrap_or(0).into(),
-                min_ns: min_ns.get(i).copied().unwrap_or(0).into(),
-                max_ns: max_ns.get(i).copied().unwrap_or(0).into(),
-                bytes: bytes_col.get(i).copied().unwrap_or(0).into(),
-                log2_ns,
-                process: procs.get(i).copied().unwrap_or(NONE).into(),
-                thread: threads.get(i).copied().unwrap_or(NONE).into(),
-                number: nums.get(i).copied().unwrap_or(0).into(),
-                errnos: errnos.into(),
-                errno_count: ecount.into(),
-                abi: abis.get(i).copied().unwrap_or(0),
-                reserved: [0; 3],
-            }
-        })
-        .collect())
+    Ok(SyscallStatsTable {
+        calls,
+        errors,
+        timed,
+        total_ns,
+        min_ns,
+        max_ns,
+        bytes: bytes_col,
+        log2_ns,
+        process,
+        thread,
+        number,
+        errnos,
+        errno_count,
+        abi,
+    })
 }

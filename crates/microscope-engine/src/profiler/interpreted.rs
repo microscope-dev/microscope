@@ -703,12 +703,11 @@ fn record_span(builder: &mut CaptureBuilder, (thread, key): (u32, &'static str),
     builder.zone(
         thread,
         Zone {
-            start: span.start.into(),
-            end: span.end.into(),
-            site: site.into(),
-            flags: 0.into(),
-            value: value.into(),
-            reserved: 0.into(),
+            start: span.start,
+            end: span.end,
+            site,
+            flags: 0,
+            value,
         },
     );
 }
@@ -1296,13 +1295,7 @@ mod tests {
         let mut spans: Vec<(i64, i64, String)> = capture
             .zones
             .iter()
-            .map(|zone| {
-                (
-                    zone.start.get(),
-                    zone.end.get(),
-                    capture.string(zone.value.get()).to_owned(),
-                )
-            })
+            .map(|zone| (zone.start, zone.end, capture.string(zone.value).to_owned()))
             .collect();
         spans.sort();
         assert_eq!(
@@ -1337,13 +1330,7 @@ mod tests {
         let mut spans: Vec<(i64, i64, String)> = capture
             .zones
             .iter()
-            .map(|zone| {
-                (
-                    zone.start.get(),
-                    zone.end.get(),
-                    capture.string(zone.value.get()).to_owned(),
-                )
-            })
+            .map(|zone| (zone.start, zone.end, capture.string(zone.value).to_owned()))
             .collect();
         spans.sort();
         assert_eq!(

@@ -47,7 +47,7 @@ pub fn kernel_active_threads(
         if !kept.get(row).copied().unwrap_or(false) {
             continue;
         }
-        let (entered, exited) = (call.entered.get(), call.exited.get());
+        let (entered, exited) = (call.entered, call.exited);
         let returned = if exited == UNSEEN { entered } else { exited };
         let until = if exited == UNSEEN && call.outcome == CallOutcome::Unfinished as u8 {
             end
@@ -61,7 +61,7 @@ pub fn kernel_active_threads(
                 && until - entered >= width.max(1)
                 && from < to)
         {
-            active.insert(call.thread.get());
+            active.insert(call.thread);
         }
     }
     active.into_iter().collect()
@@ -101,9 +101,9 @@ pub fn kernel_lanes(
             continue;
         }
 
-        let (entered, exited) = (call.entered.get(), call.exited.get());
+        let (entered, exited) = (call.entered, call.exited);
         let returned = if exited == UNSEEN { entered } else { exited };
-        let thread = call.thread.get();
+        let thread = call.thread;
         let lane = || KernelLane {
             thread,
             calls: vec![0; buckets],

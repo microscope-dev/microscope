@@ -1,13 +1,14 @@
-use zerocopy::little_endian::{I64, U16, U32, U64};
-use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+//! Native-endian Struct-of-Arrays (`SoA`) capture record types and table views.
+
+use super::table::define_soa_table;
 
 pub use crate::image::NONE;
+pub use microscope_primitives::{Truncation, role_number, role_of};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum CaptureTable {
     Strings = 1,
-
     Settings = 2,
     Modules = 3,
     Processes = 4,
@@ -15,45 +16,26 @@ pub enum CaptureTable {
     Mappings = 6,
     Frames = 7,
     Stacks = 8,
-
     Samples = 9,
-
     SampleRanges = 10,
-
     FrameSymbols = 11,
     Lines = 12,
     Functions = 13,
-
     Accounting = 14,
-
     OffCpu = 15,
-
     OffCpuRanges = 16,
-
     Sites = 17,
-
     Zones = 18,
-
     ZoneRanges = 19,
-
     Plots = 20,
-
     Markers = 21,
-
     Tasks = 22,
-
     TaskWaits = 23,
-
     Gaps = 24,
-
     Syscalls = 25,
-
     SyscallBlobs = 26,
-
     SyscallNotes = 27,
-
     SyscallStats = 28,
-
     SyscallErrnos = 29,
 }
 
@@ -103,82 +85,15 @@ impl CaptureTable {
     }
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Setting {
-    pub key: U32,
-    pub value: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Module {
-    pub path: U32,
-
-    pub build_id: U32,
-
-    pub digest: [u8; 16],
-    pub size: U64,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Process {
-    pub pid: U32,
-    pub name: U32,
-    pub start: I64,
-    pub end: I64,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Thread {
-    pub process: U32,
-    pub tid: U32,
-    pub name: U32,
-    pub reserved: U32,
-    pub start: I64,
-    pub end: I64,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Mapping {
-    pub process: U32,
-    pub module: U32,
-    pub start: U64,
-    pub end: U64,
-    pub file_offset: U64,
-
-    pub bias: U64,
-    pub time: I64,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum FrameKind {
     Native = 0,
-
     Truncated = 1,
-
     TaskRoot = 2,
-
     Runtime = 3,
-
     Awaited = 4,
-
     Interpreted = 5,
-
     Kernel = 6,
 }
 
@@ -203,292 +118,66 @@ impl FrameKind {
     }
 }
 
-pub use microscope_primitives::{Truncation, role_number, role_of};
-
-/// A single unwound frame.
-///
-/// `address` holds a code address for native frames, a `u32` string-pool offset
-/// when `FrameKind::named` is true (`Awaited`, `Interpreted`, `Kernel`), or a
-/// `Truncation` code when `kind == FrameKind::Truncated`.
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Frame {
-    pub address: U64,
-    pub module: U32,
-
-    pub kind: u8,
-
-    pub role: u8,
-    pub reserved: U16,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Stack {
-    pub parent: U32,
-    pub frame: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Sample {
-    pub time: I64,
-
-    pub weight: U64,
-    pub stack: U32,
-
-    pub task: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct OffCpu {
-    pub time: I64,
-
-    pub duration: U64,
-
-    pub preempted: u8,
-
-    pub flags: u8,
-}
-
 pub const OFF_CPU_BEGAN_UNSEEN: u8 = 1;
-
 pub const OFF_CPU_ENDED_UNSEEN: u8 = 2;
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct ThreadRange {
-    pub thread: U32,
-    pub start: U32,
-    pub count: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Range {
-    pub start: U32,
-    pub count: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Line {
-    pub function: U32,
-
-    pub file: U32,
-    pub number: U32,
-    pub column: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Function {
-    pub name: U32,
-    pub module: U32,
-
-    pub file: U32,
-    pub line: U32,
-
-    pub role: u8,
-    pub reserved: [u8; 3],
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u32)]
 pub enum AccountKind {
     LostSamples = 1,
-
     LostRecords = 30,
-
     Throttles = 2,
-
     Truncated = 1000,
-
     Malformed = 3,
-
     StackBytes = 7,
-
     LateRecords = 11,
-
     Repeats = 12,
-
     Counted = 13,
-
     RecorderCpu = 14,
-
     RecorderLoading = 15,
-
     SnapshotPause = 16,
-
     Snapshots = 17,
-
     SnapshotFailures = 18,
-
     TaskSamples = 19,
-
     ProbeEvents = 20,
-
     ProbeOverwritten = 21,
-
     ProbeNoRing = 22,
-
     ProbeInterrupted = 23,
-
     ProbeMalformed = 24,
-
     SnapshotChanged = 25,
-
     LiveSnapshots = 26,
-
     LiveRead = 31,
-
     SyscallsLost = 27,
-
     SyscallsUnseen = 36,
-
     SyscallsCapped = 37,
-
     SyscallsOverflowed = 38,
-
     InterpretedLost = 28,
-
     RecorderSetup = 29,
-
     ShortenedStacks = 32,
-
     ProbesUnread = 33,
-
     ProbesRead = 34,
-
     OffCpuLost = 35,
-
     RaisedSamples = 43,
-
     KeptSamples = 44,
-
     SampledCpu = 45,
-
     SyscallsSkipped = 46,
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Account {
-    pub kind: U32,
-    pub reserved: U32,
-    pub value: U64,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Site {
-    pub name: U32,
-    pub file: U32,
-    pub line: U32,
-
-    pub module: U32,
-
-    pub kind: u8,
-    pub reserved: [u8; 3],
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Zone {
-    pub start: I64,
-    pub end: I64,
-    pub site: U32,
-
-    pub flags: U32,
-
-    pub value: U32,
-    pub reserved: U32,
-}
-
 pub const ZONE_BEGAN_UNSEEN: u32 = 1;
-
 pub const ZONE_ENDED_UNSEEN: u32 = 2;
-
 pub const ZONE_MISMATCHED: u32 = 4;
-
 pub const ZONE_LOST_WITHIN: u32 = 8;
-
 pub const ZONE_FLAGS: u32 =
     ZONE_BEGAN_UNSEEN | ZONE_ENDED_UNSEEN | ZONE_MISMATCHED | ZONE_LOST_WITHIN;
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct ZoneRange {
-    pub thread: U32,
-    pub depth: U32,
-    pub start: U32,
-    pub count: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Plot {
-    pub time: I64,
-
-    pub value: U64,
-    pub site: U32,
-    pub thread: U32,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Marker {
-    pub time: I64,
-    pub thread: U32,
-    pub site: U32,
-
-    pub text: U32,
-    pub kind: u8,
-    pub reserved: [u8; 3],
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MarkerKind {
     Budget = 1,
-
     TaskSnapshot = 2,
-
     Message = 3,
-
     Frame = 4,
-
     Trigger = 5,
-
     Probes = 6,
 }
 
@@ -507,22 +196,10 @@ impl MarkerKind {
     }
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Gap {
-    pub start: I64,
-    pub end: I64,
-
-    pub reason: u8,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum GapReason {
     TaskSnapshot = 2,
-
     Behind = 3,
 }
 
@@ -537,76 +214,16 @@ impl GapReason {
     }
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Task {
-    pub runtime: U32,
-    pub number: U64,
-
-    pub root: U32,
-
-    pub labels: U32,
-    pub first_seen: I64,
-    pub last_seen: I64,
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct TaskWait {
-    pub time: I64,
-
-    pub weight: U64,
-    pub task: U32,
-    pub stack: U32,
-
-    pub state: U32,
-    pub reserved: U32,
-}
-
 /// Sentinel timestamp (`i64::MIN`) for missing syscall entry or exit times.
 pub const UNSEEN: i64 = i64::MIN;
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct Syscall {
-    pub entered: I64,
-    pub exited: I64,
-
-    pub ret: I64,
-    pub args: [U64; 6],
-
-    pub thread: U32,
-    pub number: U32,
-
-    pub stack: U32,
-
-    pub captures: U32,
-    pub captures_len: U32,
-
-    pub abi: u8,
-
-    pub outcome: u8,
-
-    pub flags: u8,
-    pub reserved: u8,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum CallOutcome {
     Returned = 0,
     Failed = 1,
-
     Unfinished = 2,
-
     ProcessExited = 3,
-
     Unavailable = 4,
 }
 
@@ -624,34 +241,325 @@ impl CallOutcome {
     }
 }
 
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct SyscallNote {
-    pub time: I64,
+pub mod note_flags {
+    pub const SIGNAL_CODE: u8 = 1;
+    pub const SIGNAL_SENDER: u8 = 2;
+    pub const SPAWN_THREAD: u8 = 1;
+    pub const FD_CLOEXEC: u8 = 1;
+    pub const FD_MADE: u8 = 2;
+    pub const FD_DEVICE: u8 = 4;
+}
 
-    pub value: I64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NoteKind {
+    Signal = 1,
+    Spawn = 2,
+    Exec = 3,
+    Exit = 4,
+    ThreadExit = 5,
+    Descriptor = 6,
+    Lost = 7,
+}
 
-    pub extra: U64,
+impl NoteKind {
+    #[must_use]
+    pub const fn from_number(number: u8) -> Option<Self> {
+        Some(match number {
+            1 => Self::Signal,
+            2 => Self::Spawn,
+            3 => Self::Exec,
+            4 => Self::Exit,
+            5 => Self::ThreadExit,
+            6 => Self::Descriptor,
+            7 => Self::Lost,
+            _ => return None,
+        })
+    }
+}
 
-    pub thread: U32,
+define_soa_table! {
+    pub struct Setting / SettingsTable / SettingsView {
+        key: u32,
+        value: u32,
+    }
+}
 
-    pub process: U32,
+define_soa_table! {
+    pub struct Module / ModulesTable / ModulesView {
+        path: u32,
+        build_id: u32,
+        digest: [u8; 16],
+        size: u64,
+    }
+}
 
-    pub text: U32,
+define_soa_table! {
+    pub struct Process / ProcessesTable / ProcessesView {
+        pid: u32,
+        name: u32,
+        start: i64,
+        end: i64,
+    }
+}
 
-    pub stack: U32,
+define_soa_table! {
+    pub struct Thread / ThreadsTable / ThreadsView {
+        process: u32,
+        tid: u32,
+        name: u32,
+        start: i64,
+        end: i64,
+    }
+}
 
-    pub blob: U32,
-    pub blob_len: U32,
+define_soa_table! {
+    pub struct Mapping / MappingsTable / MappingsView {
+        process: u32,
+        module: u32,
+        start: u64,
+        end: u64,
+        file_offset: u64,
+        bias: u64,
+        time: i64,
+    }
+}
 
-    pub calls: U32,
+define_soa_table! {
+    /// A single unwound frame.
+    ///
+    /// `address` holds a code address for native frames, a `u32` string-pool offset
+    /// when `FrameKind::named` is true (`Awaited`, `Interpreted`, `Kernel`), or a
+    /// `Truncation` code when `kind == FrameKind::Truncated`.
+    pub struct Frame / FramesTable / FramesView {
+        address: u64,
+        module: u32,
+        kind: u8,
+        role: u8,
+    }
+}
 
-    pub kind: u8,
+define_soa_table! {
+    pub struct Stack / StacksTable / StacksView {
+        parent: u32,
+        frame: u32,
+    }
+}
 
-    pub flags: u8,
-    pub reserved: [u8; 10],
+define_soa_table! {
+    pub struct Sample / SamplesTable / SamplesView {
+        time: i64,
+        weight: u64,
+        stack: u32,
+        task: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct OffCpu / OffCpuTable / OffCpuView {
+        time: i64,
+        duration: u64,
+        preempted: u8,
+        flags: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct ThreadRange / ThreadRangesTable / ThreadRangesView {
+        thread: u32,
+        start: u32,
+        count: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct Range / RangesTable / RangesView {
+        start: u32,
+        count: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct Line / LinesTable / LinesView {
+        function: u32,
+        file: u32,
+        number: u32,
+        column: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct Function / FunctionsTable / FunctionsView {
+        name: u32,
+        module: u32,
+        file: u32,
+        line: u32,
+        role: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct Account / AccountingTable / AccountingView {
+        kind: u32,
+        value: u64,
+    }
+}
+
+define_soa_table! {
+    pub struct Site / SitesTable / SitesView {
+        name: u32,
+        file: u32,
+        line: u32,
+        module: u32,
+        kind: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct Zone / ZonesTable / ZonesView {
+        start: i64,
+        end: i64,
+        site: u32,
+        flags: u32,
+        value: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct ZoneRange / ZoneRangesTable / ZoneRangesView {
+        thread: u32,
+        depth: u32,
+        start: u32,
+        count: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct Plot / PlotsTable / PlotsView {
+        time: i64,
+        value: u64,
+        site: u32,
+        thread: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct Marker / MarkersTable / MarkersView {
+        time: i64,
+        thread: u32,
+        site: u32,
+        text: u32,
+        kind: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct Gap / GapsTable / GapsView {
+        start: i64,
+        end: i64,
+        reason: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct Task / TasksTable / TasksView {
+        runtime: u32,
+        number: u64,
+        root: u32,
+        labels: u32,
+        first_seen: i64,
+        last_seen: i64,
+    }
+}
+
+define_soa_table! {
+    pub struct TaskWait / TaskWaitsTable / TaskWaitsView {
+        time: i64,
+        weight: u64,
+        task: u32,
+        stack: u32,
+        state: u32,
+    }
+}
+
+define_soa_table! {
+    pub struct Syscall / SyscallsTable / SyscallsView {
+        entered: i64,
+        exited: i64,
+        ret: i64,
+        args: [u64; 6],
+        thread: u32,
+        number: u32,
+        stack: u32,
+        captures: u32,
+        captures_len: u32,
+        abi: u8,
+        outcome: u8,
+        flags: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct SyscallNote / SyscallNotesTable / SyscallNotesView {
+        time: i64,
+        value: i64,
+        extra: u64,
+        thread: u32,
+        process: u32,
+        text: u32,
+        stack: u32,
+        blob: u32,
+        blob_len: u32,
+        calls: u32,
+        kind: u8,
+        flags: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct SyscallStat / SyscallStatsTable / SyscallStatsView {
+        calls: u64,
+        errors: u64,
+        timed: u64,
+        total_ns: u64,
+        min_ns: u64,
+        max_ns: u64,
+        bytes: u64,
+        log2_ns: [u64; crate::syscalls::stats::BUCKETS],
+        process: u32,
+        thread: u32,
+        number: u32,
+        errnos: u32,
+        errno_count: u32,
+        abi: u8,
+    }
+}
+
+define_soa_table! {
+    pub struct SyscallErrno / SyscallErrnosTable / SyscallErrnosView {
+        count: u64,
+        errno: u16,
+    }
+}
+
+impl Syscall {
+    #[must_use]
+    pub const fn zeroed() -> Self {
+        Self {
+            entered: 0,
+            exited: 0,
+            ret: 0,
+            args: [0; 6],
+            thread: 0,
+            number: 0,
+            stack: 0,
+            captures: 0,
+            captures_len: 0,
+            abi: 0,
+            outcome: 0,
+            flags: 0,
+        }
+    }
 }
 
 /// Zero-copy view of one recorded syscall argument capture inside `Capture::syscall_blobs`.
@@ -745,142 +653,3 @@ pub fn captures(bytes: &[u8]) -> Option<Vec<crate::syscalls::Capture>> {
     }
     Some(captures)
 }
-
-pub mod note_flags {
-    pub const SIGNAL_CODE: u8 = 1;
-
-    pub const SIGNAL_SENDER: u8 = 2;
-
-    pub const SPAWN_THREAD: u8 = 1;
-
-    pub const FD_CLOEXEC: u8 = 1;
-
-    pub const FD_MADE: u8 = 2;
-
-    pub const FD_DEVICE: u8 = 4;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum NoteKind {
-    Signal = 1,
-
-    Spawn = 2,
-    Exec = 3,
-    Exit = 4,
-    ThreadExit = 5,
-
-    Descriptor = 6,
-    Lost = 7,
-}
-
-impl NoteKind {
-    #[must_use]
-    pub const fn from_number(number: u8) -> Option<Self> {
-        Some(match number {
-            1 => Self::Signal,
-            2 => Self::Spawn,
-            3 => Self::Exec,
-            4 => Self::Exit,
-            5 => Self::ThreadExit,
-            6 => Self::Descriptor,
-            7 => Self::Lost,
-            _ => return None,
-        })
-    }
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct SyscallStat {
-    pub calls: U64,
-    pub errors: U64,
-    pub timed: U64,
-    pub total_ns: U64,
-    pub min_ns: U64,
-    pub max_ns: U64,
-    pub bytes: U64,
-    pub log2_ns: [U64; crate::syscalls::stats::BUCKETS],
-
-    pub process: U32,
-
-    pub thread: U32,
-    pub number: U32,
-
-    pub errnos: U32,
-    pub errno_count: U32,
-    pub abi: u8,
-    pub reserved: [u8; 3],
-}
-
-#[repr(C)]
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned,
-)]
-pub struct SyscallErrno {
-    pub count: U64,
-    pub errno: U16,
-    pub reserved: [u8; 6],
-}
-
-macro_rules! records {
-    ($($record:ty => $table:ident),* $(,)?) => {
-        pub const fn stride(table: CaptureTable) -> usize {
-            match table {
-                CaptureTable::Strings | CaptureTable::SyscallBlobs => 1,
-                CaptureTable::SampleRanges => size_of::<ThreadRange>(),
-                CaptureTable::OffCpuRanges => size_of::<ThreadRange>(),
-                $(CaptureTable::$table => size_of::<$record>(),)*
-            }
-        }
-
-        pub fn schema_text() -> String {
-            let mut text = String::from("capture\n");
-            $(text.push_str(&format!(
-                "{} {} {}\n",
-                CaptureTable::$table as u32,
-                stringify!($record),
-                size_of::<$record>()
-            ));)*
-            text
-        }
-    };
-}
-
-records! {
-    Setting => Settings,
-    Module => Modules,
-    Process => Processes,
-    Thread => Threads,
-    Mapping => Mappings,
-    Frame => Frames,
-    Stack => Stacks,
-    Sample => Samples,
-    OffCpu => OffCpu,
-    Range => FrameSymbols,
-    Line => Lines,
-    Function => Functions,
-    Account => Accounting,
-    Site => Sites,
-    Zone => Zones,
-    ZoneRange => ZoneRanges,
-    Plot => Plots,
-    Marker => Markers,
-    Task => Tasks,
-    TaskWait => TaskWaits,
-    Gap => Gaps,
-    Syscall => Syscalls,
-    SyscallNote => SyscallNotes,
-    SyscallStat => SyscallStats,
-    SyscallErrno => SyscallErrnos,
-}
-
-const _: () = assert!(size_of::<Syscall>() == 96 && size_of::<SyscallNote>() == 64);
-
-const _: () = assert!(size_of::<Frame>() == 16);
-const _: () = assert!(size_of::<Stack>() == 8);
-const _: () = assert!(size_of::<Sample>() == 24);
-const _: () = assert!(size_of::<OffCpu>() == 18);
-const _: () = assert!(size_of::<Zone>() == 32);

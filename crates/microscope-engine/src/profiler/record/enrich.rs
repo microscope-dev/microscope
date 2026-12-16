@@ -234,12 +234,11 @@ impl Processor {
                 self.sink.builder.zone(
                     thread,
                     Zone {
-                        start: since.into(),
-                        end: time.into(),
-                        site: site.into(),
-                        flags: 0.into(),
-                        value: value.into(),
-                        reserved: 0.into(),
+                        start: since,
+                        end: time,
+                        site,
+                        flags: 0,
+                        value,
                     },
                 );
             }
@@ -438,7 +437,7 @@ impl Processor {
         // parses only the DWARF CUs covering its sampled PCs.
         let mut module_frames: BTreeMap<u32, Vec<(u32, u64)>> = BTreeMap::new();
         for (index, frame) in self.sink.builder.frames().iter().enumerate() {
-            if frame.kind != FrameKind::Native as u8 || frame.module.get() == NONE {
+            if frame.kind != FrameKind::Native as u8 || frame.module == NONE {
                 continue;
             }
             let Ok(frame_id) = u32::try_from(index) else {
@@ -448,9 +447,9 @@ impl Processor {
                 continue;
             }
             module_frames
-                .entry(frame.module.get())
+                .entry(frame.module)
                 .or_default()
-                .push((frame_id, frame.address.get()));
+                .push((frame_id, frame.address));
         }
 
         for image in &mut self.modules.images {
@@ -551,12 +550,12 @@ impl Processor {
             .filter_map(|(index, frame)| {
                 let idx = u32::try_from(index).ok()?;
                 if frame.kind != FrameKind::Native as u8
-                    || frame.module.get() != NONE
+                    || frame.module != NONE
                     || self.sink.builder.symbolized(idx)
                 {
                     return None;
                 }
-                Some((idx, frame.address.get()))
+                Some((idx, frame.address))
             })
             .collect();
         if frames.is_empty() {
@@ -641,7 +640,7 @@ impl Processor {
             .enumerate()
             .filter(|(index, frame)| {
                 frame.kind == FrameKind::Native as u8
-                    && frame.module.get() != NONE
+                    && frame.module != NONE
                     && !self
                         .sink
                         .builder
@@ -650,8 +649,8 @@ impl Processor {
             .map(|(index, frame)| {
                 (
                     u32::try_from(index).unwrap_or(u32::MAX),
-                    frame.module.get(),
-                    frame.address.get(),
+                    frame.module,
+                    frame.address,
                 )
             })
             .collect();

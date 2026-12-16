@@ -37,13 +37,13 @@ fn build_rich_capture() -> microscope_capture::capture::Capture {
     b.thread_name(t2, "worker");
 
     b.mapping(Mapping {
-        process: proc_id.into(),
-        module: module.into(),
-        start: 0x40_0000.into(),
-        end: 0x40_4000.into(),
-        file_offset: 0.into(),
-        bias: 0x40_0000.into(),
-        time: 1_000_000_123.into(),
+        process: proc_id,
+        module,
+        start: 0x40_0000,
+        end: 0x40_4000,
+        file_offset: 0,
+        bias: 0x40_0000,
+        time: 1_000_000_123,
     });
 
     let f1 = b.frame(FrameKind::Native, module, 0x100, 0);
@@ -88,12 +88,11 @@ fn build_rich_capture() -> microscope_capture::capture::Capture {
     b.zone(
         t1,
         Zone {
-            start: 1_000_006_000.into(),
-            end: 1_000_020_000.into(),
-            site: site.into(),
-            flags: 0.into(),
-            value: zone_val.into(),
-            reserved: 0.into(),
+            start: 1_000_006_000,
+            end: 1_000_020_000,
+            site,
+            flags: 0,
+            value: zone_val,
         },
     );
     b.plot(t1, site, 1_000_010_000, 42.5);
@@ -116,26 +115,18 @@ fn build_rich_capture() -> microscope_capture::capture::Capture {
 
     b.syscall(
         Syscall {
-            entered: 1_000_006_100.into(),
-            exited: 1_000_006_950.into(),
-            ret: i64::try_from(payload.len()).expect("len").into(),
-            args: [
-                3.into(),
-                0x7fff_0000_1000.into(),
-                4096.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-            ],
-            thread: t1.into(),
-            number: 0.into(),
-            stack: stack.into(),
-            captures: NONE.into(),
-            captures_len: 0.into(),
+            entered: 1_000_006_100,
+            exited: 1_000_006_950,
+            ret: i64::try_from(payload.len()).expect("len"),
+            args: [3, 0x7fff_0000_1000, 4096, 0, 0, 0],
+            thread: t1,
+            number: 0,
+            stack,
+            captures: NONE,
+            captures_len: 0,
             abi: 0,
             outcome: CallOutcome::Returned as u8,
             flags: 0,
-            reserved: 0,
         },
         &read_blob,
     );
@@ -149,26 +140,18 @@ fn build_rich_capture() -> microscope_capture::capture::Capture {
 
     b.syscall(
         Syscall {
-            entered: UNSEEN.into(),
-            exited: 1_000_008_200.into(),
-            ret: 0.into(),
-            args: [
-                0x7fff_0000_2000.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-            ],
-            thread: t2.into(),
-            number: 35.into(),
-            stack: stack.into(),
-            captures: NONE.into(),
-            captures_len: 0.into(),
+            entered: UNSEEN,
+            exited: 1_000_008_200,
+            ret: 0,
+            args: [0x7fff_0000_2000, 0, 0, 0, 0, 0],
+            thread: t2,
+            number: 35,
+            stack,
+            captures: NONE,
+            captures_len: 0,
             abi: 0,
             outcome: CallOutcome::Returned as u8,
             flags: 1,
-            reserved: 0,
         },
         &ts_blob,
     );
@@ -176,47 +159,44 @@ fn build_rich_capture() -> microscope_capture::capture::Capture {
     let note_text = b.string("/tmp/secret?password=my_db_password");
     b.syscall_note(
         SyscallNote {
-            time: 1_000_009_000.into(),
-            value: 3.into(),
-            extra: 0.into(),
-            thread: t1.into(),
-            process: proc_id.into(),
-            text: note_text.into(),
-            stack: stack.into(),
-            blob: NONE.into(),
-            blob_len: 0.into(),
-            calls: 0.into(),
+            time: 1_000_009_000,
+            value: 3,
+            extra: 0,
+            thread: t1,
+            process: proc_id,
+            text: note_text,
+            stack,
+            blob: NONE,
+            blob_len: 0,
+            calls: 0,
             kind: NoteKind::Descriptor as u8,
             flags: 0,
-            reserved: [0; 10],
         },
         b"note-bytes",
     );
 
-    let mut log2_ns = [zerocopy::little_endian::U64::new(0); microscope_syscalls::stats::BUCKETS];
-    log2_ns[10] = 5.into();
+    let mut log2_ns = [0_u64; microscope_syscalls::stats::BUCKETS];
+    log2_ns[10] = 5;
     b.syscall_stat(
         SyscallStat {
-            calls: 5.into(),
-            errors: 1.into(),
-            timed: 5.into(),
-            total_ns: 4500.into(),
-            min_ns: 500.into(),
-            max_ns: 1500.into(),
-            bytes: 128.into(),
+            calls: 5,
+            errors: 1,
+            timed: 5,
+            total_ns: 4500,
+            min_ns: 500,
+            max_ns: 1500,
+            bytes: 128,
             log2_ns,
-            process: proc_id.into(),
-            thread: t1.into(),
-            number: 0.into(),
-            errnos: 0.into(),
-            errno_count: 0.into(),
+            process: proc_id,
+            thread: t1,
+            number: 0,
+            errnos: 0,
+            errno_count: 0,
             abi: 0,
-            reserved: [0; 3],
         },
         &[SyscallErrno {
-            count: 1.into(),
-            errno: 11.into(),
-            reserved: [0; 6],
+            count: 1,
+            errno: 11,
         }],
     );
 
@@ -391,26 +371,18 @@ fn verbatim_resanitize_detects_secrets_in_syscall_capture_blobs() {
     let ret_len = i64::try_from(secret_payload.len()).expect("i64");
     cap.syscall_blobs = blob;
     cap.syscalls.push(Syscall {
-        entered: 1_100.into(),
-        exited: 1_200.into(),
-        ret: ret_len.into(),
-        args: [
-            1.into(),
-            0.into(),
-            (secret_payload.len() as u64).into(),
-            0.into(),
-            0.into(),
-            0.into(),
-        ],
-        thread: thread_id.into(),
-        number: 1.into(),
-        stack: NONE.into(),
-        captures: 0.into(),
-        captures_len: cap_len.into(),
+        entered: 1_100,
+        exited: 1_200,
+        ret: ret_len,
+        args: [1, 0, secret_payload.len() as u64, 0, 0, 0],
+        thread: thread_id,
+        number: 1,
+        stack: NONE,
+        captures: 0,
+        captures_len: cap_len,
         abi: 0,
         outcome: 0,
         flags: 0,
-        reserved: 0,
     });
 
     let data = ChunkData {
@@ -478,19 +450,18 @@ fn verbatim_resanitize_detects_secrets_in_syscall_note_blobs() {
     let note_secret = b"token=ghp_123456789012345678901234567890123456";
     cap2.syscall_blobs = note_secret.to_vec();
     cap2.syscall_notes.push(SyscallNote {
-        time: 1_500.into(),
-        value: 0.into(),
-        extra: 0.into(),
-        thread: thread2.into(),
-        process: proc2.into(),
-        text: NONE.into(),
-        stack: NONE.into(),
-        blob: 0.into(),
-        blob_len: u32::try_from(note_secret.len()).expect("u32").into(),
-        calls: 0.into(),
+        time: 1_500,
+        value: 0,
+        extra: 0,
+        thread: thread2,
+        process: proc2,
+        text: NONE,
+        stack: NONE,
+        blob: 0,
+        blob_len: u32::try_from(note_secret.len()).expect("u32"),
+        calls: 0,
         kind: 1,
         flags: 0,
-        reserved: [0; 10],
     });
     let data2 = ChunkData {
         capture: cap2,
@@ -612,26 +583,25 @@ fn encode_post_rejects_compressed_tables_exceeding_decode_budget() {
     let mut builder = CaptureBuilder::new();
     let proc_id = builder.process(Pid::new(1), 1_000);
     let mut cap = builder.finish();
-    cap.syscall_stats.resize(
-        700_000,
+    cap.syscall_stats.extend(std::iter::repeat_n(
         SyscallStat {
-            calls: 1.into(),
-            errors: 0.into(),
-            timed: 0.into(),
-            total_ns: 0.into(),
-            min_ns: 0.into(),
-            max_ns: 0.into(),
-            bytes: 0.into(),
-            log2_ns: [0.into(); microscope_syscalls::stats::BUCKETS],
-            process: proc_id.into(),
-            thread: NONE.into(),
-            number: 1.into(),
-            errnos: 0.into(),
-            errno_count: 0.into(),
+            calls: 1,
+            errors: 0,
+            timed: 0,
+            total_ns: 0,
+            min_ns: 0,
+            max_ns: 0,
+            bytes: 0,
+            log2_ns: [0; microscope_syscalls::stats::BUCKETS],
+            process: proc_id,
+            thread: NONE,
+            number: 1,
+            errnos: 0,
+            errno_count: 0,
             abi: 0,
-            reserved: [0; 3],
         },
-    );
+        700_000,
+    ));
     let policy = Sanitizer::new(&Builtin::DEFAULT, Vec::new(), HashKey::new(b"test-key"));
     let sanitized = sanitize_chunk(
         ChunkData {

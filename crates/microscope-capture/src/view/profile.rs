@@ -256,18 +256,18 @@ fn summary_label_keys(capture: &Capture) -> Vec<String> {
     if has_label_sites {
         for range in &capture.zone_ranges {
             for zone in capture.range_zones(range) {
-                let site = capture.site(zone.site.get());
+                let site = capture.site(zone.site);
                 if site.kind == microscope_probes::abi::SITE_LABEL {
-                    keys.insert(capture.string(site.name.get()));
+                    keys.insert(capture.string(site.name));
                 }
             }
         }
     }
     for task in &capture.tasks {
-        if task.labels.get() == NONE {
+        if task.labels == NONE {
             continue;
         }
-        for line in capture.string(task.labels.get()).lines() {
+        for line in capture.string(task.labels).lines() {
             if let Some((key, _)) = line.split_once('=') {
                 keys.insert(key);
             }
@@ -285,13 +285,9 @@ pub(super) fn summary(view: &CaptureView) -> ProfileSummary {
         .iter()
         .enumerate()
         .filter(|&(idx, _)| capture.sample_events.get(idx).copied().unwrap_or(0) == 0)
-        .map(|(_, sample)| sample.weight.get())
+        .map(|(_, sample)| sample.weight)
         .sum();
-    let waited = capture
-        .task_waits
-        .iter()
-        .map(|wait| wait.weight.get())
-        .sum();
+    let waited = capture.task_waits.iter().map(|wait| wait.weight).sum();
 
     let label_keys = summary_label_keys(capture);
 
@@ -353,8 +349,8 @@ pub(super) fn summary(view: &CaptureView) -> ProfileSummary {
             .settings
             .iter()
             .map(|setting| ProfileSetting {
-                name: capture.string(setting.key.get()).to_owned(),
-                value: capture.string(setting.value.get()).to_owned(),
+                name: capture.string(setting.key).to_owned(),
+                value: capture.string(setting.value).to_owned(),
             })
             .collect(),
     }
@@ -366,9 +362,9 @@ fn threads(capture: &Capture) -> Vec<ProfileThread> {
         let thread = capture.thread(row);
         ProfileThread {
             row,
-            pid: capture.process(thread.process.get()).pid.get(),
-            tid: thread.tid.get(),
-            name: Some(capture.string(thread.name.get()))
+            pid: capture.process(thread.process).pid,
+            tid: thread.tid,
+            name: Some(capture.string(thread.name))
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned),
             samples: 0,
@@ -382,23 +378,23 @@ fn threads(capture: &Capture) -> Vec<ProfileThread> {
     for range in &capture.sample_ranges {
         let samples = capture.thread_samples(range);
         let events = capture.thread_sample_events(range);
-        let row = range.thread.get();
+        let row = range.thread;
         let thread = out.entry(row).or_insert_with(|| new(row));
         for (idx, sample) in samples.iter().enumerate() {
             if events.get(idx).copied().unwrap_or(0) == 0 {
                 thread.samples += 1;
-                thread.weight += sample.weight.get();
+                thread.weight += sample.weight;
             }
         }
     }
 
     for range in &capture.zone_ranges {
-        let row = range.thread.get();
-        out.entry(row).or_insert_with(|| new(row)).zones += u64::from(range.count.get());
+        let row = range.thread;
+        out.entry(row).or_insert_with(|| new(row)).zones += u64::from(range.count);
     }
 
     for range in &capture.off_cpu_ranges {
-        let row = range.thread.get();
+        let row = range.thread;
         let thread = out.entry(row).or_insert_with(|| new(row));
         for interval in capture.thread_off_cpu(range) {
             let total = if interval.preempted == 0 {
@@ -406,7 +402,7 @@ fn threads(capture: &Capture) -> Vec<ProfileThread> {
             } else {
                 &mut thread.preempted
             };
-            *total += interval.duration.get();
+            *total += interval.duration;
         }
     }
 
@@ -418,7 +414,7 @@ fn paused(capture: &Capture, reason: GapReason, start: i64) -> Vec<[i64; 2]> {
         .gaps
         .iter()
         .filter(|gap| gap.reason == reason as u8)
-        .map(|gap| [gap.start.get() - start, gap.end.get() - start])
+        .map(|gap| [gap.start - start, gap.end - start])
         .collect()
 }
 
@@ -428,20 +424,16 @@ fn markers(capture: &Capture, kind: MarkerKind, start: i64) -> Vec<ProfileMarker
         .iter()
         .filter(|marker| marker.kind == kind as u8)
         .map(|marker| ProfileMarker {
-            time: marker.time.get() - start,
-            text: capture.string(marker.text.get()).to_owned(),
+            time: marker.time - start,
+            text: capture.string(marker.text).to_owned(),
         })
         .collect()
 }
 
 fn task_display_name(capture: &Capture, row: u32) -> String {
     let task = capture.task(row);
-    let name = format!(
-        "{} {}",
-        capture.string(task.runtime.get()),
-        task.number.get()
-    );
-    match task.labels.get() {
+    let name = format!("{} {}", capture.string(task.runtime), task.number);
+    match task.labels {
         NONE => name,
         labels => {
             let labels: Vec<&str> = capture.string(labels).lines().collect();
@@ -459,13 +451,13 @@ fn tasks(capture: &Capture) -> Vec<ProfileTask> {
         if capture.sample_events.get(idx).copied().unwrap_or(0) != 0 {
             continue;
         }
-        if let Some(weight) = weights.get_mut(sample.task.get() as usize) {
-            weight.0 += sample.weight.get();
+        if let Some(weight) = weights.get_mut(sample.task as usize) {
+            weight.0 += sample.weight;
         }
     }
     for wait in &capture.task_waits {
-        if let Some(weight) = weights.get_mut(wait.task.get() as usize) {
-            weight.1 += wait.weight.get();
+        if let Some(weight) = weights.get_mut(wait.task as usize) {
+            weight.1 += wait.weight;
         }
     }
 
@@ -500,14 +492,14 @@ fn zone_sites(capture: &Capture) -> Vec<ProfileZoneSite> {
     }
     let mut per_site = vec![SiteAcc::default(); capture.sites.len()];
     for zone in &capture.zones {
-        let Some(entry) = per_site.get_mut(zone.site.get() as usize) else {
+        let Some(entry) = per_site.get_mut(zone.site as usize) else {
             continue;
         };
-        let length = u64::try_from(zone.end.get() - zone.start.get()).unwrap_or(0);
+        let length = u64::try_from(zone.end - zone.start).unwrap_or(0);
         entry.count += 1;
         entry.total += length;
         entry.longest = entry.longest.max(length);
-        entry.flagged += u64::from(zone.flags.get() != 0);
+        entry.flagged += u64::from(zone.flags != 0);
     }
 
     let mut by_key: HashMap<(&str, bool), usize> = HashMap::default();
@@ -516,8 +508,8 @@ fn zone_sites(capture: &Capture) -> Vec<ProfileZoneSite> {
         if acc.count == 0 {
             continue;
         }
-        let site = &capture.sites[site_idx];
-        let name = capture.string(site.name.get());
+        let site = capture.sites.row(site_idx);
+        let name = capture.string(site.name);
         let label = site.kind == microscope_probes::abi::SITE_LABEL;
         if let Some(&pos) = by_key.get(&(name, label)) {
             let entry = &mut sites[pos];
@@ -836,7 +828,7 @@ pub(super) fn lines(
             && capture
                 .functions
                 .get(function as usize)
-                .is_some_and(|row| capture.string(row.name.get()) == query.function)
+                .is_some_and(|row| capture.string(row.name) == query.function)
         {
             let path = (file != NONE).then(|| capture.string(file).to_owned());
             by_file
@@ -892,12 +884,12 @@ fn zone_extent(capture: &Capture) -> Option<(i64, i64)> {
     let marks = capture
         .markers
         .iter()
-        .filter(|marker| marker.site.get() != NONE)
-        .map(|marker| (marker.time.get(), marker.time.get()));
+        .filter(|marker| marker.site != NONE)
+        .map(|marker| (marker.time, marker.time));
     capture
         .zones
         .iter()
-        .map(|zone| (zone.start.get(), zone.end.get()))
+        .map(|zone| (zone.start, zone.end))
         .chain(marks)
         .reduce(|(start, end), (from, to)| (start.min(from), end.max(to)))
 }
@@ -906,7 +898,7 @@ fn site_name(capture: &Capture, site: u32) -> String {
     capture
         .sites
         .get(site as usize)
-        .map(|site| capture.string(site.name.get()).to_owned())
+        .map(|site| capture.string(site.name).to_owned())
         .unwrap_or_default()
 }
 
@@ -1022,14 +1014,14 @@ pub(super) fn zones(
             ) {
                 return None;
             }
-            let time = marker.time.get();
+            let time = marker.time;
             if !(range.0 <= time && time < range.1) {
                 return None;
             }
             let thread = capture
                 .threads
-                .get(marker.thread.get() as usize)
-                .map(|_| marker.thread.get())?;
+                .get(marker.thread as usize)
+                .map(|_| marker.thread)?;
             Some(ProfileMark {
                 thread,
                 time: time - start,
@@ -1038,9 +1030,8 @@ pub(super) fn zones(
                     MarkerKind::Trigger => ProfileMarkKind::Trigger,
                     _ => ProfileMarkKind::Message,
                 },
-                name: site_name(capture, marker.site.get()),
-                text: (marker.text.get() != NONE)
-                    .then(|| capture.string(marker.text.get()).to_owned()),
+                name: site_name(capture, marker.site),
+                text: (marker.text != NONE).then(|| capture.string(marker.text).to_owned()),
             })
         })
         .take(MOST_MARKS)

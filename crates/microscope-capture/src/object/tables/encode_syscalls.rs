@@ -35,10 +35,10 @@ pub(super) fn encode_syscalls(
         .syscalls
         .iter()
         .find_map(|c| {
-            let t = if c.exited.get() != UNSEEN {
-                c.exited.get()
-            } else if c.entered.get() != UNSEEN {
-                c.entered.get()
+            let t = if c.exited != UNSEEN {
+                c.exited
+            } else if c.entered != UNSEEN {
+                c.entered
             } else {
                 return None;
             };
@@ -59,11 +59,11 @@ pub(super) fn encode_syscalls(
     let mut page_start = 0_usize;
     while page_start < total {
         let page_end = (page_start + DEFAULT_PAGE_ROWS).min(total);
-        let page_rows = &capture.syscalls[page_start..page_end];
+        let page_rows = capture.syscalls.slice(page_start..page_end);
 
         let mut kind_to_slot: HashMap<(u8, u16), usize> = HashMap::default();
         let mut group_keys: Vec<(u8, u16)> = Vec::new();
-        let mut group_rows: Vec<Vec<&Syscall>> = Vec::new();
+        let mut group_rows: Vec<Vec<Syscall>> = Vec::new();
         let mut row_slots = Vec::with_capacity(page_rows.len());
         let mut min_t = i64::MAX;
         let mut max_t = i64::MIN;
@@ -71,7 +71,7 @@ pub(super) fn encode_syscalls(
         let mut prev_exit = first_time;
 
         for call in page_rows {
-            let nr = u16::try_from(call.number.get())
+            let nr = u16::try_from(call.number)
                 .map_err(|_| ObjectError::Layout("syscall number exceeds u16".into()))?;
             let gk = (call.abi, nr);
             let slot = *kind_to_slot.entry(gk).or_insert_with(|| {
@@ -85,8 +85,8 @@ pub(super) fn encode_syscalls(
 
             // Substitute `entered` (or `prev_exit`) when `exited == UNSEEN` so delta
             // coding stays near zero; a 2-bit `unseen` mask column restores `UNSEEN`.
-            let exited_raw = call.exited.get();
-            let entered_raw = call.entered.get();
+            let exited_raw = call.exited;
+            let entered_raw = call.entered;
             let raw_t = if exited_raw != UNSEEN {
                 Some(exited_raw)
             } else if entered_raw != UNSEEN {
@@ -148,7 +148,7 @@ pub(super) fn encode_syscalls(
             let mut arg_count = 0_usize;
             for call in &rows {
                 for idx in (arg_count..6).rev() {
-                    if call.args[idx].get() != 0 {
+                    if call.args[idx] != 0 {
                         arg_count = idx + 1;
                         break;
                     }
@@ -172,8 +172,8 @@ pub(super) fn encode_syscalls(
             let mut args: Vec<Vec<u64>> = (0..arg_count).map(|_| Vec::with_capacity(n)).collect();
 
             for (row_i, call) in rows.iter().enumerate() {
-                let entered = call.entered.get();
-                let exited = call.exited.get();
+                let entered = call.entered;
+                let exited = call.exited;
                 let mask = u8::from(entered == UNSEEN) | (u8::from(exited == UNSEEN) << 1);
                 if mask != 0 {
                     if !any_unseen {
@@ -190,16 +190,16 @@ pub(super) fn encode_syscalls(
                     0
                 };
                 durations.push(zigzag_encode(dur));
-                let tid = call.thread.get();
+                let tid = call.thread;
                 threads_u32.push(tid);
                 threads.push(u64::from(tid));
-                rets.push(call.ret.get().cast_unsigned());
-                stacks.push(u64::from(remap_stack(call.stack.get(), old_to_dfs)));
-                cap_lens.push(u64::from(call.captures_len.get()));
+                rets.push(call.ret.cast_unsigned());
+                stacks.push(u64::from(remap_stack(call.stack, old_to_dfs)));
+                cap_lens.push(u64::from(call.captures_len));
                 outcomes.push(u64::from(call.outcome));
                 flags.push(u64::from(call.flags));
                 for (i, col) in args.iter_mut().enumerate() {
-                    col.push(call.args[i].get());
+                    col.push(call.args[i]);
                 }
             }
 
@@ -393,12 +393,12 @@ pub(super) fn encode_syscall_blobs(
     let mut call_buf: Vec<CaptureRef<'_>> = Vec::with_capacity(8);
 
     for (call_idx, call) in capture.syscalls.iter().enumerate() {
-        let bytes = capture.blob(call.captures.get(), call.captures_len.get());
+        let bytes = capture.blob(call.captures, call.captures_len);
         call_buf.clear();
         let (abi, nr, est_bytes) = if bytes.is_empty() {
             (call.abi, 0_u16, 10_usize)
         } else {
-            let nr = u16::try_from(call.number.get())
+            let nr = u16::try_from(call.number)
                 .map_err(|_| ObjectError::Layout("syscall number exceeds u16".into()))?;
             let mut est = 16_usize;
             for item in captures_iter(bytes) {
@@ -447,7 +447,7 @@ pub(super) fn encode_syscall_blobs(
 
     let total_calls = capture.syscalls.len();
     for note in &capture.syscall_notes {
-        let blob = capture.blob(note.blob.get(), note.blob_len.get());
+        let blob = capture.blob(note.blob, note.blob_len);
         if blob.is_empty() {
             continue;
         }
@@ -505,8 +505,8 @@ pub(super) fn encode_syscall_stats_and_errnos(
     } else {
         let mut order: Vec<usize> = (0..capture.syscall_stats.len()).collect();
         order.sort_by_key(|&i| {
-            let r = &capture.syscall_stats[i];
-            (r.abi, r.number.get(), r.process.get(), r.thread.get())
+            let r = capture.syscall_stats.row(i);
+            (r.abi, r.number, r.process, r.thread)
         });
 
         let mut w = SectionWriter::new(
@@ -533,24 +533,20 @@ pub(super) fn encode_syscall_stats_and_errnos(
         let mut hists = Vec::with_capacity(order.len());
 
         for &idx in &order {
-            let r = &capture.syscall_stats[idx];
-            calls.push(r.calls.get());
-            errors.push(r.errors.get());
-            timed.push(r.timed.get());
-            total_ns.push(r.total_ns.get());
-            min_ns.push(r.min_ns.get());
-            max_ns.push(r.max_ns.get());
-            bytes.push(r.bytes.get());
-            procs.push(u64::from(r.process.get()));
-            threads.push(u64::from(r.thread.get()));
-            nums.push(u64::from(r.number.get()));
-            ecounts.push(u64::from(r.errno_count.get()));
+            let r = capture.syscall_stats.row(idx);
+            calls.push(r.calls);
+            errors.push(r.errors);
+            timed.push(r.timed);
+            total_ns.push(r.total_ns);
+            min_ns.push(r.min_ns);
+            max_ns.push(r.max_ns);
+            bytes.push(r.bytes);
+            procs.push(u64::from(r.process));
+            threads.push(u64::from(r.thread));
+            nums.push(u64::from(r.number));
+            ecounts.push(u64::from(r.errno_count));
             abis.push(u64::from(r.abi));
-            let mut h = [0_u64; crate::syscalls::stats::BUCKETS];
-            for (slot, val) in h.iter_mut().zip(&r.log2_ns) {
-                *slot = val.get();
-            }
-            hists.push(h);
+            hists.push(r.log2_ns);
         }
 
         add_delta_u64_col(&mut w, WHOLE_SECTION_GROUP, 0, &calls)?;
@@ -573,34 +569,31 @@ pub(super) fn encode_syscall_stats_and_errnos(
             encode_sparse_histograms(&hists),
         )?;
 
+        let mut reordered_counts = Vec::new();
         let mut reordered_errnos = Vec::new();
         for &idx in &order {
-            let r = &capture.syscall_stats[idx];
-            let start = r.errnos.get() as usize;
-            let count = r.errno_count.get() as usize;
-            if let Some(slice) = capture.syscall_errnos.get(start..start + count) {
-                reordered_errnos.extend_from_slice(slice);
+            let r = capture.syscall_stats.row(idx);
+            let start = r.errnos as usize;
+            let count = r.errno_count as usize;
+            if let Some(view) = capture.syscall_errnos.get_slice(start..start + count) {
+                reordered_counts.extend_from_slice(view.count);
+                reordered_errnos.extend(view.errno.iter().map(|&e| u64::from(e)));
             }
         }
 
-        let errnos_section = if reordered_errnos.is_empty() {
+        let errnos_section = if reordered_counts.is_empty() {
             None
         } else {
             let mut ew = SectionWriter::new(
                 SectionKind::SyscallErrnos,
                 TABLE_VERSION,
                 TimeUnit::Ns,
-                count_u32(reordered_errnos.len())?,
+                count_u32(reordered_counts.len())?,
                 0,
                 zstd_level,
             );
-            let counts: Vec<u64> = reordered_errnos.iter().map(|r| r.count.get()).collect();
-            let errnos: Vec<u64> = reordered_errnos
-                .iter()
-                .map(|r| u64::from(r.errno.get()))
-                .collect();
-            add_delta_u64_col(&mut ew, WHOLE_SECTION_GROUP, 0, &counts)?;
-            add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 1, &errnos)?;
+            add_delta_u64_col(&mut ew, WHOLE_SECTION_GROUP, 0, &reordered_counts)?;
+            add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 1, &reordered_errnos)?;
             Some(ew.finish(key)?)
         };
 
@@ -618,17 +611,18 @@ pub(super) fn encode_syscall_stats_and_errnos(
             0,
             zstd_level,
         );
-        let counts: Vec<u64> = capture
-            .syscall_errnos
-            .iter()
-            .map(|r| r.count.get())
-            .collect();
         let errnos: Vec<u64> = capture
             .syscall_errnos
+            .errno
             .iter()
-            .map(|r| u64::from(r.errno.get()))
+            .map(|&e| u64::from(e))
             .collect();
-        add_delta_u64_col(&mut ew, WHOLE_SECTION_GROUP, 0, &counts)?;
+        add_delta_u64_col(
+            &mut ew,
+            WHOLE_SECTION_GROUP,
+            0,
+            &capture.syscall_errnos.count,
+        )?;
         add_plain_u64_col(&mut ew, WHOLE_SECTION_GROUP, 1, &errnos)?;
         Some(ew.finish(key)?)
     };

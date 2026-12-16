@@ -104,8 +104,8 @@ pub fn inspect(capture: &Capture) -> Inspection {
         .map(|(row, process)| {
             let row = u32::try_from(row).unwrap_or(u32::MAX);
             InspectedProcess {
-                pid: process.pid.get(),
-                name: capture.string(process.name.get()).to_owned(),
+                pid: process.pid,
+                name: capture.string(process.name).to_owned(),
                 command: command_of(
                     capture,
                     &arguments_setting(row),
@@ -118,7 +118,7 @@ pub fn inspect(capture: &Capture) -> Inspection {
 
     let mut module_frames = vec![0_u64; capture.modules.len()];
     for frame in &capture.frames {
-        if let Some(count) = module_frames.get_mut(frame.module.get() as usize) {
+        if let Some(count) = module_frames.get_mut(frame.module as usize) {
             *count += 1;
         }
     }
@@ -127,19 +127,14 @@ pub fn inspect(capture: &Capture) -> Inspection {
         .iter()
         .zip(module_frames)
         .map(|(module, frames)| InspectedModule {
-            path: capture.string(module.path.get()).to_owned(),
-            size: module.size.get(),
-            build_id: Some(capture.string(module.build_id.get()).to_owned())
-                .filter(|id| !id.is_empty()),
+            path: capture.string(module.path).to_owned(),
+            size: module.size,
+            build_id: Some(capture.string(module.build_id).to_owned()).filter(|id| !id.is_empty()),
             frames,
         })
         .collect();
 
-    let mut stacks: Vec<u32> = capture
-        .samples
-        .iter()
-        .map(|sample| sample.stack.get())
-        .collect();
+    let mut stacks: Vec<u32> = capture.samples.iter().map(|sample| sample.stack).collect();
     stacks.sort_unstable();
     stacks.dedup();
 
@@ -154,7 +149,7 @@ pub fn inspect(capture: &Capture) -> Inspection {
         frames_with_lines: capture
             .frame_symbols
             .iter()
-            .filter(|range| range.count.get() > 0)
+            .filter(|range| range.count > 0)
             .count() as u64,
         counted: capture.account(AccountKind::Counted as u32),
         stack_bytes: capture.account(AccountKind::StackBytes as u32),
@@ -177,17 +172,17 @@ pub fn depths(capture: &Capture) -> Vec<u64> {
     let mut depth = Vec::with_capacity(capture.stacks.len());
     for (index, node) in capture.stacks.iter().enumerate() {
         debug_assert_eq!(depth.len(), index, "depths of stack nodes before {index}");
-        let above = depth.get(node.parent.get() as usize).copied().unwrap_or(0);
+        let above = depth.get(node.parent as usize).copied().unwrap_or(0);
         let marker = capture
             .frames
-            .get(node.frame.get() as usize)
+            .get(node.frame as usize)
             .is_some_and(|frame| frame.kind == FrameKind::Truncated as u8);
         depth.push(above + usize::from(!marker));
     }
 
     let mut counts = Vec::new();
     for sample in &capture.samples {
-        let frames = depth.get(sample.stack.get() as usize).copied().unwrap_or(0);
+        let frames = depth.get(sample.stack as usize).copied().unwrap_or(0);
         if counts.len() <= frames {
             counts.resize(frames + 1, 0);
         }
@@ -208,12 +203,12 @@ pub fn over_time(capture: &Capture) -> Vec<u64> {
     let (start, end) = capture.span();
     let last = samples
         .iter()
-        .map(|sample| sample.time.get())
+        .map(|sample| sample.time)
         .max()
         .unwrap_or(end);
     let first = samples
         .iter()
-        .map(|sample| sample.time.get())
+        .map(|sample| sample.time)
         .min()
         .unwrap_or(start);
     let start = if start == 0 { first } else { start.min(first) };
@@ -221,7 +216,7 @@ pub fn over_time(capture: &Capture) -> Vec<u64> {
 
     let mut bins = vec![0; TIME_BINS];
     for sample in samples {
-        let offset = i128::from(sample.time.get()) - i128::from(start);
+        let offset = i128::from(sample.time) - i128::from(start);
         let bin = usize::try_from(offset * TIME_BINS as i128 / width).unwrap_or(0);
         if let Some(count) = bins.get_mut(bin.min(TIME_BINS - 1)) {
             *count += 1;

@@ -450,14 +450,15 @@ fn diagnostic_setting_keys_respect_module_path_policy() {
     let reloaded = read_capture(&bytes).unwrap().capture;
     assert!(
         reloaded.settings.iter().any(|s| reloaded
-            .string(s.key.get())
+            .string(s.key)
             .starts_with("debug information [hash:")),
         "expected hashed debug information key"
     );
     assert!(
-        reloaded.settings.iter().any(|s| reloaded
-            .string(s.key.get())
-            .starts_with("image cache [hash:")),
+        reloaded
+            .settings
+            .iter()
+            .any(|s| reloaded.string(s.key).starts_with("image cache [hash:")),
         "expected hashed image cache key"
     );
 }
@@ -526,19 +527,19 @@ fn repeated_sanitization_is_idempotent_across_actions() {
     let pass1 = sanitize_capture(raw, &sanitizer);
     assert!(pass1.total_fired() > 0);
     assert_eq!(
-        pass1.capture.string(pass1.capture.markers[0].text.get()),
+        pass1.capture.string(pass1.capture.markers.text[0]),
         "**********abcd"
     );
     assert_eq!(
-        pass1.capture.string(pass1.capture.markers[1].text.get()),
+        pass1.capture.string(pass1.capture.markers.text[1]),
         "**************1234"
     );
     assert_eq!(
-        pass1.capture.string(pass1.capture.markers[2].text.get()),
+        pass1.capture.string(pass1.capture.markers.text[2]),
         "card=********9012"
     );
     assert_eq!(
-        pass1.capture.string(pass1.capture.markers[3].text.get()),
+        pass1.capture.string(pass1.capture.markers.text[3]),
         "reference=*********0-12"
     );
     let pass2 = sanitize_capture(pass1.capture.clone(), &sanitizer);

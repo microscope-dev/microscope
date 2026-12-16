@@ -143,37 +143,37 @@ fn shown(keys: &Keys<'_>, key: u32) -> String {
 }
 
 fn naive_frame(capture: &Capture, frame: u32, granularity: Granularity) -> Vec<String> {
-    let record = &capture.frames[frame as usize];
+    let record = capture.frames.row(frame as usize);
     if record.kind == FrameKind::Truncated as u8 {
         return vec!["[frame pointer not kept] []".to_owned()];
     }
 
     let module = |module: u32| {
-        let path = capture.string(capture.modules[module as usize].path.get());
+        let path = capture.string(capture.modules.path[module as usize]);
         path.rsplit('/').next().unwrap_or(path)
     };
 
     let lines = capture.frame_lines(frame);
     let lines = match granularity {
-        Granularity::Address => &[][..],
-        Granularity::PhysicalFunction => &lines[lines.len().saturating_sub(1)..],
+        Granularity::Address => lines.slice(0..0),
+        Granularity::PhysicalFunction => lines.slice(lines.len().saturating_sub(1)..lines.len()),
         Granularity::Function | Granularity::Line => lines,
     };
 
     if lines.is_empty() {
-        let module = module(record.module.get());
-        return vec![format!("{module}+{:#x} [{module}]", record.address.get())];
+        let module = module(record.module);
+        return vec![format!("{module}+{:#x} [{module}]", record.address)];
     }
 
     lines
         .iter()
         .map(|line| {
-            let function = &capture.functions[line.function.get() as usize];
-            let name = capture.string(function.name.get());
-            let module = module(function.module.get());
+            let function = capture.functions.row(line.function as usize);
+            let name = capture.string(function.name);
+            let module = module(function.module);
             if granularity == Granularity::Line {
-                let file = capture.string(line.file.get());
-                format!("{name} {file}:{} [{module}]", line.number.get())
+                let file = capture.string(line.file);
+                format!("{name} {file}:{} [{module}]", line.number)
             } else {
                 format!("{name} [{module}]")
             }
@@ -299,8 +299,8 @@ fn selected(
 
     if waits {
         for wait in &capture.task_waits {
-            if in_range(wait.time.get()) && task_kept(wait.task.get()) {
-                chosen.push((wait.task.get(), wait.stack.get(), wait.weight.get()));
+            if in_range(wait.time) && task_kept(wait.task) {
+                chosen.push((wait.task, wait.stack, wait.weight));
             }
         }
 
@@ -308,13 +308,13 @@ fn selected(
     }
 
     for range_row in &capture.sample_ranges {
-        if threads.is_some_and(|threads| !threads.contains(&range_row.thread.get())) {
+        if threads.is_some_and(|threads| !threads.contains(&range_row.thread)) {
             continue;
         }
 
         for sample in capture.thread_samples(range_row) {
-            if in_range(sample.time.get()) && task_kept(sample.task.get()) {
-                chosen.push((sample.task.get(), sample.stack.get(), sample.weight.get()));
+            if in_range(sample.time) && task_kept(sample.task) {
+                chosen.push((sample.task, sample.stack, sample.weight));
             }
         }
     }
@@ -546,18 +546,20 @@ fn off_cpu_merges_duplicate_ranges_for_the_same_thread() {
     let mut capture = builder.finish();
     assert_eq!(capture.off_cpu_ranges.len(), 1);
     assert_eq!(capture.off_cpu.len(), 2);
-    capture.off_cpu_ranges = vec![
+    capture.off_cpu_ranges = [
         crate::capture::records::ThreadRange {
-            thread: t.into(),
-            start: 0.into(),
-            count: 1.into(),
+            thread: t,
+            start: 0,
+            count: 1,
         },
         crate::capture::records::ThreadRange {
-            thread: t.into(),
-            start: 1.into(),
-            count: 1.into(),
+            thread: t,
+            start: 1,
+            count: 1,
         },
-    ];
+    ]
+    .into_iter()
+    .collect();
 
     let query = Query {
         range: Some((0, 40)),
@@ -1204,12 +1206,11 @@ fn labeled_off(spans: &[(u32, i64, i64, u32)], samples: &[Sample], off: &[Off]) 
         builder.zone(
             threads[thread as usize],
             crate::capture::records::Zone {
-                start: start.into(),
-                end: (start + length).into(),
-                site: site.into(),
-                flags: 0.into(),
-                value: value.into(),
-                reserved: 0.into(),
+                start,
+                end: (start + length),
+                site,
+                flags: 0,
+                value,
             },
         );
     }
@@ -1391,7 +1392,7 @@ proptest! {
 
         let rows: BTreeMap<u32, (i64, i64, i64)> = drawn
             .into_iter()
-            .map(|(row, totals)| (capture.threads[row as usize].tid.get() - 1, totals))
+            .map(|(row, totals)| (capture.threads.tid[row as usize] - 1, totals))
             .collect();
         prop_assert_eq!(rows, expected);
     }
@@ -1626,9 +1627,9 @@ fn a_plot_of_no_site_is_read() {
     let mut capture = labeled(&[(0, 0, 10, 1)], &[(0, 5, 1, UNNAMED)]);
     capture.plots.push(crate::capture::records::Plot {
         time: 5.into(),
-        value: 1.0_f64.to_bits().into(),
-        site: NONE.into(),
-        thread: NONE.into(),
+        value: 1.0_f64.to_bits(),
+        site: NONE,
+        thread: NONE,
     });
     assert_eq!(capture.validate(), Ok(()));
 
@@ -1955,8 +1956,6 @@ fn traced(
     samples: &[(u32, i64, Vec<usize>)],
     zones: &[(u32, i64, i64)],
 ) -> Capture {
-    use zerocopy::FromZeros as _;
-
     let mut builder = CaptureBuilder::new();
     let module = builder.module("/bin/app", None, [0; 16], 0);
     let frames: Vec<u32> = (0_u64..)
@@ -1987,12 +1986,16 @@ fn traced(
         .collect();
 
     for (&(thread, entered, exited, _), stack) in calls.iter().zip(call_stacks) {
-        let mut call = crate::capture::records::Syscall::new_zeroed();
-        call.thread = thread.into();
-        call.entered = entered.into();
-        call.exited = exited.into();
-        call.stack = stack.into();
-        builder.syscall(call, &[]);
+        builder.syscall(
+            crate::capture::records::Syscall {
+                entered,
+                exited,
+                thread,
+                stack,
+                ..crate::capture::records::Syscall::zeroed()
+            },
+            &[],
+        );
     }
 
     for (&(thread, time, _), stack) in samples.iter().zip(sample_stacks) {
@@ -2010,12 +2013,11 @@ fn traced(
         builder.zone(
             thread,
             crate::capture::records::Zone {
-                start: start.into(),
-                end: end.into(),
-                site: site.into(),
-                flags: 0.into(),
-                value: NONE.into(),
-                reserved: 0.into(),
+                start,
+                end,
+                site,
+                flags: 0,
+                value: NONE,
             },
         );
     }
@@ -2217,8 +2219,8 @@ fn a_kernel_lane_counts_calls_where_they_returned_and_spans_the_calls_a_thread_w
         (1, 70, UNSEEN_TIME, None),
     ];
     let mut capture = traced(&calls, &[], &[]);
-    capture.syscalls[3].outcome = crate::capture::records::CallOutcome::Failed as u8;
-    capture.syscalls[5].outcome = crate::capture::records::CallOutcome::Unfinished as u8;
+    capture.syscalls.outcome[3] = crate::capture::records::CallOutcome::Failed as u8;
+    capture.syscalls.outcome[5] = crate::capture::records::CallOutcome::Unfinished as u8;
     let keys = Keys::new(&capture, Granularity::Function);
     let query = Query {
         range: Some((0, 100)),
@@ -2328,11 +2330,9 @@ fn calls_as_leaves_weigh_what_no_sample_of_their_thread_stands_for() {
     ];
     let samples = [(0, 150, vec![1, 0]), (0, 250, vec![2, 0])];
     let mut capture = traced(&calls, &samples, &[]);
-    for sample in &mut capture.samples {
-        sample.weight = 30.into();
-    }
-    let number = capture.syscalls[0].number.get();
-    capture.syscalls[1].number = (number + 1).into();
+    capture.samples.weight.fill(30);
+    let number = capture.syscalls.number[0];
+    capture.syscalls.number[1] = number + 1;
     let keys = Keys::new(&capture, Granularity::Function);
     let first = keys.name(keys.syscall(0, number));
     let second = keys.name(keys.syscall(0, number + 1));

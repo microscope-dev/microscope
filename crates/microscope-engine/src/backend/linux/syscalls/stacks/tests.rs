@@ -177,7 +177,7 @@ fn exited_and_execed_processes_symbolize_until_their_buffered_events_are_reaped(
     assert!(stacks.mapping_at(process, pc).is_none());
     let mut builder = CaptureBuilder::new();
     stacks.capture(process, &call_stack, &mut builder);
-    assert_ne!(builder.frames()[0].module.get(), NONE);
+    assert_ne!(builder.frames()[0].module, NONE);
 
     // Post-exit mappings survive mark_exited() and are freed only once reap_exited() observes
     // no retained events for the process.
@@ -197,7 +197,7 @@ fn exited_and_execed_processes_symbolize_until_their_buffered_events_are_reaped(
 
     let mut after_exit = CaptureBuilder::new();
     stacks.capture(process, &call_stack, &mut after_exit);
-    assert_ne!(after_exit.frames()[0].module.get(), NONE);
+    assert_ne!(after_exit.frames()[0].module, NONE);
 
     stacks.reap_exited(&std::collections::BTreeSet::new());
     assert!(stacks.mapping_at(process, pc).is_none());

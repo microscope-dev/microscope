@@ -64,8 +64,7 @@ impl Profile {
         // in `canonical_functions`.
         let mut interned: std::collections::BTreeMap<String, u32> =
             std::collections::BTreeMap::new();
-        for func in &capture.functions {
-            let id = func.name.get();
+        for &id in &capture.functions.name {
             if id != NONE {
                 let text = capture.string(id);
                 if !text.is_empty() {
@@ -74,10 +73,10 @@ impl Profile {
             }
         }
         for index in 0..capture.functions.len() {
-            let Some(func) = capture.functions.get(index) else {
+            let Some(&name_id) = capture.functions.name.get(index) else {
                 continue;
             };
-            let orig = capture.string(func.name.get());
+            let orig = capture.string(name_id);
             if orig.is_empty() {
                 continue;
             }
@@ -114,8 +113,8 @@ impl Profile {
                     interned.insert(rewritten, offset);
                     offset
                 };
-                if let Some(func_mut) = capture.functions.get_mut(index) {
-                    func_mut.name = id.into();
+                if let Some(slot) = capture.functions.name.get_mut(index) {
+                    *slot = id;
                 }
             }
         }
@@ -168,10 +167,10 @@ impl Profile {
         }
         let mut count = 0_u64;
         let mut weight = 0_u64;
-        for (idx, sample) in self.capture.samples.iter().enumerate() {
+        for (idx, &w) in self.capture.samples.weight.iter().enumerate() {
             if self.capture.sample_events.get(idx).copied().unwrap_or(0) == event {
                 count = count.saturating_add(1);
-                weight = weight.saturating_add(sample.weight.get());
+                weight = weight.saturating_add(w);
             }
         }
         (count, weight)
@@ -182,14 +181,21 @@ impl Profile {
     #[must_use]
     pub fn weight_before(&self, cutoff_ns: i64, event: Option<u32>) -> u64 {
         let mut weight = 0_u64;
-        for (idx, sample) in self.capture.samples.iter().enumerate() {
+        for (idx, (&time, &w)) in self
+            .capture
+            .samples
+            .time
+            .iter()
+            .zip(&self.capture.samples.weight)
+            .enumerate()
+        {
             if let Some(ev) = event
                 && self.capture.sample_events.get(idx).copied().unwrap_or(0) != ev
             {
                 continue;
             }
-            if sample.time.get() < cutoff_ns {
-                weight = weight.saturating_add(sample.weight.get());
+            if time < cutoff_ns {
+                weight = weight.saturating_add(w);
             }
         }
         weight
@@ -289,12 +295,7 @@ impl Profile {
         capture
             .settings
             .iter()
-            .map(|setting| {
-                (
-                    capture.string(setting.key.get()),
-                    capture.string(setting.value.get()),
-                )
-            })
+            .map(|setting| (capture.string(setting.key), capture.string(setting.value)))
             .collect()
     }
 
@@ -306,12 +307,7 @@ impl Profile {
     #[must_use]
     pub fn total_weight(&self) -> u64 {
         if self.capture.sample_events.is_empty() {
-            return self
-                .capture
-                .samples
-                .iter()
-                .map(|sample| sample.weight.get())
-                .sum();
+            return self.capture.samples.weight.iter().copied().sum();
         }
         self.event_totals(0).1
     }
@@ -329,10 +325,10 @@ impl Profile {
             let thread = capture.thread(row);
             ProfileThread {
                 row,
-                process: thread.process.get(),
-                pid: capture.process(thread.process.get()).pid.get(),
-                tid: thread.tid.get(),
-                name: Some(capture.string(thread.name.get()))
+                process: thread.process,
+                pid: capture.process(thread.process).pid,
+                tid: thread.tid,
+                name: Some(capture.string(thread.name))
                     .filter(|name| !name.is_empty())
                     .map(str::to_owned),
                 samples: 0,
@@ -346,23 +342,23 @@ impl Profile {
         for range in &capture.sample_ranges {
             let samples = capture.thread_samples(range);
             let events = capture.thread_sample_events(range);
-            let row = range.thread.get();
+            let row = range.thread;
             let thread = threads.entry(row).or_insert_with(|| new(row));
-            for (idx, sample) in samples.iter().enumerate() {
+            for (idx, &w) in samples.weight.iter().enumerate() {
                 if events.get(idx).copied().unwrap_or(0) == 0 {
                     thread.samples += 1;
-                    thread.weight += sample.weight.get();
+                    thread.weight += w;
                 }
             }
         }
 
         for range in &capture.zone_ranges {
-            let row = range.thread.get();
-            threads.entry(row).or_insert_with(|| new(row)).zones += u64::from(range.count.get());
+            let row = range.thread;
+            threads.entry(row).or_insert_with(|| new(row)).zones += u64::from(range.count);
         }
 
         for range in &capture.off_cpu_ranges {
-            let row = range.thread.get();
+            let row = range.thread;
             let thread = threads.entry(row).or_insert_with(|| new(row));
             for interval in capture.thread_off_cpu(range) {
                 let total = if interval.preempted == 0 {
@@ -370,7 +366,7 @@ impl Profile {
                 } else {
                     &mut thread.preempted
                 };
-                *total += interval.duration.get();
+                *total += interval.duration;
             }
         }
 
@@ -391,7 +387,7 @@ impl Profile {
         }
 
         let record = self.capture.processes.get(process as usize)?;
-        let name = self.capture.string(record.name.get());
+        let name = self.capture.string(record.name);
         if !name.is_empty() {
             return Some(CommandIdentity::Comm(name));
         }
@@ -399,8 +395,8 @@ impl Profile {
         self.capture
             .threads
             .iter()
-            .find(|thread| thread.process.get() == process && thread.tid.get() == record.pid.get())
-            .map(|thread| self.capture.string(thread.name.get()))
+            .find(|thread| thread.process == process && thread.tid == record.pid)
+            .map(|thread| self.capture.string(thread.name))
             .filter(|name| !name.is_empty())
             .map(CommandIdentity::Comm)
     }
@@ -551,9 +547,10 @@ impl Profile {
         let (sum, squares) = self
             .capture
             .samples
+            .weight
             .iter()
-            .map(|sample| sample.weight.get() as f64)
-            .fold((0.0, 0.0), |(sum, squares), weight| {
+            .map(|&weight| weight as f64)
+            .fold((0.0_f64, 0.0_f64), |(sum, squares), weight| {
                 (sum + weight, weight.mul_add(weight, squares))
             });
         if sum <= 0.0 {
@@ -621,7 +618,7 @@ impl Profile {
         self.capture
             .gaps
             .iter()
-            .map(|gap| (gap.start.get(), gap.end.get()))
+            .map(|gap| (gap.start, gap.end))
             .collect()
     }
 
@@ -631,7 +628,7 @@ impl Profile {
             .gaps
             .iter()
             .filter(|gap| gap.reason == reason as u8)
-            .map(|gap| (gap.start.get(), gap.end.get()))
+            .map(|gap| (gap.start, gap.end))
             .collect()
     }
 
@@ -651,12 +648,7 @@ impl Profile {
             .markers
             .iter()
             .filter(|marker| marker.kind == kind as u8)
-            .map(|marker| {
-                (
-                    marker.time.get(),
-                    capture.string(marker.text.get()).to_owned(),
-                )
-            })
+            .map(|marker| (marker.time, capture.string(marker.text).to_owned()))
             .collect()
     }
 
@@ -679,7 +671,7 @@ impl Profile {
         let mut intervals = Vec::with_capacity(capture.off_cpu.len());
 
         for range in &capture.off_cpu_ranges {
-            let (pid, tid) = ids_of(capture, range.thread.get());
+            let (pid, tid) = ids_of(capture, range.thread);
             intervals.extend(
                 capture
                     .thread_off_cpu(range)
@@ -687,8 +679,8 @@ impl Profile {
                     .map(|interval| OffCpuInterval {
                         pid,
                         tid,
-                        time: interval.time.get(),
-                        duration: interval.duration.get(),
+                        time: interval.time,
+                        duration: interval.duration,
                         preempted: interval.preempted != 0,
                         began_unseen: interval.flags
                             & crate::capture::records::OFF_CPU_BEGAN_UNSEEN
@@ -709,19 +701,16 @@ impl Profile {
         let mut stacks = Vec::with_capacity(capture.samples.len());
 
         for range in &capture.sample_ranges {
-            let (pid, tid) = ids_of(capture, range.thread.get());
+            let (pid, tid) = ids_of(capture, range.thread);
             for sample in capture.thread_samples(range) {
-                let (functions, ending) = self.names(sample.stack.get());
-                let task = capture
-                    .tasks
-                    .get(sample.task.get() as usize)
-                    .map(|task| task.number.get());
+                let (functions, ending) = self.names(sample.stack);
+                let task = capture.tasks.number.get(sample.task as usize).copied();
                 stacks.push(SampledStack {
                     task,
                     pid,
                     tid,
-                    time: sample.time.get(),
-                    weight: sample.weight.get(),
+                    time: sample.time,
+                    weight: sample.weight,
                     functions,
                     ending,
                 });
@@ -738,14 +727,14 @@ impl Profile {
             .task_waits
             .iter()
             .map(|wait| {
-                let task = capture.task(wait.task.get());
-                let (functions, ending) = self.names(wait.stack.get());
+                let task = capture.task(wait.task);
+                let (functions, ending) = self.names(wait.stack);
                 TaskWaitStack {
-                    noun: capture.string(task.runtime.get()).to_owned(),
-                    task: task.number.get(),
-                    time: wait.time.get(),
-                    weight: wait.weight.get(),
-                    state: capture.string(wait.state.get()).to_owned(),
+                    noun: capture.string(task.runtime).to_owned(),
+                    task: task.number,
+                    time: wait.time,
+                    weight: wait.weight,
+                    state: capture.string(wait.state).to_owned(),
                     functions,
                     ending,
                 }
@@ -759,14 +748,14 @@ impl Profile {
         let mut weights = vec![(0_u64, 0_u64); capture.tasks.len()];
 
         for sample in &capture.samples {
-            if let Some(weight) = weights.get_mut(sample.task.get() as usize) {
-                weight.0 += sample.weight.get();
+            if let Some(weight) = weights.get_mut(sample.task as usize) {
+                weight.0 += sample.weight;
             }
         }
 
         for wait in &capture.task_waits {
-            if let Some(weight) = weights.get_mut(wait.task.get() as usize) {
-                weight.1 += wait.weight.get();
+            if let Some(weight) = weights.get_mut(wait.task as usize) {
+                weight.1 += wait.weight;
             }
         }
 
@@ -776,7 +765,7 @@ impl Profile {
             .zip(weights)
             .zip(0_u32..)
             .map(|((task, (weight, waited)), row)| {
-                let labels = match task.labels.get() {
+                let labels = match task.labels {
                     NONE => Vec::new(),
                     labels => capture
                         .string(labels)
@@ -788,8 +777,8 @@ impl Profile {
 
                 ProfileTask {
                     row,
-                    noun: capture.string(task.runtime.get()).to_owned(),
-                    number: task.number.get(),
+                    noun: capture.string(task.runtime).to_owned(),
+                    number: task.number,
                     labels,
                     weight,
                     waited,
@@ -838,8 +827,8 @@ impl Profile {
         for frame in capture.stack_frames(stack) {
             let record = capture.frame(frame);
             if record.kind == FrameKind::Truncated as u8 {
-                let reason = Truncation::from_number(record.address.get())
-                    .map_or("unknown", Truncation::describe);
+                let reason =
+                    Truncation::from_number(record.address).map_or("unknown", Truncation::describe);
                 ending = StackEnding::Truncated(reason.to_owned());
                 continue;
             }
@@ -850,7 +839,7 @@ impl Profile {
             }
 
             for line in lines {
-                functions.push(function_name(capture, line.function.get()).to_owned());
+                functions.push(function_name(capture, line.function).to_owned());
             }
         }
 
@@ -871,14 +860,14 @@ impl Profile {
         let capture = &self.capture;
 
         for mapping in &capture.mappings {
-            let Some(module) = capture.modules.get(mapping.module.get() as usize) else {
+            let Some(module) = capture.modules.get(mapping.module as usize) else {
                 continue;
             };
-            let path = capture.string(module.path.get());
-            if program.as_deref() == Some(Path::new(path)) && mapping.bias.get() != expected.get() {
+            let path = capture.string(module.path);
+            if program.as_deref() == Some(Path::new(path)) && mapping.bias != expected.get() {
                 return Err(RecordError::Misplaced {
                     expected: expected.get(),
-                    actual: mapping.bias.get(),
+                    actual: mapping.bias,
                 });
             }
         }
@@ -897,10 +886,10 @@ pub(super) fn function_name(capture: &Capture, function: u32) -> &str {
         "function {function} of {}",
         capture.functions.len(),
     );
-    capture.string(capture.functions[function as usize].name.get())
+    capture.string(capture.functions.name[function as usize])
 }
 
 fn ids_of(capture: &Capture, thread: u32) -> (u32, u32) {
     let row = capture.thread(thread);
-    (capture.process(row.process.get()).pid.get(), row.tid.get())
+    (capture.process(row.process).pid, row.tid)
 }

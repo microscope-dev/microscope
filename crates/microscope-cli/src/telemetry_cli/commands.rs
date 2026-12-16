@@ -683,14 +683,14 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
     // Aggregate top leaf functions from matching samples.
     let mut agg: BTreeMap<(u32, String), (u64, u64)> = BTreeMap::new();
     for range in &cap.sample_ranges {
-        let Some(thread) = cap.threads.get(range.thread.get() as usize) else {
+        let Some(thread) = cap.threads.get(range.thread as usize) else {
             continue;
         };
-        let Some(process) = cap.processes.get(thread.process.get() as usize) else {
+        let Some(process) = cap.processes.get(thread.process as usize) else {
             continue;
         };
-        let tid = thread.tid.get();
-        let pid = process.pid.get();
+        let tid = thread.tid;
+        let pid = process.pid;
         let mut samples = cap.thread_samples(range);
         for span in &ordered {
             if (span.pid > 0 && span.pid != i64::from(pid))
@@ -700,24 +700,25 @@ fn correlate_profile_samples(run_dir: &Path, spans: &[TraceSpanNode]) -> Vec<Tra
             }
             // Consume each time-ordered sample once, even for nested spans.
             let end = span.ts_ns.saturating_add(span.duration_ns);
-            let first = samples.partition_point(|s| s.time.get() < span.ts_ns);
-            let (_, candidates) = samples.split_at(first);
-            let last = candidates.partition_point(|s| s.time.get() < end);
-            let (overlap, remaining) = candidates.split_at(last);
-            samples = remaining;
+            let first = samples.time.partition_point(|&t| t < span.ts_ns);
+            let candidates = samples.slice(first..samples.len());
+            let last = candidates.time.partition_point(|&t| t < end);
+            let overlap = candidates.slice(0..last);
+            samples = candidates.slice(last..candidates.len());
             for sample in overlap {
                 let leaf_name = cap
                     .stacks
-                    .get(sample.stack.get() as usize)
-                    .and_then(|st| cap.frame_lines(st.frame.get()).first())
-                    .and_then(|line| cap.functions.get(line.function.get() as usize))
-                    .map(|f| cap.string(f.name.get()))
+                    .frame
+                    .get(sample.stack as usize)
+                    .and_then(|&frame| cap.frame_lines(frame).first())
+                    .and_then(|line| cap.functions.name.get(line.function as usize))
+                    .map(|&name| cap.string(name))
                     .filter(|s| !s.is_empty())
                     .unwrap_or("<unknown>")
                     .to_owned();
                 let entry = agg.entry((tid, leaf_name)).or_insert((0, 0));
                 entry.0 = entry.0.saturating_add(1);
-                entry.1 = entry.1.saturating_add(sample.weight.get());
+                entry.1 = entry.1.saturating_add(sample.weight);
             }
         }
     }

@@ -59,12 +59,11 @@ fn sample_capture(offset: i64) -> Capture {
     builder.zone(
         worker,
         Zone {
-            start: (offset + 3).into(),
-            end: (offset + 9).into(),
-            site: site.into(),
-            flags: 0.into(),
-            value: NONE.into(),
-            reserved: 0.into(),
+            start: offset + 3,
+            end: offset + 9,
+            site,
+            flags: 0,
+            value: NONE,
         },
     );
 
@@ -73,38 +72,36 @@ fn sample_capture(offset: i64) -> Capture {
 
     builder.syscall_note(
         SyscallNote {
-            time: (offset + 7).into(),
-            value: 10.into(),
-            extra: 0.into(),
-            thread: worker.into(),
-            process: 0.into(),
-            text: NONE.into(),
-            stack: deep.into(),
-            blob: NONE.into(),
-            blob_len: 0.into(),
-            calls: 0.into(),
+            time: offset + 7,
+            value: 10,
+            extra: 0,
+            thread: worker,
+            process: 0,
+            text: NONE,
+            stack: deep,
+            blob: NONE,
+            blob_len: 0,
+            calls: 0,
             kind: NoteKind::Signal as u8,
             flags: 0,
-            reserved: [0; 10],
         },
         &[0; 128],
     );
 
     builder.syscall(
         Syscall {
-            entered: (offset + 7).into(),
-            exited: (offset + 8).into(),
-            ret: 3.into(),
-            args: [3, 0x1000, 16, 0, 0, 0].map(Into::into),
-            thread: worker.into(),
-            number: 0.into(),
-            stack: deep.into(),
-            captures: NONE.into(),
-            captures_len: 0.into(),
+            entered: offset + 7,
+            exited: offset + 8,
+            ret: 3,
+            args: [3, 0x1000, 16, 0, 0, 0],
+            thread: worker,
+            number: 0,
+            stack: deep,
+            captures: NONE,
+            captures_len: 0,
             abi: 0,
             outcome: CallOutcome::Returned as u8,
             flags: 0,
-            reserved: 0,
         },
         &captured,
     );
@@ -117,9 +114,9 @@ fn chunks_of_one_recording_merge_by_identity() {
     let capture = sample_capture(0);
     let times = |capture: &Capture| {
         capture
-            .thread_samples(&capture.sample_ranges[0])
+            .thread_samples(capture.sample_ranges.row(0))
             .iter()
-            .map(|sample| sample.time.get())
+            .map(|sample| sample.time)
             .collect::<Vec<_>>()
     };
     assert_eq!(times(&capture), [2, 5]);
@@ -130,18 +127,22 @@ fn chunks_of_one_recording_merge_by_identity() {
 
     let later = {
         let mut capture = sample_capture(0);
-        for sample in &mut capture.samples {
-            sample.time = (sample.time.get() + 50).into();
+        for time in &mut capture.samples.time {
+            *time += 50;
         }
 
-        for zone in &mut capture.zones {
-            zone.start = (zone.start.get() + 50).into();
-            zone.end = (zone.end.get() + 50).into();
+        for start in &mut capture.zones.start {
+            *start += 50;
+        }
+        for end in &mut capture.zones.end {
+            *end += 50;
         }
 
-        for gap in &mut capture.gaps {
-            gap.start = (gap.start.get() + 50).into();
-            gap.end = (gap.end.get() + 50).into();
+        for start in &mut capture.gaps.start {
+            *start += 50;
+        }
+        for end in &mut capture.gaps.end {
+            *end += 50;
         }
 
         capture
@@ -212,18 +213,18 @@ fn interpreted_frames_keep_their_functions_apart_through_a_merge() {
             .enumerate()
             .map(|(frame, record)| {
                 assert_eq!(record.kind, FrameKind::Interpreted as u8);
-                assert_eq!(record.module.get(), NONE);
-                let [line] = capture.frame_lines(u32::try_from(frame).expect("a frame")) else {
-                    panic!("frame {frame} has one line");
-                };
-                let function = &capture.functions[line.function.get() as usize];
+                assert_eq!(record.module, NONE);
+                let lines = capture.frame_lines(u32::try_from(frame).expect("a frame"));
+                assert_eq!(lines.len(), 1, "frame {frame} has one line");
+                let line = lines.row(0);
+                let function = capture.functions.row(line.function as usize);
                 (
-                    line.function.get(),
-                    capture.string(function.name.get()).to_owned(),
-                    capture.string(line.file.get()).to_owned(),
-                    line.number.get(),
-                    capture.string(function.file.get()).to_owned(),
-                    function.line.get(),
+                    line.function,
+                    capture.string(function.name).to_owned(),
+                    capture.string(line.file).to_owned(),
+                    line.number,
+                    capture.string(function.file).to_owned(),
+                    function.line,
                 )
             })
             .collect::<Vec<_>>()
@@ -277,8 +278,8 @@ fn merged_chunks_keep_each_tasks_labels() {
     let merged = merged.finish();
     assert_eq!(merged.validate(), Ok(()));
     assert_eq!(merged.tasks.len(), 1);
-    assert_ne!(merged.tasks[0].labels.get(), NONE, "the labels were lost");
-    assert_eq!(merged.string(merged.tasks[0].labels.get()), "phase=spin");
+    assert_ne!(merged.tasks.labels[0], NONE, "the labels were lost");
+    assert_eq!(merged.string(merged.tasks.labels[0]), "phase=spin");
 }
 
 #[test]
@@ -286,11 +287,11 @@ fn validation_rejects_every_out_of_bounds_reference() {
     let valid = sample_capture(0);
 
     let mut broken = valid.clone();
-    broken.stacks[0].parent = 5.into();
+    broken.stacks.parent[0] = 5;
     assert!(broken.validate().is_err(), "a parent after its child");
 
     let mut broken = valid.clone();
-    broken.samples[0].stack = 99.into();
+    broken.samples.stack[0] = 99;
     assert!(broken.validate().is_err(), "a sample of no stack");
 
     let mut broken = valid.clone();
@@ -302,41 +303,41 @@ fn validation_rejects_every_out_of_bounds_reference() {
     assert!(broken.validate().is_err(), "off-CPU intervals out of order");
 
     let mut broken = valid.clone();
-    broken.off_cpu[0].preempted = 2;
+    broken.off_cpu.preempted[0] = 2;
     assert!(
         broken.validate().is_err(),
         "an off-CPU interval of no cause"
     );
 
     let mut broken = valid.clone();
-    broken.off_cpu[0].flags = 4;
+    broken.off_cpu.flags[0] = 4;
     assert!(
         broken.validate().is_err(),
         "an off-CPU interval of unknown flags"
     );
 
     let mut broken = valid.clone();
-    broken.gaps[0].end = (-1).into();
+    broken.gaps.end[0] = -1;
     assert!(broken.validate().is_err(), "a gap ending before it begins");
 
     let mut broken = valid.clone();
-    broken.frames[0].module = 9.into();
+    broken.frames.module[0] = 9;
     assert!(broken.validate().is_err(), "a frame of no module");
 
     let mut broken = valid.clone();
-    broken.zones[0].end = (-1).into();
+    broken.zones.end[0] = -1;
     assert!(broken.validate().is_err(), "a zone ending before it starts");
 
     let mut broken = valid.clone();
-    broken.syscall_notes[0].calls = 2.into();
+    broken.syscall_notes.calls[0] = 2;
     assert!(broken.validate().is_err(), "a note after calls not there");
 
     let mut broken = valid.clone();
-    broken.syscalls[0].captures_len = 14.into();
+    broken.syscalls.captures_len[0] = 14;
     assert!(broken.validate().is_err(), "captured bytes cut short");
 
     let mut broken = valid.clone();
-    broken.syscall_notes[0].kind = 0;
+    broken.syscall_notes.kind[0] = 0;
     assert!(broken.validate().is_err(), "a note of no kind");
 
     let mut broken = valid.clone();
@@ -345,11 +346,11 @@ fn validation_rejects_every_out_of_bounds_reference() {
         .iter()
         .position(|frame| frame.kind == FrameKind::Interpreted as u8)
         .expect("an interpreted frame");
-    broken.frames[named].address = u64::MAX.into();
+    broken.frames.address[named] = u64::MAX;
     assert!(broken.validate().is_err(), "an interpreted frame of no key");
 
     let mut broken = valid.clone();
-    broken.frames[named].kind = u8::MAX;
+    broken.frames.kind[named] = u8::MAX;
     assert!(broken.validate().is_err(), "a frame of no kind");
 
     let mut broken = valid;
@@ -366,22 +367,21 @@ fn validation_rejects_a_missing_owner_the_recorder_always_writes() {
     builder.zone(
         thread,
         Zone {
-            start: 1.into(),
-            end: 2.into(),
-            site: site.into(),
-            flags: 0.into(),
-            value: NONE.into(),
-            reserved: 0.into(),
+            start: 1,
+            end: 2,
+            site,
+            flags: 0,
+            value: NONE,
         },
     );
     builder.mapping(Mapping {
-        process: process.into(),
-        module: NONE.into(),
-        start: 0x1000.into(),
-        end: 0x2000.into(),
-        file_offset: 0.into(),
-        bias: 0.into(),
-        time: 0.into(),
+        process,
+        module: NONE,
+        start: 0x1000,
+        end: 0x2000,
+        file_offset: 0,
+        bias: 0,
+        time: 0,
     });
     let task = builder.task("goroutine", 1, 0);
     builder.task_wait(task, 3, 1, NONE, "parked");
@@ -389,19 +389,19 @@ fn validation_rejects_a_missing_owner_the_recorder_always_writes() {
     assert_eq!(valid.validate(), Ok(()));
 
     let mut broken = valid.clone();
-    broken.threads[0].process = NONE.into();
+    broken.threads.process[0] = NONE;
     assert!(broken.validate().is_err(), "a thread of no process");
 
     let mut broken = valid.clone();
-    broken.mappings[0].process = NONE.into();
+    broken.mappings.process[0] = NONE;
     assert!(broken.validate().is_err(), "a mapping of no process");
 
     let mut broken = valid.clone();
-    broken.zone_ranges[0].thread = NONE.into();
+    broken.zone_ranges.thread[0] = NONE;
     assert!(broken.validate().is_err(), "a zone range of no thread");
 
     let mut broken = valid;
-    broken.task_waits[0].task = NONE.into();
+    broken.task_waits.task[0] = NONE;
     assert!(broken.validate().is_err(), "a wait of no task");
 }
 
@@ -630,7 +630,7 @@ fn compact_remaps_and_drops_indexed_process_settings() {
 
     let compacted = capture.compact((40, 100));
     assert_eq!(compacted.processes.len(), 1);
-    assert_eq!(compacted.processes[0].pid.get(), 200);
+    assert_eq!(compacted.processes.pid[0], 200);
     assert_eq!(compacted.setting("program"), Some("/bin/root"));
     assert_eq!(compacted.setting("command 0"), Some("/bin/kept"));
     assert_eq!(compacted.setting("arguments 0"), Some("--kept"));

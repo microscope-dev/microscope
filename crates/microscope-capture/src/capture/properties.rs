@@ -171,12 +171,11 @@ fn build(model: &Model, counted: bool) -> CaptureBuilder {
         builder.zone(
             threads[life],
             Zone {
-                start: start.into(),
-                end: end.into(),
-                site: sites[site].into(),
-                flags: flags.into(),
-                value: value.into(),
-                reserved: 0.into(),
+                start,
+                end,
+                site: sites[site],
+                flags,
+                value,
             },
         );
     }
@@ -215,15 +214,15 @@ fn build(model: &Model, counted: bool) -> CaptureBuilder {
                 captured,
             } => builder.syscall(
                 Syscall {
-                    entered: entered.into(),
-                    exited: exited.unwrap_or(UNSEEN).into(),
-                    ret: 3.into(),
-                    args: [3, 0x1000, 16, 0, 0, 0].map(Into::into),
-                    thread: threads[life].into(),
-                    number: 0.into(),
-                    stack: stacks[0].into(),
-                    captures: NONE.into(),
-                    captures_len: 0.into(),
+                    entered,
+                    exited: exited.unwrap_or(UNSEEN),
+                    ret: 3,
+                    args: [3, 0x1000, 16, 0, 0, 0],
+                    thread: threads[life],
+                    number: 0,
+                    stack: stacks[0],
+                    captures: NONE,
+                    captures_len: 0,
                     abi: 0,
                     outcome: if exited.is_some() {
                         CallOutcome::Returned
@@ -231,7 +230,6 @@ fn build(model: &Model, counted: bool) -> CaptureBuilder {
                         CallOutcome::Unfinished
                     } as u8,
                     flags: 0,
-                    reserved: 0,
                 },
                 if captured { &CAPTURED[..] } else { &[] },
             ),
@@ -248,19 +246,18 @@ fn build(model: &Model, counted: bool) -> CaptureBuilder {
                 });
                 builder.syscall_note(
                     SyscallNote {
-                        time: time.into(),
-                        value: 10.into(),
-                        extra: 0.into(),
-                        thread: thread.into(),
-                        process: process.into(),
-                        text: text.into(),
-                        stack: stacks[0].into(),
-                        blob: NONE.into(),
-                        blob_len: 0.into(),
-                        calls: 0.into(),
+                        time,
+                        value: 10,
+                        extra: 0,
+                        thread,
+                        process,
+                        text,
+                        stack: stacks[0],
+                        blob: NONE,
+                        blob_len: 0,
+                        calls: 0,
                         kind: NoteKind::Signal as u8,
                         flags: 0,
-                        reserved: [0; 10],
                     },
                     if blob { &[7; 9] } else { &[] },
                 );
@@ -302,42 +299,42 @@ enum TracedRow {
 }
 
 fn thread_key(capture: &Capture, thread: u32) -> ThreadKey {
-    let row = &capture.threads[thread as usize];
+    let row = capture.threads.row(thread as usize);
     (
-        capture.processes[row.process.get() as usize].pid.get(),
-        row.tid.get(),
-        row.start.get(),
-        row.end.get(),
-        capture.string(row.name.get()).to_owned(),
+        capture.processes.pid[row.process as usize],
+        row.tid,
+        row.start,
+        row.end,
+        capture.string(row.name).to_owned(),
     )
 }
 
 fn frame_text(capture: &Capture, frame: u32) -> String {
-    let row = &capture.frames[frame as usize];
-    let module = match row.module.get() {
+    let row = capture.frames.row(frame as usize);
+    let module = match row.module {
         NONE => "",
-        module => capture.string(capture.modules[module as usize].path.get()),
+        module => capture.string(capture.modules.path[module as usize]),
     };
     let named = FrameKind::from_number(row.kind).is_some_and(FrameKind::named);
     let address = if named {
         capture
-            .string(u32::try_from(row.address.get()).unwrap_or(NONE))
+            .string(u32::try_from(row.address).unwrap_or(NONE))
             .to_owned()
     } else {
-        format!("{:#x}", row.address.get())
+        format!("{:#x}", row.address)
     };
     let lines: Vec<String> = capture
         .frame_lines(frame)
         .iter()
         .map(|line| {
-            let function = &capture.functions[line.function.get() as usize];
+            let function = capture.functions.row(line.function as usize);
             format!(
                 "{} {}:{} [{}:{}]",
-                capture.string(function.name.get()),
-                capture.string(line.file.get()),
-                line.number.get(),
-                capture.string(function.file.get()),
-                function.line.get(),
+                capture.string(function.name),
+                capture.string(line.file),
+                line.number,
+                capture.string(function.file),
+                function.line,
             )
         })
         .collect();
@@ -362,22 +359,22 @@ fn blob(bytes: &[u8], start: u32, len: u32) -> Vec<u8> {
 
 fn rows(capture: &Capture, depths: bool) -> Rows {
     let thread = |thread: u32| thread_key(capture, thread);
-    let task = |task: u32| (task != NONE).then(|| capture.tasks[task as usize].number.get());
+    let task = |task: u32| (task != NONE).then(|| capture.tasks.number[task as usize]);
     let mut rows = Rows {
         settings: capture
             .settings
             .iter()
             .map(|setting| {
                 (
-                    capture.string(setting.key.get()).to_owned(),
-                    capture.string(setting.value.get()).to_owned(),
+                    capture.string(setting.key).to_owned(),
+                    capture.string(setting.value).to_owned(),
                 )
             })
             .collect(),
         accounts: capture
             .accounting
             .iter()
-            .map(|account| (account.kind.get(), account.value.get()))
+            .map(|account| (account.kind, account.value))
             .collect(),
         ..Rows::default()
     };
@@ -388,9 +385,9 @@ fn rows(capture: &Capture, depths: bool) -> Rows {
         .iter()
         .map(|task| {
             (
-                capture.string(task.runtime.get()).to_owned(),
-                task.number.get(),
-                capture.string(task.labels.get()).to_owned(),
+                capture.string(task.runtime).to_owned(),
+                task.number,
+                capture.string(task.labels).to_owned(),
             )
         })
         .collect();
@@ -398,11 +395,11 @@ fn rows(capture: &Capture, depths: bool) -> Rows {
     for range in &capture.sample_ranges {
         for sample in capture.thread_samples(range) {
             rows.samples.push((
-                thread(range.thread.get()),
-                sample.time.get(),
-                sample.weight.get(),
-                stack_text(capture, sample.stack.get()),
-                task(sample.task.get()),
+                thread(range.thread),
+                sample.time,
+                sample.weight,
+                stack_text(capture, sample.stack),
+                task(sample.task),
             ));
         }
     }
@@ -410,9 +407,9 @@ fn rows(capture: &Capture, depths: bool) -> Rows {
     for range in &capture.off_cpu_ranges {
         for interval in capture.thread_off_cpu(range) {
             rows.off_cpu.push((
-                thread(range.thread.get()),
-                interval.time.get(),
-                interval.duration.get(),
+                thread(range.thread),
+                interval.time,
+                interval.duration,
                 interval.preempted,
                 interval.flags,
             ));
@@ -420,18 +417,17 @@ fn rows(capture: &Capture, depths: bool) -> Rows {
     }
 
     for range in &capture.zone_ranges {
-        let start = range.start.get() as usize;
-        for zone in &capture.zones[start..start + range.count.get() as usize] {
+        for zone in capture.range_zones(range) {
             rows.zones.push((
-                thread(range.thread.get()),
-                zone.start.get(),
-                zone.end.get(),
+                thread(range.thread),
+                zone.start,
+                zone.end,
                 capture
-                    .string(capture.sites[zone.site.get() as usize].name.get())
+                    .string(capture.sites.name[zone.site as usize])
                     .to_owned(),
-                zone.flags.get(),
-                capture.string(zone.value.get()).to_owned(),
-                depths.then(|| range.depth.get()),
+                zone.flags,
+                capture.string(zone.value).to_owned(),
+                depths.then_some(range.depth),
             ));
         }
     }
@@ -441,10 +437,10 @@ fn rows(capture: &Capture, depths: bool) -> Rows {
         .iter()
         .map(|marker| {
             (
-                (marker.thread.get() != NONE).then(|| thread(marker.thread.get())),
-                marker.time.get(),
+                (marker.thread != NONE).then(|| thread(marker.thread)),
+                marker.time,
                 marker.kind,
-                capture.string(marker.text.get()).to_owned(),
+                capture.string(marker.text).to_owned(),
             )
         })
         .collect();
@@ -453,12 +449,12 @@ fn rows(capture: &Capture, depths: bool) -> Rows {
         .iter()
         .map(|plot| {
             (
-                thread(plot.thread.get()),
+                thread(plot.thread),
                 capture
-                    .string(capture.sites[plot.site.get() as usize].name.get())
+                    .string(capture.sites.name[plot.site as usize])
                     .to_owned(),
-                plot.time.get(),
-                plot.value.get(),
+                plot.time,
+                plot.value,
             )
         })
         .collect();
@@ -467,35 +463,31 @@ fn rows(capture: &Capture, depths: bool) -> Rows {
         .iter()
         .map(|wait| {
             (
-                wait.time.get(),
-                wait.weight.get(),
-                capture.tasks[wait.task.get() as usize].number.get(),
-                stack_text(capture, wait.stack.get()),
-                capture.string(wait.state.get()).to_owned(),
+                wait.time,
+                wait.weight,
+                capture.tasks.number[wait.task as usize],
+                stack_text(capture, wait.stack),
+                capture.string(wait.state).to_owned(),
             )
         })
         .collect();
     rows.gaps = capture
         .gaps
         .iter()
-        .map(|gap| (gap.start.get(), gap.end.get()))
+        .map(|gap| (gap.start, gap.end))
         .collect();
 
     let mut notes = capture.syscall_notes.iter().peekable();
     for (position, call) in capture.syscalls.iter().enumerate() {
-        while let Some(note) = notes.next_if(|note| note.calls.get() as usize <= position) {
+        while let Some(note) = notes.next_if(|note| note.calls as usize <= position) {
             rows.traced.push(note_row(capture, note));
         }
 
         rows.traced.push(TracedRow::Call(
-            thread(call.thread.get()),
-            call.entered.get(),
-            call.exited.get(),
-            blob(
-                &capture.syscall_blobs,
-                call.captures.get(),
-                call.captures_len.get(),
-            ),
+            thread(call.thread),
+            call.entered,
+            call.exited,
+            blob(&capture.syscall_blobs, call.captures, call.captures_len),
         ));
     }
 
@@ -531,14 +523,13 @@ fn alive(start: i64, end: i64, (lo, hi): (i64, i64)) -> bool {
     }
 }
 
-fn note_row(capture: &Capture, note: &SyscallNote) -> TracedRow {
+fn note_row(capture: &Capture, note: SyscallNote) -> TracedRow {
     TracedRow::Note(
-        (note.thread.get() != NONE).then(|| thread_key(capture, note.thread.get())),
-        (note.process.get() != NONE)
-            .then(|| capture.processes[note.process.get() as usize].pid.get()),
-        note.time.get(),
-        capture.string(note.text.get()).to_owned(),
-        blob(&capture.syscall_blobs, note.blob.get(), note.blob_len.get()),
+        (note.thread != NONE).then(|| thread_key(capture, note.thread)),
+        (note.process != NONE).then(|| capture.processes.pid[note.process as usize]),
+        note.time,
+        capture.string(note.text).to_owned(),
+        blob(&capture.syscall_blobs, note.blob, note.blob_len),
     )
 }
 
@@ -1217,40 +1208,61 @@ fn raw_of(sections: &[crate::object::EncodedSection]) -> Vec<crate::object::RawS
 /// part lends them to each chunk.
 fn lent(
     raw: &[crate::object::RawSection<'_>],
-    shared: crate::object::SharedSymbols<'_>,
+    shared: &crate::object::SharedSymbols<'_>,
 ) -> Result<crate::object::ChunkData, crate::object::ObjectError> {
     let budget =
         crate::object::codec::DecodeBudget::new(crate::object::MAX_DECOMPRESSED_OBJECT_BYTES);
     let mut data = crate::object::decode_event_bundle_lent(raw, &shared.check()?, &budget)?;
     let capture = &mut data.capture;
     capture.strings = shared.strings.to_vec();
-    capture.modules = shared.modules.to_vec();
-    capture.frames = shared.frames.to_vec();
-    capture.frame_symbols = shared.frame_symbols.to_vec();
-    capture.lines = shared.lines.to_vec();
-    capture.functions = shared.functions.to_vec();
-    capture.stacks = shared.stacks.to_vec();
-    capture.sites = shared.sites.to_vec();
+    capture.modules = shared.modules.to_owned_table();
+    capture.frames = shared.frames.to_owned_table();
+    capture.frame_symbols = shared.frame_symbols.to_owned_table();
+    capture.lines = shared.lines.to_owned_table();
+    capture.functions = shared.functions.to_owned_table();
+    capture.stacks = shared.stacks.to_owned_table();
+    capture.sites = shared.sites.to_owned_table();
     Ok(data)
 }
 
 /// Drops the last `count` rows of one shared table, leaving rows that may refer past its end.
-fn shortened(
-    shared: crate::object::SharedSymbols<'_>,
+fn shortened<'a>(
+    shared: &crate::object::SharedSymbols<'a>,
     table: usize,
     count: usize,
-) -> crate::object::SharedSymbols<'_> {
-    fn cut<T>(rows: &[T], count: usize) -> &[T] {
-        &rows[..rows.len().saturating_sub(count)]
-    }
-    let mut shared = shared;
+) -> crate::object::SharedSymbols<'a> {
+    let mut shared = *shared;
     match table {
-        0 => shared.stacks = cut(shared.stacks, count),
-        1 => shared.frames = cut(shared.frames, count),
-        2 => shared.sites = cut(shared.sites, count),
-        3 => shared.modules = cut(shared.modules, count),
-        4 => shared.functions = cut(shared.functions, count),
-        _ => shared.lines = cut(shared.lines, count),
+        0 => {
+            shared.stacks = shared
+                .stacks
+                .slice(0..shared.stacks.len().saturating_sub(count));
+        }
+        1 => {
+            shared.frames = shared
+                .frames
+                .slice(0..shared.frames.len().saturating_sub(count));
+        }
+        2 => {
+            shared.sites = shared
+                .sites
+                .slice(0..shared.sites.len().saturating_sub(count));
+        }
+        3 => {
+            shared.modules = shared
+                .modules
+                .slice(0..shared.modules.len().saturating_sub(count));
+        }
+        4 => {
+            shared.functions = shared
+                .functions
+                .slice(0..shared.functions.len().saturating_sub(count));
+        }
+        _ => {
+            shared.lines = shared
+                .lines
+                .slice(0..shared.lines.len().saturating_sub(count));
+        }
     }
     shared
 }
@@ -1266,7 +1278,7 @@ proptest! {
         let shared = crate::object::SharedSymbols { strings: &strings, ..capture.symbols() };
 
         let copied = crate::object::decode_event_bundle(&raw, &shared, false).expect("copied");
-        prop_assert_eq!(lent(&raw, shared).expect("lent"), copied);
+        prop_assert_eq!(lent(&raw, &shared).expect("lent"), copied);
     }
 
     #[test]
@@ -1279,10 +1291,10 @@ proptest! {
         let (strings, sections) = bundle_of(&capture);
         let raw = raw_of(&sections);
         let shared = crate::object::SharedSymbols { strings: &strings, ..capture.symbols() };
-        let shared = shortened(shared, table, count);
+        let shared = shortened(&shared, table, count);
 
         let copied = crate::object::decode_event_bundle(&raw, &shared, false);
-        let lent = lent(&raw, shared);
+        let lent = lent(&raw, &shared);
         prop_assert_eq!(lent.is_ok(), copied.is_ok(), "{:?} vs {:?}", lent.as_ref().err(), copied.as_ref().err());
         if let (Ok(lent), Ok(copied)) = (lent, copied) {
             prop_assert_eq!(lent, copied);
@@ -1305,15 +1317,9 @@ fn a_span_of_no_length_at_a_cut_is_in_the_later_piece() {
     };
 
     assert!(before.off_cpu.is_empty() && before.gaps.is_empty());
-    let interval = after
-        .off_cpu
-        .first()
-        .map(|row| (row.time.get(), row.duration.get()));
+    let interval = after.off_cpu.first().map(|row| (row.time, row.duration));
     assert_eq!(interval, Some((24, 0)));
-    let gap = after
-        .gaps
-        .first()
-        .map(|gap| (gap.start.get(), gap.end.get()));
+    let gap = after.gaps.first().map(|gap| (gap.start, gap.end));
     assert_eq!(gap, Some((24, 24)));
 }
 
@@ -1329,10 +1335,9 @@ fn zones_of_one_moment_keep_their_order_when_rebuilt() {
             Zone {
                 start: 2.into(),
                 end: 2.into(),
-                site: site.into(),
-                flags: flags.into(),
-                value: NONE.into(),
-                reserved: 0.into(),
+                site,
+                flags,
+                value: NONE,
             },
         );
     }

@@ -159,13 +159,13 @@ impl Processor {
             loaded,
         });
         self.sink.builder.mapping(Mapping {
-            process: process.into(),
-            module: image_of(&self.modules.images, image).module.into(),
-            start: mmap.start.into(),
-            end: end.into(),
-            file_offset: mmap.file_offset.into(),
-            bias: bias.get().into(),
-            time: mmap.time.cast_signed().into(),
+            process,
+            module: image_of(&self.modules.images, image).module,
+            start: mmap.start,
+            end,
+            file_offset: mmap.file_offset,
+            bias: bias.get(),
+            time: mmap.time.cast_signed(),
         });
 
         let state = self.modules.processes.entry(mmap.pid).or_default();
@@ -699,13 +699,13 @@ impl Processor {
             },
         );
         self.sink.builder.mapping(Mapping {
-            process: process.into(),
-            module: module.into(),
-            start: code.start.into(),
-            end: end.into(),
-            file_offset: 0.into(),
-            bias: bias.get().into(),
-            time: time.cast_signed().into(),
+            process,
+            module,
+            start: code.start,
+            end,
+            file_offset: 0,
+            bias: bias.get(),
+            time: time.cast_signed(),
         });
     }
 
@@ -793,13 +793,13 @@ impl Processor {
             loaded,
         });
         self.sink.builder.mapping(Mapping {
-            process: process.into(),
-            module: module.into(),
-            start: code.start.into(),
-            end: code.end.into(),
-            file_offset: 0.into(),
-            bias: 0.into(),
-            time: time.cast_signed().into(),
+            process,
+            module,
+            start: code.start,
+            end: code.end,
+            file_offset: 0,
+            bias: 0,
+            time: time.cast_signed(),
         });
     }
 

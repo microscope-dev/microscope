@@ -119,7 +119,7 @@ fn a_session_that_stops_cutting_drops_its_oldest_calls_as_lost() {
         .syscall_notes
         .iter()
         .filter(|note| note.kind == NoteKind::Signal as u8)
-        .map(|note| note.time.get())
+        .map(|note| note.time)
         .collect();
     assert_eq!(signals, [1600, 2600]);
 }
@@ -160,19 +160,17 @@ fn prod_counts_collapse_threads_to_per_process_rows() {
 
     let prod = cut(&shared, None, &samples, Taken::Live, true);
     assert_eq!(prod.syscall_stats.len(), 1);
-    assert_eq!(
-        prod.syscall_stats[0].thread.get(),
-        crate::capture::records::NONE
-    );
-    assert_eq!(prod.syscall_stats[0].calls.get(), 2);
-    assert_eq!(prod.syscall_stats[0].bytes.get(), 30);
+    assert_eq!(prod.syscall_stats.thread[0], crate::capture::records::NONE);
+    assert_eq!(prod.syscall_stats.calls[0], 2);
+    assert_eq!(prod.syscall_stats.bytes[0], 30);
 
     let dev = cut(&shared, None, &samples, Taken::Live, false);
     assert_eq!(dev.syscall_stats.len(), 2);
     assert!(
         dev.syscall_stats
+            .thread
             .iter()
-            .all(|s| s.thread.get() != crate::capture::records::NONE)
+            .all(|&t| t != crate::capture::records::NONE)
     );
 }
 

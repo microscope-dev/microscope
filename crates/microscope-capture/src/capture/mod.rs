@@ -6,15 +6,14 @@ pub mod pprof;
 #[cfg(test)]
 mod properties;
 pub mod records;
+mod table;
 #[cfg(test)]
 mod tests;
-
-use zerocopy::IntoBytes as _;
 
 use crate::image::{StrId, Strings};
 use crate::object::SharedSymbols;
 
-pub use builder::CaptureBuilder;
+pub use builder::{CaptureBuilder, CaptureMerger, CaptureRecorder};
 pub use compact::ProjectionPolicy;
 pub use records::*;
 
@@ -47,7 +46,7 @@ pub(crate) fn remap_process_setting_key(
     SettingKeyAction::Keep
 }
 
-/// Normalized, table-oriented recording of samples, off-CPU intervals, zones,
+/// Normalized, columnar (`SoA`) recording of samples, off-CPU intervals, zones,
 /// tasks, and syscalls.
 ///
 /// Cross-table references use `u32` row indices (`NONE` when absent) and are
@@ -55,35 +54,35 @@ pub(crate) fn remap_process_setting_key(
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Capture {
     pub strings: Vec<u8>,
-    pub settings: Vec<Setting>,
-    pub modules: Vec<Module>,
-    pub processes: Vec<Process>,
-    pub threads: Vec<Thread>,
-    pub mappings: Vec<Mapping>,
-    pub frames: Vec<Frame>,
-    pub stacks: Vec<Stack>,
-    pub samples: Vec<Sample>,
+    pub settings: SettingsTable,
+    pub modules: ModulesTable,
+    pub processes: ProcessesTable,
+    pub threads: ThreadsTable,
+    pub mappings: MappingsTable,
+    pub frames: FramesTable,
+    pub stacks: StacksTable,
+    pub samples: SamplesTable,
     pub sample_events: Vec<u32>,
-    pub sample_ranges: Vec<ThreadRange>,
-    pub frame_symbols: Vec<Range>,
-    pub lines: Vec<Line>,
-    pub functions: Vec<Function>,
-    pub accounting: Vec<Account>,
-    pub off_cpu: Vec<OffCpu>,
-    pub off_cpu_ranges: Vec<ThreadRange>,
-    pub sites: Vec<Site>,
-    pub zones: Vec<Zone>,
-    pub zone_ranges: Vec<ZoneRange>,
-    pub plots: Vec<Plot>,
-    pub markers: Vec<Marker>,
-    pub tasks: Vec<Task>,
-    pub task_waits: Vec<TaskWait>,
-    pub gaps: Vec<Gap>,
-    pub syscalls: Vec<Syscall>,
+    pub sample_ranges: ThreadRangesTable,
+    pub frame_symbols: RangesTable,
+    pub lines: LinesTable,
+    pub functions: FunctionsTable,
+    pub accounting: AccountingTable,
+    pub off_cpu: OffCpuTable,
+    pub off_cpu_ranges: ThreadRangesTable,
+    pub sites: SitesTable,
+    pub zones: ZonesTable,
+    pub zone_ranges: ZoneRangesTable,
+    pub plots: PlotsTable,
+    pub markers: MarkersTable,
+    pub tasks: TasksTable,
+    pub task_waits: TaskWaitsTable,
+    pub gaps: GapsTable,
+    pub syscalls: SyscallsTable,
     pub syscall_blobs: Vec<u8>,
-    pub syscall_notes: Vec<SyscallNote>,
-    pub syscall_stats: Vec<SyscallStat>,
-    pub syscall_errnos: Vec<SyscallErrno>,
+    pub syscall_notes: SyscallNotesTable,
+    pub syscall_stats: SyscallStatsTable,
+    pub syscall_errnos: SyscallErrnosTable,
 }
 
 impl Capture {
@@ -100,47 +99,51 @@ impl Capture {
     pub fn setting(&self, key: &str) -> Option<&str> {
         self.settings
             .iter()
-            .find(|setting| self.string(setting.key.get()) == key)
-            .map(|setting| self.string(setting.value.get()))
+            .find(|setting| self.string(setting.key) == key)
+            .map(|setting| self.string(setting.value))
     }
 
     #[must_use]
     pub fn account(&self, kind: u32) -> u64 {
         self.accounting
+            .kind
             .iter()
-            .filter(|account| account.kind.get() == kind)
-            .map(|account| account.value.get())
+            .zip(&self.accounting.value)
+            .filter(|&(&k, _)| k == kind)
+            .map(|(_, &v)| v)
             .sum()
     }
 
     #[must_use]
-    pub fn thread_samples(&self, range: &ThreadRange) -> &[Sample] {
-        rows(&self.samples, range.start.get(), range.count.get())
+    pub fn thread_samples(&self, range: ThreadRange) -> SamplesView<'_> {
+        self.samples.slice(span_range(range.start, range.count))
     }
 
     #[must_use]
-    pub fn thread_sample_events(&self, range: &ThreadRange) -> &[u32] {
+    pub fn thread_sample_events(&self, range: ThreadRange) -> &[u32] {
         if self.sample_events.is_empty() {
             return &[];
         }
-        rows(&self.sample_events, range.start.get(), range.count.get())
+        rows(&self.sample_events, range.start, range.count)
     }
 
     #[must_use]
-    pub fn thread_off_cpu(&self, range: &ThreadRange) -> &[OffCpu] {
-        rows(&self.off_cpu, range.start.get(), range.count.get())
+    pub fn thread_off_cpu(&self, range: ThreadRange) -> OffCpuView<'_> {
+        self.off_cpu.slice(span_range(range.start, range.count))
     }
 
     #[must_use]
-    pub fn frame_lines(&self, frame: u32) -> &[Line] {
-        self.frame_symbols.get(frame as usize).map_or(&[], |range| {
-            rows(&self.lines, range.start.get(), range.count.get())
-        })
+    pub fn frame_lines(&self, frame: u32) -> LinesView<'_> {
+        self.frame_symbols
+            .get(frame as usize)
+            .map_or_else(LinesView::default, |range| {
+                self.lines.slice(span_range(range.start, range.count))
+            })
     }
 
     #[must_use]
-    pub fn range_zones(&self, range: &ZoneRange) -> &[Zone] {
-        rows(&self.zones, range.start.get(), range.count.get())
+    pub fn range_zones(&self, range: ZoneRange) -> ZonesView<'_> {
+        self.zones.slice(span_range(range.start, range.count))
     }
 
     #[must_use]
@@ -153,82 +156,51 @@ impl Capture {
     }
 
     #[must_use]
-    pub fn stat_errnos(&self, stat: &SyscallStat) -> &[SyscallErrno] {
-        rows(
-            &self.syscall_errnos,
-            stat.errnos.get(),
-            stat.errno_count.get(),
-        )
+    pub fn stat_errnos(&self, stat: SyscallStat) -> SyscallErrnosView<'_> {
+        self.syscall_errnos
+            .slice(span_range(stat.errnos, stat.errno_count))
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate` checks every stack's frame and task's root against the frames"
-    )]
     #[must_use]
-    pub fn frame(&self, frame: u32) -> &Frame {
-        &self.frames[frame as usize]
+    pub fn frame(&self, frame: u32) -> Frame {
+        self.frames.row(frame as usize)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate` checks every line's function against the functions"
-    )]
     #[must_use]
-    pub fn function(&self, function: u32) -> &Function {
-        &self.functions[function as usize]
+    pub fn function(&self, function: u32) -> Function {
+        self.functions.row(function as usize)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate` checks every module id but `NONE` against the modules"
-    )]
     #[must_use]
-    pub fn module(&self, module: u32) -> &Module {
-        &self.modules[module as usize]
+    pub fn module(&self, module: u32) -> Module {
+        self.modules.row(module as usize)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate` checks every site id but `NONE` against the sites"
-    )]
     #[must_use]
-    pub fn site(&self, site: u32) -> &Site {
-        &self.sites[site as usize]
+    pub fn site(&self, site: u32) -> Site {
+        self.sites.row(site as usize)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate` requires every sample, off-CPU, and zone range's thread to be a row"
-    )]
     #[must_use]
-    pub fn thread(&self, thread: u32) -> &Thread {
-        &self.threads[thread as usize]
+    pub fn thread(&self, thread: u32) -> Thread {
+        self.threads.row(thread as usize)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate` requires every thread's and mapping's process to be a row"
-    )]
     #[must_use]
-    pub fn process(&self, process: u32) -> &Process {
-        &self.processes[process as usize]
+    pub fn process(&self, process: u32) -> Process {
+        self.processes.row(process as usize)
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "`validate` checks every task id but `NONE` against the tasks"
-    )]
     #[must_use]
-    pub fn task(&self, task: u32) -> &Task {
-        &self.tasks[task as usize]
+    pub fn task(&self, task: u32) -> Task {
+        self.tasks.row(task as usize)
     }
 
     pub fn stack_frames(&self, mut stack: u32) -> impl Iterator<Item = u32> + '_ {
         std::iter::from_fn(move || {
             let node = self.stacks.get(stack as usize)?;
-            stack = node.parent.get();
-            Some(node.frame.get())
+            stack = node.parent;
+            Some(node.frame)
         })
     }
 
@@ -243,65 +215,105 @@ impl Capture {
         (time("start"), time("end"))
     }
 
-    #[must_use]
-    pub fn tables(&self) -> [(CaptureTable, usize, usize, &[u8]); CaptureTable::COUNT] {
-        macro_rules! rows {
-            ($field:ident, $table:ident) => {
-                (
-                    CaptureTable::$table,
-                    records::stride(CaptureTable::$table),
-                    self.$field.len(),
-                    self.$field.as_bytes(),
-                )
-            };
-        }
-
-        [
-            (CaptureTable::Strings, 1, self.strings.len(), &self.strings),
-            rows!(settings, Settings),
-            rows!(modules, Modules),
-            rows!(processes, Processes),
-            rows!(threads, Threads),
-            rows!(mappings, Mappings),
-            rows!(frames, Frames),
-            rows!(stacks, Stacks),
-            rows!(samples, Samples),
-            rows!(sample_ranges, SampleRanges),
-            rows!(frame_symbols, FrameSymbols),
-            rows!(lines, Lines),
-            rows!(functions, Functions),
-            rows!(accounting, Accounting),
-            rows!(off_cpu, OffCpu),
-            rows!(off_cpu_ranges, OffCpuRanges),
-            rows!(sites, Sites),
-            rows!(zones, Zones),
-            rows!(zone_ranges, ZoneRanges),
-            rows!(plots, Plots),
-            rows!(markers, Markers),
-            rows!(tasks, Tasks),
-            rows!(task_waits, TaskWaits),
-            rows!(gaps, Gaps),
-            rows!(syscalls, Syscalls),
-            (
-                CaptureTable::SyscallBlobs,
-                1,
-                self.syscall_blobs.len(),
-                &self.syscall_blobs,
-            ),
-            rows!(syscall_notes, SyscallNotes),
-            rows!(syscall_stats, SyscallStats),
-            rows!(syscall_errnos, SyscallErrnos),
-        ]
-    }
-
     pub fn table_sizes(&self) -> impl Iterator<Item = (CaptureTable, u64)> + '_ {
-        self.tables()
-            .into_iter()
-            .map(|(kind, _, _, bytes)| (kind, bytes.len() as u64))
+        [
+            (CaptureTable::Strings, self.strings.len() as u64),
+            (CaptureTable::Settings, self.settings.byte_size() as u64),
+            (CaptureTable::Modules, self.modules.byte_size() as u64),
+            (CaptureTable::Processes, self.processes.byte_size() as u64),
+            (CaptureTable::Threads, self.threads.byte_size() as u64),
+            (CaptureTable::Mappings, self.mappings.byte_size() as u64),
+            (CaptureTable::Frames, self.frames.byte_size() as u64),
+            (CaptureTable::Stacks, self.stacks.byte_size() as u64),
+            (CaptureTable::Samples, self.samples.byte_size() as u64),
+            (
+                CaptureTable::SampleRanges,
+                self.sample_ranges.byte_size() as u64,
+            ),
+            (
+                CaptureTable::FrameSymbols,
+                self.frame_symbols.byte_size() as u64,
+            ),
+            (CaptureTable::Lines, self.lines.byte_size() as u64),
+            (CaptureTable::Functions, self.functions.byte_size() as u64),
+            (CaptureTable::Accounting, self.accounting.byte_size() as u64),
+            (CaptureTable::OffCpu, self.off_cpu.byte_size() as u64),
+            (
+                CaptureTable::OffCpuRanges,
+                self.off_cpu_ranges.byte_size() as u64,
+            ),
+            (CaptureTable::Sites, self.sites.byte_size() as u64),
+            (CaptureTable::Zones, self.zones.byte_size() as u64),
+            (
+                CaptureTable::ZoneRanges,
+                self.zone_ranges.byte_size() as u64,
+            ),
+            (CaptureTable::Plots, self.plots.byte_size() as u64),
+            (CaptureTable::Markers, self.markers.byte_size() as u64),
+            (CaptureTable::Tasks, self.tasks.byte_size() as u64),
+            (CaptureTable::TaskWaits, self.task_waits.byte_size() as u64),
+            (CaptureTable::Gaps, self.gaps.byte_size() as u64),
+            (CaptureTable::Syscalls, self.syscalls.byte_size() as u64),
+            (CaptureTable::SyscallBlobs, self.syscall_blobs.len() as u64),
+            (
+                CaptureTable::SyscallNotes,
+                self.syscall_notes.byte_size() as u64,
+            ),
+            (
+                CaptureTable::SyscallStats,
+                self.syscall_stats.byte_size() as u64,
+            ),
+            (
+                CaptureTable::SyscallErrnos,
+                self.syscall_errnos.byte_size() as u64,
+            ),
+        ]
+        .into_iter()
     }
 
-    /// Verifies all cross-table indices, DAG/ordering invariants, and
-    /// string/blob bounds.
+    /// Returns `(element_stride, raw_bytes)` for every non-empty native column
+    /// across all capture tables (used by compression benchmarks).
+    #[must_use]
+    pub fn raw_columns(&self) -> Vec<(usize, &[u8])> {
+        let mut out: Vec<(usize, &[u8])> = Vec::new();
+        if !self.strings.is_empty() {
+            out.push((1, &self.strings));
+        }
+        self.settings.push_column_bytes(&mut out);
+        self.modules.push_column_bytes(&mut out);
+        self.processes.push_column_bytes(&mut out);
+        self.threads.push_column_bytes(&mut out);
+        self.mappings.push_column_bytes(&mut out);
+        self.frames.push_column_bytes(&mut out);
+        self.stacks.push_column_bytes(&mut out);
+        self.samples.push_column_bytes(&mut out);
+        self.sample_ranges.push_column_bytes(&mut out);
+        self.frame_symbols.push_column_bytes(&mut out);
+        self.lines.push_column_bytes(&mut out);
+        self.functions.push_column_bytes(&mut out);
+        self.accounting.push_column_bytes(&mut out);
+        self.off_cpu.push_column_bytes(&mut out);
+        self.off_cpu_ranges.push_column_bytes(&mut out);
+        self.sites.push_column_bytes(&mut out);
+        self.zones.push_column_bytes(&mut out);
+        self.zone_ranges.push_column_bytes(&mut out);
+        self.plots.push_column_bytes(&mut out);
+        self.markers.push_column_bytes(&mut out);
+        self.tasks.push_column_bytes(&mut out);
+        self.task_waits.push_column_bytes(&mut out);
+        self.gaps.push_column_bytes(&mut out);
+        self.syscalls.push_column_bytes(&mut out);
+        if !self.syscall_blobs.is_empty() {
+            out.push((1, &self.syscall_blobs));
+        }
+        self.syscall_notes.push_column_bytes(&mut out);
+        self.syscall_stats.push_column_bytes(&mut out);
+        self.syscall_errnos.push_column_bytes(&mut out);
+        out
+    }
+
+    /// Verifies all column alignments, cross-table indices, DAG/ordering
+    /// invariants, and string/blob bounds.
     ///
     /// Enforces that stack parents precede children, per-thread sample and
     /// off-CPU ranges tile their tables in time order, zones at one depth do
@@ -318,14 +330,42 @@ impl Capture {
     pub fn symbols(&self) -> SharedSymbols<'_> {
         SharedSymbols {
             strings: &self.strings,
-            modules: &self.modules,
-            processes: &self.processes,
-            frames: &self.frames,
-            frame_symbols: &self.frame_symbols,
-            lines: &self.lines,
-            functions: &self.functions,
-            stacks: &self.stacks,
-            sites: &self.sites,
+            modules: self.modules.as_view(),
+            processes: self.processes.as_view(),
+            frames: self.frames.as_view(),
+            frame_symbols: self.frame_symbols.as_view(),
+            lines: self.lines.as_view(),
+            functions: self.functions.as_view(),
+            stacks: self.stacks.as_view(),
+            sites: self.sites.as_view(),
+        }
+    }
+
+    fn validate_alignment(&self) -> Result<(), String> {
+        let aligned = self.settings.columns_aligned()
+            && self.processes.columns_aligned()
+            && self.threads.columns_aligned()
+            && self.mappings.columns_aligned()
+            && self.samples.columns_aligned()
+            && self.sample_ranges.columns_aligned()
+            && self.accounting.columns_aligned()
+            && self.off_cpu.columns_aligned()
+            && self.off_cpu_ranges.columns_aligned()
+            && self.zones.columns_aligned()
+            && self.zone_ranges.columns_aligned()
+            && self.plots.columns_aligned()
+            && self.markers.columns_aligned()
+            && self.tasks.columns_aligned()
+            && self.task_waits.columns_aligned()
+            && self.gaps.columns_aligned()
+            && self.syscalls.columns_aligned()
+            && self.syscall_notes.columns_aligned()
+            && self.syscall_stats.columns_aligned()
+            && self.syscall_errnos.columns_aligned();
+        if aligned {
+            Ok(())
+        } else {
+            Err("capture table columns have mismatched lengths".into())
         }
     }
 
@@ -336,6 +376,8 @@ impl Capture {
         reason = "one check per table keeps every promise the tables make in one place"
     )]
     pub(crate) fn validate_references(&self, symbols: &SharedSymbols<'_>) -> Result<(), String> {
+        self.validate_alignment()?;
+
         let string = |id: u32, what: &str| {
             if id == NONE || crate::image::valid_reference(symbols.strings, id, true) {
                 Ok(())
@@ -361,41 +403,28 @@ impl Capture {
         };
 
         for setting in &self.settings {
-            string(setting.key.get(), "a setting")?;
-            string(setting.value.get(), "a setting's value")?;
+            string(setting.key, "a setting")?;
+            string(setting.value, "a setting's value")?;
         }
 
-        for process in &self.processes {
-            string(process.name.get(), "a process")?;
+        for &name in &self.processes.name {
+            string(name, "a process")?;
         }
 
         for thread in &self.threads {
-            string(thread.name.get(), "a thread")?;
-            required(
-                thread.process.get(),
-                self.processes.len(),
-                "a thread's process",
-            )?;
+            string(thread.name, "a thread")?;
+            required(thread.process, self.processes.len(), "a thread's process")?;
         }
 
         for mapping in &self.mappings {
-            required(
-                mapping.process.get(),
-                self.processes.len(),
-                "a mapping's process",
-            )?;
-            index(
-                mapping.module.get(),
-                symbols.modules.len(),
-                "a mapping's module",
-            )?;
+            required(mapping.process, self.processes.len(), "a mapping's process")?;
+            index(mapping.module, symbols.modules.len(), "a mapping's module")?;
         }
 
-        grouped(
-            &self.sample_ranges,
-            &self.samples,
+        grouped_times(
+            self.sample_ranges.as_view(),
+            &self.samples.time,
             self.threads.len(),
-            |sample| sample.time.get(),
             "samples",
         )?;
 
@@ -407,16 +436,23 @@ impl Capture {
             ));
         }
 
-        for sample in &self.samples {
-            index(sample.stack.get(), symbols.stacks.len(), "samples")?;
-            index(sample.task.get(), self.tasks.len(), "samples")?;
+        for &stack in &self.samples.stack {
+            index(stack, symbols.stacks.len(), "samples")?;
+        }
+        for &task in &self.samples.task {
+            index(task, self.tasks.len(), "samples")?;
         }
 
-        let samples = (self.samples.iter()).try_fold(0_u64, |total, sample| {
-            total.checked_add(sample.weight.get())
-        });
-        let waits = (self.task_waits.iter())
-            .try_fold(0_u64, |total, wait| total.checked_add(wait.weight.get()));
+        let samples = self
+            .samples
+            .weight
+            .iter()
+            .try_fold(0_u64, |total, &weight| total.checked_add(weight));
+        let waits = self
+            .task_waits
+            .weight
+            .iter()
+            .try_fold(0_u64, |total, &weight| total.checked_add(weight));
         if samples.is_none() || waits.is_none() {
             return Err(format!(
                 "samples or waits weigh more than {} in all",
@@ -424,50 +460,47 @@ impl Capture {
             ));
         }
 
-        grouped(
-            &self.off_cpu_ranges,
-            &self.off_cpu,
+        grouped_times(
+            self.off_cpu_ranges.as_view(),
+            &self.off_cpu.time,
             self.threads.len(),
-            |interval| interval.time.get(),
             "off-CPU intervals",
         )?;
 
-        if self.off_cpu.iter().any(|interval| interval.preempted > 1) {
+        if self.off_cpu.preempted.iter().any(|&p| p > 1) {
             return Err("an off-CPU interval has an unknown cause".into());
         }
         let known = records::OFF_CPU_BEGAN_UNSEEN | records::OFF_CPU_ENDED_UNSEEN;
-        if self
-            .off_cpu
-            .iter()
-            .any(|interval| interval.flags & !known != 0)
-        {
+        if self.off_cpu.flags.iter().any(|&f| f & !known != 0) {
             return Err("an off-CPU interval has unknown flags".into());
         }
 
         let mut next = 0;
 
         for range in &self.zone_ranges {
-            required(
-                range.thread.get(),
-                self.threads.len(),
-                "a zone range's thread",
-            )?;
-            if range.start.get() != next {
+            required(range.thread, self.threads.len(), "a zone range's thread")?;
+            if range.start != next {
                 return Err("zone ranges do not tile their table".into());
             }
 
             next = range
                 .start
-                .get()
-                .checked_add(range.count.get())
+                .checked_add(range.count)
                 .ok_or("a zone range overflows")?;
-            let group = self
+            let starts = self
                 .zones
-                .get(range.start.get() as usize..next as usize)
+                .start
+                .get(range.start as usize..next as usize)
                 .ok_or("a zone range is out of bounds")?;
-            if group
-                .windows(2)
-                .any(|pair| matches!(pair, [a, b] if a.end.get() > b.start.get()))
+            let ends = self
+                .zones
+                .end
+                .get(range.start as usize..next as usize)
+                .ok_or("a zone range is out of bounds")?;
+            if ends
+                .iter()
+                .zip(starts.iter().skip(1))
+                .any(|(&a_end, &b_start)| a_end > b_start)
             {
                 return Err("zones of one depth overlap or are out of order".into());
             }
@@ -478,24 +511,24 @@ impl Capture {
         }
 
         for zone in &self.zones {
-            if zone.site.get() as usize >= symbols.sites.len() {
+            if zone.site as usize >= symbols.sites.len() {
                 return Err("a zone names no site".into());
             }
 
-            if zone.end.get() < zone.start.get() {
+            if zone.end < zone.start {
                 return Err("a zone ends before it begins".into());
             }
 
-            if zone.flags.get() & !ZONE_FLAGS != 0 || zone.reserved.get() != 0 {
+            if zone.flags & !ZONE_FLAGS != 0 {
                 return Err("a zone has unknown flags".into());
             }
 
-            string(zone.value.get(), "a label's value")?;
+            string(zone.value, "a label's value")?;
         }
 
         for plot in &self.plots {
-            index(plot.site.get(), symbols.sites.len(), "a plot's site")?;
-            index(plot.thread.get(), self.threads.len(), "a plot's thread")?;
+            index(plot.site, symbols.sites.len(), "a plot's site")?;
+            index(plot.thread, self.threads.len(), "a plot's thread")?;
         }
 
         for marker in &self.markers {
@@ -503,21 +536,21 @@ impl Capture {
                 return Err(format!("a marker has unknown kind {}", marker.kind));
             }
 
-            index(marker.thread.get(), self.threads.len(), "a marker's thread")?;
-            index(marker.site.get(), symbols.sites.len(), "a marker's site")?;
-            string(marker.text.get(), "a marker's text")?;
+            index(marker.thread, self.threads.len(), "a marker's thread")?;
+            index(marker.site, symbols.sites.len(), "a marker's site")?;
+            string(marker.text, "a marker's text")?;
         }
 
         for task in &self.tasks {
-            string(task.runtime.get(), "a task's runtime")?;
-            string(task.labels.get(), "a task's labels")?;
-            index(task.root.get(), symbols.frames.len(), "a task's root")?;
+            string(task.runtime, "a task's runtime")?;
+            string(task.labels, "a task's labels")?;
+            index(task.root, symbols.frames.len(), "a task's root")?;
         }
 
         for wait in &self.task_waits {
-            required(wait.task.get(), self.tasks.len(), "a wait's task")?;
-            index(wait.stack.get(), symbols.stacks.len(), "a wait's stack")?;
-            string(wait.state.get(), "a wait's state")?;
+            required(wait.task, self.tasks.len(), "a wait's task")?;
+            index(wait.stack, symbols.stacks.len(), "a wait's stack")?;
+            string(wait.state, "a wait's state")?;
         }
 
         for gap in &self.gaps {
@@ -525,15 +558,17 @@ impl Capture {
                 return Err(format!("a gap has unknown reason {}", gap.reason));
             }
 
-            if gap.end.get() < gap.start.get() {
+            if gap.end < gap.start {
                 return Err("a gap ends before it begins".into());
             }
         }
 
         if self
             .gaps
-            .windows(2)
-            .any(|pair| matches!(pair, [a, b] if b.start.get() < a.end.get()))
+            .end
+            .iter()
+            .zip(self.gaps.start.iter().skip(1))
+            .any(|(&a_end, &b_start)| b_start < a_end)
         {
             return Err("gaps overlap or are out of time order".into());
         }
@@ -561,14 +596,14 @@ impl Capture {
         };
 
         for call in &self.syscalls {
-            index(call.thread.get(), self.threads.len(), "a call's thread")?;
-            index(call.stack.get(), symbols.stacks.len(), "a call's stack")?;
-            blob(call.captures.get(), call.captures_len.get(), "a call's")?;
-            let start = call.captures.get() as usize;
+            index(call.thread, self.threads.len(), "a call's thread")?;
+            index(call.stack, symbols.stacks.len(), "a call's stack")?;
+            blob(call.captures, call.captures_len, "a call's")?;
+            let start = call.captures as usize;
             if start != NONE as usize {
                 let bytes = self
                     .syscall_blobs
-                    .get(start..start + call.captures_len.get() as usize)
+                    .get(start..start + call.captures_len as usize)
                     .ok_or("a call's bytes are out of bounds")?;
                 if records::captures_iter(bytes).any(|item| item.is_none()) {
                     return Err("a call's captured bytes are malformed".into());
@@ -583,37 +618,32 @@ impl Capture {
         let mut calls = 0;
 
         for note in &self.syscall_notes {
-            if note.calls.get() < calls || note.calls.get() as usize > self.syscalls.len() {
+            if note.calls < calls || note.calls as usize > self.syscalls.len() {
                 return Err("a note is out of order among the calls".into());
             }
 
-            calls = note.calls.get();
+            calls = note.calls;
 
             if NoteKind::from_number(note.kind).is_none() {
                 return Err(format!("a note has unknown kind {}", note.kind));
             }
 
-            index(note.thread.get(), self.threads.len(), "a note's thread")?;
-            index(note.process.get(), self.processes.len(), "a note's process")?;
-            index(note.stack.get(), symbols.stacks.len(), "a note's stack")?;
+            index(note.thread, self.threads.len(), "a note's thread")?;
+            index(note.process, self.processes.len(), "a note's process")?;
+            index(note.stack, symbols.stacks.len(), "a note's stack")?;
 
-            if note.text.get() != NONE
-                && !crate::image::valid_reference(symbols.strings, note.text.get(), true)
+            if note.text != NONE && !crate::image::valid_reference(symbols.strings, note.text, true)
             {
                 return Err("a note's text refers to a missing string".into());
             }
 
-            blob(note.blob.get(), note.blob_len.get(), "a note's")?;
+            blob(note.blob, note.blob_len, "a note's")?;
         }
 
         for stat in &self.syscall_stats {
-            index(
-                stat.process.get(),
-                self.processes.len(),
-                "statistics' process",
-            )?;
-            index(stat.thread.get(), self.threads.len(), "statistics' thread")?;
-            let end = u64::from(stat.errnos.get()) + u64::from(stat.errno_count.get());
+            index(stat.process, self.processes.len(), "statistics' process")?;
+            index(stat.thread, self.threads.len(), "statistics' thread")?;
+            let end = u64::from(stat.errnos) + u64::from(stat.errno_count);
             if end > self.syscall_errnos.len() as u64 || stat.abi > 2 {
                 return Err("statistics refer to missing errnos or an unknown ABI".into());
             }
@@ -626,6 +656,18 @@ impl Capture {
 /// Checks the symbol tables a detail part shares among its chunks against each other: the string
 /// pool, modules, frames, stacks, and the lines, functions and sites symbolization adds.
 pub fn validate_symbols(symbols: &SharedSymbols<'_>) -> Result<(), String> {
+    if !(symbols.modules.columns_aligned()
+        && symbols.processes.columns_aligned()
+        && symbols.frames.columns_aligned()
+        && symbols.frame_symbols.columns_aligned()
+        && symbols.lines.columns_aligned()
+        && symbols.functions.columns_aligned()
+        && symbols.stacks.columns_aligned()
+        && symbols.sites.columns_aligned())
+    {
+        return Err("shared symbol table columns have mismatched lengths".into());
+    }
+
     if !crate::image::valid_pool(symbols.strings, true) {
         return Err("the string pool is not NUL-terminated UTF-8".into());
     }
@@ -647,22 +689,18 @@ pub fn validate_symbols(symbols: &SharedSymbols<'_>) -> Result<(), String> {
     };
 
     for module in symbols.modules {
-        string(module.path.get(), "a module")?;
-        string(module.build_id.get(), "a build id")?;
+        string(module.path, "a module")?;
+        string(module.build_id, "a build id")?;
     }
 
     for frame in symbols.frames {
-        index(
-            frame.module.get(),
-            symbols.modules.len(),
-            "a frame's module",
-        )?;
+        index(frame.module, symbols.modules.len(), "a frame's module")?;
         let Some(kind) = FrameKind::from_number(frame.kind) else {
             return Err(format!("a frame has unknown kind {}", frame.kind));
         };
 
         if kind.named() {
-            let name = u32::try_from(frame.address.get())
+            let name = u32::try_from(frame.address)
                 .map_err(|_| "a named frame's key refers to a missing string".to_owned())?;
             string(name, "a named frame's key")?;
         }
@@ -673,12 +711,12 @@ pub fn validate_symbols(symbols: &SharedSymbols<'_>) -> Result<(), String> {
     }
 
     for (position, stack) in symbols.stacks.iter().enumerate() {
-        let parent = stack.parent.get();
+        let parent = stack.parent;
         if parent != NONE && parent as usize >= position {
             return Err("a stack's parent does not precede it".into());
         }
 
-        if stack.frame.get() as usize >= symbols.frames.len() {
+        if stack.frame as usize >= symbols.frames.len() {
             return Err("a stack names no frame".into());
         }
     }
@@ -688,82 +726,82 @@ pub fn validate_symbols(symbols: &SharedSymbols<'_>) -> Result<(), String> {
     }
 
     for range in symbols.frame_symbols {
-        let end = u64::from(range.start.get()) + u64::from(range.count.get());
+        let end = u64::from(range.start) + u64::from(range.count);
         if end > symbols.lines.len() as u64 {
             return Err("a frame's lines are out of bounds".into());
         }
     }
 
     for line in symbols.lines {
-        if line.function.get() as usize >= symbols.functions.len() {
+        if line.function as usize >= symbols.functions.len() {
             return Err("a line names no function".into());
         }
 
-        string(line.file.get(), "a line's file")?;
+        string(line.file, "a line's file")?;
     }
 
     for function in symbols.functions {
-        if role_of(function.role).is_none() || function.reserved != [0; 3] {
+        if role_of(function.role).is_none() {
             return Err("a function has an unknown role".into());
         }
 
-        string(function.name.get(), "a function")?;
-        string(function.file.get(), "a function's file")?;
+        string(function.name, "a function")?;
+        string(function.file, "a function's file")?;
         index(
-            function.module.get(),
+            function.module,
             symbols.modules.len(),
             "a function's module",
         )?;
     }
 
     for site in symbols.sites {
-        string(site.name.get(), "a site")?;
-        string(site.file.get(), "a site's file")?;
-        index(site.module.get(), symbols.modules.len(), "a site's module")?;
+        string(site.name, "a site")?;
+        string(site.file, "a site's file")?;
+        index(site.module, symbols.modules.len(), "a site's module")?;
     }
 
     Ok(())
 }
 
-fn grouped<T>(
-    ranges: &[ThreadRange],
-    rows: &[T],
+fn grouped_times(
+    ranges: ThreadRangesView<'_>,
+    times: &[i64],
     threads: usize,
-    time: impl Fn(&T) -> i64,
     what: &str,
 ) -> Result<(), String> {
     let mut next = 0;
     for range in ranges {
-        let thread = range.thread.get();
+        let thread = range.thread;
         if thread != NONE && thread as usize >= threads {
             return Err(format!("{what} {thread} is out of bounds"));
         }
 
-        if thread == NONE || range.start.get() != next {
+        if thread == NONE || range.start != next {
             return Err(format!("{what} ranges do not tile their table"));
         }
 
         next = range
             .start
-            .get()
-            .checked_add(range.count.get())
+            .checked_add(range.count)
             .ok_or_else(|| format!("{what} range overflows"))?;
-        let group = rows
-            .get(range.start.get() as usize..next as usize)
+        let group = times
+            .get(range.start as usize..next as usize)
             .ok_or_else(|| format!("{what} range is out of bounds"))?;
-        if group
-            .windows(2)
-            .any(|pair| matches!(pair, [a, b] if time(a) > time(b)))
-        {
+        if group.windows(2).any(|pair| matches!(pair, [a, b] if a > b)) {
             return Err(format!("{what} are out of time order"));
         }
     }
 
-    if next as usize != rows.len() {
+    if next as usize != times.len() {
         return Err(format!("{what} ranges do not cover their table"));
     }
 
     Ok(())
+}
+
+const fn span_range(start: u32, count: u32) -> std::ops::Range<usize> {
+    let start = start as usize;
+    start..start + count as usize
 }
 
 #[expect(
@@ -771,6 +809,5 @@ fn grouped<T>(
     reason = "`validate` checks every range the accessors pass against its table"
 )]
 fn rows<T>(rows: &[T], start: u32, count: u32) -> &[T] {
-    let start = start as usize;
-    &rows[start..start + count as usize]
+    &rows[span_range(start, count)]
 }

@@ -377,8 +377,9 @@ mod tests {
     fn sample_times(capture: &Capture) -> Vec<u64> {
         capture
             .samples
+            .time
             .iter()
-            .map(|sample| u64::try_from(sample.time.get()).expect("positive"))
+            .map(|&time| u64::try_from(time).expect("positive"))
             .collect()
     }
 
@@ -469,8 +470,7 @@ mod tests {
 
             let off: u64 = captures
                 .iter()
-                .flat_map(|capture| &capture.off_cpu)
-                .map(|interval| interval.duration.get())
+                .flat_map(|capture| capture.off_cpu.duration.iter().copied())
                 .sum();
             let expected: u64 = run.off.iter().map(|(left, back)| back.unwrap_or(end) - left).sum();
             prop_assert_eq!(off, expected);
@@ -516,7 +516,7 @@ mod tests {
                 prop_assert_eq!(capture.account(AccountKind::Counted as u32), end - start);
 
 
-                let off: u64 = capture.off_cpu.iter().map(|interval| interval.duration.get()).sum();
+                let off: u64 = capture.off_cpu.duration.iter().copied().sum();
                 let expected: u64 = run
                     .off
                     .iter()

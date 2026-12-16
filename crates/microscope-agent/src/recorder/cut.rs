@@ -53,18 +53,8 @@ fn align_capture_times(
 ) -> (i64, i64, u64) {
     let (mut mono_start, mut mono_end) = capture.span();
     if mono_end == 0 && !capture.samples.is_empty() {
-        mono_start = capture
-            .samples
-            .iter()
-            .map(|s| s.time.get())
-            .min()
-            .unwrap_or(0);
-        mono_end = capture
-            .samples
-            .iter()
-            .map(|s| s.time.get())
-            .max()
-            .unwrap_or(0);
+        mono_start = capture.samples.time.iter().copied().min().unwrap_or(0);
+        mono_end = capture.samples.time.iter().copied().max().unwrap_or(0);
     }
     if mono_end > 0 {
         let delta = wall_offset_ns.unwrap_or_else(|| now_ns.saturating_sub(mono_end));
@@ -128,10 +118,10 @@ pub fn build_selected_chunk_data(
 
     let by_pid: BTreeMap<u32, &SelectedProcess> = selected.iter().map(|s| (s.pid, *s)).collect();
     let mut attached_any = false;
-    for (idx, proc_row) in capture.processes.iter().enumerate() {
+    for (idx, &pid) in capture.processes.pid.iter().enumerate() {
         let proc_idx = u32::try_from(idx).unwrap_or(NONE);
         let sel = by_pid
-            .get(&proc_row.pid.get())
+            .get(&pid)
             .copied()
             .or_else(|| selected.first().copied());
         if let Some(s) = sel {
@@ -361,11 +351,9 @@ pub fn enqueue_multi_project_cut(
             let mut guard = lock.lock().unwrap_or_else(PoisonError::into_inner);
             let mut module_owner_pid: BTreeMap<u32, u32> = BTreeMap::new();
             for mapping in &filtered.mappings {
-                let mod_idx = mapping.module.get();
-                if let Some(proc) = filtered.processes.get(mapping.process.get() as usize) {
-                    module_owner_pid
-                        .entry(mod_idx)
-                        .or_insert_with(|| proc.pid.get());
+                let mod_idx = mapping.module;
+                if let Some(&pid) = filtered.processes.pid.get(mapping.process as usize) {
+                    module_owner_pid.entry(mod_idx).or_insert(pid);
                 }
             }
             let member_service_by_pid: BTreeMap<u32, String> = members
@@ -374,9 +362,9 @@ pub fn enqueue_multi_project_cut(
                 .map(|m| (m.pid, m.service.clone()))
                 .collect();
             for (idx, m) in filtered.modules.iter().enumerate() {
-                if m.build_id.get() != NONE && m.path.get() != NONE {
-                    let bid = filtered.string(m.build_id.get());
-                    let path = filtered.string(m.path.get());
+                if m.build_id != NONE && m.path != NONE {
+                    let bid = filtered.string(m.build_id);
+                    let path = filtered.string(m.path);
                     if !bid.is_empty() && path.starts_with('/') {
                         let owner_pid = u32::try_from(idx)
                             .ok()

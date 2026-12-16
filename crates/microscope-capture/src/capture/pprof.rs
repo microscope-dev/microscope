@@ -284,15 +284,15 @@ impl<'a> Encoder<'a> {
         let program = self.capture.setting("program").unwrap_or("");
         let mut first_mapping: HashMap<u32, usize> = HashMap::default();
         for (idx, mapping) in self.capture.mappings.iter().enumerate() {
-            first_mapping.entry(mapping.module.get()).or_insert(idx);
+            first_mapping.entry(mapping.module).or_insert(idx);
         }
 
         // Order the main program module first per pprof convention (`mapping[0]`).
         let mut order: Vec<usize> = (0..self.capture.modules.len()).collect();
         if !program.is_empty()
-            && let Some(pos) = order.iter().position(|&idx| {
-                self.capture.string(self.capture.modules[idx].path.get()) == program
-            })
+            && let Some(pos) = order
+                .iter()
+                .position(|&idx| self.capture.string(self.capture.modules.row(idx).path) == program)
         {
             let main = order.remove(pos);
             order.insert(0, main);
@@ -302,25 +302,18 @@ impl<'a> Encoder<'a> {
             let Some(module_row) = u32::try_from(module_idx).ok() else {
                 continue;
             };
-            let module = &self.capture.modules[module_idx];
+            let module = self.capture.modules.row(module_idx);
             let id = (self.mappings.len() + 1) as u64;
             let (memory_start, memory_limit, file_offset, bias) =
                 first_mapping.get(&module_row).map_or_else(
-                    || (0, module.size.get(), 0, 0),
+                    || (0, module.size, 0, 0),
                     |&idx| {
-                        let row = &self.capture.mappings[idx];
-                        (
-                            row.start.get(),
-                            row.end.get(),
-                            row.file_offset.get(),
-                            row.bias.get(),
-                        )
+                        let row = self.capture.mappings.row(idx);
+                        (row.start, row.end, row.file_offset, row.bias)
                     },
                 );
-            let filename = self.strings.intern(self.capture.string(module.path.get()));
-            let build_id = self
-                .strings
-                .intern(self.capture.string(module.build_id.get()));
+            let filename = self.strings.intern(self.capture.string(module.path));
+            let build_id = self.strings.intern(self.capture.string(module.build_id));
 
             self.mappings.push(Mapping {
                 id,
@@ -348,7 +341,7 @@ impl<'a> Encoder<'a> {
         // preserving per-thread labels for `-tagfocus`.
         let mut aggregated: BTreeMap<(u32, u32), (u64, u64)> = BTreeMap::new();
         for range in &self.capture.sample_ranges {
-            let thread_row = range.thread.get();
+            let thread_row = range.thread;
             if options
                 .threads
                 .as_ref()
@@ -364,13 +357,13 @@ impl<'a> Encoder<'a> {
                 {
                     continue;
                 }
-                let stack = sample.stack.get();
+                let stack = sample.stack;
                 if stack == NONE {
                     continue;
                 }
                 let entry = aggregated.entry((stack, thread_row)).or_default();
                 entry.0 = entry.0.saturating_add(1);
-                entry.1 = entry.1.saturating_add(sample.weight.get());
+                entry.1 = entry.1.saturating_add(sample.weight);
             }
         }
 
@@ -391,21 +384,21 @@ impl<'a> Encoder<'a> {
 
             let mut label = Vec::new();
             if let Some(thread) = self.capture.threads.get(thread_row as usize) {
-                if let Some(process) = self.capture.processes.get(thread.process.get() as usize) {
+                if let Some(process) = self.capture.processes.get(thread.process as usize) {
                     label.push(Label {
                         key: pid_key,
                         str: 0,
-                        num: i64::from(process.pid.get()),
+                        num: i64::from(process.pid),
                         num_unit: 0,
                     });
                 }
                 label.push(Label {
                     key: tid_key,
                     str: 0,
-                    num: i64::from(thread.tid.get()),
+                    num: i64::from(thread.tid),
                     num_unit: 0,
                 });
-                let name = self.capture.string(thread.name.get());
+                let name = self.capture.string(thread.name);
                 if !name.is_empty() {
                     let str_id = self.strings.intern(name);
                     label.push(Label {
@@ -433,23 +426,23 @@ impl<'a> Encoder<'a> {
 
         let record = self.capture.frame(frame_idx);
         let kind = FrameKind::from_number(record.kind).unwrap_or(FrameKind::Native);
-        let module_row = record.module.get();
+        let module_row = record.module;
 
         let (mapping_id, address) = if kind == FrameKind::Native && module_row != NONE {
             self.module_mappings.get(&module_row).map_or_else(
-                || (0, record.address.get()),
-                |mapped| (mapped.id, mapped.bias.wrapping_add(record.address.get())),
+                || (0, record.address),
+                |mapped| (mapped.id, mapped.bias.wrapping_add(record.address)),
             )
         } else if kind == FrameKind::Native {
-            (0, record.address.get())
+            (0, record.address)
         } else {
             (0, 0)
         };
 
         let lines = if kind == FrameKind::Truncated {
-            vec![self.truncated_line(record.address.get(), module_row)]
+            vec![self.truncated_line(record.address, module_row)]
         } else {
-            self.symbolized_lines(frame_idx, kind, record.address.get(), mapping_id)
+            self.symbolized_lines(frame_idx, kind, record.address, mapping_id)
         };
 
         let id = (self.locations.len() + 1) as u64;
@@ -470,7 +463,7 @@ impl<'a> Encoder<'a> {
         let label = if module_row != NONE
             && let Some(module) = self.capture.modules.get(module_row as usize)
         {
-            let path = self.capture.string(module.path.get());
+            let path = self.capture.string(module.path);
             let base = path.rsplit('/').next().unwrap_or(path);
             if base.is_empty() {
                 format!("[{reason}]")
@@ -502,32 +495,32 @@ impl<'a> Encoder<'a> {
         let mut lines = Vec::with_capacity(recorded.len().max(1));
 
         for entry in recorded {
-            let func_row = entry.function.get();
+            let func_row = entry.function;
             let (name, start_line, default_file) = self
                 .capture
                 .functions
                 .get(func_row as usize)
                 .map_or(("", 0, ""), |func| {
                     (
-                        self.capture.string(func.name.get()),
-                        i64::from(func.line.get()),
-                        self.capture.string(func.file.get()),
+                        self.capture.string(func.name),
+                        i64::from(func.line),
+                        self.capture.string(func.file),
                     )
                 });
-            let file_str = self.capture.string(entry.file.get());
+            let file_str = self.capture.string(entry.file);
             let file = if file_str.is_empty() {
                 default_file
             } else {
                 file_str
             };
             saw_file |= !file.is_empty();
-            let line_no = i64::from(entry.number.get());
+            let line_no = i64::from(entry.number);
             saw_line |= line_no > 0;
             let function_id = self.function(name, file, start_line);
             lines.push(Line {
                 function_id,
                 line: line_no,
-                column: i64::from(entry.column.get()),
+                column: i64::from(entry.column),
             });
         }
 
@@ -679,13 +672,13 @@ mod tests {
         builder.thread_name(t2, "worker-2");
 
         builder.mapping(CaptureMapping {
-            process: proc_row.into(),
-            module: main.into(),
-            start: 0x0040_0000_u64.into(),
-            end: 0x0040_4000_u64.into(),
-            file_offset: 0_u64.into(),
-            bias: 0x0040_0000_u64.into(),
-            time: 1000_i64.into(),
+            process: proc_row,
+            module: main,
+            start: 0x0040_0000_u64,
+            end: 0x0040_4000_u64,
+            file_offset: 0_u64,
+            bias: 0x0040_0000_u64,
+            time: 1000_i64,
         });
 
         let root_frame = builder.frame(FrameKind::Native, main, 0x100, 0);

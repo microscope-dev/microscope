@@ -45,13 +45,13 @@ fn build_rich_capture() -> crate::capture::Capture {
     b.thread_name(t2, "worker");
 
     b.mapping(Mapping {
-        process: proc_id.into(),
-        module: module.into(),
-        start: 0x40_0000.into(),
-        end: 0x40_4000.into(),
-        file_offset: 0.into(),
-        bias: 0x40_0000.into(),
-        time: 1_000_000_123.into(),
+        process: proc_id,
+        module,
+        start: 0x40_0000,
+        end: 0x40_4000,
+        file_offset: 0,
+        bias: 0x40_0000,
+        time: 1_000_000_123,
     });
 
     let f1 = b.frame(FrameKind::Native, module, 0x100, 0);
@@ -96,12 +96,11 @@ fn build_rich_capture() -> crate::capture::Capture {
     b.zone(
         t1,
         Zone {
-            start: 1_000_006_000.into(),
-            end: 1_000_020_000.into(),
-            site: site.into(),
-            flags: 0.into(),
-            value: zone_val.into(),
-            reserved: 0.into(),
+            start: 1_000_006_000,
+            end: 1_000_020_000,
+            site,
+            flags: 0,
+            value: zone_val,
         },
     );
     b.plot(t1, site, 1_000_010_000, 42.5);
@@ -124,26 +123,18 @@ fn build_rich_capture() -> crate::capture::Capture {
 
     b.syscall(
         Syscall {
-            entered: 1_000_006_100.into(),
-            exited: 1_000_006_950.into(),
-            ret: i64::try_from(payload.len()).expect("len").into(),
-            args: [
-                3.into(),
-                0x7fff_0000_1000.into(),
-                4096.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-            ],
-            thread: t1.into(),
-            number: 0.into(),
-            stack: stack.into(),
-            captures: NONE.into(),
-            captures_len: 0.into(),
+            entered: 1_000_006_100,
+            exited: 1_000_006_950,
+            ret: i64::try_from(payload.len()).expect("len"),
+            args: [3, 0x7fff_0000_1000, 4096, 0, 0, 0],
+            thread: t1,
+            number: 0,
+            stack,
+            captures: NONE,
+            captures_len: 0,
             abi: 0,
             outcome: CallOutcome::Returned as u8,
             flags: 0,
-            reserved: 0,
         },
         &read_blob,
     );
@@ -157,26 +148,18 @@ fn build_rich_capture() -> crate::capture::Capture {
 
     b.syscall(
         Syscall {
-            entered: UNSEEN.into(),
-            exited: 1_000_008_200.into(),
-            ret: 0.into(),
-            args: [
-                0x7fff_0000_2000.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-                0.into(),
-            ],
-            thread: t2.into(),
-            number: 35.into(),
-            stack: stack.into(),
-            captures: NONE.into(),
-            captures_len: 0.into(),
+            entered: UNSEEN,
+            exited: 1_000_008_200,
+            ret: 0,
+            args: [0x7fff_0000_2000, 0, 0, 0, 0, 0],
+            thread: t2,
+            number: 35,
+            stack,
+            captures: NONE,
+            captures_len: 0,
             abi: 0,
             outcome: CallOutcome::Returned as u8,
             flags: 1,
-            reserved: 0,
         },
         &ts_blob,
     );
@@ -184,47 +167,44 @@ fn build_rich_capture() -> crate::capture::Capture {
     let note_text = b.string("/tmp/secret?password=my_db_password");
     b.syscall_note(
         SyscallNote {
-            time: 1_000_009_000.into(),
-            value: 3.into(),
-            extra: 0.into(),
-            thread: t1.into(),
-            process: proc_id.into(),
-            text: note_text.into(),
-            stack: stack.into(),
-            blob: NONE.into(),
-            blob_len: 0.into(),
-            calls: 0.into(),
+            time: 1_000_009_000,
+            value: 3,
+            extra: 0,
+            thread: t1,
+            process: proc_id,
+            text: note_text,
+            stack,
+            blob: NONE,
+            blob_len: 0,
+            calls: 0,
             kind: NoteKind::Descriptor as u8,
             flags: 0,
-            reserved: [0; 10],
         },
         b"note-bytes",
     );
 
-    let mut log2_ns = [zerocopy::little_endian::U64::new(0); crate::syscalls::stats::BUCKETS];
-    log2_ns[10] = 5.into();
+    let mut log2_ns = [0_u64; crate::syscalls::stats::BUCKETS];
+    log2_ns[10] = 5;
     b.syscall_stat(
         SyscallStat {
-            calls: 5.into(),
-            errors: 1.into(),
-            timed: 5.into(),
-            total_ns: 4500.into(),
-            min_ns: 500.into(),
-            max_ns: 1500.into(),
-            bytes: 128.into(),
+            calls: 5,
+            errors: 1,
+            timed: 5,
+            total_ns: 4500,
+            min_ns: 500,
+            max_ns: 1500,
+            bytes: 128,
             log2_ns,
-            process: proc_id.into(),
-            thread: t1.into(),
-            number: 0.into(),
-            errnos: 0.into(),
-            errno_count: 0.into(),
+            process: proc_id,
+            thread: t1,
+            number: 0,
+            errnos: 0,
+            errno_count: 0,
             abi: 0,
-            reserved: [0; 3],
         },
         &[SyscallErrno {
-            count: 1.into(),
-            errno: 11.into(),
-            reserved: [0; 6],
+            count: 1,
+            errno: 11,
         }],
     );
 
@@ -331,7 +311,7 @@ fn rich_capture_round_trips_losslessly_at_1ns() {
         assert_eq!(got.time, want.time);
         assert_eq!(got.weight, want.weight);
         assert_eq!(got.stack, want.stack);
-        assert_eq!(got.task.get(), NONE);
+        assert_eq!(got.task, NONE);
     }
     assert!(flame_only.capture.syscalls.is_empty());
     assert!(flame_only.capture.syscall_blobs.is_empty());
@@ -342,7 +322,7 @@ fn time_rounding_and_org_mismatch_and_keyed_checksum_checks() {
     let mut capture = build_rich_capture();
     round_capture_times(&mut capture, TimeUnit::Ms);
     for sample in &capture.samples {
-        assert_eq!(sample.time.get() % 1_000_000, 0);
+        assert_eq!(sample.time % 1_000_000, 0);
     }
 
     let data = ChunkData {
@@ -418,7 +398,7 @@ fn time_rounding_and_org_mismatch_and_keyed_checksum_checks() {
     let raw = reader.part_sections(0, Some(10)).expect("valid org");
     let decoded = decode_tables(&raw).expect("decode ms");
     for sample in &decoded.capture.samples {
-        assert_eq!(sample.time.get() % 1_000_000, 0);
+        assert_eq!(sample.time % 1_000_000, 0);
     }
 
     bytes[OBJECT_HEADER_LEN] ^= 0xff;
@@ -500,26 +480,18 @@ fn paged_off_cpu_and_syscalls_round_trip_beyond_single_page() {
         let entered = 10_000 + i64::try_from(i).expect("i") * 2_000;
         b.syscall(
             Syscall {
-                entered: entered.into(),
-                exited: (entered + 350).into(),
-                ret: 0.into(),
-                args: [
-                    (i as u64).into(),
-                    1.into(),
-                    2.into(),
-                    3.into(),
-                    4.into(),
-                    5.into(),
-                ],
-                thread: t1.into(),
-                number: 9.into(), // mmap has 6 args on x86_64
-                stack: stack.into(),
-                captures: NONE.into(),
-                captures_len: 0.into(),
+                entered,
+                exited: entered + 350,
+                ret: 0,
+                args: [i as u64, 1, 2, 3, 4, 5],
+                thread: t1,
+                number: 9, // mmap has 6 args on x86_64
+                stack,
+                captures: NONE,
+                captures_len: 0,
                 abi: 0,
                 outcome: CallOutcome::Returned as u8,
                 flags: 0,
-                reserved: 0,
             },
             &[],
         );
@@ -896,14 +868,7 @@ fn event_bundle_round_trips_with_shared_tier_a_symbols() {
 
     let shared = super::SharedSymbols {
         strings: &shared_strings,
-        modules: &capture.modules,
-        processes: &capture.processes,
-        frames: &capture.frames,
-        frame_symbols: &capture.frame_symbols,
-        lines: &capture.lines,
-        functions: &capture.functions,
-        stacks: &capture.stacks,
-        sites: &capture.sites,
+        ..capture.symbols()
     };
     let decoded = super::decode_event_bundle(&raw, &shared, false).expect("decode full bundle");
     assert_eq!(decoded.chunks, data.chunks);
@@ -1087,21 +1052,18 @@ fn shift_capture_times_shifts_all_timestamps_and_preserves_unseen() {
     let mut capture = build_rich_capture();
     let delta = 1_700_000_000_000_000_000_i64;
     let (before_start, before_end) = capture.span();
-    let before_sample = capture.samples[0].time.get();
-    let before_proc = capture.processes[0].start.get();
-    capture.syscalls[0].entered = crate::capture::records::UNSEEN.into();
-    let before_exit = capture.syscalls[0].exited.get();
+    let before_sample = capture.samples.time[0];
+    let before_proc = capture.processes.start[0];
+    capture.syscalls.entered[0] = crate::capture::records::UNSEEN;
+    let before_exit = capture.syscalls.exited[0];
 
     shift_capture_times(&mut capture, delta);
 
     assert_eq!(capture.span(), (before_start + delta, before_end + delta));
-    assert_eq!(capture.samples[0].time.get(), before_sample + delta);
-    assert_eq!(capture.processes[0].start.get(), before_proc + delta);
-    assert_eq!(
-        capture.syscalls[0].entered.get(),
-        crate::capture::records::UNSEEN
-    );
-    assert_eq!(capture.syscalls[0].exited.get(), before_exit + delta);
+    assert_eq!(capture.samples.time[0], before_sample + delta);
+    assert_eq!(capture.processes.start[0], before_proc + delta);
+    assert_eq!(capture.syscalls.entered[0], crate::capture::records::UNSEEN);
+    assert_eq!(capture.syscalls.exited[0], before_exit + delta);
 }
 
 #[test]
@@ -1187,26 +1149,18 @@ fn large_syscall_blobs_over_32_mib_page_and_round_trip_in_usprof() {
         let idx_i64 = i64::try_from(i).expect("i64");
         let ret_i64 = i64::try_from(chunk_payload.len()).expect("i64");
         cap.syscalls.push(Syscall {
-            entered: (1_000 + idx_i64 * 10).into(),
-            exited: (1_005 + idx_i64 * 10).into(),
-            ret: ret_i64.into(),
-            args: [
-                1.into(),
-                0.into(),
-                (chunk_payload.len() as u64).into(),
-                0.into(),
-                0.into(),
-                0.into(),
-            ],
-            thread: thread_id.into(),
-            number: 1.into(),
-            stack: NONE.into(),
-            captures: start.into(),
-            captures_len: len.into(),
+            entered: 1_000 + idx_i64 * 10,
+            exited: 1_005 + idx_i64 * 10,
+            ret: ret_i64,
+            args: [1, 0, chunk_payload.len() as u64, 0, 0, 0],
+            thread: thread_id,
+            number: 1,
+            stack: NONE,
+            captures: start,
+            captures_len: len,
             abi: 0,
             outcome: 0,
             flags: 0,
-            reserved: 0,
         });
     }
 
@@ -1331,31 +1285,20 @@ fn event_bundle_preserves_machine_local_process_subset() {
         .collect();
     let shared = super::SharedSymbols {
         strings: &shared_strings,
-        modules: &shared_cap.modules,
-        processes: &shared_cap.processes,
-        frames: &shared_cap.frames,
-        frame_symbols: &shared_cap.frame_symbols,
-        lines: &shared_cap.lines,
-        functions: &shared_cap.functions,
-        stacks: &shared_cap.stacks,
-        sites: &shared_cap.sites,
+        ..shared_cap.symbols()
     };
 
     let decoded = super::decode_event_bundle(&raw, &shared, false).expect("decode");
     assert_eq!(decoded.capture.processes.len(), 2);
-    assert_eq!(decoded.capture.processes[0].pid.get(), 100);
-    assert_eq!(decoded.capture.processes[1].pid.get(), 200);
-    assert_eq!(decoded.capture.threads[0].process.get(), 0);
+    assert_eq!(decoded.capture.processes.pid[0], 100);
+    assert_eq!(decoded.capture.processes.pid[1], 200);
+    assert_eq!(decoded.capture.threads.process[0], 0);
     assert_eq!(decoded.dimensions[0].process, 1);
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "verifies legacy missing-section fallback and explicit empty process membership"
-)]
 fn event_bundle_without_process_membership_section_remains_compatible() {
-    use super::{RawSection, SharedSymbols, decode_event_bundle, encode_event_bundle};
+    use super::{RawSection, decode_event_bundle, encode_event_bundle};
 
     let mut b = CaptureBuilder::new();
     let p0 = b.process(Pid::new(100), 1_000);
@@ -1368,17 +1311,7 @@ fn event_bundle_without_process_membership_section_remains_compatible() {
     b.sample(t1, 1_500, 10, s, NONE);
     let cap = b.finish();
 
-    let shared = SharedSymbols {
-        strings: &cap.strings,
-        modules: &cap.modules,
-        processes: &cap.processes,
-        frames: &cap.frames,
-        frame_symbols: &cap.frame_symbols,
-        lines: &cap.lines,
-        functions: &cap.functions,
-        stacks: &cap.stacks,
-        sites: &cap.sites,
-    };
+    let shared = cap.symbols();
     let data = ChunkData {
         capture: cap.clone(),
         chunks: vec![ChunkRow {
@@ -1421,7 +1354,7 @@ fn event_bundle_without_process_membership_section_remains_compatible() {
         decode_event_bundle(&raw_without_processes, &shared, false).expect("legacy bundle decode");
     assert_eq!(decoded.capture.processes.len(), 2);
     assert_eq!(decoded.capture.threads.len(), 1);
-    assert_eq!(decoded.capture.threads[0].process.get(), p1);
+    assert_eq!(decoded.capture.threads.process[0], p1);
 
     let empty_data = ChunkData {
         capture: CaptureBuilder::new().finish(),

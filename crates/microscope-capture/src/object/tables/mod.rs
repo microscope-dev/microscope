@@ -1,10 +1,9 @@
-//! Columnar table codecs bridging `Capture`/`ChunkData` and `SectionWriter`/
+//! Columnar table codecs bridging `SoA` `Capture`/`ChunkData` and `SectionWriter`/
 //! `SectionReader`, plus chunk merging, time rounding, and decode-budget checks.
 
 mod decode;
 mod decode_syscalls;
 mod encode_core;
-mod encode_events;
 mod encode_syscalls;
 
 pub use decode::{
@@ -21,13 +20,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foldhash::HashMap;
 
-use crate::capture::records::{NONE, UNSEEN};
+use crate::capture::records::{
+    AccountingTable, FramesTable, FunctionsTable, GapsTable, LinesTable, MappingsTable,
+    MarkersTable, ModulesTable, NONE, OffCpuTable, PlotsTable, ProcessesTable, RangesTable,
+    SamplesTable, SettingsTable, SitesTable, StacksTable, SyscallErrnosTable, SyscallNotesTable,
+    SyscallStatsTable, SyscallsTable, TaskWaitsTable, TasksTable, ThreadRangesTable, ThreadsTable,
+    UNSEEN, ZoneRangesTable, ZonesTable,
+};
 use crate::capture::{Capture, CaptureBuilder};
 use crate::syscalls::specs;
 use crate::syscalls::{Abi, SyscallId};
 
-use super::codec::{Coding, PageReader, SectionWriter, encode_varints};
-use super::{MAX_TOTAL_ROWS, ObjectError, TimeUnit};
+use super::codec::{
+    Coding, NO_KEY_COLUMN, PageReader, SectionWriter, WHOLE_SECTION_GROUP, delta_encode_i64,
+    encode_dict_u64, encode_varints, relative_encode_i64, relative_encode_u64, zigzag_encode,
+};
+use super::{EncodedSection, MAX_TOTAL_ROWS, ObjectError, SectionKind, TimeUnit};
 
 pub const TABLE_VERSION: u8 = 2;
 const NOTE_BLOBS_ARGUMENT: u8 = u8::MAX;
@@ -89,21 +97,11 @@ impl ChunkData {
 /// Fast conservative upper-bound check that `sections` will decode within
 /// `budget_limit`, falling back to an actual budgeted decode only when the
 /// estimate exceeds the limit.
-#[expect(
-    clippy::too_many_lines,
-    reason = "sums every capture table footprint for fast O(1) decode budget verification"
-)]
 pub fn verify_chunk_decode_budget(
     data: &ChunkData,
     sections: &[super::EncodedSection],
     budget_limit: usize,
 ) -> Result<(), ObjectError> {
-    use crate::capture::records::{
-        Account, Frame, Function, Gap, Line, Mapping, Marker, Module, OffCpu, Plot, Process, Range,
-        Sample, Setting, Site, Stack, Syscall, SyscallErrno, SyscallNote, SyscallStat, Task,
-        TaskWait, Thread, ThreadRange, Zone, ZoneRange,
-    };
-
     let capture = &data.capture;
     let mut upper = 0_usize;
     for sec in sections {
@@ -120,66 +118,64 @@ pub fn verify_chunk_decode_budget(
     upper = upper
         .saturating_add(capture.strings.len().saturating_mul(3))
         .saturating_add(capture.syscall_blobs.len().saturating_mul(3));
-    upper = add_table(upper, capture.settings.len(), size_of::<Setting>(), 10);
-    upper = add_table(upper, capture.modules.len(), size_of::<Module>(), 10);
-    upper = add_table(upper, capture.processes.len(), size_of::<Process>(), 10);
-    upper = add_table(upper, capture.threads.len(), size_of::<Thread>(), 10);
-    upper = add_table(upper, capture.mappings.len(), size_of::<Mapping>(), 12);
-    upper = add_table(upper, capture.frames.len(), size_of::<Frame>(), 10);
-    upper = add_table(upper, capture.stacks.len(), size_of::<Stack>(), 10);
-    upper = add_table(
-        upper,
-        capture.sample_ranges.len(),
-        size_of::<ThreadRange>(),
-        10,
-    );
-    upper = add_table(upper, capture.samples.len(), size_of::<Sample>(), 10);
-    upper = add_table(upper, capture.frame_symbols.len(), size_of::<Range>(), 10);
-    upper = add_table(upper, capture.lines.len(), size_of::<Line>(), 10);
-    upper = add_table(upper, capture.functions.len(), size_of::<Function>(), 10);
-    upper = add_table(upper, capture.accounting.len(), size_of::<Account>(), 10);
-    upper = add_table(
-        upper,
-        capture.off_cpu_ranges.len(),
-        size_of::<ThreadRange>(),
-        10,
-    );
-    upper = add_table(upper, capture.off_cpu.len(), size_of::<OffCpu>(), 10);
-    upper = add_table(upper, capture.sites.len(), size_of::<Site>(), 10);
-    upper = add_table(upper, capture.zones.len(), size_of::<Zone>(), 10);
-    upper = add_table(upper, capture.zone_ranges.len(), size_of::<ZoneRange>(), 10);
-    upper = add_table(upper, capture.plots.len(), size_of::<Plot>(), 10);
-    upper = add_table(upper, capture.markers.len(), size_of::<Marker>(), 10);
-    upper = add_table(upper, capture.tasks.len(), size_of::<Task>(), 12);
-    upper = add_table(upper, capture.task_waits.len(), size_of::<TaskWait>(), 10);
-    upper = add_table(upper, capture.gaps.len(), size_of::<Gap>(), 10);
-    upper = add_table(upper, capture.syscalls.len(), size_of::<Syscall>(), 28);
-    upper = add_table(
-        upper,
-        capture.syscall_notes.len(),
-        size_of::<SyscallNote>(),
-        16,
-    );
-    upper = add_table(
-        upper,
-        capture.syscall_stats.len(),
-        size_of::<SyscallStat>() + crate::syscalls::stats::BUCKETS * 8,
-        16,
-    );
-    upper = add_table(
-        upper,
-        capture.syscall_errnos.len(),
-        size_of::<SyscallErrno>(),
-        10,
-    );
-    upper = add_table(upper, data.chunks.len(), size_of::<ChunkRow>(), 10);
-    upper = add_table(upper, data.dimensions.len(), size_of::<DimensionRow>(), 6);
-    upper = add_table(
-        upper,
-        data.sanitizer_counts.len(),
-        size_of::<SanitizerCountRow>(),
-        6,
-    );
+    for (rows, row_bytes, extra_cols) in [
+        (capture.settings.len(), SettingsTable::ROW_BYTES, 10),
+        (capture.modules.len(), ModulesTable::ROW_BYTES, 10),
+        (capture.processes.len(), ProcessesTable::ROW_BYTES, 10),
+        (capture.threads.len(), ThreadsTable::ROW_BYTES, 10),
+        (capture.mappings.len(), MappingsTable::ROW_BYTES, 12),
+        (capture.frames.len(), FramesTable::ROW_BYTES, 10),
+        (capture.stacks.len(), StacksTable::ROW_BYTES, 10),
+        (
+            capture.sample_ranges.len(),
+            ThreadRangesTable::ROW_BYTES,
+            10,
+        ),
+        (capture.samples.len(), SamplesTable::ROW_BYTES, 10),
+        (capture.frame_symbols.len(), RangesTable::ROW_BYTES, 10),
+        (capture.lines.len(), LinesTable::ROW_BYTES, 10),
+        (capture.functions.len(), FunctionsTable::ROW_BYTES, 10),
+        (capture.accounting.len(), AccountingTable::ROW_BYTES, 10),
+        (
+            capture.off_cpu_ranges.len(),
+            ThreadRangesTable::ROW_BYTES,
+            10,
+        ),
+        (capture.off_cpu.len(), OffCpuTable::ROW_BYTES, 10),
+        (capture.sites.len(), SitesTable::ROW_BYTES, 10),
+        (capture.zones.len(), ZonesTable::ROW_BYTES, 10),
+        (capture.zone_ranges.len(), ZoneRangesTable::ROW_BYTES, 10),
+        (capture.plots.len(), PlotsTable::ROW_BYTES, 10),
+        (capture.markers.len(), MarkersTable::ROW_BYTES, 10),
+        (capture.tasks.len(), TasksTable::ROW_BYTES, 12),
+        (capture.task_waits.len(), TaskWaitsTable::ROW_BYTES, 10),
+        (capture.gaps.len(), GapsTable::ROW_BYTES, 10),
+        (capture.syscalls.len(), SyscallsTable::ROW_BYTES, 28),
+        (
+            capture.syscall_notes.len(),
+            SyscallNotesTable::ROW_BYTES,
+            16,
+        ),
+        (
+            capture.syscall_stats.len(),
+            SyscallStatsTable::ROW_BYTES,
+            16,
+        ),
+        (
+            capture.syscall_errnos.len(),
+            SyscallErrnosTable::ROW_BYTES,
+            10,
+        ),
+        (data.chunks.len(), size_of::<ChunkRow>(), 10),
+        (data.dimensions.len(), size_of::<DimensionRow>(), 6),
+        (
+            data.sanitizer_counts.len(),
+            size_of::<SanitizerCountRow>(),
+            6,
+        ),
+    ] {
+        upper = add_table(upper, rows, row_bytes, extra_cols);
+    }
     for row in &data.chunks {
         upper = upper.saturating_add(row.rules.len());
     }
@@ -314,102 +310,72 @@ impl StringDecodeMap {
     }
 }
 
+fn transform_times(times: &mut [i64], f: impl Fn(i64) -> i64) {
+    for t in times {
+        if *t != UNSEEN {
+            *t = f(*t);
+        }
+    }
+}
+
+fn transform_intervals(starts: &mut [i64], ends: &mut [i64], f: impl Fn(i64) -> i64) {
+    for (s, e) in starts.iter_mut().zip(ends.iter_mut()) {
+        let new_s = if *s == UNSEEN { UNSEEN } else { f(*s) };
+        let new_e = if *e == UNSEEN { UNSEEN } else { f(*e) };
+        *s = new_s;
+        *e = new_e.max(new_s);
+    }
+}
+
 pub fn shift_capture_times(capture: &mut Capture, delta_ns: i64) {
     if delta_ns == 0 {
         return;
     }
+    let shift = |t: i64| t.saturating_add(delta_ns);
 
-    let shift = |t: i64| {
-        if t == UNSEEN {
-            UNSEEN
-        } else {
-            t.saturating_add(delta_ns)
-        }
-    };
-
-    for process in &mut capture.processes {
-        let s = shift(process.start.get());
-        let e = shift(process.end.get()).max(s);
-        process.start = s.into();
-        process.end = e.into();
-    }
-
-    for thread in &mut capture.threads {
-        let s = shift(thread.start.get());
-        let e = shift(thread.end.get()).max(s);
-        thread.start = s.into();
-        thread.end = e.into();
-    }
-
-    for mapping in &mut capture.mappings {
-        mapping.time = shift(mapping.time.get()).into();
-    }
-
-    for sample in &mut capture.samples {
-        sample.time = shift(sample.time.get()).into();
-    }
-
-    for interval in &mut capture.off_cpu {
-        interval.time = shift(interval.time.get()).into();
-    }
-
-    for zone in &mut capture.zones {
-        let s = shift(zone.start.get());
-        let e = shift(zone.end.get()).max(s);
-        zone.start = s.into();
-        zone.end = e.into();
-    }
-
-    for plot in &mut capture.plots {
-        plot.time = shift(plot.time.get()).into();
-    }
-
-    for marker in &mut capture.markers {
-        marker.time = shift(marker.time.get()).into();
-    }
-
-    for task in &mut capture.tasks {
-        let s = shift(task.first_seen.get());
-        let e = shift(task.last_seen.get()).max(s);
-        task.first_seen = s.into();
-        task.last_seen = e.into();
-    }
-
-    for wait in &mut capture.task_waits {
-        wait.time = shift(wait.time.get()).into();
-    }
-
-    for gap in &mut capture.gaps {
-        let s = shift(gap.start.get());
-        let e = shift(gap.end.get()).max(s);
-        gap.start = s.into();
-        gap.end = e.into();
-    }
-
-    for call in &mut capture.syscalls {
-        call.entered = shift(call.entered.get()).into();
-        call.exited = shift(call.exited.get()).into();
-    }
-
-    for note in &mut capture.syscall_notes {
-        note.time = shift(note.time.get()).into();
+    transform_intervals(
+        &mut capture.processes.start,
+        &mut capture.processes.end,
+        shift,
+    );
+    transform_intervals(&mut capture.threads.start, &mut capture.threads.end, shift);
+    transform_intervals(&mut capture.zones.start, &mut capture.zones.end, shift);
+    transform_intervals(
+        &mut capture.tasks.first_seen,
+        &mut capture.tasks.last_seen,
+        shift,
+    );
+    transform_intervals(&mut capture.gaps.start, &mut capture.gaps.end, shift);
+    for col in [
+        &mut capture.mappings.time,
+        &mut capture.samples.time,
+        &mut capture.off_cpu.time,
+        &mut capture.plots.time,
+        &mut capture.markers.time,
+        &mut capture.task_waits.time,
+        &mut capture.syscalls.entered,
+        &mut capture.syscalls.exited,
+        &mut capture.syscall_notes.time,
+    ] {
+        transform_times(col, shift);
     }
 
     let mut updated_settings = Vec::new();
     for (idx, setting) in capture.settings.iter().enumerate() {
-        let key = capture.string(setting.key.get());
+        let key = capture.string(setting.key);
         if matches!(key, "start" | "end")
-            && let Ok(val) = capture.string(setting.value.get()).parse::<i64>()
+            && let Ok(val) = capture.string(setting.value).parse::<i64>()
         {
-            updated_settings.push((idx, shift(val).to_string()));
+            let shifted = if val == UNSEEN { UNSEEN } else { shift(val) };
+            updated_settings.push((idx, shifted.to_string()));
         }
     }
     for (idx, text) in updated_settings {
         if let Ok(offset) = u32::try_from(capture.strings.len()) {
             capture.strings.extend_from_slice(text.as_bytes());
             capture.strings.push(0);
-            if let Some(setting) = capture.settings.get_mut(idx) {
-                setting.value = offset.into();
+            if let Some(slot) = capture.settings.value.get_mut(idx) {
+                *slot = offset;
             }
         }
     }
@@ -419,88 +385,54 @@ pub fn round_capture_times(capture: &mut Capture, unit: TimeUnit) {
     if unit == TimeUnit::Ns {
         return;
     }
+    let round = |t: i64| unit.round_down(t);
 
-    let round = |t: i64| {
-        if t == UNSEEN {
+    transform_intervals(
+        &mut capture.processes.start,
+        &mut capture.processes.end,
+        round,
+    );
+    transform_intervals(&mut capture.threads.start, &mut capture.threads.end, round);
+    transform_intervals(&mut capture.zones.start, &mut capture.zones.end, round);
+    transform_intervals(
+        &mut capture.tasks.first_seen,
+        &mut capture.tasks.last_seen,
+        round,
+    );
+    transform_intervals(&mut capture.gaps.start, &mut capture.gaps.end, round);
+    for (time, duration) in capture
+        .off_cpu
+        .time
+        .iter_mut()
+        .zip(capture.off_cpu.duration.iter_mut())
+    {
+        let raw_t = *time;
+        let s = if raw_t == UNSEEN {
             UNSEEN
         } else {
-            unit.round_down(t)
-        }
-    };
-
-    for process in &mut capture.processes {
-        let s = round(process.start.get());
-        let e = round(process.end.get()).max(s);
-        process.start = s.into();
-        process.end = e.into();
+            round(raw_t)
+        };
+        let end_raw = raw_t.saturating_add_unsigned(*duration);
+        let e = (if end_raw == UNSEEN {
+            UNSEEN
+        } else {
+            round(end_raw)
+        })
+        .max(s);
+        *time = s;
+        *duration = e.abs_diff(s);
     }
-
-    for thread in &mut capture.threads {
-        let s = round(thread.start.get());
-        let e = round(thread.end.get()).max(s);
-        thread.start = s.into();
-        thread.end = e.into();
-    }
-
-    for mapping in &mut capture.mappings {
-        mapping.time = round(mapping.time.get()).into();
-    }
-
-    for sample in &mut capture.samples {
-        sample.time = round(sample.time.get()).into();
-    }
-
-    for interval in &mut capture.off_cpu {
-        let s = round(interval.time.get());
-        let end_raw = interval
-            .time
-            .get()
-            .saturating_add_unsigned(interval.duration.get());
-        let e = round(end_raw).max(s);
-        interval.time = s.into();
-        interval.duration = e.abs_diff(s).into();
-    }
-
-    for zone in &mut capture.zones {
-        let s = round(zone.start.get());
-        let e = round(zone.end.get()).max(s);
-        zone.start = s.into();
-        zone.end = e.into();
-    }
-
-    for plot in &mut capture.plots {
-        plot.time = round(plot.time.get()).into();
-    }
-
-    for marker in &mut capture.markers {
-        marker.time = round(marker.time.get()).into();
-    }
-
-    for task in &mut capture.tasks {
-        let s = round(task.first_seen.get());
-        let e = round(task.last_seen.get()).max(s);
-        task.first_seen = s.into();
-        task.last_seen = e.into();
-    }
-
-    for wait in &mut capture.task_waits {
-        wait.time = round(wait.time.get()).into();
-    }
-
-    for gap in &mut capture.gaps {
-        let s = round(gap.start.get());
-        let e = round(gap.end.get()).max(s);
-        gap.start = s.into();
-        gap.end = e.into();
-    }
-
-    for call in &mut capture.syscalls {
-        call.entered = round(call.entered.get()).into();
-        call.exited = round(call.exited.get()).into();
-    }
-
-    for note in &mut capture.syscall_notes {
-        note.time = round(note.time.get()).into();
+    for col in [
+        &mut capture.mappings.time,
+        &mut capture.samples.time,
+        &mut capture.plots.time,
+        &mut capture.markers.time,
+        &mut capture.task_waits.time,
+        &mut capture.syscalls.entered,
+        &mut capture.syscalls.exited,
+        &mut capture.syscall_notes.time,
+    ] {
+        transform_times(col, round);
     }
 }
 
@@ -597,6 +529,173 @@ fn count_u32(len: usize) -> Result<u32, ObjectError> {
 
 fn u32_from_u64(value: u64, what: &str) -> Result<u32, ObjectError> {
     u32::try_from(value).map_err(|_| ObjectError::Layout(format!("{what} exceeds u32")))
+}
+
+/// Fluent columnar writer for whole-section capture tables operating directly on
+/// native `SoA` column slices.
+pub(super) struct TableWriter {
+    writer: SectionWriter,
+    time_unit: TimeUnit,
+    base: i64,
+}
+
+impl TableWriter {
+    pub(super) fn new(
+        kind: SectionKind,
+        rows: usize,
+        time_unit: TimeUnit,
+        base: i64,
+        zstd_level: i32,
+    ) -> Result<Self, ObjectError> {
+        Ok(Self {
+            writer: SectionWriter::new(
+                kind,
+                TABLE_VERSION,
+                time_unit,
+                count_u32(rows)?,
+                base,
+                zstd_level,
+            ),
+            time_unit,
+            base,
+        })
+    }
+
+    pub(super) fn str_delta(
+        &mut self,
+        col: u8,
+        refs: &[u32],
+        str_map: &StringEncodeMap,
+    ) -> Result<(), ObjectError> {
+        let encoded = str_map.encode_refs(refs.iter().copied())?;
+        add_delta_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &encoded)
+    }
+
+    pub(super) fn u32_delta(&mut self, col: u8, vals: &[u32]) -> Result<(), ObjectError> {
+        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
+        add_delta_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &widened)
+    }
+
+    pub(super) fn u32_plain(&mut self, col: u8, vals: &[u32]) -> Result<(), ObjectError> {
+        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
+        add_plain_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &widened)
+    }
+
+    pub(super) fn u32_dict(&mut self, col: u8, vals: &[u32]) -> Result<(), ObjectError> {
+        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
+        self.writer.add_column_owned(
+            WHOLE_SECTION_GROUP,
+            col,
+            Coding::DictVarint,
+            NO_KEY_COLUMN,
+            encode_dict_u64(&widened),
+        )
+    }
+
+    pub(super) fn u8_plain(&mut self, col: u8, vals: &[u8]) -> Result<(), ObjectError> {
+        let widened: Vec<u64> = vals.iter().map(|&v| u64::from(v)).collect();
+        add_plain_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &widened)
+    }
+
+    pub(super) fn u64_delta(&mut self, col: u8, vals: &[u64]) -> Result<(), ObjectError> {
+        add_delta_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, vals)
+    }
+
+    pub(super) fn u64_plain(&mut self, col: u8, vals: &[u64]) -> Result<(), ObjectError> {
+        add_plain_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, vals)
+    }
+
+    pub(super) fn u64_rel(
+        &mut self,
+        col: u8,
+        key_col: u8,
+        vals: &[u64],
+        anchors: &[u64],
+    ) -> Result<(), ObjectError> {
+        add_u64_col(
+            &mut self.writer,
+            WHOLE_SECTION_GROUP,
+            col,
+            Coding::VarintRelative,
+            key_col,
+            &relative_encode_u64(vals, anchors),
+        )
+    }
+
+    pub(super) fn i64_zigzag_plain(&mut self, col: u8, vals: &[i64]) -> Result<(), ObjectError> {
+        let encoded: Vec<u64> = vals.iter().map(|&v| zigzag_encode(v)).collect();
+        add_plain_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &encoded)
+    }
+
+    pub(super) fn stack_delta(
+        &mut self,
+        col: u8,
+        stacks: &[u32],
+        old_to_dfs: Option<&[u32]>,
+    ) -> Result<(), ObjectError> {
+        let remapped: Vec<u64> = stacks
+            .iter()
+            .map(|&s| u64::from(remap_stack(s, old_to_dfs)))
+            .collect();
+        add_delta_u64_col(&mut self.writer, WHOLE_SECTION_GROUP, col, &remapped)
+    }
+
+    pub(super) fn time_delta<'a>(
+        &mut self,
+        col: u8,
+        times: &'a [i64],
+    ) -> Result<Cow<'a, [i64]>, ObjectError> {
+        let units: Cow<'a, [i64]> = if self.time_unit == TimeUnit::Ns {
+            Cow::Borrowed(times)
+        } else {
+            Cow::Owned(times.iter().map(|&t| self.time_unit.to_units(t)).collect())
+        };
+        add_u64_col(
+            &mut self.writer,
+            WHOLE_SECTION_GROUP,
+            col,
+            Coding::VarintDelta,
+            NO_KEY_COLUMN,
+            &delta_encode_i64(&units, self.base),
+        )?;
+        Ok(units)
+    }
+
+    pub(super) fn time_rel(
+        &mut self,
+        col: u8,
+        key_col: u8,
+        ends: &[i64],
+        anchor_units: &[i64],
+    ) -> Result<(), ObjectError> {
+        let end_units: Cow<'_, [i64]> = if self.time_unit == TimeUnit::Ns {
+            Cow::Borrowed(ends)
+        } else {
+            Cow::Owned(ends.iter().map(|&t| self.time_unit.to_units(t)).collect())
+        };
+        add_u64_col(
+            &mut self.writer,
+            WHOLE_SECTION_GROUP,
+            col,
+            Coding::VarintRelative,
+            key_col,
+            &relative_encode_i64(&end_units, anchor_units),
+        )
+    }
+
+    pub(super) fn bytes_col(&mut self, col: u8, bytes: &[u8]) -> Result<(), ObjectError> {
+        self.writer.add_column(
+            WHOLE_SECTION_GROUP,
+            col,
+            Coding::Bytes,
+            NO_KEY_COLUMN,
+            bytes,
+        )
+    }
+
+    pub(super) fn finish(self, key: u64) -> Result<EncodedSection, ObjectError> {
+        self.writer.finish(key)
+    }
 }
 
 fn add_u64_col(
@@ -796,6 +895,24 @@ fn read_relative_time_col(
     }
     cursor.finish()?;
     Ok(out)
+}
+
+fn units_to_nanos_in_place(units: &mut [i64], time_unit: TimeUnit) {
+    if time_unit != TimeUnit::Ns {
+        for v in units {
+            *v = time_unit.to_nanos(*v);
+        }
+    }
+}
+
+fn prefix_sum_u32(counts: &[u32]) -> Vec<u32> {
+    let mut starts = Vec::with_capacity(counts.len());
+    let mut next = 0_u32;
+    for &count in counts {
+        starts.push(next);
+        next = next.saturating_add(count);
+    }
+    starts
 }
 
 type InternedStrings<'a> = (Cow<'a, [u8]>, Vec<u32>, Vec<(u32, u32)>, Vec<u32>);

@@ -99,7 +99,7 @@ pub fn syscall_count(capture: &Capture) -> u64 {
         + capture
             .syscall_stats
             .iter()
-            .map(|stats| stats.calls.get())
+            .map(|stats| stats.calls)
             .sum::<u64>()
 }
 
@@ -110,7 +110,7 @@ pub fn syscall_name(capture: &Capture, row: u32) -> String {
         |call| {
             SyscallId {
                 abi: Abi::from_index(call.abi),
-                number: call.number.get(),
+                number: call.number,
             }
             .display_name()
             .into_owned()
@@ -139,8 +139,8 @@ pub fn extract_syscalls(capture: &Capture) -> RecordedSyscalls {
             .threads
             .get(thread as usize)
             .map_or((Tid::new(0), Pid::new(0)), |row| {
-                let pid = capture.process(row.process.get()).pid.get();
-                (Tid::new(row.tid.get()), Pid::new(pid))
+                let pid = capture.process(row.process).pid;
+                (Tid::new(row.tid), Pid::new(pid))
             })
     };
 
@@ -148,7 +148,7 @@ pub fn extract_syscalls(capture: &Capture) -> RecordedSyscalls {
         capture
             .processes
             .get(process as usize)
-            .map_or(Pid::new(0), |row| Pid::new(row.pid.get()))
+            .map_or(Pid::new(0), |row| Pid::new(row.pid))
     };
 
     let blob = |start: u32, len: u32| capture.blob(start, len);
@@ -157,15 +157,15 @@ pub fn extract_syscalls(capture: &Capture) -> RecordedSyscalls {
     let mut notes = capture.syscall_notes.iter().peekable();
 
     for (index, call) in capture.syscalls.iter().enumerate() {
-        while let Some(note) = notes.next_if(|note| note.calls.get() as usize <= index) {
+        while let Some(note) = notes.next_if(|note| note.calls as usize <= index) {
             events.push(decode_note(capture, note, &ids, &pid, &blob));
         }
 
-        let (thread, process) = ids(call.thread.get());
+        let (thread, process) = ids(call.thread);
         let outcome = match CallOutcome::from_number(call.outcome) {
-            Some(CallOutcome::Returned) => Outcome::Returned(call.ret.get()),
+            Some(CallOutcome::Returned) => Outcome::Returned(call.ret),
             Some(CallOutcome::Failed) => {
-                Outcome::Failed(Errno(u16::try_from(-call.ret.get()).unwrap_or(0)))
+                Outcome::Failed(Errno(u16::try_from(-call.ret).unwrap_or(0)))
             }
             Some(CallOutcome::Unfinished) => Outcome::Unfinished,
             Some(CallOutcome::ProcessExited) => Outcome::ProcessExited,
@@ -179,18 +179,18 @@ pub fn extract_syscalls(capture: &Capture) -> RecordedSyscalls {
                 process,
                 call: SyscallId {
                     abi: Abi::from_index(call.abi),
-                    number: call.number.get(),
+                    number: call.number,
                 },
-                args: call.args.map(zerocopy::little_endian::U64::get),
-                captured: records::captures(blob(call.captures.get(), call.captures_len.get()))
+                args: call.args,
+                captured: records::captures(blob(call.captures, call.captures_len))
                     .unwrap_or_default(),
                 outcome,
-                entered: time(call.entered.get()),
-                exited: time(call.exited.get()),
+                entered: time(call.entered),
+                exited: time(call.exited),
                 stack: None,
                 flags: EventFlags(call.flags),
             }),
-            stack: stack(call.stack.get()),
+            stack: stack(call.stack),
         });
     }
 
@@ -211,36 +211,36 @@ fn kernel_counted(capture: &Capture, pid: &impl Fn(u32) -> Pid) -> Folded {
     for row in &capture.syscall_stats {
         let errnos = capture.stat_errnos(row);
         let stats = SyscallStats {
-            calls: row.calls.get(),
-            errors: row.errors.get(),
+            calls: row.calls,
+            errors: row.errors,
             errors_by_errno: errnos
                 .iter()
-                .map(|errno| (errno.errno.get(), errno.count.get()))
+                .map(|errno| (errno.errno, errno.count))
                 .collect(),
-            timed: row.timed.get(),
-            total_ns: row.total_ns.get(),
-            min_ns: row.min_ns.get(),
-            max_ns: row.max_ns.get(),
-            log2_ns: if row.timed.get() == 0 {
+            timed: row.timed,
+            total_ns: row.total_ns,
+            min_ns: row.min_ns,
+            max_ns: row.max_ns,
+            log2_ns: if row.timed == 0 {
                 Vec::new()
             } else {
-                row.log2_ns.iter().map(|count| count.get()).collect()
+                row.log2_ns.to_vec()
             },
-            bytes: row.bytes.get(),
+            bytes: row.bytes,
         };
 
         let call = SyscallId {
             abi: Abi::from_index(row.abi),
-            number: row.number.get(),
+            number: row.number,
         };
 
         let thread = capture
             .threads
-            .get(row.thread.get() as usize)
-            .map_or(Tid::new(0), |thread| Tid::new(thread.tid.get()));
+            .get(row.thread as usize)
+            .map_or(Tid::new(0), |thread| Tid::new(thread.tid));
         counted
             .by_call
-            .entry((pid(row.process.get()), thread, call))
+            .entry((pid(row.process), thread, call))
             .or_default()
             .merge(&stats);
     }
@@ -250,28 +250,28 @@ fn kernel_counted(capture: &Capture, pid: &impl Fn(u32) -> Pid) -> Folded {
 
 fn decode_note<'a>(
     capture: &Capture,
-    note: &records::SyscallNote,
+    note: records::SyscallNote,
     ids: &impl Fn(u32) -> (Tid, Pid),
     pid: &impl Fn(u32) -> Pid,
     blob: &impl Fn(u32, u32) -> &'a [u8],
 ) -> RecordedEvent {
-    let time = note.time.get().cast_unsigned();
-    let (thread, _) = ids(note.thread.get());
-    let process = pid(note.process.get());
-    let value = note.value.get();
+    let time = note.time.cast_unsigned();
+    let (thread, _) = ids(note.thread);
+    let process = pid(note.process);
+    let value = note.value;
     let text = || -> Arc<str> {
-        if note.text.get() == NONE {
+        if note.text == NONE {
             Arc::from("")
         } else {
-            Arc::from(capture.string(note.text.get()))
+            Arc::from(capture.string(note.text))
         }
     };
 
     let small = |value: i64| i32::try_from(value).unwrap_or(0);
-    let extra = note.extra.get();
+    let extra = note.extra;
     let event = match NoteKind::from_number(note.kind) {
         Some(NoteKind::Signal) => {
-            let bytes = blob(note.blob.get(), note.blob_len.get());
+            let bytes = blob(note.blob, note.blob_len);
             TraceEvent::Signal {
                 thread,
                 process,
@@ -339,7 +339,7 @@ fn decode_note<'a>(
 
     RecordedEvent {
         event,
-        stack: (note.stack.get() != NONE).then_some(note.stack.get()),
+        stack: (note.stack != NONE).then_some(note.stack),
     }
 }
 
@@ -347,7 +347,7 @@ fn function_name(capture: &Capture, function: u32) -> &str {
     capture
         .functions
         .get(function as usize)
-        .map_or("", |row| capture.string(row.name.get()))
+        .map_or("", |row| capture.string(row.name))
 }
 
 #[must_use]
@@ -357,8 +357,8 @@ pub fn stack_names(capture: &Capture, stack: u32) -> (Vec<String>, Option<String
     for frame in capture.stack_frames(stack) {
         let record = capture.frame(frame);
         if record.kind == FrameKind::Truncated as u8 {
-            let reason = Truncation::from_number(record.address.get())
-                .map_or("unknown", Truncation::describe);
+            let reason =
+                Truncation::from_number(record.address).map_or("unknown", Truncation::describe);
             truncated = Some(reason.to_owned());
             continue;
         }
@@ -368,7 +368,7 @@ pub fn stack_names(capture: &Capture, stack: u32) -> (Vec<String>, Option<String
             functions.push(address_name(capture, frame));
         }
         for line in lines {
-            functions.push(function_name(capture, line.function.get()).to_owned());
+            functions.push(function_name(capture, line.function).to_owned());
         }
     }
     (functions, truncated)
@@ -394,10 +394,10 @@ pub fn syscall_frames(capture: &Capture, row: u32) -> Vec<SyscallFrame> {
         }
 
         for line in lines {
-            let file = line.file.get();
+            let file = line.file;
             frames.push(SyscallFrame {
-                function: function_name(capture, line.function.get()).to_owned(),
-                place: (file != NONE).then(|| (capture.string(file).to_owned(), line.number.get())),
+                function: function_name(capture, line.function).to_owned(),
+                place: (file != NONE).then(|| (capture.string(file).to_owned(), line.number)),
                 interpreted,
             });
         }
@@ -415,12 +415,12 @@ pub fn syscall_place(capture: &Capture, row: u32) -> Option<SyscallPlace<'_>> {
     };
     let place = |frame: u32| {
         let line = capture.frame_lines(frame).iter().find(|line| {
-            line.file.get() != NONE && !standard_library(Path::new(capture.string(line.file.get())))
+            line.file != NONE && !standard_library(Path::new(capture.string(line.file)))
         })?;
         Some(SyscallPlace {
-            function: function_name(capture, line.function.get()),
-            file: capture.string(line.file.get()),
-            line: line.number.get(),
+            function: function_name(capture, line.function),
+            file: capture.string(line.file),
+            line: line.number,
         })
     };
 
@@ -436,10 +436,10 @@ fn caller_of_c_library(capture: &Capture, row: u32) -> Option<String> {
         .stack_frames(row)
         .filter(|&frame| {
             let record = capture.frame(frame);
-            let module = record.module.get();
+            let module = record.module;
             record.kind != FrameKind::Truncated as u8
                 && (module == NONE || {
-                    let path = capture.string(capture.module(module).path.get());
+                    let path = capture.string(capture.module(module).path);
                     let name = module_basename(path);
                     !C_LIBRARY.iter().any(|prefix| name.starts_with(prefix))
                 })
@@ -451,7 +451,7 @@ fn caller_of_c_library(capture: &Capture, row: u32) -> Option<String> {
             }
             lines
                 .iter()
-                .map(|line| function_name(capture, line.function.get()).to_owned())
+                .map(|line| function_name(capture, line.function).to_owned())
                 .collect()
         })
         .collect();

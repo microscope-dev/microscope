@@ -8,7 +8,6 @@ use microscope_data::capture::builder::{CaptureBuilder, LineInput};
 use microscope_data::capture::records::{FrameKind, NONE, Syscall, Zone};
 use microscope_data::model::{Pid, Tid};
 use microscope_probes::abi::{SITE_PLOT, SITE_ZONE};
-use zerocopy::FromZeros as _;
 
 /// Where the fixture's source lives: under the directory microscope web runs in, since it
 /// reads source paths itself. Each test runs microscope web in its own directory, so tests
@@ -253,15 +252,20 @@ fn syscalls(builder: &mut CaptureBuilder, threads: &[u32], read_stack: u32) {
                 4 => (202, 0, if at > 30 { 2_000_000 } else { 300_000 }),
                 _ => (3, 0, 5_000),
             };
-            let mut call = Syscall::new_zeroed();
-            call.thread = thread.into();
-            call.entered = time.into();
-            call.exited = (time + slow).into();
-            call.number = number.into();
-            call.ret = ret.into();
-            call.args[0] = (if number == 257 { u64::MAX - 99 } else { 7 }).into();
-            call.stack = read_stack.into();
-            call.outcome = u8::from(ret < 0);
+            let call = Syscall {
+                entered: time,
+                exited: time + slow,
+                ret,
+                args: [if number == 257 { u64::MAX - 99 } else { 7 }, 0, 0, 0, 0, 0],
+                thread,
+                number,
+                stack: read_stack,
+                captures: 0,
+                captures_len: 0,
+                abi: 0,
+                outcome: u8::from(ret < 0),
+                flags: 0,
+            };
             builder.syscall(call, &[]);
         }
     }
@@ -275,10 +279,12 @@ const fn weight(build: Build, path: &[usize], weight: u64) -> u64 {
     }
 }
 
-fn zone(start: i64, end: i64, site: u32) -> Zone {
-    let mut zone = Zone::new_zeroed();
-    zone.start = start.into();
-    zone.end = end.into();
-    zone.site = site.into();
-    zone
+const fn zone(start: i64, end: i64, site: u32) -> Zone {
+    Zone {
+        start,
+        end,
+        site,
+        flags: 0,
+        value: 0,
+    }
 }

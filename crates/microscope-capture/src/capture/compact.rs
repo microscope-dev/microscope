@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use super::records::{FrameKind, NONE};
 use super::{
     Capture, Frame, Function, Line, Mapping, Marker, Module, Plot, Process, Range, Sample, Setting,
-    Site, Stack, Syscall, SyscallNote, SyscallStat, Task, TaskWait, Thread, ThreadRange, Zone,
-    ZoneRange,
+    Site, Stack, Syscall, SyscallNote, SyscallStat, Task, TaskWait, Thread, ThreadRange,
+    ThreadRangesTable, Zone, ZoneRange,
 };
 use crate::image::StringsBuilder;
 
@@ -72,11 +72,14 @@ impl Kept {
     }
 }
 
-fn kept<T: Copy>(rows: &[T], kept: &Kept) -> impl Iterator<Item = T> {
-    rows.iter()
+fn kept<'a, I: IntoIterator>(rows: I, kept: &'a Kept) -> impl Iterator<Item = I::Item> + 'a
+where
+    I::IntoIter: 'a,
+{
+    rows.into_iter()
         .zip(&kept.0)
         .filter(|(_, kept)| **kept)
-        .map(|(row, _)| *row)
+        .map(|(row, _)| row)
 }
 
 const fn overlaps(start: i64, end: i64, (lo, hi): (i64, i64)) -> bool {
@@ -112,9 +115,9 @@ impl Marks {
         }
     }
 
-    fn keep_note(&self, note: &SyscallNote) -> bool {
-        let proc_id = note.process.get();
-        let thread_id = note.thread.get();
+    fn keep_note(&self, note: SyscallNote) -> bool {
+        let proc_id = note.process;
+        let thread_id = note.thread;
         let keep_proc = proc_id == NONE || self.processes.has(proc_id);
         let keep_thread = thread_id == NONE || self.threads.has(thread_id);
         keep_proc && keep_thread && (proc_id != NONE || thread_id != NONE)
@@ -242,7 +245,7 @@ impl Capture {
         }
         let mut marks = Marks::new(self);
         for (idx, proc_row) in self.processes.iter().enumerate() {
-            if allowed_pids.contains(&proc_row.pid.get()) {
+            if allowed_pids.contains(&proc_row.pid) {
                 marks.processes.keep(u32::try_from(idx).unwrap_or(NONE));
             }
         }
@@ -250,50 +253,50 @@ impl Capture {
             return None;
         }
         for (idx, thread) in self.threads.iter().enumerate() {
-            if marks.processes.has(thread.process.get()) {
+            if marks.processes.has(thread.process) {
                 marks.threads.keep(u32::try_from(idx).unwrap_or(NONE));
             }
         }
 
         for range in &self.sample_ranges {
-            if range.count.get() > 0 && marks.threads.has(range.thread.get()) {
+            if range.count > 0 && marks.threads.has(range.thread) {
                 for sample in self.thread_samples(range) {
-                    marks.stacks.keep(sample.stack.get());
-                    marks.tasks.keep(sample.task.get());
+                    marks.stacks.keep(sample.stack);
+                    marks.tasks.keep(sample.task);
                 }
             }
         }
         for range in &self.zone_ranges {
-            if range.count.get() > 0 && marks.threads.has(range.thread.get()) {
+            if range.count > 0 && marks.threads.has(range.thread) {
                 for zone in self.range_zones(range) {
-                    marks.sites.keep(zone.site.get());
+                    marks.sites.keep(zone.site);
                 }
             }
         }
         for plot in &self.plots {
-            if marks.threads.has(plot.thread.get()) {
-                marks.sites.keep(plot.site.get());
+            if marks.threads.has(plot.thread) {
+                marks.sites.keep(plot.site);
             }
         }
         for marker in &self.markers {
-            let tid = marker.thread.get();
+            let tid = marker.thread;
             if tid != NONE && marks.threads.has(tid) {
-                marks.sites.keep(marker.site.get());
+                marks.sites.keep(marker.site);
             }
         }
         for wait in &self.task_waits {
-            if marks.tasks.has(wait.task.get()) {
-                marks.stacks.keep(wait.stack.get());
+            if marks.tasks.has(wait.task) {
+                marks.stacks.keep(wait.stack);
             }
         }
         for call in &self.syscalls {
-            if marks.threads.has(call.thread.get()) {
-                marks.stacks.keep(call.stack.get());
+            if marks.threads.has(call.thread) {
+                marks.stacks.keep(call.stack);
             }
         }
         for note in &self.syscall_notes {
             if marks.keep_note(note) {
-                marks.stacks.keep(note.stack.get());
+                marks.stacks.keep(note.stack);
             }
         }
 
@@ -304,60 +307,60 @@ impl Capture {
     fn mark_all_rows(&self, marks: &mut Marks) {
         let ranges = (self.sample_ranges.iter())
             .chain(&self.off_cpu_ranges)
-            .filter(|range| range.count.get() > 0)
-            .map(|range| range.thread.get());
+            .filter(|range| range.count > 0)
+            .map(|range| range.thread);
         let zones = (self.zone_ranges.iter())
-            .filter(|range| range.count.get() > 0)
-            .map(|range| range.thread.get());
+            .filter(|range| range.count > 0)
+            .map(|range| range.thread);
         for thread in ranges.chain(zones) {
             marks.threads.keep(thread);
         }
 
         for sample in &self.samples {
-            marks.stacks.keep(sample.stack.get());
-            marks.tasks.keep(sample.task.get());
+            marks.stacks.keep(sample.stack);
+            marks.tasks.keep(sample.task);
         }
         for zone in &self.zones {
-            marks.sites.keep(zone.site.get());
+            marks.sites.keep(zone.site);
         }
         for plot in &self.plots {
-            marks.threads.keep(plot.thread.get());
-            marks.sites.keep(plot.site.get());
+            marks.threads.keep(plot.thread);
+            marks.sites.keep(plot.site);
         }
         for marker in &self.markers {
-            marks.threads.keep(marker.thread.get());
-            marks.sites.keep(marker.site.get());
+            marks.threads.keep(marker.thread);
+            marks.sites.keep(marker.site);
         }
         for wait in &self.task_waits {
-            marks.tasks.keep(wait.task.get());
-            marks.stacks.keep(wait.stack.get());
+            marks.tasks.keep(wait.task);
+            marks.stacks.keep(wait.stack);
         }
         for call in &self.syscalls {
-            marks.threads.keep(call.thread.get());
-            marks.stacks.keep(call.stack.get());
+            marks.threads.keep(call.thread);
+            marks.stacks.keep(call.stack);
         }
         for note in &self.syscall_notes {
-            marks.threads.keep(note.thread.get());
-            marks.processes.keep(note.process.get());
-            marks.stacks.keep(note.stack.get());
+            marks.threads.keep(note.thread);
+            marks.processes.keep(note.process);
+            marks.stacks.keep(note.stack);
         }
         for stat in &self.syscall_stats {
-            marks.threads.keep(stat.thread.get());
-            marks.processes.keep(stat.process.get());
+            marks.threads.keep(stat.thread);
+            marks.processes.keep(stat.process);
         }
     }
 
     fn mark_lives(&self, marks: &mut Marks, window: (i64, i64)) {
         for (row, thread) in (0..).zip(&self.threads) {
-            if overlaps(thread.start.get(), thread.end.get(), window) {
+            if overlaps(thread.start, thread.end, window) {
                 marks.threads.keep(row);
             }
             if marks.threads.has(row) {
-                marks.processes.keep(thread.process.get());
+                marks.processes.keep(thread.process);
             }
         }
         for (row, process) in (0..).zip(&self.processes) {
-            if overlaps(process.start.get(), process.end.get(), window) {
+            if overlaps(process.start, process.end, window) {
                 marks.processes.keep(row);
             }
         }
@@ -369,27 +372,27 @@ impl Capture {
         for (row, stack) in self.stacks.iter().enumerate().rev() {
             let row = u32::try_from(row).unwrap_or(NONE);
             if marks.stacks.has(row) {
-                marks.stacks.keep(stack.parent.get());
-                marks.frames.keep(stack.frame.get());
+                marks.stacks.keep(stack.parent);
+                marks.frames.keep(stack.frame);
             }
         }
         for row in marks.tasks.rows() {
             if let Some(task) = self.tasks.get(row as usize) {
-                marks.frames.keep(task.root.get());
+                marks.frames.keep(task.root);
             }
         }
         for row in marks.frames.rows() {
             for line in self.frame_lines(row) {
-                marks.functions.keep(line.function.get());
+                marks.functions.keep(line.function);
             }
         }
 
         let modules = (self.mappings.iter())
-            .filter(|mapping| marks.processes.has(mapping.process.get()))
-            .map(|mapping| mapping.module.get())
-            .chain(kept(&self.frames, &marks.frames).map(|frame| frame.module.get()))
-            .chain(kept(&self.functions, &marks.functions).map(|function| function.module.get()))
-            .chain(kept(&self.sites, &marks.sites).map(|site| site.module.get()))
+            .filter(|mapping| marks.processes.has(mapping.process))
+            .map(|mapping| mapping.module)
+            .chain(kept(&self.frames, &marks.frames).map(|frame| frame.module))
+            .chain(kept(&self.functions, &marks.functions).map(|function| function.module))
+            .chain(kept(&self.sites, &marks.sites).map(|site| site.module))
             .collect::<Vec<_>>();
         for module in modules {
             marks.modules.keep(module);
@@ -401,23 +404,22 @@ impl Projector<'_> {
     fn identities(&mut self, to: &mut Capture) {
         let from = self.from;
         for setting in &from.settings {
-            let raw_key = from.string(setting.key.get());
+            let raw_key = from.string(setting.key);
             let key = match super::remap_process_setting_key(
                 raw_key,
                 &self.maps.processes,
                 self.filter_events,
             ) {
-                super::SettingKeyAction::Keep => self.strings.copy(setting.key.get()),
+                super::SettingKeyAction::Keep => self.strings.copy(setting.key),
                 super::SettingKeyAction::Rename(renamed) => self.strings.put(&renamed),
                 super::SettingKeyAction::Drop => continue,
-            }
-            .into();
-            let value = self.strings.copy(setting.value.get()).into();
+            };
+            let value = self.strings.copy(setting.value);
             to.settings.push(Setting { key, value });
         }
         for module in kept(&from.modules, &self.marks.modules) {
-            let path = self.strings.copy(module.path.get()).into();
-            let build_id = self.strings.copy(module.build_id.get()).into();
+            let path = self.strings.copy(module.path);
+            let build_id = self.strings.copy(module.build_id);
             to.modules.push(Module {
                 path,
                 build_id,
@@ -425,23 +427,23 @@ impl Projector<'_> {
             });
         }
         for process in kept(&from.processes, &self.marks.processes) {
-            let name = self.strings.copy(process.name.get()).into();
+            let name = self.strings.copy(process.name);
             to.processes.push(Process { name, ..process });
         }
         for thread in kept(&from.threads, &self.marks.threads) {
-            let name = self.strings.copy(thread.name.get()).into();
+            let name = self.strings.copy(thread.name);
             to.threads.push(Thread {
-                process: Maps::get(&self.maps.processes, thread.process.get()).into(),
+                process: Maps::get(&self.maps.processes, thread.process),
                 name,
                 ..thread
             });
         }
         to.mappings = (from.mappings.iter())
-            .filter(|mapping| self.marks.processes.has(mapping.process.get()))
+            .filter(|mapping| self.marks.processes.has(mapping.process))
             .map(|mapping| Mapping {
-                process: Maps::get(&self.maps.processes, mapping.process.get()).into(),
-                module: Maps::get(&self.maps.modules, mapping.module.get()).into(),
-                ..*mapping
+                process: Maps::get(&self.maps.processes, mapping.process),
+                module: Maps::get(&self.maps.modules, mapping.module),
+                ..mapping
             })
             .collect();
     }
@@ -450,20 +452,20 @@ impl Projector<'_> {
         let from = self.from;
         for frame in kept(&from.frames, &self.marks.frames) {
             let named = FrameKind::from_number(frame.kind).is_some_and(FrameKind::named);
-            let address = match u32::try_from(frame.address.get()) {
+            let address = match u32::try_from(frame.address) {
                 Ok(name) if named => u64::from(self.strings.copy(name)),
-                _ => frame.address.get(),
+                _ => frame.address,
             };
             to.frames.push(Frame {
-                address: address.into(),
-                module: Maps::get(&self.maps.modules, frame.module.get()).into(),
+                address,
+                module: Maps::get(&self.maps.modules, frame.module),
                 ..frame
             });
         }
         to.stacks = kept(&from.stacks, &self.marks.stacks)
             .map(|stack| Stack {
-                parent: Maps::get(&self.maps.stacks, stack.parent.get()).into(),
-                frame: Maps::get(&self.maps.frames, stack.frame.get()).into(),
+                parent: Maps::get(&self.maps.stacks, stack.parent),
+                frame: Maps::get(&self.maps.frames, stack.frame),
             })
             .collect();
 
@@ -472,46 +474,46 @@ impl Projector<'_> {
             for frame in frames {
                 let lines = from.frame_lines(frame);
                 to.frame_symbols.push(Range {
-                    start: u32::try_from(to.lines.len()).unwrap_or(NONE).into(),
-                    count: u32::try_from(lines.len()).unwrap_or(0).into(),
+                    start: u32::try_from(to.lines.len()).unwrap_or(NONE),
+                    count: u32::try_from(lines.len()).unwrap_or(0),
                 });
                 for line in lines {
-                    let file = self.strings.copy(line.file.get()).into();
+                    let file = self.strings.copy(line.file);
                     to.lines.push(Line {
-                        function: Maps::get(&self.maps.functions, line.function.get()).into(),
+                        function: Maps::get(&self.maps.functions, line.function),
                         file,
-                        ..*line
+                        ..line
                     });
                 }
             }
         }
 
         for function in kept(&from.functions, &self.marks.functions) {
-            let name = self.strings.copy(function.name.get()).into();
-            let file = self.strings.copy(function.file.get()).into();
+            let name = self.strings.copy(function.name);
+            let file = self.strings.copy(function.file);
             to.functions.push(Function {
                 name,
-                module: Maps::get(&self.maps.modules, function.module.get()).into(),
+                module: Maps::get(&self.maps.modules, function.module),
                 file,
                 ..function
             });
         }
         for site in kept(&from.sites, &self.marks.sites) {
-            let name = self.strings.copy(site.name.get()).into();
-            let file = self.strings.copy(site.file.get()).into();
+            let name = self.strings.copy(site.name);
+            let file = self.strings.copy(site.file);
             to.sites.push(Site {
                 name,
                 file,
-                module: Maps::get(&self.maps.modules, site.module.get()).into(),
+                module: Maps::get(&self.maps.modules, site.module),
                 ..site
             });
         }
         for task in kept(&from.tasks, &self.marks.tasks) {
-            let runtime = self.strings.copy(task.runtime.get()).into();
-            let labels = self.strings.copy(task.labels.get()).into();
+            let runtime = self.strings.copy(task.runtime);
+            let labels = self.strings.copy(task.labels);
             to.tasks.push(Task {
                 runtime,
-                root: Maps::get(&self.maps.frames, task.root.get()).into(),
+                root: Maps::get(&self.maps.frames, task.root),
                 labels,
                 ..task
             });
@@ -521,20 +523,20 @@ impl Projector<'_> {
     fn all_rows(&mut self, to: &mut Capture) {
         let from = self.from;
         let maps = &self.maps;
-        let ranges = |ranges: &[ThreadRange]| {
+        let ranges = |ranges: &ThreadRangesTable| -> ThreadRangesTable {
             (ranges.iter())
-                .filter(|range| range.count.get() > 0)
+                .filter(|range| range.count > 0)
                 .map(|range| ThreadRange {
-                    thread: Maps::get(&maps.threads, range.thread.get()).into(),
-                    ..*range
+                    thread: Maps::get(&maps.threads, range.thread),
+                    ..range
                 })
                 .collect()
         };
         to.samples = (from.samples.iter())
             .map(|sample| Sample {
-                stack: Maps::get(&maps.stacks, sample.stack.get()).into(),
-                task: Maps::get(&maps.tasks, sample.task.get()).into(),
-                ..*sample
+                stack: Maps::get(&maps.stacks, sample.stack),
+                task: Maps::get(&maps.tasks, sample.task),
+                ..sample
             })
             .collect();
         to.sample_events.clone_from(&from.sample_events);
@@ -542,46 +544,46 @@ impl Projector<'_> {
         to.off_cpu.clone_from(&from.off_cpu);
         to.off_cpu_ranges = ranges(&from.off_cpu_ranges);
         to.zone_ranges = (from.zone_ranges.iter())
-            .filter(|range| range.count.get() > 0)
+            .filter(|range| range.count > 0)
             .map(|range| ZoneRange {
-                thread: Maps::get(&maps.threads, range.thread.get()).into(),
-                ..*range
+                thread: Maps::get(&maps.threads, range.thread),
+                ..range
             })
             .collect();
         to.plots = (from.plots.iter())
             .map(|plot| Plot {
-                site: Maps::get(&maps.sites, plot.site.get()).into(),
-                thread: Maps::get(&maps.threads, plot.thread.get()).into(),
-                ..*plot
+                site: Maps::get(&maps.sites, plot.site),
+                thread: Maps::get(&maps.threads, plot.thread),
+                ..plot
             })
             .collect();
         to.accounting.clone_from(&from.accounting);
         to.gaps.clone_from(&from.gaps);
 
         for zone in &from.zones {
-            let value = self.strings.copy(zone.value.get()).into();
+            let value = self.strings.copy(zone.value);
             to.zones.push(Zone {
-                site: Maps::get(&self.maps.sites, zone.site.get()).into(),
+                site: Maps::get(&self.maps.sites, zone.site),
                 value,
-                ..*zone
+                ..zone
             });
         }
         for marker in &from.markers {
-            let text = self.strings.copy(marker.text.get()).into();
+            let text = self.strings.copy(marker.text);
             to.markers.push(Marker {
-                thread: Maps::get(&self.maps.threads, marker.thread.get()).into(),
-                site: Maps::get(&self.maps.sites, marker.site.get()).into(),
+                thread: Maps::get(&self.maps.threads, marker.thread),
+                site: Maps::get(&self.maps.sites, marker.site),
                 text,
-                ..*marker
+                ..marker
             });
         }
         for wait in &from.task_waits {
-            let state = self.strings.copy(wait.state.get()).into();
+            let state = self.strings.copy(wait.state);
             to.task_waits.push(TaskWait {
-                task: Maps::get(&self.maps.tasks, wait.task.get()).into(),
-                stack: Maps::get(&self.maps.stacks, wait.stack.get()).into(),
+                task: Maps::get(&self.maps.tasks, wait.task),
+                stack: Maps::get(&self.maps.stacks, wait.stack),
                 state,
-                ..*wait
+                ..wait
             });
         }
     }
@@ -590,7 +592,7 @@ impl Projector<'_> {
         let from = self.from;
         let has_events = !from.sample_events.is_empty();
         for range in &from.sample_ranges {
-            if range.count.get() == 0 || !self.marks.threads.has(range.thread.get()) {
+            if range.count == 0 || !self.marks.threads.has(range.thread) {
                 continue;
             }
             let start = u32::try_from(to.samples.len()).unwrap_or(NONE);
@@ -598,9 +600,9 @@ impl Projector<'_> {
             let events = from.thread_sample_events(range);
             for (idx, sample) in rows.iter().enumerate() {
                 to.samples.push(Sample {
-                    stack: Maps::get(&self.maps.stacks, sample.stack.get()).into(),
-                    task: Maps::get(&self.maps.tasks, sample.task.get()).into(),
-                    ..*sample
+                    stack: Maps::get(&self.maps.stacks, sample.stack),
+                    task: Maps::get(&self.maps.tasks, sample.task),
+                    ..sample
                 });
                 if has_events {
                     to.sample_events.push(events.get(idx).copied().unwrap_or(0));
@@ -609,51 +611,51 @@ impl Projector<'_> {
             let count = u32::try_from(rows.len()).unwrap_or(0);
             if count > 0 {
                 to.sample_ranges.push(ThreadRange {
-                    thread: Maps::get(&self.maps.threads, range.thread.get()).into(),
-                    start: start.into(),
-                    count: count.into(),
+                    thread: Maps::get(&self.maps.threads, range.thread),
+                    start,
+                    count,
                 });
             }
         }
 
         for range in &from.off_cpu_ranges {
-            if range.count.get() == 0 || !self.marks.threads.has(range.thread.get()) {
+            if range.count == 0 || !self.marks.threads.has(range.thread) {
                 continue;
             }
             let start = u32::try_from(to.off_cpu.len()).unwrap_or(NONE);
             let rows = from.thread_off_cpu(range);
-            to.off_cpu.extend_from_slice(rows);
+            to.off_cpu.extend_from_view(rows);
             let count = u32::try_from(rows.len()).unwrap_or(0);
             if count > 0 {
                 to.off_cpu_ranges.push(ThreadRange {
-                    thread: Maps::get(&self.maps.threads, range.thread.get()).into(),
-                    start: start.into(),
-                    count: count.into(),
+                    thread: Maps::get(&self.maps.threads, range.thread),
+                    start,
+                    count,
                 });
             }
         }
 
         for range in &from.zone_ranges {
-            if range.count.get() == 0 || !self.marks.threads.has(range.thread.get()) {
+            if range.count == 0 || !self.marks.threads.has(range.thread) {
                 continue;
             }
             let start = u32::try_from(to.zones.len()).unwrap_or(NONE);
             let rows = from.range_zones(range);
             for zone in rows {
-                let value = self.strings.copy(zone.value.get()).into();
+                let value = self.strings.copy(zone.value);
                 to.zones.push(Zone {
-                    site: Maps::get(&self.maps.sites, zone.site.get()).into(),
+                    site: Maps::get(&self.maps.sites, zone.site),
                     value,
-                    ..*zone
+                    ..zone
                 });
             }
             let count = u32::try_from(rows.len()).unwrap_or(0);
             if count > 0 {
                 to.zone_ranges.push(ZoneRange {
-                    thread: Maps::get(&self.maps.threads, range.thread.get()).into(),
+                    thread: Maps::get(&self.maps.threads, range.thread),
                     depth: range.depth,
-                    start: start.into(),
-                    count: count.into(),
+                    start,
+                    count,
                 });
             }
         }
@@ -662,36 +664,36 @@ impl Projector<'_> {
     fn filtered_events(&mut self, to: &mut Capture) {
         let from = self.from;
         for plot in &from.plots {
-            if self.marks.threads.has(plot.thread.get()) {
+            if self.marks.threads.has(plot.thread) {
                 to.plots.push(Plot {
-                    site: Maps::get(&self.maps.sites, plot.site.get()).into(),
-                    thread: Maps::get(&self.maps.threads, plot.thread.get()).into(),
-                    ..*plot
+                    site: Maps::get(&self.maps.sites, plot.site),
+                    thread: Maps::get(&self.maps.threads, plot.thread),
+                    ..plot
                 });
             }
         }
 
         for marker in &from.markers {
-            let tid = marker.thread.get();
+            let tid = marker.thread;
             if tid != NONE && self.marks.threads.has(tid) {
-                let text = self.strings.copy(marker.text.get()).into();
+                let text = self.strings.copy(marker.text);
                 to.markers.push(Marker {
-                    thread: Maps::get(&self.maps.threads, tid).into(),
-                    site: Maps::get(&self.maps.sites, marker.site.get()).into(),
+                    thread: Maps::get(&self.maps.threads, tid),
+                    site: Maps::get(&self.maps.sites, marker.site),
                     text,
-                    ..*marker
+                    ..marker
                 });
             }
         }
 
         for wait in &from.task_waits {
-            if self.marks.tasks.has(wait.task.get()) {
-                let state = self.strings.copy(wait.state.get()).into();
+            if self.marks.tasks.has(wait.task) {
+                let state = self.strings.copy(wait.state);
                 to.task_waits.push(TaskWait {
-                    task: Maps::get(&self.maps.tasks, wait.task.get()).into(),
-                    stack: Maps::get(&self.maps.stacks, wait.stack.get()).into(),
+                    task: Maps::get(&self.maps.tasks, wait.task),
+                    stack: Maps::get(&self.maps.stacks, wait.stack),
                     state,
-                    ..*wait
+                    ..wait
                 });
             }
         }
@@ -704,29 +706,29 @@ impl Projector<'_> {
         let from = self.from;
         to.syscalls = (from.syscalls.iter())
             .map(|call| Syscall {
-                thread: Maps::get(&self.maps.threads, call.thread.get()).into(),
-                stack: Maps::get(&self.maps.stacks, call.stack.get()).into(),
-                ..*call
+                thread: Maps::get(&self.maps.threads, call.thread),
+                stack: Maps::get(&self.maps.stacks, call.stack),
+                ..call
             })
             .collect();
         to.syscall_blobs.clone_from(&from.syscall_blobs);
         to.syscall_stats = (from.syscall_stats.iter())
             .map(|stat| SyscallStat {
-                process: Maps::get(&self.maps.processes, stat.process.get()).into(),
-                thread: Maps::get(&self.maps.threads, stat.thread.get()).into(),
-                ..*stat
+                process: Maps::get(&self.maps.processes, stat.process),
+                thread: Maps::get(&self.maps.threads, stat.thread),
+                ..stat
             })
             .collect();
         to.syscall_errnos.clone_from(&from.syscall_errnos);
 
         for note in &from.syscall_notes {
-            let text = self.strings.copy(note.text.get()).into();
+            let text = self.strings.copy(note.text);
             to.syscall_notes.push(SyscallNote {
-                thread: Maps::get(&self.maps.threads, note.thread.get()).into(),
-                process: Maps::get(&self.maps.processes, note.process.get()).into(),
-                stack: Maps::get(&self.maps.stacks, note.stack.get()).into(),
+                thread: Maps::get(&self.maps.threads, note.thread),
+                process: Maps::get(&self.maps.processes, note.process),
+                stack: Maps::get(&self.maps.stacks, note.stack),
                 text,
-                ..*note
+                ..note
             });
         }
     }
@@ -736,8 +738,8 @@ impl Projector<'_> {
         let mut kept_calls_before = Vec::with_capacity(from.syscalls.len() + 1);
         kept_calls_before.push(0_u32);
         for call in &from.syscalls {
-            if self.marks.threads.has(call.thread.get()) {
-                let blob = from.blob(call.captures.get(), call.captures_len.get());
+            if self.marks.threads.has(call.thread) {
+                let blob = from.blob(call.captures, call.captures_len);
                 let (captures, captures_len) = if blob.is_empty() {
                     (NONE, 0)
                 } else {
@@ -747,11 +749,11 @@ impl Projector<'_> {
                     (start, len)
                 };
                 to.syscalls.push(Syscall {
-                    thread: Maps::get(&self.maps.threads, call.thread.get()).into(),
-                    stack: Maps::get(&self.maps.stacks, call.stack.get()).into(),
-                    captures: captures.into(),
-                    captures_len: captures_len.into(),
-                    ..*call
+                    thread: Maps::get(&self.maps.threads, call.thread),
+                    stack: Maps::get(&self.maps.stacks, call.stack),
+                    captures,
+                    captures_len,
+                    ..call
                 });
             }
             kept_calls_before.push(u32::try_from(to.syscalls.len()).unwrap_or(u32::MAX));
@@ -761,8 +763,8 @@ impl Projector<'_> {
             if !self.marks.keep_note(note) {
                 continue;
             }
-            let text = self.strings.copy(note.text.get()).into();
-            let blob = from.blob(note.blob.get(), note.blob_len.get());
+            let text = self.strings.copy(note.text);
+            let blob = from.blob(note.blob, note.blob_len);
             let (blob_off, blob_len) = if blob.is_empty() {
                 (NONE, 0)
             } else {
@@ -772,25 +774,24 @@ impl Projector<'_> {
                 (start, len)
             };
             let mapped_calls = kept_calls_before
-                .get(note.calls.get() as usize)
+                .get(note.calls as usize)
                 .copied()
                 .unwrap_or_else(|| u32::try_from(to.syscalls.len()).unwrap_or(u32::MAX));
             to.syscall_notes.push(SyscallNote {
-                thread: Maps::get(&self.maps.threads, note.thread.get()).into(),
-                process: Maps::get(&self.maps.processes, note.process.get()).into(),
-                stack: Maps::get(&self.maps.stacks, note.stack.get()).into(),
+                thread: Maps::get(&self.maps.threads, note.thread),
+                process: Maps::get(&self.maps.processes, note.process),
+                stack: Maps::get(&self.maps.stacks, note.stack),
                 text,
-                blob: blob_off.into(),
-                blob_len: blob_len.into(),
-                calls: mapped_calls.into(),
-                ..*note
+                blob: blob_off,
+                blob_len,
+                calls: mapped_calls,
+                ..note
             });
         }
 
         for stat in &from.syscall_stats {
-            let proc_ok =
-                stat.process.get() != NONE && self.marks.processes.has(stat.process.get());
-            let thread_ok = stat.thread.get() == NONE || self.marks.threads.has(stat.thread.get());
+            let proc_ok = stat.process != NONE && self.marks.processes.has(stat.process);
+            let thread_ok = stat.thread == NONE || self.marks.threads.has(stat.thread);
             if !(proc_ok && thread_ok) {
                 continue;
             }
@@ -800,15 +801,15 @@ impl Projector<'_> {
             } else {
                 let start = u32::try_from(to.syscall_errnos.len()).unwrap_or(NONE);
                 let count = u32::try_from(errnos_slice.len()).unwrap_or(0);
-                to.syscall_errnos.extend_from_slice(errnos_slice);
+                to.syscall_errnos.extend_from_view(errnos_slice);
                 (start, count)
             };
             to.syscall_stats.push(SyscallStat {
-                process: Maps::get(&self.maps.processes, stat.process.get()).into(),
-                thread: Maps::get(&self.maps.threads, stat.thread.get()).into(),
-                errnos: errnos.into(),
-                errno_count: errno_count.into(),
-                ..*stat
+                process: Maps::get(&self.maps.processes, stat.process),
+                thread: Maps::get(&self.maps.threads, stat.thread),
+                errnos,
+                errno_count,
+                ..stat
             });
         }
     }
@@ -890,7 +891,7 @@ mod tests {
         let only_a = full.project(ProjectionPolicy::OnlyPids(&BTreeSet::from([10])));
         assert!(only_a.validate().is_ok(), "{:?}", only_a.validate());
         assert_eq!(only_a.processes.len(), 1);
-        assert_eq!(only_a.processes[0].pid.get(), 10);
+        assert_eq!(only_a.processes.pid[0], 10);
         assert_eq!(only_a.samples.len(), 1);
         let strings_a = String::from_utf8_lossy(&only_a.strings);
         assert!(strings_a.contains("alpha_work"));
@@ -902,7 +903,7 @@ mod tests {
         let only_b = full.project(ProjectionPolicy::OnlyPids(&BTreeSet::from([20])));
         assert!(only_b.validate().is_ok(), "{:?}", only_b.validate());
         assert_eq!(only_b.processes.len(), 1);
-        assert_eq!(only_b.processes[0].pid.get(), 20);
+        assert_eq!(only_b.processes.pid[0], 20);
         let strings_b = String::from_utf8_lossy(&only_b.strings);
         assert!(strings_b.contains("beta_work"));
         assert!(!strings_b.contains("alpha_work"));
@@ -959,19 +960,18 @@ mod tests {
         let t1 = b.thread(Pid::new(20), Tid::new(20), 1_000);
 
         let mk_call = |thread: u32, time: i64| Syscall {
-            entered: time.into(),
-            exited: (time + 10).into(),
-            ret: 8.into(),
-            args: [0.into(); 6],
-            thread: thread.into(),
-            number: 1.into(),
-            stack: NONE.into(),
-            captures: NONE.into(),
-            captures_len: 0.into(),
+            entered: time,
+            exited: time + 10,
+            ret: 8,
+            args: [0; 6],
+            thread,
+            number: 1,
+            stack: NONE,
+            captures: NONE,
+            captures_len: 0,
             abi: 0,
             outcome: CallOutcome::Returned as u8,
             flags: 0,
-            reserved: 0,
         };
         let mk_blob = |payload: &[u8]| {
             let mut blob = Vec::new();
@@ -988,54 +988,50 @@ mod tests {
         let note_text = b.string("/beta/path");
         b.syscall_note(
             SyscallNote {
-                time: 1_350.into(),
-                value: 3.into(),
-                extra: 0.into(),
-                thread: t1.into(),
-                process: p1.into(),
-                text: note_text.into(),
-                stack: NONE.into(),
-                blob: NONE.into(),
-                blob_len: 0.into(),
-                calls: 3.into(),
+                time: 1_350,
+                value: 3,
+                extra: 0,
+                thread: t1,
+                process: p1,
+                text: note_text,
+                stack: NONE,
+                blob: NONE,
+                blob_len: 0,
+                calls: 3,
                 kind: NoteKind::Descriptor as u8,
                 flags: 0,
-                reserved: [0; 10],
             },
             b"beta-note-blob",
         );
 
         let mk_stat = |proc_id: u32, thread: u32| SyscallStat {
-            calls: 1.into(),
-            errors: 1.into(),
-            timed: 1.into(),
-            total_ns: 100.into(),
-            min_ns: 100.into(),
-            max_ns: 100.into(),
-            bytes: 8.into(),
-            log2_ns: [0.into(); crate::syscalls::stats::BUCKETS],
-            process: proc_id.into(),
-            thread: thread.into(),
-            number: 1.into(),
-            errnos: 0.into(),
-            errno_count: 0.into(),
+            calls: 1,
+            errors: 1,
+            timed: 1,
+            total_ns: 100,
+            min_ns: 100,
+            max_ns: 100,
+            bytes: 8,
+            log2_ns: [0; crate::syscalls::stats::BUCKETS],
+            process: proc_id,
+            thread,
+            number: 1,
+            errnos: 0,
+            errno_count: 0,
             abi: 0,
-            reserved: [0; 3],
         };
         b.syscall_stat(
             mk_stat(p0, t0),
             &[SyscallErrno {
-                count: 1.into(),
-                errno: 13.into(),
-                reserved: [0; 6],
+                count: 1,
+                errno: 13,
             }],
         );
         b.syscall_stat(
             mk_stat(p1, t1),
             &[SyscallErrno {
-                count: 2.into(),
-                errno: 11.into(),
-                reserved: [0; 6],
+                count: 2,
+                errno: 11,
             }],
         );
 
@@ -1044,9 +1040,9 @@ mod tests {
         assert!(only_b.validate().is_ok(), "{:?}", only_b.validate());
         assert_eq!(only_b.syscalls.len(), 1);
         assert_eq!(only_b.syscall_notes.len(), 1);
-        assert_eq!(only_b.syscall_notes[0].calls.get(), 1);
+        assert_eq!(only_b.syscall_notes.calls[0], 1);
         assert_eq!(only_b.syscall_errnos.len(), 1);
-        assert_eq!(only_b.syscall_errnos[0].errno.get(), 11);
+        assert_eq!(only_b.syscall_errnos.errno[0], 11);
         let blobs = String::from_utf8_lossy(&only_b.syscall_blobs);
         assert!(blobs.contains("beta-kept-payload"));
         assert!(blobs.contains("beta-note-blob"));
@@ -1097,7 +1093,7 @@ mod tests {
             proptest::prop_assert!(filtered.validate().is_ok());
             proptest::prop_assert_eq!(filtered.samples.len(), expected_kept_samples);
             for (new_idx, proc_row) in filtered.processes.iter().enumerate() {
-                let pid = proc_row.pid.get();
+                let pid = proc_row.pid;
                 proptest::prop_assert!(keep_pids.contains(&pid));
                 let expected_cmd = format!("/bin/p{pid}");
                 proptest::prop_assert_eq!(

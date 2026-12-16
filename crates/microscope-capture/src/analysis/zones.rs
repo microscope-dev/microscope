@@ -39,20 +39,20 @@ pub struct ChosenZones<'a> {
 }
 
 fn off_cpu_within_cursor(
-    spans: &[OffCpu],
+    spans: crate::capture::records::OffCpuView<'_>,
     cursor: &mut usize,
     (start, end): (i64, i64),
 ) -> (i64, i64) {
-    let ends = |span: &OffCpu| span.time.get().saturating_add_unsigned(span.duration.get());
-    while *cursor < spans.len() && ends(&spans[*cursor]) <= start {
+    let ends = |span: OffCpu| span.time.saturating_add_unsigned(span.duration);
+    while *cursor < spans.len() && ends(spans.row(*cursor)) <= start {
         *cursor += 1;
     }
     let (mut blocked, mut preempted) = (0, 0);
-    for span in &spans[*cursor..] {
-        if span.time.get() >= end {
+    for span in spans.slice(*cursor..spans.len()) {
+        if span.time >= end {
             break;
         }
-        let overlap = ends(span).min(end) - span.time.get().max(start);
+        let overlap = ends(span).min(end) - span.time.max(start);
         debug_assert!(overlap >= 0, "an off-CPU span outside the zone");
         if span.preempted == 0 {
             blocked += overlap;
@@ -77,14 +77,14 @@ pub fn zone_blocks(
     chosen: Option<ChosenZones<'_>>,
 ) -> Vec<ZoneBlock> {
     let mut blocks = Vec::new();
-    let off_cpu: HashMap<u32, &[OffCpu]> = capture
+    let off_cpu: HashMap<u32, crate::capture::records::OffCpuView<'_>> = capture
         .off_cpu_ranges
         .iter()
-        .map(|range| (range.thread.get(), capture.thread_off_cpu(range)))
+        .map(|range| (range.thread, capture.thread_off_cpu(range)))
         .collect();
 
     for zones in &capture.zone_ranges {
-        let thread = zones.thread.get();
+        let thread = zones.thread;
         if threads.is_some_and(|threads| !threads.contains(&thread)) {
             continue;
         }
@@ -92,49 +92,44 @@ pub fn zone_blocks(
         let spans = off_cpu.get(&thread).copied().unwrap_or_default();
         debug_assert!(
             spans
+                .time
                 .windows(2)
-                .all(|pair| matches!(pair, [a, b] if a.time.get() <= b.time.get())),
+                .all(|pair| matches!(pair, [a, b] if a <= b)),
             "a thread's off-CPU spans are out of order"
         );
 
         let row = capture.range_zones(zones);
 
-        let first = row.partition_point(|zone| zone.end.get() <= range.0);
-        let last = row.partition_point(|zone| zone.start.get() < range.1);
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "`partition_point` returns at most the length"
-        )]
-        let row = &row[first..last.max(first)];
+        let first = row.end.partition_point(|&e| e <= range.0);
+        let last = row.start.partition_point(|&s| s < range.1);
+        let row = row.slice(first..last.max(first));
         let mut span_cursor = row.first().map_or(0, |first_zone| {
-            let s = first_zone.start.get();
-            spans.partition_point(|span| {
-                span.time.get().saturating_add_unsigned(span.duration.get()) <= s
-            })
+            let s = first_zone.start;
+            spans.partition_point(|span| span.time.saturating_add_unsigned(span.duration) <= s)
         });
         let mut run: Option<ZoneBlock> = None;
         for zone in row {
             let (blocked, preempted) = if spans.is_empty() {
                 (0, 0)
             } else {
-                off_cpu_within_cursor(spans, &mut span_cursor, (zone.start.get(), zone.end.get()))
+                off_cpu_within_cursor(spans, &mut span_cursor, (zone.start, zone.end))
             };
-            let length = zone.end.get() - zone.start.get();
+            let length = zone.end - zone.start;
             let picked = chosen.is_some_and(|chosen| {
-                chosen.sites.contains(&zone.site.get())
+                chosen.sites.contains(&zone.site)
                     && chosen.band.is_none_or(|(low, high)| {
                         u64::try_from(length).is_ok_and(|length| (low..=high).contains(&length))
                     })
             });
             let block = ZoneBlock {
                 thread,
-                depth: zones.depth.get(),
-                start: zone.start.get(),
-                end: zone.end.get(),
-                site: zone.site.get(),
-                value: zone.value.get(),
+                depth: zones.depth,
+                start: zone.start,
+                end: zone.end,
+                site: zone.site,
+                value: zone.value,
                 count: 1,
-                flags: zone.flags.get(),
+                flags: zone.flags,
                 covered: length,
                 blocked,
                 preempted,
@@ -217,27 +212,23 @@ pub fn zone_stats(
     let mut flagged = 0;
 
     for zones in &capture.zone_ranges {
-        let thread = zones.thread.get();
+        let thread = zones.thread;
         if threads.is_some_and(|threads| !threads.contains(&thread)) {
             continue;
         }
 
         let row = capture.range_zones(zones);
-        let first = row.partition_point(|zone| zone.end.get() < range.0);
-        let last = row.partition_point(|zone| zone.start.get() < range.1);
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "`partition_point` returns at most the length"
-        )]
-        for zone in &row[first..last.max(first)] {
-            let end = zone.end.get();
-            if sites.contains(&zone.site.get()) && range.0 <= end && zone.start.get() < range.1 {
-                flagged += u64::from(zone.flags.get() != 0);
+        let first = row.end.partition_point(|&e| e < range.0);
+        let last = row.start.partition_point(|&s| s < range.1);
+        for zone in row.slice(first..last.max(first)) {
+            let end = zone.end;
+            if sites.contains(&zone.site) && range.0 <= end && zone.start < range.1 {
+                flagged += u64::from(zone.flags != 0);
                 found.push(ZoneAt {
                     thread,
-                    start: zone.start.get(),
+                    start: zone.start,
                     end,
-                    value: zone.value.get(),
+                    value: zone.value,
                 });
             }
         }
@@ -384,7 +375,7 @@ pub fn plot_series(
         if site == NONE {
             NONE
         } else {
-            capture.site(site).name.get()
+            capture.site(site).name
         }
     };
 
@@ -394,10 +385,10 @@ pub fn plot_series(
     for plot in capture
         .plots
         .iter()
-        .filter(|plot| threads.is_none_or(|threads| threads.contains(&plot.thread.get())))
+        .filter(|plot| threads.is_none_or(|threads| threads.contains(&plot.thread)))
     {
-        let (time, value) = (plot.time.get(), f64::from_bits(plot.value.get()));
-        let name = name_of(plot.site.get());
+        let (time, value) = (plot.time, f64::from_bits(plot.value));
+        let name = name_of(plot.site);
         if time < range.0 {
             if value.is_finite() {
                 let held = &mut edges.entry(name).or_default().0;
@@ -478,7 +469,7 @@ pub fn plot_series(
 pub fn sites_named(capture: &Capture, name: &str) -> Vec<u32> {
     (0..)
         .zip(&capture.sites)
-        .filter(|(_, site)| capture.string(site.name.get()) == name)
+        .filter(|(_, site)| capture.string(site.name) == name)
         .map(|(row, _)| row)
         .collect()
 }

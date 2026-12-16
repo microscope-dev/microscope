@@ -74,10 +74,10 @@ struct Table<'a> {
 
 fn tables(capture: &Capture) -> Vec<Table<'_>> {
     capture
-        .tables()
+        .raw_columns()
         .into_iter()
-        .filter(|(_, _, _, bytes)| !bytes.is_empty())
-        .map(|(_, stride, _, bytes)| Table {
+        .filter(|(_, bytes)| !bytes.is_empty())
+        .map(|(stride, bytes)| Table {
             stride: stride.max(1),
             bytes,
         })

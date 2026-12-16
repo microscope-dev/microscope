@@ -648,14 +648,13 @@ fn unended(open: Open, end: i64, flags: u32) -> Zone {
     zone(open, end, flags | ZONE_ENDED_UNSEEN)
 }
 
-fn zone(open: Open, end: i64, flags: u32) -> Zone {
+const fn zone(open: Open, end: i64, flags: u32) -> Zone {
     Zone {
-        start: open.start.into(),
-        end: end.into(),
-        site: open.site.into(),
-        flags: flags.into(),
-        value: open.value.into(),
-        reserved: 0.into(),
+        start: open.start,
+        end,
+        site: open.site,
+        flags,
+        value: open.value,
     }
 }
 
@@ -974,15 +973,15 @@ mod tests {
             prop_assert_eq!(capture.validate(), Ok(()));
             let zones = &capture.zones;
             let halves: u64 = zones.iter().map(|zone| {
-                let flags = zone.flags.get();
+                let flags = zone.flags;
                 prop_assert_eq!(flags & !ZONE_FLAGS, 0);
                 Ok(u64::from(flags & ZONE_BEGAN_UNSEEN == 0) + u64::from(flags & ZONE_ENDED_UNSEEN == 0))
             }).sum::<Result<u64, TestCaseError>>()?;
             prop_assert_eq!(halves, read);
             let flagless: std::collections::BTreeSet<_> = zones
                 .iter()
-                .filter(|zone| zone.flags.get() == 0)
-                .map(|zone| (zone.site.get(), zone.start.get(), zone.end.get()))
+                .filter(|zone| zone.flags == 0)
+                .map(|zone| (zone.site, zone.start, zone.end))
                 .collect();
             if swapped.is_none() {
                 prop_assert_eq!(flagless, whole);
@@ -1030,14 +1029,7 @@ mod tests {
         let mut zones: Vec<_> = capture
             .zones
             .iter()
-            .map(|zone| {
-                (
-                    zone.site.get(),
-                    zone.start.get(),
-                    zone.end.get(),
-                    zone.flags.get(),
-                )
-            })
+            .map(|zone| (zone.site, zone.start, zone.end, zone.flags))
             .collect();
         zones.sort_unstable();
         let mut expected = vec![

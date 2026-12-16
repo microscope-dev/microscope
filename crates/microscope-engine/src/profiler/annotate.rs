@@ -201,21 +201,14 @@ impl Profile {
         let resolved_functions = self.resolve_disassembly_functions(query, name)?;
 
         let mut shown: Vec<u32> = Vec::new();
-        let physical_fn = |frame: u32| {
-            capture
-                .frame_lines(frame)
-                .last()
-                .map(|line| line.function.get())
-        };
+        let physical_fn = |frame: u32| capture.frame_lines(frame).last().map(|line| line.function);
         if !frames.iter().any(|&(frame, ..)| {
             physical_fn(frame).is_some_and(|id| resolved_functions.contains(&id))
         }) {
             for &(frame, ..) in &frames {
                 let lines = capture.frame_lines(frame);
-                let inlined = lines.split_last().is_some_and(|(_, inner)| {
-                    inner
-                        .iter()
-                        .any(|line| resolved_functions.contains(&line.function.get()))
+                let inlined = lines.function.split_last().is_some_and(|(_, inner)| {
+                    inner.iter().any(|id| resolved_functions.contains(id))
                 });
                 if let Some(outer) =
                     physical_fn(frame).filter(|outer| inlined && !shown.contains(outer))
@@ -243,9 +236,9 @@ impl Profile {
                 continue;
             };
             let weights = sampled
-                .entry(frame.module.get())
+                .entry(frame.module)
                 .or_default()
-                .entry(frame.address.get())
+                .entry(frame.address)
                 .or_default();
             weights.0 += own;
             weights.1 += total;
@@ -276,11 +269,11 @@ impl Profile {
                 let Some(frame) = capture.frames.get(frame as usize) else {
                     continue;
                 };
-                if frame.module.get() != module {
+                if frame.module != module {
                     continue;
                 }
                 if cost.own > 0 {
-                    *stall_by_addr.entry(frame.address.get()).or_default() += cost.own;
+                    *stall_by_addr.entry(frame.address).or_default() += cost.own;
                 }
             }
             apply_stall_weights(&mut addresses, &stall_by_addr)
@@ -289,7 +282,7 @@ impl Profile {
         let record = capture.modules.get(module as usize).ok_or_else(|| {
             format!("{name}'s samples name module {module}, which the profile lacks")
         })?;
-        let path = capture.string(record.path.get()).to_owned();
+        let path = capture.string(record.path).to_owned();
         if record.digest == [0; 16] {
             return Err(format!(
                 "the recording could not read {path}, so its code is unknown"
@@ -345,15 +338,15 @@ impl Profile {
                 break;
             };
             let named = capture.frame_lines(index).last().map_or_else(
-                || format!("{:#x}", frame.address.get()) == name,
-                |line| super::function_name(capture, line.function.get()) == name,
+                || format!("{:#x}", frame.address) == name,
+                |line| super::function_name(capture, line.function) == name,
             );
             if !named {
                 continue;
             }
 
             interpreted |= frame.kind == FrameKind::Interpreted as u8;
-            unmapped |= frame.kind == FrameKind::Native as u8 && frame.module.get() == NONE;
+            unmapped |= frame.kind == FrameKind::Native as u8 && frame.module == NONE;
         }
 
         if interpreted {
