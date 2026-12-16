@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use super::Profile;
-use super::record::OwnedLine;
+use super::record::line_input;
 use crate::capture::CaptureBuilder;
 use crate::capture::records::{FrameKind, NONE};
 use crate::debug_info::{DebugFileSearch, DebugInfo, SymbolizedModule};
@@ -123,7 +123,7 @@ fn apply_symbolized_module(
         if lines.is_empty() {
             continue;
         }
-        let inputs: Vec<_> = lines.iter().map(OwnedLine::input).collect();
+        let inputs: Vec<_> = lines.iter().map(line_input).collect();
         builder.symbolize(frame, module, &inputs);
         count += 1;
     }

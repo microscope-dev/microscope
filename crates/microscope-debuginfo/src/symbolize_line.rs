@@ -2,9 +2,6 @@
 
 use std::sync::Arc;
 
-use microscope_data::capture::builder::LineInput;
-use microscope_data::capture::records::role_number;
-
 use crate::ModuleImage;
 use microscope_core::{CodeInstanceKind, CodeRole, ImageAddress, InlineFrameLookup};
 
@@ -39,18 +36,35 @@ impl OwnedLine {
     }
 
     #[must_use]
-    pub fn input(&self) -> LineInput<'_> {
-        LineInput {
-            function: &self.function,
-            file: self.file.as_deref(),
-            line: self.line,
-            column: self.column,
-            declared: self
-                .declared
-                .as_ref()
-                .map(|(file, line)| (file.as_str(), *line)),
-            role: role_number(self.role),
-        }
+    pub fn function(&self) -> &str {
+        &self.function
+    }
+
+    #[must_use]
+    pub fn file(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+
+    #[must_use]
+    pub const fn line(&self) -> u32 {
+        self.line
+    }
+
+    #[must_use]
+    pub const fn column(&self) -> u32 {
+        self.column
+    }
+
+    #[must_use]
+    pub fn declared(&self) -> Option<(&str, u32)> {
+        self.declared
+            .as_ref()
+            .map(|(file, line)| (file.as_str(), *line))
+    }
+
+    #[must_use]
+    pub const fn role(&self) -> CodeRole {
+        self.role
     }
 }
 

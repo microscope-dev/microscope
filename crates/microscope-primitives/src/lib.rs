@@ -29,7 +29,10 @@ pub use catalog::{
     AttrScope, CATALOG_QUERIES, CatalogQuery, ColumnSpec, ColumnType, FunctionSpec, MetricKind,
     Severity, SignalKind, SpanKind, SpanStatus, TableName, TableSpec,
 };
-pub use model::{Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, Tid};
+pub use model::{
+    Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, Tid, Truncation,
+    role_number, role_of,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use strings::{PathId, Paths, PathsBuilder};
 pub use strings::{StrId, Strings, StringsBuilder, valid_pool, valid_reference};

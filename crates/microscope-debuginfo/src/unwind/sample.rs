@@ -12,7 +12,7 @@ use super::{
 };
 
 use microscope_core::{CodeRole, ImageAddress, ModuleImageId, UnwindTermination, VirtualAddress};
-use microscope_data::capture::records::Truncation;
+use microscope_primitives::Truncation;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SampledState<'a> {

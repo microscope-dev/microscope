@@ -9,7 +9,7 @@ use super::backing::AlignedBytes;
 use super::format::{self, DirectoryEntry, Header, Trailer};
 use super::validate::{ImageError, Limits};
 use super::{MAX_ROWS, Placed};
-use crate::{Architecture, ByteOrder, PointerWidth, TargetDescription};
+use microscope_primitives::{Architecture, ByteOrder, PointerWidth, TargetDescription};
 
 pub trait Format {
     type Kind: Copy + Ord + Debug;

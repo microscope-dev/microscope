@@ -166,13 +166,19 @@ impl AlignedBytes {
     }
 
     fn to_heap(&self) -> Self {
-        let mut blocks = Block::new_vec_zeroed(self.length.div_ceil(TABLE_ALIGNMENT))
-            .unwrap_or_else(|_| std::alloc::handle_alloc_error(std::alloc::Layout::new::<Block>()));
-        blocks.as_mut_bytes()[..self.length].copy_from_slice(self.as_bytes());
         Self {
-            storage: Storage::Heap(blocks),
+            storage: Storage::Heap(self.copy_blocks()),
             length: self.length,
         }
+    }
+
+    fn copy_blocks(&self) -> Vec<Block> {
+        let mut blocks = Block::new_vec_zeroed(self.length.div_ceil(TABLE_ALIGNMENT))
+            .unwrap_or_else(|_| std::alloc::handle_alloc_error(std::alloc::Layout::new::<Block>()));
+        if let Some(dst) = blocks.as_mut_bytes().get_mut(..self.length) {
+            dst.copy_from_slice(self.as_bytes());
+        }
+        blocks
     }
 
     #[expect(
@@ -192,18 +198,17 @@ impl AlignedBytes {
         }
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "heap storage holds blocks for at least `length` bytes"
-    )]
     pub fn as_mut_bytes(&mut self) -> &mut [u8] {
         if self.is_mapped() {
-            *self = self.to_heap();
+            self.storage = Storage::Heap(self.copy_blocks());
         }
-        let Storage::Heap(blocks) = &mut self.storage else {
-            unreachable!("a mapping was just copied to the heap");
-        };
-        &mut blocks.as_mut_bytes()[..self.length]
+        match &mut self.storage {
+            Storage::Heap(blocks) => blocks
+                .as_mut_bytes()
+                .get_mut(..self.length)
+                .unwrap_or(&mut []),
+            Storage::Mapped(_) => &mut [],
+        }
     }
 }
 

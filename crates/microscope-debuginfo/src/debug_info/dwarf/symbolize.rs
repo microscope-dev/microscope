@@ -1773,7 +1773,7 @@ mod tests {
             symbolized
                 .lines
                 .get(&pcs[0])
-                .is_some_and(|lines| lines.iter().any(|l| l.input().function == "main"))
+                .is_some_and(|lines| lines.iter().any(|l| l.function() == "main"))
         );
     }
 

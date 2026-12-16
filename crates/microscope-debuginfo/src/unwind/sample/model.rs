@@ -16,7 +16,7 @@ use microscope_core::{
     SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind, UnwindTermination,
     VirtualAddress,
 };
-use microscope_data::capture::records::Truncation;
+use microscope_primitives::Truncation;
 
 const CODE: u64 = 0x1000;
 const FUNCTION: u64 = 0x100;

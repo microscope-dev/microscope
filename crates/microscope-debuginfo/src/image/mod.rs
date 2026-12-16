@@ -4,9 +4,12 @@
 //! symbols, line programs, functions, types, variables, unwind data, and
 //! runtime layouts can be memory-mapped and queried without deserialization.
 
+pub mod backing;
 pub mod calls;
+pub mod container;
 pub mod declarations;
 pub mod facts;
+pub mod format;
 pub mod functions;
 pub mod index;
 pub mod lines;
@@ -36,10 +39,19 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub use backing::AlignedBytes;
 pub use format::TableKind;
-pub use microscope_data::image::{MAX_ROWS, NONE, Placed, backing, container, format, strings};
-pub use strings::{PathId, Paths, PathsBuilder, Strings, StringsBuilder};
+pub use microscope_primitives::NONE;
+pub use microscope_primitives::strings::{
+    self, PathId, Paths, PathsBuilder, Strings, StringsBuilder,
+};
+pub use validate::{ImageError, Limits};
 
-pub use microscope_data::image::{ImageError, Limits};
+pub const MAX_ROWS: u64 = NONE as u64;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Placed {
+    pub offset: usize,
+    pub length: usize,
+}
 
 use container::{Format, TableBytes, Tables};
 

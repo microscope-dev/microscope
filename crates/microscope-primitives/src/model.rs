@@ -143,3 +143,120 @@ pub enum CodeRole {
 
     Interpreter,
 }
+
+#[must_use]
+pub const fn role_number(role: CodeRole) -> u8 {
+    match role {
+        CodeRole::Ordinary => 0,
+        CodeRole::Wrapper => 1,
+        CodeRole::RuntimeInternal => 2,
+        CodeRole::Panic => 3,
+        CodeRole::StackSwitch => 4,
+        CodeRole::Outermost => 5,
+        CodeRole::TrapEntry => 6,
+        CodeRole::SignalTrampoline => 7,
+        CodeRole::Dispatch => 8,
+        CodeRole::Interpreter => 9,
+    }
+}
+
+#[must_use]
+pub const fn role_of(number: u8) -> Option<CodeRole> {
+    Some(match number {
+        0 => CodeRole::Ordinary,
+        1 => CodeRole::Wrapper,
+        2 => CodeRole::RuntimeInternal,
+        3 => CodeRole::Panic,
+        4 => CodeRole::StackSwitch,
+        5 => CodeRole::Outermost,
+        6 => CodeRole::TrapEntry,
+        7 => CodeRole::SignalTrampoline,
+        8 => CodeRole::Dispatch,
+        9 => CodeRole::Interpreter,
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Truncation {
+    NoUnwindInfo = 1,
+
+    FramePointerNotKept = 2,
+
+    StackCopyExhausted = 3,
+
+    UnmappedAddress = 4,
+
+    DepthLimit = 5,
+
+    ChainEnded = 6,
+
+    InvalidCaller = 7,
+
+    NoStack = 8,
+
+    StackSwitch = 9,
+
+    AwaitChainEnded = 10,
+
+    Unreadable = 11,
+
+    InterpretedUnknown = 12,
+
+    InterpretedEnded = 13,
+
+    InterpretedUnplaced = 14,
+
+    ChainLimit = 15,
+
+    StackShortened = 16,
+}
+
+impl Truncation {
+    pub const ALL: [Self; 16] = [
+        Self::NoUnwindInfo,
+        Self::FramePointerNotKept,
+        Self::StackCopyExhausted,
+        Self::UnmappedAddress,
+        Self::DepthLimit,
+        Self::ChainEnded,
+        Self::InvalidCaller,
+        Self::NoStack,
+        Self::StackSwitch,
+        Self::AwaitChainEnded,
+        Self::Unreadable,
+        Self::InterpretedUnknown,
+        Self::InterpretedEnded,
+        Self::InterpretedUnplaced,
+        Self::ChainLimit,
+        Self::StackShortened,
+    ];
+
+    #[must_use]
+    pub fn from_number(number: u64) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| *kind as u64 == number)
+    }
+
+    #[must_use]
+    pub const fn describe(self) -> &'static str {
+        match self {
+            Self::NoUnwindInfo => "no unwind information",
+            Self::FramePointerNotKept => "frame pointer not kept",
+            Self::StackCopyExhausted => "stack copy exhausted",
+            Self::UnmappedAddress => "unmapped return address",
+            Self::DepthLimit => "depth limit",
+            Self::ChainEnded => "frame chain ended",
+            Self::InvalidCaller => "invalid caller",
+            Self::NoStack => "no stack",
+            Self::StackSwitch => "frames before a stack switch not captured",
+            Self::AwaitChainEnded => "chain of awaits ended",
+            Self::Unreadable => "unwinding could not read the stack",
+            Self::InterpretedUnknown => "interpreted frames unknown",
+            Self::InterpretedEnded => "interpreted frames ended early",
+            Self::InterpretedUnplaced => "interpreted frames not placed among the native ones",
+            Self::ChainLimit => "kernel call chain limit",
+            Self::StackShortened => "stack copy shortened while microscope caught up",
+        }
+    }
+}

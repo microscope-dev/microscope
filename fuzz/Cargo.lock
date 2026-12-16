@@ -2121,7 +2121,6 @@ dependencies = [
  "lzma-rs",
  "memchr",
  "microscope-core",
- "microscope-data",
  "microscope-infra",
  "microscope-primitives",
  "microscope-probes",

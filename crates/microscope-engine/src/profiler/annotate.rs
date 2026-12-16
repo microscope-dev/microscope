@@ -738,13 +738,10 @@ fn place_lines_file(
             .map(|lines| {
                 lines
                     .iter()
-                    .map(|line| {
-                        let line = line.input();
-                        CodeLine {
-                            function: line.function.to_owned(),
-                            file: line.file.map(str::to_owned),
-                            line: line.line,
-                        }
+                    .map(|line| CodeLine {
+                        function: line.function().to_owned(),
+                        file: line.file().map(str::to_owned),
+                        line: line.line(),
                     })
                     .collect()
             })
@@ -824,14 +821,13 @@ mod tests {
                 lines
                     .iter()
                     .map(|l| {
-                        let i = l.input();
                         (
-                            i.function.to_owned(),
-                            i.file.map(str::to_owned),
-                            i.line,
-                            i.column,
-                            i.declared.map(|(f, n)| (f.to_owned(), n)),
-                            i.role,
+                            l.function().to_owned(),
+                            l.file().map(str::to_owned),
+                            l.line(),
+                            l.column(),
+                            l.declared().map(|(f, n)| (f.to_owned(), n)),
+                            crate::capture::records::role_number(l.role()),
                         )
                     })
                     .collect()

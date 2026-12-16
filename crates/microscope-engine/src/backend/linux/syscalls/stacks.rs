@@ -11,7 +11,7 @@ use crate::capture::records::{FrameKind, NONE, Truncation};
 use crate::debug_info::{DebugFileSearch, DebugInfo};
 use crate::model::Pid;
 use crate::profiler::{
-    InterpretedWait, LiveStop, OwnedLine, Sampled, hex, read_record, symbolize_lines,
+    InterpretedWait, LiveStop, Sampled, hex, line_input, read_record, symbolize_lines,
 };
 use crate::runtime_model::{
     self, InterpretedStacks, InterpretedThread, RuntimeImage, RuntimeModel,
@@ -1011,7 +1011,7 @@ impl Stacks {
                 && let Some(info) = mapped.image.lines(&self.search)
             {
                 let lines = symbolize_lines(&info.image, ImageAddress::new(image_address));
-                let inputs: Vec<LineInput<'_>> = lines.iter().map(OwnedLine::input).collect();
+                let inputs: Vec<LineInput<'_>> = lines.iter().map(line_input).collect();
                 builder.symbolize(frame, module, &inputs);
             }
 

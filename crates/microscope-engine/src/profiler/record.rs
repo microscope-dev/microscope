@@ -3887,8 +3887,7 @@ impl Processor {
                         if lines.is_empty() {
                             continue;
                         }
-                        let inputs: Vec<LineInput<'_>> =
-                            lines.iter().map(OwnedLine::input).collect();
+                        let inputs: Vec<LineInput<'_>> = lines.iter().map(line_input).collect();
                         self.builder.symbolize(frame_id, image.module, &inputs);
                     }
                 }
@@ -4037,7 +4036,7 @@ impl Processor {
             };
 
             let lines = symbolize(&info.image, ImageAddress::new(address));
-            let inputs: Vec<LineInput<'_>> = lines.iter().map(OwnedLine::input).collect();
+            let inputs: Vec<LineInput<'_>> = lines.iter().map(line_input).collect();
             self.builder.symbolize(frame, module, &inputs);
         }
     }
@@ -4078,6 +4077,17 @@ fn began_by(pid: u32, time: i64) -> bool {
 }
 
 pub use microscope_debuginfo::symbolize_line::{OwnedLine, symbolize_lines as symbolize};
+
+pub fn line_input(line: &OwnedLine) -> LineInput<'_> {
+    LineInput {
+        function: line.function(),
+        file: line.file(),
+        line: line.line(),
+        column: line.column(),
+        declared: line.declared(),
+        role: crate::capture::records::role_number(line.role()),
+    }
+}
 #[cfg(test)]
 use microscope_debuginfo::symbolize_line::{is_anonymous_callable, qualify_anonymous_callable};
 

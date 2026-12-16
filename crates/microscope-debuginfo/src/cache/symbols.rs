@@ -17,7 +17,7 @@ use foldhash::HashMap;
 use super::{ImageCache, Key, TEMPORARY, WRITES, WriteError, report};
 use crate::profiler::OwnedLine;
 use microscope_core::ImageAddress;
-use microscope_data::capture::records::role_of;
+use microscope_primitives::{role_number, role_of};
 
 pub(super) const SYMBOLS_SUFFIX: &str = ".symbols";
 
@@ -286,18 +286,17 @@ fn encode_symbols<'a>(data: &'a SymbolCacheData) -> Vec<u8> {
     for iv in data.intervals.iter().take(MAX_CACHED_INTERVALS) {
         let mut encoded_lines = Vec::with_capacity(iv.lines.len());
         for line in &iv.lines {
-            let input = line.input();
-            let func_idx = intern_str(input.function);
-            let file_idx = input.file.map_or(NO_STRING, &mut intern_str);
-            let (decl_file_idx, decl_line) = input
-                .declared
+            let func_idx = intern_str(line.function());
+            let file_idx = line.file().map_or(NO_STRING, &mut intern_str);
+            let (decl_file_idx, decl_line) = line
+                .declared()
                 .map_or((NO_STRING, 0), |(file, line)| (intern_str(file), line));
             encoded_lines.push((
                 func_idx,
-                input.role,
+                role_number(line.role()),
                 file_idx,
-                input.line,
-                input.column,
+                line.line(),
+                line.column(),
                 decl_file_idx,
                 decl_line,
             ));
