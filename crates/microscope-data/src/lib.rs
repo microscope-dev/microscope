@@ -2,6 +2,18 @@
 //! (`microscope-primitives`, `microscope-syscalls`, `microscope-capture`,
 //! `microscope-sanitize`, and `microscope-symbols`).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used
+    )
+)]
+
 pub mod image;
 
 pub use microscope_capture::{analysis, capture, object, view};

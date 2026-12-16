@@ -1,6 +1,18 @@
 //! Capture records, `USCOPEOB` columnar containers, profile analysis, and
 //! capture query views (`wasm32`-clean).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used
+    )
+)]
+
 pub mod analysis;
 pub mod capture;
 pub mod object;

@@ -202,6 +202,43 @@ impl Stopped {
     }
 }
 
+fn array_text(
+    var_info: &DwarfVariableInfo,
+    element: TypeId,
+    count: u64,
+    storage: &ValueStorage,
+    reader: &mut TextReader<'_>,
+) -> Option<TextSummary> {
+    let width = character_width(var_info, element)?;
+    let count = usize::try_from(count).ok()?;
+    let shown = count.min(TextSummary::MAX_BYTES);
+    let mut bytes = match reader.storage_bytes(storage, 0, shown.checked_mul(width)?)? {
+        Ok(bytes) => bytes,
+        Err(stopped) => return Some(stopped.summary(None)),
+    };
+
+    let terminated = bytes
+        .chunks_exact(width)
+        .position(|unit| unit.iter().all(|byte| *byte == 0));
+    let end = terminated.map_or(bytes.len(), |units| units * width);
+
+    let extent = terminated.map(|units| ((units + 1) * width) as u64);
+    bytes.truncate(end);
+    Some(TextSummary {
+        extent,
+        ..text(
+            bytes,
+            width,
+            var_info.target.byte_order,
+            if terminated.is_none() && count > TextSummary::MAX_BYTES {
+                TextCompletion::Truncated { length: None }
+            } else {
+                TextCompletion::Complete
+            },
+        )
+    })
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "a value's type, shape, place, and the frame reading it"
@@ -247,36 +284,13 @@ pub(super) fn text_summary(
                 ..
             },
             _,
-        ) if dimensions.len() == 1 && character_width(var_info, *element).is_some() => {
-            let width = character_width(var_info, *element)?;
-            let count = usize::try_from(dimensions.first()?.count).ok()?;
-            let shown = count.min(TextSummary::MAX_BYTES);
-            let mut bytes = match reader.storage_bytes(storage, 0, shown.checked_mul(width)?)? {
-                Ok(bytes) => bytes,
-                Err(stopped) => return Some(stopped.summary(None)),
-            };
-
-            let terminated = bytes
-                .chunks_exact(width)
-                .position(|unit| unit.iter().all(|byte| *byte == 0));
-            let end = terminated.map_or(bytes.len(), |units| units * width);
-
-            let extent = terminated.map(|units| ((units + 1) * width) as u64);
-            bytes.truncate(end);
-            Some(TextSummary {
-                extent,
-                ..text(
-                    bytes,
-                    width,
-                    var_info.target.byte_order,
-                    if terminated.is_none() && count > TextSummary::MAX_BYTES {
-                        TextCompletion::Truncated { length: None }
-                    } else {
-                        TextCompletion::Complete
-                    },
-                )
-            })
-        }
+        ) if dimensions.len() == 1 && character_width(var_info, *element).is_some() => array_text(
+            var_info,
+            *element,
+            dimensions.first()?.count,
+            storage,
+            &mut reader,
+        ),
         (ValueShape::Slice { text: true, .. }, VariableValue::Slice { length, .. }) => {
             counted_slice_text(var_info, &mut reader, storage, *length, shape)
         }

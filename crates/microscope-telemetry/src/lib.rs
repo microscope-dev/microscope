@@ -1,6 +1,18 @@
 //! Unified telemetry collection pipeline shared between `microscope agent`
 //! and `microscope run` (local mode).
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used
+    )
+)]
+
 pub mod counters;
 pub mod host_metrics;
 pub mod journald;

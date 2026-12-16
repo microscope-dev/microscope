@@ -2,6 +2,18 @@
 //! arguments, and cryptographic/clock utilities shared by `microscope-cli`,
 //! `microscope-telemetry`, and `microscope-agent`.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used
+    )
+)]
+
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
