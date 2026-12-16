@@ -15,15 +15,10 @@ self-probes = ["microscope-probes/enabled"]
 test-strategies = ["dep:proptest"]
 
 [dependencies]
-cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
-flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 foldhash = "0.2"
-gimli = "0.34"
 memchr = "2.8"
 microscope-probes = { path = "../../sdk/rust-probes" }
-object = { version = "0.39", default-features = false, features = ["read", "std"] }
 regex = "1.13"
-rustc-demangle = "0.1"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 thiserror = "2.0"
@@ -33,12 +28,16 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 # The browser build (crates/microscope-wasm) reads captures only, so it leaves out the OS-bound
 # modules and swaps C zstd for a pure-Rust decoder. Native builds keep C zstd for speed.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aws-lc-rs = "1.19"
+cpp_demangle = { git = "https://github.com/microscope-dev/cpp_demangle", rev = "3f6f357479cd8b7ffea785d8dace50e2bf974b5b" }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+gimli = "0.34"
 nix = { version = "0.31", features = ["fs", "mman", "resource", "time", "user"] }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 prost = "0.14"
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"], optional = true }
 rayon = "1.11"
-aws-lc-rs = "1.19"
+rustc-demangle = "0.1"
 zerocopy = { version = "0.8", features = ["alloc", "derive", "simd"] }
 zstd = "0.14"
 
