@@ -745,7 +745,7 @@ pub trait NameIndex {
                 candidates.extend(self.by_base_under(key, &pattern.path));
             }
 
-            crate::count!("type_name_candidates", candidates.len());
+            microscope_primitives::count!("type_name_candidates", candidates.len());
             for id in candidates {
                 let Some(reference) = self.reference(id) else {
                     continue;

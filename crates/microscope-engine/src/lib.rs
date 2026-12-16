@@ -26,9 +26,10 @@ macro_rules! record {
 #[doc(hidden)]
 pub use microscope_core::flight_recorder;
 pub use microscope_core::{
-    count, credentials, demangle, error, inspection, pool, record, rust_names, source_map, span,
-    step_skip, suggest, timings, type_identity,
+    demangle, error, inspection, record, rust_names, source_map, suggest, type_identity,
 };
+pub use microscope_infra::{count, credentials, pool, span, timings};
+pub mod step_skip;
 pub use microscope_debuginfo::{
     CodeInstance, Function, Symbol, cache, debug_info, disassembly, image, model, unwind,
 };
@@ -81,7 +82,7 @@ pub use microscope_data::{object, sanitize, symbols, syscalls, view as capture_v
 
 pub use backend::syscall_engines;
 #[cfg(test)]
-pub(crate) use microscope_data::test_strategies;
+pub(crate) use microscope_primitives::test_strategies;
 
 #[doc(hidden)]
 pub mod unsafe_parts {

@@ -1,6 +1,6 @@
 use std::alloc::System;
 
-use microscope_core::timings::alloc::{
+use microscope_infra::timings::alloc::{
     Allocated, Counting, SLOTS, installed, start_totals, stop_totals, thread_allocated,
     thread_counts, totals,
 };

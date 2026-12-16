@@ -9,6 +9,7 @@ members = [
     "crates/microscope-debuginfo",
     "crates/microscope-engine",
     "crates/microscope-eval",
+    "crates/microscope-infra",
     "crates/microscope-primitives",
     "crates/microscope-runtimes",
     "crates/microscope-sql",
@@ -24,6 +25,7 @@ default-members = [
     "crates/microscope-debuginfo",
     "crates/microscope-engine",
     "crates/microscope-eval",
+    "crates/microscope-infra",
     "crates/microscope-primitives",
     "crates/microscope-runtimes",
     "crates/microscope-sql",
@@ -144,6 +146,10 @@ opt-level = 0
 debug = 0
 
 [profile.test.package.microscope-core]
+opt-level = 0
+debug = 0
+
+[profile.test.package.microscope-infra]
 opt-level = 0
 debug = 0
 

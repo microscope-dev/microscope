@@ -53,23 +53,23 @@ pub use microscope_core::{
     ResumePoints, RuntimeDimension, RuntimeId, ScalarValue, SectionId, SectionInfo,
     SectionLocation, ShapeUnresolvedReason, SliceWords, SourceContext, SourceFile, SourceFileId,
     SourceLanguage, SourceLine, SourceLocation, SourcePathMap, Span, StackFrame, StackFrameId,
-    StackSegment, StateMember, StatementFlags, StatementRow, StepKind, StepSkips, StopId,
-    SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind,
-    SymbolLocation, SymbolTableSources, TargetDescription, TaskCursor, TaskId, TaskLocation,
-    TaskPage, TaskSnapshot, TaskState, TextCompletion, TextSummary, ThreadActivity, ThreadId,
-    ThreadLabel, TrapAddress, TypeArgument, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeModifier,
-    TypeNode, TypeReference, Unfollowed, UnsupportedVariableFeature, UnwindTermination,
+    StackSegment, StateMember, StatementFlags, StatementRow, StepKind, StopId, SymbolBinding,
+    SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind, SymbolLocation,
+    SymbolTableSources, TargetDescription, TaskCursor, TaskId, TaskLocation, TaskPage,
+    TaskSnapshot, TaskState, TextCompletion, TextSummary, ThreadActivity, ThreadId, ThreadLabel,
+    TrapAddress, TypeArgument, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeModifier, TypeNode,
+    TypeReference, Unfollowed, UnsupportedVariableFeature, UnwindTermination,
     ValueAccessUnavailableReason, ValueBitRange, ValueChild, ValueChildPage,
     ValueChildRelationship, ValueChildren, ValueChildrenReference, Variable, VariableInvalidReason,
     VariableKind, VariableMalformedKind, VariableMalformedReason, VariableQuery, VariableSnapshot,
     VariableState, VariableUnavailableReason, VariableValue, VariableValueSource, Variant,
     VariantDiscriminant, VariantSelection, VariantSelector, VariantStorageKind, ViewName,
-    ViewProblem, VirtualAddress, Visualizer, VisualizerReference, WatchAccess, count, credentials,
-    demangle, error, inspection, pool, record, rust_names, source_map, span, step_skip, suggest,
-    timings, type_identity,
+    ViewProblem, VirtualAddress, Visualizer, VisualizerReference, WatchAccess, demangle, error,
+    inspection, record, rust_names, source_map, suggest, type_identity,
 };
 pub use microscope_data::{capture, object, sanitize, symbols, syscalls, view as capture_view};
 pub use microscope_eval::{ViewFileError, condition, eval, view, view_files};
+pub use microscope_infra::{count, credentials, pool, span, timings};
 
 pub mod cache;
 pub mod debug_info;
@@ -102,7 +102,7 @@ pub(crate) mod tools {
 #[cfg(test)]
 mod test_memory;
 #[cfg(test)]
-pub(crate) use microscope_data::test_strategies;
+pub(crate) use microscope_primitives::test_strategies;
 
 pub use disassembly::static_elf::{
     StaticDisassemblyTarget, disassemble_image, disassemble_inlined_symbol, static_module_snapshot,

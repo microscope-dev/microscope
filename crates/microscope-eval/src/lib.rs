@@ -19,8 +19,9 @@ pub mod eval;
 pub mod view;
 pub mod view_files;
 
+pub(crate) use microscope_primitives::span;
 #[cfg(test)]
-pub(crate) use microscope_data::test_strategies;
+pub(crate) use microscope_primitives::test_strategies;
 
 pub use condition::{Condition, LogMessage, LogSegment};
 pub use eval::Evaluation;
@@ -62,8 +63,8 @@ pub use microscope_core::{
     VariableKind, VariableMalformedKind, VariableMalformedReason, VariableSnapshot, VariableState,
     VariableUnavailableReason, VariableValue, VariableValueSource, Variant, VariantDiscriminant,
     VariantSelection, VariantSelector, VariantStorageKind, ViewName, ViewProblem, VirtualAddress,
-    Visualizer, VisualizerReference, WatchAccess, count, demangle, inspection, model, rust_names,
-    span, timings, type_identity,
+    Visualizer, VisualizerReference, WatchAccess, demangle, inspection, model, rust_names,
+    type_identity,
 };
 pub use view::summary::{
     Characters, characters as characters_of, float as float_text, function as function_text,

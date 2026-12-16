@@ -70,7 +70,7 @@ address_type!(
     "An address in the virtual address space of a running process."
 );
 
-pub use microscope_data::model::{
+pub use microscope_primitives::model::{
     Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, Tid,
 };
 

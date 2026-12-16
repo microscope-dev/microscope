@@ -116,14 +116,12 @@ pub fn save_to(path: &Path, creds: &Credentials) -> anyhow::Result<()> {
 }
 
 fn create_exclusive_temp(dir: &Path, prefix: &str) -> std::io::Result<(PathBuf, fs::File)> {
-    use aws_lc_rs::rand::{SecureRandom as _, SystemRandom};
     use std::fmt::Write as _;
 
-    let rng = SystemRandom::new();
     let mut last_err = None;
     for _ in 0..8 {
         let mut raw = [0_u8; 12];
-        let _ = rng.fill(&mut raw);
+        let _ = getrandom::fill(&mut raw);
         let mut hex = String::with_capacity(24);
         for b in raw {
             let _ = write!(hex, "{b:02x}");

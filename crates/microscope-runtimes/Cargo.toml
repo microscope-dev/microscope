@@ -17,13 +17,14 @@ workspace = true
 microscope-core = { path = "../microscope-core" }
 microscope-debuginfo = { path = "../microscope-debuginfo" }
 microscope-eval = { path = "../microscope-eval" }
+microscope-primitives = { path = "../microscope-primitives" }
 serde_json = "1.0"
 thiserror = "2.0"
 twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
 zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 
 [dev-dependencies]
-microscope-data = { path = "../microscope-data", features = ["test-strategies"] }
+microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]

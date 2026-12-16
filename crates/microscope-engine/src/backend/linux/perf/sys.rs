@@ -4,7 +4,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 
 use nix::libc;
 
-pub use microscope_core::ring::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
+pub use microscope_infra::ring::{DATA_HEAD, DATA_TAIL, HEAP_DATA, RingMemory};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]

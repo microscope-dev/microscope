@@ -152,9 +152,10 @@ impl Recording {
             return Err(AlreadyRecording);
         }
 
-        microscope_data::spans::time_with(microscope_data::spans::Timer {
+        microscope_primitives::spans::time_with(microscope_primitives::spans::Timer {
             open: |name| enabled() && open_span(name, None, None),
             close: close_span,
+            count: |name, value| count(name, value),
         });
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
         MULTIPLEXED.store(false, Ordering::Relaxed);
@@ -183,7 +184,7 @@ impl Recording {
         })
     }
 
-    pub fn finish(self) -> crate::Result<Report> {
+    pub fn finish(self) -> microscope_core::Result<Report> {
         ENABLED.store(false, Ordering::Release);
         let wall_ns = elapsed_ns(self.started);
         let cpu_ns = process_cpu_ns().saturating_sub(self.cpu);
@@ -196,7 +197,9 @@ impl Recording {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .filter(|collected| collected.generation == self.generation)
-            .ok_or_else(|| crate::Error::internal("the recording's collection is another's"))?;
+            .ok_or_else(|| {
+                microscope_core::Error::internal("the recording's collection is another's")
+            })?;
         let unavailable = INSTRUCTIONS_UNAVAILABLE
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

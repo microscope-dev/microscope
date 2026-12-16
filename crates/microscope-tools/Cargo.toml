@@ -17,6 +17,7 @@ microscope-core = { path = "../microscope-core" }
 microscope-data = { path = "../microscope-data" }
 microscope-debuginfo = { path = "../microscope-debuginfo" }
 microscope-engine = { path = "../microscope-engine" }
+microscope-infra = { path = "../microscope-infra" }
 rayon = "1.11"
 serde = { version = "1.0", features = ["derive", "rc"] }
 zstd = "0.14"

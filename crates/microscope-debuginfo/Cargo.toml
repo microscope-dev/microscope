@@ -8,7 +8,7 @@ repository = "https://github.com/microscope-dev/microscope"
 publish = false
 
 [features]
-self-probes = ["microscope-core/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
+self-probes = ["microscope-core/self-probes", "microscope-infra/self-probes", "microscope-probes/enabled", "microscope-data/self-probes"]
 
 [lints]
 workspace = true
@@ -21,6 +21,8 @@ memchr = "2.8"
 microscope-core = { path = "../microscope-core" }
 microscope-data = { path = "../microscope-data" }
 microscope-eval = { path = "../microscope-eval" }
+microscope-infra = { path = "../microscope-infra" }
+microscope-primitives = { path = "../microscope-primitives" }
 microscope-probes = { path = "../../sdk/rust-probes" }
 rayon = "1.11"
 regex = "1.13"
@@ -43,7 +45,7 @@ rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-microscope-data = { path = "../microscope-data", features = ["test-strategies"] }
+microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
 mimalloc = { version = "0.1", default-features = false }
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

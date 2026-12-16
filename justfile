@@ -384,7 +384,7 @@ miri *ARGS: miri-prepare && (miri-seeds miri_seeds ARGS)
     export CARGO_TARGET_DIR="$PWD/target/miri/workspace"
     export MIRI_SYSROOT="$PWD/target/miri/sysroot"
     cargo miri setup >/dev/null
-    MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test --quiet -p microscope-core --test miri --test miri_global_allocator -- --skip concurrent "$@"
+    MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test --quiet -p microscope-infra --test miri --test miri_global_allocator -- --skip concurrent "$@"
     export CARGO_TARGET_DIR="$PWD/target/miri/sdk-probes"
     MIRIFLAGS="-Zmiri-strict-provenance" cargo miri test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c --lib -- --skip concurrent "$@"
 
@@ -398,7 +398,7 @@ miri-seeds SEEDS *ARGS: miri-prepare
     filters=()
     for filter in "${@:2}"; do [[ -n "$filter" ]] && filters+=("$filter"); done
     seeds() { grep -v '^Trying seed: ' || true; }
-    cargo miri test --quiet -p microscope-core --test miri --test miri_global_allocator -- concurrent "${filters[@]}" 2>&1 >/dev/null | seeds
+    cargo miri test --quiet -p microscope-infra --test miri --test miri_global_allocator -- concurrent "${filters[@]}" 2>&1 >/dev/null | seeds
     export CARGO_TARGET_DIR="$PWD/target/miri/sdk-probes"
     cargo miri test --quiet --manifest-path sdk/rust-probes/Cargo.toml --features c --lib -- concurrent "${filters[@]}" 2>&1 >/dev/null | seeds
 

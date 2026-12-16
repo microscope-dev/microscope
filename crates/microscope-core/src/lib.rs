@@ -1,4 +1,4 @@
-//! Core data model, errors, demangling, type identity, timings, and shared utilities.
+//! Core data model, errors, demangling, type identity, and shared utilities.
 
 #![cfg_attr(
     not(test),
@@ -13,9 +13,6 @@
     )
 )]
 
-#[doc(hidden)]
-pub use microscope_probes;
-
 #[macro_export]
 #[doc(hidden)]
 macro_rules! record {
@@ -25,7 +22,6 @@ macro_rules! record {
     }};
 }
 
-pub mod credentials;
 pub mod demangle;
 pub mod error;
 #[cfg(debug_assertions)]
@@ -33,19 +29,14 @@ pub mod error;
 pub mod flight_recorder;
 pub mod inspection;
 pub mod model;
-pub mod pool;
-#[doc(hidden)]
-pub mod ring;
 pub mod rust_names;
 pub mod shared;
 pub mod source_map;
-pub mod step_skip;
 pub mod suggest;
-pub mod timings;
 pub mod type_identity;
 
 #[cfg(test)]
-pub(crate) use microscope_data::test_strategies;
+pub(crate) use microscope_primitives::test_strategies;
 
 pub use error::{Error, Result};
 pub use inspection::MAX_INSPECTION_LIMITS;
@@ -92,4 +83,3 @@ pub use shared::{
     c_type_key_of_name, interpreted_identity,
 };
 pub use source_map::SourcePathMap;
-pub use step_skip::StepSkips;

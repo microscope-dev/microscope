@@ -2251,17 +2251,11 @@ name = "microscope-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "aws-lc-rs",
  "cpp_demangle",
  "foldhash 0.2.0",
- "microscope-data",
- "microscope-probes",
- "mimalloc",
- "nix 0.31.3",
- "perf-event",
+ "microscope-primitives",
  "proptest",
  "rayon",
- "regex",
  "rustc-demangle",
  "serde",
  "serde_json",
@@ -2313,6 +2307,8 @@ dependencies = [
  "microscope-core",
  "microscope-data",
  "microscope-eval",
+ "microscope-infra",
+ "microscope-primitives",
  "microscope-probes",
  "mimalloc",
  "nix 0.31.3",
@@ -2346,6 +2342,8 @@ dependencies = [
  "microscope-data",
  "microscope-debuginfo",
  "microscope-eval",
+ "microscope-infra",
+ "microscope-primitives",
  "microscope-probes",
  "microscope-runtimes",
  "nix 0.31.3",
@@ -2368,10 +2366,28 @@ name = "microscope-eval"
 version = "0.1.0"
 dependencies = [
  "microscope-core",
- "microscope-data",
+ "microscope-primitives",
  "proptest",
  "rustc_apfloat",
  "wasmi",
+]
+
+[[package]]
+name = "microscope-infra"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "getrandom 0.3.4",
+ "microscope-core",
+ "microscope-primitives",
+ "microscope-probes",
+ "mimalloc",
+ "nix 0.31.3",
+ "perf-event",
+ "rayon",
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -2394,9 +2410,9 @@ name = "microscope-runtimes"
 version = "0.1.0"
 dependencies = [
  "microscope-core",
- "microscope-data",
  "microscope-debuginfo",
  "microscope-eval",
+ "microscope-primitives",
  "object",
  "proptest",
  "serde_json",
@@ -2425,6 +2441,7 @@ dependencies = [
  "microscope-data",
  "microscope-debuginfo",
  "microscope-engine",
+ "microscope-infra",
  "nix 0.31.3",
  "object",
  "proptest",

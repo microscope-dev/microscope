@@ -3,12 +3,20 @@ use std::sync::OnceLock;
 pub struct Timer {
     pub open: fn(&'static str) -> bool,
     pub close: fn(),
+    pub count: fn(&'static str, u64),
 }
 
 static TIMER: OnceLock<Timer> = OnceLock::new();
 
 pub fn time_with(timer: Timer) {
     let _ = TIMER.set(timer);
+}
+
+#[inline]
+pub fn count(name: &'static str, value: u64) {
+    if let Some(timer) = TIMER.get() {
+        (timer.count)(name, value);
+    }
 }
 
 #[cfg(feature = "self-probes")]
@@ -48,5 +56,13 @@ impl Drop for Span {
 macro_rules! span {
     ($name:literal) => {
         $crate::spans::span($name, $crate::microscope_probes::zone!($name))
+    };
+}
+
+#[macro_export]
+#[doc(hidden)]
+macro_rules! count {
+    ($name:literal, $value:expr) => {
+        $crate::spans::count($name, ($value) as u64)
     };
 }
