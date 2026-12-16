@@ -559,12 +559,21 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn script_frames(&self, pid: Pid) -> Result<Vec<ScriptFrame>> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let presentation = self.presentation_for_thread(pid, None)?;
+        let presentation =
+            crate::inspect::frames::presentation_for_thread(&self.target_view(), pid, None)?;
         let root = super::super::frames::StackRoot::of_thread(pid);
-        let stack = self.physical_stack(inferior, &root, crate::unwind::DEFAULT_MAX_FRAMES)?;
-        let modules = self.unwind_modules(inferior);
-        let expanded = self.expand_backtrace(
-            inferior,
+        let stack = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &root,
+            crate::unwind::DEFAULT_MAX_FRAMES,
+        )?;
+        let modules = self
+            .target_view()
+            .unwind_modules(&self.process_view(inferior));
+        let expanded = crate::inspect::frames::expand_backtrace(
+            &self.target_view(),
+            &self.process_view(inferior),
             &root,
             &stack,
             crate::unwind::DEFAULT_MAX_FRAMES,
@@ -585,8 +594,15 @@ impl<P: LinuxTraceOps> Controller<P> {
             else {
                 continue;
             };
-            let resolved =
-                self.resolved_in(inferior, &root, &stack, &modules, &expanded, frame.id)?;
+            let resolved = crate::inspect::frames::resolved_in(
+                &self.target_view(),
+                &self.process_view(inferior),
+                &root,
+                &stack,
+                &modules,
+                &expanded,
+                frame.id,
+            )?;
             frames.push(ScriptFrame {
                 path: Arc::clone(&place.path),
                 line: u64::from(place.line),

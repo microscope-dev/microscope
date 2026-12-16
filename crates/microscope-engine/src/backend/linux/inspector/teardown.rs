@@ -94,7 +94,8 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior() else {
             return;
         };
-        let runtimes = self.runtimes(inferior);
+        let runtimes =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
         for bound in runtimes {
             let Some(inferior) = self.session.inferior() else {
                 return;
@@ -113,10 +114,13 @@ impl<P: LinuxTraceOps> Controller<P> {
             if !created && launched {
                 continue;
             }
-            let identity =
-                self.with_runtime_stop(inferior, &bound, inferior.memory_thread(), |stop| {
-                    bound.model.inspector_agent(stop)
-                });
+            let identity = crate::inspect::runtimes::with_runtime_stop(
+                &self.target_view(),
+                &self.process_view(inferior),
+                &bound,
+                inferior.memory_thread(),
+                |stop| bound.model.inspector_agent(stop),
+            );
             let Ok(Some((agent, id))) = identity else {
                 continue;
             };
@@ -169,11 +173,13 @@ impl<P: LinuxTraceOps> Controller<P> {
                 ));
             }
         };
-        let bound = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or_else(|| Error::RuntimeAgent("the created inspector's image is gone".into()))?;
+        let bound =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or_else(|| {
+                    Error::RuntimeAgent("the created inspector's image is gone".into())
+                })?;
         let inspector = inferior
             .inspectors
             .records
@@ -206,11 +212,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         } else {
             (None, None)
         };
-        let identity = self
-            .with_runtime_stop(inferior, &bound, inferior.memory_thread(), |stop| {
-                bound.model.inspector_agent(stop)
-            })
-            .map_err(Error::RuntimeAgent)?;
+        let identity = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &bound,
+            inferior.memory_thread(),
+            |stop| bound.model.inspector_agent(stop),
+        )
+        .map_err(Error::RuntimeAgent)?;
         let (agent, id) = identity.ok_or_else(|| {
             Error::RuntimeAgent("the inspector server is gone before detach".into())
         })?;
@@ -344,20 +353,27 @@ impl<P: LinuxTraceOps> Controller<P> {
         let registers = self.ptrace.registers(pid)?;
         let phase = match &cleanup.phase {
             Phase::Waiting if Some(address) == cleanup.dispatch => {
-                let bound = self
-                    .runtimes(inferior)
-                    .into_iter()
-                    .find(|bound| bound.id == cleanup.runtime)
-                    .ok_or(Error::NotRunning)?;
-                let matches = self
-                    .with_runtime_stop(inferior, &bound, pid, |stop| {
+                let bound = crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .into_iter()
+                .find(|bound| bound.id == cleanup.runtime)
+                .ok_or(Error::NotRunning)?;
+                let matches = crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    pid,
+                    |stop| {
                         bound.model.inspector_message_matches(
                             stop,
                             VirtualAddress::new(registers.arguments()[1]),
                             &cleanup.message,
                         )
-                    })
-                    .map_err(Error::RuntimeAgent)?;
+                    },
+                )
+                .map_err(Error::RuntimeAgent)?;
                 if !matches {
                     return Ok(false);
                 }
@@ -464,16 +480,19 @@ impl<P: LinuxTraceOps> Controller<P> {
                 "Node's inspector startup postings changed before native close".into(),
             ));
         }
-        let bound = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == cleanup.runtime)
-            .ok_or(Error::NotRunning)?;
-        let identity = self
-            .with_runtime_stop(inferior, &bound, pid, |stop| {
-                bound.model.inspector_agent(stop)
-            })
-            .map_err(Error::RuntimeAgent)?;
+        let bound =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == cleanup.runtime)
+                .ok_or(Error::NotRunning)?;
+        let identity = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &bound,
+            pid,
+            |stop| bound.model.inspector_agent(stop),
+        )
+        .map_err(Error::RuntimeAgent)?;
         if identity != cleanup.identity {
             return Err(Error::RuntimeAgent(
                 "the created inspector's identity changed at native close dispatch".into(),
@@ -537,14 +556,20 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
         let problem = match &cleanup.phase {
             Phase::Done => {
-                let bound = self
-                    .runtimes(inferior)
-                    .into_iter()
-                    .find(|bound| bound.id == cleanup.runtime)
-                    .ok_or(Error::NotRunning)?;
-                match self.with_runtime_stop(inferior, &bound, inferior.memory_thread(), |stop| {
-                    bound.model.inspector_agent(stop)
-                }) {
+                let bound = crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .into_iter()
+                .find(|bound| bound.id == cleanup.runtime)
+                .ok_or(Error::NotRunning)?;
+                match crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    inferior.memory_thread(),
+                    |stop| bound.model.inspector_agent(stop),
+                ) {
                     Ok(Some(identity))
                         if cleanup.stop.is_none()
                             && Some(&identity) == cleanup.identity.as_ref() =>

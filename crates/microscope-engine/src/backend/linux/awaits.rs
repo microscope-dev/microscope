@@ -256,13 +256,17 @@ impl<P: LinuxTraceOps> Controller<P> {
             return false;
         };
 
-        let Some(module) = self.module_of(future.ty) else {
+        let Some(module) = self.target_view().module_of(future.ty) else {
             return false;
         };
 
-        let chain = self.with_module_stop(inferior, &module.loaded, pid, |stop| {
-            futures::walk(module.image.as_ref(), stop, future.object, future.ty)
-        });
+        let chain = crate::inspect::runtimes::with_module_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &module.loaded,
+            pid,
+            |stop| futures::walk(module.image.as_ref(), stop, future.object, future.ty),
+        );
         chain
             .frames
             .iter()
@@ -297,12 +301,21 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let root = self.stack_root(stop_id, ExecutionContext::Task(task))?;
+        let root = crate::inspect::runtimes::stack_root(
+            &self.target_view(),
+            stop_id,
+            ExecutionContext::Task(task),
+        )?;
         let super::frames::RootOrigin::Suspended { reader, .. } = root.origin else {
             return Err(parked());
         };
 
-        let stack = self.async_stack(inferior, &root)?.ok_or_else(parked)?;
+        let stack = crate::inspect::async_frames::async_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &root,
+        )?
+        .ok_or_else(parked)?;
         let level = frame.get() as usize;
         let (selected, selected_future) = stack
             .futures
@@ -518,7 +531,13 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior()?;
         let module = self.modules.get(&inferior.loaded_module.id)?;
         let root = StackRoot::of_thread(pid);
-        let stack = self.physical_stack(inferior, &root, 1).ok()?;
+        let stack = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &root,
+            1,
+        )
+        .ok()?;
         let innermost = stack.frames.first()?;
         let address = inferior
             .loaded_module
@@ -533,7 +552,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             .and_then(|instance| self.main.image.function(instance.function()))?
             .coroutine()?;
         let code = Some((inferior.loaded_module.id, address));
-        let modules = self.unwind_modules(inferior);
+        let modules = self
+            .target_view()
+            .unwind_modules(&self.process_view(inferior));
         let resolved = ResolvedFrame {
             id: crate::StackFrameId::new(0),
             presented: PresentedFrame::Physical,
@@ -541,9 +562,20 @@ impl<P: LinuxTraceOps> Controller<P> {
             code,
             scope: FrameScope::Function,
             registers: stack.registers(0)?,
-            cfa: self.frame_cfa(pid, &modules, code, &innermost.registers),
+            cfa: crate::inspect::frames::frame_cfa(
+                &self.target_view(),
+                pid,
+                &modules,
+                code,
+                &innermost.registers,
+            ),
             activation: 0,
-            below_stack_pointer: self.below_stack_pointer(inferior, &root, innermost),
+            below_stack_pointer: crate::inspect::frames::below_stack_pointer(
+                &self.target_view(),
+                &self.process_view(inferior),
+                &root,
+                innermost,
+            ),
         };
 
         let coroutine_type = TypeReference {
@@ -551,7 +583,13 @@ impl<P: LinuxTraceOps> Controller<P> {
             id: coroutine,
         };
         let selected = (instance != physical).then_some(instance);
-        let mut runtime = self.frame_runtime(inferior, &root, &resolved, module);
+        let mut runtime = crate::inspect::inspection::frame_runtime(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &root,
+            &resolved,
+            module,
+        );
         let mut budget =
             crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
         let Ok(key) = module
@@ -561,7 +599,14 @@ impl<P: LinuxTraceOps> Controller<P> {
             return module
                 .variables
                 .captured_future(address, selected, &mut runtime, &mut budget)
-                .or_else(|| self.polled_future(pid, coroutine_type, None))
+                .or_else(|| {
+                    crate::inspect::async_frames::polled_future(
+                        &self.target_view(),
+                        pid,
+                        coroutine_type,
+                        None,
+                    )
+                })
                 .map(|object| RunningFuture {
                     object,
                     ty: coroutine_type,
@@ -587,11 +632,15 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn future_state(&self, pid: Pid, future: RunningFuture) -> Option<(u64, CoroutineStateKind)> {
         let inferior = self.session.inferior()?;
-        let module = self.module_of(future.ty)?;
+        let module = self.target_view().module_of(future.ty)?;
 
-        let chain = self.with_module_stop(inferior, &module.loaded, pid, |stop| {
-            futures::walk(module.image.as_ref(), stop, future.object, future.ty)
-        });
+        let chain = crate::inspect::runtimes::with_module_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &module.loaded,
+            pid,
+            |stop| futures::walk(module.image.as_ref(), stop, future.object, future.ty),
+        );
         match chain.frames.last()?.kind {
             AsyncFrameKind::Coroutine { state, kind, .. } => Some((state, kind)),
             AsyncFrameKind::Leaf => None,
@@ -603,7 +652,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return None;
         };
 
-        let module = self.module_of(future.ty)?;
+        let module = self.target_view().module_of(future.ty)?;
         let functions = module.image.coroutine_functions(future.ty.id);
         let address = super::async_frames::resume_address(&module.image, &functions, state)?;
         module.loaded.virtual_address(address).ok()
@@ -665,9 +714,13 @@ impl<P: LinuxTraceOps> Controller<P> {
                         record!(
                             "thread {pid} runs no task of the step that follows a future, \
                              {owner:?}: {:?}",
-                            self.session
-                                .inferior()
-                                .and_then(|inferior| self.thread_activity(inferior, pid))
+                            self.session.inferior().and_then(|inferior| {
+                                crate::inspect::runtimes::thread_activity(
+                                    &self.target_view(),
+                                    &self.process_view(inferior),
+                                    pid,
+                                )
+                            })
                         );
                         return None;
                     }
@@ -682,7 +735,11 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let future = awaiting.future;
         let registers = self.ptrace.registers(pid)?;
-        if !activation.has_returned(self.stack_position(pid, &registers)) {
+        if !activation.has_returned(crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            &registers,
+        )) {
             record!("the poll of the future at {} runs on", future.object);
             return Ok(None);
         }
@@ -758,15 +815,22 @@ impl<P: LinuxTraceOps> Controller<P> {
         task: crate::TaskId,
     ) -> Option<(crate::TaskId, TaskEntries)> {
         let inferior = self.session.inferior()?;
-        let runtime = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|runtime| runtime.id == task.runtime)?;
-        let entries = self.with_runtime_stop(inferior, &runtime, reader, |stop| {
-            runtime
-                .model
-                .task_entries(stop, Self::task_ref(inferior, task))
-        });
+        let runtime =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|runtime| runtime.id == task.runtime)?;
+        let entries = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &runtime,
+            reader,
+            |stop| {
+                runtime.model.task_entries(
+                    stop,
+                    crate::inspect::runtimes::task_ref(&self.process_view(inferior), task),
+                )
+            },
+        );
 
         #[cfg(debug_assertions)]
         if let Err(reason) = &entries {
@@ -778,9 +842,13 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn dispatch_return(&self, pid: Pid) -> Option<TaskReturn> {
         let inferior = self.session.inferior()?;
-        let stack = self
-            .physical_stack(inferior, &StackRoot::of_thread(pid), DEFAULT_MAX_FRAMES)
-            .ok()?;
+        let stack = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &StackRoot::of_thread(pid),
+            DEFAULT_MAX_FRAMES,
+        )
+        .ok()?;
         let level = (0..stack.frames.len()).find(|&level| {
             stack
                 .lookup_address(level)
@@ -886,20 +954,24 @@ impl<P: LinuxTraceOps> Controller<P> {
         ) -> std::result::Result<T, std::sync::Arc<str>>,
     ) -> std::result::Result<T, std::sync::Arc<str>> {
         let inferior = self.session.inferior().ok_or("the process has ended")?;
-        let runtime = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|runtime| runtime.id == task.runtime)
-            .ok_or("the task's runtime is no longer loaded")?;
-        self.with_runtime_stop(inferior, &runtime, pid, |stop| {
-            read(runtime.model.as_ref(), stop)
-        })
+        let runtime =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|runtime| runtime.id == task.runtime)
+                .ok_or("the task's runtime is no longer loaded")?;
+        crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &runtime,
+            pid,
+            |stop| read(runtime.model.as_ref(), stop),
+        )
     }
 
     fn drop_glue(&self, ty: TypeReference) -> (BTreeSet<VirtualAddress>, BTreeSet<VirtualAddress>) {
         let mut named = BTreeSet::new();
         let mut inlined = BTreeSet::new();
-        let Some(module) = self.module_of(ty) else {
+        let Some(module) = self.target_view().module_of(ty) else {
             return (named, inlined);
         };
 
@@ -957,8 +1029,12 @@ impl<P: LinuxTraceOps> Controller<P> {
             .active_step()
             .and_then(|start| start.awaiting.as_ref()?.task_entries.clone());
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let stack =
-            self.physical_stack(inferior, &StackRoot::of_thread(pid), DEFAULT_MAX_FRAMES)?;
+        let stack = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &StackRoot::of_thread(pid),
+            DEFAULT_MAX_FRAMES,
+        )?;
 
         let physical = |level: usize| {
             let location = self.image_location(stack.lookup_address(level)?)?;
@@ -1077,13 +1153,21 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(None);
         };
 
-        let modules = self.unwind_modules(inferior);
+        let modules = self
+            .target_view()
+            .unwind_modules(&self.process_view(inferior));
         let code = inferior
             .loaded_module
             .image_address(lookup)
             .ok()
             .map(|address| (inferior.loaded_module.id, address));
-        let Ok(cfa) = self.frame_cfa(pid, &modules, code, &frame.registers) else {
+        let Ok(cfa) = crate::inspect::frames::frame_cfa(
+            &self.target_view(),
+            pid,
+            &modules,
+            code,
+            &frame.registers,
+        ) else {
             return Ok(None);
         };
 
@@ -1097,8 +1181,14 @@ impl<P: LinuxTraceOps> Controller<P> {
             source: Some(source),
             code_instance: Some(instance),
             physical_instance: Some(instance),
-            activation: Some(self.stack_view(pid).activation(cfa)),
-            stack_pointer: Some(self.stack_position(pid, &registers)),
+            activation: Some(
+                crate::inspect::frames::stack_view(&self.target_view(), pid).activation(cfa),
+            ),
+            stack_pointer: Some(crate::inspect::frames::stack_position(
+                &self.target_view(),
+                pid,
+                &registers,
+            )),
             plan_addresses: plan,
             panic_guards: self.panic_entries(inferior),
             dropped: Some(dropped),
@@ -1132,9 +1222,12 @@ impl<P: LinuxTraceOps> Controller<P> {
             return false;
         };
 
-        let Ok(stack) =
-            self.physical_stack(inferior, &StackRoot::of_thread(pid), DEFAULT_MAX_FRAMES)
-        else {
+        let Ok(stack) = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &StackRoot::of_thread(pid),
+            DEFAULT_MAX_FRAMES,
+        ) else {
             return false;
         };
 
@@ -1234,7 +1327,9 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let presentation = match &awaiting.inlined {
-            None => self.presentation_for_thread(pid, None)?,
+            None => {
+                crate::inspect::frames::presentation_for_thread(&self.target_view(), pid, None)?
+            }
             Some(inlined) => match self.reentered(address, inlined, awaiting.source.as_ref()) {
                 Reentry::Body(presentation) if kind == StepKind::Out || !presentation.1 => {
                     presentation.0
@@ -1279,6 +1374,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         left.object == right.object
             && (left.ty == right.ty
                 || self
+                    .target_view()
                     .module_of(left.ty)
                     .is_some_and(|module| module.image.same_type(left.ty, right.ty)))
     }

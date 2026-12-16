@@ -47,7 +47,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
 
-        let runtimes = self.runtimes(inferior);
+        let runtimes =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
         self.signals.set_runtime_handled(
             runtimes
                 .iter()
@@ -147,7 +148,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         runtime: RuntimeId,
         name: &str,
     ) -> Vec<VirtualAddress> {
-        self.loaded_images(inferior)
+        crate::inspect::runtimes::loaded_images(&self.target_view(), &self.process_view(inferior))
             .filter_map(|(module, image)| {
                 if !Self::agent_companion_matches(inferior, runtime, image) {
                     return None;
@@ -263,7 +264,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         if !self.inspector_holds(debug_thread_id(pid)) {
             self.agent_hook(pid)?;
         }
-        let trace = self.backtrace(stop_id, &StackRoot::of_thread(pid)).ok()?;
+        let trace = crate::inspect::frames::backtrace(
+            &self.target_view(),
+            stop_id,
+            &StackRoot::of_thread(pid),
+        )
+        .ok()?;
 
         self.blamed_frame(inferior, &trace)
     }
@@ -314,20 +320,24 @@ impl<P: LinuxTraceOps> Controller<P> {
             .session
             .inferior()
             .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
-        let runtime = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or_else(|| Arc::<str>::from("the runtime is no longer loaded"))?;
+        let runtime =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or_else(|| Arc::<str>::from("the runtime is no longer loaded"))?;
         let registers = self
             .ptrace
             .registers(pid)
             .map_err(|error| Arc::<str>::from(error.to_string()))?;
         let registers = registers.register_file();
 
-        self.with_runtime_stop(inferior, &runtime, pid, |stop| {
-            read(runtime.model.as_ref(), stop, &registers)
-        })
+        crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &runtime,
+            pid,
+            |stop| read(runtime.model.as_ref(), stop, &registers),
+        )
     }
 
     pub(super) fn select_interpreted_frame(&mut self, pid: Pid, frame: crate::VirtualAddress) {
@@ -339,7 +349,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             return;
         };
         let (stop_id, context) = (stop.id, stop.selected);
-        let Ok(trace) = self.backtrace(stop_id, &StackRoot::of_thread(pid)) else {
+        let Ok(trace) = crate::inspect::frames::backtrace(
+            &self.target_view(),
+            stop_id,
+            &StackRoot::of_thread(pid),
+        ) else {
             return;
         };
 
@@ -371,7 +385,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let (stop_id, context) = (stop.id, stop.selected);
-        let Ok(trace) = self.backtrace(stop_id, &StackRoot::of_thread(pid)) else {
+        let Ok(trace) = crate::inspect::frames::backtrace(
+            &self.target_view(),
+            stop_id,
+            &StackRoot::of_thread(pid),
+        ) else {
             return;
         };
 
@@ -414,9 +432,12 @@ impl<P: InspectionOps> Controller<P> {
             .first()
             .and_then(|frame| inferior.runtime_hooks.get(&frame.instruction?))
             .and_then(|site| {
-                self.runtimes(inferior)
-                    .into_iter()
-                    .find(|runtime| runtime.id == site.runtime)
+                crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .into_iter()
+                .find(|runtime| runtime.id == site.runtime)
             });
         let own = |frame: &crate::StackFrame| {
             let (Some(runtime), Some(module), Some(source)) =

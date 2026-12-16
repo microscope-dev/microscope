@@ -317,7 +317,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         let runtimes = self
             .session
             .inferior()
-            .map(|inferior| self.runtimes(inferior))
+            .map(|inferior| {
+                crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+            })
             .unwrap_or_default();
         let mut problems = Vec::new();
 
@@ -368,8 +373,12 @@ impl<P: LinuxTraceOps> Controller<P> {
                 exceptions: crate::ExceptionStops::default(),
             };
 
-            let writes =
-                self.with_runtime_stop(inferior, bound, inferior.memory_thread(), |stop| {
+            let writes = crate::inspect::runtimes::with_runtime_stop(
+                &self.target_view(),
+                &self.process_view(inferior),
+                bound,
+                inferior.memory_thread(),
+                |stop| {
                     agent.command(
                         stop,
                         control,
@@ -377,7 +386,8 @@ impl<P: LinuxTraceOps> Controller<P> {
                         installation.next,
                         &arming,
                     )
-                })?;
+                },
+            )?;
             self.write_for_runtime(&writes)?;
         }
 
@@ -409,7 +419,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             ));
         }
 
-        for bound in self.runtimes(inferior) {
+        for bound in
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+        {
             if inferior
                 .agents
                 .get(&bound.id)
@@ -526,10 +538,13 @@ impl<P: LinuxTraceOps> Controller<P> {
             let control = self
                 .owned_agent_symbol(inferior, library, agent.control_symbol())
                 .ok_or("the owned agent control symbol is unavailable")?;
-            let writes =
-                self.with_runtime_stop(inferior, bound, inferior.memory_thread(), |stop| {
-                    agent.command(stop, control, installation.sequence, generation, arming)
-                })?;
+            let writes = crate::inspect::runtimes::with_runtime_stop(
+                &self.target_view(),
+                &self.process_view(inferior),
+                bound,
+                inferior.memory_thread(),
+                |stop| agent.command(stop, control, installation.sequence, generation, arming),
+            )?;
             return self.publish_agent_command(bound, installation, generation, next, &writes);
         }
 
@@ -539,9 +554,13 @@ impl<P: LinuxTraceOps> Controller<P> {
             .and_then(|stop| stop.selected_thread)
             .map(debug_thread_id);
 
-        let thread = self.with_runtime_stop(inferior, bound, inferior.memory_thread(), |stop| {
-            agent.eligible_thread(stop, preferred, arming)
-        })?;
+        let thread = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            bound,
+            inferior.memory_thread(),
+            |stop| agent.eligible_thread(stop, preferred, arming),
+        )?;
 
         let mut identities = self
             .ptrace
@@ -570,14 +589,22 @@ impl<P: LinuxTraceOps> Controller<P> {
             .ok_or("the agent files are missing")?;
         let library = files.library()?.to_owned();
 
-        let source = self.with_runtime_stop(inferior, bound, inferior.memory_thread(), |stop| {
-            agent.script(stop, &library, generation, process, arming)
-        })?;
+        let source = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            bound,
+            inferior.memory_thread(),
+            |stop| agent.script(stop, &library, generation, process, arming),
+        )?;
         let path = files.script(generation, &source)?;
 
-        let prepared = self.with_runtime_stop(inferior, bound, inferior.memory_thread(), |stop| {
-            agent.inject(stop, &path, thread, arming)
-        });
+        let prepared = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            bound,
+            inferior.memory_thread(),
+            |stop| agent.inject(stop, &path, thread, arming),
+        );
         let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(reason) => {
@@ -651,10 +678,13 @@ impl<P: LinuxTraceOps> Controller<P> {
         if let Err(reason) = &result {
             let inferior = self.session.inferior().ok_or("the process is gone")?;
             let mut held = vec![0; publication.expected.len()];
-            let readable =
-                self.with_runtime_stop(inferior, bound, inferior.memory_thread(), |stop| {
-                    stop.read(publication.address, &mut held)
-                });
+            let readable = crate::inspect::runtimes::with_runtime_stop(
+                &self.target_view(),
+                &self.process_view(inferior),
+                bound,
+                inferior.memory_thread(),
+                |stop| stop.read(publication.address, &mut held),
+            );
 
             if readable && held == publication.expected {
                 return Err(Arc::clone(reason).into());
@@ -690,10 +720,13 @@ impl<P: LinuxTraceOps> Controller<P> {
         self.withdraw_bootstrap(source, proof)?;
 
         let inferior = self.session.inferior().ok_or("the process is gone")?;
-        let retirement =
-            self.with_runtime_stop(inferior, bound, inferior.memory_thread(), |stop| {
-                source.ticket.retire(stop, proof)
-            })?;
+        let retirement = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            bound,
+            inferior.memory_thread(),
+            |stop| source.ticket.retire(stop, proof),
+        )?;
         let AgentRetirement::Retired(writes) = retirement else {
             return Err(if proof == AgentRetirementProof::Cancel {
                 "preserving Python agent files: source consumption is unconfirmed at detach"
@@ -821,11 +854,13 @@ impl<P: LinuxTraceOps> Controller<P> {
 
             if source {
                 let inferior = self.session.inferior().ok_or("the process is gone")?;
-                let bound = self
-                    .runtimes(inferior)
-                    .into_iter()
-                    .find(|bound| bound.id == runtime)
-                    .ok_or("the runtime is no longer loaded")?;
+                let bound = crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or("the runtime is no longer loaded")?;
                 self.retire_agent_source(
                     &bound,
                     &mut installation,
@@ -973,14 +1008,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(inferior) = self.session.inferior() else {
             return;
         };
-        let new = self
-            .runtimes(inferior)
-            .into_iter()
-            .filter(|runtime| {
-                runtime.model.agent().is_some() && !inferior.agents.contains_key(&runtime.id)
-            })
-            .map(|runtime| runtime.id)
-            .collect::<Vec<_>>();
+        let new =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .filter(|runtime| {
+                    runtime.model.agent().is_some() && !inferior.agents.contains_key(&runtime.id)
+                })
+                .map(|runtime| runtime.id)
+                .collect::<Vec<_>>();
 
         if let Some(inferior) = self.session.inferior_mut() {
             for runtime in new {
@@ -1012,7 +1047,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         library: &str,
         name: &str,
     ) -> Option<crate::VirtualAddress> {
-        self.loaded_images(inferior)
+        crate::inspect::runtimes::loaded_images(&self.target_view(), &self.process_view(inferior))
             .filter(|(_, image)| {
                 image.path() == std::path::Path::new(library)
                     || std::path::Path::new(library)
@@ -1405,10 +1440,12 @@ mod tests {
             .runtime_models
             .borrow_mut()
             .insert(image.id(), vec![Ok(Arc::new(model))]);
-        harness
-            .controller
-            .runtimes(harness.controller.session.inferior().unwrap())
-            .remove(0)
+        let inferior = harness.controller.session.inferior().unwrap();
+        crate::inspect::runtimes::runtimes(
+            &harness.controller.target_view(),
+            &harness.controller.process_view(inferior),
+        )
+        .remove(0)
     }
 
     fn function_arm(number: u64, name: &str) -> crate::runtime_model::ManagedArm {
@@ -1496,10 +1533,12 @@ mod tests {
                 .runtime_models
                 .borrow_mut()
                 .insert(image.id(), vec![Ok(Arc::new(model))]);
-            let bound = harness
-                .controller
-                .runtimes(harness.controller.session.inferior().unwrap())
-                .remove(0);
+            let inferior = harness.controller.session.inferior().unwrap();
+            let bound = crate::inspect::runtimes::runtimes(
+                &harness.controller.target_view(),
+                &harness.controller.process_view(inferior),
+            )
+            .remove(0);
             let mut installation = Installation::new();
             installation.sequence = 7;
             installation.files = Some(Box::new(Files {
@@ -1628,10 +1667,12 @@ mod tests {
             .runtime_models
             .borrow_mut()
             .insert(image.id(), vec![Ok(Arc::new(model))]);
-        let runtime = harness
-            .controller
-            .runtimes(harness.controller.session.inferior().unwrap())[0]
-            .id;
+        let inferior = harness.controller.session.inferior().unwrap();
+        let runtime = crate::inspect::runtimes::runtimes(
+            &harness.controller.target_view(),
+            &harness.controller.process_view(inferior),
+        )[0]
+        .id;
         let mut installation = awaiting();
         installation.library = Some("/tmp/test-agent/hook.so".into());
         installation.files = Some(Box::new(Files {
@@ -1689,10 +1730,12 @@ mod tests {
                 .runtime_models
                 .borrow_mut()
                 .insert(image.id(), vec![Ok(Arc::new(ScriptedRuntime::default()))]);
-            let bound = harness
-                .controller
-                .runtimes(harness.controller.session.inferior().unwrap())
-                .remove(0);
+            let inferior = harness.controller.session.inferior().unwrap();
+            let bound = crate::inspect::runtimes::runtimes(
+                &harness.controller.target_view(),
+                &harness.controller.process_view(inferior),
+            )
+            .remove(0);
             let mut installation = Installation::new();
             installation.state = State::Ready;
             installation.generation = Some(1);

@@ -41,10 +41,10 @@ pub(super) fn returning(
 impl<P: LinuxTraceOps> Controller<P> {
     fn native_entry(&self, runtime: RuntimeId) -> Option<VirtualAddress> {
         let inferior = self.session.inferior()?;
-        let bound = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)?;
+        let bound =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)?;
         bound
             .module
             .virtual_address(bound.model.native_entry()?)

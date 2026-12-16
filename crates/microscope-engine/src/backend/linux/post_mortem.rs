@@ -983,7 +983,11 @@ impl Controller<CoreTarget> {
         let file_code = self.ptrace.memory.backed_files();
         self.observe_code_copies_with(selected, &anonymous, &file_code, |_, _| Some(()));
 
-        let presentation = self.presentation_for_thread(selected, Some(reason))?;
+        let presentation = crate::inspect::frames::presentation_for_thread(
+            &self.target_view(),
+            selected,
+            Some(reason),
+        )?;
         self.session
             .inferior_mut()
             .and_then(|inferior| inferior.run.stop_mut())

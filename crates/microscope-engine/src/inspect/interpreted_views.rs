@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
 use super::evaluation::{Place, StopMachine, ViewBound};
-use super::native::InspectionOps;
 use super::presentation::{
     MAX_DEPTH, ModuleScope, drawings, interpreted_scan_key, view_presentation,
 };
 use super::runtimes::BoundRuntime;
+use crate::backend::linux::native::InspectionOps;
 use crate::eval::target::Stop;
 use crate::runtime_model::{InterpretedHandle, InterpretedSlot};
 use crate::view::run::Failure;
@@ -13,14 +13,14 @@ use crate::view::{Choice, ViewSet};
 use crate::{Presentation, RuntimeId, TypeInfo, ValueChildren, VariableState};
 
 #[derive(Debug)]
-pub(super) struct InterpretedView {
-    pub(super) runtime: RuntimeId,
-    pub(super) object: InterpretedHandle,
-    pub(super) bound: Arc<ViewBound>,
+pub struct InterpretedView {
+    pub runtime: RuntimeId,
+    pub object: InterpretedHandle,
+    pub bound: Arc<ViewBound>,
 }
 
 impl<P: InspectionOps> StopMachine<'_, '_, P> {
-    pub(super) fn present_interpreted(
+    pub fn present_interpreted(
         &mut self,
         runtime: &BoundRuntime,
         slot: InterpretedSlot,
@@ -41,7 +41,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
             return Ok((type_info, state));
         };
 
-        let controller = frame.controller;
+        let controller = frame.view;
         if !controller.views.enabled || self.depth >= MAX_DEPTH {
             return Ok((type_info, state));
         }
@@ -106,7 +106,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         Ok((type_info, state))
     }
 
-    pub(super) fn interpreted_state(
+    pub fn interpreted_state(
         &mut self,
         runtime: &BoundRuntime,
         slot: InterpretedSlot,
@@ -124,7 +124,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         class: InterpretedHandle,
     ) -> Arc<Choice<super::evaluation::StopStep>> {
         let frame = self.frame;
-        let controller = frame.controller;
+        let controller = frame.view;
         if let Some(choice) = controller
             .views
             .class_choice(frame.stop_id, runtime.id, class)
@@ -143,7 +143,10 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
                 (Some(module), Some(lineage)) => crate::view::choose_dynamic(
                     &[&controller.views.set, &ViewSet::built_in()],
                     &lineage,
-                    &ModuleScope { controller, module },
+                    &ModuleScope {
+                        view: controller,
+                        module,
+                    },
                 ),
                 _ => Choice::default(),
             },

@@ -52,13 +52,18 @@ impl<P: InspectionOps> Controller<P> {
         pid: Pid,
         depth: usize,
     ) -> BTreeSet<VirtualAddress> {
-        let Ok(stack) =
-            self.physical_stack(inferior, &StackRoot::of_thread(pid), DEFAULT_MAX_FRAMES)
-        else {
+        let Ok(stack) = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &StackRoot::of_thread(pid),
+            DEFAULT_MAX_FRAMES,
+        ) else {
             return BTreeSet::new();
         };
 
-        let modules = self.unwind_modules(inferior);
+        let modules = self
+            .target_view()
+            .unwind_modules(&self.process_view(inferior));
         let mut pads = BTreeSet::new();
         for (index, frame) in stack.frames.iter().enumerate().skip(depth) {
             // A caller's return address follows its call, which may be the last
@@ -225,7 +230,8 @@ impl<P: LinuxTraceOps> Controller<P> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         let landing_pads = self.landing_pads(inferior, pid, 0);
         let activation = self.top_activation(pid, &registers).ok();
-        let stack_pointer = self.stack_position(pid, &registers);
+        let stack_pointer =
+            crate::inspect::frames::stack_position(&self.target_view(), pid, &registers);
 
         let execution = self.active_execution()?;
         self.cleanup_plan_breakpoints(execution)?;

@@ -1,11 +1,12 @@
+use crate::inspect::{ProcessView, TargetView};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::evaluation::StopMachine;
 use super::frames::{FrameRegisters, FrameScope, ResolvedFrame, RootOrigin, StackRoot};
-use super::native::InspectionOps;
 use super::runtimes::BoundRuntime;
-use super::{Controller, Inferior, debug_thread_id};
+use crate::backend::linux::debug_thread_id;
+use crate::backend::linux::native::InspectionOps;
 
 use crate::eval::types::UNIDENTIFIED;
 use crate::inspection::InspectionBudget;
@@ -29,29 +30,29 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
-pub(super) struct Placed {
-    pub(super) runtime: RuntimeId,
-    pub(super) frame: InterpretedFrame,
+pub struct Placed {
+    pub runtime: RuntimeId,
+    pub frame: InterpretedFrame,
 }
 
 /// Matches interpreted call-stack segments to the native interpreter-loop
 /// activations that drive them, falling back to `unplaced` when counts disagree.
 #[derive(Debug, Default)]
-pub(super) struct Placement {
-    pub(super) placed: BTreeMap<usize, Vec<Placed>>,
+pub struct Placement {
+    pub placed: BTreeMap<usize, Vec<Placed>>,
 
-    pub(super) notes: BTreeMap<usize, Arc<str>>,
+    pub notes: BTreeMap<usize, Arc<str>>,
 
-    pub(super) unplaced: Vec<Placed>,
-    pub(super) unplaced_reason: Option<Arc<str>>,
+    pub unplaced: Vec<Placed>,
+    pub unplaced_reason: Option<Arc<str>>,
 }
 
 impl Placement {
-    pub(super) fn is_empty(&self) -> bool {
+    pub fn is_empty(&self) -> bool {
         self.placed.is_empty() && self.notes.is_empty() && self.unplaced.is_empty()
     }
 
-    pub(super) fn merge(&mut self, other: Self) {
+    pub fn merge(&mut self, other: Self) {
         self.placed.extend(other.placed);
         self.notes.extend(other.notes);
         self.unplaced.extend(other.unplaced);
@@ -62,169 +63,182 @@ impl Placement {
     }
 }
 
-pub(super) type InterpretedCache =
+pub type InterpretedCache =
     std::cell::RefCell<BTreeMap<RuntimeId, Option<Arc<Partial<InterpretedStacks>>>>>;
 
-impl<P: InspectionOps> Controller<P> {
-    fn interpreted(
-        &self,
-        inferior: &Inferior,
-        runtime: &BoundRuntime,
-        root: &StackRoot,
-    ) -> Option<Arc<Partial<InterpretedStacks>>> {
-        let stop = inferior.run.stop();
-        if let Some(found) =
-            stop.and_then(|stop| stop.caches.interpreted.borrow().get(&runtime.id).cloned())
-        {
-            return found;
-        }
-
-        let found = self
-            .with_runtime_stop(inferior, runtime, root.reader(), |stop| {
-                runtime.model.interpreted(stop)
-            })
-            .map(Arc::new);
-        if let Some(stop) = stop {
-            stop.caches
-                .interpreted
-                .borrow_mut()
-                .insert(runtime.id, found.clone());
-        }
-
-        found
+fn interpreted<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    runtime: &BoundRuntime,
+    root: &StackRoot,
+) -> Option<Arc<Partial<InterpretedStacks>>> {
+    let stop = process.stop;
+    if let Some(found) =
+        stop.and_then(|stop| stop.caches.interpreted.borrow().get(&runtime.id).cloned())
+    {
+        return found;
     }
 
-    pub(super) fn interprets_on(&self, inferior: &Inferior, root: &StackRoot) -> bool {
-        let Some(thread) = root.thread().map(debug_thread_id) else {
-            return false;
-        };
+    let found = crate::inspect::runtimes::with_runtime_stop(
+        view,
+        process,
+        runtime,
+        root.reader(),
+        |stop| runtime.model.interpreted(stop),
+    )
+    .map(Arc::new);
+    if let Some(stop) = stop {
+        stop.caches
+            .interpreted
+            .borrow_mut()
+            .insert(runtime.id, found.clone());
+    }
 
-        self.runtimes(inferior).iter().any(|runtime| {
-            self.interpreted(inferior, runtime, root)
+    found
+}
+
+pub fn interprets_on<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    root: &StackRoot,
+) -> bool {
+    let Some(thread) = root.thread().map(debug_thread_id) else {
+        return false;
+    };
+
+    crate::inspect::runtimes::runtimes(view, process)
+        .iter()
+        .any(|runtime| {
+            interpreted(view, process, runtime, root)
                 .is_some_and(|stacks| stacks.value.threads.iter().any(|on| on.thread == thread))
         })
-    }
+}
 
-    pub(super) fn placement(
-        &self,
-        inferior: &Inferior,
-        root: &StackRoot,
-        runtimes: &[BoundRuntime],
-        drivers: &[(usize, Driven, usize)],
-    ) -> Placement {
-        let mut placement = Placement::default();
-        for (index, runtime) in runtimes.iter().enumerate() {
-            let activations: Vec<usize> = drivers
-                .iter()
-                .filter(|(_, driven, by)| *driven == Driven::Interpreted && *by == index)
-                .map(|(frame, _, _)| *frame)
-                .collect();
-            placement.merge(self.place_interpreted(inferior, root, runtime, &activations));
-        }
-
-        placement
-    }
-
-    fn place_interpreted(
-        &self,
-        inferior: &Inferior,
-        root: &StackRoot,
-        runtime: &BoundRuntime,
-        activations: &[usize],
-    ) -> Placement {
-        let mut placement = Placement::default();
-        let Some(thread) = root.thread().map(debug_thread_id) else {
-            return placement;
-        };
-
-        let Some(stacks) = self.interpreted(inferior, runtime, root) else {
-            return placement;
-        };
-
-        let placed = |frames: &[InterpretedFrame]| -> Vec<Placed> {
-            frames
-                .iter()
-                .map(|frame| Placed {
-                    runtime: runtime.id,
-                    frame: frame.clone(),
-                })
-                .collect()
-        };
-
-        let threads: Vec<_> = stacks
-            .value
-            .threads
+pub fn placement<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    root: &StackRoot,
+    runtimes: &[BoundRuntime],
+    drivers: &[(usize, Driven, usize)],
+) -> Placement {
+    let mut placement = Placement::default();
+    for (index, runtime) in runtimes.iter().enumerate() {
+        let activations: Vec<usize> = drivers
             .iter()
-            .filter(|interpreted| interpreted.thread == thread)
+            .filter(|(_, driven, by)| *driven == Driven::Interpreted && *by == index)
+            .map(|(frame, _, _)| *frame)
             .collect();
-        let gaps = || {
-            stacks
-                .gaps
-                .iter()
-                .map(AsRef::as_ref)
-                .collect::<Vec<&str>>()
-                .join("; ")
-        };
+        placement.merge(place_interpreted(
+            view,
+            process,
+            root,
+            runtime,
+            &activations,
+        ));
+    }
 
-        let [interpreted] = threads.as_slice() else {
-            if threads.is_empty() {
-                if let (Some(&innermost), false) = (activations.first(), stacks.gaps.is_empty()) {
-                    placement.notes.insert(innermost, gaps().into());
-                }
-            } else {
-                placement.unplaced = threads
-                    .iter()
-                    .flat_map(|interpreted| placed(stacks.value.frames_of(interpreted)))
-                    .collect();
-                placement.unplaced_reason = Some(
-                    format!(
-                        "the thread runs frames in {} interpreters' states, whose order is unknown",
-                        threads.len()
-                    )
-                    .into(),
-                );
+    placement
+}
+
+fn place_interpreted<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    root: &StackRoot,
+    runtime: &BoundRuntime,
+    activations: &[usize],
+) -> Placement {
+    let mut placement = Placement::default();
+    let Some(thread) = root.thread().map(debug_thread_id) else {
+        return placement;
+    };
+
+    let Some(stacks) = interpreted(view, process, runtime, root) else {
+        return placement;
+    };
+
+    let placed = |frames: &[InterpretedFrame]| -> Vec<Placed> {
+        frames
+            .iter()
+            .map(|frame| Placed {
+                runtime: runtime.id,
+                frame: frame.clone(),
+            })
+            .collect()
+    };
+
+    let threads: Vec<_> = stacks
+        .value
+        .threads
+        .iter()
+        .filter(|interpreted| interpreted.thread == thread)
+        .collect();
+    let gaps = || {
+        stacks
+            .gaps
+            .iter()
+            .map(AsRef::as_ref)
+            .collect::<Vec<&str>>()
+            .join("; ")
+    };
+
+    let [interpreted] = threads.as_slice() else {
+        if threads.is_empty() {
+            if let (Some(&innermost), false) = (activations.first(), stacks.gaps.is_empty()) {
+                placement.notes.insert(innermost, gaps().into());
             }
-
-            return placement;
-        };
-
-        let frames = stacks.value.frames_of(interpreted);
-        let segments: Vec<&[InterpretedFrame]> =
-            frames.split_inclusive(|frame| frame.outermost).collect();
-
-        if segments.len() != activations.len() {
-            placement.unplaced = placed(frames);
+        } else {
+            placement.unplaced = threads
+                .iter()
+                .flat_map(|interpreted| placed(stacks.value.frames_of(interpreted)))
+                .collect();
             placement.unplaced_reason = Some(
                 format!(
-                    "the thread runs {} of them, and {} activations of the interpreter's loop",
-                    plural(segments.len(), "segment"),
-                    activations.len()
+                    "the thread runs frames in {} interpreters' states, whose order is unknown",
+                    threads.len()
                 )
                 .into(),
             );
-            return placement;
         }
 
-        for (&activation, segment) in activations.iter().zip(&segments) {
-            if let Some(problem) = segment.iter().find_map(|frame| frame.problem.clone()) {
-                placement.notes.insert(activation, problem);
-            }
+        return placement;
+    };
 
-            placement.placed.insert(activation, placed(segment));
-        }
+    let frames = stacks.value.frames_of(interpreted);
+    let segments: Vec<&[InterpretedFrame]> =
+        frames.split_inclusive(|frame| frame.outermost).collect();
 
-        if let (Some(&outermost), Some(end)) = (activations.last(), &interpreted.end) {
-            placement
-                .notes
-                .entry(outermost)
-                .or_insert_with(|| Arc::clone(end));
-        }
-
-        placement
+    if segments.len() != activations.len() {
+        placement.unplaced = placed(frames);
+        placement.unplaced_reason = Some(
+            format!(
+                "the thread runs {} of them, and {} activations of the interpreter's loop",
+                plural(segments.len(), "segment"),
+                activations.len()
+            )
+            .into(),
+        );
+        return placement;
     }
+
+    for (&activation, segment) in activations.iter().zip(&segments) {
+        if let Some(problem) = segment.iter().find_map(|frame| frame.problem.clone()) {
+            placement.notes.insert(activation, problem);
+        }
+
+        placement.placed.insert(activation, placed(segment));
+    }
+
+    if let (Some(&outermost), Some(end)) = (activations.last(), &interpreted.end) {
+        placement
+            .notes
+            .entry(outermost)
+            .or_insert_with(|| Arc::clone(end));
+    }
+
+    placement
 }
 
-pub(super) fn interpreted_frame(frame: &InterpretedFrame, segment: StackSegment) -> StackFrame {
+pub fn interpreted_frame(frame: &InterpretedFrame, segment: StackSegment) -> StackFrame {
     let mut built = StackFrame::from_parts(
         0,
         FrameKind::Interpreted { frame: frame.frame },
@@ -252,7 +266,7 @@ pub(super) fn interpreted_frame(frame: &InterpretedFrame, segment: StackSegment)
     built
 }
 
-pub(super) fn task_backtrace(root: &StackRoot) -> Result<Option<Backtrace>> {
+pub fn task_backtrace(root: &StackRoot) -> Result<Option<Backtrace>> {
     let RootOrigin::Interpreted { frames, end, .. } = &root.origin else {
         return Ok(None);
     };
@@ -273,10 +287,7 @@ pub(super) fn task_backtrace(root: &StackRoot) -> Result<Option<Backtrace>> {
     }))
 }
 
-pub(super) fn resolve_task_frame(
-    root: &StackRoot,
-    id: StackFrameId,
-) -> Result<Option<ResolvedFrame>> {
+pub fn resolve_task_frame(root: &StackRoot, id: StackFrameId) -> Result<Option<ResolvedFrame>> {
     let RootOrigin::Interpreted {
         runtime, frames, ..
     } = &root.origin
@@ -317,7 +328,7 @@ fn frame_level(level: usize) -> Result<u32> {
     u32::try_from(level).map_err(|_| Error::internal("a stack has more frames than u32 levels"))
 }
 
-pub(super) fn resolved(
+pub fn resolved(
     id: StackFrameId,
     frame: StackFrame,
     activation: usize,
@@ -354,12 +365,12 @@ fn plural(count: usize, noun: &str) -> String {
 }
 
 #[derive(Debug)]
-pub(super) struct InterpretedChildren {
+pub struct InterpretedChildren {
     runtime: RuntimeId,
     object: InterpretedHandle,
 
     part: Arc<[u64]>,
-    pub(super) array: Option<Arc<InterpretedArray>>,
+    pub array: Option<Arc<InterpretedArray>>,
 }
 
 struct Origin {
@@ -372,161 +383,169 @@ struct Origin {
     language: SourceLanguage,
 }
 
-impl<P: InspectionOps> Controller<P> {
-    pub(super) fn bound_runtime(&self, inferior: &Inferior, id: RuntimeId) -> Result<BoundRuntime> {
-        self.runtimes(inferior)
-            .into_iter()
-            .find(|runtime| runtime.id == id)
-            .ok_or_else(|| {
-                Error::VariableRuntime(format!("runtime {id} is not bound to the process").into())
-            })
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the stop, the frame, and what the runtime names it"
-    )]
-    pub(super) fn interpreted_variables(
-        &self,
-        inferior: &Inferior,
-        stop: StopId,
-        root: &StackRoot,
-        resolved: StackFrameId,
-        (runtime, frame): (RuntimeId, crate::runtime_model::InterpretedFrameRef),
-        query: &VariableQuery,
-        budget: &mut InspectionBudget,
-    ) -> Result<Vec<Variable>> {
-        let bound = self.bound_runtime(inferior, runtime)?;
-        let locals = self
-            .with_runtime_stop(inferior, &bound, root.reader(), |runtime_stop| {
-                bound.model.interpreted_locals(runtime_stop, frame, budget)
-            })
-            .map_err(Error::VariableRuntime)?;
-        let frame = self.resolve_frame(inferior, root, resolved)?;
-        let scope = self.frame_for(inferior, stop, root, &frame);
-        let mut machine = StopMachine::new(&scope, budget, true);
-        let mut variables = Vec::new();
-
-        for local in locals {
-            if let VariableQuery::Name(name) = query
-                && *local.name != **name
-            {
-                continue;
-            }
-
-            if machine.budget.exhaustion().is_none()
-                && machine.budget.consume_variable_value().is_err()
-            {
-                break;
-            }
-
-            let (type_info, state) = machine.interpreted_state(&bound, local.slot)?;
-            variables.push(Variable {
-                kind: local.kind,
-                unnamed: local.unnamed,
-                global: None,
-                name: local.name,
-                declaration: None,
-                type_info,
-                unresolved_shape: None,
-                state,
-            });
-        }
-
-        if let VariableQuery::Name(name) = query
-            && variables.is_empty()
-        {
-            return Err(Error::VariableNotFound(name.clone()));
-        }
-
-        Ok(variables)
-    }
-
-    pub(super) fn interpreted_children(
-        &self,
-        inferior: &Inferior,
-        root: &StackRoot,
-        reference: &ValueChildrenReference,
-        children: &InterpretedChildren,
-        query: &ValueChildQuery,
-        budget: &mut InspectionBudget,
-    ) -> Result<ValueChildPage> {
-        let bound = self.bound_runtime(inferior, children.runtime)?;
-        let end = query
-            .offset
-            .saturating_add(u64::from(query.limit))
-            .min(reference.total);
-        let start = query.offset.min(end);
-        let read = self
-            .with_runtime_stop(inferior, &bound, root.reader(), |runtime_stop| {
-                bound.model.interpreted_children(
-                    runtime_stop,
-                    (children.object, &children.part),
-                    start..end,
-                    budget,
-                )
-            })
-            .map_err(Error::VariableRuntime)?;
-
-        let frame = self.resolve_frame(inferior, root, reference.frame)?;
-        let scope = self.frame_for(inferior, reference.stop_id, root, &frame);
-        let mut machine = StopMachine::new(&scope, budget, true);
-        let mut page = Vec::new();
-
-        for (index, child) in (start..).zip(read) {
-            if machine.budget.exhaustion().is_none()
-                && machine.budget.consume_value_nodes(1).is_err()
-            {
-                break;
-            }
-
-            page.push(match child {
-                InterpretedChild::Element(slot) => {
-                    let (type_info, state) = machine.interpreted_state(&bound, slot)?;
-                    ValueChild {
-                        relationship: ValueChildRelationship::Element { index },
-                        type_info: type_info.unwrap_or_else(untyped),
-                        state,
-                    }
-                }
-                InterpretedChild::Attribute { name, value } => {
-                    let (type_info, state) = machine.interpreted_state(&bound, value)?;
-                    ValueChild {
-                        relationship: ValueChildRelationship::Field { name },
-                        type_info: type_info.unwrap_or_else(untyped),
-                        state,
-                    }
-                }
-                InterpretedChild::Entry { key, value } => {
-                    let (key_type, key_state) = machine.interpreted_state(&bound, key)?;
-                    let (type_info, state) = machine.interpreted_state(&bound, value)?;
-                    ValueChild {
-                        relationship: ValueChildRelationship::Entry {
-                            index,
-                            key: Arc::new(MapKey {
-                                type_info: key_type.unwrap_or_else(untyped),
-                                state: key_state,
-                            }),
-                        },
-                        type_info: type_info.unwrap_or_else(untyped),
-                        state,
-                    }
-                }
-            });
-        }
-
-        Ok(ValueChildPage {
-            stop_id: reference.stop_id,
-            offset: start,
-            total: reference.total,
-            children: page.into(),
-            completion: machine.budget.completion(),
-            usage: machine.budget.usage(),
+pub fn bound_runtime<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    id: RuntimeId,
+) -> Result<BoundRuntime> {
+    crate::inspect::runtimes::runtimes(view, process)
+        .into_iter()
+        .find(|runtime| runtime.id == id)
+        .ok_or_else(|| {
+            Error::VariableRuntime(format!("runtime {id} is not bound to the process").into())
         })
-    }
 }
 
-pub(super) fn present_slot(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the stop, the frame, and what the runtime names it"
+)]
+pub fn interpreted_variables<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    stop: StopId,
+    root: &StackRoot,
+    resolved: StackFrameId,
+    (runtime, frame): (RuntimeId, crate::runtime_model::InterpretedFrameRef),
+    query: &VariableQuery,
+    budget: &mut InspectionBudget,
+) -> Result<Vec<Variable>> {
+    let bound = bound_runtime(view, process, runtime)?;
+    let locals = crate::inspect::runtimes::with_runtime_stop(
+        view,
+        process,
+        &bound,
+        root.reader(),
+        |runtime_stop| bound.model.interpreted_locals(runtime_stop, frame, budget),
+    )
+    .map_err(Error::VariableRuntime)?;
+    let frame = crate::inspect::frames::resolve_frame(view, process, root, resolved)?;
+    let scope = crate::inspect::evaluation::frame_for(view, process, stop, root, &frame);
+    let mut machine = StopMachine::new(&scope, budget, true);
+    let mut variables = Vec::new();
+
+    for local in locals {
+        if let VariableQuery::Name(name) = query
+            && *local.name != **name
+        {
+            continue;
+        }
+
+        if machine.budget.exhaustion().is_none() && machine.budget.consume_variable_value().is_err()
+        {
+            break;
+        }
+
+        let (type_info, state) = machine.interpreted_state(&bound, local.slot)?;
+        variables.push(Variable {
+            kind: local.kind,
+            unnamed: local.unnamed,
+            global: None,
+            name: local.name,
+            declaration: None,
+            type_info,
+            unresolved_shape: None,
+            state,
+        });
+    }
+
+    if let VariableQuery::Name(name) = query
+        && variables.is_empty()
+    {
+        return Err(Error::VariableNotFound(name.clone()));
+    }
+
+    Ok(variables)
+}
+
+pub fn interpreted_children<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    root: &StackRoot,
+    reference: &ValueChildrenReference,
+    children: &InterpretedChildren,
+    query: &ValueChildQuery,
+    budget: &mut InspectionBudget,
+) -> Result<ValueChildPage> {
+    let bound = bound_runtime(view, process, children.runtime)?;
+    let end = query
+        .offset
+        .saturating_add(u64::from(query.limit))
+        .min(reference.total);
+    let start = query.offset.min(end);
+    let read = crate::inspect::runtimes::with_runtime_stop(
+        view,
+        process,
+        &bound,
+        root.reader(),
+        |runtime_stop| {
+            bound.model.interpreted_children(
+                runtime_stop,
+                (children.object, &children.part),
+                start..end,
+                budget,
+            )
+        },
+    )
+    .map_err(Error::VariableRuntime)?;
+
+    let frame = crate::inspect::frames::resolve_frame(view, process, root, reference.frame)?;
+    let scope =
+        crate::inspect::evaluation::frame_for(view, process, reference.stop_id, root, &frame);
+    let mut machine = StopMachine::new(&scope, budget, true);
+    let mut page = Vec::new();
+
+    for (index, child) in (start..).zip(read) {
+        if machine.budget.exhaustion().is_none() && machine.budget.consume_value_nodes(1).is_err() {
+            break;
+        }
+
+        page.push(match child {
+            InterpretedChild::Element(slot) => {
+                let (type_info, state) = machine.interpreted_state(&bound, slot)?;
+                ValueChild {
+                    relationship: ValueChildRelationship::Element { index },
+                    type_info: type_info.unwrap_or_else(untyped),
+                    state,
+                }
+            }
+            InterpretedChild::Attribute { name, value } => {
+                let (type_info, state) = machine.interpreted_state(&bound, value)?;
+                ValueChild {
+                    relationship: ValueChildRelationship::Field { name },
+                    type_info: type_info.unwrap_or_else(untyped),
+                    state,
+                }
+            }
+            InterpretedChild::Entry { key, value } => {
+                let (key_type, key_state) = machine.interpreted_state(&bound, key)?;
+                let (type_info, state) = machine.interpreted_state(&bound, value)?;
+                ValueChild {
+                    relationship: ValueChildRelationship::Entry {
+                        index,
+                        key: Arc::new(MapKey {
+                            type_info: key_type.unwrap_or_else(untyped),
+                            state: key_state,
+                        }),
+                    },
+                    type_info: type_info.unwrap_or_else(untyped),
+                    state,
+                }
+            }
+        });
+    }
+
+    Ok(ValueChildPage {
+        stop_id: reference.stop_id,
+        offset: start,
+        total: reference.total,
+        children: page.into(),
+        completion: machine.budget.completion(),
+        usage: machine.budget.usage(),
+    })
+}
+
+pub fn present_slot(
     (stop, context, frame): (StopId, ExecutionContext, StackFrameId),
     runtime: &BoundRuntime,
     slot: InterpretedSlot,
@@ -542,7 +561,7 @@ pub(super) fn present_slot(
     .slot(slot)
 }
 
-pub(super) fn children_reference(
+pub fn children_reference(
     (stop, context, frame): (StopId, ExecutionContext, StackFrameId),
     runtime: &BoundRuntime,
     object: (InterpretedHandle, Option<VirtualAddress>),
@@ -823,4 +842,45 @@ fn header(language: SourceLanguage) -> String {
         SourceLanguage::Python => "Python objects".to_owned(),
         language => format!("{} values", language_name(language)),
     }
+}
+
+pub fn interpreted_frame_at<P: InspectionOps>(
+    view: &TargetView<'_, P>,
+    stop_id: crate::protocol::StopId,
+    pid: nix::unistd::Pid,
+    frame: StackFrameId,
+) -> Option<(RuntimeId, VirtualAddress)> {
+    let process = view.process.as_ref()?;
+    let root = crate::inspect::runtimes::stack_root(
+        view,
+        stop_id,
+        crate::ExecutionContext::Thread(crate::backend::linux::debug_thread_id(pid)),
+    )
+    .ok()?;
+    if !interprets_on(view, process, &root)
+        && !crate::inspect::runtimes::runtimes(view, process)
+            .iter()
+            .any(|runtime| runtime.model.owns_generated_code())
+    {
+        return None;
+    }
+
+    match crate::inspect::frames::resolve_frame(view, process, &root, frame)
+        .ok()?
+        .scope
+    {
+        FrameScope::Interpreted { runtime, frame } => Some((runtime, frame.address)),
+        _ => None,
+    }
+}
+
+pub fn selects_interpreted<P: InspectionOps>(
+    view: &TargetView<'_, P>,
+    selection: &crate::StoppedSelection,
+) -> bool {
+    selection.frame != StackFrameId::INNERMOST
+        && crate::inspect::runtimes::context_thread(view, selection.stop, selection.execution)
+            .is_ok_and(|pid| {
+                interpreted_frame_at(view, selection.stop, pid, selection.frame).is_some()
+            })
 }

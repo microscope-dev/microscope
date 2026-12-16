@@ -118,14 +118,14 @@ impl<P: LinuxTraceOps> Controller<P> {
             .inferior()
             .ok_or_else(|| Arc::<str>::from("the process is gone"))?;
         let main = super::super::debug_thread_id(inferior.tgid);
-        let received = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .and_then(|bound| {
-                let entry = bound.model.inspector_message_received()?;
-                bound.module.virtual_address(entry).ok()
-            });
+        let received =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .and_then(|bound| {
+                    let entry = bound.model.inspector_message_received()?;
+                    bound.module.virtual_address(entry).ok()
+                });
         let inferior = self
             .session
             .inferior_mut()

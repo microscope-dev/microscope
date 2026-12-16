@@ -1,6 +1,7 @@
 //! Resolves DWARF `DW_OP_entry_value` parameters and synthetic tail-call frames
 //! by lazily unwinding callers and matching call sites across tail-call chains.
 
+use crate::inspect::{ProcessView, TargetView};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,24 +19,24 @@ use crate::{
 
 use super::frames::{FrameRegisters, PhysicalFrame, PhysicalStack, StackRoot, unwind_module_for};
 use super::inspection::LinuxVariableRuntime;
-use super::native::InspectionOps;
-use super::{Controller, Inferior, RuntimeModule};
+use crate::backend::linux::RuntimeModule;
+use crate::backend::linux::native::InspectionOps;
 use crate::unwind::DEFAULT_MAX_FRAMES;
 
 const MAX_ENTRY_VALUE_DEPTH: usize = 16;
 
 #[derive(Clone, Copy)]
-pub(super) struct FrameAt {
-    pub(super) activation: usize,
+pub struct FrameAt {
+    pub activation: usize,
 
-    pub(super) code: Option<(ModuleId, ImageAddress)>,
+    pub code: Option<(ModuleId, ImageAddress)>,
 
-    pub(super) depth: usize,
+    pub depth: usize,
 }
 
-pub(super) struct Callers<'a, P: InspectionOps> {
-    controller: &'a Controller<P>,
-    inferior: &'a Inferior,
+pub struct Callers<'a, P: InspectionOps> {
+    view: TargetView<'a, P>,
+    process: ProcessView<'a>,
     root: StackRoot,
 
     stack: RefCell<Option<(PhysicalStack, usize)>>,
@@ -46,29 +47,25 @@ const fn unavailable(reason: EntryValueUnavailableReason) -> VariableRuntimeErro
 }
 
 impl<'a, P: InspectionOps> Callers<'a, P> {
-    pub(super) fn new(
-        controller: &'a Controller<P>,
-        inferior: &'a Inferior,
-        root: StackRoot,
-    ) -> Rc<Self> {
+    pub fn new(view: TargetView<'a, P>, process: ProcessView<'a>, root: StackRoot) -> Rc<Self> {
         Rc::new(Self {
-            controller,
-            inferior,
+            view,
+            process,
             root,
             stack: RefCell::new(None),
         })
     }
 
-    pub(super) fn with_stack(
-        controller: &'a Controller<P>,
-        inferior: &'a Inferior,
+    pub fn with_stack(
+        view: TargetView<'a, P>,
+        process: ProcessView<'a>,
         root: StackRoot,
         stack: PhysicalStack,
         requested: usize,
     ) -> Rc<Self> {
         Rc::new(Self {
-            controller,
-            inferior,
+            view,
+            process,
             root,
             stack: RefCell::new(Some((stack, requested))),
         })
@@ -81,10 +78,13 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
         });
         if !complete {
             let requested = index.saturating_add(4).min(DEFAULT_MAX_FRAMES);
-            let unwound = self
-                .controller
-                .physical_stack(self.inferior, &self.root, requested)
-                .map_err(|error| VariableRuntimeError::Fatal(error.to_string().into()))?;
+            let unwound = crate::inspect::frames::physical_stack(
+                &self.view,
+                &self.process,
+                &self.root,
+                requested,
+            )
+            .map_err(|error| VariableRuntimeError::Fatal(error.to_string().into()))?;
             *stack = Some((unwound, requested));
         }
 
@@ -94,7 +94,7 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
             .cloned())
     }
 
-    pub(super) fn entry_value(
+    pub fn entry_value(
         self: &Rc<Self>,
         frame: FrameAt,
         module: ModuleId,
@@ -158,7 +158,7 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
         })
     }
 
-    pub(super) fn tail_jumps(
+    pub fn tail_jumps(
         self: &Rc<Self>,
         activation: usize,
         code: (ModuleId, ImageAddress),
@@ -206,7 +206,7 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
         }
 
         let return_address = caller_frame.context.instruction;
-        let modules = self.controller.unwind_modules(self.inferior);
+        let modules = self.view.unwind_modules(&self.process);
         let lookup = return_address
             .get()
             .checked_sub(1)
@@ -266,22 +266,29 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
         caller_at: FrameAt,
         read: impl FnOnce(&mut LinuxVariableRuntime<'_, P>) -> T,
     ) -> T {
-        let modules = self.controller.unwind_modules(self.inferior);
+        let modules = self.view.unwind_modules(&self.process);
         let reader = self.root.reader();
-        let cfa =
-            self.controller
-                .frame_cfa(reader, &modules, caller_at.code, &caller_frame.registers);
-        let below_stack_pointer =
-            self.controller
-                .below_stack_pointer(self.inferior, &self.root, caller_frame);
+        let cfa = crate::inspect::frames::frame_cfa(
+            &self.view,
+            reader,
+            &modules,
+            caller_at.code,
+            &caller_frame.registers,
+        );
+        let below_stack_pointer = crate::inspect::frames::below_stack_pointer(
+            &self.view,
+            &self.process,
+            &self.root,
+            caller_frame,
+        );
         let caller_registers = FrameRegisters::Caller(caller_frame.registers.clone());
         let mut caller_runtime = LinuxVariableRuntime {
-            ptrace: &self.controller.ptrace,
+            ptrace: self.view.ptrace,
             pid: reader,
             thread: self.root.thread(),
             loaded_module: caller.loaded,
             image_range: caller.image.address_range(),
-            breakpoints: &self.inferior.breakpoints,
+            breakpoints: self.process.breakpoints,
             registers: &caller_registers,
             floating: None,
             cfa,
@@ -313,7 +320,7 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
     }
 
     fn module(&self, id: ModuleId) -> Result<&'a RuntimeModule, VariableRuntimeError> {
-        self.controller
+        self.view
             .modules
             .get(&id)
             .ok_or_else(|| VariableRuntimeError::Fatal(format!("module {id} is not loaded").into()))
@@ -343,8 +350,8 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
     }
 
     fn defined_elsewhere(&self, module: ModuleId, name: &str) -> bool {
-        module != self.controller.main.id
-            && self.controller.modules.values().any(|other| {
+        module != self.view.main.id
+            && self.view.modules.values().any(|other| {
                 other.loaded.id != module
                     && other.image.symbols_named(name).any(|symbol| {
                         symbol.exported()
@@ -354,8 +361,8 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
             })
     }
 
-    pub(super) fn function_at(&self, address: VirtualAddress) -> Option<Arc<str>> {
-        let modules = self.controller.unwind_modules(self.inferior);
+    pub fn function_at(&self, address: VirtualAddress) -> Option<Arc<str>> {
+        let modules = self.view.unwind_modules(&self.process);
         let (module, image_address) = unwind_module_for(&modules, address)?;
         let symbol = module.image.symbolize(image_address)?;
         (symbol.offset == 0
@@ -372,7 +379,7 @@ impl<'a, P: InspectionOps> Callers<'a, P> {
 
     fn symbol(&self, name: &str) -> Option<VirtualAddress> {
         let mut found = None;
-        for module in self.controller.modules.values() {
+        for module in self.view.modules.values() {
             for symbol in module.image.symbols_named(name) {
                 if symbol.binding() == SymbolBinding::Local || symbol.kind() != SymbolKind::Function
                 {

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 pub use inspector::InspectorMessage;
@@ -26,10 +26,10 @@ use tokio::sync::{mpsc, watch};
 use crate::debug_info::{DebugInfo, UnwindInfo, VariableInfo};
 use crate::protocol::{
     Breakpoint, BreakpointId, ConfigRequest, ControlRequest, DebuggerEvent, ExceptionInfo,
-    ExecutionId, ExitStatus, FramePresentation, FrameScopeEvidence, InferiorState, InspectRequest,
-    ProcessId, Reply, Request, ResumeScope, StateSnapshot, StepKind, StopId, StopReason,
-    ThreadSnapshot, ThreadState as ObservableThreadState, WatchAccess, Watchpoint,
-    WatchpointCapabilities, WatchpointId,
+    ExecutionId, ExitStatus, FrameScopeEvidence, InferiorState, InspectRequest, ProcessId, Reply,
+    Request, ResumeScope, StateSnapshot, StepKind, StopId, StopReason, ThreadSnapshot,
+    ThreadState as ObservableThreadState, WatchAccess, Watchpoint, WatchpointCapabilities,
+    WatchpointId,
 };
 
 use crate::{
@@ -56,32 +56,26 @@ mod agent_files;
 mod alarm;
 pub(crate) mod arch;
 mod assignments;
-mod async_frames;
+pub(crate) use crate::inspect::async_frames;
 pub use async_frames::resume_address;
 mod awaits;
 pub mod bpf;
 mod breakpoints;
-mod callers;
 mod catchpoints;
 mod cdp;
 mod classify;
 pub(crate) mod code_copies;
-mod code_frames;
 mod core_dump;
 mod core_files;
 mod debug_registers;
 mod evaluation;
 mod exceptions;
 mod follow;
-mod frames;
+pub(crate) use crate::inspect::frames;
 pub(crate) use crate::inspect::holdings;
 mod indirect;
-mod inspection;
 pub(crate) mod inspector;
 mod internal_stops;
-mod interpreted;
-mod interpreted_values;
-mod interpreted_views;
 mod interpreted_watches;
 mod invariants;
 mod jit_objects;
@@ -98,7 +92,7 @@ mod node_launch;
 mod panic_release;
 pub mod perf;
 mod post_mortem;
-pub(crate) mod presentation;
+pub(crate) use crate::inspect::presentation;
 mod proc_status;
 mod process_names;
 mod python_launch;
@@ -108,7 +102,7 @@ mod run_control;
 mod run_phase;
 mod runtime_agents;
 mod runtime_steps;
-pub(crate) mod runtimes;
+pub(crate) use crate::inspect::runtimes;
 mod session;
 pub(crate) mod signals;
 mod stack_watches;
@@ -120,10 +114,11 @@ pub(crate) mod tls;
 mod tracer;
 pub(crate) mod trap;
 mod vdso;
-mod visualizers;
 mod wait_hub;
 mod watchpoints;
 mod writes;
+
+pub(crate) use crate::inspect::{PublicStop, StopCaches, allocate_stop_id, selected_frame};
 
 pub use follow::{Capacity, GroupNotice, Joined, Started, program_runtime};
 
@@ -706,68 +701,6 @@ enum Edit {
     },
 }
 
-pub struct PublicStop {
-    pub id: StopId,
-    pub(crate) triggering_thread: Pid,
-    pub(crate) reason: StopReason,
-    pub(crate) presentations: BTreeMap<Pid, FramePresentation>,
-
-    pub(crate) selected: ExecutionContext,
-
-    pub(crate) selected_thread: Option<Pid>,
-
-    pub(crate) selected_frames: BTreeMap<ExecutionContext, StackFrameId>,
-    caches: StopCaches,
-
-    returned: Option<returns::Returned>,
-}
-
-#[derive(Default)]
-struct StopCaches {
-    activities: RefCell<BTreeMap<Pid, Option<crate::ThreadActivity>>>,
-
-    labels: RefCell<Option<BTreeMap<Pid, Arc<[crate::ThreadLabel]>>>>,
-
-    task_locators: RefCell<BTreeMap<crate::TaskId, u64>>,
-
-    task_sets: RefCell<Option<runtimes::TaskSets>>,
-
-    interpreted: interpreted::InterpretedCache,
-
-    memory: crate::runtime_model::StopMemory,
-}
-
-impl StopCaches {
-    fn after_memory_write(&mut self) {
-        *self = Self::default();
-    }
-
-    fn after_register_write(&mut self) {
-        *self = Self {
-            task_locators: std::mem::take(&mut self.task_locators),
-            memory: std::mem::take(&mut self.memory),
-            ..Self::default()
-        };
-    }
-}
-
-static NEXT_STOP_ID: AtomicU64 = AtomicU64::new(1);
-
-fn allocate_stop_id() -> Result<StopId> {
-    #[allow(
-        deprecated,
-        reason = "try_update is not yet stable on the pinned toolchain"
-    )]
-    let issued = NEXT_STOP_ID
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-            current.checked_add(1)
-        })
-        .ok()
-        .and_then(|previous| previous.checked_add(1));
-    let issued = issued.ok_or_else(|| Error::internal("stop identifiers are exhausted"))?;
-    Ok(StopId::new(issued))
-}
-
 #[derive(Debug, Clone, Copy)]
 struct VforkWindow {
     child: Pid,
@@ -1272,6 +1205,32 @@ impl crate::inspect::ThreadSet for BTreeMap<Pid, TraceThread> {
         self.get(&pid)
             .is_some_and(|thread| matches!(thread.state, NativeThreadState::Stopped))
     }
+
+    fn reason(&self, pid: Pid) -> Option<&StopReason> {
+        self.get(&pid).and_then(|thread| thread.reason.as_ref())
+    }
+
+    fn stack_start(&self, pid: Pid) -> Option<u64> {
+        self.get(&pid).and_then(|thread| thread.stack_start)
+    }
+
+    fn pids(&self) -> Vec<Pid> {
+        self.keys().copied().collect()
+    }
+
+    fn live_pids(&self) -> BTreeSet<Pid> {
+        self.iter()
+            .filter(|(_, thread)| !matches!(thread.state, NativeThreadState::Exiting))
+            .map(|(&pid, _)| pid)
+            .collect()
+    }
+
+    fn stopped_pids(&self) -> Vec<Pid> {
+        self.iter()
+            .filter(|(_, thread)| matches!(thread.state, NativeThreadState::Stopped))
+            .map(|(&pid, _)| pid)
+            .collect()
+    }
 }
 
 pub struct Controller<P: InspectionOps> {
@@ -1617,25 +1576,94 @@ impl<P: InspectionOps> Controller<P> {
 }
 
 impl<P: InspectionOps> Controller<P> {
+    pub(crate) fn process_view<'a>(
+        &'a self,
+        inferior: &'a Inferior,
+    ) -> crate::inspect::ProcessView<'a> {
+        crate::inspect::ProcessView {
+            tgid: inferior.tgid,
+            loaded_module: inferior.loaded_module,
+            unfollowed_exec: inferior.unfollowed_exec.as_deref(),
+            stop: inferior.run.stop(),
+            threads: &inferior.threads,
+            breakpoints: &inferior.breakpoints,
+            user_breakpoints: &self.breakpoints,
+            holdings: &inferior.holdings,
+            inspectors: Some(&inferior.inspectors),
+            entered_new_task: self.entered_new_task(),
+        }
+    }
+
     pub(crate) fn target_view(&self) -> crate::inspect::TargetView<'_, P> {
         let process = self
             .session
             .inferior()
-            .map(|inferior| crate::inspect::ProcessView {
-                tgid: inferior.tgid,
-                loaded_module: inferior.loaded_module,
-                unfollowed_exec: inferior.unfollowed_exec.as_deref(),
-                stop: inferior.run.stop(),
-                threads: &inferior.threads,
-                breakpoints: &inferior.breakpoints,
-            });
+            .map(|inferior| self.process_view(inferior));
         crate::inspect::TargetView {
             ptrace: &self.ptrace,
             main: &self.main,
             modules: &self.modules,
+            code_copies: &self.code_copies,
+            views: &self.views,
+            runtime_models: &self.runtime_models,
+            signals: &self.signals,
             revision: self.revision,
             process,
+            interrupt: &self.inbox,
         }
+    }
+
+    pub(super) fn runs_step(&self, owner: StepOwner, pid: Pid) -> bool {
+        let Some(task) = owner.task else {
+            return owner.thread == pid;
+        };
+
+        let view = self.target_view();
+        view.process.as_ref().is_some_and(|process| {
+            crate::inspect::runtimes::current_task(&view, process, pid)
+                .is_some_and(|current| current == Ok(Some(task)))
+        })
+    }
+
+    pub(super) fn select_frame(
+        &mut self,
+        stop_id: StopId,
+        context: ExecutionContext,
+        frame: StackFrameId,
+    ) -> Result<crate::StackFrame> {
+        let selected = crate::inspect::frames::resolve_select_frame(
+            &self.target_view(),
+            stop_id,
+            context,
+            frame,
+        )?;
+        let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
+        inferior
+            .run
+            .stop_mut()
+            .ok_or(Error::NotStopped)?
+            .selected_frames
+            .insert(context, frame);
+        self.bump_revision();
+        Ok(selected)
+    }
+
+    pub(super) fn select_context(
+        &mut self,
+        stop_id: StopId,
+        context: ExecutionContext,
+    ) -> Result<()> {
+        let (thread, presentation) =
+            crate::inspect::frames::resolve_select_context(&self.target_view(), stop_id, context)?;
+        let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
+        let stop = inferior.run.stop_mut().ok_or(Error::NotStopped)?;
+        if let (Some(pid), Some(presentation)) = (thread, presentation) {
+            stop.presentations.insert(pid, presentation);
+        }
+        stop.selected = context;
+        stop.selected_thread = thread;
+        self.bump_revision();
+        Ok(())
     }
 
     fn drain_messages(&self) {
@@ -1745,11 +1773,6 @@ impl<P: InspectionOps> Controller<P> {
             crate::count!("agent_poll_sleeps", 1);
             thread::sleep((deadline - now).min(std::time::Duration::from_millis(5)));
         }
-    }
-
-    fn run_control_waiting(&self) -> bool {
-        use crate::inspect::InterruptSource;
-        self.inbox.is_interrupted()
     }
 
     fn join_waiter(&self, waiter: Waiter) -> Result<()> {
@@ -1879,9 +1902,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 frame,
                 reply,
             }) => {
-                let result = self.stack_root(stop_id, context).and_then(|root| {
-                    self.evaluate_assigning(stop_id, &root, frame, &expression, limits)
-                });
+                let result =
+                    crate::inspect::runtimes::stack_root(&self.target_view(), stop_id, context)
+                        .and_then(|root| {
+                            self.evaluate_assigning(stop_id, &root, frame, &expression, limits)
+                        });
                 match result {
                     Ok(evaluation::Assigning::Made(evaluation, moved)) => {
                         let _ = reply.send(Ok(*evaluation));
@@ -1974,10 +1999,12 @@ impl<P: LinuxTraceOps> Controller<P> {
                 frame,
                 reply,
             } => {
-                let _ =
-                    reply.send(self.context_thread(stop_id, context).and_then(|pid| {
-                        self.resolve_watch_target(stop_id, pid, frame, &expression)
-                    }));
+                let _ = reply.send(
+                    crate::inspect::runtimes::context_thread(&self.target_view(), stop_id, context)
+                        .and_then(|pid| {
+                            self.resolve_watch_target(stop_id, pid, frame, &expression)
+                        }),
+                );
             }
 
             ControlRequest::AddWatchpoint {
@@ -2076,7 +2103,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 scope,
                 exception,
                 reply,
-            } => match self.context_thread(stop_id, context) {
+            } => match crate::inspect::runtimes::context_thread(
+                &self.target_view(),
+                stop_id,
+                context,
+            ) {
                 Ok(pid) => self.step(
                     process_id,
                     stop_id,
@@ -2111,7 +2142,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 scope,
                 exception,
                 reply,
-            } => match self.context_thread(stop_id, context) {
+            } => match crate::inspect::runtimes::context_thread(
+                &self.target_view(),
+                stop_id,
+                context,
+            ) {
                 Ok(pid) => self.advance(
                     process_id, stop_id, pid, frame, spec, scope, exception, reply,
                 ),
@@ -2125,7 +2160,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 context,
                 spec,
                 reply,
-            } => match self.context_thread(stop_id, context) {
+            } => match crate::inspect::runtimes::context_thread(
+                &self.target_view(),
+                stop_id,
+                context,
+            ) {
                 Ok(pid) => self.jump(process_id, stop_id, pid, spec, reply),
                 Err(error) => {
                     let _ = reply.send(Err(error));
@@ -2224,315 +2263,9 @@ impl<P: InspectionOps> Controller<P> {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exhaustive inspection dispatcher keeps protocol routing in one place"
-    )]
     fn handle_inspect_request(&self, request: InspectRequest) {
-        match request {
-            InspectRequest::ReadMemory {
-                process_id,
-                stop_id,
-                address,
-                byte_count,
-                reply,
-            } => {
-                let _ = reply.send(crate::inspect::memory::read_memory(
-                    &self.target_view(),
-                    process_id,
-                    stop_id,
-                    address,
-                    byte_count,
-                ));
-            }
-
-            InspectRequest::Tasks {
-                stop_id,
-                from,
-                limit,
-                program_only,
-                reply,
-            } => {
-                let _ = reply.send(self.tasks(stop_id, from, limit, program_only));
-            }
-            InspectRequest::LoadedModule { reply } => {
-                let _ = reply.send(self.target_view().loaded_module());
-            }
-            InspectRequest::LoadedModules { reply } => {
-                let _ = reply.send(self.target_view().loaded_modules());
-            }
-            InspectRequest::ModuleImage { module, reply } => {
-                let _ = reply.send(
-                    self.modules
-                        .get(&module)
-                        .map(|module| Arc::clone(&module.image))
-                        .ok_or(Error::ModuleNotLoaded(module)),
-                );
-            }
-
-            InspectRequest::Disassemble {
-                query,
-                stop_id,
-                context,
-                reply,
-            } => {
-                let view = self.target_view();
-                let _ = reply.send(self.context_thread(stop_id, context).and_then(|pid| {
-                    crate::inspect::disassembly::disassemble(&view, stop_id, pid, query)
-                }));
-            }
-
-            InspectRequest::DescribeAddress {
-                stop_id,
-                address,
-                reply,
-            } => {
-                let _ = reply.send(self.target_view().describe_address(stop_id, address));
-            }
-
-            InspectRequest::StoppedLocation {
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.stopped_location(stop_id, &root, frame)),
-                );
-            }
-            InspectRequest::StoppedSelection { reply } => {
-                let _ = reply.send(self.target_view().stopped_selection().map(|mut selection| {
-                    selection.interpreted = self.selects_interpreted(&selection);
-                    selection
-                }));
-            }
-
-            InspectRequest::Backtrace {
-                stop_id,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.backtrace(stop_id, &root)),
-                );
-            }
-
-            InspectRequest::StepTargets {
-                stop_id,
-                context,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.context_thread(stop_id, context)
-                        .and_then(|pid| self.step_targets(stop_id, pid)),
-                );
-            }
-
-            InspectRequest::Registers {
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.registers(stop_id, &root, frame)),
-                );
-            }
-
-            InspectRequest::Variables {
-                query,
-                limits,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self
-                    .stack_root(stop_id, context)
-                    .and_then(|root| self.variables(stop_id, &root, frame, &query, limits));
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Inspect(InspectRequest::Variables {
-                        query,
-                        limits,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    }));
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            InspectRequest::Evaluate {
-                expression,
-                mode,
-                limits,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self.stack_root(stop_id, context).and_then(|root| {
-                    self.evaluate(stop_id, &root, frame, &expression, mode, limits)
-                });
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Inspect(InspectRequest::Evaluate {
-                        expression,
-                        mode,
-                        limits,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    }));
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            InspectRequest::ExpressionType {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let _ = reply.send(
-                    self.stack_root(stop_id, context)
-                        .and_then(|root| self.expression_type(stop_id, &root, frame, &expression)),
-                );
-            }
-
-            InspectRequest::Dereference {
-                reference,
-                limits,
-                reply,
-            } => {
-                let result = self.dereference(&reference, limits);
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Inspect(InspectRequest::Dereference {
-                        reference,
-                        limits,
-                        reply,
-                    }));
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            InspectRequest::ValueChildren {
-                reference,
-                query,
-                limits,
-                reply,
-            } => {
-                let result = self.value_children(&reference, &query, limits);
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Inspect(InspectRequest::ValueChildren {
-                        reference,
-                        query,
-                        limits,
-                        reply,
-                    }));
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            InspectRequest::VisualizerInputs {
-                reference,
-                limits,
-                reply,
-            } => {
-                let result = self.visualizer_inputs(&reference, limits);
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Inspect(InspectRequest::VisualizerInputs {
-                        reference,
-                        limits,
-                        reply,
-                    }));
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            InspectRequest::Numbers {
-                reference,
-                most_bytes,
-                reply,
-            } => {
-                let _ = reply.send(self.numbers(&reference, most_bytes));
-            }
-            InspectRequest::Renderers { reply } => {
-                let _ = reply.send(Ok(self.renderers()));
-            }
-            InspectRequest::Globals { query, reply } => {
-                let _ = reply.send(self.globals(&query));
-            }
-            InspectRequest::ExplainType { name, reply } => {
-                let _ = reply.send(Ok(self.explain_type(&name)));
-            }
-            InspectRequest::CheckViews { reply } => {
-                let _ = reply.send(Ok(self.check_views()));
-            }
-
-            InspectRequest::ExplainView {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self
-                    .stack_root(stop_id, context)
-                    .and_then(|root| self.explain_view(stop_id, &root, frame, &expression));
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Inspect(InspectRequest::ExplainView {
-                        expression,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    }));
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            InspectRequest::RecordKernels {
-                expression,
-                stop_id,
-                context,
-                frame,
-                reply,
-            } => {
-                let result = self
-                    .stack_root(stop_id, context)
-                    .and_then(|root| self.record_kernels(stop_id, &root, frame, &expression));
-                if matches!(result, Err(Error::Interrupted)) {
-                    self.serve_later(Request::Inspect(InspectRequest::RecordKernels {
-                        expression,
-                        stop_id,
-                        context,
-                        frame,
-                        reply,
-                    }));
-                } else {
-                    let _ = reply.send(result);
-                }
-            }
-
-            InspectRequest::SignalPolicy { signal, reply } => {
-                let _ = reply.send(
-                    Signal::from_code(signal)
-                        .map(|signal| self.signals.get(signal))
-                        .ok_or(Error::UnknownSignal(signal)),
-                );
-            }
+        if let Some(deferred) = self.target_view().handle_inspect_request(request) {
+            self.serve_later(Request::Inspect(deferred));
         }
     }
 }
@@ -2722,6 +2455,8 @@ impl<P: InspectionOps> Controller<P> {
                 reason: stop.reason.clone(),
             },
         );
+        let view = self.target_view();
+        let process = view.process.as_ref();
         let threads = inferior
             .threads
             .iter()
@@ -2730,10 +2465,16 @@ impl<P: InspectionOps> Controller<P> {
                 id: debug_thread_id(pid),
                 name: thread.name.clone(),
                 activity: matches!(thread.state, NativeThreadState::Stopped)
-                    .then(|| self.thread_activity(inferior, pid))
+                    .then(|| {
+                        process
+                            .and_then(|p| crate::inspect::runtimes::thread_activity(&view, p, pid))
+                    })
                     .flatten(),
                 labels: if matches!(thread.state, NativeThreadState::Stopped) {
-                    self.thread_labels(inferior, pid)
+                    process.map_or_else(
+                        || Arc::from([]),
+                        |p| crate::inspect::runtimes::thread_labels(&view, p, pid),
+                    )
                 } else {
                     Arc::from([])
                 },
@@ -2770,38 +2511,6 @@ impl<P: InspectionOps> Controller<P> {
                 .into(),
             catchpoints: self.catchpoints.values().cloned().collect(),
         }
-    }
-}
-
-pub(crate) fn selected_frame(stop: &PublicStop) -> StackFrameId {
-    stop.selected_frames
-        .get(&stop.selected)
-        .copied()
-        .unwrap_or(StackFrameId::INNERMOST)
-}
-
-impl PublicStop {
-    fn new(
-        id: StopId,
-        triggering_thread: Pid,
-        reason: StopReason,
-        presentations: BTreeMap<Pid, FramePresentation>,
-    ) -> Self {
-        Self {
-            id,
-            triggering_thread,
-            reason,
-            presentations,
-            selected: ExecutionContext::Thread(debug_thread_id(triggering_thread)),
-            selected_thread: Some(triggering_thread),
-            selected_frames: BTreeMap::new(),
-            caches: StopCaches::default(),
-            returned: None,
-        }
-    }
-
-    pub(crate) fn reader(&self) -> Pid {
-        self.selected_thread.unwrap_or(self.triggering_thread)
     }
 }
 

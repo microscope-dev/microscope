@@ -62,7 +62,11 @@ impl Node {
             ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
         );
         let inferior = harness.controller.session.inferior().expect("inferior");
-        let runtime = harness.controller.runtimes(inferior)[0].id;
+        let runtime = crate::inspect::runtimes::runtimes(
+            &harness.controller.target_view(),
+            &harness.controller.process_view(inferior),
+        )[0]
+        .id;
         harness
             .controller
             .sync_inspector_hooks()

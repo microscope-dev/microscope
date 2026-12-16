@@ -1179,7 +1179,8 @@ impl<P: LinuxTraceOps> Controller<P> {
         let repairing = thread.trap.repairing();
         let mut delivered = policy.pass.then_some(pending);
         if let Some(pending) = delivered.filter(|pending| {
-            inferior.holds_signals(thread, &expected) && self.defers(pending.signal)
+            inferior.holds_signals(thread, &expected)
+                && crate::inspect::runtimes::defers(&self.target_view(), pending.signal)
         }) {
             record!("hold {} in {pid}", pending.signal);
             self.session
@@ -1287,7 +1288,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         let registers = self.ptrace.registers(pid)?;
         let guard = ResumeGuard {
             address: registers.program_counter(),
-            stack: self.stack_position(pid, &registers),
+            stack: crate::inspect::frames::stack_position(&self.target_view(), pid, &registers),
             call: false,
         };
 
@@ -1393,7 +1394,12 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(false);
         };
 
-        if self.stack_position(pid, &self.ptrace.registers(pid)?) != guard.stack {
+        if crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            &self.ptrace.registers(pid)?,
+        ) != guard.stack
+        {
             if planned {
                 return Ok(false);
             }
@@ -1693,7 +1699,11 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn publish_stop(&mut self, triggering_thread: Pid, reason: StopReason) -> Result<()> {
         let triggering_thread = self.presenting_thread(triggering_thread);
-        let presentation = self.presentation_for_thread(triggering_thread, Some(&reason))?;
+        let presentation = crate::inspect::frames::presentation_for_thread(
+            &self.target_view(),
+            triggering_thread,
+            Some(&reason),
+        )?;
         let returned = self.capture_returned(triggering_thread, &reason);
 
         let temporaries_removed = self.remove_stopped_temporaries()?;

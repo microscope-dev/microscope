@@ -97,9 +97,16 @@ impl<P: InspectionOps> Controller<P> {
             cfa: None,
             signal_frame: false,
         };
-        let runtimes = self.runtimes(inferior);
-        let mut provider =
-            self.caller_provider(inferior, &runtimes, pid, registers.register_file(), true);
+        let runtimes =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
+        let mut provider = crate::inspect::frames::caller_provider(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &runtimes,
+            pid,
+            registers.register_file(),
+            true,
+        );
         let cfa = provider.frame_cfa(&context).ok().map(VirtualAddress::get);
         let own = frame
             .get()
@@ -127,7 +134,9 @@ impl<P: InspectionOps> Controller<P> {
                 CallerResult::Finished(_) => break,
             }
         }
-        let modules = self.unwind_modules(inferior);
+        let modules = self
+            .target_view()
+            .unwind_modules(&self.process_view(inferior));
         let (in_runtime, in_builder) =
             unwind_module_for(&modules, instruction).map_or((false, false), |(module, address)| {
                 let own_image = module.loaded.image == runtime.module.image;
@@ -181,13 +190,19 @@ impl<P: LinuxTraceOps> Controller<P> {
                     .zip(debug_pid(thread).ok())
                     .is_none_or(|(bound, reader)| {
                         !matches!(
-                            self.with_runtime_stop(inferior, bound, reader, |stop| {
-                                bound.model.interpreted_place(
-                                    stop,
-                                    frame,
-                                    record.watchpoint.address,
-                                )
-                            }),
+                            crate::inspect::runtimes::with_runtime_stop(
+                                &self.target_view(),
+                                &self.process_view(inferior),
+                                bound,
+                                reader,
+                                |stop| {
+                                    bound.model.interpreted_place(
+                                        stop,
+                                        frame,
+                                        record.watchpoint.address,
+                                    )
+                                }
+                            ),
                             Ok(InterpretedPlace::Scope { .. })
                         )
                     }),
@@ -203,11 +218,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let watched = watched_threads(inferior);
-        let runtimes = self
-            .runtimes(inferior)
-            .into_iter()
-            .filter(|runtime| watched.iter().any(|(_, id)| *id == runtime.id))
-            .collect::<Vec<_>>();
+        let runtimes =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .filter(|runtime| watched.iter().any(|(_, id)| *id == runtime.id))
+                .collect::<Vec<_>>();
         let frame_slots = self.frame_slots(inferior, &runtimes);
         let collectors = runtimes
             .iter()
@@ -216,10 +231,12 @@ impl<P: LinuxTraceOps> Controller<P> {
                 Some((runtime.module.virtual_address(entry).ok()?, runtime.id))
             })
             .collect::<BTreeMap<_, _>>();
-        let mappings = self
-            .loaded_images(inferior)
-            .map(|(module, _)| module)
-            .collect::<Vec<_>>();
+        let mappings = crate::inspect::runtimes::loaded_images(
+            &self.target_view(),
+            &self.process_view(inferior),
+        )
+        .map(|(module, _)| module)
+        .collect::<Vec<_>>();
         let mut replacers = BTreeMap::new();
         for runtime in runtimes.iter().filter(|runtime| {
             inferior.watch.watchpoints.iter().any(|(id, record)| {
@@ -439,17 +456,22 @@ impl<P: LinuxTraceOps> Controller<P> {
                 let WatchScope::Interpreted { frame, .. } = record.watchpoint.scope else {
                     continue;
                 };
-                let Some(bound) = self
-                    .runtimes(inferior)
-                    .into_iter()
-                    .find(|bound| bound.id == collection.runtime)
-                else {
+                let Some(bound) = crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .into_iter()
+                .find(|bound| bound.id == collection.runtime) else {
                     ended.push((id, WatchpointInvalidation::ObjectMoved));
                     continue;
                 };
-                let found = self.with_runtime_stop(inferior, &bound, collection.thread, |stop| {
-                    bound.model.interpreted_placed(stop, frame, place)
-                });
+                let found = crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    collection.thread,
+                    |stop| bound.model.interpreted_placed(stop, frame, place),
+                );
                 let watch = match found {
                     Ok(watch) => watch,
                     #[cfg_attr(
@@ -571,11 +593,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         let replacing = std::mem::take(&mut inferior.interpreted_moves.replacing);
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         for (thread, runtime, frame) in replacing {
-            let Some(bound) = self
-                .runtimes(inferior)
-                .into_iter()
-                .find(|bound| bound.id == runtime)
-            else {
+            let Some(bound) = crate::inspect::runtimes::runtimes(
+                &self.target_view(),
+                &self.process_view(inferior),
+            )
+            .into_iter()
+            .find(|bound| bound.id == runtime) else {
                 continue;
             };
             let reader = debug_pid(thread)?;
@@ -589,11 +612,17 @@ impl<P: LinuxTraceOps> Controller<P> {
                 {
                     continue;
                 }
-                let place = self.with_runtime_stop(inferior, &bound, reader, |stop| {
-                    bound
-                        .model
-                        .interpreted_place(stop, frame, record.watchpoint.address)
-                });
+                let place = crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    reader,
+                    |stop| {
+                        bound
+                            .model
+                            .interpreted_place(stop, frame, record.watchpoint.address)
+                    },
+                );
                 if matches!(place, Ok(InterpretedPlace::Frame(_))) {
                     ended.push((id, WatchpointInvalidation::FrameReplaced));
                 }
@@ -612,11 +641,12 @@ impl<P: LinuxTraceOps> Controller<P> {
             if collection.places.is_some() {
                 continue;
             }
-            let Some(bound) = self
-                .runtimes(inferior)
-                .into_iter()
-                .find(|bound| bound.id == collection.runtime)
-            else {
+            let Some(bound) = crate::inspect::runtimes::runtimes(
+                &self.target_view(),
+                &self.process_view(inferior),
+            )
+            .into_iter()
+            .find(|bound| bound.id == collection.runtime) else {
                 continue;
             };
             let thread = debug_thread_id(collection.thread);
@@ -643,11 +673,17 @@ impl<P: LinuxTraceOps> Controller<P> {
                     ended.push((id, WatchpointInvalidation::ScopeExited));
                     continue;
                 }
-                let place = self.with_runtime_stop(inferior, &bound, collection.thread, |stop| {
-                    bound
-                        .model
-                        .interpreted_place(stop, frame, record.watchpoint.address)
-                });
+                let place = crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    collection.thread,
+                    |stop| {
+                        bound
+                            .model
+                            .interpreted_place(stop, frame, record.watchpoint.address)
+                    },
+                );
                 match place {
                     Ok(place) => {
                         places.insert(id, place);

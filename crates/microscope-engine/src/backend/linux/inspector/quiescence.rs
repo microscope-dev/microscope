@@ -219,16 +219,19 @@ impl<P: LinuxTraceOps> Controller<P> {
         if !startup.posted || !startup.drain.as_ref().is_some_and(|drain| drain.returned) {
             return Ok(false);
         }
-        let bound = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or(Error::NotRunning)?;
-        let pending = self
-            .with_runtime_stop(inferior, &bound, inferior.memory_thread(), |stop| {
-                bound.model.inspector_startup_pending(stop, agent)
-            })
-            .map_err(Error::RuntimeAgent)?;
+        let bound =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or(Error::NotRunning)?;
+        let pending = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &bound,
+            inferior.memory_thread(),
+            |stop| bound.model.inspector_startup_pending(stop, agent),
+        )
+        .map_err(Error::RuntimeAgent)?;
         let drain = self
             .session
             .inferior_mut()

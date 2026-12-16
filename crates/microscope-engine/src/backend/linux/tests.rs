@@ -3,7 +3,9 @@ mod session_model;
 
 use crate::debug_info::{VariableContext, VariableRuntime};
 use crate::inspection::InspectionBudget;
-use crate::protocol::{BreakpointHit, BreakpointSpec, ResolvedBreakpointLocation, ResumeScope};
+use crate::protocol::{
+    BreakpointHit, BreakpointSpec, FramePresentation, ResolvedBreakpointLocation, ResumeScope,
+};
 
 use crate::unwind::{MemoryReader, RegisterFile};
 use crate::{

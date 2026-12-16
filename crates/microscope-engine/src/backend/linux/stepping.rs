@@ -361,7 +361,8 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub(super) fn panic_entries(&self, inferior: &Inferior) -> BTreeSet<VirtualAddress> {
-        self.unwind_modules(inferior)
+        self.target_view()
+            .unwind_modules(&self.process_view(inferior))
             .into_iter()
             .flat_map(|module| {
                 module
@@ -404,7 +405,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let registers = self.ptrace.registers(pid)?;
-        let position = self.stack_position(pid, &registers);
+        let position = crate::inspect::frames::stack_position(&self.target_view(), pid, &registers);
         let Some(Located {
             module, location, ..
         }) = self.located(registers.program_counter())
@@ -485,9 +486,12 @@ impl<P: LinuxTraceOps> Controller<P> {
             return BTreeSet::new();
         };
 
-        let Ok(stack) =
-            self.physical_stack(inferior, &StackRoot::of_thread(pid), DEFAULT_MAX_FRAMES)
-        else {
+        let Ok(stack) = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &StackRoot::of_thread(pid),
+            DEFAULT_MAX_FRAMES,
+        ) else {
             return BTreeSet::new();
         };
 
@@ -505,7 +509,11 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub(super) fn step_task(&self, pid: Pid) -> Option<TaskId> {
-        match self.thread_activity(self.session.inferior()?, pid)? {
+        match crate::inspect::runtimes::thread_activity(
+            &self.target_view(),
+            &self.process_view(self.session.inferior()?),
+            pid,
+        )? {
             ThreadActivity::Task {
                 task,
                 stack: StackSegment::Task,
@@ -529,11 +537,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             return None;
         }
 
-        let noun = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|runtime| runtime.id == task.runtime)
-            .map_or("task", |runtime| runtime.model.task_noun());
+        let noun =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|runtime| runtime.id == task.runtime)
+                .map_or("task", |runtime| runtime.model.task_noun());
         Some(format!(
             "{noun} {} stopped running on thread {pid} during the step",
             task.number
@@ -687,7 +695,10 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(());
         };
 
-        if !self.stack_view(pid).activation(cfa).is_callee_of(caller) {
+        if !crate::inspect::frames::stack_view(&self.target_view(), pid)
+            .activation(cfa)
+            .is_callee_of(caller)
+        {
             return Ok(());
         }
 
@@ -750,7 +761,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let registers = self.ptrace.registers(pid)?;
-        if !activation.has_returned(self.stack_position(pid, &registers)) {
+        if !activation.has_returned(crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            &registers,
+        )) {
             return Ok(());
         }
 
@@ -836,10 +851,13 @@ impl<P: LinuxTraceOps> Controller<P> {
         let registers = self.ptrace.registers(pid)?;
 
         Ok(
-            activation.has_returned(self.stack_position(pid, &registers))
-                && self
-                    .located(registers.program_counter())
-                    .is_none_or(|located| undescribed(&located.location)),
+            activation.has_returned(crate::inspect::frames::stack_position(
+                &self.target_view(),
+                pid,
+                &registers,
+            )) && self
+                .located(registers.program_counter())
+                .is_none_or(|located| undescribed(&located.location)),
         )
     }
 
@@ -966,7 +984,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let registers = self.ptrace.registers(pid)?;
-        if activation.has_returned(self.stack_position(pid, &registers)) {
+        if activation.has_returned(crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            &registers,
+        )) {
             return Ok(false);
         }
 
@@ -999,8 +1021,7 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(false);
         };
 
-        let Some(return_slot) = self
-            .stack_view(pid)
+        let Some(return_slot) = crate::inspect::frames::stack_view(&self.target_view(), pid)
             .cfa_of(guarded_activation)
             .and_then(|cfa| cfa.get().checked_sub(8))
         else {
@@ -1120,7 +1141,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         address: VirtualAddress,
     ) -> Result<()> {
         let registers = self.ptrace.registers(pid)?;
-        let position = self.stack_position(pid, &registers);
+        let position = crate::inspect::frames::stack_position(&self.target_view(), pid, &registers);
         let Some(start) = self.active_step_mut() else {
             return Ok(());
         };
@@ -1186,7 +1207,8 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         if kind == StepKind::OverInstruction {
-            let position = self.stack_position(pid, &registers);
+            let position =
+                crate::inspect::frames::stack_position(&self.target_view(), pid, &registers);
             return Ok(Completion::from(start.call_return.is_none_or(
                 |(address, stack)| {
                     registers.program_counter().get() == address.get() && position == stack
@@ -1251,7 +1273,11 @@ impl<P: LinuxTraceOps> Controller<P> {
 
                 let same_module = self.in_step_module(start, &located);
                 if !same_module || !code_instance_is_active(location, code_instance) {
-                    let returned = activation.has_returned(self.stack_position(pid, registers));
+                    let returned = activation.has_returned(crate::inspect::frames::stack_position(
+                        &self.target_view(),
+                        pid,
+                        registers,
+                    ));
                     if (!same_module || location.physical_instance != start.physical_instance)
                         && !returned
                     {
@@ -1294,7 +1320,11 @@ impl<P: LinuxTraceOps> Controller<P> {
 
             if !traversal
                 .guarded_activation
-                .has_returned(self.stack_position(pid, registers))
+                .has_returned(crate::inspect::frames::stack_position(
+                    &self.target_view(),
+                    pid,
+                    registers,
+                ))
             {
                 return Some(false);
             }
@@ -1363,7 +1393,8 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let image = located.image;
         let described = &located.location;
-        let presentation = self.presentation_for_thread(
+        let presentation = crate::inspect::frames::presentation_for_thread(
+            &self.target_view(),
             pid,
             Some(&StopReason::Step {
                 kind: StepKind::IntoSource,
@@ -1421,7 +1452,8 @@ impl<P: LinuxTraceOps> Controller<P> {
             None => {
                 other_physical
                     && start.stack_pointer.is_some_and(|start| {
-                        self.stack_position(pid, registers).is_deeper_than(start)
+                        crate::inspect::frames::stack_position(&self.target_view(), pid, registers)
+                            .is_deeper_than(start)
                     })
             }
         };
@@ -1463,7 +1495,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             return self.outer_step_out_start(pid, &registers, frame);
         }
 
-        self.innermost_step_start(pid, kind, || self.presentation_for_stopped_thread(pid))
+        self.innermost_step_start(pid, kind, || {
+            crate::inspect::frames::presentation_for_stopped_thread(&self.target_view(), pid)
+        })
     }
 
     pub(super) fn innermost_step_start(
@@ -1568,7 +1602,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 .as_ref()
                 .and_then(|located| located.location.physical_instance),
             activation,
-            stack_pointer: Some(self.stack_position(pid, &registers)),
+            stack_pointer: Some(crate::inspect::frames::stack_position(
+                &self.target_view(),
+                pid,
+                &registers,
+            )),
             plan_addresses,
             call_return,
             panic_guards,
@@ -1683,7 +1721,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                             .checked_add(length as u64)
                             .ok_or(Error::AddressOverflow)?,
                     ),
-                    self.stack_position(pid, registers),
+                    crate::inspect::frames::stack_position(&self.target_view(), pid, registers),
                 )),
                 _ => None,
             },
@@ -1697,7 +1735,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         frame: StackFrameId,
     ) -> Result<StepStart> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let resolved = self.resolve_frame(inferior, &StackRoot::of_thread(pid), frame)?;
+        let resolved = crate::inspect::frames::resolve_frame(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &StackRoot::of_thread(pid),
+            frame,
+        )?;
         let selected = resolved.frame.as_ref().ok_or(Error::AmbiguousInlineFrame)?;
 
         let Some((_, address)) = resolved
@@ -1735,15 +1778,15 @@ impl<P: LinuxTraceOps> Controller<P> {
             }
 
             let caller_unavailable = |reason| backend_error(LinuxError::CallerUnavailable(reason));
-            let activation = self
-                .stack_view(pid)
+            let activation = crate::inspect::frames::stack_view(&self.target_view(), pid)
                 .activation(resolved.cfa.clone().map_err(|_| {
                     caller_unavailable(crate::UnwindTermination::InvalidCaller {
                         description: "the frame's call-frame address is unavailable".into(),
                     })
                 })?);
-            let stack = self.physical_stack(
-                inferior,
+            let stack = crate::inspect::frames::physical_stack(
+                &self.target_view(),
+                &self.process_view(inferior),
                 &StackRoot::of_thread(pid),
                 resolved.activation + 2,
             )?;
@@ -1764,7 +1807,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             code_instance: Some(code_instance),
             physical_instance: location.physical_instance,
             activation: Some(activation),
-            stack_pointer: Some(self.stack_position(pid, registers)),
+            stack_pointer: Some(crate::inspect::frames::stack_position(
+                &self.target_view(),
+                pid,
+                registers,
+            )),
             plan_addresses,
             panic_guards: self.panic_entries(inferior),
             landing_pads: self.landing_pads(inferior, pid, resolved.activation),
@@ -1779,7 +1826,8 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     pub(super) fn top_activation(&self, pid: Pid, native: &Registers) -> Result<Activation> {
-        Ok(self.stack_view(pid).activation(self.top_cfa(pid, native)?))
+        Ok(crate::inspect::frames::stack_view(&self.target_view(), pid)
+            .activation(self.top_cfa(pid, native)?))
     }
 
     pub(super) fn top_cfa(&self, pid: Pid, native: &Registers) -> Result<VirtualAddress> {
@@ -1825,15 +1873,20 @@ impl<P: LinuxTraceOps> Controller<P> {
         native: &Registers,
         activation: Activation,
     ) -> Result<Option<VirtualAddress>> {
-        if activation.has_returned(self.stack_position(pid, native)) {
+        if activation.has_returned(crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            native,
+        )) {
             return Ok(None);
         }
 
-        let view = self.stack_view(pid);
+        let view = crate::inspect::frames::stack_view(&self.target_view(), pid);
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
 
-        let (_, _, found) = self.walk_stack(
-            inferior,
+        let (_, _, found) = crate::inspect::frames::walk_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
             &StackRoot::of_thread(pid),
             Some(native),
             |provider, innermost| find_activation(view, provider, innermost, activation),
@@ -1873,13 +1926,17 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub(super) fn stack_unwinder<'a>(
         &'a self,
-        inferior: &Inferior,
+        inferior: &'a Inferior,
         pid: Pid,
         native: &Registers,
     ) -> DwarfCallerProvider<'a> {
-        self.caller_provider(
-            inferior,
-            &self.runtimes(inferior),
+        let view = self.target_view();
+        let process = self.process_view(inferior);
+        let runtimes = crate::inspect::runtimes::runtimes(&view, &process);
+        crate::inspect::frames::caller_provider(
+            &view,
+            &process,
+            &runtimes,
             pid,
             native.register_file(),
             true,
@@ -1898,10 +1955,13 @@ impl<P: LinuxTraceOps> Controller<P> {
         }
 
         let file = registers.register_file();
-        let target = self.runtimes(inferior).into_iter().find_map(|runtime| {
-            let entry = runtime.module.image_address(rip).ok()?;
-            runtime.model.call_out(entry, &file)
-        })?;
+        let target =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find_map(|runtime| {
+                    let entry = runtime.module.image_address(rip).ok()?;
+                    runtime.model.call_out(entry, &file)
+                })?;
         match target {
             Ok(target) if self.ptrace.executable(pid, target).unwrap_or(false) => Some(target),
 
@@ -1934,7 +1994,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         pid: Pid,
         rip: VirtualAddress,
     ) -> Option<VirtualAddress> {
-        let (stub_module, stub_image) = self.loaded_images(inferior).find(|(module, image)| {
+        let (stub_module, stub_image) = crate::inspect::runtimes::loaded_images(
+            &self.target_view(),
+            &self.process_view(inferior),
+        )
+        .find(|(module, image)| {
             module
                 .image_address(rip)
                 .is_ok_and(|address| image.contains_address(address))
@@ -1943,7 +2007,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         let import = stub.name.strip_suffix("@plt")?;
 
         let in_plt = |address: VirtualAddress| {
-            self.loaded_images(inferior).any(|(module, image)| {
+            crate::inspect::runtimes::loaded_images(
+                &self.target_view(),
+                &self.process_view(inferior),
+            )
+            .any(|(module, image)| {
                 module.image_address(address).is_ok_and(|address| {
                     image.sections().iter().any(|section| {
                         section.range.contains(address)
@@ -1965,17 +2033,22 @@ impl<P: LinuxTraceOps> Controller<P> {
             return bound;
         }
 
-        self.loaded_images(inferior).find_map(|(module, image)| {
-            image
-                .symbols_named(import)
-                .find(|symbol| symbol.exported() && symbol.kind() == SymbolKind::Function)
-                .and_then(|symbol| module.virtual_address(symbol.address()).ok())
-        })
+        crate::inspect::runtimes::loaded_images(&self.target_view(), &self.process_view(inferior))
+            .find_map(|(module, image)| {
+                image
+                    .symbols_named(import)
+                    .find(|symbol| symbol.exported() && symbol.kind() == SymbolKind::Function)
+                    .and_then(|symbol| module.virtual_address(symbol.address()).ok())
+            })
     }
 
     pub(super) fn code_role(&self, address: VirtualAddress) -> Option<CodeRole> {
         let inferior = self.session.inferior()?;
-        let (image, address) = self.module_holding(inferior, address)?;
+        let (image, address) = crate::inspect::runtimes::module_holding(
+            &self.target_view(),
+            &self.process_view(inferior),
+            address,
+        )?;
         Some(image.code_role(address))
     }
 
@@ -1987,23 +2060,24 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     pub(super) fn located(&self, address: VirtualAddress) -> Option<Located<'_>> {
         let inferior = self.session.inferior()?;
-        self.loaded_images(inferior).find_map(|(module, image)| {
-            let at = module
-                .image_address(address)
-                .ok()
-                .filter(|at| image.contains_address(*at))?;
-            Some(Located {
-                module,
-                image,
-                location: image.locate(at),
+        crate::inspect::runtimes::loaded_images(&self.target_view(), &self.process_view(inferior))
+            .find_map(|(module, image)| {
+                let at = module
+                    .image_address(address)
+                    .ok()
+                    .filter(|at| image.contains_address(*at))?;
+                Some(Located {
+                    module,
+                    image,
+                    location: image.locate(at),
+                })
             })
-        })
     }
 
     fn step_code(&self, start: &StepStart) -> Option<(LoadedModule, &Arc<ModuleImage>)> {
         let inferior = self.session.inferior()?;
         let module = start.module.unwrap_or(inferior.loaded_module);
-        self.loaded_images(inferior)
+        crate::inspect::runtimes::loaded_images(&self.target_view(), &self.process_view(inferior))
             .find(|(loaded, _)| loaded.id == module.id)
     }
 

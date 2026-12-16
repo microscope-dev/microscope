@@ -181,10 +181,10 @@ impl<P: LinuxTraceOps> Controller<P> {
             .filter(|(assigning, _)| *assigning == runtime)
             .map(|(_, assignment)| assignment.clone());
 
-        let Some(bound) = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
+        let Some(bound) =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
         else {
             return if breakpoints.is_empty() && step.is_none() && assignment.is_none() {
                 Ok(())
@@ -215,15 +215,15 @@ impl<P: LinuxTraceOps> Controller<P> {
             return;
         };
 
-        let reporting = self
-            .runtimes(inferior)
-            .into_iter()
-            .filter(|runtime| {
-                !runtime.model.internal_hooks().is_empty()
-                    || runtime.model.inspector_hook().is_some()
-            })
-            .map(|runtime| runtime.id)
-            .collect::<Vec<_>>();
+        let reporting =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .filter(|runtime| {
+                    !runtime.model.internal_hooks().is_empty()
+                        || runtime.model.inspector_hook().is_some()
+                })
+                .map(|runtime| runtime.id)
+                .collect::<Vec<_>>();
         if let Some(inferior) = self.session.inferior_mut() {
             for runtime in reporting {
                 inferior.managed.mark_stale(runtime);

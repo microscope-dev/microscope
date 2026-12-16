@@ -1,90 +1,95 @@
+use crate::inspect::{ProcessView, TargetView};
 use std::collections::BTreeSet;
 
 use super::frames::{Expanded, FrameOrigin, FrameSource, PhysicalStack, StackRoot};
 use super::runtimes::{BoundRuntime, ProcessCode};
-use super::{Controller, Inferior};
+
 use crate::backend::linux::native::InspectionOps;
 use crate::error::{Error, Result};
 use crate::runtime_model::{CodeFrame, DescribedFrame};
 use crate::unwind::{UnwindModule, unwind_module_for};
 use crate::{FrameKind, ImageAddress, ModuleId, RuntimeId, StackFrame};
 
-impl<P: InspectionOps> Controller<P> {
-    pub(super) fn describe_code_frames(
-        &self,
-        inferior: &Inferior,
-        root: &StackRoot,
-        stack: &PhysicalStack,
-        modules: &[UnwindModule<'_>],
-        expanded: &mut Expanded,
-    ) -> Result<()> {
-        let Some(thread) = root.thread().map(super::debug_thread_id) else {
-            return Ok(());
-        };
+pub fn describe_code_frames<'a, P: InspectionOps>(
+    view: &TargetView<'a, P>,
+    process: &ProcessView<'a>,
+    root: &StackRoot,
+    stack: &PhysicalStack,
+    modules: &[UnwindModule<'_>],
+    expanded: &mut Expanded,
+) -> Result<()> {
+    let Some(thread) = root.thread().map(crate::backend::linux::debug_thread_id) else {
+        return Ok(());
+    };
 
-        let runtimes = self.runtimes(inferior);
-        if runtimes.is_empty() {
-            return Ok(());
-        }
-        let _span = crate::span!("code_frames");
-        let generated = self.generated_code_modules();
-        let process_code = self.runtime_process_code(inferior, &runtimes, root.reader());
-        let owners = Owned {
-            runtimes: &runtimes,
-            generated: &generated,
-            process_code: &process_code,
-        };
-        let mut described = Vec::new();
-        for (activation, physical) in stack.frames.iter().enumerate() {
-            let Some((owner, generated, image_instruction)) =
-                owner(&owners, modules, stack, activation)
-            else {
-                continue;
-            };
-
-            let after_call = activation != 0 || stack.after_call;
-            // On x86_64, `rbp + 16 == cfa` indicates the frame prologue has finished
-            // pushing the saved frame pointer, so frame-pointer-relative slots are valid.
-            let entered = after_call
-                || physical
-                    .registers
-                    .get(crate::unwind::FRAME_POINTER)
-                    .and_then(|rbp| rbp.checked_add(16))
-                    .zip(
-                        self.caller_provider(
-                            inferior,
-                            &runtimes,
-                            root.reader(),
-                            physical.registers.clone(),
-                            true,
-                        )
-                        .frame_cfa(&physical.context)
-                        .ok(),
-                    )
-                    .is_some_and(|(frame, cfa)| frame == cfa.get());
-            let frame = CodeFrame {
-                thread,
-                instruction: physical.context.instruction,
-                after_call,
-                generated,
-                image_instruction,
-                entered,
-                registers: &physical.registers,
-            };
-            let description = self.with_runtime_stop(inferior, owner, root.reader(), |stop| {
-                owner.model.code_frame(stop, &frame)
-            });
-            if let Some(description) = description {
-                described.push((activation, owner.id, description));
-            }
-        }
-
-        crate::count!("code_frames_described", described.len());
-        if described.is_empty() {
-            return Ok(());
-        }
-        rewrite(expanded, &described)
+    let runtimes = crate::inspect::runtimes::runtimes(view, process);
+    if runtimes.is_empty() {
+        return Ok(());
     }
+    let _span = crate::span!("code_frames");
+    let generated = view.generated_code_modules();
+    let process_code =
+        crate::inspect::runtimes::runtime_process_code(view, process, &runtimes, root.reader());
+    let owners = Owned {
+        runtimes: &runtimes,
+        generated: &generated,
+        process_code: &process_code,
+    };
+    let mut described = Vec::new();
+    for (activation, physical) in stack.frames.iter().enumerate() {
+        let Some((owner, generated, image_instruction)) =
+            owner(&owners, modules, stack, activation)
+        else {
+            continue;
+        };
+
+        let after_call = activation != 0 || stack.after_call;
+        // On x86_64, `rbp + 16 == cfa` indicates the frame prologue has finished
+        // pushing the saved frame pointer, so frame-pointer-relative slots are valid.
+        let entered = after_call
+            || physical
+                .registers
+                .get(crate::unwind::FRAME_POINTER)
+                .and_then(|rbp| rbp.checked_add(16))
+                .zip(
+                    crate::inspect::frames::caller_provider(
+                        view,
+                        process,
+                        &runtimes,
+                        root.reader(),
+                        physical.registers.clone(),
+                        true,
+                    )
+                    .frame_cfa(&physical.context)
+                    .ok(),
+                )
+                .is_some_and(|(frame, cfa)| frame == cfa.get());
+        let frame = CodeFrame {
+            thread,
+            instruction: physical.context.instruction,
+            after_call,
+            generated,
+            image_instruction,
+            entered,
+            registers: &physical.registers,
+        };
+        let description = crate::inspect::runtimes::with_runtime_stop(
+            view,
+            process,
+            owner,
+            root.reader(),
+            |stop| owner.model.code_frame(stop, &frame),
+        );
+        if let Some(description) = description {
+            described.push((activation, owner.id, description));
+        }
+    }
+
+    crate::count!("code_frames_described", described.len());
+    if described.is_empty() {
+        return Ok(());
+    }
+    rewrite(expanded, &described)
 }
 
 struct Owned<'a> {

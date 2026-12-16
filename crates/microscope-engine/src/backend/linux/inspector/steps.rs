@@ -170,9 +170,12 @@ impl<P: InspectionOps> Controller<P> {
             .iter()
             .find(|(_, inspector)| inspector.status.isolates().contains_key(&Session::main()))
             .map(|(&runtime, _)| runtime)?;
-        let trace = self
-            .backtrace(stop_id, &super::super::frames::StackRoot::of_thread(pid))
-            .ok()?;
+        let trace = crate::inspect::frames::backtrace(
+            &self.target_view(),
+            stop_id,
+            &super::super::frames::StackRoot::of_thread(pid),
+        )
+        .ok()?;
         trace
             .frames
             .iter()
@@ -313,20 +316,27 @@ impl<P: LinuxTraceOps> Controller<P> {
         let registers = self.ptrace.registers(pid)?;
         let phase = match &gate.phase {
             GatePhase::Sent(message) if address == gate.entry => {
-                let bound = self
-                    .runtimes(inferior)
-                    .into_iter()
-                    .find(|bound| bound.id == runtime)
-                    .ok_or(crate::Error::NotRunning)?;
-                let matches = self
-                    .with_runtime_stop(inferior, &bound, pid, |stop| {
+                let bound = crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or(crate::Error::NotRunning)?;
+                let matches = crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    pid,
+                    |stop| {
                         bound.model.inspector_received_matches(
                             stop,
                             crate::VirtualAddress::new(registers.arguments()[2]),
                             message,
                         )
-                    })
-                    .map_err(crate::Error::RuntimeAgent)?;
+                    },
+                )
+                .map_err(crate::Error::RuntimeAgent)?;
                 if !matches {
                     return Ok(true);
                 }

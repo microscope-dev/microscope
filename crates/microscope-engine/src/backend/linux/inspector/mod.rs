@@ -55,7 +55,7 @@ pub struct Inspectors {
 
     pub(super) interrupt: Option<std::time::Instant>,
 
-    pub(super) locals: BTreeMap<VirtualAddress, crate::runtime_model::ReportedLocals>,
+    pub locals: BTreeMap<VirtualAddress, crate::runtime_model::ReportedLocals>,
 
     maps: BTreeMap<Arc<str>, maps::ScriptMap>,
 }
@@ -90,7 +90,7 @@ impl Inspectors {
         self.gate_planted.remove(&address);
     }
 
-    pub(super) fn map_frames(&self, frames: &mut Arc<[crate::StackFrame]>) {
+    pub fn map_frames(&self, frames: &mut Arc<[crate::StackFrame]>) {
         let mapped = |frame: &crate::StackFrame| {
             frame.recorded.as_ref().is_some_and(|recorded| {
                 recorded.generated.is_none()
@@ -384,14 +384,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         else {
             return Ok(());
         };
-        let entries = self
-            .runtimes(inferior)
-            .into_iter()
-            .filter_map(|bound| {
-                let entry = bound.module.virtual_address(bound.model.inspector_hook()?);
-                Some((entry.ok()?, bound.id))
-            })
-            .collect::<BTreeMap<_, _>>();
+        let entries =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .filter_map(|bound| {
+                    let entry = bound.module.virtual_address(bound.model.inspector_hook()?);
+                    Some((entry.ok()?, bound.id))
+                })
+                .collect::<BTreeMap<_, _>>();
 
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         let planted = inferior.inspectors.planted();
@@ -476,7 +476,8 @@ impl<P: LinuxTraceOps> Controller<P> {
         {
             return;
         }
-        let runtimes = self.runtimes(inferior);
+        let runtimes =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
         for bound in runtimes {
             let runtime = bound.id;
             if bound.model.inspector_hook().is_none()
@@ -493,9 +494,13 @@ impl<P: LinuxTraceOps> Controller<P> {
             let Some(inferior) = self.session.inferior() else {
                 return;
             };
-            let existing = self.with_runtime_stop(inferior, &bound, pid, |stop| {
-                bound.model.inspector_endpoint(stop)
-            });
+            let existing = crate::inspect::runtimes::with_runtime_stop(
+                &self.target_view(),
+                &self.process_view(inferior),
+                &bound,
+                pid,
+                |stop| bound.model.inspector_endpoint(stop),
+            );
             let existing = match existing {
                 Ok(existing) => existing,
                 Err(reason) => {
@@ -589,23 +594,28 @@ impl<P: LinuxTraceOps> Controller<P> {
         let Some(&runtime) = inferior.inspectors.entries.get(&address) else {
             return Ok(());
         };
-        let bound = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or(Error::NotRunning)?;
+        let bound =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or(Error::NotRunning)?;
         let mut registers = self.ptrace.registers(pid)?;
         let pending = registers.pending_return(|address| self.ptrace.read_word(pid, address))?;
         let caller = pending.returns_to;
-        let target = self
-            .with_runtime_stop(inferior, &bound, pid, |stop| {
+        let target = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &bound,
+            pid,
+            |stop| {
                 bound.model.inspector_target(
                     stop,
                     caller,
                     VirtualAddress::new(registers.arguments()[1]),
                 )
-            })
-            .map_err(Error::RuntimeAgent)?;
+            },
+        )
+        .map_err(Error::RuntimeAgent)?;
         let Some(target) = target else {
             return Ok(());
         };

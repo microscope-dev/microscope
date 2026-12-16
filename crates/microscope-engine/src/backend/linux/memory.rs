@@ -9,9 +9,7 @@ use crate::{Error, Result, VirtualAddress};
 
 #[cfg(test)]
 pub(super) use crate::inspect::memory::read_logical_memory_with;
-pub use crate::inspect::memory::{
-    MemoryAccessError, PtraceMemory, read_logical_block, read_logical_memory,
-};
+pub use crate::inspect::memory::{MemoryAccessError, read_logical_block, read_logical_memory};
 
 use super::trap::{Lift, Trap};
 use super::{BREAKPOINT_OPCODE, BreakpointOwner, BreakpointSite, LinuxError, backend_error};

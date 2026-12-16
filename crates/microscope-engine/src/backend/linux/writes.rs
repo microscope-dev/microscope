@@ -273,7 +273,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         pid: Pid,
     ) -> Result<(ExecutionId, DebuggerEvent)> {
         let reason = StopReason::Jump;
-        let presentation = self.presentation_for_thread(pid, Some(&reason))?;
+        let presentation = crate::inspect::frames::presentation_for_thread(
+            &self.target_view(),
+            pid,
+            Some(&reason),
+        )?;
         let pc = self.ptrace.registers(pid)?.program_counter();
         let stop_id = self.ptrace.allocate_stop_id()?;
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;

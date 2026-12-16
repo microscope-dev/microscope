@@ -744,10 +744,10 @@ impl<P: InspectionOps> Controller<P> {
             return Ok((bytes, None));
         };
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let Some(bound) = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == *runtime)
+        let Some(bound) =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == *runtime)
         else {
             return Ok((bytes, None));
         };
@@ -768,10 +768,13 @@ impl<P: InspectionOps> Controller<P> {
             |object| {
                 let mut budget =
                     crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
-                let slot =
-                    self.with_runtime_stop(inferior, &bound, inferior.memory_thread(), |stop| {
-                        bound.model.interpreted_value(stop, object, &mut budget)
-                    });
+                let slot = crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    inferior.memory_thread(),
+                    |stop| bound.model.interpreted_value(stop, object, &mut budget),
+                );
 
                 match slot {
                     InterpretedSlot::Value(value) => value.summary,
@@ -924,10 +927,10 @@ impl<P: InspectionOps> Controller<P> {
         let Ok(pid) = debug_pid(thread) else {
             return Ok(Some(false));
         };
-        let Some(bound) = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
+        let Some(bound) =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
         else {
             return Ok(Some(false));
         };
@@ -940,11 +943,21 @@ impl<P: InspectionOps> Controller<P> {
             return Ok(Some(false));
         }
 
-        match self.with_runtime_stop(inferior, &bound, reader, |stop| {
-            bound
-                .model
-                .interpreted_frame_runs(stop, thread, frame, code, record.watchpoint.address)
-        }) {
+        match crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &bound,
+            reader,
+            |stop| {
+                bound.model.interpreted_frame_runs(
+                    stop,
+                    thread,
+                    frame,
+                    code,
+                    record.watchpoint.address,
+                )
+            },
+        ) {
             Ok(runs) => Ok(Some(runs)),
             Err(reason) => {
                 record!(
@@ -972,9 +985,13 @@ impl<P: InspectionOps> Controller<P> {
         };
 
         let native = self.ptrace.registers(pid)?;
-        let mut provider = self.caller_provider(
-            inferior,
-            &self.runtimes(inferior),
+        let view = self.target_view();
+        let process = self.process_view(inferior);
+        let runtimes = crate::inspect::runtimes::runtimes(&view, &process);
+        let mut provider = crate::inspect::frames::caller_provider(
+            &view,
+            &process,
+            &runtimes,
             pid,
             native.register_file(),
             true,
@@ -986,7 +1003,7 @@ impl<P: InspectionOps> Controller<P> {
             signal_frame: false,
         };
 
-        let view = self.stack_view(pid);
+        let view = crate::inspect::frames::stack_view(&self.target_view(), pid);
         let activation = view.activation(activation);
         let unproven = !activation.has_returned(view.position(native.stack_pointer()));
 
@@ -1061,20 +1078,24 @@ impl<P: InspectionOps> Controller<P> {
                     .get(&module)
                     .ok_or(Error::ModuleNotLoaded(module))?
                     .image;
-                let activation = self
-                    .resolve_frame(inferior, &StackRoot::of_thread(pid), frame)?
-                    .cfa
-                    .map_err(|error| {
-                        let reason: Arc<str> = match error {
-                            VariableRuntimeError::Unavailable(reason) => reason.to_string().into(),
-                            VariableRuntimeError::Malformed(reason)
-                            | VariableRuntimeError::Fatal(reason) => reason,
-                        };
+                let activation = crate::inspect::frames::resolve_frame(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &StackRoot::of_thread(pid),
+                    frame,
+                )?
+                .cfa
+                .map_err(|error| {
+                    let reason: Arc<str> = match error {
+                        VariableRuntimeError::Unavailable(reason) => reason.to_string().into(),
+                        VariableRuntimeError::Malformed(reason)
+                        | VariableRuntimeError::Fatal(reason) => reason,
+                    };
 
-                        Error::WatchTargetUnsupported(
-                            format!("the declaring activation is unavailable: {reason}").into(),
-                        )
-                    })?;
+                    Error::WatchTargetUnsupported(
+                        format!("the declaring activation is unavailable: {reason}").into(),
+                    )
+                })?;
                 let function = image.locate(address).physical_instance.ok_or_else(|| {
                     Error::WatchTargetUnsupported(
                         "no function describes the declaring activation".into(),
@@ -1096,16 +1117,16 @@ impl<P: InspectionOps> Controller<P> {
                     return Ok((scope, Some(evidence)));
                 }
 
-                let (task, below_top) = self
-                    .stack_view(pid)
-                    .activation(activation)
-                    .on_task_stack()
-                    .ok_or_else(|| {
-                        Error::WatchTargetUnsupported(
+                let (task, below_top) =
+                    crate::inspect::frames::stack_view(&self.target_view(), pid)
+                        .activation(activation)
+                        .on_task_stack()
+                        .ok_or_else(|| {
+                            Error::WatchTargetUnsupported(
                             "the language runtime may move this stack, and does not say whose it is"
                                 .into(),
                         )
-                    })?;
+                        })?;
 
                 Ok((
                     WatchScope::Task {

@@ -818,7 +818,7 @@ mod tests {
             image: dyn_image,
             id: crate::TypeId::new(1),
         };
-        let _ = harness.controller.view_choice(ty);
+        let _ = crate::inspect::presentation::view_choice(&harness.controller.target_view(), ty);
         assert_eq!(
             harness.controller.views.cached_choice_keys(),
             vec![(dyn_id, ty)]

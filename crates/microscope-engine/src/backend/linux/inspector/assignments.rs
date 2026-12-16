@@ -532,11 +532,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Err("the thread has a signal to take first; continue it".into());
         }
 
-        let bound = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or("the frame's runtime is no longer loaded")?;
+        let bound =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or("the frame's runtime is no longer loaded")?;
         let mut budget =
             crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
         let unavailable = |failure: InterpretedFailure| -> Arc<str> {
@@ -545,20 +545,26 @@ impl<P: LinuxTraceOps> Controller<P> {
                 InterpretedFailure::Unavailable(reason) => reason.to_string().into(),
             }
         };
-        let binding = self
-            .with_runtime_stop(inferior, &bound, pid, |stop| {
-                bound.model.assigned_binding(stop, frame, slot, &mut budget)
-            })
-            .map_err(unavailable)?;
+        let binding = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &bound,
+            pid,
+            |stop| bound.model.assigned_binding(stop, frame, slot, &mut budget),
+        )
+        .map_err(unavailable)?;
 
         let given = match given_value(value, runtime)? {
             Ok(given) => given,
             Err(object) => {
-                let operand = self
-                    .with_runtime_stop(inferior, &bound, pid, |stop| {
-                        bound.model.interpreted_operand(stop, object, &mut budget)
-                    })
-                    .map_err(unavailable)?;
+                let operand = crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    pid,
+                    |stop| bound.model.interpreted_operand(stop, object, &mut budget),
+                )
+                .map_err(unavailable)?;
                 given_operand(&operand, assigned_name)?
             }
         };

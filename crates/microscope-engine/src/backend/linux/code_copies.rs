@@ -227,16 +227,6 @@ impl<P: InspectionOps> Controller<P> {
             .collect()
     }
 
-    pub(super) fn copy_modules(&self) -> BTreeSet<ModuleId> {
-        self.code_copies
-            .values()
-            .filter_map(|copy| match *copy {
-                Copy::Of { module, .. } => Some(module),
-                Copy::Runtime { .. } | Copy::None => None,
-            })
-            .collect()
-    }
-
     pub(super) fn generated_code_modules(&self) -> BTreeSet<ModuleId> {
         self.code_copies
             .values()
@@ -278,17 +268,23 @@ impl<P: InspectionOps> Controller<P> {
         let Some(inferior) = self.session.inferior() else {
             return Vec::new();
         };
-        let runtimes = self.runtimes(inferior);
-        self.runtime_process_code(inferior, &runtimes, pid)
-            .into_iter()
-            .zip(&runtimes)
-            .flat_map(|(code, runtime)| {
-                let module = runtime.module.id;
-                code.into_iter()
-                    .filter_map(move |code| Some((module, code.image?.1)))
-            })
-            .map(|(module, range)| (module, range.start, range.end))
-            .collect()
+        let runtimes =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior));
+        crate::inspect::runtimes::runtime_process_code(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &runtimes,
+            pid,
+        )
+        .into_iter()
+        .zip(&runtimes)
+        .flat_map(|(code, runtime)| {
+            let module = runtime.module.id;
+            code.into_iter()
+                .filter_map(move |code| Some((module, code.image?.1)))
+        })
+        .map(|(module, range)| (module, range.start, range.end))
+        .collect()
     }
 
     fn prove_copy(

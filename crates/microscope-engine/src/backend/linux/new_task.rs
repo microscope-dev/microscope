@@ -68,7 +68,9 @@ impl<P: LinuxTraceOps> Controller<P> {
             return starters;
         };
 
-        for runtime in self.runtimes(inferior) {
+        for runtime in
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+        {
             for starter in runtime.model.task_starters() {
                 if let Ok(address) = runtime.module.virtual_address(starter.entry) {
                     starters.insert(
@@ -210,16 +212,22 @@ impl<P: LinuxTraceOps> Controller<P> {
         registers: &Registers,
     ) -> std::result::Result<Option<StartedTask>, std::sync::Arc<str>> {
         let inferior = self.session.inferior().ok_or("the process is gone")?;
-        self.runtimes(inferior)
+        crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
             .into_iter()
             .find(|bound| bound.id == starter.runtime)
             .ok_or_else(|| "its runtime is gone".into())
             .and_then(|bound| {
-                self.with_runtime_stop(inferior, &bound, pid, |stop| {
-                    bound
-                        .model
-                        .started_task(stop, starter.entry, &registers.register_file())
-                })
+                crate::inspect::runtimes::with_runtime_stop(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                    &bound,
+                    pid,
+                    |stop| {
+                        bound
+                            .model
+                            .started_task(stop, starter.entry, &registers.register_file())
+                    },
+                )
             })
     }
 
@@ -313,7 +321,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn enter_new_task(&mut self, pid: Pid, address: VirtualAddress) -> Result<()> {
         let registers = self.ptrace.registers(pid)?;
-        let position = self.stack_position(pid, &registers);
+        let position = crate::inspect::frames::stack_position(&self.target_view(), pid, &registers);
         let activation = self.top_activation(pid, &registers).ok();
         record!("the step's new task begins on thread {pid}");
         let execution = self.active_execution()?;

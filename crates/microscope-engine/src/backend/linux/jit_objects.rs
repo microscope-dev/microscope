@@ -22,15 +22,17 @@ impl<P: LinuxTraceOps> Controller<P> {
             return (observed, objects);
         };
 
-        let descriptors = self
-            .loaded_images(inferior)
-            .flat_map(|(module, image)| {
-                image
-                    .symbols_named(gdb_jit::DESCRIPTOR)
-                    .filter_map(move |symbol| module.virtual_address(symbol.address()).ok())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<BTreeSet<_>>();
+        let descriptors = crate::inspect::runtimes::loaded_images(
+            &self.target_view(),
+            &self.process_view(inferior),
+        )
+        .flat_map(|(module, image)| {
+            image
+                .symbols_named(gdb_jit::DESCRIPTOR)
+                .filter_map(move |symbol| module.virtual_address(symbol.address()).ok())
+                .collect::<Vec<_>>()
+        })
+        .collect::<BTreeSet<_>>();
         let mut registered = Registered::default();
         let mut budget = MAX_TOTAL_BYTES;
 

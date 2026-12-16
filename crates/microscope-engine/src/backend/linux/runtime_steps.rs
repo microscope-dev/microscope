@@ -24,19 +24,35 @@ impl<P: InspectionOps> Controller<P> {
         frame: StackFrameId,
     ) -> Option<(RuntimeId, VirtualAddress)> {
         let inferior = self.session.inferior()?;
-        let root = self
-            .stack_root(stop_id, ExecutionContext::Thread(debug_thread_id(pid)))
-            .ok()?;
-        if !self.interprets_on(inferior, &root)
-            && !self
-                .runtimes(inferior)
-                .iter()
-                .any(|runtime| runtime.model.owns_generated_code())
+        let root = crate::inspect::runtimes::stack_root(
+            &self.target_view(),
+            stop_id,
+            ExecutionContext::Thread(debug_thread_id(pid)),
+        )
+        .ok()?;
+        if !crate::inspect::interpreted::interprets_on(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &root,
+        ) && !crate::inspect::runtimes::runtimes(
+            &self.target_view(),
+            &self.process_view(inferior),
+        )
+        .iter()
+        .any(|runtime| runtime.model.owns_generated_code())
         {
             return None;
         }
 
-        match self.resolve_frame(inferior, &root, frame).ok()?.scope {
+        match crate::inspect::frames::resolve_frame(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &root,
+            frame,
+        )
+        .ok()?
+        .scope
+        {
             FrameScope::Interpreted { runtime, frame } => Some((runtime, frame.address)),
             _ => None,
         }
@@ -56,16 +72,6 @@ impl<P: InspectionOps> Controller<P> {
                     .map(|runtime| (runtime, None))
             })
     }
-
-    pub(super) fn selects_interpreted(&self, selection: &crate::StoppedSelection) -> bool {
-        selection.frame != StackFrameId::INNERMOST
-            && self
-                .context_thread(selection.stop, selection.execution)
-                .is_ok_and(|pid| {
-                    self.interpreted_frame(selection.stop, pid, selection.frame)
-                        .is_some()
-                })
-    }
 }
 
 impl<P: LinuxTraceOps> Controller<P> {
@@ -84,7 +90,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         exception: ExceptionDisposition,
     ) -> Result<ExecutionId> {
         let agent = self.session.inferior().is_some_and(|inferior| {
-            self.runtimes(inferior)
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
                 .into_iter()
                 .any(|bound| bound.id == runtime && bound.model.agent().is_some())
         });
@@ -219,12 +225,12 @@ impl<P: LinuxTraceOps> Controller<P> {
         runtime: RuntimeId,
         target: VirtualAddress,
     ) -> Option<VirtualAddress> {
-        let own = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)?
-            .module
-            .id;
+        let own =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)?
+                .module
+                .id;
 
         let (module, image, address) = self.holding(inferior, target)?;
         if module.id == own {
@@ -241,13 +247,14 @@ impl<P: LinuxTraceOps> Controller<P> {
         inferior: &'a Inferior,
         address: VirtualAddress,
     ) -> Option<(LoadedModule, &'a Arc<ModuleImage>, ImageAddress)> {
-        self.loaded_images(inferior).find_map(|(module, image)| {
-            let held = module
-                .image_address(address)
-                .ok()
-                .filter(|held| image.contains_address(*held))?;
-            Some((module, image, held))
-        })
+        crate::inspect::runtimes::loaded_images(&self.target_view(), &self.process_view(inferior))
+            .find_map(|(module, image)| {
+                let held = module
+                    .image_address(address)
+                    .ok()
+                    .filter(|held| image.contains_address(*held))?;
+                Some((module, image, held))
+            })
     }
 
     pub(super) fn source_step_returned_to_runtime(&self, pid: Pid, kind: StepKind) -> Result<bool> {
@@ -267,7 +274,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let registers = self.ptrace.registers(pid)?;
-        if !activation.has_returned(self.stack_position(pid, &registers)) {
+        if !activation.has_returned(crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            &registers,
+        )) {
             return Ok(false);
         }
 
@@ -275,10 +286,11 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(false);
         };
 
-        Ok(self
-            .runtimes(inferior)
-            .iter()
-            .any(|bound| bound.module.id == module.id && bound.model.agent().is_some()))
+        Ok(
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .iter()
+                .any(|bound| bound.module.id == module.id && bound.model.agent().is_some()),
+        )
     }
 
     pub(super) fn returned_into_unlined_code(&self, pid: Pid) -> Result<bool> {
@@ -294,16 +306,21 @@ impl<P: LinuxTraceOps> Controller<P> {
             return Ok(false);
         };
         let registers = self.ptrace.registers(pid)?;
-        if !activation.has_returned(self.stack_position(pid, &registers)) {
+        if !activation.has_returned(crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            &registers,
+        )) {
             return Ok(false);
         }
         let Some((module, _, _)) = self.holding(inferior, registers.program_counter()) else {
             return Ok(false);
         };
-        Ok(self
-            .runtimes(inferior)
-            .iter()
-            .any(|bound| bound.module.id == module.id))
+        Ok(
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .iter()
+                .any(|bound| bound.module.id == module.id),
+        )
     }
 
     #[cfg_attr(
@@ -339,13 +356,17 @@ impl<P: LinuxTraceOps> Controller<P> {
         let thread = debug_thread_id(pid);
         let through = self.returns_through(pid).map(|runtime| (runtime, None));
         let Some((runtime, frame)) = through.or_else(|| {
-            self.runtimes(inferior)
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
                 .into_iter()
                 .filter(|bound| bound.model.agent().is_some())
                 .find_map(|bound| {
-                    let stacks = self.with_runtime_stop(inferior, &bound, pid, |stop| {
-                        bound.model.interpreted(stop)
-                    })?;
+                    let stacks = crate::inspect::runtimes::with_runtime_stop(
+                        &self.target_view(),
+                        &self.process_view(inferior),
+                        &bound,
+                        pid,
+                        |stop| bound.model.interpreted(stop),
+                    )?;
                     let on = stacks.value.threads.iter().find(|on| on.thread == thread)?;
                     let frame = stacks
                         .value

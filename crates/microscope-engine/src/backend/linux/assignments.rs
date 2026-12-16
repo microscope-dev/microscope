@@ -149,10 +149,12 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn inspects(&self, runtime: RuntimeId) -> bool {
         self.session.inferior().is_some_and(|inferior| {
             inferior.inspectors.has(runtime)
-                && self
-                    .runtimes(inferior)
-                    .into_iter()
-                    .any(|bound| bound.id == runtime && bound.model.agent().is_none())
+                && crate::inspect::runtimes::runtimes(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .into_iter()
+                .any(|bound| bound.id == runtime && bound.model.agent().is_none())
         })
     }
 
@@ -241,11 +243,11 @@ impl<P: LinuxTraceOps> Controller<P> {
     /// state or deadlocks on the GIL.
     fn assignable(&self, pid: Pid, runtime: RuntimeId, span: Span) -> Result<()> {
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let bound = self
-            .runtimes(inferior)
-            .into_iter()
-            .find(|bound| bound.id == runtime)
-            .ok_or_else(|| refused(span, "the frame's runtime is no longer loaded"))?;
+        let bound =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .find(|bound| bound.id == runtime)
+                .ok_or_else(|| refused(span, "the frame's runtime is no longer loaded"))?;
         let agent = bound
             .model
             .agent()
@@ -277,16 +279,19 @@ impl<P: LinuxTraceOps> Controller<P> {
             ));
         }
 
-        let sole = self
-            .with_runtime_stop(inferior, &bound, pid, |stop| {
-                bound.model.sole_thread(stop, debug_thread_id(pid))
-            })
-            .map_err(|reason| {
-                refused(
-                    span,
-                    format!("the interpreter's threads cannot be read: {reason}"),
-                )
-            })?;
+        let sole = crate::inspect::runtimes::with_runtime_stop(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &bound,
+            pid,
+            |stop| bound.model.sole_thread(stop, debug_thread_id(pid)),
+        )
+        .map_err(|reason| {
+            refused(
+                span,
+                format!("the interpreter's threads cannot be read: {reason}"),
+            )
+        })?;
         if !sole {
             return Err(refused(
                 span,
@@ -383,7 +388,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         else {
             return;
         };
-        let Ok(trace) = self.backtrace(stop_id, &StackRoot::of_thread(thread)) else {
+        let Ok(trace) = crate::inspect::frames::backtrace(
+            &self.target_view(),
+            stop_id,
+            &StackRoot::of_thread(thread),
+        ) else {
             return;
         };
         let Some(id) = self.assigned_frame(stop_id, thread, &trace.frames, frame) else {
@@ -437,11 +446,12 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     fn read_assignment(&self, stop_id: StopId, pending: &PendingAssignment) -> Result<Evaluation> {
-        let root = self.stack_root(
+        let root = crate::inspect::runtimes::stack_root(
+            &self.target_view(),
             stop_id,
             ExecutionContext::Thread(debug_thread_id(pending.thread)),
         )?;
-        let trace = self.backtrace(stop_id, &root)?;
+        let trace = crate::inspect::frames::backtrace(&self.target_view(), stop_id, &root)?;
         let frame = self
             .assigned_frame(stop_id, pending.thread, &trace.frames, pending.frame)
             .ok_or_else(|| refused(pending.span, "the variable's frame is gone"))?;

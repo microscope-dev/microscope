@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use super::evaluation::{Frame, Place, StopMachine, StopObject};
 use super::frames::FrameScope;
-use super::native::InspectionOps;
 use super::runtimes::BoundRuntime;
 use crate::InspectionLimits;
+use crate::backend::linux::native::InspectionOps;
 use crate::eval::error::ErrorKind;
 use crate::eval::number::{Exact, Float, FloatFormat};
 use crate::eval::target::{Key, Loaded, LoadedValue, Lookup, Refusal, Rules, Stop};
@@ -27,10 +27,7 @@ fn stop(failure: InterpretedFailure) -> Stop {
 }
 
 impl<P: InspectionOps> Frame<'_, P> {
-    pub(super) fn lookup_interpreted(
-        &self,
-        name: &str,
-    ) -> Result<Option<Lookup<StopObject>>, Refusal> {
+    pub fn lookup_interpreted(&self, name: &str) -> Result<Option<Lookup<StopObject>>, Refusal> {
         let FrameScope::Interpreted { runtime, frame } = self.resolved().scope else {
             return Ok(None);
         };
@@ -62,9 +59,8 @@ impl<P: InspectionOps> Frame<'_, P> {
         }
     }
 
-    pub(super) fn interpreter_cast(&self, name: &str) -> Option<RuntimeId> {
-        self.controller
-            .runtimes(self.inferior())
+    pub fn interpreter_cast(&self, name: &str) -> Option<RuntimeId> {
+        crate::inspect::runtimes::runtimes(&self.view, self.process())
             .into_iter()
             .find(|bound| {
                 bound
@@ -75,17 +71,22 @@ impl<P: InspectionOps> Frame<'_, P> {
             .map(|bound| bound.id)
     }
 
-    pub(super) fn bound(&self, runtime: RuntimeId) -> crate::Result<BoundRuntime> {
-        self.controller.bound_runtime(self.inferior(), runtime)
+    pub fn bound(&self, runtime: RuntimeId) -> crate::Result<BoundRuntime> {
+        crate::inspect::interpreted::bound_runtime(&self.view, self.process(), runtime)
     }
 
-    pub(super) fn with_stop<T>(
+    pub fn with_stop<T>(
         &self,
         runtime: &BoundRuntime,
         read: impl FnOnce(&dyn RuntimeStop) -> T,
     ) -> T {
-        self.controller
-            .with_runtime_stop(self.inferior(), runtime, self.root().reader(), read)
+        crate::inspect::runtimes::with_runtime_stop(
+            &self.view,
+            self.process(),
+            runtime,
+            self.root().reader(),
+            read,
+        )
     }
 }
 
@@ -103,7 +104,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
             .with_stop(&bound, |stop| read(&bound, stop, budget)))
     }
 
-    pub(super) fn interpreted_name(
+    pub fn interpreted_name(
         &mut self,
         runtime: RuntimeId,
         frame: crate::runtime_model::InterpretedFrameRef,
@@ -121,7 +122,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         Ok(Place::Interpreted { runtime, object })
     }
 
-    pub(super) fn interpreted_step(
+    pub fn interpreted_step(
         &mut self,
         from: &Place,
         step: InterpretedStep<'_>,
@@ -143,7 +144,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         })
     }
 
-    pub(super) fn interpreted_address(
+    pub fn interpreted_address(
         &self,
         runtime: RuntimeId,
         object: InterpretedHandle,
@@ -161,7 +162,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
             })
     }
 
-    pub(super) fn interpreted_cast(
+    pub fn interpreted_cast(
         &mut self,
         runtime: RuntimeId,
         address: VirtualAddress,
@@ -174,7 +175,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         Ok(Place::Interpreted { runtime, object })
     }
 
-    pub(super) fn interpreted_length(
+    pub fn interpreted_length(
         &mut self,
         runtime: RuntimeId,
         object: InterpretedHandle,
@@ -185,7 +186,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         .map_err(stop)
     }
 
-    pub(super) fn interpreted_operand(
+    pub fn interpreted_operand(
         &mut self,
         runtime: RuntimeId,
         object: InterpretedHandle,
@@ -243,15 +244,13 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         })
     }
 
-    pub(super) fn interpreted_object(
+    pub fn interpreted_object(
         &mut self,
         names: &[Arc<str>],
         object: VirtualAddress,
     ) -> Result<Option<Arc<Presentation>>, Stop> {
         let frame = self.frame;
-        let Some(bound) = frame
-            .controller
-            .runtimes(frame.inferior())
+        let Some(bound) = crate::inspect::runtimes::runtimes(&frame.view, frame.process())
             .into_iter()
             .find(|bound| {
                 bound
@@ -281,7 +280,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         })
     }
 
-    pub(super) fn interpreted_present(
+    pub fn interpreted_present(
         &mut self,
         runtime: RuntimeId,
         object: InterpretedHandle,
@@ -295,7 +294,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
         Ok(crate::eval::target::Machine::finish(self, type_info, state))
     }
 
-    pub(super) fn interpreted_present_stored(
+    pub fn interpreted_present_stored(
         &mut self,
         runtime: RuntimeId,
         object: InterpretedHandle,
@@ -313,7 +312,7 @@ impl<P: InspectionOps> StopMachine<'_, '_, P> {
     }
 }
 
-pub(super) fn interpreted_key(key: &Key) -> Result<InterpretedKey, Stop> {
+pub fn interpreted_key(key: &Key) -> Result<InterpretedKey, Stop> {
     let refused = |message: String| Stop::Refused(Refusal::new(ErrorKind::Type, message));
     Ok(match key {
         Key::Integer(value) => InterpretedKey::Int(value.to_i128().ok_or_else(|| {

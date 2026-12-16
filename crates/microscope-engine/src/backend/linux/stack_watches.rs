@@ -83,10 +83,13 @@ impl<P: InspectionOps> Controller<P> {
             return Ok(None);
         };
 
-        let bounds = self
-            .task_stack_bounds(inferior, task)
-            .map_err(|reason| Error::TaskUnavailable { task, reason })?
-            .ok_or(Error::UnknownTask(task))?;
+        let bounds = crate::inspect::runtimes::task_stack_bounds(
+            &self.target_view(),
+            &self.process_view(inferior),
+            task,
+        )
+        .map_err(|reason| Error::TaskUnavailable { task, reason })?
+        .ok_or(Error::UnknownTask(task))?;
         if !bounds.contains(&address.get()) {
             return Err(Error::WatchTargetUnsupported(
                 "the object is not on its task's stack".into(),
@@ -107,7 +110,11 @@ impl<P: InspectionOps> Controller<P> {
         activation: u64,
         evidence: &FrameScopeEvidence,
     ) -> Result<Option<WatchpointInvalidation>> {
-        let bounds = match self.task_stack_bounds(inferior, task) {
+        let bounds = match crate::inspect::runtimes::task_stack_bounds(
+            &self.target_view(),
+            &self.process_view(inferior),
+            task,
+        ) {
             Ok(Some(bounds)) => bounds,
             Ok(None) => return Ok(Some(WatchpointInvalidation::ScopeExited)),
 
@@ -134,7 +141,13 @@ impl<P: InspectionOps> Controller<P> {
             return Ok(Some(WatchpointInvalidation::StackMoved));
         }
 
-        let Some(root) = self.task_root(inferior, task, inferior.memory_thread())? else {
+        let Some(root) = crate::inspect::runtimes::task_root(
+            &self.target_view(),
+            &self.process_view(inferior),
+            task,
+            inferior.memory_thread(),
+        )?
+        else {
             return Ok(Some(WatchpointInvalidation::ScopeExited));
         };
 
@@ -173,7 +186,12 @@ impl<P: InspectionOps> Controller<P> {
             return Ok(false);
         };
 
-        let stack = self.physical_stack(inferior, root, DEFAULT_MAX_FRAMES)?;
+        let stack = crate::inspect::frames::physical_stack(
+            &self.target_view(),
+            &self.process_view(inferior),
+            root,
+            DEFAULT_MAX_FRAMES,
+        )?;
 
         for (index, caller) in stack.frames.iter().enumerate().skip(1) {
             let Some(cfa) = caller.context.cfa else {
@@ -215,15 +233,15 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let watched = watched_tasks(inferior);
-        let wanted = self
-            .runtimes(inferior)
-            .into_iter()
-            .filter(|runtime| watched.iter().any(|task| task.runtime == runtime.id))
-            .filter_map(|runtime| {
-                let entry = runtime.model.stack_mover()?;
-                Some((runtime.module.virtual_address(entry).ok()?, runtime.id))
-            })
-            .collect::<BTreeMap<_, _>>();
+        let wanted =
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+                .into_iter()
+                .filter(|runtime| watched.iter().any(|task| task.runtime == runtime.id))
+                .filter_map(|runtime| {
+                    let entry = runtime.model.stack_mover()?;
+                    Some((runtime.module.virtual_address(entry).ok()?, runtime.id))
+                })
+                .collect::<BTreeMap<_, _>>();
         let inferior = self.session.inferior_mut().ok_or(Error::NotRunning)?;
         inferior
             .stack_moves
@@ -285,17 +303,22 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let registers = self.ptrace.registers(pid)?;
         if let Some(&runtime) = moves.movers.get(&address) {
-            let Some(runtime) = self
-                .runtimes(inferior)
-                .into_iter()
-                .find(|bound| bound.id == runtime)
-            else {
+            let Some(runtime) = crate::inspect::runtimes::runtimes(
+                &self.target_view(),
+                &self.process_view(inferior),
+            )
+            .into_iter()
+            .find(|bound| bound.id == runtime) else {
                 return Ok(());
             };
 
-            let task = self.with_runtime_stop(inferior, &runtime, pid, |stop| {
-                runtime.model.moving_task(stop, &registers.register_file())
-            });
+            let task = crate::inspect::runtimes::with_runtime_stop(
+                &self.target_view(),
+                &self.process_view(inferior),
+                &runtime,
+                pid,
+                |stop| runtime.model.moving_task(stop, &registers.register_file()),
+            );
             let task = match task {
                 Ok(number) => TaskId {
                     runtime: runtime.id,
@@ -396,7 +419,11 @@ impl<P: LinuxTraceOps> Controller<P> {
                 continue;
             }
 
-            match self.task_stack_bounds(inferior, watch.task) {
+            match crate::inspect::runtimes::task_stack_bounds(
+                &self.target_view(),
+                &self.process_view(inferior),
+                watch.task,
+            ) {
                 Ok(Some(bounds)) => match bounds.end.checked_sub(watch.below_top) {
                     Some(address) => placed.push((id, Some(VirtualAddress::new(address)))),
                     None => lost.push(id),

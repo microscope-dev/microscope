@@ -240,7 +240,11 @@ impl Scripted {
             ScriptedRuntime::inspected(ImageAddress::new(HOOK)),
         );
         let inferior = harness.controller.session.inferior().expect("inferior");
-        let runtime = harness.controller.runtimes(inferior)[0].id;
+        let runtime = crate::inspect::runtimes::runtimes(
+            &harness.controller.target_view(),
+            &harness.controller.process_view(inferior),
+        )[0]
+        .id;
         let mut scripted = Self {
             harness,
             inspector: FakeInspector::start(),
@@ -1355,11 +1359,14 @@ fn a_step_from_a_native_stop_holds_the_main_thread_until_its_pause_is_handed_on(
     let entry = {
         let controller = &scripted.harness.controller;
         let inferior = controller.session.inferior().expect("inferior");
-        controller.runtimes(inferior)[0]
-            .module
-            .virtual_address(crate::ImageAddress::new(0x60))
-            .expect("the entry")
-            .get()
+        crate::inspect::runtimes::runtimes(
+            &controller.target_view(),
+            &controller.process_view(inferior),
+        )[0]
+        .module
+        .virtual_address(crate::ImageAddress::new(0x60))
+        .expect("the entry")
+        .get()
     };
     scripted.actions();
 
@@ -1435,10 +1442,13 @@ fn begin_native_step(scripted: &mut Scripted) -> crate::VirtualAddress {
     let entry = {
         let controller = &scripted.harness.controller;
         let inferior = controller.session.inferior().expect("inferior");
-        controller.runtimes(inferior)[0]
-            .module
-            .virtual_address(crate::ImageAddress::new(0x60))
-            .expect("the entry")
+        crate::inspect::runtimes::runtimes(
+            &controller.target_view(),
+            &controller.process_view(inferior),
+        )[0]
+        .module
+        .virtual_address(crate::ImageAddress::new(0x60))
+        .expect("the entry")
     };
     let process = super::super::process_id(main);
     let stop = scripted.harness.stop_id();

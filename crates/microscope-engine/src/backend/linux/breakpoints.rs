@@ -194,13 +194,16 @@ impl<P: InspectionOps> Controller<P> {
         let images: Vec<Arc<crate::ModuleImage>> = self.session.inferior().map_or_else(
             || vec![Arc::clone(&self.main.image)],
             |inferior| {
-                self.loaded_images(inferior)
-                    .map(|(_, image)| Arc::clone(image))
-                    .collect()
+                crate::inspect::runtimes::loaded_images(
+                    &self.target_view(),
+                    &self.process_view(inferior),
+                )
+                .map(|(_, image)| Arc::clone(image))
+                .collect()
             },
         );
         for image in &images {
-            for runtime in self.bind_runtimes(image) {
+            for runtime in crate::inspect::runtimes::bind_runtimes(&self.target_view(), image) {
                 if let Ok(model) = runtime
                     && let Some(reason) = model.breakpoint_problem(spec)
                 {
@@ -287,13 +290,21 @@ impl<P: LinuxTraceOps> Controller<P> {
     fn location_in_stopped_package(&self, location: &str) -> Option<String> {
         let inferior = self.session.inferior()?;
         let stop = inferior.run.stop()?;
-        let root = self.stack_root(stop.id, stop.selected).ok()?;
-        let frame = self
-            .resolve_frame(inferior, &root, super::selected_frame(stop))
-            .ok()?
-            .frame?;
+        let root =
+            crate::inspect::runtimes::stack_root(&self.target_view(), stop.id, stop.selected)
+                .ok()?;
+        let frame = crate::inspect::frames::resolve_frame(
+            &self.target_view(),
+            &self.process_view(inferior),
+            &root,
+            super::selected_frame(stop),
+        )
+        .ok()?
+        .frame?;
         let (function, module) = (frame.function?, frame.module?);
-        let modules = self.unwind_modules(inferior);
+        let modules = self
+            .target_view()
+            .unwind_modules(&self.process_view(inferior));
         let image = modules
             .iter()
             .find(|candidate| candidate.loaded.id == module)?
@@ -428,11 +439,16 @@ impl<P: LinuxTraceOps> Controller<P> {
             return (locations, refusal);
         };
 
-        for runtime in self.runtimes(inferior) {
-            let resolved =
-                self.with_runtime_stop(inferior, &runtime, inferior.memory_thread(), |stop| {
-                    runtime.model.resolve_breakpoint(stop, spec)
-                });
+        for runtime in
+            crate::inspect::runtimes::runtimes(&self.target_view(), &self.process_view(inferior))
+        {
+            let resolved = crate::inspect::runtimes::with_runtime_stop(
+                &self.target_view(),
+                &self.process_view(inferior),
+                &runtime,
+                inferior.memory_thread(),
+                |stop| runtime.model.resolve_breakpoint(stop, spec),
+            );
             match resolved {
                 None => {}
                 Some(Ok(places)) => {

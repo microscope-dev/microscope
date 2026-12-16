@@ -154,7 +154,7 @@ impl<P: LinuxTraceOps> Controller<P> {
         enclosing: FunctionId,
     ) -> Result<Option<(Activation, VirtualAddress)>> {
         let inferior = self.session.inferior().ok_or(crate::Error::NotRunning)?;
-        let view = self.stack_view(pid);
+        let view = crate::inspect::frames::stack_view(&self.target_view(), pid);
         let mut provider = self.stack_unwinder(inferior, pid, native);
         let mut context = super::stepping::innermost_frame(native);
 
@@ -206,7 +206,11 @@ impl<P: LinuxTraceOps> Controller<P> {
         };
 
         let registers = self.ptrace.registers(pid)?;
-        if !start_activation.has_returned(self.stack_position(pid, &registers)) {
+        if !start_activation.has_returned(crate::inspect::frames::stack_position(
+            &self.target_view(),
+            pid,
+            &registers,
+        )) {
             return Ok(false);
         }
 
@@ -316,7 +320,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
     fn restart_step_over(&mut self, pid: Pid) -> Result<()> {
         let restarted = self.innermost_step_start(pid, StepKind::OverSource, || {
-            self.presentation_for_thread(pid, None)
+            crate::inspect::frames::presentation_for_thread(&self.target_view(), pid, None)
         })?;
         record!("step over begins again: {:?}", restarted.loops);
 
@@ -453,13 +457,6 @@ pub(super) fn inline_loop_step_is_complete(
     } else {
         innermost == Some(loops.enclosing) && source_step_destination(image, location, kind)
     })
-}
-
-pub(super) fn is_loop_body(image: &ModuleImage, instance: CodeInstanceId) -> bool {
-    image
-        .code_instance(instance)
-        .and_then(|instance| image.function(instance.function()))
-        .is_some_and(|function| function.enclosing().is_some())
 }
 
 fn innermost_function(image: &ModuleImage, location: &ImageLocation) -> Option<FunctionId> {
