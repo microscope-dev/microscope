@@ -21,5 +21,5 @@ int main(void) {
     long sum = tls_general_get() + tls_hidden_get() + tls_local_get() + tls_initial_get() +
                tls_program_get();
     printf("%ld\n", sum);
-    return sum == 11 + 12 + 13 + 14 + 15 + 16 ? 0 : 1;
+    return sum == 11 + 12 + (13 - 14) + 15 + 16 ? 0 : 1;
 }

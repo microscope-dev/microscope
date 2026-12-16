@@ -20,7 +20,7 @@ __attribute__((tls_model("initial-exec"))) __thread long tls_initial = 5;
 
 long tls_general_get(void) { return tls_general; }
 long tls_hidden_get(void) { return tls_hidden; }
-long tls_local_get(void) { return tls_local_first + tls_local; }
+long tls_local_get(void) { return tls_local_first - tls_local; }
 long tls_initial_get(void) { return tls_initial; }
 
 
