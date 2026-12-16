@@ -965,7 +965,7 @@ pub use symbolize::{SymbolizedModule, symbolize_bytes, symbolize_file};
 mod symbolize_bfs;
 mod symbolize_index;
 mod symbolize_intervals;
-mod variables;
+pub(super) mod variables;
 
 pub(in crate::debug_info) use variables::{PathStep, array_byte_offset};
 
@@ -2030,7 +2030,7 @@ fn bind(
     })
 }
 
-pub(super) fn no_variables(image: &ModuleImage) -> Arc<dyn super::VariableInfo> {
+pub(super) fn no_variables(image: &ModuleImage) -> Arc<variables::DwarfVariableInfo> {
     Arc::new(variables::DwarfVariableInfo::new(image))
 }
 

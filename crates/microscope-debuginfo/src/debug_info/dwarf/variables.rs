@@ -15,7 +15,7 @@ use rayon::prelude::*;
 
 use crate::debug_info::{
     Accessed, CallSite, CallSiteId, EntryParameter, Located, ObjectKey, ObjectStorage, PlannedStep,
-    Step, TextLocation, VariableContext, VariableInfo, VariableRuntime, VariableRuntimeError,
+    TextLocation, VariableContext, VariableRuntime, VariableRuntimeError,
 };
 
 use microscope_core::inspection::InspectionBudget;
@@ -165,7 +165,7 @@ struct Scope {
 
 const DW_AT_GO_CLOSURE_OFFSET: gimli::DwAt = gimli::DwAt(0x2907);
 
-pub(super) struct DwarfVariableInfo {
+pub struct DwarfVariableInfo {
     types: Arc<crate::image::types::TypeTable>,
     target: TargetDescription,
     endian: RunTimeEndian,
@@ -1651,8 +1651,8 @@ fn rust_vtable<'data>(
     Some((address, types.resolve(concrete)))
 }
 
-impl VariableInfo for DwarfVariableInfo {
-    fn inspect(
+impl DwarfVariableInfo {
+    pub fn inspect(
         &self,
         address: ImageAddress,
         selected: Option<CodeInstanceId>,
@@ -1675,7 +1675,9 @@ impl VariableInfo for DwarfVariableInfo {
                         .collect()
                 })
             }
-            VariableQuery::Name(name) => vec![self.visible_object(address, selected, name, false)?],
+            VariableQuery::Name(name) => {
+                vec![self.find_visible_object(address, selected, name, false)?]
+            }
             VariableQuery::Global(global) => {
                 return Err(Error::VariableNotFound(global.variable.to_string()));
             }
@@ -1718,17 +1720,17 @@ impl VariableInfo for DwarfVariableInfo {
         Ok(variables)
     }
 
-    fn visible_object(
+    pub fn visible_object(
         &self,
         address: ImageAddress,
         selected: Option<CodeInstanceId>,
         name: &str,
     ) -> Result<ObjectKey> {
-        self.visible_object(address, selected, name, false)
+        self.find_visible_object(address, selected, name, false)
             .map(|object| ObjectKey(object.id().0))
     }
 
-    fn captured_future(
+    pub fn captured_future(
         &self,
         address: ImageAddress,
         selected: Option<CodeInstanceId>,
@@ -1736,29 +1738,25 @@ impl VariableInfo for DwarfVariableInfo {
         budget: &mut InspectionBudget,
     ) -> Option<microscope_core::VirtualAddress> {
         let mut frame_base = FrameBaseCache::Empty;
-        self.captured_future(address, selected, runtime, &mut frame_base, budget)
+        self.resolve_captured_future(address, selected, runtime, &mut frame_base, budget)
             .map(|(future, _)| future)
     }
 
-    fn global_object(&self, id: GlobalVariableId) -> Result<ObjectKey> {
+    pub fn global_object(&self, id: GlobalVariableId) -> Result<ObjectKey> {
         self.catalog()
             .global(id.index())
             .map(|object| ObjectKey(object.id().0))
             .ok_or_else(|| Error::VariableNotFound(id.to_string()))
     }
 
-    fn object_type(&self, object: ObjectKey) -> std::result::Result<TypeId, Arc<str>> {
+    pub fn object_type(&self, object: ObjectKey) -> std::result::Result<TypeId, Arc<str>> {
         match self.object(object).type_info() {
             TypeResolution::Resolved(id) => Ok(id),
             TypeResolution::Malformed(description) => Err(description),
         }
     }
 
-    fn plan_step(&self, from: TypeId, step: Step<'_>) -> Result<PlannedStep> {
-        Self::plan_step(self, from, step)
-    }
-
-    fn locate(
+    pub fn locate(
         &self,
         object: ObjectKey,
         address: Option<ImageAddress>,
@@ -1814,7 +1812,7 @@ impl VariableInfo for DwarfVariableInfo {
         }
     }
 
-    fn apply(
+    pub fn apply(
         &self,
         from: &Located,
         step: &PlannedStep,
@@ -1856,7 +1854,7 @@ impl VariableInfo for DwarfVariableInfo {
         }
     }
 
-    fn load(
+    pub fn load(
         &self,
         at: &Located,
         context: VariableContext,
@@ -1869,7 +1867,7 @@ impl VariableInfo for DwarfVariableInfo {
         }
     }
 
-    fn text_span(
+    pub fn text_span(
         &self,
         at: &Located,
         context: VariableContext,
@@ -1890,7 +1888,7 @@ impl VariableInfo for DwarfVariableInfo {
             .map_err(VariableState::Unavailable))
     }
 
-    fn materialize(
+    pub fn materialize(
         &self,
         at: &Located,
         context: VariableContext,
@@ -1914,11 +1912,12 @@ impl VariableInfo for DwarfVariableInfo {
         self.materialize_inspected_value(at.ty, type_info, &at.storage, context, runtime, budget)
     }
 
-    fn object_storage(&self, object: ObjectKey) -> ObjectStorage {
-        self.object_storage(self.object(object))
+    #[must_use]
+    pub fn object_storage(&self, object: ObjectKey) -> ObjectStorage {
+        self.storage_of(self.object(object))
     }
 
-    fn inspect_global(
+    pub fn inspect_global(
         &self,
         id: GlobalVariableId,
         address: Option<ImageAddress>,
@@ -1942,7 +1941,7 @@ impl VariableInfo for DwarfVariableInfo {
         self.inspect_data_object(object, address, context, runtime, &mut frame_base, budget)
     }
 
-    fn returned(
+    pub fn returned(
         &self,
         function: ImageAddress,
         runtime: &mut dyn VariableRuntime,
@@ -1951,7 +1950,7 @@ impl VariableInfo for DwarfVariableInfo {
         self.returned_values(function, runtime, budget)
     }
 
-    fn dereference(
+    pub fn dereference(
         &self,
         reference: &DereferenceReference,
         runtime: &mut dyn VariableRuntime,
@@ -1960,7 +1959,7 @@ impl VariableInfo for DwarfVariableInfo {
         self.dereference_value(reference, runtime, budget)
     }
 
-    fn value_children(
+    pub fn value_children(
         &self,
         reference: &ValueChildrenReference,
         offset: u64,
@@ -1971,11 +1970,12 @@ impl VariableInfo for DwarfVariableInfo {
         self.value_child_page(reference, offset, limit, runtime, budget)
     }
 
-    fn may_describe_call_site(&self, return_address: ImageAddress) -> bool {
+    #[must_use]
+    pub fn may_describe_call_site(&self, return_address: ImageAddress) -> bool {
         self.calls().returning_to(return_address).next().is_some()
     }
 
-    fn call_site(
+    pub fn call_site(
         &self,
         return_address: ImageAddress,
         runtime: &mut dyn VariableRuntime,
@@ -1984,7 +1984,7 @@ impl VariableInfo for DwarfVariableInfo {
         self.described_call_site(return_address, runtime, budget)
     }
 
-    fn tail_calls(
+    pub fn tail_calls(
         &self,
         from: ImageAddress,
         to: ImageAddress,
@@ -1992,7 +1992,7 @@ impl VariableInfo for DwarfVariableInfo {
         self.tail_call_path(from, to)
     }
 
-    fn call_site_value(
+    pub fn call_site_value(
         &self,
         site: CallSiteId,
         parameter: EntryParameter,
@@ -2004,7 +2004,8 @@ impl VariableInfo for DwarfVariableInfo {
 }
 
 impl DwarfVariableInfo {
-    pub(super) fn new(image: &crate::ModuleImage) -> Self {
+    #[must_use]
+    pub fn new(image: &crate::ModuleImage) -> Self {
         let target = image.target();
         Self {
             types: Arc::clone(image.type_table()),

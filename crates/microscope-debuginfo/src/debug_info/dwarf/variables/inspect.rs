@@ -421,7 +421,7 @@ fn are_flags(enumerators: &[microscope_core::Enumerator]) -> bool {
 }
 
 impl DwarfVariableInfo {
-    pub(super) fn object_storage(&self, object: Object<'_>) -> ObjectStorage {
+    pub(super) fn storage_of(&self, object: Object<'_>) -> ObjectStorage {
         let ranges = self.visible_ranges(object);
         let Some(location) = object.location() else {
             return ObjectStorage {
@@ -751,7 +751,7 @@ impl DwarfVariableInfo {
         clippy::too_many_lines,
         reason = "each step keeps the typed failure of every type shape it meets"
     )]
-    pub(super) fn plan_step(&self, from: TypeId, step: Step<'_>) -> Result<PlannedStep> {
+    pub fn plan_step(&self, from: TypeId, step: Step<'_>) -> Result<PlannedStep> {
         enum AggregateMembers<'a> {
             Direct,
             Variant {
@@ -1131,7 +1131,7 @@ impl DwarfVariableInfo {
             .join(".")
     }
 
-    pub(super) fn visible_object(
+    pub(super) fn find_visible_object(
         &self,
         address: ImageAddress,
         selected: Option<CodeInstanceId>,

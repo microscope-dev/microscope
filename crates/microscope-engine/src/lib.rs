@@ -259,7 +259,7 @@ pub fn fuzz_core_dump(data: &[u8]) {
 
 #[doc(hidden)]
 pub fn fuzz_image(data: &[u8]) {
-    image::sample::fuzz(data);
+    image::fuzz::fuzz(data);
 }
 
 #[doc(hidden)]

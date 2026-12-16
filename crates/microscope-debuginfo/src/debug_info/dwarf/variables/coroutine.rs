@@ -60,7 +60,7 @@ impl DwarfVariableInfo {
                 ValueStorage::Memory(object) => (object, ty),
                 _ => return None,
             },
-            None => self.captured_future(address, selected, runtime, frame_base, budget)?,
+            None => self.resolve_captured_future(address, selected, runtime, frame_base, budget)?,
         };
         let coroutine = self.types.coroutine(ty)?.ok()?;
         let size = self.type_info(ty).ok()?.byte_size?;
@@ -87,7 +87,7 @@ impl DwarfVariableInfo {
         })
     }
 
-    pub(super) fn captured_future(
+    pub(super) fn resolve_captured_future(
         &self,
         address: ImageAddress,
         selected: Option<CodeInstanceId>,
@@ -118,7 +118,7 @@ impl DwarfVariableInfo {
                 continue;
             };
 
-            let Ok(object) = self.visible_object(address, selected, name, true) else {
+            let Ok(object) = self.find_visible_object(address, selected, name, true) else {
                 continue;
             };
 

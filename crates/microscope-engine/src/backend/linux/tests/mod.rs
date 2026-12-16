@@ -13,8 +13,7 @@ use std::sync::atomic::Ordering;
 use nix::errno::Errno;
 use nix::libc;
 
-use crate::debug_info::{UnwindInfo, VariableContext, VariableInfo, VariableRuntime};
-use crate::inspection::InspectionBudget;
+use crate::debug_info::{DwarfVariableInfo, UnwindInfo};
 use crate::protocol::{
     Breakpoint, BreakpointHit, BreakpointId, BreakpointSpec, DebuggerEvent, ExitStatus,
     FramePresentation, InferiorState, ResolvedBreakpointLocation, ResumeScope, StateSnapshot,
@@ -24,8 +23,8 @@ use crate::protocol::{
 use crate::unwind::{MemoryReader, RegisterFile};
 use crate::{
     AddressRange, CodeInstanceId, CodeInstanceKind, ExceptionDisposition, ImageAddress,
-    LaunchOptions, Path, PresentedFrame, SourceLocation, UnwindTermination, VariableQuery,
-    VirtualAddress, WatchpointHit, WatchpointOptions, WatchpointSpec,
+    LaunchOptions, Path, PresentedFrame, SourceLocation, UnwindTermination, VirtualAddress,
+    WatchpointHit, WatchpointOptions, WatchpointSpec,
 };
 
 use std::cell::RefCell;
@@ -137,173 +136,6 @@ impl UnwindInfo for UnusedUnwindInfo {
         _memory: &mut dyn MemoryReader,
     ) -> std::result::Result<crate::unwind::UnwindStep, UnwindTermination> {
         panic!("unexpected unwind")
-    }
-}
-
-struct UnusedVariableInfo;
-
-impl VariableInfo for UnusedVariableInfo {
-    fn inspect(
-        &self,
-        _address: ImageAddress,
-        _selected: Option<crate::CodeInstanceId>,
-        _query: &VariableQuery,
-        _context: VariableContext,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<Vec<crate::Variable>> {
-        panic!("unexpected variable lookup")
-    }
-
-    fn visible_object(
-        &self,
-        _address: ImageAddress,
-        _selected: Option<crate::CodeInstanceId>,
-        _name: &str,
-    ) -> Result<crate::debug_info::ObjectKey> {
-        panic!("unexpected variable lookup")
-    }
-
-    fn captured_future(
-        &self,
-        _address: ImageAddress,
-        _selected: Option<crate::CodeInstanceId>,
-        _runtime: &mut dyn crate::debug_info::VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Option<crate::VirtualAddress> {
-        panic!("unexpected variable lookup")
-    }
-
-    fn global_object(&self, _id: crate::GlobalVariableId) -> Result<crate::debug_info::ObjectKey> {
-        panic!("unexpected global variable lookup")
-    }
-
-    fn object_type(
-        &self,
-        _object: crate::debug_info::ObjectKey,
-    ) -> std::result::Result<crate::TypeId, Arc<str>> {
-        panic!("unexpected object type lookup")
-    }
-
-    fn plan_step(
-        &self,
-        _from: crate::TypeId,
-        _step: crate::debug_info::Step<'_>,
-    ) -> Result<crate::debug_info::PlannedStep> {
-        panic!("unexpected step planning")
-    }
-
-    fn locate(
-        &self,
-        _object: crate::debug_info::ObjectKey,
-        _address: Option<ImageAddress>,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<crate::debug_info::Accessed> {
-        panic!("unexpected location")
-    }
-
-    fn apply(
-        &self,
-        _from: &crate::debug_info::Located,
-        _step: &crate::debug_info::PlannedStep,
-        _indices: &[i128],
-        _address: Option<ImageAddress>,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<crate::debug_info::Accessed> {
-        panic!("unexpected step")
-    }
-
-    fn load(
-        &self,
-        _at: &crate::debug_info::Located,
-        _context: VariableContext,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<std::result::Result<crate::VariableValue, crate::VariableState>> {
-        panic!("unexpected load")
-    }
-
-    fn materialize(
-        &self,
-        _at: &crate::debug_info::Located,
-        _context: VariableContext,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<crate::InspectedValue> {
-        panic!("unexpected materialization")
-    }
-
-    fn object_storage(
-        &self,
-        _object: crate::debug_info::ObjectKey,
-    ) -> crate::debug_info::ObjectStorage {
-        panic!("unexpected storage lookup")
-    }
-
-    fn inspect_global(
-        &self,
-        _id: crate::GlobalVariableId,
-        _address: Option<ImageAddress>,
-        _context: VariableContext,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<crate::Variable> {
-        panic!("unexpected global variable lookup")
-    }
-
-    fn dereference(
-        &self,
-        _reference: &crate::DereferenceReference,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<crate::DereferencedValue> {
-        panic!("unexpected dereference")
-    }
-
-    fn value_children(
-        &self,
-        _reference: &crate::ValueChildrenReference,
-        _offset: u64,
-        _limit: u32,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> Result<crate::ValueChildPage> {
-        panic!("unexpected value child lookup")
-    }
-
-    fn call_site(
-        &self,
-        _return_address: ImageAddress,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> std::result::Result<
-        Option<crate::debug_info::CallSite>,
-        crate::debug_info::VariableRuntimeError,
-    > {
-        panic!("unexpected call site lookup")
-    }
-
-    fn tail_calls(
-        &self,
-        _from: ImageAddress,
-        _to: ImageAddress,
-    ) -> std::result::Result<
-        crate::debug_info::TailCallChain,
-        crate::debug_info::VariableRuntimeError,
-    > {
-        panic!("unexpected tail call lookup")
-    }
-
-    fn call_site_value(
-        &self,
-        _site: crate::debug_info::CallSiteId,
-        _parameter: crate::debug_info::EntryParameter,
-        _runtime: &mut dyn VariableRuntime,
-        _budget: &mut InspectionBudget,
-    ) -> std::result::Result<u64, crate::debug_info::VariableRuntimeError> {
-        panic!("unexpected call site value")
     }
 }
 
@@ -1288,10 +1120,11 @@ impl ProcessDiscovery for FakeTrace {
                     id: *id,
                 };
 
+                let image = Arc::new(ModuleImage::bind(&binding, Arc::new(tables)).unwrap());
                 Ok(DebugInfo {
-                    image: Arc::new(ModuleImage::bind(&binding, Arc::new(tables)).unwrap()),
+                    variables: Arc::new(DwarfVariableInfo::new(&image)),
+                    image,
                     unwind: Arc::new(UnusedUnwindInfo),
-                    variables: Arc::new(UnusedVariableInfo),
                 })
             })
             .collect()
@@ -1556,9 +1389,9 @@ pub(super) fn watch_harness(thread_count: i32) -> WatchHarness {
         SessionLease::detached(),
         executable,
         DebugInfo {
+            variables: Arc::new(DwarfVariableInfo::new(&image)),
             image: Arc::clone(&image),
             unwind: Arc::new(UnusedUnwindInfo),
-            variables: Arc::new(UnusedVariableInfo),
         },
         ControllerChannels {
             sender,

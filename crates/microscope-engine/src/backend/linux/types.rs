@@ -4,7 +4,7 @@ use super::run_phase::{RunPhase, StopBarrier};
 use super::signals::{Signal, WaitEvent};
 use super::tls::{CLibrary, TlsModule};
 use super::trap::{AtTrap, Lift, Trap, TrapEvent};
-use crate::debug_info::{UnwindInfo, VariableInfo};
+use crate::debug_info::{DwarfVariableInfo, UnwindInfo};
 use crate::inspect::activation::{Activation, StackPosition};
 use crate::protocol::{
     Breakpoint, BreakpointId, ExecutionId, ExitStatus, FrameScopeEvidence, Reply, ResumeScope,
@@ -790,7 +790,7 @@ impl InferiorOrigin {
 pub struct MainProgram {
     pub(crate) id: crate::ModuleId,
 
-    pub(crate) variables: Arc<dyn VariableInfo>,
+    pub(crate) variables: Arc<DwarfVariableInfo>,
     pub(crate) executable: Arc<PathBuf>,
     pub(crate) identity: FileIdentity,
 
@@ -814,7 +814,7 @@ pub struct RuntimeModule {
     pub(crate) loaded: LoadedModule,
     pub(crate) image: Arc<ModuleImage>,
     pub(crate) unwind: Arc<dyn UnwindInfo>,
-    pub(crate) variables: Arc<dyn VariableInfo>,
+    pub(crate) variables: Arc<DwarfVariableInfo>,
 
     pub(crate) tls: Option<TlsModule>,
 }

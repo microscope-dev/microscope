@@ -26,7 +26,9 @@ pub mod unwind;
 mod validate;
 pub mod variables;
 
-pub mod sample;
+pub mod fuzz;
+#[cfg(test)]
+pub(super) mod sample;
 #[cfg(test)]
 mod tests;
 

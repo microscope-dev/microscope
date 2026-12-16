@@ -38,6 +38,7 @@ mod separate;
 pub mod x86_64;
 
 pub use dwarf::code_bytes;
+pub use dwarf::variables::DwarfVariableInfo;
 
 #[doc(hidden)]
 pub fn fuzz_dwarf_load(data: &[u8]) {
@@ -67,10 +68,8 @@ use crate::model::ValueStorage;
 use crate::unwind::{DwarfRegister, FramePointerRule, MemoryReader, RegisterFile, UnwindStep};
 use microscope_core::inspection::InspectionBudget;
 use microscope_core::{
-    CodeInstanceId, DereferenceReference, DereferencedValue, GlobalVariableId, ImageAddress,
-    InspectedValue, ModuleId, ModuleImageId, RegisterDescriptor, Result, StackFrameId, StopId,
-    TypeId, UnwindTermination, ValueChildPage, ValueChildrenReference, Variable, VariableQuery,
-    VariableState, VariableUnavailableReason, VirtualAddress,
+    ImageAddress, ModuleId, ModuleImageId, RegisterDescriptor, Result, StackFrameId, StopId,
+    TypeId, UnwindTermination, VariableState, VariableUnavailableReason, VirtualAddress,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -203,7 +202,7 @@ pub struct TextLocation {
 pub struct DebugInfo {
     pub image: Arc<ModuleImage>,
     pub unwind: Arc<dyn UnwindInfo>,
-    pub variables: Arc<dyn VariableInfo>,
+    pub variables: Arc<DwarfVariableInfo>,
 }
 
 #[derive(Clone)]
@@ -297,147 +296,6 @@ pub trait VariableRuntime {
         let _ = address;
         None
     }
-}
-
-pub trait VariableInfo: Send + Sync {
-    fn inspect(
-        &self,
-        address: ImageAddress,
-        selected: Option<CodeInstanceId>,
-        query: &VariableQuery,
-        context: VariableContext,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<Vec<Variable>>;
-
-    fn visible_object(
-        &self,
-        address: ImageAddress,
-        selected: Option<CodeInstanceId>,
-        name: &str,
-    ) -> Result<ObjectKey>;
-
-    fn captured_future(
-        &self,
-        address: ImageAddress,
-        selected: Option<CodeInstanceId>,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Option<VirtualAddress>;
-
-    fn global_object(&self, id: GlobalVariableId) -> Result<ObjectKey>;
-
-    fn object_type(&self, object: ObjectKey) -> std::result::Result<TypeId, Arc<str>>;
-
-    fn plan_step(&self, from: TypeId, step: Step<'_>) -> Result<PlannedStep>;
-
-    fn locate(
-        &self,
-        object: ObjectKey,
-        address: Option<ImageAddress>,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<Accessed>;
-
-    fn apply(
-        &self,
-        from: &Located,
-        step: &PlannedStep,
-        indices: &[i128],
-        address: Option<ImageAddress>,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<Accessed>;
-
-    fn load(
-        &self,
-        at: &Located,
-        context: VariableContext,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<std::result::Result<microscope_core::VariableValue, VariableState>>;
-
-    fn text_span(
-        &self,
-        at: &Located,
-        context: VariableContext,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<std::result::Result<Option<TextLocation>, VariableState>> {
-        let _ = (at, context, runtime, budget);
-        Ok(Ok(None))
-    }
-
-    fn materialize(
-        &self,
-        at: &Located,
-        context: VariableContext,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<InspectedValue>;
-
-    fn object_storage(&self, object: ObjectKey) -> ObjectStorage;
-
-    fn inspect_global(
-        &self,
-        id: GlobalVariableId,
-        address: Option<ImageAddress>,
-        context: VariableContext,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<Variable>;
-
-    fn returned(
-        &self,
-        function: ImageAddress,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<Option<Vec<ReturnedValue>>> {
-        let _ = (function, runtime, budget);
-        Ok(None)
-    }
-
-    fn dereference(
-        &self,
-        reference: &DereferenceReference,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<DereferencedValue>;
-
-    fn value_children(
-        &self,
-        reference: &ValueChildrenReference,
-        offset: u64,
-        limit: u32,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> Result<ValueChildPage>;
-
-    fn may_describe_call_site(&self, return_address: ImageAddress) -> bool {
-        let _ = return_address;
-        true
-    }
-
-    fn call_site(
-        &self,
-        return_address: ImageAddress,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> std::result::Result<Option<CallSite>, VariableRuntimeError>;
-
-    fn tail_calls(
-        &self,
-        from: ImageAddress,
-        to: ImageAddress,
-    ) -> std::result::Result<TailCallChain, VariableRuntimeError>;
-
-    fn call_site_value(
-        &self,
-        site: CallSiteId,
-        parameter: EntryParameter,
-        runtime: &mut dyn VariableRuntime,
-        budget: &mut InspectionBudget,
-    ) -> std::result::Result<u64, VariableRuntimeError>;
 }
 
 pub trait UnwindInfo: Send + Sync {
