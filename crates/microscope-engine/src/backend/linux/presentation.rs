@@ -42,7 +42,7 @@ const MAX_SUM_CHILDREN: u32 = 64;
 
 type ChoiceCache = BTreeMap<(crate::ModuleId, TypeReference), Arc<Choice<StopStep>>>;
 
-pub(super) struct Views {
+pub struct Views {
     pub(super) set: Arc<ViewSet>,
     pub(super) enabled: bool,
 

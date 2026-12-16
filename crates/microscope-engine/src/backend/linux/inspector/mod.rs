@@ -43,7 +43,7 @@ pub struct InspectorMessage {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Inspectors {
+pub struct Inspectors {
     pub(super) cleanup: Option<teardown::Cleanup>,
     startup: BTreeMap<RuntimeId, quiescence::Startup>,
     startup_planted: BTreeSet<VirtualAddress>,

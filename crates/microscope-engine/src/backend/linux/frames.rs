@@ -29,8 +29,8 @@ use super::loops::is_loop_body;
 use super::memory::PtraceMemory;
 use super::native::InspectionOps;
 use super::{
-    BreakpointOwner, Controller, Inferior, StepOwner, debug_thread_id, validate_image_current,
-    validate_public_stop, validate_stopped_thread,
+    BreakpointOwner, Controller, Inferior, StepOwner, debug_thread_id, validate_public_stop,
+    validate_stopped_thread,
 };
 
 impl<P: InspectionOps> Controller<P> {
@@ -204,18 +204,6 @@ impl<P: InspectionOps> Controller<P> {
             address,
             image,
         })
-    }
-
-    pub(super) fn describe_address(
-        &self,
-        stop_id: StopId,
-        address: VirtualAddress,
-    ) -> Result<AddressDescription> {
-        let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        validate_public_stop(inferior, Some(stop_id))?;
-        validate_image_current(inferior)?;
-        let modules = self.unwind_modules(inferior);
-        Ok(describe_address(&modules, address))
     }
 
     pub(super) fn backtrace(&self, stop_id: StopId, root: &StackRoot) -> Result<Backtrace> {
@@ -1702,7 +1690,11 @@ impl<P: InspectionOps> Controller<P> {
                 .threads
                 .get(&pid)
                 .and_then(|thread| thread.stack_start)
-                .or_else(|| self.unseen_stack_start(inferior, pid)),
+                .or_else(|| {
+                    let view = self.target_view();
+                    let process = view.process.as_ref()?;
+                    crate::inspect::stack_start::unseen_stack_start(&view, process, pid)
+                }),
             runtime_code: self
                 .runtime_process_code(inferior, runtimes, pid)
                 .into_iter()

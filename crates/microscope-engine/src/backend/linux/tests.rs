@@ -1993,7 +1993,7 @@ fn ending_a_session_lets_through_a_waiter_blocked_on_a_full_queue() {
         .expect("the session ends while its waiter waits on a full queue");
     assert!(result.is_ok(), "{result:?}");
     harness.controller.drain_messages();
-    let pending = harness.controller.pending.borrow();
+    let pending = harness.controller.inbox.pending.borrow();
     assert!(
         pending
             .iter()
@@ -2487,6 +2487,7 @@ fn a_panic_releases_an_attached_process_as_a_detach_would() {
         .insert(trapped, WaitEvent::Stopped(trapped, Signal::SIGTRAP));
     harness
         .controller
+        .inbox
         .pending
         .borrow_mut()
         .push_back(ControllerMessage::Wait(WaitEvent::Stopped(

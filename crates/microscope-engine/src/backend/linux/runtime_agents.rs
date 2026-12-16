@@ -1107,13 +1107,9 @@ mod tests {
         let inferior = harness.controller.session.inferior_mut().expect("inferior");
         let pid = inferior.tgid;
         inferior.agents.insert(RuntimeId::new(0), installation);
-        harness
-            .controller
-            .pending
-            .borrow_mut()
-            .push_back(super::super::ControllerMessage::Wait(
-                super::super::WaitEvent::Continued(pid),
-            ));
+        harness.controller.inbox.pending.borrow_mut().push_back(
+            super::super::ControllerMessage::Wait(super::super::WaitEvent::Continued(pid)),
+        );
 
         assert!(matches!(
             harness.controller.next_message(false),

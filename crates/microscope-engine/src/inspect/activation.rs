@@ -7,7 +7,7 @@ use nix::unistd::Pid;
 use crate::{TaskId, VirtualAddress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum StackOwner {
+pub enum StackOwner {
     Thread(Pid),
 
     Task(TaskId),
@@ -31,76 +31,76 @@ impl Depth {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Activation {
+pub struct Activation {
     owner: StackOwner,
     depth: Depth,
 }
 
 impl Activation {
-    pub(super) const fn on_task(task: TaskId, below_top: u64) -> Self {
+    pub const fn on_task(task: TaskId, below_top: u64) -> Self {
         Self {
             owner: StackOwner::Task(task),
             depth: Depth::BelowTop(below_top),
         }
     }
 
-    pub(super) const fn on_task_stack(self) -> Option<(TaskId, u64)> {
+    pub const fn on_task_stack(self) -> Option<(TaskId, u64)> {
         match (self.owner, self.depth) {
             (StackOwner::Task(task), Depth::BelowTop(below_top)) => Some((task, below_top)),
             _ => None,
         }
     }
 
-    pub(super) fn is_callee_of(self, other: Self) -> bool {
+    pub fn is_callee_of(self, other: Self) -> bool {
         self.owner == other.owner && self.depth.is_deeper_than(other.depth)
     }
 
-    pub(super) fn has_returned(self, position: StackPosition) -> bool {
+    pub fn has_returned(self, position: StackPosition) -> bool {
         self.owner == position.owner && !position.depth.is_deeper_than(self.depth)
     }
 
-    pub(super) fn just_returned(self, position: StackPosition) -> bool {
+    pub fn just_returned(self, position: StackPosition) -> bool {
         self.owner == position.owner && self.depth == position.depth
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StackPosition {
+pub struct StackPosition {
     owner: StackOwner,
     depth: Depth,
 }
 
 impl StackPosition {
-    pub(super) fn is_deeper_than(self, other: Self) -> bool {
+    pub fn is_deeper_than(self, other: Self) -> bool {
         self.owner == other.owner && self.depth.is_deeper_than(other.depth)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct TaskStack {
-    pub(super) task: TaskId,
+pub struct TaskStack {
+    pub task: TaskId,
 
-    pub(super) low: u64,
+    pub low: u64,
 
-    pub(super) high: u64,
+    pub high: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct StackView {
+pub struct StackView {
     thread: Pid,
 
     task: Option<TaskStack>,
 }
 
 impl StackView {
-    pub(super) const fn thread(pid: Pid) -> Self {
+    pub const fn thread(pid: Pid) -> Self {
         Self {
             thread: pid,
             task: None,
         }
     }
 
-    pub(super) const fn task(pid: Pid, task: TaskStack) -> Self {
+    pub const fn task(pid: Pid, task: TaskStack) -> Self {
         Self {
             thread: pid,
             task: Some(task),
@@ -117,17 +117,17 @@ impl StackView {
         }
     }
 
-    pub(super) const fn activation(self, cfa: VirtualAddress) -> Activation {
+    pub const fn activation(self, cfa: VirtualAddress) -> Activation {
         let (owner, depth) = self.locate(cfa.get());
         Activation { owner, depth }
     }
 
-    pub(super) const fn position(self, stack_pointer: u64) -> StackPosition {
+    pub const fn position(self, stack_pointer: u64) -> StackPosition {
         let (owner, depth) = self.locate(stack_pointer);
         StackPosition { owner, depth }
     }
 
-    pub(super) fn cfa_of(self, activation: Activation) -> Option<VirtualAddress> {
+    pub fn cfa_of(self, activation: Activation) -> Option<VirtualAddress> {
         match (activation.owner, activation.depth, self.task) {
             (StackOwner::Thread(pid), Depth::Address(address), _) if pid == self.thread => {
                 Some(VirtualAddress::new(address))

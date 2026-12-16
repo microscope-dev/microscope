@@ -2,81 +2,79 @@ use std::collections::BTreeMap;
 
 use nix::unistd::Pid;
 
+use crate::backend::linux::BreakpointSite;
+use crate::backend::linux::native::InspectionOps;
 use crate::disassembly::{CodeRead, CodeSource, Engine, decoder_for};
 use crate::protocol::StopId;
-use crate::unwind::RegisterFile;
+use crate::unwind::{RegisterFile, UnwindModule, unwind_module_for};
 use crate::{
     AddressDescription, AddressRange, BoundaryEvidence, DisassembledFunction, Disassembly,
     DisassemblyQuery, DisassemblyRange, DisassemblyView, Error, FunctionOrigin, MAX_WINDOW_AFTER,
     MAX_WINDOW_BEFORE, Result, SourceLocation, VirtualAddress,
 };
 
-use super::frames::{UnwindModule, describe_address, unwind_module_for};
 use super::memory::read_logical_memory;
-use super::native::InspectionOps;
-use super::{BreakpointSite, Controller};
+use super::{TargetView, describe_address_in_modules};
 
-impl<P: InspectionOps> Controller<P> {
-    pub(super) fn disassemble(
-        &self,
-        stop_id: StopId,
-        pid: Pid,
-        query: DisassemblyQuery,
-    ) -> Result<Disassembly> {
-        let inferior = self.stopped_inferior(stop_id, pid)?;
-        if let DisassemblyRange::Window { before, after, .. } = query.range
-            && (before > MAX_WINDOW_BEFORE || after > MAX_WINDOW_AFTER || before + after == 0)
-        {
-            return Err(Error::InvalidDisassemblyWindow { before, after });
+pub fn disassemble<P: InspectionOps>(
+    view: &TargetView<'_, P>,
+    stop_id: StopId,
+    pid: Pid,
+    query: DisassemblyQuery,
+) -> Result<Disassembly> {
+    let process = view.stopped_process(stop_id, pid)?;
+    if let DisassemblyRange::Window { before, after, .. } = query.range
+        && (before > MAX_WINDOW_BEFORE || after > MAX_WINDOW_AFTER || before + after == 0)
+    {
+        return Err(Error::InvalidDisassemblyWindow { before, after });
+    }
+
+    let target = view.main.image.target();
+    let mut decoder = decoder_for(target, query.syntax)?;
+    let modules = view.unwind_modules(process);
+    let native = view.ptrace.registers(pid)?;
+    let mut source = TargetCode {
+        ptrace: view.ptrace,
+        pid,
+        breakpoints: process.breakpoints,
+        modules: &modules,
+        program_counter: native.program_counter(),
+        registers: native.next_instruction_file(),
+    };
+
+    let view_result = match query.range {
+        DisassemblyRange::Function(address) => {
+            let (function, ranges) = function_ranges(&modules, address)?;
+            let blocks = Engine::new(&mut source, decoder.as_mut()).function(&ranges)?;
+            DisassemblyView::Function {
+                function,
+                blocks: blocks.into(),
+            }
         }
 
-        let target = self.main.image.target();
-        let mut decoder = decoder_for(target, query.syntax)?;
-        let modules = self.unwind_modules(inferior);
-        let native = self.ptrace.registers(pid)?;
-        let mut source = TargetCode {
-            ptrace: &self.ptrace,
-            pid,
-            breakpoints: &inferior.breakpoints,
-            modules: &modules,
-            program_counter: native.program_counter(),
-            registers: native.next_instruction_file(),
-        };
-
-        let view = match query.range {
-            DisassemblyRange::Function(address) => {
-                let (function, ranges) = function_ranges(&modules, address)?;
-                let blocks = Engine::new(&mut source, decoder.as_mut()).function(&ranges)?;
-                DisassemblyView::Function {
-                    function,
-                    blocks: blocks.into(),
-                }
-            }
-
-            DisassemblyRange::Window {
+        DisassemblyRange::Window {
+            address,
+            before,
+            after,
+        } => {
+            let window =
+                Engine::new(&mut source, decoder.as_mut()).window(address, before, after)?;
+            DisassemblyView::Window {
                 address,
-                before,
-                after,
-            } => {
-                let window =
-                    Engine::new(&mut source, decoder.as_mut()).window(address, before, after)?;
-                DisassemblyView::Window {
-                    address,
-                    boundary: window.boundary,
-                    leading: window.shortfall,
-                    block: window.block,
-                }
+                boundary: window.boundary,
+                leading: window.shortfall,
+                block: window.block,
             }
-        };
+        }
+    };
 
-        Ok(Disassembly {
-            revision: self.revision,
-            stop_id,
-            target,
-            syntax: query.syntax,
-            view,
-        })
-    }
+    Ok(Disassembly {
+        revision: view.revision,
+        stop_id,
+        target,
+        syntax: query.syntax,
+        view: view_result,
+    })
 }
 
 fn function_ranges(
@@ -211,7 +209,7 @@ impl<P: InspectionOps> CodeSource for TargetCode<'_, P> {
     }
 
     fn describe(&self, address: VirtualAddress) -> AddressDescription {
-        describe_address(self.modules, address)
+        describe_address_in_modules(self.modules, address)
     }
 
     fn source_location(&self, address: VirtualAddress) -> Option<SourceLocation> {

@@ -10,14 +10,14 @@ use crate::runtime_model::HeldIdentity;
 use nix::unistd::Pid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Sighting {
+pub struct Sighting {
     pub thread: Pid,
     pub runtime: RuntimeId,
     pub holding: Option<(&'static str, HeldIdentity)>,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct HoldingNumbers {
+pub struct HoldingNumbers {
     last: BTreeMap<(RuntimeId, &'static str), u64>,
     held: BTreeMap<(RuntimeId, &'static str, HeldIdentity), Held>,
 }
@@ -30,7 +30,7 @@ struct Held {
 }
 
 impl HoldingNumbers {
-    pub(super) fn number(&mut self, live: &BTreeSet<Pid>, seen: &[Sighting]) -> Vec<Option<u64>> {
+    pub fn number(&mut self, live: &BTreeSet<Pid>, seen: &[Sighting]) -> Vec<Option<u64>> {
         let now: BTreeMap<(Pid, RuntimeId), Option<(&'static str, HeldIdentity)>> = seen
             .iter()
             .map(|sighting| ((sighting.thread, sighting.runtime), sighting.holding))

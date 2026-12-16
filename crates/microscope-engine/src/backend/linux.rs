@@ -46,15 +46,15 @@ use memory::MemoryAccessError;
 use modules::{ModuleMapping, loader_link_maps, mapped_module_load_bias, module_mappings};
 use native::{InspectionOps, LinuxPtrace, LinuxTraceOps, is_vanished_tracee};
 pub use proc_status::{Asleep, ThreadFiles};
-pub(super) use tls::CLibrary;
+pub(crate) use tls::CLibrary;
 pub use tls::RunningTls;
 use tls::TlsModule;
 use trap::{AtTrap, Lift, Trap, TrapEvent};
 
-mod activation;
+pub(crate) use crate::inspect::activation;
 mod agent_files;
 mod alarm;
-mod arch;
+pub(crate) mod arch;
 mod assignments;
 mod async_frames;
 pub use async_frames::resume_address;
@@ -65,20 +65,19 @@ mod callers;
 mod catchpoints;
 mod cdp;
 mod classify;
-mod code_copies;
+pub(crate) mod code_copies;
 mod code_frames;
 mod core_dump;
 mod core_files;
 mod debug_registers;
-mod disassembly;
 mod evaluation;
 mod exceptions;
 mod follow;
 mod frames;
-mod holdings;
+pub(crate) use crate::inspect::holdings;
 mod indirect;
 mod inspection;
-mod inspector;
+pub(crate) mod inspector;
 mod internal_stops;
 mod interpreted;
 mod interpreted_values;
@@ -93,13 +92,13 @@ mod loops;
 mod managed;
 mod memory;
 mod modules;
-mod native;
+pub(crate) mod native;
 mod new_task;
 mod node_launch;
 mod panic_release;
 pub mod perf;
 mod post_mortem;
-mod presentation;
+pub(crate) mod presentation;
 mod proc_status;
 mod process_names;
 mod python_launch;
@@ -109,18 +108,17 @@ mod run_control;
 mod run_phase;
 mod runtime_agents;
 mod runtime_steps;
-mod runtimes;
+pub(crate) mod runtimes;
 mod session;
-mod signals;
-mod stack_start;
+pub(crate) mod signals;
 mod stack_watches;
 mod step_targets;
 mod stepping;
 mod sys;
 pub mod syscalls;
-mod tls;
+pub(crate) mod tls;
 mod tracer;
-mod trap;
+pub(crate) mod trap;
 mod vdso;
 mod visualizers;
 mod wait_hub;
@@ -197,9 +195,9 @@ const CONTROLLER_THREAD_NAME: &str = "microscope-controller";
 const WAITER_THREAD_NAME: &str = "microscope-waitpid";
 const TRAP_UNKNOWN: i32 = 5;
 const TRAP_HARDWARE_BREAKPOINT: i32 = 4;
-const MAX_LOGICAL_MEMORY_READ: usize = 1024 * 1024;
-const MAX_PUBLIC_MEMORY_READ: u64 = 64 * 1024;
-const MAX_VALUE_CHILD_PAGE_LIMIT: u32 = 256;
+pub(crate) const MAX_LOGICAL_MEMORY_READ: usize = 1024 * 1024;
+pub(crate) const MAX_PUBLIC_MEMORY_READ: u64 = 64 * 1024;
+pub(crate) const MAX_VALUE_CHILD_PAGE_LIMIT: u32 = 256;
 
 static LINUX_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 
@@ -207,15 +205,15 @@ pub fn backend_error(error: LinuxError) -> Error {
     Error::backend(error)
 }
 
-fn process_id(pid: Pid) -> ProcessId {
+pub(crate) fn process_id(pid: Pid) -> ProcessId {
     ProcessId::new(u64::from(pid.as_raw().unsigned_abs()))
 }
 
-fn debug_thread_id(pid: Pid) -> DebugThreadId {
+pub(crate) fn debug_thread_id(pid: Pid) -> DebugThreadId {
     DebugThreadId::new(u64::from(pid.as_raw().unsigned_abs()))
 }
 
-fn debug_pid(thread: DebugThreadId) -> Result<Pid> {
+pub(crate) fn debug_pid(thread: DebugThreadId) -> Result<Pid> {
     i32::try_from(thread.get())
         .ok()
         .filter(|tid| *tid > 0)
@@ -710,15 +708,15 @@ enum Edit {
 
 pub struct PublicStop {
     pub id: StopId,
-    triggering_thread: Pid,
-    reason: StopReason,
-    presentations: BTreeMap<Pid, FramePresentation>,
+    pub(crate) triggering_thread: Pid,
+    pub(crate) reason: StopReason,
+    pub(crate) presentations: BTreeMap<Pid, FramePresentation>,
 
-    selected: ExecutionContext,
+    pub(crate) selected: ExecutionContext,
 
-    selected_thread: Option<Pid>,
+    pub(crate) selected_thread: Option<Pid>,
 
-    selected_frames: BTreeMap<ExecutionContext, StackFrameId>,
+    pub(crate) selected_frames: BTreeMap<ExecutionContext, StackFrameId>,
     caches: StopCaches,
 
     returned: Option<returns::Returned>,
@@ -1101,16 +1099,16 @@ impl InferiorOrigin {
 }
 
 #[derive(Clone)]
-struct MainProgram {
-    id: crate::ModuleId,
+pub(crate) struct MainProgram {
+    pub(crate) id: crate::ModuleId,
 
-    variables: Arc<dyn VariableInfo>,
-    executable: Arc<PathBuf>,
-    identity: FileIdentity,
+    pub(crate) variables: Arc<dyn VariableInfo>,
+    pub(crate) executable: Arc<PathBuf>,
+    pub(crate) identity: FileIdentity,
 
-    c_library: CLibrary,
-    image: Arc<ModuleImage>,
-    unwind: Arc<dyn UnwindInfo>,
+    pub(crate) c_library: CLibrary,
+    pub(crate) image: Arc<ModuleImage>,
+    pub(crate) unwind: Arc<dyn UnwindInfo>,
 }
 
 impl MainProgram {
@@ -1124,13 +1122,13 @@ impl MainProgram {
     }
 }
 
-struct RuntimeModule {
-    loaded: LoadedModule,
-    image: Arc<ModuleImage>,
-    unwind: Arc<dyn UnwindInfo>,
-    variables: Arc<dyn VariableInfo>,
+pub(crate) struct RuntimeModule {
+    pub(crate) loaded: LoadedModule,
+    pub(crate) image: Arc<ModuleImage>,
+    pub(crate) unwind: Arc<dyn UnwindInfo>,
+    pub(crate) variables: Arc<dyn VariableInfo>,
 
-    tls: Option<TlsModule>,
+    pub(crate) tls: Option<TlsModule>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1240,6 +1238,42 @@ pub enum LinuxError {
     ProgramUnreadable { path: PathBuf, reason: String },
 }
 
+pub(crate) struct MessageInbox {
+    pub messages: RefCell<mpsc::Receiver<ControllerMessage>>,
+    pub pending: RefCell<VecDeque<ControllerMessage>>,
+}
+
+impl MessageInbox {
+    fn drain(&self) {
+        let mut messages = self.messages.borrow_mut();
+        let mut pending = self.pending.borrow_mut();
+        while let Ok(message) = messages.try_recv() {
+            pending.push_back(message);
+        }
+    }
+}
+
+impl crate::inspect::InterruptSource for MessageInbox {
+    fn is_interrupted(&self) -> bool {
+        self.drain();
+        self.pending
+            .borrow()
+            .iter()
+            .any(ControllerMessage::preempts_inspection)
+    }
+}
+
+impl crate::inspect::ThreadSet for BTreeMap<Pid, TraceThread> {
+    fn contains(&self, pid: Pid) -> bool {
+        self.contains_key(&pid)
+    }
+
+    fn is_stopped(&self, pid: Pid) -> bool {
+        self.get(&pid)
+            .is_some_and(|thread| matches!(thread.state, NativeThreadState::Stopped))
+    }
+}
+
 pub struct Controller<P: InspectionOps> {
     _lease: SessionLease,
 
@@ -1262,9 +1296,7 @@ pub struct Controller<P: InspectionOps> {
 
     code_copies: std::collections::BTreeMap<(u64, u64), code_copies::Copy>,
     next_image_id: u32,
-    pub messages: RefCell<mpsc::Receiver<ControllerMessage>>,
-
-    pub pending: RefCell<VecDeque<ControllerMessage>>,
+    pub(crate) inbox: MessageInbox,
 
     alarm: RefCell<Option<alarm::AlarmThread>>,
 
@@ -1480,9 +1512,9 @@ impl<P: LinuxTraceOps> tracer::Hosted for Controller<P> {
     }
 
     fn poll_queue(&self, context: &mut std::task::Context<'_>) -> bool {
-        match self.messages.borrow_mut().poll_recv(context) {
+        match self.inbox.messages.borrow_mut().poll_recv(context) {
             std::task::Poll::Ready(Some(message)) => {
-                self.pending.borrow_mut().push_back(message);
+                self.inbox.pending.borrow_mut().push_back(message);
                 true
             }
             std::task::Poll::Ready(None) | std::task::Poll::Pending => false,
@@ -1547,8 +1579,10 @@ impl<P: InspectionOps> Controller<P> {
                 .as_ref()
                 .map_or(1, |kept| kept.next_image().max(1)),
             kept: executable.kept,
-            messages: RefCell::new(channels.receiver),
-            pending: RefCell::new(VecDeque::new()),
+            inbox: MessageInbox {
+                messages: RefCell::new(channels.receiver),
+                pending: RefCell::new(VecDeque::new()),
+            },
             alarm: RefCell::new(None),
             views: presentation::Views::default(),
             message_sender: channels.sender,
@@ -1583,12 +1617,29 @@ impl<P: InspectionOps> Controller<P> {
 }
 
 impl<P: InspectionOps> Controller<P> {
-    fn drain_messages(&self) {
-        let mut messages = self.messages.borrow_mut();
-        let mut pending = self.pending.borrow_mut();
-        while let Ok(message) = messages.try_recv() {
-            pending.push_back(message);
+    pub(crate) fn target_view(&self) -> crate::inspect::TargetView<'_, P> {
+        let process = self
+            .session
+            .inferior()
+            .map(|inferior| crate::inspect::ProcessView {
+                tgid: inferior.tgid,
+                loaded_module: inferior.loaded_module,
+                unfollowed_exec: inferior.unfollowed_exec.as_deref(),
+                stop: inferior.run.stop(),
+                threads: &inferior.threads,
+                breakpoints: &inferior.breakpoints,
+            });
+        crate::inspect::TargetView {
+            ptrace: &self.ptrace,
+            main: &self.main,
+            modules: &self.modules,
+            revision: self.revision,
+            process,
         }
+    }
+
+    fn drain_messages(&self) {
+        self.inbox.drain();
     }
 
     pub fn next_message(&self, block: bool) -> Option<ControllerMessage> {
@@ -1602,7 +1653,7 @@ impl<P: InspectionOps> Controller<P> {
             crate::count!("agent_outstanding_messages", 1);
         }
 
-        let mut pending = self.pending.borrow_mut();
+        let mut pending = self.inbox.pending.borrow_mut();
         if let Some(preempting) = pending
             .iter()
             .position(ControllerMessage::preempts_inspection)
@@ -1630,7 +1681,7 @@ impl<P: InspectionOps> Controller<P> {
             return self.poll_messages();
         }
 
-        self.messages.borrow_mut().blocking_recv()
+        self.inbox.messages.borrow_mut().blocking_recv()
     }
 
     fn agent_deadline(&self) -> Option<std::time::Instant> {
@@ -1680,13 +1731,13 @@ impl<P: InspectionOps> Controller<P> {
     fn poll_messages(&self) -> Option<ControllerMessage> {
         loop {
             let Some(deadline) = self.agent_deadline() else {
-                return self.messages.borrow_mut().blocking_recv();
+                return self.inbox.messages.borrow_mut().blocking_recv();
             };
             let now = std::time::Instant::now();
             if now >= deadline {
                 return Some(ControllerMessage::AgentTimeout);
             }
-            match self.messages.borrow_mut().try_recv() {
+            match self.inbox.messages.borrow_mut().try_recv() {
                 Ok(message) => return Some(message),
                 Err(mpsc::error::TryRecvError::Disconnected) => return None,
                 Err(mpsc::error::TryRecvError::Empty) => {}
@@ -1697,11 +1748,8 @@ impl<P: InspectionOps> Controller<P> {
     }
 
     fn run_control_waiting(&self) -> bool {
-        self.drain_messages();
-        self.pending
-            .borrow()
-            .iter()
-            .any(ControllerMessage::preempts_inspection)
+        use crate::inspect::InterruptSource;
+        self.inbox.is_interrupted()
     }
 
     fn join_waiter(&self, waiter: Waiter) -> Result<()> {
@@ -1710,7 +1758,8 @@ impl<P: InspectionOps> Controller<P> {
 
     fn serve_later(&self, request: Request) {
         record!("interrupted {}", request.describe());
-        self.pending
+        self.inbox
+            .pending
             .borrow_mut()
             .push_front(ControllerMessage::Request(request));
     }
@@ -1787,9 +1836,9 @@ impl<P: LinuxTraceOps> Controller<P> {
     }
 
     fn answer_queued_shutdowns(&self) {
-        self.messages.borrow_mut().close();
+        self.inbox.messages.borrow_mut().close();
         self.drain_messages();
-        for message in self.pending.borrow_mut().drain(..) {
+        for message in self.inbox.pending.borrow_mut().drain(..) {
             if let ControllerMessage::Request(Request::Shutdown { reply }) = message {
                 let _ = reply.send(Ok(()));
             }
@@ -2188,7 +2237,13 @@ impl<P: InspectionOps> Controller<P> {
                 byte_count,
                 reply,
             } => {
-                let _ = reply.send(self.read_memory(process_id, stop_id, address, byte_count));
+                let _ = reply.send(crate::inspect::memory::read_memory(
+                    &self.target_view(),
+                    process_id,
+                    stop_id,
+                    address,
+                    byte_count,
+                ));
             }
 
             InspectRequest::Tasks {
@@ -2201,10 +2256,10 @@ impl<P: InspectionOps> Controller<P> {
                 let _ = reply.send(self.tasks(stop_id, from, limit, program_only));
             }
             InspectRequest::LoadedModule { reply } => {
-                let _ = reply.send(self.loaded_module());
+                let _ = reply.send(self.target_view().loaded_module());
             }
             InspectRequest::LoadedModules { reply } => {
-                let _ = reply.send(self.loaded_modules());
+                let _ = reply.send(self.target_view().loaded_modules());
             }
             InspectRequest::ModuleImage { module, reply } => {
                 let _ = reply.send(
@@ -2221,10 +2276,10 @@ impl<P: InspectionOps> Controller<P> {
                 context,
                 reply,
             } => {
-                let _ = reply.send(
-                    self.context_thread(stop_id, context)
-                        .and_then(|pid| self.disassemble(stop_id, pid, query)),
-                );
+                let view = self.target_view();
+                let _ = reply.send(self.context_thread(stop_id, context).and_then(|pid| {
+                    crate::inspect::disassembly::disassemble(&view, stop_id, pid, query)
+                }));
             }
 
             InspectRequest::DescribeAddress {
@@ -2232,7 +2287,7 @@ impl<P: InspectionOps> Controller<P> {
                 address,
                 reply,
             } => {
-                let _ = reply.send(self.describe_address(stop_id, address));
+                let _ = reply.send(self.target_view().describe_address(stop_id, address));
             }
 
             InspectRequest::StoppedLocation {
@@ -2247,7 +2302,7 @@ impl<P: InspectionOps> Controller<P> {
                 );
             }
             InspectRequest::StoppedSelection { reply } => {
-                let _ = reply.send(self.stopped_selection().map(|mut selection| {
+                let _ = reply.send(self.target_view().stopped_selection().map(|mut selection| {
                     selection.interpreted = self.selects_interpreted(&selection);
                     selection
                 }));
@@ -2716,21 +2771,9 @@ impl<P: InspectionOps> Controller<P> {
             catchpoints: self.catchpoints.values().cloned().collect(),
         }
     }
-
-    fn stopped_selection(&self) -> Result<crate::StoppedSelection> {
-        let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
-        let stop = inferior.run.stop().ok_or(Error::NotStopped)?;
-        Ok(crate::StoppedSelection {
-            process: process_id(inferior.tgid),
-            stop: stop.id,
-            execution: stop.selected,
-            frame: selected_frame(stop),
-            interpreted: false,
-        })
-    }
 }
 
-fn selected_frame(stop: &PublicStop) -> StackFrameId {
+pub(crate) fn selected_frame(stop: &PublicStop) -> StackFrameId {
     stop.selected_frames
         .get(&stop.selected)
         .copied()
@@ -2757,7 +2800,7 @@ impl PublicStop {
         }
     }
 
-    fn reader(&self) -> Pid {
+    pub(crate) fn reader(&self) -> Pid {
         self.selected_thread.unwrap_or(self.triggering_thread)
     }
 }

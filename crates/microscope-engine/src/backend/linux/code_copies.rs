@@ -29,7 +29,7 @@ use crate::{AddressRange, ImageAddress, LoadBias, LoadedModule, ModuleId, Virtua
 const CHUNK: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Copy {
+pub enum Copy {
     Of { module: ModuleId, source: ModuleId },
 
     Runtime { module: ModuleId },

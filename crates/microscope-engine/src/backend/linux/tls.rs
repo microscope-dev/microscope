@@ -35,7 +35,7 @@ const GLIBC_SETUP_TLS: &str = "__libc_setup_tls";
 const DTV_POINTER_OFFSET: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::backend) enum CLibrary {
+pub enum CLibrary {
     Glibc,
 
     StaticGlibc,

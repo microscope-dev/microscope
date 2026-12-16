@@ -217,7 +217,13 @@ impl Node {
                 started.elapsed() < Duration::from_secs(5),
                 "the connection never settled: {delivered:?}"
             );
-            let next = self.harness.controller.messages.borrow_mut().try_recv();
+            let next = self
+                .harness
+                .controller
+                .inbox
+                .messages
+                .borrow_mut()
+                .try_recv();
             match next {
                 Ok(ControllerMessage::Inspector(message)) => {
                     delivered.push(match &message.incoming {

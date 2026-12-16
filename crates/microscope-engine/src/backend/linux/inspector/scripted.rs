@@ -277,7 +277,14 @@ impl Scripted {
     fn message(&self) -> InspectorMessage {
         let started = Instant::now();
         loop {
-            match self.harness.controller.messages.borrow_mut().try_recv() {
+            match self
+                .harness
+                .controller
+                .inbox
+                .messages
+                .borrow_mut()
+                .try_recv()
+            {
                 Ok(ControllerMessage::Inspector(message)) => return message,
                 Ok(_) => panic!("a controller message that is not the inspector's"),
                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {

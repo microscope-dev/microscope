@@ -6,8 +6,11 @@ use proptest_state_machine::{ReferenceStateMachine, StateMachineTest, prop_state
 
 use super::*;
 use crate::backend::linux::Registers;
+use crate::backend::linux::native::InspectionOps;
 use crate::protocol::BreakpointId;
 use crate::test_strategies::u64_edges;
+use crate::{MemoryReadCompletion, MemoryReadUnavailableReason};
+use nix::unistd::Pid;
 
 const WORD: usize = 8;
 

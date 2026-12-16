@@ -259,14 +259,14 @@ impl<P: LinuxTraceOps> Controller<P> {
             ..Seen::default()
         };
 
-        for message in self.pending.borrow_mut().drain(..) {
+        for message in self.inbox.pending.borrow_mut().drain(..) {
             if let ControllerMessage::Wait(status) = message {
                 seen.note(&status);
             }
         }
 
         let take_queued = |seen: &mut Seen| {
-            while let Ok(message) = self.messages.borrow_mut().try_recv() {
+            while let Ok(message) = self.inbox.messages.borrow_mut().try_recv() {
                 if let ControllerMessage::Wait(status) = message {
                     seen.note(&status);
                 }
@@ -314,7 +314,7 @@ impl<P: LinuxTraceOps> Controller<P> {
                 }
             }
 
-            match self.messages.borrow_mut().try_recv() {
+            match self.inbox.messages.borrow_mut().try_recv() {
                 Ok(ControllerMessage::Wait(status)) => seen.note(&status),
                 Ok(
                     ControllerMessage::Request(_)
@@ -403,7 +403,7 @@ impl<P: LinuxTraceOps> Controller<P> {
 
         let deadline = Instant::now() + STOP_WAIT;
         loop {
-            while let Ok(message) = self.messages.borrow_mut().try_recv() {
+            while let Ok(message) = self.inbox.messages.borrow_mut().try_recv() {
                 if let ControllerMessage::Wait(status) = message {
                     seen.note(&status);
                 }

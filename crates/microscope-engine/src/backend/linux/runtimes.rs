@@ -66,7 +66,7 @@ impl ProcessCode {
     }
 }
 
-pub(super) type RuntimeCache = std::cell::RefCell<
+pub type RuntimeCache = std::cell::RefCell<
     std::collections::BTreeMap<
         crate::ModuleImageId,
         Vec<std::result::Result<Arc<dyn RuntimeModel>, runtime_model::Unbound>>,
