@@ -2,7 +2,6 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::eval::syntax::Expression;
-use crate::eval::syntax::ast::NodeKind;
 use microscope_core::{Error, Result};
 
 const MAX_TEXT_BYTES: usize = 4096;
@@ -12,27 +11,11 @@ pub struct Condition {
     expression: Expression,
 }
 
-/// Parses an expression and rejects assignments across every syntactic
-/// ambiguity reading so conditions cannot mutate inferior state at stop time.
+/// Parses an expression and rejects assignments so conditions cannot mutate
+/// inferior state at stop time.
 fn read_only(text: &str, invalid: fn(String) -> Error) -> Result<Expression> {
     let expression = Expression::parse(text).map_err(|error| invalid(error.to_string()))?;
-
-    let assigns = (0..1 << expression.ambiguities().len()).any(|casts| {
-        expression.reading(casts).is_ok_and(|tree| {
-            let mut pending = vec![tree.root()];
-            while let Some(node) = pending.pop() {
-                let kind = tree.kind(node);
-                if matches!(kind, NodeKind::Assign { .. }) {
-                    return true;
-                }
-
-                pending.extend(kind.children());
-            }
-
-            false
-        })
-    });
-    if assigns {
+    if expression.contains_assignment() {
         return Err(invalid(
             "conditions and log messages cannot assign; compare with `==`".to_owned(),
         ));

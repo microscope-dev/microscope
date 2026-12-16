@@ -286,7 +286,7 @@ fn casts_are_read_from_their_spelling() {
         "(n)",
         "(n) as u8",
     ] {
-        assert!(parse(text).ambiguities().is_empty(), "`{text}`");
+        assert!(!parse(text).has_ambiguities(), "`{text}`");
         assert!(
             !matches!(
                 tree(text).kind(tree(text).root()),
@@ -302,6 +302,18 @@ fn casts_are_read_from_their_spelling() {
     assert_eq!(points_at("(int) + 1"), (ErrorKind::Syntax, "+"));
 }
 
+fn resolve_mask(expression: &Expression, mask: usize) -> Tree {
+    let mut index = 0_usize;
+    expression
+        .resolve(|_, _| {
+            let is_cast = (mask >> index) & 1 != 0;
+            index += 1;
+            Ok(is_cast)
+        })
+        .expect("resolution succeeds")
+        .into_owned()
+}
+
 #[test]
 fn a_parenthesized_name_before_an_operator_has_both_readings() {
     for (text, as_value, as_type) in [
@@ -310,14 +322,24 @@ fn a_parenthesized_name_before_an_operator_has_both_readings() {
         ("(n) * p + 1", "n * p + 1", "(n)(*p) + 1"),
         ("(n) & x", "n & x", "(n)(&x)"),
         ("x * (n) - 1", "x * n - 1", "x * (n)(-1)"),
+        (
+            "2 * ((n) - a * b)",
+            "2 * (n - a * b)",
+            "2 * (((n)(-a)) * b)",
+        ),
+        ("(int)(n) - 1", "((int)n) - 1", "(int)(n)(-1)"),
+        ("(n) - a as int", "n - (a as int)", "((n)(-a)) as int"),
+        ("((n) - 1).x", "(n - 1).x", "((n)(-1)).x"),
         ("(a.b) - 1", "a.b - 1", "(a.b)(-1)"),
         ("(::g) - 1", "::g - 1", "(::g)(-1)"),
         ("-(n) - 1", "-n - 1", "-(n)(-1)"),
     ] {
         let expression = parse(text);
-        assert_eq!(expression.ambiguities().len(), 1, "`{text}`");
-        let value = expression.reading(0).expect("the value reading parses");
-        let cast = expression.reading(1).expect("the cast reading parses");
+        assert!(expression.has_ambiguities(), "`{text}`");
+        let value = resolve_mask(&expression, 0);
+        let cast = resolve_mask(&expression, 1);
+        value.check_spans(text).expect("value spans valid");
+        cast.check_spans(text).expect("cast spans valid");
         assert!(value.same_shape(&tree(as_value)), "`{text}` as a value");
         assert!(cast.same_shape(&tree(as_type)), "`{text}` as a type");
         assert_eq!(
@@ -328,31 +350,19 @@ fn a_parenthesized_name_before_an_operator_has_both_readings() {
     }
 
     let expression = parse("(a) - (b) - c");
-    assert_eq!(expression.ambiguities().len(), 2);
-    let names: Vec<_> = expression
-        .ambiguities()
-        .iter()
-        .map(|ambiguity| ambiguity.span.text("(a) - (b) - c"))
-        .collect();
+    assert!(expression.has_ambiguities());
+    let mut names = Vec::new();
+    let _ = expression
+        .resolve(|_, span| {
+            names.push(span.text("(a) - (b) - c").to_owned());
+            Ok(false)
+        })
+        .expect("resolution succeeds");
     assert_eq!(names, ["(a)", "(b)"]);
-    assert!(
-        expression
-            .reading(0b11)
-            .unwrap()
-            .same_shape(&tree("(a)(-(b)(-c))"))
-    );
-    assert!(
-        expression
-            .reading(0b01)
-            .unwrap()
-            .same_shape(&tree("(a)(-b) - c"))
-    );
-    assert!(
-        expression
-            .reading(0b10)
-            .unwrap()
-            .same_shape(&tree("a - (b)(-c)"))
-    );
+    assert!(resolve_mask(&expression, 0b11).same_shape(&tree("(a)(-(b)(-c))")));
+    assert!(resolve_mask(&expression, 0b01).same_shape(&tree("(a)(-b) - c")));
+    assert!(resolve_mask(&expression, 0b10).same_shape(&tree("a - (b)(-c)")));
+    assert!(resolve_mask(&expression, 0b00).same_shape(&tree("(a - b) - c")));
 
     for text in [
         "(int) - 1",
@@ -362,11 +372,16 @@ fn a_parenthesized_name_before_an_operator_has_both_readings() {
         "(1) - 1",
         "(true) - 1",
     ] {
-        assert!(parse(text).ambiguities().is_empty(), "`{text}`");
+        assert!(!parse(text).has_ambiguities(), "`{text}`");
     }
 
     assert_eq!(points_at("(a)-(b)-(c)-(d)-(e)-f"), (ErrorKind::Limit, "("));
     assert_eq!(error("(a)-(b)-(c)-(d)-(e)-f").span.start, 16);
+
+    // Parenthesized prefix cast wrapping an ambiguous prefix must preserve
+    // balanced spans in both readings.
+    let nested = "((unsigned long)(a.b) & b.c)";
+    check_invariants(nested).expect("nested parenthesized cast invariants");
 }
 
 #[test]
@@ -385,7 +400,7 @@ fn only_views_call_built_in_functions() {
     );
 
     let expression = view("inner(x) - 1");
-    assert!(expression.ambiguities().is_empty());
+    assert!(!expression.has_ambiguities());
     let tree = expression.tree().expect("one reading");
     assert!(matches!(
         tree.kind(tree.root()),
@@ -452,9 +467,7 @@ fn tuples_are_read_in_parentheses_and_in_brackets() {
     ));
     for text in ["(int)x", "(py)x", "(T*)p", "(n) - 1"] {
         let expression = parse(text);
-        let reading = expression
-            .reading(expression.ambiguities().len())
-            .expect("a reading");
+        let reading = resolve_mask(&expression, usize::from(expression.has_ambiguities()));
         assert!(
             !matches!(reading.kind(reading.root()), NodeKind::Tuple(_)),
             "`{text}`"
@@ -761,29 +774,56 @@ proptest! {
 
 #[test]
 fn children_are_named_by_expressions_that_parse_back() {
+    let assert_valid = |expr: &Expression| {
+        expr.parsed
+            .tree
+            .check_spans(expr.text())
+            .unwrap_or_else(|error| panic!("`{}`: {error}", expr.text()));
+        let reparsed = Expression::parse(expr.text())
+            .unwrap_or_else(|error| panic!("reparse `{}`: {error}", expr.text()));
+        assert!(
+            reparsed.same_shape(expr),
+            "direct AST `{}` differs from reparsed",
+            expr.text()
+        );
+    };
+
     let pair = Expression::name("pair").expect("a name");
-    assert_eq!(
-        pair.member("first").expect("a member").to_string(),
-        "pair.first"
-    );
-    assert_eq!(
-        pair.member("a.b").expect("a member").to_string(),
-        "pair.`a.b`"
-    );
+    assert_valid(&pair);
+    let first = pair.member("first").expect("a member");
+    assert_valid(&first);
+    assert_eq!(first.to_string(), "pair.first");
+    let dotted = pair.member("a.b").expect("a member");
+    assert_valid(&dotted);
+    assert_eq!(dotted.to_string(), "pair.`a.b`");
     let target = Expression::name("p")
         .and_then(|name| name.dereferenced())
         .expect("a pointee");
+    assert_valid(&target);
     assert_eq!(target.to_string(), "*p");
-    assert_eq!(target.member("x").expect("a member").to_string(), "(*p).x");
-    assert_eq!(
-        pair.indexed(&[-2, 3]).expect("an element").to_string(),
-        "pair[-2][3]"
-    );
-    assert_eq!(pair.range(1, 4).expect("a range").to_string(), "pair[1..4]");
-    assert_eq!(
-        Expression::name("has space").expect("a name").to_string(),
-        "`has space`"
-    );
+    let target_x = target.member("x").expect("a member");
+    assert_valid(&target_x);
+    assert_eq!(target_x.to_string(), "(*p).x");
+    let indexed = pair.indexed(&[-2, 3]).expect("an element");
+    assert_valid(&indexed);
+    assert_eq!(indexed.to_string(), "pair[-2][3]");
+    let range = pair.range(1, 4).expect("a range");
+    assert_eq!(range.to_string(), "pair[1..4]");
+    assert!(range.member("x").is_none());
+    assert!(range.indexed(&[0]).is_none());
+    assert!(range.dereferenced().is_none());
+    let spaced = Expression::name("has space").expect("a name");
+    assert_valid(&spaced);
+    assert_eq!(spaced.to_string(), "`has space`");
+    let global = Expression::outermost("counter").expect("outermost");
+    assert_valid(&global);
+    assert_eq!(global.to_string(), "::counter");
     let sum = Expression::parse("a + b").expect("a sum");
-    assert_eq!(sum.member("c").expect("a member").to_string(), "(a + b).c");
+    let sum_c = sum.member("c").expect("a member");
+    assert_valid(&sum_c);
+    assert_eq!(sum_c.to_string(), "(a + b).c");
+    assert!(Expression::name("").is_none());
+    assert!(Expression::name("a`b").is_none());
+    assert!(pair.member("").is_none());
+    assert!(pair.member("a`b").is_none());
 }

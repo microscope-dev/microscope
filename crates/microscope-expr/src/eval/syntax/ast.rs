@@ -63,17 +63,38 @@ impl Tree {
 
     #[must_use]
     pub fn same_shape(&self, other: &Self) -> bool {
-        self.same_node(self.root, other, other.root)
+        let check_grouped = self.has_ambiguities() || other.has_ambiguities();
+        self.same_node(self.root, other, other.root, check_grouped)
     }
 
-    fn same_node(&self, id: NodeId, other: &Self, other_id: NodeId) -> bool {
+    #[must_use]
+    pub fn has_ambiguities(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| matches!(node.kind, NodeKind::AmbiguousPrefix { .. }))
+    }
+
+    pub(super) fn shift_spans(&mut self, offset: u32) {
+        for node in &mut self.nodes {
+            node.span = shift_span(node.span, offset);
+            if let Some(inner) = &mut node.ungrouped_span {
+                *inner = shift_span(*inner, offset);
+            }
+            node.kind.shift_spans(offset);
+        }
+    }
+
+    fn same_node(&self, id: NodeId, other: &Self, other_id: NodeId, check_grouped: bool) -> bool {
         let children = |tree: &Self, id| tree.kind(id).children();
-        self.kind(id).same_leaf(other.kind(other_id))
+        (!check_grouped
+            || self.node(id).ungrouped_span.is_some()
+                == other.node(other_id).ungrouped_span.is_some())
+            && self.kind(id).same_leaf(other.kind(other_id))
             && children(self, id).len() == children(other, other_id).len()
             && children(self, id)
                 .iter()
                 .zip(children(other, other_id).iter())
-                .all(|(&left, &right)| self.same_node(left, other, right))
+                .all(|(&left, &right)| self.same_node(left, other, right, check_grouped))
     }
 }
 
@@ -81,6 +102,9 @@ impl Tree {
 pub struct Node {
     pub kind: NodeKind,
     pub span: Span,
+    /// When `grouped()` wrapped this node in parentheses, holds its innermost
+    /// unparenthesized span so disambiguation preserves operator start offsets.
+    pub(super) ungrouped_span: Option<Span>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,6 +279,42 @@ pub enum CastForm {
     As,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AmbiguousOp {
+    Minus,
+    Star,
+    Amp,
+}
+
+impl AmbiguousOp {
+    #[must_use]
+    pub const fn unary(self) -> UnaryOp {
+        match self {
+            Self::Minus => UnaryOp::Neg,
+            Self::Star => UnaryOp::Deref,
+            Self::Amp => UnaryOp::AddressOf,
+        }
+    }
+
+    #[must_use]
+    pub const fn binary(self) -> BinaryOp {
+        match self {
+            Self::Minus => BinaryOp::Sub,
+            Self::Star => BinaryOp::Mul,
+            Self::Amp => BinaryOp::BitAnd,
+        }
+    }
+
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::Minus => "-",
+            Self::Star => "*",
+            Self::Amp => "&",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum NodeKind {
     Name(Path),
@@ -295,6 +355,18 @@ pub enum NodeKind {
         ty: TypeName,
         operand: NodeId,
         form: CastForm,
+    },
+
+    /// `(path) op operand` where `op` is `-`, `*`, or `&`: either a prefix cast
+    /// `(path)(op operand)` when `path` names a type, or binary `(path) op operand`
+    /// when `path` names a value. Disambiguated in `bind` once `Scope` is known.
+    AmbiguousPrefix {
+        path: Path,
+        prefix_span: Span,
+        path_span: Span,
+        op: AmbiguousOp,
+        op_span: Span,
+        operand: NodeId,
     },
 
     Member {
@@ -361,6 +433,7 @@ impl NodeKind {
             | Self::Global(_) => Vec::new(),
             Self::Unary { operand, .. }
             | Self::Cast { operand, .. }
+            | Self::AmbiguousPrefix { operand, .. }
             | Self::SizeOf(SizeOf::Operand(operand))
             | Self::Len(operand)
             | Self::Cap(operand)
@@ -435,6 +508,14 @@ impl NodeKind {
                 },
             ) => same_type(ty, other_ty) && form == other_form,
             (
+                Self::AmbiguousPrefix { path, op, .. },
+                Self::AmbiguousPrefix {
+                    path: other_path,
+                    op: other_op,
+                    ..
+                },
+            ) => path == other_path && op == other_op,
+            (
                 Self::Member { field, arrow, .. },
                 Self::Member {
                     field: other_field,
@@ -463,6 +544,71 @@ impl NodeKind {
             ) => same_type(ty, other_ty) && member == other_member,
             _ => false,
         }
+    }
+    fn shift_spans(&mut self, offset: u32) {
+        match self {
+            Self::Name(path) => shift_path(path, offset),
+            Self::Cast { ty, .. }
+            | Self::SizeOf(SizeOf::Type(ty))
+            | Self::OffsetOf { ty, .. }
+            | Self::ContainerOf { ty, .. } => shift_type_name(ty, offset),
+            Self::AmbiguousPrefix {
+                path,
+                prefix_span,
+                path_span,
+                op_span,
+                ..
+            } => {
+                shift_path(path, offset);
+                *prefix_span = shift_span(*prefix_span, offset);
+                *path_span = shift_span(*path_span, offset);
+                *op_span = shift_span(*op_span, offset);
+            }
+            Self::Member { field_span, .. } => {
+                *field_span = shift_span(*field_span, offset);
+            }
+            Self::Register(_)
+            | Self::Integer { .. }
+            | Self::Float(_)
+            | Self::Char(_)
+            | Self::Text(_)
+            | Self::Bool(_)
+            | Self::Null
+            | Self::Unary { .. }
+            | Self::Binary { .. }
+            | Self::Conditional { .. }
+            | Self::Assign { .. }
+            | Self::Index { .. }
+            | Self::Range { .. }
+            | Self::Slice { .. }
+            | Self::SizeOf(SizeOf::Operand(_))
+            | Self::Global(_)
+            | Self::Len(_)
+            | Self::Cap(_)
+            | Self::Call { .. }
+            | Self::Tuple(_) => {}
+        }
+    }
+}
+
+const fn shift_span(span: Span, offset: u32) -> Span {
+    Span {
+        start: span.start.saturating_add(offset),
+        end: span.end.saturating_add(offset),
+    }
+}
+
+fn shift_path(path: &mut Path, offset: u32) {
+    for segment in &mut path.segments {
+        segment.span = shift_span(segment.span, offset);
+    }
+}
+
+fn shift_type_name(ty: &mut TypeName, offset: u32) {
+    ty.span = shift_span(ty.span, offset);
+    match &mut ty.base {
+        TypeBase::Named(path) | TypeBase::Tagged(_, path) => shift_path(path, offset),
+        TypeBase::CWords(_) => {}
     }
 }
 

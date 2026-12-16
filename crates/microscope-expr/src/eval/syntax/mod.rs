@@ -2,20 +2,22 @@
 //!
 //! Parsing does not consult a symbol table. Because C-style casts like
 //! `(T) - x`, `(T) * x`, and `(T) & x` are syntactically ambiguous with binary
-//! operators until `T` is resolved as a type or value, [`Expression`] pre-parses
-//! all `2^N` interpretations (capped by [`MAX_AMBIGUITIES`]) and lets `bind`
-//! select the matching reading via a bitmask.
+//! operators until `T` is resolved as a type or value, [`Expression`] parses a
+//! single pass containing [`ast::NodeKind::AmbiguousPrefix`] nodes and lets
+//! `bind` disambiguate them via [`Expression::resolve`].
 
 pub mod ast;
 mod lexer;
 mod parser;
 mod print;
+mod resolve;
 
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use ast::Path;
 pub use ast::Tree;
+use ast::{Field, Node, NodeId, NodeKind, Path, Segment, Separator, UnaryOp};
 pub(super) use parser::binary_text;
 
 pub(super) use print::path_text;
@@ -39,13 +41,6 @@ pub enum Dialect {
 pub const MAX_AMBIGUITIES: usize = 4;
 
 #[derive(Debug, Clone)]
-pub struct Ambiguity {
-    pub name: Path,
-
-    pub span: Span,
-}
-
-#[derive(Debug, Clone)]
 pub struct Expression {
     parsed: Arc<Parsed>,
 }
@@ -53,9 +48,8 @@ pub struct Expression {
 #[derive(Debug)]
 struct Parsed {
     text: String,
-    ambiguities: Vec<Ambiguity>,
-
-    readings: Vec<Result<Tree, ExpressionError>>,
+    tree: Tree,
+    has_ambiguities: bool,
 }
 
 impl Expression {
@@ -68,14 +62,25 @@ impl Expression {
     }
 
     fn parse_in(text: &str, dialect: Dialect) -> Result<Self, ExpressionError> {
-        let (ambiguities, readings) = parser::parse(text, dialect)?;
+        let tree = parser::parse(text, dialect)?;
+        let has_ambiguities = tree.has_ambiguities();
         Ok(Self {
             parsed: Arc::new(Parsed {
                 text: text.to_owned(),
-                ambiguities,
-                readings,
+                tree,
+                has_ambiguities,
             }),
         })
+    }
+
+    fn from_parts(text: String, tree: Tree, has_ambiguities: bool) -> Self {
+        Self {
+            parsed: Arc::new(Parsed {
+                text,
+                tree,
+                has_ambiguities,
+            }),
+        }
     }
 
     #[must_use]
@@ -84,59 +89,269 @@ impl Expression {
     }
 
     #[must_use]
-    pub fn ambiguities(&self) -> &[Ambiguity] {
-        &self.parsed.ambiguities
+    pub fn has_ambiguities(&self) -> bool {
+        self.parsed.has_ambiguities
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "the parser makes `1 << ambiguities` readings, and callers choose one"
-    )]
-    pub fn reading(&self, casts: usize) -> Result<&Tree, &ExpressionError> {
-        debug_assert!(
-            casts < self.parsed.readings.len(),
-            "reading {casts} of {}",
-            self.parsed.readings.len(),
-        );
-        self.parsed.readings[casts].as_ref()
+    /// Resolves any [`ast::NodeKind::AmbiguousPrefix`] nodes using `is_type`.
+    /// Returns a zero-copy borrow when the expression has no cast ambiguities.
+    pub fn resolve(
+        &self,
+        is_type: impl FnMut(&Path, Span) -> Result<bool, ExpressionError>,
+    ) -> Result<Cow<'_, Tree>, ExpressionError> {
+        if !self.parsed.has_ambiguities {
+            return Ok(Cow::Borrowed(&self.parsed.tree));
+        }
+
+        resolve::resolve(&self.parsed.tree, is_type).map(Cow::Owned)
     }
 
     #[must_use]
     pub fn tree(&self) -> Option<&Tree> {
-        match self.parsed.readings.as_slice() {
-            [Ok(tree)] => Some(tree),
-            _ => None,
-        }
+        (!self.parsed.has_ambiguities).then_some(&self.parsed.tree)
+    }
+
+    #[must_use]
+    pub fn contains_assignment(&self) -> bool {
+        self.parsed
+            .tree
+            .nodes
+            .iter()
+            .any(|node| matches!(node.kind, NodeKind::Assign { .. }))
     }
 
     #[must_use]
     pub fn name(name: &str) -> Option<Self> {
-        Self::parse(&print::name_text(name)).ok()
+        if name.is_empty() || name.contains('`') {
+            return None;
+        }
+
+        let text = print::name_text(name);
+        if text.len() > lexer::MAX_TEXT_BYTES {
+            return None;
+        }
+
+        let span = Span::new(0, text.len());
+        let tree = Tree {
+            nodes: vec![Node {
+                kind: NodeKind::Name(Path {
+                    global: false,
+                    segments: vec![Segment {
+                        separator: Separator::Colons,
+                        name: name.to_owned(),
+                        span,
+                    }],
+                }),
+                span,
+                ungrouped_span: None,
+            }],
+            root: NodeId(0),
+        };
+        Some(Self::from_parts(text, tree, false))
     }
 
     #[must_use]
     pub fn outermost(name: &str) -> Option<Self> {
-        Self::parse(&format!("::{}", print::name_text(name))).ok()
+        if name.is_empty() || name.contains('`') {
+            return None;
+        }
+
+        let formatted = print::name_text(name);
+        let text = format!("::{formatted}");
+        if text.len() > lexer::MAX_TEXT_BYTES {
+            return None;
+        }
+
+        let span = Span::new(0, text.len());
+        let segment_span = Span::new(2, text.len());
+        let tree = Tree {
+            nodes: vec![Node {
+                kind: NodeKind::Name(Path {
+                    global: true,
+                    segments: vec![Segment {
+                        separator: Separator::Colons,
+                        name: name.to_owned(),
+                        span: segment_span,
+                    }],
+                }),
+                span,
+                ungrouped_span: None,
+            }],
+            root: NodeId(0),
+        };
+        Some(Self::from_parts(text, tree, false))
     }
 
     #[must_use]
     pub fn member(&self, name: &str) -> Option<Self> {
-        Self::parse(&format!("({self}).{}", print::name_text(name))).ok()
+        if name.is_empty()
+            || name.contains('`')
+            || matches!(
+                self.parsed.tree.kind(self.parsed.tree.root()),
+                NodeKind::Range { .. }
+            )
+        {
+            return None;
+        }
+
+        let field_text = print::name_text(name);
+        let base_len = self.parsed.text.len();
+        let total_len = 1 + base_len + 2 + field_text.len();
+        if total_len > lexer::MAX_TEXT_BYTES || self.parsed.tree.nodes.len() + 1 > parser::MAX_NODES
+        {
+            return None;
+        }
+
+        let text = format!("({}).{field_text}", self.parsed.text);
+        let mut tree = self.parsed.tree.clone();
+        tree.shift_spans(1);
+        let old_root = tree.root;
+        if let Some(root_node) = tree.nodes.get_mut(old_root.0 as usize) {
+            root_node.ungrouped_span.get_or_insert(root_node.span);
+            root_node.span = Span::new(0, base_len + 2);
+        }
+
+        let field_span = Span::new(base_len + 3, total_len);
+        let new_root = NodeId(u32::try_from(tree.nodes.len()).ok()?);
+        tree.nodes.push(Node {
+            kind: NodeKind::Member {
+                base: old_root,
+                field: Field::Named(name.to_owned()),
+                field_span,
+                arrow: false,
+            },
+            span: Span::new(0, total_len),
+            ungrouped_span: None,
+        });
+        tree.root = new_root;
+        Some(Self::from_parts(text, tree, self.parsed.has_ambiguities))
     }
 
     #[must_use]
     pub fn indexed(&self, indices: &[i128]) -> Option<Self> {
-        let indices = indices.iter().fold(String::new(), |mut text, index| {
+        if matches!(
+            self.parsed.tree.kind(self.parsed.tree.root()),
+            NodeKind::Range { .. }
+        ) {
+            return None;
+        }
+
+        let base_len = self.parsed.text.len();
+        let mut text = String::with_capacity(base_len + 2 + indices.len() * 4);
+        text.push('(');
+        text.push_str(&self.parsed.text);
+        text.push(')');
+        if text.len() > lexer::MAX_TEXT_BYTES {
+            return None;
+        }
+
+        let mut tree = self.parsed.tree.clone();
+        tree.shift_spans(1);
+        let mut current = tree.root;
+        if let Some(root_node) = tree.nodes.get_mut(current.0 as usize) {
+            root_node.ungrouped_span.get_or_insert(root_node.span);
+            root_node.span = Span::new(0, base_len + 2);
+        }
+
+        for &index in indices {
             use std::fmt::Write as _;
-            let _ = write!(text, "[{index}]");
-            text
-        });
-        Self::parse(&format!("({self}){indices}")).ok()
+
+            let bracket_start = text.len();
+            text.push('[');
+            let value_start = text.len();
+            if index < 0 {
+                text.push('-');
+            }
+            let digits_start = text.len();
+            let magnitude = index.unsigned_abs();
+            let _ = write!(text, "{magnitude}");
+            let digits_end = text.len();
+            text.push(']');
+            let end = text.len();
+
+            let needed = if index < 0 { 3 } else { 2 };
+            if end > lexer::MAX_TEXT_BYTES || tree.nodes.len() + needed > parser::MAX_NODES {
+                return None;
+            }
+
+            let lit_id = NodeId(u32::try_from(tree.nodes.len()).ok()?);
+            tree.nodes.push(Node {
+                kind: NodeKind::Integer {
+                    value: magnitude,
+                    suffix: None,
+                },
+                span: Span::new(digits_start, digits_end),
+                ungrouped_span: None,
+            });
+
+            let index_id = if index < 0 {
+                let neg_id = NodeId(u32::try_from(tree.nodes.len()).ok()?);
+                tree.nodes.push(Node {
+                    kind: NodeKind::Unary {
+                        op: UnaryOp::Neg,
+                        operand: lit_id,
+                    },
+                    span: Span::new(value_start, digits_end),
+                    ungrouped_span: None,
+                });
+                neg_id
+            } else {
+                lit_id
+            };
+
+            let next_id = NodeId(u32::try_from(tree.nodes.len()).ok()?);
+            let _ = bracket_start;
+            tree.nodes.push(Node {
+                kind: NodeKind::Index {
+                    base: current,
+                    index: index_id,
+                },
+                span: Span::new(0, end),
+                ungrouped_span: None,
+            });
+            current = next_id;
+        }
+
+        tree.root = current;
+        Some(Self::from_parts(text, tree, self.parsed.has_ambiguities))
     }
 
     #[must_use]
     pub fn dereferenced(&self) -> Option<Self> {
-        Self::parse(&format!("*({self})")).ok()
+        if matches!(
+            self.parsed.tree.kind(self.parsed.tree.root()),
+            NodeKind::Range { .. }
+        ) {
+            return None;
+        }
+
+        let base_len = self.parsed.text.len();
+        let total_len = 2 + base_len + 1;
+        if total_len > lexer::MAX_TEXT_BYTES || self.parsed.tree.nodes.len() + 1 > parser::MAX_NODES
+        {
+            return None;
+        }
+
+        let text = format!("*({})", self.parsed.text);
+        let mut tree = self.parsed.tree.clone();
+        tree.shift_spans(2);
+        let old_root = tree.root;
+        if let Some(root_node) = tree.nodes.get_mut(old_root.0 as usize) {
+            root_node.ungrouped_span.get_or_insert(root_node.span);
+            root_node.span = Span::new(1, total_len);
+        }
+
+        let new_root = NodeId(u32::try_from(tree.nodes.len()).ok()?);
+        tree.nodes.push(Node {
+            kind: NodeKind::Unary {
+                op: UnaryOp::Deref,
+                operand: old_root,
+            },
+            span: Span::new(0, total_len),
+            ungrouped_span: None,
+        });
+        tree.root = new_root;
+        Some(Self::from_parts(text, tree, self.parsed.has_ambiguities))
     }
 
     #[must_use]
@@ -193,23 +408,7 @@ impl Expression {
 
     #[must_use]
     pub fn same_shape(&self, other: &Self) -> bool {
-        self.parsed.ambiguities.len() == other.parsed.ambiguities.len()
-            && self
-                .parsed
-                .ambiguities
-                .iter()
-                .zip(&other.parsed.ambiguities)
-                .all(|(left, right)| left.name == right.name)
-            && self
-                .parsed
-                .readings
-                .iter()
-                .zip(&other.parsed.readings)
-                .all(|pair| match pair {
-                    (Ok(left), Ok(right)) => left.same_shape(right),
-                    (Err(left), Err(right)) => left.kind == right.kind,
-                    _ => false,
-                })
+        self.parsed.tree.same_shape(&other.parsed.tree)
     }
 }
 
@@ -249,9 +448,30 @@ fn check_invariants_in(text: &str, dialect: Dialect) -> Result<(), String> {
         Err(error) => return Err(format!("{error:?} points outside `{text}`")),
     };
 
-    for casts in 0..1 << expression.ambiguities().len() {
-        if let Ok(tree) = expression.reading(casts) {
-            tree.check_spans(text)?;
+    expression.parsed.tree.check_spans(text)?;
+    if expression.has_ambiguities() {
+        let count = expression
+            .parsed
+            .tree
+            .nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeKind::AmbiguousPrefix { .. }))
+            .count();
+        let masks: Vec<usize> = if count <= 4 {
+            (0..1_usize << count).collect()
+        } else {
+            vec![0, usize::MAX, 0x5555_5555, 0xAAAA_AAAA]
+        };
+        for mask in masks {
+            let mut seen = 0_usize;
+            let resolved = expression
+                .resolve(|_, _| {
+                    let is_cast = (mask >> (seen % usize::BITS as usize)) & 1 != 0;
+                    seen += 1;
+                    Ok(is_cast)
+                })
+                .map_err(|error| format!("resolve failed for `{text}`: {error}"))?;
+            resolved.check_spans(text)?;
         }
     }
 

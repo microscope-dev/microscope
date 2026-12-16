@@ -1,10 +1,10 @@
 use super::ast::{
-    BinaryOp, Builtin, CWord, CastForm, Field, Node, NodeId, NodeKind, Path, Segment, Separator,
-    SizeOf, Tag, Tree, TypeBase, TypeName, UnaryOp,
+    AmbiguousOp, BinaryOp, Builtin, CWord, CastForm, Field, Node, NodeId, NodeKind, Path, Segment,
+    Separator, SizeOf, Tag, Tree, TypeBase, TypeName, UnaryOp,
 };
 
 use super::lexer::{Punct, Token, TokenKind, lex};
-use super::{Ambiguity, Dialect, MAX_AMBIGUITIES, Span};
+use super::{Dialect, MAX_AMBIGUITIES, Span};
 use crate::eval::error::{ErrorKind, ExpressionError};
 
 pub const MAX_DEPTH: usize = 64;
@@ -12,8 +12,6 @@ pub const MAX_DEPTH: usize = 64;
 pub const MAX_NODES: usize = 1024;
 
 const _: () = assert!(MAX_NODES < u32::MAX as usize);
-
-const _: () = assert!(MAX_AMBIGUITIES < usize::BITS as usize);
 
 pub const RESERVED: [&str; 8] = [
     "true", "false", "null", "as", "sizeof", "nil", "nullptr", "NULL",
@@ -153,110 +151,18 @@ pub const fn assignment_text(op: Option<BinaryOp>) -> Option<&'static str> {
     })
 }
 
-pub type Readings = Vec<Result<Tree, ExpressionError>>;
-
-pub fn parse(text: &str, dialect: Dialect) -> Result<(Vec<Ambiguity>, Readings), ExpressionError> {
+pub fn parse(text: &str, dialect: Dialect) -> Result<Tree, ExpressionError> {
     let tokens = lex(text)?;
-    let starts = ambiguities(&tokens);
-    if let Some(&start) = starts.get(MAX_AMBIGUITIES) {
-        #[expect(
-            clippy::indexing_slicing,
-            reason = "an ambiguity starts at one of the tokens"
-        )]
-        let span = tokens[start].span;
-        return Err(ExpressionError::new(
-            ErrorKind::Limit,
-            span,
-            format!("an expression may hold at most {MAX_AMBIGUITIES} parenthesized names before `-`, `*`, or `&`"),
-        )
-        .with_hint("write casts as `x as T`"));
-    }
-
-    let mut ambiguity_list = Vec::with_capacity(starts.len());
-    for &start in &starts {
-        let mut parser = Parser::new(text, &tokens, &starts, 0, dialect);
-        parser.position = start + 1;
-        let name = parser.path(true)?;
-        let close = parser.peek_span();
-        ambiguity_list.push(Ambiguity {
-            name,
-            span: parser.token(start).span.to(close),
-        });
-    }
-
-    let readings: Vec<_> = (0..1_usize << starts.len())
-        .map(|casts| Parser::new(text, &tokens, &starts, casts, dialect).expression_tree())
-        .collect();
-    let first_error = match readings.first() {
-        Some(Err(error)) if readings.iter().all(Result::is_err) => Some(error.clone()),
-        _ => None,
-    };
-
-    if let Some(error) = first_error {
-        return Err(error);
-    }
-
-    Ok((ambiguity_list, readings))
+    Parser::new(text, &tokens, dialect).expression_tree()
 }
 
-/// Finds token positions of `(path)` followed by `-`, `*`, or `&`, where the
-/// parenthesized path could be either a prefix cast or a grouped operand.
-fn ambiguities(tokens: &[Token]) -> Vec<usize> {
-    let ident = |index: usize| match tokens.get(index).map(|token| &token.kind) {
-        Some(TokenKind::Ident(word)) => Some(word.as_str()),
+const fn ambiguous_op(token: &TokenKind) -> Option<AmbiguousOp> {
+    match token {
+        TokenKind::Punct(Punct::Minus) => Some(AmbiguousOp::Minus),
+        TokenKind::Punct(Punct::Star) => Some(AmbiguousOp::Star),
+        TokenKind::Punct(Punct::Amp) => Some(AmbiguousOp::Amp),
         _ => None,
-    };
-
-    let punct = |index: usize| match tokens.get(index).map(|token| &token.kind) {
-        Some(TokenKind::Punct(punct)) => Some(*punct),
-        _ => None,
-    };
-
-    let segment = |index: usize| {
-        tokens
-            .get(index)
-            .is_some_and(|token| is_segment(&token.kind))
-    };
-
-    let mut starts = Vec::new();
-    for open in 0..tokens.len() {
-        if punct(open) != Some(Punct::OpenParen)
-            || open > 0
-                && ident(open - 1).is_some_and(|word| {
-                    matches!(
-                        word,
-                        "sizeof" | "len" | "cap" | "offsetof" | "container_of" | "global"
-                    ) || Builtin::parse(word).is_some()
-                })
-        {
-            continue;
-        }
-
-        let mut index = open + 1;
-        if punct(index) == Some(Punct::ColonColon) {
-            index += 1;
-        }
-
-        if !segment(index) {
-            continue;
-        }
-
-        index += 1;
-        while matches!(punct(index), Some(Punct::ColonColon | Punct::Dot)) && segment(index + 1) {
-            index += 2;
-        }
-
-        if punct(index) == Some(Punct::CloseParen)
-            && matches!(
-                punct(index + 1),
-                Some(Punct::Minus | Punct::Star | Punct::Amp)
-            )
-        {
-            starts.push(open);
-        }
     }
-
-    starts
 }
 
 struct Parser<'tokens> {
@@ -265,29 +171,19 @@ struct Parser<'tokens> {
     position: usize,
     nodes: Vec<Node>,
     depth: usize,
-
-    ambiguities: &'tokens [usize],
-
-    casts: usize,
+    ambiguities: usize,
     dialect: Dialect,
 }
 
 impl<'tokens> Parser<'tokens> {
-    const fn new(
-        text: &'tokens str,
-        tokens: &'tokens [Token],
-        ambiguities: &'tokens [usize],
-        casts: usize,
-        dialect: Dialect,
-    ) -> Self {
+    const fn new(text: &'tokens str, tokens: &'tokens [Token], dialect: Dialect) -> Self {
         Self {
             text,
             tokens,
             position: 0,
             nodes: Vec::new(),
             depth: 0,
-            ambiguities,
-            casts,
+            ambiguities: 0,
             dialect,
         }
     }
@@ -409,7 +305,11 @@ impl<'tokens> Parser<'tokens> {
         }
 
         let id = NodeId(u32::try_from(self.nodes.len()).unwrap_or(u32::MAX));
-        self.nodes.push(Node { kind, span });
+        self.nodes.push(Node {
+            kind,
+            span,
+            ungrouped_span: None,
+        });
         Ok(id)
     }
 
@@ -635,30 +535,95 @@ impl<'tokens> Parser<'tokens> {
     fn parenthesized(&mut self) -> Result<NodeId, ExpressionError> {
         let open = self.position;
         let start = self.peek_span();
-        if let Some(index) = self.ambiguities.iter().position(|&token| token == open) {
-            if self.casts & (1 << index) != 0 {
-                self.advance();
-                let (ty, _) = self.type_name(true)?;
-                self.expect(Punct::CloseParen, "to close the cast's type")?;
-                return self.prefix_cast(start, ty);
-            }
-
-            let inner = self.grouped()?;
-            return self.postfix(inner);
-        }
-
         self.advance();
         if let Ok((ty, certain)) = self.type_name(true)
             && self.peek_punct() == Some(Punct::CloseParen)
-            && (certain || begins_operand_only(self.peek_at(1)))
         {
-            self.advance();
-            return self.prefix_cast(start, ty);
+            let close_pos = self.position;
+            let close = self.peek_span();
+            let next = self.peek_at(1);
+            if certain || begins_operand_only(next) {
+                self.advance();
+                return self.prefix_cast(start, ty);
+            }
+
+            if let TypeBase::Named(path) = ty.base
+                && ty.pointers == 0
+                && self.tokens_are_ambiguous_path(open + 1, close_pos)
+                && let Some(op) = ambiguous_op(next)
+            {
+                if self.ambiguities >= MAX_AMBIGUITIES {
+                    return Err(ExpressionError::new(
+                        ErrorKind::Limit,
+                        start,
+                        format!(
+                            "an expression may hold at most {MAX_AMBIGUITIES} parenthesized names before `-`, `*`, or `&`"
+                        ),
+                    )
+                    .with_hint("write casts as `x as T`"));
+                }
+                self.ambiguities += 1;
+
+                let path_span = ty.span;
+                self.advance();
+                let op_span = self.advance();
+                let operand = self.prefix()?;
+                let span = start.to(self.span(operand));
+                return self.push(
+                    NodeKind::AmbiguousPrefix {
+                        path,
+                        prefix_span: start.to(close),
+                        path_span,
+                        op,
+                        op_span,
+                        operand,
+                    },
+                    span,
+                );
+            }
         }
 
         self.position = open;
         let inner = self.grouped()?;
         self.postfix(inner)
+    }
+
+    /// Confirms the tokens inside `( ... )` form a bare name path whose segments
+    /// are all ordinary identifiers or backtick-quoted names (matching the
+    /// value-vs-type cast ambiguity set).
+    fn tokens_are_ambiguous_path(&self, start: usize, end: usize) -> bool {
+        let Some(slice) = self.tokens.get(start..end) else {
+            return false;
+        };
+        let mut index = 0;
+        if matches!(
+            slice.get(index).map(|token| &token.kind),
+            Some(TokenKind::Punct(Punct::ColonColon))
+        ) {
+            index += 1;
+        }
+        if !slice
+            .get(index)
+            .is_some_and(|token| is_segment(&token.kind))
+        {
+            return false;
+        }
+        index += 1;
+        while index < slice.len() {
+            let is_sep = matches!(
+                slice.get(index).map(|token| &token.kind),
+                Some(TokenKind::Punct(Punct::ColonColon | Punct::Dot))
+            );
+            if !is_sep
+                || !slice
+                    .get(index + 1)
+                    .is_some_and(|token| is_segment(&token.kind))
+            {
+                return false;
+            }
+            index += 2;
+        }
+        true
     }
 
     fn prefix_cast(&mut self, start: Span, ty: TypeName) -> Result<NodeId, ExpressionError> {
@@ -701,6 +666,7 @@ impl<'tokens> Parser<'tokens> {
             reason = "`push` makes every id from the length of `nodes`"
         )]
         let node = &mut self.nodes[inner.0 as usize];
+        node.ungrouped_span.get_or_insert(node.span);
         node.span = open.to(close);
         Ok(inner)
     }

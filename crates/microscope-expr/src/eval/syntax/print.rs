@@ -99,6 +99,7 @@ impl Printer<'_> {
                 form: CastForm::Prefix,
                 ..
             }
+            | NodeKind::AmbiguousPrefix { .. }
             | NodeKind::SizeOf(_)
             | NodeKind::OffsetOf { .. } => PREFIX,
             _ => POSTFIX,
@@ -164,6 +165,16 @@ impl Printer<'_> {
                 self.child(*value, ASSIGN);
             }
             NodeKind::Cast { ty, operand, form } => self.cast(ty, *operand, *form),
+            NodeKind::AmbiguousPrefix {
+                path, op, operand, ..
+            } => {
+                self.out.push('(');
+                self.out.push_str(&path_text(path));
+                self.out.push_str(") ");
+                self.out.push_str(op.text());
+                self.out.push(' ');
+                self.child(*operand, PREFIX);
+            }
             NodeKind::Member {
                 base, field, arrow, ..
             } => self.member(*base, field, *arrow),

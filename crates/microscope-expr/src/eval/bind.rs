@@ -89,38 +89,35 @@ fn bind_as<S: Scope>(
     mode: Mode,
     finish: Finish,
 ) -> Result<Program<S::Object, S::Step>, ExpressionError> {
-    let mut casts = 0;
-    for (index, ambiguity) in expression.ambiguities().iter().enumerate() {
-        if Binder::names_value(scope, &ambiguity.name)? {
-            continue;
+    let tree = expression.resolve(|path, span| {
+        if Binder::names_value(scope, path)? {
+            return Ok(false);
         }
 
-        if dynamic_type(scope, &ambiguity.name).is_some() {
-            casts |= 1 << index;
-            continue;
+        if dynamic_type(scope, path).is_some() {
+            return Ok(true);
         }
 
         let ty = TypeName {
-            base: TypeBase::Named(ambiguity.name.clone()),
+            base: TypeBase::Named(path.clone()),
             pointers: 0,
-            span: ambiguity.span,
+            span,
         };
 
         if Binder::resolve_type(scope, &ty).is_ok() {
-            casts |= 1 << index;
-        } else {
-            return Err(ExpressionError::new(
-                ErrorKind::UnknownName,
-                ambiguity.span,
-                format!(
-                    "`{}` names neither a value nor a type",
-                    super::syntax::path_text(&ambiguity.name)
-                ),
-            ));
+            return Ok(true);
         }
-    }
 
-    let tree = expression.reading(casts).map_err(Clone::clone)?;
+        Err(ExpressionError::new(
+            ErrorKind::UnknownName,
+            span,
+            format!(
+                "`{}` names neither a value nor a type",
+                super::syntax::path_text(path)
+            ),
+        ))
+    })?;
+    let tree = tree.as_ref();
     let mut binder = Binder::new(scope, expression.text(), mode, tree);
     let root = match tree.kind(tree.root()) {
         NodeKind::Assign { op, target, value } if mode == Mode::Assign => {
@@ -363,6 +360,10 @@ impl<'a, S: Scope> Binder<'a, S> {
                 let target = Self::resolve_type(self.scope, &ty)?;
                 let operand = self.bind(operand)?;
                 self.convert(operand, target, span)
+            }
+
+            NodeKind::AmbiguousPrefix { .. } => {
+                Err(ExpressionError::syntax(span, "unresolved cast ambiguity"))
             }
 
             NodeKind::Member {
