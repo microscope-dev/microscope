@@ -1,0 +1,1375 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::code::CodeTable;
+use super::frames::Walk;
+use super::linetable::CODE_UNIT;
+use super::objects::{self, Reader};
+use super::threads::{self, ThreadState};
+use crate::layout::{Constant, Field, PythonLayout};
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{InspectionLimits, LoadBias, ThreadId, VirtualAddress};
+use microscope_runtimes::runtime_model::{
+    InterpretedFrame, RuntimeStop, SampledCode, SampledFrame,
+};
+
+const HEAP: u64 = 0x7000_0000_0000;
+
+const UNMAPPED: u64 = 0x6000_0000_0000;
+
+const FILE: &str = "app.py";
+
+const FRAME_SIZE: u64 = 96;
+const CODE_SIZE: u64 = 128;
+const THREAD_SIZE: u64 = 64;
+const STRING_SIZE: u64 = 48;
+
+const SMALL: u64 = 32;
+
+const MAPPED_PAST: u64 = 64;
+
+type Walked = (Vec<InterpretedFrame>, Option<Arc<str>>);
+
+fn object_model(layout: &mut PythonLayout) {
+    let fields = [
+        (Field::CodeName, 64),
+        (Field::TypeBasicsize, 48),
+        (Field::TypeBase, 56),
+        (Field::TypeDict, 64),
+        (Field::TypeMro, 72),
+        (Field::TypeSubclasses, 80),
+        (Field::TypeGetattro, 88),
+        (Field::TypeDescrGet, 96),
+        (Field::TypeDescrSet, 104),
+        (Field::HeapTypeQualname, 112),
+        (Field::HeapTypeCachedKeys, 120),
+        (Field::HeapTypeSlots, 128),
+        (Field::MemberDefType, 8),
+        (Field::MemberDefOffset, 16),
+        (Field::MemberDescrMember, 24),
+        (Field::WrapperDescrWrapped, 24),
+        (Field::SetUsed, 24),
+        (Field::SetMask, 32),
+        (Field::SetTable, 40),
+        (Field::SetEntryKey, 0),
+        (Field::SetEntryHash, 8),
+        (Field::SetEntrySize, 16),
+        (Field::ModuleDict, 24),
+        (Field::FunctionQualname, 24),
+        (Field::BuiltinMethod, 24),
+        (Field::BuiltinSelf, 32),
+        (Field::MethodDefName, 0),
+        (Field::InterpreterStaticTypes, 32),
+        (Field::InterpreterStaticTypesEnd, 64),
+        (Field::StaticTypeStateSize, 16),
+        (Field::StaticTypeStateDict, 8),
+        (Field::StaticTypeStateType, 0),
+        (Field::InterpreterStaticExtensionTypes, 64),
+        (Field::InterpreterStaticExtensionTypesEnd, 96),
+    ];
+
+    for (field, offset) in fields {
+        layout.set_field(field, offset);
+    }
+
+    layout.set_constant(Constant::TypeHeapBit, 9);
+    layout.set_constant(Constant::TypeImmutableBit, 8);
+    layout.set_constant(Constant::TypeStaticBuiltinBit, 1);
+    layout.set_constant(Constant::TypeTypeSubclassBit, 31);
+    layout.set_constant(Constant::TypeManagedDictBit, 4);
+    layout.set_constant(Constant::TypeInlineValuesBit, 2);
+    layout.set_constant(Constant::ManagedDictWords, 3);
+    layout.set_constant(Constant::ManagedDictTagged, 1);
+    layout.set_constant(Constant::MemberObjectEx, 16);
+}
+
+fn layout() -> PythonLayout {
+    let mut layout = PythonLayout::default();
+    let fields = [
+        (Field::FrameSize, FRAME_SIZE),
+        (Field::FramePrevious, 0),
+        (Field::FrameExecutable, 8),
+        (Field::FrameInstruction, 16),
+        (Field::FrameOwner, 24),
+        (Field::CodeSize, CODE_SIZE),
+        (Field::ObjectType, 0),
+        (Field::ObjectSize, 8),
+        (Field::VarObjectSize, 8),
+        (Field::CodeQualname, 16),
+        (Field::CodeFilename, 24),
+        (Field::CodeLinetable, 32),
+        (Field::CodeFirstlineno, 40),
+        (Field::CodeLocalsplusnames, 48),
+        (Field::CodeLocalspluskinds, 56),
+        (Field::CodeArgcount, 80),
+        (Field::CodeKwonlyargcount, 84),
+        (Field::CodeFlags, 88),
+        (Field::CodeCodeAdaptive, 96),
+        (Field::UnicodeCompactSize, STRING_SIZE),
+        (Field::UnicodeAsciiSize, 40),
+        (Field::UnicodeLength, 16),
+        (Field::UnicodeHash, 24),
+        (Field::UnicodeState, 32),
+        (Field::BytesSize, 16),
+        (Field::BytesData, 32),
+        (Field::TupleSize, 16),
+        (Field::TupleItems, 24),
+        (Field::RuntimeInterpretersHead, 0),
+        (Field::InterpreterId, 0),
+        (Field::InterpreterNext, 8),
+        (Field::InterpreterThreadsHead, 16),
+        (Field::ThreadSize, THREAD_SIZE),
+        (Field::ThreadNext, 0),
+        (Field::ThreadCurrentFrame, 8),
+        (Field::ThreadNativeId, 16),
+        (Field::TypeName, 24),
+        (Field::TypeFlags, 32),
+        (Field::TypeDictoffset, 40),
+        (Field::LongTag, 16),
+        (Field::LongDigits, 24),
+        (Field::FloatValue, 16),
+        (Field::ListSize, 16),
+        (Field::ListItems, 24),
+        (Field::DictUsed, 16),
+        (Field::DictValues, 24),
+        (Field::DictKeys, 32),
+        (Field::DictKeysLog2Size, 0),
+        (Field::DictKeysLog2IndexBytes, 1),
+        (Field::DictKeysKind, 2),
+        (Field::DictKeysNentries, 8),
+        (Field::DictKeysIndices, 16),
+        (Field::DictEntrySize, 24),
+        (Field::DictEntryHash, 0),
+        (Field::DictEntryKey, 8),
+        (Field::DictEntryValue, 16),
+        (Field::DictUnicodeEntrySize, 16),
+        (Field::DictUnicodeEntryKey, 0),
+        (Field::DictUnicodeEntryValue, 8),
+        (Field::FrameGlobals, 32),
+        (Field::FrameBuiltins, 40),
+        (Field::FrameLocalsplus, 48),
+        (Field::CellRef, 16),
+    ];
+
+    for (field, offset) in fields {
+        layout.set_field(field, offset);
+    }
+
+    layout.set_constant(Constant::OwnerThread, 0);
+    layout.set_constant(Constant::OwnerGenerator, 1);
+    layout.set_constant(Constant::OwnerFrameObject, 2);
+    layout.set_constant(Constant::OwnerEntry, 3);
+    layout.set_constant(Constant::StackRefs, 0);
+    layout.set_constant(Constant::UnicodeKindShift, 2);
+    layout.set_constant(Constant::UnicodeCompactShift, 5);
+    layout.set_constant(Constant::UnicodeAsciiShift, 6);
+    layout.set_constant(Constant::LongShift, 30);
+    layout.set_constant(Constant::LongNonSizeBits, 3);
+    layout.set_constant(Constant::FastHidden, 0x10);
+    layout.set_constant(Constant::FastLocal, 0x20);
+    layout.set_constant(Constant::FastCell, 0x40);
+    layout.set_constant(Constant::FastFree, 0x80);
+    layout.set_constant(Constant::VarArgs, 4);
+    layout.set_constant(Constant::VarKeywords, 8);
+    layout.set_constant(Constant::DictKeysGeneral, 0);
+    layout.set_constant(Constant::DictKeysUnicode, 1);
+    layout.set_constant(Constant::DictKeysSplit, 2);
+    object_model(&mut layout);
+    layout
+}
+
+fn free_threaded_layout() -> PythonLayout {
+    let mut layout = layout();
+    layout.set_field(Field::FrameTlbcIndex, 28);
+    layout.set_field(Field::CodeTlbc, 72);
+    layout.set_field(Field::CodeArraySize, 0);
+    layout.set_field(Field::CodeArrayEntries, 8);
+    layout
+}
+
+fn one_run(units: u8, delta: u8) -> [u8; 3] {
+    assert!(
+        (1..=8).contains(&units) && delta <= 2,
+        "a one-line entry covers up to eight units, at a delta of up to two"
+    );
+    [0x80 | ((10 + delta) << 3) | (units - 1), 0, 0]
+}
+
+#[derive(Default)]
+struct Memory {
+    bytes: BTreeMap<u64, u8>,
+    threads: Vec<ThreadId>,
+    target_ids: BTreeMap<ThreadId, Option<microscope_runtimes::runtime_model::TargetThreadId>>,
+
+    reads: std::cell::Cell<usize>,
+
+    runs: bool,
+    popping: Option<(u64, Vec<u8>, std::cell::Cell<usize>)>,
+}
+
+impl Memory {
+    fn write(&mut self, address: u64, value: u64, size: usize) {
+        self.fill(address, &value.to_le_bytes()[..size]);
+    }
+
+    fn fill(&mut self, address: u64, bytes: &[u8]) {
+        for (index, byte) in (0..).zip(bytes) {
+            self.bytes.insert(address + index, *byte);
+        }
+    }
+}
+
+impl RuntimeStop for Memory {
+    fn read(&self, address: VirtualAddress, bytes: &mut [u8]) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        for (index, byte) in (0..).zip(bytes.iter_mut()) {
+            let Some(read) = address
+                .get()
+                .checked_add(index)
+                .and_then(|at| self.bytes.get(&at))
+            else {
+                return false;
+            };
+            *byte = *read;
+        }
+
+        if let Some((popped, read, left)) = &self.popping
+            && left.get() > 0
+            && let Some(at) = popped.checked_sub(address.get())
+            && at < bytes.len() as u64
+        {
+            left.set(left.get() - 1);
+            let at = usize::try_from(at).expect("an offset");
+            let end = bytes.len().min(at + read.len());
+            bytes[at..end].copy_from_slice(&read[..end - at]);
+        }
+
+        true
+    }
+
+    fn runs(&self) -> bool {
+        self.runs
+    }
+
+    fn thread_pointer(&self, _thread: ThreadId) -> Option<u64> {
+        None
+    }
+
+    fn instruction(&self, _thread: ThreadId) -> Option<VirtualAddress> {
+        None
+    }
+
+    fn load_bias(&self) -> LoadBias {
+        LoadBias::default()
+    }
+
+    fn threads(&self) -> Vec<ThreadId> {
+        self.threads.clone()
+    }
+
+    fn target_thread_id(
+        &self,
+        thread: ThreadId,
+    ) -> Option<microscope_runtimes::runtime_model::TargetThreadId> {
+        self.target_ids.get(&thread).copied().unwrap_or_else(|| {
+            microscope_runtimes::runtime_model::TargetThreadId::new(thread.get())
+        })
+    }
+}
+
+struct Process {
+    memory: Memory,
+    layout: PythonLayout,
+    code_type: u64,
+    next: u64,
+    align: u64,
+
+    metatype: u64,
+}
+
+impl Process {
+    fn new(layout: PythonLayout) -> Self {
+        let mut process = Self {
+            memory: Memory::default(),
+            layout,
+            code_type: 0,
+            next: HEAP,
+            align: 16,
+            metatype: 0,
+        };
+        process.code_type = process.alloc(16);
+        process
+    }
+
+    fn alloc(&mut self, size: u64) -> u64 {
+        let address = self.next.next_multiple_of(self.align);
+        let mapped = size.max(MAPPED_PAST).next_multiple_of(self.align);
+        let zeros = vec![0; usize::try_from(mapped).expect("an object fits the address space")];
+        self.memory.fill(address, &zeros);
+        self.next = address + size.next_multiple_of(16);
+        address
+    }
+
+    const fn spread(&mut self) {
+        self.align = objects::BLOCK as u64;
+    }
+
+    fn unmap(&mut self, address: u64, length: u64) {
+        self.memory
+            .bytes
+            .retain(|at, _| !(address..address + length).contains(at));
+    }
+
+    fn reader(&self) -> Reader<'_> {
+        Reader {
+            stop: &self.memory,
+            layout: &self.layout,
+            charge: None,
+            blocks: None,
+        }
+    }
+
+    fn offset(&self, field: Field) -> u64 {
+        self.layout.field(field).expect("the layout has the field")
+    }
+
+    fn owner(&self, constant: Constant) -> u64 {
+        u64::from(self.layout.constant(constant))
+    }
+
+    fn put(&mut self, object: u64, field: Field, value: u64, width: usize) {
+        let at = object + self.offset(field);
+        self.memory.write(at, value, width);
+    }
+
+    fn word(&mut self, object: u64, field: Field, value: u64) {
+        self.put(object, field, value, 8);
+    }
+
+    fn string(&mut self, text: &str) -> u64 {
+        let length = text.len() as u64;
+        let object = self.alloc(self.offset(Field::UnicodeCompactSize) + length);
+        self.word(object, Field::UnicodeLength, length);
+        let kind = 1 << self.layout.constant(Constant::UnicodeKindShift);
+        let compact = 1 << self.layout.constant(Constant::UnicodeCompactShift);
+        let ascii = 1 << self.layout.constant(Constant::UnicodeAsciiShift);
+
+        self.put(object, Field::UnicodeState, kind | compact | ascii, 4);
+        let data = object + self.offset(Field::UnicodeAsciiSize);
+        self.memory.fill(data, text.as_bytes());
+        object
+    }
+
+    fn bytes(&mut self, data: &[u8]) -> u64 {
+        let object = self.alloc(self.offset(Field::BytesData) + data.len() as u64);
+        self.word(object, Field::BytesSize, data.len() as u64);
+        let at = object + self.offset(Field::BytesData);
+        self.memory.fill(at, data);
+        object
+    }
+
+    fn empty_tuple(&mut self) -> u64 {
+        let object = self.alloc(self.offset(Field::TupleItems));
+        self.word(object, Field::TupleSize, 0);
+        object
+    }
+
+    fn code(&mut self, name: &str, first_line: u32, runs: &[(u8, u8)]) -> u64 {
+        let table: Vec<u8> = runs
+            .iter()
+            .flat_map(|&(units, delta)| one_run(units, delta))
+            .collect();
+        let units: u64 = runs.iter().map(|&(units, _)| u64::from(units)).sum();
+
+        let object = self.alloc(self.offset(Field::CodeSize) + CODE_UNIT * units);
+        let code_type = self.code_type;
+        self.word(object, Field::ObjectType, code_type);
+        self.word(object, Field::VarObjectSize, units);
+        let qualname = self.string(name);
+        self.word(object, Field::CodeQualname, qualname);
+        let file = self.string(FILE);
+        self.word(object, Field::CodeFilename, file);
+        let linetable = self.bytes(&table);
+        self.word(object, Field::CodeLinetable, linetable);
+        self.put(object, Field::CodeFirstlineno, u64::from(first_line), 4);
+        let names = self.empty_tuple();
+        self.word(object, Field::CodeLocalsplusnames, names);
+        let kinds = self.bytes(&[]);
+        self.word(object, Field::CodeLocalspluskinds, kinds);
+        object
+    }
+
+    fn instruction(&self, code: u64, unit: u64) -> u64 {
+        code + self.offset(Field::CodeCodeAdaptive) + unit * CODE_UNIT
+    }
+
+    fn frame_owned(&mut self, previous: u64, owner: u64, code: u64, instruction: u64) -> u64 {
+        let object = self.alloc(self.offset(Field::FrameSize));
+        self.word(object, Field::FramePrevious, previous);
+        self.word(object, Field::FrameExecutable, code);
+        self.word(object, Field::FrameInstruction, instruction);
+        self.put(object, Field::FrameOwner, owner, 1);
+        object
+    }
+
+    fn frame(&mut self, previous: u64, code: u64, instruction: u64) -> u64 {
+        let owner = self.owner(Constant::OwnerThread);
+        self.frame_owned(previous, owner, code, instruction)
+    }
+
+    fn entry(&mut self, previous: u64) -> u64 {
+        let owner = self.owner(Constant::OwnerEntry);
+        self.frame_owned(previous, owner, 0, 0)
+    }
+
+    fn code_array(&mut self, copies: &[u64]) -> u64 {
+        let entries = self.offset(Field::CodeArrayEntries);
+        let array = self.alloc(entries + 8 * copies.len() as u64);
+        self.word(array, Field::CodeArraySize, copies.len() as u64);
+
+        for (index, copy) in copies.iter().enumerate() {
+            let at = array + entries + 8 * index as u64;
+            self.memory.write(at, *copy, 8);
+        }
+        array
+    }
+
+    fn runtime(&mut self, interpreters: u64) -> u64 {
+        let object = self.alloc(SMALL);
+        self.word(object, Field::RuntimeInterpretersHead, interpreters);
+        object
+    }
+
+    fn interpreter(&mut self, id: i64, next: u64, threads: u64) -> u64 {
+        let object = self.alloc(SMALL);
+        self.word(object, Field::InterpreterId, id.cast_unsigned());
+        self.word(object, Field::InterpreterNext, next);
+        self.word(object, Field::InterpreterThreadsHead, threads);
+        object
+    }
+
+    fn thread_state(&mut self, next: u64, frame: u64, native: u64) -> u64 {
+        let object = self.alloc(self.offset(Field::ThreadSize));
+        self.word(object, Field::ThreadNext, next);
+        self.word(object, Field::ThreadCurrentFrame, frame);
+        self.word(object, Field::ThreadNativeId, native);
+        object
+    }
+}
+
+fn innermost(frame: u64) -> ThreadState {
+    ThreadState {
+        address: VirtualAddress::new(HEAP),
+        interpreter_state: VirtualAddress::new(HEAP),
+        interpreter: 0,
+        native: 1,
+        frame: Some(VirtualAddress::new(frame)),
+        base: None,
+    }
+}
+
+fn walk(process: &Process, code: &mut CodeTable, state: &ThreadState) -> Walked {
+    let mut walk = Walk {
+        reader: process.reader(),
+        code,
+        code_type: VirtualAddress::new(process.code_type),
+    };
+    walk.thread(state)
+}
+
+fn walk_thread(process: &Process, frame: u64) -> Walked {
+    walk(process, &mut CodeTable::default(), &innermost(frame))
+}
+
+fn place(frame: &InterpretedFrame) -> Option<(&str, u32)> {
+    frame
+        .place
+        .as_ref()
+        .map(|place| (place.path.as_ref(), place.line))
+}
+
+fn sampled(process: &Process, frame: u64) -> SampledFrame {
+    let read = |address: u64, width: usize| {
+        let mut bytes = [0; 8];
+        assert!(
+            process
+                .memory
+                .read(VirtualAddress::new(address), &mut bytes[..width])
+        );
+        u64::from_le_bytes(bytes)
+    };
+
+    let field =
+        |object: u64, field: Field, width: usize| read(object + process.offset(field), width);
+    let code = field(frame, Field::FrameExecutable, 8);
+    let instruction = field(frame, Field::FrameInstruction, 8);
+    let owner = u32::try_from(field(frame, Field::FrameOwner, 1)).expect("a byte");
+
+    let (proof, offset) = if code == 0 {
+        (SampledCode::default(), None)
+    } else {
+        let proof = SampledCode {
+            qualname: field(code, Field::CodeQualname, 8),
+            linetable: field(code, Field::CodeLinetable, 8),
+            first_line: i32::try_from(field(code, Field::CodeFirstlineno, 4)).expect("a line"),
+        };
+        let bytecode = code + process.offset(Field::CodeCodeAdaptive);
+        let offset = instruction.wrapping_sub(bytecode).cast_signed();
+        (proof, Some(offset))
+    };
+
+    let function = process
+        .layout
+        .has(Field::FrameFunction)
+        .then(|| field(frame, Field::FrameFunction, 8));
+    SampledFrame {
+        code: VirtualAddress::new(code),
+        proof,
+        offset,
+        owner,
+        function,
+    }
+}
+
+type Found<'a> = (Option<&'a str>, Option<(&'a str, u32)>, Option<u32>, bool);
+
+fn found(frames: &[InterpretedFrame]) -> Vec<Found<'_>> {
+    frames
+        .iter()
+        .map(|frame| {
+            (
+                frame.function.as_deref(),
+                place(frame),
+                frame.first_line,
+                frame.outermost,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn sampled_frames_reject_stale_code_proof_and_missing_offset() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(2, 1)]);
+    let b = process.code("b", 20, &[(1, 0), (1, 2)]);
+    let outer = process.entry(0);
+    let b_frame = process.frame(outer, b, process.instruction(b, 1));
+    let inner = process.entry(b_frame);
+    let a_frame = process.frame(inner, a, process.instruction(a, 0));
+
+    let mut chain: Vec<SampledFrame> = [a_frame, inner, b_frame, outer]
+        .into_iter()
+        .map(|frame| sampled(&process, frame))
+        .collect();
+
+    let mut code = CodeTable::default();
+    let mut walk = |process: &Process, chain: &[SampledFrame]| {
+        Walk {
+            reader: process.reader(),
+            code: &mut code,
+            code_type: VirtualAddress::new(process.code_type),
+        }
+        .sampled(chain)
+    };
+
+    let other = process.string("c");
+    process.word(a, Field::CodeQualname, other);
+    chain[2].offset = None;
+    let (frames, _) = walk(&process, &chain);
+    assert_eq!(frames[0].function, None);
+    assert!(
+        frames[0]
+            .problem
+            .as_deref()
+            .is_some_and(|problem| problem.ends_with("the frame ran is gone")),
+        "{:?}",
+        frames[0].problem
+    );
+    assert_eq!(frames[1].function.as_deref(), Some("b"));
+    assert_eq!(place(&frames[1]), None);
+    assert!(
+        frames[1]
+            .problem
+            .as_deref()
+            .is_some_and(|problem| problem.ends_with("its instruction could not be read")),
+        "{:?}",
+        frames[1].problem
+    );
+
+    process.word(b, Field::CodeLinetable, chain[0].proof.linetable);
+    chain[2].offset = sampled(&process, b_frame).offset;
+    let (frames, _) = walk(&process, &chain);
+    assert_eq!(frames[1].function, None);
+    assert!(
+        frames[1]
+            .problem
+            .as_deref()
+            .is_some_and(|problem| problem.ends_with("the frame ran is gone")),
+        "{:?}",
+        frames[1].problem
+    );
+}
+
+#[test]
+fn a_frame_chain_that_loops_ends_the_walk_and_keeps_the_frames_before_the_loop() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(1, 0)]);
+    let b = process.code("b", 20, &[(1, 0)]);
+    let a_frame = process.frame(0, a, process.instruction(a, 0));
+    let b_frame = process.frame(a_frame, b, process.instruction(b, 0));
+    process.word(a_frame, Field::FramePrevious, b_frame);
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| frame.function.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("a"), Some("b")]
+    );
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| frame.outermost)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(end.as_deref(), Some("the thread's frames loop"));
+}
+
+#[test]
+fn a_frame_with_an_unknown_owner_ends_the_walk_and_names_the_owner() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(1, 0)]);
+    let unknown = process.frame_owned(0, 9, 0, 0);
+    let a_frame = process.frame(unknown, a, process.instruction(a, 0));
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| frame.function.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("a")]
+    );
+    assert!(frames[0].outermost);
+    assert_eq!(
+        end.as_deref(),
+        Some(
+            format!("the frame at {unknown:#x} has owner 9, which this CPython gives no frame")
+                .as_str()
+        )
+    );
+}
+
+#[test]
+fn a_chain_with_no_entry_frame_at_its_end_marks_its_last_frame_outermost() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(1, 0)]);
+    let b = process.code("b", 20, &[(1, 0)]);
+    let b_frame = process.frame(0, b, process.instruction(b, 0));
+    let a_frame = process.frame(b_frame, a, process.instruction(a, 0));
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| frame.outermost)
+            .collect::<Vec<_>>(),
+        [false, true]
+    );
+    assert_eq!(
+        end.as_deref(),
+        Some("the outermost frames have no entry frame beneath them")
+    );
+}
+
+#[test]
+fn a_frame_whose_instruction_lies_outside_its_bytecode_has_no_line() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(3, 0)]);
+    let entry = process.entry(0);
+    let past_end = process.instruction(a, 3);
+    let a_frame = process.frame(entry, a, past_end);
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].function.as_deref(), Some("a"));
+    assert_eq!(place(&frames[0]), None);
+    assert!(
+        frames[0]
+            .problem
+            .as_deref()
+            .is_some_and(|problem| problem.contains("outside its code's bytecode")),
+        "the problem: {:?}",
+        frames[0].problem
+    );
+    assert_eq!(end, None);
+}
+
+#[test]
+fn an_instruction_one_unit_before_the_bytecode_has_the_first_line() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(2, 0)]);
+    let entry = process.entry(0);
+    let before = process.instruction(a, 0) - CODE_UNIT;
+    let a_frame = process.frame(entry, a, before);
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(place(&frames[0]), Some((FILE, 10)));
+    assert_eq!(frames[0].problem, None);
+    assert_eq!(end, None);
+}
+
+#[test]
+fn an_instruction_two_units_before_the_bytecode_has_no_line() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(2, 0)]);
+    let entry = process.entry(0);
+    let before = process.instruction(a, 0) - 2 * CODE_UNIT;
+    let a_frame = process.frame(entry, a, before);
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(place(&frames[0]), None);
+    assert!(
+        frames[0]
+            .problem
+            .as_deref()
+            .is_some_and(|problem| problem.contains("outside its code's bytecode")),
+        "the problem: {:?}",
+        frames[0].problem
+    );
+    assert_eq!(end, None);
+}
+
+#[test]
+fn a_frame_whose_code_object_has_another_type_is_malformed() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(1, 0)]);
+    process.word(a, Field::ObjectType, UNMAPPED + 8);
+    let entry = process.entry(0);
+    let a_frame = process.frame(entry, a, process.instruction(a, 0));
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].function, None);
+    assert_eq!(place(&frames[0]), None);
+    assert_eq!(
+        frames[0].problem.as_deref(),
+        Some(format!("the code object at {a:#x} is malformed").as_str())
+    );
+    assert_eq!(end, None);
+}
+
+#[test]
+fn a_frame_at_unreadable_memory_ends_the_walk_and_names_the_memory() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(1, 0)]);
+    let a_frame = process.frame(UNMAPPED, a, process.instruction(a, 0));
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].function.as_deref(), Some("a"));
+    assert!(frames[0].outermost);
+    assert_eq!(
+        end.as_deref(),
+        Some(format!("the memory at {UNMAPPED:#x} is unreadable").as_str())
+    );
+}
+
+#[test]
+fn a_chain_that_ends_before_its_base_frame_says_so() {
+    let mut process = Process::new(layout());
+    let a = process.code("a", 10, &[(1, 0)]);
+    let base = process.frame(0, a, process.instruction(a, 0));
+    let entry = process.entry(0);
+    let a_frame = process.frame(entry, a, process.instruction(a, 0));
+
+    let state = ThreadState {
+        base: Some(VirtualAddress::new(base)),
+        ..innermost(a_frame)
+    };
+    let (frames, end) = walk(&process, &mut CodeTable::default(), &state);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        end.as_deref(),
+        Some("the thread's frames end before its base frame")
+    );
+
+    let idle = ThreadState {
+        base: Some(VirtualAddress::new(base)),
+        frame: None,
+        ..innermost(a_frame)
+    };
+    assert_eq!(
+        walk(&process, &mut CodeTable::default(), &idle),
+        (Vec::new(), None)
+    );
+}
+
+#[test]
+fn a_free_threaded_frame_naming_no_copy_of_its_bytecode_has_no_line() {
+    let mut process = Process::new(free_threaded_layout());
+    let a = process.code("a", 10, &[(2, 0)]);
+    let copy0 = process.alloc(16);
+    let copy1 = process.alloc(16);
+    let copies = process.code_array(&[copy0, copy1]);
+    process.word(a, Field::CodeTlbc, copies);
+
+    let entry = process.entry(0);
+    let a_frame = process.frame(entry, a, copy1 + CODE_UNIT);
+    process.put(a_frame, Field::FrameTlbcIndex, 2, 4);
+
+    let (frames, end) = walk_thread(&process, a_frame);
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].function.as_deref(), Some("a"));
+    assert_eq!(place(&frames[0]), None);
+    assert_eq!(
+        frames[0].problem.as_deref(),
+        Some(format!("the frame at {a_frame:#x} runs copy 2 of 2 of its bytecode").as_str())
+    );
+    assert_eq!(end, None);
+}
+
+#[test]
+fn a_code_object_whose_header_changes_is_decoded_again() {
+    let mut process = Process::new(layout());
+    let code = process.code("old", 10, &[(1, 0)]);
+    let entry = process.entry(0);
+    let a_frame = process.frame(entry, code, process.instruction(code, 0));
+    let mut table = CodeTable::default();
+
+    let (frames, _) = walk(&process, &mut table, &innermost(a_frame));
+    assert_eq!(frames[0].function.as_deref(), Some("old"));
+
+    let (frames, _) = walk(&process, &mut table, &innermost(a_frame));
+    assert_eq!(frames[0].function.as_deref(), Some("old"));
+
+    let renamed = process.string("new");
+    process.word(code, Field::CodeQualname, renamed);
+    let (frames, _) = walk(&process, &mut table, &innermost(a_frame));
+    assert_eq!(frames[0].function.as_deref(), Some("new"));
+}
+
+type ThreadSummary = (u64, i64, Option<u64>);
+
+fn states_of(process: &Process, runtime: u64) -> (Vec<ThreadSummary>, Vec<Arc<str>>) {
+    let (states, gaps) = threads::thread_states(&process.reader(), VirtualAddress::new(runtime))
+        .expect("the runtime's interpreters are readable");
+
+    let states = states
+        .iter()
+        .map(|state| {
+            (
+                state.native,
+                state.interpreter,
+                state.frame.map(VirtualAddress::get),
+            )
+        })
+        .collect();
+    (states, gaps)
+}
+
+#[test]
+fn an_unreadable_interpreter_is_a_gap_and_keeps_the_interpreters_before_it() {
+    let mut process = Process::new(layout());
+    let thread = process.thread_state(0, 0x4000, 100);
+    let unmapped = 0xdead_0000;
+    let interpreter = process.interpreter(7, unmapped, thread);
+    let runtime = process.runtime(interpreter);
+
+    let (states, gaps) = states_of(&process, runtime);
+    assert_eq!(states, [(100, 7, Some(0x4000))]);
+    assert_eq!(gaps.len(), 1, "the gaps: {gaps:?}");
+}
+
+#[test]
+fn an_interpreter_list_that_loops_is_a_gap_and_keeps_the_interpreters_before_it() {
+    let mut process = Process::new(layout());
+    let thread = process.thread_state(0, 0x4000, 100);
+    let interpreter = process.interpreter(7, 0, thread);
+    process.word(interpreter, Field::InterpreterNext, interpreter);
+    let runtime = process.runtime(interpreter);
+
+    let (states, gaps) = states_of(&process, runtime);
+    assert_eq!(states, [(100, 7, Some(0x4000))]);
+    let gaps: Vec<&str> = gaps.iter().map(AsRef::as_ref).collect();
+    assert_eq!(gaps, ["CPython's list of interpreters loops"]);
+}
+
+#[test]
+fn a_thread_list_that_loops_is_a_gap_and_keeps_the_threads_before_it() {
+    let mut process = Process::new(layout());
+    let first = process.thread_state(0, 0x4000, 100);
+    let second = process.thread_state(first, 0, 101);
+    process.word(first, Field::ThreadNext, second);
+    let interpreter = process.interpreter(7, 0, first);
+    let runtime = process.runtime(interpreter);
+
+    let (states, gaps) = states_of(&process, runtime);
+    assert_eq!(states, [(100, 7, Some(0x4000)), (101, 7, None)]);
+    let gaps: Vec<&str> = gaps.iter().map(AsRef::as_ref).collect();
+    assert_eq!(gaps, ["interpreter 7's list of threads loops"]);
+}
+
+#[test]
+fn a_stops_threads_are_in_the_order_of_their_ids_not_their_native_ids() {
+    use microscope_runtimes::runtime_model::InterpretedRuntime as _;
+
+    let mut process = Process::new(layout());
+    let frame = |process: &mut Process, name: &str| {
+        let code = process.code(name, 1, &[(2, 0)]);
+        let entry = process.entry(0);
+        process.frame(entry, code, process.instruction(code, 0))
+    };
+    let older = frame(&mut process, "older");
+    let newer = frame(&mut process, "newer");
+    let second = process.thread_state(0, newer, 50);
+    let first = process.thread_state(second, older, 100);
+    let interpreter = process.interpreter(0, 0, first);
+    let runtime = process.runtime(interpreter);
+    process.memory.threads = vec![ThreadId::new(1), ThreadId::new(2)];
+    process.memory.target_ids = BTreeMap::from([
+        (
+            ThreadId::new(1),
+            microscope_runtimes::runtime_model::TargetThreadId::new(100),
+        ),
+        (
+            ThreadId::new(2),
+            microscope_runtimes::runtime_model::TargetThreadId::new(50),
+        ),
+    ]);
+
+    let model = super::PythonRuntime {
+        free_threaded: false,
+        entries: Vec::new(),
+        evaluation: Vec::new(),
+        version: crate::layout::PyVersion(0x030e_00f0),
+        reading: Ok(super::Reading {
+            runtime: microscope_core::AddressRange {
+                start: microscope_core::ImageAddress::new(runtime),
+                end: microscope_core::ImageAddress::new(runtime + SMALL),
+            },
+            layout: process.layout.clone(),
+            code_type: microscope_core::ImageAddress::new(process.code_type),
+            types: Err("not needed for frames".into()),
+            secret: None,
+            code: std::sync::Mutex::default(),
+            pages: std::sync::Mutex::default(),
+        }),
+    };
+    let stacks = model.interpreted(&process.memory).expect("interprets");
+    assert!(stacks.gaps.is_empty(), "{:?}", stacks.gaps);
+    let read = &stacks.value;
+    let threads: Vec<_> = read
+        .threads
+        .iter()
+        .map(|thread| {
+            let names: Vec<_> = read
+                .frames_of(thread)
+                .iter()
+                .map(|frame| frame.function.as_deref())
+                .collect();
+            (thread.thread, names)
+        })
+        .collect();
+    assert_eq!(
+        threads,
+        [
+            (ThreadId::new(1), vec![Some("older")]),
+            (ThreadId::new(2), vec![Some("newer")]),
+        ]
+    );
+}
+
+mod asyncio;
+mod control;
+mod exceptions;
+mod expressions;
+mod injection;
+mod instances;
+mod numpy;
+mod thread_ids;
+mod values;
+
+#[test]
+fn a_thread_whose_frames_change_while_read_is_read_again() {
+    use microscope_runtimes::runtime_model::InterpretedRuntime as _;
+
+    let reads = super::LIVE_READS;
+    for (field, torn) in [
+        (Field::FrameExecutable, vec![0; 8]),
+        (Field::FrameOwner, vec![0xff]),
+    ] {
+        for (popping, whole) in [(0, true), (reads - 1, true), (reads, false)] {
+            let case = format!("{} torn {popping} times", field.name());
+            let mut process = Process::new(layout());
+            let code = process.code("main", 1, &[(2, 0)]);
+            let entry = process.entry(0);
+            let frame = process.frame(entry, code, process.instruction(code, 0));
+            let state = process.thread_state(0, frame, 7);
+            let interpreter = process.interpreter(0, 0, state);
+            let runtime = process.runtime(interpreter);
+            process.memory.threads = vec![ThreadId::new(7)];
+            process.memory.runs = true;
+            let at = frame + process.offset(field);
+            process.memory.popping = Some((at, torn.clone(), std::cell::Cell::new(popping)));
+
+            let model = super::PythonRuntime {
+                free_threaded: false,
+                entries: Vec::new(),
+                evaluation: Vec::new(),
+                version: crate::layout::PyVersion(0x030e_00f0),
+                reading: Ok(super::Reading {
+                    runtime: microscope_core::AddressRange {
+                        start: microscope_core::ImageAddress::new(runtime),
+                        end: microscope_core::ImageAddress::new(runtime + SMALL),
+                    },
+                    layout: process.layout.clone(),
+                    code_type: microscope_core::ImageAddress::new(process.code_type),
+                    types: Err("not needed for frames".into()),
+                    secret: None,
+                    code: std::sync::Mutex::default(),
+                    pages: std::sync::Mutex::default(),
+                }),
+            };
+            let stacks = model.interpreted(&process.memory).expect("interprets");
+            let read = &stacks.value;
+            if whole {
+                assert!(stacks.gaps.is_empty(), "{case}: {:?}", stacks.gaps);
+                let [thread] = read.threads.as_slice() else {
+                    panic!("{case}: {stacks:?}");
+                };
+                assert!(read.whole(thread), "{case}: {stacks:?}");
+                let names: Vec<_> = read
+                    .frames_of(thread)
+                    .iter()
+                    .map(|f| f.function.as_deref())
+                    .collect();
+                assert_eq!(names, [Some("main")], "{case}");
+            } else if field == Field::FrameOwner {
+                assert!(read.threads.is_empty(), "{case}: {stacks:?}");
+                assert_eq!(stacks.gaps.len(), 1, "{case}: {:?}", stacks.gaps);
+                assert!(
+                    stacks.gaps[0].contains("owner 255"),
+                    "{case}: {:?}",
+                    stacks.gaps
+                );
+            } else {
+                let [thread] = read.threads.as_slice() else {
+                    panic!("{case}: {stacks:?}");
+                };
+                assert!(!read.whole(thread), "{case}: {stacks:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_runtime_finds_its_loop_and_says_why_its_frames_are_missing() {
+    use microscope_runtimes::runtime_model::{Driven, InterpretedRuntime as _, TaskRuntime as _};
+
+    let reason: Arc<str> =
+        "the Python frames cannot be read: CPython 3.16.0 is not supported".into();
+    let model = super::PythonRuntime {
+        free_threaded: false,
+        entries: Vec::new(),
+        evaluation: Vec::new(),
+        version: crate::layout::PyVersion(0x0310_00f0),
+        reading: Err(Arc::clone(&reason)),
+    };
+
+    let process = Process::new(layout());
+    let stacks = model
+        .interpreted(&process.memory)
+        .expect("the runtime interprets frames");
+    assert!(stacks.value.threads.is_empty());
+    assert_eq!(stacks.gaps, [reason]);
+
+    let mut evaluating = microscope_core::StackFrame::from_parts(
+        0,
+        microscope_core::FrameKind::Physical,
+        None,
+        Some(VirtualAddress::new(0x1000)),
+        microscope_debuginfo::model::FrameMetadata {
+            code_instance: None,
+            function: None,
+            source: None,
+            symbol: Some(microscope_core::SymbolLocation {
+                symbol: microscope_core::SymbolId::new(0),
+                name: "_PyEval_EvalFrameDefault".into(),
+                kind: microscope_core::SymbolKind::Function,
+                offset: 0x10,
+                provenance: microscope_core::SymbolExtentProvenance::Declared,
+            }),
+            role: microscope_core::CodeRole::Interpreter,
+        },
+    );
+    assert_eq!(model.driven(&evaluating, None), Some(Driven::Interpreted));
+
+    let named = |name: &str| microscope_core::StackFrame {
+        symbol: evaluating
+            .symbol
+            .clone()
+            .map(|symbol| microscope_core::SymbolLocation {
+                name: name.into(),
+                ..symbol
+            }),
+        ..evaluating.clone()
+    };
+    let instruction = named("_TAIL_CALL_start_frame");
+    let calling = named("gen_send_ex");
+    assert_eq!(model.driven(&instruction, None), Some(Driven::Interpreted));
+    assert_eq!(model.driven(&evaluating, Some(&instruction)), None);
+    assert_eq!(
+        model.driven(&evaluating, Some(&calling)),
+        Some(Driven::Interpreted)
+    );
+    assert_eq!(model.driven(&calling, None), None);
+    evaluating.symbol = None;
+    assert_eq!(model.driven(&evaluating, None), None);
+
+    assert!(model.activation("_PyEval_EvalFrameDefault", None));
+    assert!(model.activation("_PyEval_EvalFrameDefault.cold", Some("os_open.lto_priv.0")));
+    assert!(!model.activation("_PyEval_EvalFrameDefault", Some("_TAIL_CALL_start_frame")));
+    assert!(model.activation("_TAIL_CALL_start_frame.lto_priv.0", None));
+    for entry in [
+        "_PyEval_Vector.constprop.0",
+        "PyEval_EvalCode",
+        "context_run",
+    ] {
+        assert!(
+            !model.activation(entry, Some("_PyEval_EvalFrameDefault")),
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn reads_in_a_block_read_before_cost_nothing_and_bytes_in_a_block_not_mapped_whole_are_read_alone()
+{
+    let block = objects::BLOCK as u64;
+    let mut memory = Memory::default();
+    memory.fill(HEAP, &[7; objects::BLOCK]);
+    let alone = HEAP + 4 * block + 8;
+    memory.fill(alone, &[9; 8]);
+    let layout = layout();
+    let mut inspection = InspectionBudget::new(InspectionLimits::default());
+    let budget = super::values::Budget::new(&mut inspection);
+    let blocks = microscope_runtimes::runtime_model::StopMemory::default();
+
+    {
+        let reader = Reader {
+            stop: &memory,
+            layout: &layout,
+            charge: Some(&budget),
+            blocks: Some(&blocks),
+        };
+
+        assert_eq!(
+            reader.word(VirtualAddress::new(HEAP)),
+            Ok(0x0707_0707_0707_0707)
+        );
+        assert_eq!(
+            reader.word(VirtualAddress::new(HEAP + block - 8)),
+            Ok(0x0707_0707_0707_0707)
+        );
+        assert_eq!(
+            reader.bytes(VirtualAddress::new(HEAP + 3), 2),
+            Ok(vec![7, 7])
+        );
+
+        assert!(reader.word(VirtualAddress::new(HEAP + block - 4)).is_err());
+        assert_eq!(
+            reader.word(VirtualAddress::new(alone)),
+            Ok(0x0909_0909_0909_0909)
+        );
+        assert!(reader.word(VirtualAddress::new(alone + 8)).is_err());
+    }
+
+    assert_eq!(inspection.usage().memory_reads, 6);
+}
+
+#[test]
+fn agent_reports_are_read_from_the_calling_threads_registers() {
+    use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
+    use microscope_runtimes::runtime_model::{HookEvent, HookPlace, RuntimeAgent as _};
+    let model = super::PythonRuntime {
+        free_threaded: false,
+        entries: Vec::new(),
+        evaluation: Vec::new(),
+        version: crate::layout::PyVersion(0x030e_00f0),
+        reading: Err("no heap is needed for the hook ABI".into()),
+    };
+    let stop = Memory::default();
+    let hook = HookPlace::Companion(super::hook::SYMBOL);
+    assert_eq!(model.internal_hooks(), &[hook]);
+
+    let mut registers =
+        RegisterFile::new([(ARGUMENTS[0], 1), (ARGUMENTS[1], 42), (ARGUMENTS[2], 0)]);
+    assert_eq!(
+        model.hook_event(&stop, hook, &registers),
+        Ok(HookEvent::Breakpoint { numbers: vec![41] })
+    );
+
+    registers.set(ARGUMENTS[1], 1);
+    assert_eq!(
+        model.hook_event(&stop, hook, &registers),
+        Ok(HookEvent::Breakpoint { numbers: vec![0] })
+    );
+    registers.set(ARGUMENTS[1], 0);
+    assert!(model.hook_event(&stop, hook, &registers).is_err());
+
+    let mut holding = Memory::default();
+    holding.write(0x9000, 3, 8);
+    holding.write(0x9008, 1, 8);
+    holding.write(0x9010, 0, 8);
+    registers.set(ARGUMENTS[1], 2);
+    registers.set(ARGUMENTS[2], 0x9000);
+    assert_eq!(
+        model.hook_event(&holding, hook, &registers),
+        Ok(HookEvent::Breakpoint {
+            numbers: vec![2, 0]
+        })
+    );
+
+    assert!(model.hook_event(&stop, hook, &registers).is_err());
+    registers.set(ARGUMENTS[1], 3);
+    assert!(model.hook_event(&holding, hook, &registers).is_err());
+    registers.set(ARGUMENTS[2], 0);
+
+    registers.set(ARGUMENTS[1], 42);
+    registers.set(ARGUMENTS[0], 2);
+    assert_eq!(
+        model.hook_event(&stop, hook, &registers),
+        Ok(HookEvent::StepEnded { number: 41 })
+    );
+    registers.set(ARGUMENTS[2], 1);
+    assert!(matches!(
+        model.hook_event(&stop, hook, &registers),
+        Ok(HookEvent::StepIncomplete { number: 41, ref description })
+            if description.contains("not where microscope found it")
+    ));
+    registers.set(ARGUMENTS[2], 2);
+    assert!(matches!(
+        model.hook_event(&stop, hook, &registers),
+        Ok(HookEvent::StepIncomplete { number: 41, ref description })
+            if description.contains("ran on before the step began")
+    ));
+    registers.set(ARGUMENTS[2], 0);
+    registers.set(ARGUMENTS[0], 0);
+    assert_eq!(
+        model.hook_event(&stop, hook, &registers),
+        Ok(HookEvent::Armed { generation: 42 })
+    );
+    registers.set(ARGUMENTS[0], 3);
+    registers.set(ARGUMENTS[2], 4);
+    assert!(
+        matches!(model.hook_event(&stop, hook, &registers), Ok(HookEvent::AgentFailed { generation: 42, ref description }) if description.contains("initialization failed"))
+    );
+    for missing in [ARGUMENTS[0], ARGUMENTS[1], ARGUMENTS[2]] {
+        let mut absent = registers.clone();
+        absent.remove(missing);
+        assert!(model.hook_event(&stop, hook, &absent).is_err());
+    }
+    assert!(
+        model
+            .hook_event(
+                &stop,
+                HookPlace::Own(microscope_core::ImageAddress::new(1)),
+                &registers
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn exited_process_samples_resolve_from_cached_proven_code_objects() {
+    let mut process = Process::new(layout());
+    let work = process.code("work", 15, &[(4, 1)]);
+    let outer = process.entry(0);
+    let frame = process.frame(outer, work, process.instruction(work, 0));
+    let chain = vec![sampled(&process, frame), sampled(&process, outer)];
+
+    let mut code = CodeTable::default();
+    let (live, end) = Walk {
+        reader: process.reader(),
+        code: &mut code,
+        code_type: VirtualAddress::new(process.code_type),
+    }
+    .sampled(&chain);
+    assert_eq!(end, None);
+    assert_eq!(
+        found(&live),
+        [(Some("work"), Some((FILE, 16)), Some(15), true)]
+    );
+
+    // Simulate draining trailing ring-buffer samples after the target process has exited.
+    let dead = Process::new(layout());
+    let (post_exit, end) = Walk {
+        reader: dead.reader(),
+        code: &mut code,
+        code_type: VirtualAddress::new(process.code_type),
+    }
+    .sampled(&chain);
+    assert_eq!(end, None);
+    assert_eq!(found(&post_exit), found(&live));
+}
+
+#[test]
+fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
+    use microscope_runtimes::runtime_model::InterpretedRuntime as _;
+
+    let reason: Arc<str> =
+        "the Python frames cannot be read: CPython 3.16.0 is not supported".into();
+    let model = super::PythonRuntime {
+        free_threaded: false,
+        entries: Vec::new(),
+        evaluation: Vec::new(),
+        version: crate::layout::PyVersion(0x0310_00f0),
+        reading: Err(Arc::clone(&reason)),
+    };
+
+    let py_line = microscope_core::BreakpointSpec::Source {
+        path: "app.py".into(),
+        line: microscope_core::LineNumber::new(10).expect("line"),
+    };
+    let c_line = microscope_core::BreakpointSpec::Source {
+        path: "app.c".into(),
+        line: microscope_core::LineNumber::new(10).expect("line"),
+    };
+    assert_eq!(model.breakpoint_problem(&py_line).as_ref(), Some(&reason));
+    assert_eq!(model.breakpoint_problem(&c_line), None);
+    assert_eq!(
+        model
+            .breakpoint_problem(&microscope_core::BreakpointSpec::Function(
+                "py:work".to_owned()
+            ))
+            .as_ref(),
+        Some(&reason)
+    );
+
+    let process = Process::new(layout());
+    let bootstrapped_unreadable = super::PythonRuntime {
+        version: crate::layout::PyVersion(0x030c_00b3),
+        reading: Err(Arc::clone(&reason)),
+        ..model
+    };
+    let refused = microscope_runtimes::runtime_model::RuntimeAgent::eligible_thread(
+        &bootstrapped_unreadable,
+        &process.memory,
+        None,
+        &microscope_runtimes::runtime_model::Arming {
+            breakpoints: &[],
+            step: None,
+            assignment: None,
+            exceptions: crate::ExceptionStops::default(),
+        },
+    );
+    assert!(
+        matches!(refused, Err(microscope_runtimes::runtime_model::AgentFailure::Unavailable(ref text)) if text == &reason),
+        "{refused:?}"
+    );
+}

@@ -121,7 +121,7 @@ pub(super) fn contents(image: &Image) -> Result<(), ImageError> {
         }
     };
 
-    let families: [(&'static str, Validation); 15] = [
+    let families: [(&'static str, Validation); 14] = [
         ("validate.symbols", super::symbols::validate),
         ("validate.functions", super::functions::validate),
         ("validate.unwind", super::unwind::validate),
@@ -134,7 +134,6 @@ pub(super) fn contents(image: &Image) -> Result<(), ImageError> {
         ("validate.type_facts", super::type_facts::validate),
         ("validate.resumes", super::resumes::validate),
         ("validate.declarations", super::declarations::validate),
-        ("validate.python", super::python::validate),
         ("validate.v8", super::v8::validate),
         ("validate.extensions", super::extensions::validate),
     ];

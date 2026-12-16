@@ -624,7 +624,7 @@ impl Snapshotter {
             let detected = self.runtimes.entry(info.image.id()).or_insert_with(|| {
                 let image: Arc<dyn runtime_model::RuntimeImage + Send + Sync> =
                     Arc::clone(&info.image) as _;
-                runtime_model::detect(&image)
+                crate::runtime_extensions::detect_runtimes(&image)
             });
 
             for model in detected.iter() {
@@ -702,7 +702,7 @@ impl Snapshotter {
             let detected = self.runtimes.entry(info.image.id()).or_insert_with(|| {
                 let image: Arc<dyn runtime_model::RuntimeImage + Send + Sync> =
                     Arc::clone(&info.image) as _;
-                runtime_model::detect(&image)
+                crate::runtime_extensions::detect_runtimes(&image)
             });
 
             for model in detected.iter().flatten() {

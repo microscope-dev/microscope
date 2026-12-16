@@ -16,8 +16,7 @@ use nix::fcntl::{OFlag, open};
 use nix::sys::stat::{Mode, fstat};
 use nix::unistd::Pid;
 
-const SITECUSTOMIZE: &str =
-    include_str!("../../../../microscope-runtimes/src/runtime_model/python/launch.py");
+const SITECUSTOMIZE: &str = microscope_lang_python::LAUNCH_SCRIPT;
 
 const WAKE: &str = "MICROSCOPE_PYTHON_WAKE";
 const ORIGINAL_PATH: &str = "MICROSCOPE_PYTHON_PATH";
@@ -105,7 +104,7 @@ impl PythonLaunch {
             .filter(|directory| {
                 directory.file_name().is_some_and(|name| {
                     name.to_string_lossy()
-                        .starts_with(crate::runtime_model::PYTHON_BOOTSTRAP_PREFIX)
+                        .starts_with(microscope_lang_python::BOOTSTRAP_DIRECTORY_PREFIX)
                 })
             })
             .ok_or("the interpreter's bootstrap variables do not name microscope's directory")?
@@ -153,7 +152,7 @@ impl PythonLaunch {
 
         let directory = parent.join(format!(
             "{}{:032x}",
-            crate::runtime_model::PYTHON_BOOTSTRAP_PREFIX,
+            microscope_lang_python::BOOTSTRAP_DIRECTORY_PREFIX,
             u128::from_le_bytes(random)
         ));
         nix::unistd::mkdir(&directory, Mode::S_IRWXU).map_err(problem)?;
@@ -311,7 +310,7 @@ fn launches_bootstrapped_python(executable: &Path) -> bool {
             Some(u32::from_le_bytes(bytes.try_into().ok()?))
         })
         .is_some_and(|version| {
-            let version = crate::image::python::PyVersion(version);
+            let version = microscope_lang_python::PyVersion(version);
             version.major() == 3 && (12..=13).contains(&version.minor())
         })
 }

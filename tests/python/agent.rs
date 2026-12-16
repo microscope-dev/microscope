@@ -16,7 +16,7 @@ impl Drop for Reaped {
     }
 }
 
-#[path = "../../crates/microscope-runtimes/src/runtime_model/python/hook.rs"]
+#[path = "../../crates/microscope-lang-python/src/runtime/hook.rs"]
 mod hook;
 
 const PEP_768: [&str; 2] = ["3.14", "3.15t"];
@@ -256,7 +256,7 @@ const AGENT_FIXTURES: [(&str, &str, &[&str]); 6] = [
 fn write_agent_batch(scratch: &ScratchDir) -> (std::path::PathBuf, String) {
     let hook_bytes = hook::library();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/microscope-runtimes/src/runtime_model/python/agent.py");
+        .join("crates/microscope-lang-python/src/runtime/agent.py");
     let runner = scratch.path().join("agent_batch_runner.py");
     std::fs::write(
         &runner,
@@ -466,7 +466,7 @@ async fn user_reentry_and_interruptions_are_visible_at_the_native_boundary(inter
     let library = scratch.path().join("hook.so");
     std::fs::write(&library, hook::library()).expect("write companion");
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/microscope-runtimes/src/runtime_model/python/agent.py");
+        .join("crates/microscope-lang-python/src/runtime/agent.py");
     {
         for (mode, description) in [
             ("reentry", "monitoring coverage is unconfirmed"),

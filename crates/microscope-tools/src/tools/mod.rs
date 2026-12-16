@@ -36,8 +36,10 @@ pub fn measure_load(path: &Path, instructions: bool) -> anyhow::Result<Measured>
     let loaded = microscope_debuginfo::debug_info::load_module(
         path,
         microscope_core::ModuleImageId::new(0),
-        &microscope_debuginfo::debug_info::DebugFileSearch::new(
-            &microscope_engine::protocol::DebugFileOptions::default(),
+        &microscope_engine::runtime_extensions::with_default_extensions(
+            microscope_debuginfo::debug_info::DebugFileSearch::new(
+                &microscope_engine::protocol::DebugFileOptions::default(),
+            ),
         ),
     );
     let retained = microscope_infra::timings::alloc::totals()
@@ -91,8 +93,10 @@ pub fn warm(paths: &[PathBuf]) -> anyhow::Result<Warmed> {
     }
 
     modules.sort();
-    let search = microscope_debuginfo::debug_info::DebugFileSearch::new(
-        &microscope_core::DebugFileOptions::default(),
+    let search = microscope_engine::runtime_extensions::with_default_extensions(
+        microscope_debuginfo::debug_info::DebugFileSearch::new(
+            &microscope_core::DebugFileOptions::default(),
+        ),
     );
     let loads = microscope_infra::pool::install(|| {
         modules

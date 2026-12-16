@@ -1025,9 +1025,7 @@ pub(super) fn is_runtime_binary<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> bool {
-    super::cpython::carries_runtime(object)
-        || super::cpython::is_asyncio(object)
-        || super::v8::carries_runtime(object)
+    super::v8::carries_runtime(object)
         || super::gopclntab::may_have_table(object)
         || extensions.iter().any(|ext| ext.is_runtime_binary(object))
 }
@@ -1922,26 +1920,13 @@ fn load_image(
         assign_go_symbol_roles(table, &mut symbols.symbols);
     }
 
-    if super::cpython::carries_runtime(&object) {
-        super::cpython::assign_roles(
-            &mut function_metadata.functions,
-            &mut symbols.symbols,
-            super::roles::cpython_role,
-        );
-    }
     if super::v8::carries_runtime(&object) {
-        super::cpython::assign_roles(
-            &mut function_metadata.functions,
-            &mut symbols.symbols,
-            super::roles::v8_role,
-        );
-    }
-    if super::cpython::is_asyncio(&object) {
-        super::cpython::assign_roles(
-            &mut function_metadata.functions,
-            &mut symbols.symbols,
-            super::roles::asyncio_role,
-        );
+        let mut augment = crate::extension::ImageAugment {
+            functions: &mut function_metadata.functions,
+            symbols: &mut symbols.symbols,
+            thread_locals: &mut BTreeMap::new(),
+        };
+        augment.assign_roles(super::roles::v8_role);
     }
 
     let mut thread_locals = super::elf::load_thread_locals(&object);
@@ -1993,7 +1978,6 @@ fn load_image(
             sections: super::elf::load_sections(&object),
             thread_local_storage: super::elf::has_thread_local_storage(&object),
             thread_locals,
-            python: super::cpython::runtime(&object),
             v8: super::v8::runtime(&object),
             extensions: extension_payloads,
             debug_information: match dwarf_use {

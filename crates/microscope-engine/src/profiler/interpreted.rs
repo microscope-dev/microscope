@@ -12,7 +12,6 @@ use crate::backend::perf::decode;
 use crate::capture::CaptureBuilder;
 use crate::capture::records::{NONE, Zone};
 use crate::debug_info::DebugInfo;
-use crate::image::python::PythonLayout;
 use crate::model::{Pid, Tid};
 pub(super) use crate::process_atlas::{
     LiveStop, PlacedFrame, Sampled, positions, read_record, read_record_with,
@@ -20,6 +19,7 @@ pub(super) use crate::process_atlas::{
 use crate::runtime_model::thread_ids::ThreadIds;
 use crate::runtime_model::{self, RuntimeImage, RuntimeModel, SampledCodeFrame};
 use crate::{LoadBias, LoadedModule, VirtualAddress};
+use microscope_lang_python::PythonLayout;
 
 pub(super) const PAIRING_SLACK: u64 = 10_000_000;
 
@@ -150,7 +150,7 @@ pub(super) struct Interpreted {
 
     memory: HashMap<Pid, crate::runtime_model::StopMemory>,
     early: BTreeMap<Pid, (u64, Walked)>,
-    early_python: BTreeMap<Pid, (LoadBias, Arc<runtime_model::EarlyPythonNaming>)>,
+    early_python: BTreeMap<Pid, (LoadBias, Arc<microscope_lang_python::EarlyPythonNaming>)>,
     early_v8: BTreeMap<Pid, (LoadBias, Arc<runtime_model::EarlyV8Naming>)>,
     fresh: Vec<Walked>,
     runtimes: HashMap<(std::path::PathBuf, u64), EarlyRuntime>,
@@ -159,7 +159,7 @@ pub(super) struct Interpreted {
 #[derive(Clone)]
 enum EarlyRuntime {
     None,
-    Python(Arc<crate::debug_info::PythonEarlyRuntime>),
+    Python(Arc<microscope_lang_python::PythonEarlyRuntime>),
     V8(Arc<crate::debug_info::V8EarlyRuntime>),
 }
 
@@ -242,7 +242,7 @@ impl Interpreted {
             .runtimes
             .entry((file, mmap.inode.unwrap_or(0)))
             .or_insert_with_key(|(file, _)| {
-                crate::debug_info::python_early_runtime(file).map_or_else(
+                microscope_lang_python::python_early_runtime(file).map_or_else(
                     || {
                         crate::debug_info::v8_early_runtime(file)
                             .map_or(EarlyRuntime::None, |v8| EarlyRuntime::V8(Arc::new(v8)))
@@ -254,7 +254,9 @@ impl Interpreted {
             EarlyRuntime::None => return,
             EarlyRuntime::Python(early) => {
                 let (runtime, code_type) = early.as_ref();
-                if let Some(naming) = runtime_model::EarlyPythonNaming::new(runtime, *code_type) {
+                if let Some(naming) =
+                    microscope_lang_python::EarlyPythonNaming::new(runtime, *code_type)
+                {
                     self.early_python.insert(mmap.pid, (bias, Arc::new(naming)));
                 }
                 let layout = sampler::process_layout(
@@ -337,9 +339,10 @@ impl Interpreted {
                     kind,
                 });
             }
-            if let Some(python) = image.python() {
+            if let Some(python) = microscope_lang_python::runtime_from_runtime_image(image.as_ref())
+            {
                 let stop = LiveStop::memory(pid.get(), loaded.load_bias);
-                let model = runtime_model::detect(&image)
+                let model = crate::runtime_extensions::detect_runtimes(&image)
                     .into_iter()
                     .flatten()
                     .find(|model| {
@@ -752,7 +755,7 @@ fn bind_v8_layout(
 
 fn v8_runtime(image: &Arc<dyn RuntimeImage + Send + Sync>, bias: Option<LoadBias>) -> Option<Kind> {
     let v8 = image.v8()?;
-    let model = runtime_model::detect(image)
+    let model = crate::runtime_extensions::detect_runtimes(image)
         .into_iter()
         .flatten()
         .find(|model| {

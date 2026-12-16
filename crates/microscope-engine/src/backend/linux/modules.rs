@@ -402,7 +402,7 @@ fn load_observed<P: LinuxTraceOps>(
                 path,
                 &data,
                 *image,
-                &crate::debug_info::DebugFileSearch::default(),
+                &crate::runtime_extensions::default_debug_file_search(),
             );
             in_memory.insert(index, load);
         } else if let Some(data) = jit_objects.remove(path) {

@@ -272,7 +272,7 @@ fn read_executable_source(
         data: data.into(),
         identity: FileIdentity { inode: stamp.inode },
         process_start_time,
-        debug_files: crate::debug_info::DebugFileSearch::default(),
+        debug_files: crate::runtime_extensions::default_debug_file_search(),
     })
 }
 

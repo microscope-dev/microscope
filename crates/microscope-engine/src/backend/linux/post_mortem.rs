@@ -615,7 +615,9 @@ fn resolve_modules(core: &CoreDump, options: &CoreDumpOptions) -> Result<Resolve
         debug_files.directories.push(sysroot.join("usr/lib/debug"));
     }
 
-    let search = crate::debug_info::DebugFileSearch::new(&debug_files);
+    let search = crate::runtime_extensions::with_default_extensions(
+        crate::debug_info::DebugFileSearch::new(&debug_files),
+    );
     let main_debug = crate::debug_info::load_program(&main_file.path, &main_file.data, &search)?;
     let main_loaded = LoadedModule::main(main_debug.image.id(), main_file.load_bias);
 
@@ -746,7 +748,7 @@ fn resolve_vdso(
         Path::new(VDSO_NAME),
         &image.data,
         image_id,
-        &crate::debug_info::DebugFileSearch::default(),
+        &crate::runtime_extensions::default_debug_file_search(),
     ) else {
         return Ok(Some((recorded(build_id, CoreModuleState::Missing), None)));
     };

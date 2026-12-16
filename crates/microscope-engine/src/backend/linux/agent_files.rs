@@ -107,7 +107,7 @@ impl Files {
 
         let name = format!(
             "{}{:032x}",
-            crate::runtime_model::PYTHON_SCRIPT_PREFIX,
+            microscope_lang_python::SCRIPT_DIRECTORY_PREFIX,
             u128::from_le_bytes(random)
         );
         mkdirat(&parent, name.as_str(), Mode::S_IRWXU).map_err(problem)?;
@@ -305,10 +305,10 @@ impl AgentFiles for Files {
             self.remove_owned(&name)?;
         }
 
-        let name = crate::runtime_model::python_script_name(generation);
+        let name = microscope_lang_python::script_name(generation);
         self.write(&name, source.as_bytes())?;
         let path = format!("/tmp/{}/{name}", self.name);
-        debug_assert!(crate::runtime_model::is_python_script_filename(&path));
+        debug_assert!(microscope_lang_python::is_script_filename(&path));
         self.scripts.insert(generation, name);
         Ok(path)
     }

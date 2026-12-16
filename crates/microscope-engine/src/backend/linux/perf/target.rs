@@ -1234,7 +1234,7 @@ pub fn code_keepers(
     if image.v8().is_none() {
         return Vec::new();
     }
-    crate::runtime_model::detect(&image)
+    crate::runtime_extensions::detect_runtimes(&image)
         .into_iter()
         .flatten()
         .collect()

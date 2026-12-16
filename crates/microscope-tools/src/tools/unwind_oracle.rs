@@ -14,7 +14,7 @@ use nix::unistd::Pid;
 use object::{Object as _, ObjectSegment as _};
 
 use microscope_core::{LoadBias, LoadedModule, ModuleId, ModuleImageId, VirtualAddress};
-use microscope_debuginfo::debug_info::{DebugFileSearch, DebugInfo};
+use microscope_debuginfo::debug_info::DebugInfo;
 use microscope_debuginfo::unwind::sample::{
     CHAIN_LIMIT, FrameRules, SampledState, StackEnd, unwind_memory, unwind_sample,
 };
@@ -98,7 +98,7 @@ impl Modules {
                     Path::new(name),
                     &data,
                     id,
-                    &DebugFileSearch::default(),
+                    &microscope_engine::runtime_extensions::default_debug_file_search(),
                 )
                 .ok()?
                 .0;

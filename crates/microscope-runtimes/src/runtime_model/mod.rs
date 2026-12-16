@@ -23,18 +23,10 @@ pub use types::*;
 pub mod futures;
 mod go;
 mod node;
-mod python;
 pub use go::{GoStackLayout, go_stack_layout};
 pub use node::EarlyV8Naming;
 pub use node::SCRIPT_EXTENSIONS as JAVASCRIPT_EXTENSIONS;
 pub use node::inspector as inspector_protocol;
-pub use python::BOOTSTRAP_DIRECTORY_PREFIX as PYTHON_BOOTSTRAP_PREFIX;
-pub use python::EarlyPythonNaming;
-pub use python::{
-    SCRIPT_DIRECTORY_PREFIX as PYTHON_SCRIPT_PREFIX, agent_bootstrap as python_agent_bootstrap,
-    agent_script as python_agent_script, is_agent_filename as is_python_agent_filename,
-    is_script_filename as is_python_script_filename, script_name as python_script_name,
-};
 mod records;
 pub mod rust;
 
@@ -184,10 +176,6 @@ pub trait RuntimeImage: std::fmt::Debug {
 
     fn coroutine_body(&self, ty: TypeReference) -> Option<ImageAddress> {
         let _ = ty;
-        None
-    }
-
-    fn python(&self) -> Option<microscope_debuginfo::image::python::PythonRuntime> {
         None
     }
 
@@ -498,13 +486,33 @@ impl StopMemory {
 
 pub const TASK_NOUNS: [(&str, &str); 3] = [go::TASK_NOUN, self::tokio::TASK_NOUN, node::TASK_NOUN];
 
+pub const PYTHON_EXCEPTION_FILTERS: [ExceptionFilter; 2] = [
+    ExceptionFilter {
+        id: "python-raised",
+        language: "Python",
+        kind: microscope_core::LanguageExceptionKind::Raised,
+        label: "Every Python exception",
+        description: "Stop wherever a Python exception is raised, whether or not the program \
+                      then catches it",
+        default: false,
+    },
+    ExceptionFilter {
+        id: "python-uncaught",
+        language: "Python",
+        kind: microscope_core::LanguageExceptionKind::Unhandled,
+        label: "Uncaught Python exceptions",
+        description: "Stop where a Python exception nothing catches ends the thread or program",
+        default: false,
+    },
+];
+
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 8] = [
     go::EXCEPTION_FILTERS[0],
     go::EXCEPTION_FILTERS[1],
     go::EXCEPTION_FILTERS[2],
     rust::EXCEPTION_FILTERS[0],
-    python::EXCEPTION_FILTERS[0],
-    python::EXCEPTION_FILTERS[1],
+    PYTHON_EXCEPTION_FILTERS[0],
+    PYTHON_EXCEPTION_FILTERS[1],
     node::EXCEPTION_FILTERS[0],
     node::EXCEPTION_FILTERS[1],
 ];
@@ -516,7 +524,6 @@ pub fn detect(
         .into_iter()
         .chain(rust::detect(image).map(Ok))
         .chain(self::tokio::detect(image))
-        .chain(python::detect(image))
         .chain(node::detect(image))
         .collect()
 }
@@ -524,10 +531,6 @@ pub fn detect(
 impl RuntimeImage for ModuleImage {
     fn producers(&self) -> Vec<&str> {
         Self::producers(self).collect()
-    }
-
-    fn python(&self) -> Option<microscope_debuginfo::image::python::PythonRuntime> {
-        self.python_runtime()
     }
 
     fn v8(&self) -> Option<microscope_debuginfo::image::v8::V8Runtime> {

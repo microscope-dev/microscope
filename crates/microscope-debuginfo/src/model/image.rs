@@ -58,8 +58,6 @@ pub struct ModuleMetadata {
 
     pub thread_local_storage: bool,
 
-    pub python: Option<crate::image::python::PythonRuntime>,
-
     pub v8: Option<crate::image::v8::V8Runtime>,
 
     pub declarations: crate::image::declarations::Declarations,
@@ -341,7 +339,6 @@ fn seal_image(
                 crate::image::unwind::add_to(&mut builder, &mut strings, unwind)?;
             }
 
-            crate::image::python::add_to(&mut builder, &mut strings, metadata.python.as_ref())?;
             crate::image::v8::add_to(&mut builder, &mut strings, metadata.v8.as_ref())?;
             crate::image::extensions::add_to(&mut builder, &metadata.extensions);
             Ok::<_, SealError>(())
@@ -1012,11 +1009,6 @@ impl ModuleImage {
 
     fn declarations(&self) -> crate::image::declarations::DeclarationView<'_> {
         crate::image::declarations::DeclarationView::new(&self.tables)
-    }
-
-    #[must_use]
-    pub fn python_runtime(&self) -> Option<crate::image::python::PythonRuntime> {
-        crate::image::python::runtime(&self.tables)
     }
 
     #[must_use]

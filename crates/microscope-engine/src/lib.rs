@@ -105,6 +105,7 @@ pub use stop_view::{StopContext, StopView, StoppedSelection};
 )]
 pub(crate) mod inspect;
 pub(crate) mod process_atlas;
+pub mod runtime_extensions;
 pub(crate) use microscope_data::capture;
 
 mod group;
@@ -126,9 +127,8 @@ pub mod unsafe_parts {
 
 #[doc(hidden)]
 pub mod python_agent {
-    pub use crate::runtime_model::{
-        is_python_agent_filename as is_agent_filename, python_agent_bootstrap as bootstrap,
-        python_agent_script as script,
+    pub use microscope_lang_python::{
+        agent_bootstrap as bootstrap, agent_script as script, is_agent_filename,
     };
 }
 
@@ -334,7 +334,9 @@ pub struct Program {
 impl Program {
     pub fn load(executable: impl AsRef<Path>, debug_files: &DebugFileOptions) -> Result<Self> {
         let mut executable = backend::executable_source(executable.as_ref())?;
-        executable.debug_files = debug_info::DebugFileSearch::new(debug_files);
+        executable.debug_files = runtime_extensions::with_default_extensions(
+            debug_info::DebugFileSearch::new(debug_files),
+        );
         Self::from_executable_source(executable)
     }
 
@@ -344,7 +346,9 @@ impl Program {
         debug_files: &DebugFileOptions,
     ) -> Result<Self> {
         let executable = executable.map(Path::to_owned);
-        let debug_files = debug_info::DebugFileSearch::new(debug_files);
+        let debug_files = runtime_extensions::with_default_extensions(
+            debug_info::DebugFileSearch::new(debug_files),
+        );
         tokio::task::spawn_blocking(move || {
             let mut source = match executable {
                 Some(executable) => backend::executable_source(&executable)?,

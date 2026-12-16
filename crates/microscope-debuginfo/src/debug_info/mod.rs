@@ -10,13 +10,6 @@ compile_error!("microscope currently supports debug information only on Linux");
 #[cfg(target_os = "linux")]
 mod compressed;
 pub mod coroutines;
-#[cfg(target_os = "linux")]
-mod cpython;
-
-#[must_use]
-pub fn generated_python_layout(name: &str) -> Option<crate::image::python::PythonLayout> {
-    cpython::generated(name)
-}
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod dispatch;
@@ -616,23 +609,6 @@ pub fn load_profile_module_file(
     search: &DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
     dwarf::load_profile_file(path, file, len, digest, id, search)
-}
-
-pub type PythonEarlyRuntime = (
-    crate::image::python::PythonRuntime,
-    Option<microscope_core::ImageAddress>,
-);
-
-#[must_use]
-pub fn python_runtime(path: &Path) -> Option<crate::image::python::PythonRuntime> {
-    let file = elf_file::SymbolReader::new(std::fs::File::open(path).ok()?);
-    cpython::runtime(&object::File::parse(&file).ok()?)
-}
-
-#[must_use]
-pub fn python_early_runtime(path: &Path) -> Option<PythonEarlyRuntime> {
-    let file = elf_file::SymbolReader::new(std::fs::File::open(path).ok()?);
-    cpython::early_runtime(&object::File::parse(&file).ok()?)
 }
 
 pub type V8EarlyRuntime = (

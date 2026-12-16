@@ -333,7 +333,7 @@ pub fn bind_runtimes<P: InspectionOps>(
     view.runtime_models
         .borrow_mut()
         .entry(image.id())
-        .or_insert_with(|| runtime_model::detect(&(Arc::clone(image) as _)))
+        .or_insert_with(|| crate::runtime_extensions::detect_runtimes(&(Arc::clone(image) as _)))
         .clone()
 }
 

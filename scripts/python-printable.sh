@@ -11,7 +11,7 @@ if [[ -z "${MICROSCOPE_CPYTHON:-}" ]]; then
 fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-output="${1:-$root/src/runtime_model/python/printable.gen.rs}"
+output="${1:-$root/crates/microscope-lang-python/src/runtime/printable.gen.rs}"
 
 shopt -s nullglob
 mapfile -t dirs < <(printf '%s\n' "$MICROSCOPE_CPYTHON"/*/ | LC_ALL=C sort)

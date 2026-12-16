@@ -112,7 +112,10 @@ pub fn unkept_notes<'a>(
 
 #[must_use]
 pub fn interprets_python(image: &ModuleImage) -> bool {
-    image.python_runtime().is_some()
+    image
+        .sections()
+        .iter()
+        .any(|section| section.name.as_ref() == ".PyRuntime" && !section.range.is_empty())
         || ["Py_BytesMain", "Py_Main"]
             .into_iter()
             .any(|entry| image.imports_function(entry))

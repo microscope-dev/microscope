@@ -6,7 +6,7 @@
 use std::sync::OnceLock;
 
 use super::format::{self, TableKind};
-use super::{lines, python, v8};
+use super::{lines, v8};
 
 pub(super) type Field = (&'static str, usize, usize);
 
@@ -759,25 +759,6 @@ pub(super) const SCHEMA: &[TableSchema] = &[
         ],
     },
     intervals(TableKind::StubFrames),
-    TableSchema {
-        kind: TableKind::PythonRuntime,
-        record: "PythonRuntimeRecord",
-        size: PYTHON_OFFSETS + 4 * python::Field::COUNT + python::Constant::COUNT,
-        fields: &[
-            ("version", 0, 4),
-            ("flags", 4, 2),
-            ("reserved", 6, 2),
-            ("runtime_start", 8, 8),
-            ("runtime_end", 16, 8),
-            ("problem", 24, 4),
-            ("offsets", PYTHON_OFFSETS, 4 * python::Field::COUNT),
-            (
-                "constants",
-                PYTHON_OFFSETS + 4 * python::Field::COUNT,
-                python::Constant::COUNT,
-            ),
-        ],
-    },
     intervals(TableKind::RestoredFrames),
     intervals(TableKind::ProvedFrames),
     TableSchema {
@@ -824,8 +805,6 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     },
     bytes(TableKind::ExtensionBytes),
 ];
-
-const PYTHON_OFFSETS: usize = 28;
 
 const V8_ENTRY_STACK: usize = 268 + 8 * v8::NodeTasks::WORDS;
 

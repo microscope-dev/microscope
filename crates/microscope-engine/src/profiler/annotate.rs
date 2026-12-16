@@ -5,7 +5,6 @@ use object::{Object as _, ObjectSection as _, ObjectSymbol as _, SymbolKind};
 
 use super::{Granularity, KeyKind, Profile, Query};
 use crate::capture::records::{FrameKind, NONE};
-use crate::debug_info::DebugFileSearch;
 use crate::disassembly::{
     AssemblySyntax, InstructionReferenceKind, InstructionToken, RawDecode, decoder_for,
 };
@@ -722,7 +721,7 @@ fn place_lines_file(
         digest,
         &pcs,
         None,
-        &DebugFileSearch::default(),
+        &crate::runtime_extensions::default_debug_file_search(),
     )
     .map_err(|error| format!("{path}'s debug information cannot be read: {error}"))?;
 
@@ -788,7 +787,7 @@ mod tests {
             "/../../build/test-programs/profile-stacks-gcc-o0"
         );
         let bytes = std::fs::read(path).expect("the fixture");
-        let search = DebugFileSearch::default();
+        let search = crate::runtime_extensions::default_debug_file_search();
         let full = crate::debug_info::load_module_bytes(
             Path::new(path),
             &bytes,

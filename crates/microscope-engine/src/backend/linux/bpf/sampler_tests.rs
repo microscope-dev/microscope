@@ -397,7 +397,8 @@ fn records_decode_with_their_frames_and_reject_what_disagrees() {
 #[test]
 fn each_versions_layout_gives_the_walker_its_fields() {
     let of = |name: &str| {
-        let layout = crate::debug_info::generated_python_layout(name).expect("a generated layout");
+        let layout =
+            microscope_lang_python::generated_python_layout(name).expect("a generated layout");
         super::layout(&layout).expect("every field the walker needs")
     };
 

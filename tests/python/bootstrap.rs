@@ -15,7 +15,7 @@ fn launch_sitecustomize_does_not_fail_when_interpreter_has_no_own_sitecustomize(
     std::fs::create_dir_all(&dir).expect("create temp dir");
     std::fs::write(
         dir.join("sitecustomize.py"),
-        include_str!("../../crates/microscope-runtimes/src/runtime_model/python/launch.py"),
+        include_str!("../../crates/microscope-lang-python/src/runtime/launch.py"),
     )
     .expect("write sitecustomize");
 

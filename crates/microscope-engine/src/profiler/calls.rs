@@ -52,7 +52,7 @@ const UNRANDOMIZED_PIE_BASE: u64 = 0x5555_5555_4aaa;
 
 fn inlined_everywhere(program: &Path, data: &[u8], symbol: &str) -> Option<RecordError> {
     const SHOWN: usize = 8;
-    let search = crate::debug_info::DebugFileSearch::default();
+    let search = crate::runtime_extensions::default_debug_file_search();
     let info = crate::debug_info::load_program(program, data, &search).ok()?;
     let image = &info.image;
     let mut copies = 0;

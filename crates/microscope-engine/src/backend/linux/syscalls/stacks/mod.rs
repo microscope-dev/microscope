@@ -221,7 +221,9 @@ impl Stacks {
     #[must_use]
     pub fn new(options: &DebugFileOptions) -> Self {
         Self {
-            search: DebugFileSearch::new(options),
+            search: crate::runtime_extensions::with_default_extensions(DebugFileSearch::new(
+                options,
+            )),
             images: HashMap::default(),
             processes: BTreeMap::new(),
             retired: HashMap::default(),
@@ -472,11 +474,13 @@ impl Stacks {
                 .or_insert_with(|| {
                     let info = mapped.image.info.as_ref()?;
                     let image: Arc<dyn RuntimeImage + Send + Sync> = Arc::clone(&info.image) as _;
-                    if image.python().is_none() && image.v8().is_none() {
+                    if microscope_lang_python::runtime_from_runtime_image(image.as_ref()).is_none()
+                        && image.v8().is_none()
+                    {
                         return None;
                     }
                     let stop = LiveStop::memory(process.get(), mapped.loaded.load_bias);
-                    runtime_model::detect(&image)
+                    crate::runtime_extensions::detect_runtimes(&image)
                         .into_iter()
                         .flatten()
                         .find(|model| {
@@ -695,7 +699,8 @@ impl Stacks {
         self.interpreter(process)?;
         let (python, bias) = self.processes.get(&process)?.iter().find_map(|mapped| {
             self.runtimes.get(&(process, mapped.loaded.id))?.as_ref()?;
-            let python = mapped.image.info.as_ref()?.image.python_runtime()?;
+            let python =
+                microscope_lang_python::runtime_from_image(&mapped.image.info.as_ref()?.image)?;
             Some((python, mapped.loaded.load_bias))
         })?;
 
