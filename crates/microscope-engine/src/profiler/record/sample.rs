@@ -1,0 +1,624 @@
+use std::sync::Arc;
+
+use super::super::interpreted::{self, Sampled};
+use super::super::tasks::InterpretedWait;
+use super::modules::ModuleIndex;
+use crate::backend::perf::decode;
+use crate::capture::builder::LineInput;
+use crate::capture::records::{AccountKind, FrameKind, NONE, Truncation, role_number};
+
+use crate::CodeRole;
+use crate::capture::CaptureBuilder;
+use crate::model::Pid;
+use crate::unwind::sample::{FrameRules, SampledFrame, SampledState, StackEnd, unwind_sample_into};
+
+use super::state::{Mapped, PreUnwound, Share, classify_stack_end};
+use super::{NamedFrame, Processor, code_at, find_interpreter, image_of};
+
+fn same_symbol_in_modules(modules: &ModuleIndex, a: u64, b: u64) -> bool {
+    use crate::unwind::Modules as _;
+
+    let (Some((mod_a, img_a)), Some((mod_b, img_b))) = (
+        modules.module_at(crate::VirtualAddress::new(a)),
+        modules.module_at(crate::VirtualAddress::new(b)),
+    ) else {
+        return false;
+    };
+    if mod_a != mod_b {
+        return false;
+    }
+    let um = modules.module(mod_a);
+    let sym_a = um.image.symbolize(img_a).map(|s| s.symbol);
+    let sym_b = um.image.symbolize(img_b).map(|s| s.symbol);
+    sym_a.is_some() && sym_a == sym_b
+}
+
+pub(super) fn unwind_with_modules(
+    modules: &Arc<ModuleIndex>,
+    rules: &mut FrameRules,
+    registers: &mut [(crate::unwind::DwarfRegister, u64)],
+    chain: &[u64],
+    sample: &decode::Sample<'_>,
+    (limit, stack_bytes): (usize, u64),
+    frames: &mut Vec<SampledFrame>,
+) -> StackEnd {
+    use crate::unwind::{Modules as _, PROGRAM_COUNTER};
+
+    // For precise samples (PEBS / AMD IBS), the kernel writes the precise IP
+    // into `REGS_USER` while `RSP`/`RBP`/stack copy and `PERF_SAMPLE_CALLCHAIN`
+    // reflect the interrupt state. When they differ, unwind CFI from the
+    // consistent interrupt IP (`chain[0]`) and attribute the leaf to the
+    // precise IP so prologue/epilogue/ret skew cannot corrupt caller stacks.
+    let pc_entry = sample
+        .exact_ip
+        .then(|| {
+            let pc_idx = registers
+                .iter()
+                .position(|&(reg, _)| reg == PROGRAM_COUNTER)?;
+            let precise_ip = registers.get(pc_idx)?.1;
+            let intr_ip = *chain.first()?;
+            (precise_ip != intr_ip).then_some((pc_idx, precise_ip, intr_ip))
+        })
+        .flatten();
+
+    if let Some((pc_idx, _, intr_ip)) = pc_entry
+        && let Some(slot) = registers.get_mut(pc_idx)
+    {
+        slot.1 = intr_ip;
+    }
+
+    let state = SampledState {
+        registers,
+        stack: sample.stack,
+        chain,
+    };
+    let end = unwind_sample_into(&**modules, rules, state, limit, frames);
+
+    if let Some((pc_idx, precise_ip, intr_ip)) = pc_entry {
+        if let Some(slot) = registers.get_mut(pc_idx) {
+            slot.1 = precise_ip;
+        }
+        let precise_va = crate::VirtualAddress::new(precise_ip);
+        if same_symbol_in_modules(modules, precise_ip, intr_ip) {
+            if let Some(leaf) = frames.first_mut() {
+                leaf.address = precise_va;
+            }
+        } else if limit > 0 {
+            let (module, role) = match modules.module_at(precise_va) {
+                Some((index, image_address)) => {
+                    let role = modules.module(index).image.code_role(image_address);
+                    (Some(index), role)
+                }
+                None => (None, crate::CodeRole::Ordinary),
+            };
+            frames.insert(
+                0,
+                SampledFrame {
+                    address: precise_va,
+                    module,
+                    role,
+                    frame_pointer: None,
+                    cfa: None,
+                },
+            );
+            frames.truncate(limit);
+        }
+    }
+
+    classify_stack_end(end, sample, stack_bytes)
+}
+
+impl Processor {
+    pub(super) fn unwind(
+        &mut self,
+        sample: &decode::Sample<'_>,
+        frames: &mut Vec<SampledFrame>,
+    ) -> (StackEnd, Arc<ModuleIndex>) {
+        let modules = self
+            .modules
+            .processes
+            .entry(sample.pid)
+            .or_default()
+            .mapped
+            .index(&self.modules.images);
+        let end = unwind_with_modules(
+            &modules,
+            &mut self.unwind.rules,
+            &mut self.unwind.registers,
+            &self.unwind.chain,
+            sample,
+            (self.unwind.limit, self.unwind.stack_bytes),
+            frames,
+        );
+        (end, modules)
+    }
+
+    pub(super) fn kernel_leaf(&mut self, sample: &decode::Sample<'_>) -> Option<u32> {
+        sample.kernel.then(|| {
+            let call = self
+                .probes
+                .paired
+                .as_ref()
+                .and_then(|(_, bytes)| crate::backend::bpf::sampler::kernel_syscall(bytes));
+            let function = self.unwind.kernel_leaves.entry(call).or_insert_with(|| {
+                call.map_or_else(
+                    || "[kernel: unknown]".to_owned(),
+                    |call| format!("[kernel: {}]", call.display_name()),
+                )
+            });
+            let function = function.as_str();
+            let name = self.sink.builder.string(function);
+            let leaf = self
+                .sink
+                .builder
+                .frame(FrameKind::Kernel, NONE, u64::from(name), 0);
+            if !self.sink.builder.symbolized(leaf) {
+                self.sink.builder.symbolize(
+                    leaf,
+                    NONE,
+                    &[LineInput {
+                        function,
+                        file: None,
+                        line: 0,
+                        column: 0,
+                        declared: None,
+                        role: 0,
+                    }],
+                );
+            }
+            leaf
+        })
+    }
+
+    pub(super) fn sample(&mut self, sample: &decode::Sample<'_>) {
+        self.sample_inner(sample, None);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(super) fn sample_inner(
+        &mut self,
+        sample: &decode::Sample<'_>,
+        preunwound: Option<PreUnwound>,
+    ) {
+        self.stats.samples_recorded = self.stats.samples_recorded.saturating_add(1);
+        if sample.exact_ip {
+            self.stats.exact_ip_samples = self.stats.exact_ip_samples.saturating_add(1);
+        }
+        let kernel = self.kernel_leaf(sample);
+        let time = sample.time.cast_signed();
+        let thread = self.thread(sample.pid, sample.tid, time);
+        let state = self.modules.processes.entry(sample.pid).or_default();
+        if !std::mem::replace(&mut state.command_read, true) {
+            self.read_command(sample.pid, time);
+        }
+        self.unwind.registers.clear();
+        self.unwind.registers.extend(
+            decode::DWARF_REGISTERS
+                .iter()
+                .copied()
+                .zip(sample.registers.iter()),
+        );
+
+        if let Some((address, branch)) = self.sink.repeats {
+            let register = |number| {
+                self.unwind
+                    .registers
+                    .iter()
+                    .find_map(|(register, value)| (*register == number).then_some(*value))
+            };
+
+            let at = register(crate::unwind::PROGRAM_COUNTER) == Some(address);
+            if at && register(decode::DWARF_FLAGS).is_some_and(|flags| branch.taken(flags)) {
+                self.sink.builder.count(AccountKind::Repeats as u32, 1);
+                return;
+            }
+        }
+
+        self.unwind.chain.clear();
+        self.unwind.chain.extend(sample.user_chain());
+        self.sink
+            .builder
+            .count(AccountKind::StackBytes as u32, sample.stack.len() as u64);
+
+        let mut scratch = std::mem::take(&mut self.unwind.scratch);
+        let (mut end, mut modules) = match preunwound {
+            Some(pre) => {
+                let current = self
+                    .modules
+                    .processes
+                    .entry(sample.pid)
+                    .or_default()
+                    .mapped
+                    .index(&self.modules.images);
+                if Arc::ptr_eq(&current, &pre.modules) {
+                    scratch.frames = pre.frames;
+                    (pre.end, pre.modules)
+                } else {
+                    self.unwind(sample, &mut scratch.frames)
+                }
+            }
+            None => self.unwind(sample, &mut scratch.frames),
+        };
+        if self.refresh_perf_map(sample, &scratch.frames, &mut scratch.addresses) {
+            (end, modules) = self.unwind(sample, &mut scratch.frames);
+        }
+        if let Some((_, bytes)) = &self.probes.paired {
+            end = crate::backend::bpf::sampler::stitch_go_stack(
+                modules.as_ref(),
+                &mut scratch.frames,
+                end,
+                bytes,
+                self.unwind.limit,
+            );
+        }
+        let (frames, owners) = (&scratch.frames, modules.owners());
+
+        if let Some(leaf) = frames.first() {
+            self.note_task(sample.pid, thread, time, leaf, owners);
+        }
+
+        self.native_frames(frames, owners, (&mut scratch.named, &mut scratch.keys));
+        let (interpreted, running) = self.sampled_interpreted(sample, thread);
+        self.activations(sample.pid, &scratch.named, &mut scratch.native);
+        let native = &scratch.native;
+
+        if let Some(task) = running
+            && self.tasks.tasks_of == Some(sample.pid)
+        {
+            self.tasks.unclaimed.push((thread, time, task));
+        }
+
+        let missing = matches!(
+            interpreted,
+            Sampled::Unknown
+                | Sampled::Placed {
+                    unreadable: true,
+                    ..
+                }
+        );
+        let runs_v8 = missing
+            && self.probes.interpreted.as_ref().is_some_and(|found| {
+                let (processes, images) = (&self.modules.processes, &self.modules.images);
+                let code = |address| code_at(processes, images, sample.pid, address);
+                frames
+                    .iter()
+                    .any(|frame| found.runs_v8(sample.pid, &code, frame.address))
+            });
+        let cut = interpreted::v8_cut(&interpreted, runs_v8);
+        let marker = if let Sampled::Placed { frames: placed, .. } = interpreted {
+            self.splice_placed(native, (frames, &scratch.keys), &placed);
+            cut
+        } else {
+            self.splice_interpreted(native, interpreted).or(cut)
+        };
+
+        let truncation = match end {
+            StackEnd::Truncated(reason, module) => Some((
+                reason,
+                module
+                    .and_then(|module| owners.get(module))
+                    .map_or(NONE, |owner| {
+                        image_of(&self.modules.images, owner.image).module
+                    }),
+            )),
+            StackEnd::Complete => marker.map(|marker| (marker, NONE)),
+        };
+        self.unwind.scratch = scratch;
+
+        if let Some((reason, module)) = truncation {
+            let frame = self.sink.builder.truncation(reason, module);
+            self.unwind.frames.push(frame);
+            self.sink
+                .builder
+                .count(AccountKind::Truncated as u32 + reason as u32, 1);
+        }
+
+        if let Some(leaf) = kernel {
+            self.unwind.frames.insert(0, leaf);
+        }
+
+        let stack = self.sink.builder.stack(&self.unwind.frames);
+        let event = self
+            .sink
+            .event_by_id
+            .get(&sample.identifier)
+            .copied()
+            .unwrap_or(0);
+        self.sink
+            .builder
+            .sample_with_event(thread, time, sample.period, stack, NONE, event);
+        if let (Some(stall_event), Some(stalls)) =
+            (self.sink.ibs_stalls_event, sample.ibs_stall_cycles)
+            && stalls > 0
+        {
+            self.sink
+                .builder
+                .sample_with_event(thread, time, stalls, stack, NONE, stall_event);
+        }
+    }
+
+    pub fn shared(&mut self, from: u64, until: u64, raised: u64, kept: u64) {
+        debug_assert!(kept <= raised, "kept {kept} of {raised} samples");
+        debug_assert!(until >= from, "a period from {from} to {until}");
+        let builder = self.builder();
+        builder.count(AccountKind::RaisedSamples as u32, raised);
+        builder.count(AccountKind::KeptSamples as u32, kept);
+        if raised == 0 {
+            return;
+        }
+
+        let mut share = Share {
+            from,
+            until,
+            raised,
+            kept,
+        };
+        if let Some(unkept) = self.sink.unkept.take() {
+            share.from = unkept.from;
+            share.raised += unkept.raised;
+        }
+
+        match self.sink.shares.last_mut() {
+            Some(last) if kept == 0 && last.until == share.from => {
+                last.until = share.until;
+                last.raised += share.raised;
+            }
+            _ if kept == 0 => self.sink.unkept = Some(share),
+            last => {
+                debug_assert!(
+                    last.is_none_or(|last| last.until <= share.from),
+                    "periods overlap at {from}"
+                );
+                self.sink.shares.push(share);
+            }
+        }
+    }
+
+    pub(super) fn scale(&self, builder: &mut CaptureBuilder) {
+        let shares = &self.sink.shares;
+        builder.scale_samples(|time| {
+            let time = time.cast_unsigned();
+            let index = shares.partition_point(|share| share.until <= time);
+            shares
+                .get(index)
+                .filter(|share| share.from <= time)
+                .map(|share| (share.raised, share.kept))
+        });
+
+        let counted = builder.account(AccountKind::Counted as u32);
+        if let Some(sampled) = builder.fit_samples(counted) {
+            builder.count(AccountKind::SampledCpu as u32, sampled);
+        }
+    }
+
+    pub(super) fn sampled_interpreted(
+        &mut self,
+        sample: &decode::Sample<'_>,
+        thread: u32,
+    ) -> (Sampled, Option<u64>) {
+        let paired = self.probes.paired.take();
+        let Some(interpreted) = &mut self.probes.interpreted else {
+            return (Sampled::None, None);
+        };
+
+        if let Some(process) = self.modules.processes.get(&sample.pid) {
+            find_interpreter(interpreted, sample.pid, process, &self.modules.images);
+        }
+
+        let stack = paired
+            .as_ref()
+            .filter(|(_, bytes)| !crate::backend::bpf::sampler::is_v8(bytes))
+            .and_then(|(_, bytes)| crate::backend::bpf::sampler::decode(bytes).ok());
+        let time = sample.time.cast_signed();
+        if let Some(stack) = &stack {
+            interpreted.label(
+                &mut self.sink.builder,
+                thread,
+                (time, sample.period),
+                stack.gil,
+            );
+        }
+        let javascript = paired
+            .as_ref()
+            .filter(|(_, bytes)| crate::backend::bpf::sampler::is_v8(bytes))
+            .and_then(|(_, bytes)| crate::backend::bpf::sampler::decode_v8(bytes).ok());
+        if let Some(javascript) = javascript {
+            interpreted.isolate(
+                &mut self.sink.builder,
+                (sample.pid, sample.tid, thread),
+                (time, sample.period),
+                javascript.isolate,
+            );
+        }
+
+        let (processes, images) = (&self.modules.processes, &self.modules.images);
+        let code = |address| code_at(processes, images, sample.pid, address);
+        let sampled = interpreted.paired(
+            sample.pid,
+            paired.as_ref().map(|(key, bytes)| (*key, bytes.as_slice())),
+            &code,
+        );
+        let running = stack.and_then(|stack| stack.running_task);
+        self.probes.paired = paired;
+        self.recycle_paired();
+        (sampled, running)
+    }
+
+    pub(super) fn recycle_paired(&mut self) {
+        if let Some((_, bytes)) = self.probes.paired.take() {
+            self.probes.paired_bytes = bytes;
+        }
+    }
+
+    pub(super) fn activations(
+        &self,
+        pid: Pid,
+        named: &[NamedFrame],
+        native: &mut Vec<(u32, bool)>,
+    ) {
+        native.clear();
+        let inners = std::iter::once(None).chain(named.iter().map(|(_, name)| name.as_deref()));
+        native.extend(named.iter().zip(inners).map(|((frame, name), inner)| {
+            let activation = name.as_deref().is_some_and(|name| {
+                self.probes
+                    .interpreted
+                    .as_ref()
+                    .is_some_and(|found| found.activation(pid, name, inner))
+            });
+            (*frame, activation)
+        }));
+    }
+
+    pub(super) fn native_frames(
+        &mut self,
+        frames: &[SampledFrame],
+        owners: &[Mapped],
+        (native, keys): (&mut Vec<NamedFrame>, &mut Vec<(u32, u64)>),
+    ) {
+        native.clear();
+        keys.clear();
+        for frame in frames {
+            let owner = frame
+                .module
+                .and_then(|module| owners.get(module).copied())
+                .filter(|owner| self.names(owner, frame.address.get()));
+            let key = owner.map_or_else(
+                || (NONE, frame.address.get()),
+                |owner| {
+                    (
+                        image_of(&self.modules.images, owner.image).module,
+                        owner.loaded.load_bias.wrapping_unload(frame.address).get(),
+                    )
+                },
+            );
+            let generated = frame
+                .module
+                .and_then(|module| owners.get(module))
+                .is_some_and(|owner| image_of(&self.modules.images, owner.image).generated);
+            let role = if generated {
+                role_number(CodeRole::Interpreter)
+            } else if owner.is_some() {
+                role_number(frame.role)
+            } else {
+                0
+            };
+            let id = self
+                .sink
+                .builder
+                .frame(FrameKind::Native, key.0, key.1, role);
+            keys.push(key);
+
+            let name = owner
+                .filter(|_| frame.role == CodeRole::Interpreter)
+                .and_then(|owner| {
+                    let info = image_of(&self.modules.images, owner.image).info.as_ref()?;
+                    let address = owner.loaded.load_bias.wrapping_unload(frame.address);
+                    Some(info.image.symbolize(address)?.name)
+                });
+            native.push((id, name));
+        }
+    }
+
+    pub(super) fn splice_interpreted(
+        &mut self,
+        native: &[(u32, bool)],
+        interpreted: Sampled,
+    ) -> Option<Truncation> {
+        self.unwind.frames.clear();
+        let natives = native.iter().map(|&(frame, _)| frame);
+        let (frames, ended) = match interpreted {
+            Sampled::None | Sampled::Placed { .. } => {
+                self.unwind.frames.extend(natives);
+                return None;
+            }
+            Sampled::Unknown => {
+                self.unwind.frames.extend(natives);
+                return interpreted::unknown_cuts(native).then_some(Truncation::InterpretedUnknown);
+            }
+            Sampled::Frames { frames, ended } => (frames, ended),
+        };
+
+        let mut segments = vec![Vec::new()];
+
+        for frame in &frames {
+            let wait = InterpretedWait::of_frame(frame);
+            let id = self.sink.builder.interpreted(&wait.place());
+            if let Some(segment) = segments.last_mut() {
+                segment.push(id);
+            }
+
+            if frame.outermost {
+                segments.push(Vec::new());
+            }
+        }
+
+        if segments.last().is_some_and(Vec::is_empty) {
+            segments.pop();
+        }
+
+        if let Some(spliced) = interpreted::splice(native, &segments) {
+            self.unwind.frames = spliced;
+            return ended.then_some(Truncation::InterpretedEnded);
+        }
+
+        self.unwind.frames.extend(natives);
+        self.unwind.frames.extend(segments.into_iter().flatten());
+        Some(Truncation::InterpretedUnplaced)
+    }
+
+    pub(super) fn splice_placed(
+        &mut self,
+        native: &[(u32, bool)],
+        (frames, keys): (&[crate::unwind::sample::SampledFrame], &[(u32, u64)]),
+        placed: &[interpreted::PlacedFrame],
+    ) {
+        self.unwind.frames.clear();
+        let natives: Vec<_> = frames
+            .iter()
+            .map(|frame| (frame.address, frame.frame_pointer))
+            .collect();
+        let walked: Vec<_> = placed
+            .iter()
+            .map(|frame| (frame.frame_pointer, frame.address))
+            .collect();
+        let positions = interpreted::positions(&natives, &walked);
+        let mut before: Vec<Vec<u32>> = vec![Vec::new(); native.len() + 1];
+        for (frame, index) in placed.iter().zip(positions) {
+            for function in &frame.functions {
+                let wait = InterpretedWait::of(Some(function));
+                let id = self.sink.builder.interpreted(&wait.place());
+                if let Some(slot) = before.get_mut(index) {
+                    slot.push(id);
+                }
+            }
+        }
+        let interpreter = role_number(CodeRole::Interpreter);
+        for (index, &(id, _)) in native.iter().enumerate() {
+            let functions = before.get(index).map_or(&[][..], Vec::as_slice);
+            let own = self
+                .sink
+                .builder
+                .frames()
+                .get(id as usize)
+                .map(|frame| frame.role);
+            if !functions.is_empty() && own != Some(interpreter) {
+                self.unwind.frames.push(id);
+                self.unwind.frames.extend_from_slice(functions);
+                continue;
+            }
+            self.unwind.frames.extend_from_slice(functions);
+            let id = match (functions.is_empty(), keys.get(index)) {
+                (false, Some(&(module, address))) => {
+                    self.sink
+                        .builder
+                        .frame(FrameKind::Native, module, address, interpreter)
+                }
+                _ => id,
+            };
+            self.unwind.frames.push(id);
+        }
+        if let Some(outer) = before.last() {
+            self.unwind.frames.extend_from_slice(outer);
+        }
+    }
+}
