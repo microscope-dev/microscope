@@ -741,7 +741,12 @@ fn expression_text() -> impl Strategy<Value = String> {
 
 #[test]
 fn printed_casts_and_nested_assignments_read_back_the_same() {
-    for text in ["(n) - ((a) as int) as int", "sizeof(a ? (a = a) : a)"] {
+    for text in [
+        "(n) - ((a) as int) as int",
+        "sizeof(a ? (a = a) : a)",
+        "sizeof((len(a)).f)",
+        "sizeof((cap(a)).f)",
+    ] {
         parse(text);
         check_invariants(text).unwrap_or_else(|error| panic!("{text}: {error}"));
     }

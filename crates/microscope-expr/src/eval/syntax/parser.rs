@@ -813,7 +813,10 @@ impl<'tokens> Parser<'tokens> {
     /// Zig names a generic instance by its call, as in `Pair(u32,[]const u8)`,
     /// so a type path takes such a call before a `.` as the segment's name.
     fn instance(&mut self, segment: &mut Segment) {
-        if self.peek_punct() != Some(Punct::OpenParen) || Builtin::parse(&segment.name).is_some() {
+        if self.peek_punct() != Some(Punct::OpenParen)
+            || Builtin::parse(&segment.name).is_some()
+            || matches!(segment.name.as_str(), "len" | "cap")
+        {
             return;
         }
 
