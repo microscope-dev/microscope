@@ -9,7 +9,7 @@ use super::{
 };
 use std::fmt::Write as _;
 
-use crate::VirtualAddress;
+use microscope_core::VirtualAddress;
 
 pub const DEPTH: usize = 2;
 const BREAK_LENGTH: usize = 80;

@@ -1,6 +1,6 @@
 use super::fake::FakeSource;
 use super::*;
-use crate::{ByteOrder, PointerWidth};
+use microscope_core::{ByteOrder, PointerWidth};
 
 const BASE: u64 = 0x1000;
 

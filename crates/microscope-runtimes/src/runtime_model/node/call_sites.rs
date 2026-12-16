@@ -19,8 +19,8 @@ use super::positions::{self, Encoding};
 use super::properties;
 use super::values::Builder;
 use super::variables;
-use crate::image::v8::{Constant, Field};
 use crate::runtime_model::StopMemory;
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const MAX_PROTOTYPES: usize = 64;
 

@@ -15,9 +15,9 @@ use std::sync::atomic::Ordering;
 use foldhash::HashMap;
 
 use super::{ImageCache, Key, TEMPORARY, WRITES, WriteError, report};
-use crate::ImageAddress;
-use crate::capture::records::role_of;
 use crate::profiler::OwnedLine;
+use microscope_core::ImageAddress;
+use microscope_data::capture::records::role_of;
 
 pub(super) const SYMBOLS_SUFFIX: &str = ".symbols";
 

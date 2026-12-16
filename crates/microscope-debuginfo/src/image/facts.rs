@@ -13,7 +13,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::{Builder, Image, NONE, Record, TableKind};
 use crate::model::ThreadLocal;
-use crate::{
+use microscope_core::{
     AddressRange, DebugFile, DebugInformation, EmbeddedSymbolTable, ImageAddress,
     SymbolTableSources,
 };

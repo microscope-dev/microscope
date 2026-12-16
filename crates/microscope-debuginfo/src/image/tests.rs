@@ -44,9 +44,9 @@ use super::variables::{
 };
 
 use super::*;
-use crate::{
+use microscope_core::{
     AddressRange, BreakpointEntry, CodeInstanceId, EntryProvenance, FunctionId, ImageAddress,
-    SymbolId,
+    ModuleImageId, SymbolId, TypeId,
 };
 
 fn reopen(bytes: &[u8]) -> Result<Image, ImageError> {
@@ -1309,15 +1309,10 @@ fn types_read_back_with_their_indexes() {
     let (tables, files) = sample();
     let image = std::sync::Arc::new(reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap());
     let (nodes, classes) = sample_types();
-    let table = TypeTable::new(std::sync::Arc::clone(&image), crate::ModuleImageId::new(0));
+    let table = TypeTable::new(std::sync::Arc::clone(&image), ModuleImageId::new(0));
     assert_eq!(table.nodes().cloned().collect::<Vec<_>>(), nodes);
     let view = TypeView::new(&image);
-    let ids = |found: Vec<crate::TypeId>| {
-        found
-            .into_iter()
-            .map(crate::TypeId::get)
-            .collect::<Vec<_>>()
-    };
+    let ids = |found: Vec<TypeId>| found.into_iter().map(TypeId::get).collect::<Vec<_>>();
 
     assert_eq!(ids(view.named("int *").collect()), [1, 20]);
     assert!(view.named("the type's size is negative").next().is_none());
@@ -1326,24 +1321,21 @@ fn types_read_back_with_their_indexes() {
     assert_eq!(ids(view.with_base("short").collect()), [18]);
     assert_eq!(ids(view.with_enumerator("Red").collect()), [4]);
     assert!(view.with_enumerator("Blue").next().is_none());
-    assert_eq!(view.go_runtime_type(0x100), Some(crate::TypeId::new(4)));
+    assert_eq!(view.go_runtime_type(0x100), Some(TypeId::new(4)));
     assert_eq!(view.go_runtime_type(0x101), None);
 
     for (index, class) in classes.iter().enumerate() {
         assert_eq!(
-            view.class(crate::TypeId::new(u32::try_from(index).unwrap())),
+            view.class(TypeId::new(u32::try_from(index).unwrap())),
             Some(*class)
         );
     }
 
-    let other = TypeTable::new(image, crate::ModuleImageId::new(7));
-    let first = other.node(crate::TypeId::new(2)).unwrap();
-    assert_eq!(first.reference().image, crate::ModuleImageId::new(7));
-    assert!(std::ptr::eq(
-        first,
-        other.node(crate::TypeId::new(2)).unwrap()
-    ));
-    assert!(other.node(crate::TypeId::new(21)).is_none());
+    let other = TypeTable::new(image, ModuleImageId::new(7));
+    let first = other.node(TypeId::new(2)).unwrap();
+    assert_eq!(first.reference().image, ModuleImageId::new(7));
+    assert!(std::ptr::eq(first, other.node(TypeId::new(2)).unwrap()));
+    assert!(other.node(TypeId::new(21)).is_none());
 }
 
 #[test]
@@ -1454,7 +1446,7 @@ fn facts_read_back_with_thread_locals_by_name() {
     let path = std::sync::Arc::new(std::path::PathBuf::from("/elsewhere/a.debug"));
     assert_eq!(
         view.debug_file(Some(path.clone())),
-        Ok(Some(crate::DebugFile::Unusable {
+        Ok(Some(microscope_core::DebugFile::Unusable {
             path,
             reason: "its build id differs".into(),
         }))
@@ -1462,7 +1454,7 @@ fn facts_read_back_with_thread_locals_by_name() {
     assert_eq!(view.debug_file(None), Err(super::facts::Unbound));
     assert_eq!(
         view.debug_information(),
-        crate::DebugInformation::Incomplete {
+        microscope_core::DebugInformation::Incomplete {
             reason: "a unit is in a split DWARF file".into(),
         }
     );
@@ -2276,7 +2268,7 @@ fn type_facts_read_back_by_their_keys() {
     let (tables, files) = sample();
     let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
     let view = TypeFactsView::new(&image);
-    let ty = crate::TypeId::new;
+    let ty = microscope_core::TypeId::new;
     assert_eq!(
         [0, 2, 3, 5].map(|id| view.dictionary_index(ty(id))),
         [None, Some(1), None, Some(0)]
@@ -2352,7 +2344,7 @@ fn validation_rejects_type_facts_that_disagree() {
 #[test]
 fn declarations_read_back_by_name_and_address() {
     use super::declarations::DeclarationView;
-    use crate::IntegerValue::{Signed, Unsigned};
+    use microscope_core::IntegerValue::{Signed, Unsigned};
 
     let (tables, files) = sample();
     let image = reopen(seal(&tables, &files).unwrap().as_bytes()).unwrap();
@@ -2368,7 +2360,7 @@ fn declarations_read_back_by_name_and_address() {
     );
     let vtable = |address| {
         view.vtable(ImageAddress::new(address))
-            .map(crate::TypeId::get)
+            .map(microscope_core::TypeId::get)
     };
 
     assert_eq!(
@@ -2480,7 +2472,9 @@ fn validation_rejects_resumes_that_disagree() {
 fn a_type_table_finds_the_coroutines_the_graph_holds() {
     use std::sync::Arc;
 
-    use crate::{ModuleImageId, RecordKind, TypeId, TypeInfo, TypeKind, TypeNode, TypeReference};
+    use microscope_core::{
+        ModuleImageId, RecordKind, TypeId, TypeInfo, TypeKind, TypeNode, TypeReference,
+    };
 
     let image = ModuleImageId::new(0);
     let reference = |id| TypeReference {
@@ -2645,7 +2639,7 @@ fn a_v8_runtime_reads_back_with_its_layout_or_its_problem() {
         self, Constant, DYNAMIC_SYMBOLS, DispatchTable, EmbeddedBlob, Field, NodeRelease, V8Layout,
         V8Runtime, V8Version,
     };
-    use crate::ImageAddress;
+    use microscope_core::ImageAddress;
 
     let mut layout = V8Layout::default();
     layout.set_field(Field::JSFunctionSharedFunctionInfo, 32);

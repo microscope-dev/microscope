@@ -11,7 +11,7 @@ use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::{Builder, Image, NONE, Record, Span, TableKind};
-use crate::{AddressRange, ImageAddress};
+use microscope_core::{AddressRange, ImageAddress};
 
 #[repr(C)]
 #[derive(

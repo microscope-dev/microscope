@@ -723,7 +723,7 @@ fn hexadecimal(word: &str) -> Option<u64> {
     u64::from_str_radix(word.strip_prefix("0x")?, 16).ok()
 }
 
-const REPLAY_UNITS: u64 = crate::inspection::MAX_INSPECTION_LIMITS.expression_work;
+const REPLAY_UNITS: u64 = microscope_core::inspection::MAX_INSPECTION_LIMITS.expression_work;
 
 enum Halt {
     End,

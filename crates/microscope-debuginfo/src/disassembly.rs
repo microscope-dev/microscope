@@ -8,7 +8,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::unwind::RegisterFile;
-use crate::{
+use microscope_core::{
     AddressDescription, AddressRange, Architecture, ByteOrder, CodeInstanceId, Error,
     MemoryReadUnavailableReason, ModuleId, Result, SourceLocation, StopId, SymbolExtentProvenance,
     SymbolId, TargetDescription, VirtualAddress,
@@ -299,7 +299,7 @@ pub struct DisassembledFunction {
 impl DisassembledFunction {
     #[must_use]
     pub fn demangled_name(&self) -> Option<String> {
-        crate::demangle::demangle(&self.name)
+        microscope_core::demangle::demangle(&self.name)
     }
 }
 

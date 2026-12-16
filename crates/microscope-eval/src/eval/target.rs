@@ -12,7 +12,7 @@ use super::interp::Value;
 use super::number::{Exact, Float};
 use super::syntax::ast::Tag;
 use super::types::TypeSource;
-use crate::{
+use microscope_core::{
     InspectedValue, ScalarValue, TextCompletion, TextSummary, TypeInfo, TypeReference,
     VariableState, VariableUnavailableReason, VariableValue,
 };
@@ -433,7 +433,7 @@ pub enum Stop {
 
     Refused(Refusal),
 
-    Failed(crate::Error),
+    Failed(microscope_core::Error),
 }
 
 impl Stop {

@@ -8,9 +8,9 @@ use std::sync::Arc;
 use super::objects::{Object, Problem, Reader, address_at};
 use super::own::{self, Held};
 use super::tasks::{Environment, Walk};
-use crate::TaskState;
-use crate::image::v8::{Constant, Field};
 use crate::runtime_model::RuntimeTask;
+use microscope_core::TaskState;
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const PROCESS_TIMERS: &str = "processTimers";
 const TIMERS_SCRIPT: &str = "node:internal/timers";

@@ -7,12 +7,12 @@
 use rayon::prelude::*;
 
 use crate::debug_info::VariableRuntime;
-use crate::inspection::InspectionBudget;
 use crate::model::ValueStorage;
+use microscope_core::inspection::InspectionBudget;
 
 #[cfg(target_arch = "x86_64")]
 use crate::debug_info::dispatch::{DispatchImage, first_beyond, flood_all};
-use crate::{
+use microscope_core::{
     CodeInstanceId, CoroutineState, CoroutineStateKind, ImageAddress, RecordMemberLayout, Variable,
     VariableState, VariableUnavailableReason, VariableValueSource, VirtualAddress,
 };
@@ -20,10 +20,10 @@ use crate::{
 use super::DwarfVariableInfo;
 use super::codec::unsigned_value;
 use super::evaluate::FrameBaseCache;
-use crate::TypeId;
 use crate::image::functions::FunctionView;
 use crate::image::variables::TypeResolution;
 use crate::image::variables::{Object, VariableFunction};
+use microscope_core::TypeId;
 use std::collections::BTreeSet;
 
 pub(super) struct Resumption<'a> {
@@ -152,7 +152,7 @@ impl DwarfVariableInfo {
 pub(in crate::debug_info) fn held_ranges(
     code: &(dyn DispatchImage + Sync),
     variables: &crate::image::variables::Variables,
-    instances: &[crate::CodeInstanceInfo],
+    instances: &[microscope_core::CodeInstanceInfo],
     resume_points: &[crate::image::resumes::Decoded],
 ) -> Vec<crate::image::resumes::Held> {
     let Ok(functions) = variables.function_index() else {

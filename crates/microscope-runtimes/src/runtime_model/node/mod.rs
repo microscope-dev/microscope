@@ -47,18 +47,20 @@ use super::{
     RuntimeImage, RuntimeModel, RuntimeSignals, RuntimeStop, StartedTask, StopMemory, StoredValue,
     TaskContext, TaskPage, TaskRef, TaskStarter, ThreadActivity, ThreadHolding, Unbound,
 };
-use crate::ThreadLocal;
-use crate::image::v8::{DispatchTable, EmbeddedBlob, NodeRelease, NodeTasks, V8Layout, V8Version};
-use crate::inspection::InspectionBudget;
 use crate::runtime_model::{
     AssignedBinding, BindingReach, FrameReplacer, InterpretedChild, InterpretedFailure,
     InterpretedFrameRef, InterpretedHandle, InterpretedLocal, InterpretedName, InterpretedOperand,
     InterpretedPlace, InterpretedSlot, InterpretedStep, InterpretedWatch, ObjectTypes,
 };
-use crate::unwind::RegisterFile;
-use crate::{AddressRange, ImageAddress, StackSegment, ThreadId, VirtualAddress};
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{AddressRange, ImageAddress, StackSegment, ThreadId, VirtualAddress};
+use microscope_debuginfo::ThreadLocal;
+use microscope_debuginfo::image::v8::{
+    DispatchTable, EmbeddedBlob, NodeRelease, NodeTasks, V8Layout, V8Version,
+};
+use microscope_debuginfo::unwind::RegisterFile;
 
-fn function_place(name: &str) -> Result<Vec<crate::ManagedPlace>, Arc<str>> {
+fn function_place(name: &str) -> Result<Vec<microscope_core::ManagedPlace>, Arc<str>> {
     if name.is_empty() {
         return Err("a JavaScript function breakpoint needs a function name".into());
     }
@@ -69,7 +71,9 @@ fn function_place(name: &str) -> Result<Vec<crate::ManagedPlace>, Arc<str>> {
         )
         .into());
     }
-    Ok(vec![crate::ManagedPlace::Function { name: name.into() }])
+    Ok(vec![microscope_core::ManagedPlace::Function {
+        name: name.into(),
+    }])
 }
 
 pub(super) const TASK_NOUN: (&str, &str) = ("handle", "handles");
@@ -114,7 +118,7 @@ pub struct EarlyV8Naming {
 impl EarlyV8Naming {
     #[must_use]
     pub fn new(
-        runtime: &crate::image::v8::V8Runtime,
+        runtime: &microscope_debuginfo::image::v8::V8Runtime,
         builtins: Option<AddressRange<ImageAddress>>,
     ) -> Option<Self> {
         Some(Self {
@@ -135,7 +139,7 @@ impl EarlyV8Naming {
         &self,
         stop: &dyn RuntimeStop,
         frame: &super::SampledCodeFrame,
-    ) -> Option<Vec<crate::RecordedFrame>> {
+    ) -> Option<Vec<microscope_core::RecordedFrame>> {
         let reader = objects::Reader {
             stop,
             layout: &self.layout,
@@ -164,7 +168,7 @@ pub fn detect(
         .layout
         .map_err(|reason| format!("the JavaScript frames cannot be read: {reason}").into());
     let statics = Statics {
-        isolate: image.thread_local(crate::image::v8::CURRENT_ISOLATE),
+        isolate: image.thread_local(microscope_debuginfo::image::v8::CURRENT_ISOLATE),
         dispatch_table: runtime.dispatch_table,
         awaits: await_builtins(image.as_ref(), runtime.version),
         handlers: bytecode_handlers(image.as_ref()),
@@ -270,7 +274,7 @@ fn await_builtins(
     image: &(dyn RuntimeImage + Send + Sync),
     version: V8Version,
 ) -> Result<awaits::Builtins, Arc<str>> {
-    let (count, numbers) = crate::image::v8::builtins(version)?;
+    let (count, numbers) = microscope_debuginfo::image::v8::builtins(version)?;
     let mut addresses: Vec<ImageAddress> = image
         .functions_starting(BUILTIN_PREFIX)
         .into_iter()
@@ -398,7 +402,7 @@ struct NodeRuntime {
 
     frame_builders: Vec<AddressRange<ImageAddress>>,
     inspector_signal_handler: Option<ImageAddress>,
-    native_inspector: Result<crate::image::v8::NodeInspector, Arc<str>>,
+    native_inspector: Result<microscope_debuginfo::image::v8::NodeInspector, Arc<str>>,
     inspector_close_functions: Option<(ImageAddress, ImageAddress)>,
 
     inspector_received: Option<ImageAddress>,
@@ -425,7 +429,7 @@ impl NodeRuntime {
                 .borrow_mut()
                 .consume_memory(bytes)
                 .map_err(|exhaustion| {
-                    crate::VariableUnavailableReason::InspectionLimit(exhaustion)
+                    microscope_core::VariableUnavailableReason::InspectionLimit(exhaustion)
                         .to_string()
                         .into()
                 })
@@ -525,7 +529,9 @@ impl NodeRuntime {
         read: impl FnOnce(&objects::Reader<'_>) -> Result<T, objects::Problem>,
     ) -> Result<T, InterpretedFailure> {
         self.reading(stop, budget, read).map_err(|problem| {
-            InterpretedFailure::Unavailable(crate::VariableUnavailableReason::Interpreted(problem))
+            InterpretedFailure::Unavailable(
+                microscope_core::VariableUnavailableReason::Interpreted(problem),
+            )
         })
     }
 
@@ -682,7 +688,7 @@ impl RuntimeModel for NodeRuntime {
         &self,
         stop: &dyn RuntimeStop,
         frame: &super::SampledCodeFrame,
-    ) -> Option<Vec<crate::RecordedFrame>> {
+    ) -> Option<Vec<microscope_core::RecordedFrame>> {
         let layout = self.reading.as_ref().ok()?;
         let reader = objects::Reader {
             stop,
@@ -844,15 +850,15 @@ impl RuntimeModel for NodeRuntime {
         &self,
         stop: &dyn RuntimeStop,
         registers: &RegisterFile,
-    ) -> Result<crate::VirtualAddress, Arc<str>> {
+    ) -> Result<microscope_core::VirtualAddress, Arc<str>> {
         let info = registers
-            .get(crate::unwind::ARGUMENTS[0])
+            .get(microscope_debuginfo::unwind::ARGUMENTS[0])
             .ok_or("the call's info is not in its first argument register")?;
-        let mut budget = InspectionBudget::new(crate::InspectionLimits::default());
+        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
         self.reading(stop, &mut budget, |reader| {
             napi::callback(reader, self.version, info)
         })
-        .map(crate::VirtualAddress::new)
+        .map(microscope_core::VirtualAddress::new)
     }
 
     fn inspector_target(
@@ -975,11 +981,11 @@ impl RuntimeModel for NodeRuntime {
     fn resolve_breakpoint(
         &self,
         _stop: &dyn RuntimeStop,
-        spec: &crate::BreakpointSpec,
-    ) -> Option<Result<Vec<crate::ManagedPlace>, Arc<str>>> {
+        spec: &microscope_core::BreakpointSpec,
+    ) -> Option<Result<Vec<microscope_core::ManagedPlace>, Arc<str>>> {
         let (path, line) = match spec {
-            crate::BreakpointSpec::Source { path, line } => (path, line),
-            crate::BreakpointSpec::Function(name)
+            microscope_core::BreakpointSpec::Source { path, line } => (path, line),
+            microscope_core::BreakpointSpec::Function(name)
                 if let Some(name) = name.strip_prefix("js:")
                     && !name.starts_with(':') =>
             {
@@ -1005,7 +1011,7 @@ impl RuntimeModel for NodeRuntime {
         let Ok(line) = u32::try_from(line.get()) else {
             return Some(Err("the script's line exceeds 32 bits".into()));
         };
-        Some(Ok(vec![crate::ManagedPlace::Line {
+        Some(Ok(vec![microscope_core::ManagedPlace::Line {
             path: path.into(),
             line,
         }]))
@@ -1015,8 +1021,8 @@ impl RuntimeModel for NodeRuntime {
         path.to_str().is_some_and(|path| path.starts_with("node:"))
     }
 
-    fn interpreted_language(&self) -> crate::SourceLanguage {
-        crate::SourceLanguage::JavaScript
+    fn interpreted_language(&self) -> microscope_core::SourceLanguage {
+        microscope_core::SourceLanguage::JavaScript
     }
 
     fn interpreted_locals(
@@ -1173,7 +1179,7 @@ impl RuntimeModel for NodeRuntime {
         watched: VirtualAddress,
     ) -> Result<bool, Arc<str>> {
         let _ = thread;
-        let mut budget = InspectionBudget::new(crate::InspectionLimits::default());
+        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
         self.reading(stop, &mut budget, |reader| {
             watches::runs(reader, frame.get(), code.get(), watched.get())
         })
@@ -1197,7 +1203,7 @@ impl RuntimeModel for NodeRuntime {
         frame: VirtualAddress,
         watched: VirtualAddress,
     ) -> Result<InterpretedPlace, Arc<str>> {
-        let mut budget = InspectionBudget::new(crate::InspectionLimits::default());
+        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
         self.reading(stop, &mut budget, |reader| {
             watches::place(reader, frame.get(), watched.get())?
                 .ok_or_else(|| "the frame no longer reaches the watched word".into())
@@ -1210,7 +1216,7 @@ impl RuntimeModel for NodeRuntime {
         frame: VirtualAddress,
         place: InterpretedPlace,
     ) -> Result<InterpretedWatch, Arc<str>> {
-        let mut budget = InspectionBudget::new(crate::InspectionLimits::default());
+        let mut budget = InspectionBudget::new(microscope_core::InspectionLimits::default());
         self.reading(stop, &mut budget, |reader| {
             watches::placed(reader, frame.get(), place)
         })
@@ -1265,7 +1271,7 @@ impl RuntimeModel for NodeRuntime {
         stop: &dyn RuntimeStop,
         class: InterpretedHandle,
         budget: &mut InspectionBudget,
-    ) -> Result<Vec<crate::TypeIdentity>, InterpretedFailure> {
+    ) -> Result<Vec<microscope_core::TypeIdentity>, InterpretedFailure> {
         self.expression(stop, budget, |reader| lineage::lineage(reader, class))
     }
 
@@ -1274,8 +1280,10 @@ impl RuntimeModel for NodeRuntime {
             present::Handle::Double(address) => Some(VirtualAddress::new(address)),
             present::Handle::Tagged(word) => {
                 let layout = self.reading.as_ref().ok()?;
-                let mask = layout.constant(crate::image::v8::Constant::HeapObjectTagMask)?;
-                let tag = layout.constant(crate::image::v8::Constant::HeapObjectTag)?;
+                let mask = layout
+                    .constant(microscope_debuginfo::image::v8::Constant::HeapObjectTagMask)?;
+                let tag =
+                    layout.constant(microscope_debuginfo::image::v8::Constant::HeapObjectTag)?;
                 (word & mask.cast_unsigned() == tag.cast_unsigned())
                     .then(|| VirtualAddress::new(word - tag.cast_unsigned()))
             }

@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::{RuntimeImage, RuntimeStop, records};
-use crate::{
+use microscope_core::{
     CoroutineStateKind, RecordMemberLayout, SourceLanguage, SourceLocation, TypeKind,
     TypeReference, VirtualAddress,
 };
@@ -131,7 +131,7 @@ pub fn walk_choosing(
     stop: &dyn RuntimeStop,
     future: VirtualAddress,
     ty: TypeReference,
-    choose: &mut dyn FnMut(usize, VirtualAddress, &crate::CoroutineInfo) -> StateChoice,
+    choose: &mut dyn FnMut(usize, VirtualAddress, &microscope_core::CoroutineInfo) -> StateChoice,
 ) -> AwaitChain {
     let mut frames = Vec::new();
     let end = follow(image, stop, future, ty, &mut frames, choose);
@@ -145,7 +145,7 @@ fn follow(
     mut object: VirtualAddress,
     mut ty: TypeReference,
     frames: &mut Vec<AsyncFrame>,
-    choose: &mut dyn FnMut(usize, VirtualAddress, &crate::CoroutineInfo) -> StateChoice,
+    choose: &mut dyn FnMut(usize, VirtualAddress, &microscope_core::CoroutineInfo) -> StateChoice,
 ) -> ChainEnd {
     let mut seen = BTreeSet::new();
     let mut coroutines = 0;
@@ -271,7 +271,7 @@ fn past_the_end(object: VirtualAddress) -> ChainEnd {
 fn state_number(
     stop: &dyn RuntimeStop,
     object: VirtualAddress,
-    coroutine: &crate::CoroutineInfo,
+    coroutine: &microscope_core::CoroutineInfo,
     choice: StateChoice,
 ) -> Result<u64, ChainEnd> {
     match choice {
@@ -459,7 +459,10 @@ fn representation(
     None
 }
 
-fn defined(image: &dyn RuntimeImage, declared: &crate::TypeInfo) -> Option<TypeReference> {
+fn defined(
+    image: &dyn RuntimeImage,
+    declared: &microscope_core::TypeInfo,
+) -> Option<TypeReference> {
     let identity = declared.identity.as_ref()?;
     let name = format!("{}::{}", identity.path.join("::"), declared.name);
     records::named(image, &name).ok()
@@ -501,7 +504,7 @@ pub fn pinned_target(image: &dyn RuntimeImage, ty: TypeReference) -> Option<Type
     Some(target)
 }
 
-fn is_pin(info: &crate::TypeInfo) -> bool {
+fn is_pin(info: &microscope_core::TypeInfo) -> bool {
     info.identity.as_ref().is_some_and(|identity| {
         identity.language == SourceLanguage::Rust
             && identity.base.as_ref() == "Pin"
@@ -509,7 +512,7 @@ fn is_pin(info: &crate::TypeInfo) -> bool {
     })
 }
 
-fn holder(info: &crate::TypeInfo) -> Option<&'static [&'static str]> {
+fn holder(info: &microscope_core::TypeInfo) -> Option<&'static [&'static str]> {
     let identity = info.identity.as_ref()?;
     if identity.language != SourceLanguage::Rust {
         return None;

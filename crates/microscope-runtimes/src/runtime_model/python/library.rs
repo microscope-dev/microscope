@@ -10,9 +10,9 @@ use super::instances::Class;
 use super::numpy::Array;
 use super::objects::{Head, Problem, malformed};
 use super::values::{Dict, Entry, Object, Summary, Values, note};
-use crate::VirtualAddress;
-use crate::image::python::{Constant, Field};
 use crate::runtime_model::InterpretedKind;
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::python::{Constant, Field};
 
 const MAX_DECIMAL_DIGITS: u64 = 1 << 10;
 

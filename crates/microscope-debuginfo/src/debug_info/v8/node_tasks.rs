@@ -11,8 +11,8 @@ use std::sync::Arc;
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
 
-use crate::ImageAddress;
 use crate::image::v8::{Constant, Field, NODEDBG, NodeTasks, UvPool, V8Layout};
+use microscope_core::ImageAddress;
 
 const GET_CURRENT_CONTEXT: &str = "_ZN2v87Isolate17GetCurrentContextEv";
 const SETUP_TIMERS: &str =

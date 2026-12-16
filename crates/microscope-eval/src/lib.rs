@@ -23,49 +23,13 @@ pub(crate) use microscope_primitives::span;
 #[cfg(test)]
 pub(crate) use microscope_primitives::test_strategies;
 
+use microscope_core::ViewName;
+
 pub use condition::{Condition, LogMessage, LogSegment};
 pub use eval::Evaluation;
 pub use eval::bind::Mode as EvaluationMode;
 pub use eval::error::{ErrorKind as ExpressionErrorKind, ExpressionError};
 pub use eval::syntax::{Expression, Span};
-pub use microscope_core::{
-    Accessibility, AddressDescription, AddressRange, AddressValue, Architecture, ArgumentOrigin,
-    ArrayBound, ArrayDimension, ArrayExtent, ArrayOrdering, Backtrace, BaseClass,
-    BaseClassVirtuality, BaseType, BaseTypeEncoding, BreakpointEntry, BreakpointLocation,
-    ByteOrder, CBaseType, CallFrameUnavailableReason, CodeInstanceId, CodeInstanceInfo,
-    CodeInstanceKind, CodeRole, ColumnNumber, CoroutineInfo, CoroutineKind, CoroutineState,
-    CoroutineStateKind, DebugFile, DebugInformation, DereferenceReference, DereferenceState,
-    DereferenceUnavailableReason, DereferencedValue, DrivenFrames, EmbeddedSymbolTable,
-    EntryProvenance, EntryValueUnavailableReason, EnumerationOrigin, Enumerator, Error,
-    ExecutionContext, ExecutionLocation, FloatValue, FrameKind, FunctionGenerics, FunctionId,
-    FunctionInfo, GlobalVariableCandidate, GlobalVariableId, GlobalVariableInfo,
-    GlobalVariablePage, GlobalVariableReference, GlobalVariableType, GlobalVariableVisibility,
-    GoKind, GoTypeAttributes, GotSlot, GotTarget, ImageAddress, ImageAddressDescription,
-    ImageLocation, InlineChain, InlineFrameLookup, InspectedValue, InspectionCompletion,
-    InspectionExhaustion, InspectionLimit, InspectionLimits, InspectionUsage, IntegerValue,
-    KernelSource, LineNumber, LineSequenceId, LoadBias, LoadedGlobalVariableInfo, LoadedModule,
-    LoadedModuleRecord, LoadedModuleSnapshot, ManagedLocation, ManagedPlace, MapKey, MemoryRead,
-    MemoryReadCompletion, MemoryReadUnavailableReason, ModuleAddress, ModuleId, ModuleImageId,
-    NamedTypeRelationship, OptimizedOutReason, PointerWidth, Presentation, PresentedCount,
-    PresentedFrame, PresentedShape, RecordKind, RecordMember, RecordMemberLayout, RecordedFrame,
-    RecordedPlace, ReferenceKind, RegisterDescriptor, RegisterId, RegisterRole, RegisterSnapshot,
-    RegisterValue, Renderer, Result, ResumePoint, ResumePoints, RuntimeDimension, RuntimeId,
-    ScalarValue, SectionId, SectionInfo, SectionLocation, ShapeUnresolvedReason, SliceWords,
-    SourceContext, SourceFile, SourceFileId, SourceLanguage, SourceLine, SourceLocation,
-    StackFrame, StackFrameId, StackSegment, StateMember, StatementFlags, StatementRow, StopId,
-    SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind,
-    SymbolLocation, SymbolTableSources, TargetDescription, TaskCursor, TaskId, TaskLocation,
-    TaskPage, TaskSnapshot, TaskState, TextCompletion, TextSummary, ThreadActivity, ThreadId,
-    ThreadLabel, TrapAddress, TypeArgument, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeModifier,
-    TypeNode, TypeReference, Unfollowed, UnsupportedVariableFeature, UnwindTermination,
-    ValueAccessUnavailableReason, ValueBitRange, ValueChild, ValueChildPage,
-    ValueChildRelationship, ValueChildren, ValueChildrenReference, Variable, VariableInvalidReason,
-    VariableKind, VariableMalformedKind, VariableMalformedReason, VariableSnapshot, VariableState,
-    VariableUnavailableReason, VariableValue, VariableValueSource, Variant, VariantDiscriminant,
-    VariantSelection, VariantSelector, VariantStorageKind, ViewName, ViewProblem, VirtualAddress,
-    Visualizer, VisualizerReference, WatchAccess, demangle, inspection, model, rust_names,
-    type_identity,
-};
 pub use view::summary::{
     Characters, characters as characters_of, float as float_text, function as function_text,
     integer as integer_text, quoted as quoted_text, scalar as scalar_text, symbol as symbol_text,

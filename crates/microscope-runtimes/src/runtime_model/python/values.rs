@@ -7,13 +7,13 @@ use super::instances::Class;
 use super::library::Library;
 use super::objects::{Charge, Head, Problem, Reader, Record, malformed};
 use super::text;
-use crate::VirtualAddress;
-use crate::image::python::{Constant, Field, PythonLayout};
-use crate::inspection::InspectionBudget;
 use crate::runtime_model::{
     InterpretedChild, InterpretedKind, InterpretedLocal, InterpretedSlot, InterpretedValue,
 };
-use crate::{InspectionExhaustion, VariableUnavailableReason};
+use microscope_core::VirtualAddress;
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{InspectionExhaustion, VariableUnavailableReason};
+use microscope_debuginfo::image::python::{Constant, Field, PythonLayout};
 
 pub(super) const SUMMARY_DEPTH: usize = 6;
 pub(super) const SUMMARY_ITEMS: u64 = 64;
@@ -253,9 +253,9 @@ impl Values<'_, '_> {
             variables.push(InterpretedLocal {
                 name: Arc::clone(table.name(local.name)),
                 kind: if index < parameters {
-                    crate::VariableKind::Parameter
+                    microscope_core::VariableKind::Parameter
                 } else {
-                    crate::VariableKind::Local
+                    microscope_core::VariableKind::Local
                 },
                 unnamed: None,
                 slot,

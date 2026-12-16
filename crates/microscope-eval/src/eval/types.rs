@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use super::number::{FloatFormat, IntType};
-use crate::{
+use microscope_core::{
     ArrayDimension, BaseType, BaseTypeEncoding, CBaseType, Enumerator, ModuleImageId,
     NamedTypeRelationship, TypeId, TypeInfo, TypeKind, TypeReference,
 };
@@ -71,7 +71,7 @@ pub trait TypeSource {
 
     fn pointer_size(&self) -> u8;
 
-    fn byte_order(&self) -> crate::ByteOrder;
+    fn byte_order(&self) -> microscope_core::ByteOrder;
 
     fn c_base_type(&self, ty: CBaseType) -> Option<BaseType>;
 
@@ -487,7 +487,7 @@ mod tests {
 
     use super::{Ty, type_reference};
     use crate::eval::number::FloatFormat;
-    use crate::{ModuleImageId, TypeId, TypeReference};
+    use microscope_core::{ModuleImageId, TypeId, TypeReference};
 
     fn pointer(ty: Ty) -> Ty {
         Ty::Pointer(Arc::new(ty))

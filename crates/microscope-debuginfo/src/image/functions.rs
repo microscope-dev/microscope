@@ -15,10 +15,11 @@ use super::index::{self, Interval, NameEntry};
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::symbols::{role, role_code, valid_role};
 use super::{Builder, Image, NONE, Record, SharedRecord, Span, TableKind};
-use crate::{
-    AddressRange, BoundaryEvidence, BreakpointEntry, CodeInstanceId, CodeInstanceInfo,
-    CodeInstanceKind, CodeRole, ColumnNumber, EntryProvenance, FunctionId, FunctionInfo,
-    ImageAddress, LineNumber, SourceFileId, SourceLanguage, SourceLocation, TypeId,
+use crate::BoundaryEvidence;
+use microscope_core::{
+    AddressRange, BreakpointEntry, CodeInstanceId, CodeInstanceInfo, CodeInstanceKind, CodeRole,
+    ColumnNumber, EntryProvenance, FunctionId, FunctionInfo, ImageAddress, LineNumber,
+    SourceFileId, SourceLanguage, SourceLocation, TypeId,
 };
 
 #[repr(C)]
@@ -710,7 +711,8 @@ impl<'a> Function<'a> {
 
     #[must_use]
     pub fn demangled_linkage_name(self) -> Option<String> {
-        self.linkage_name().and_then(crate::demangle::demangle)
+        self.linkage_name()
+            .and_then(microscope_core::demangle::demangle)
     }
 
     #[must_use]

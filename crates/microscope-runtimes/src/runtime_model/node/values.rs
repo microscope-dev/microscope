@@ -7,8 +7,8 @@ use super::inspect::{
 use super::lookup::{self, Found};
 use super::objects::{Object, Problem, Reader};
 use super::own::{self, Held};
-use crate::VirtualAddress;
-use crate::image::v8::{Constant, Field};
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const FULL_LEVEL: u32 = 2;
 

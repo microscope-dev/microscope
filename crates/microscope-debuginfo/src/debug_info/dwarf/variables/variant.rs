@@ -3,7 +3,7 @@ use std::sync::Arc;
 use gimli::Reader as _;
 
 use crate::debug_info::dwarf::Reader;
-use crate::{
+use microscope_core::{
     BaseType, BaseTypeEncoding, ByteOrder, IntegerValue, Variant, VariantSelection, VariantSelector,
 };
 

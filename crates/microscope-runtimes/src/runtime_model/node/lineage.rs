@@ -4,9 +4,9 @@ use super::lookup::{self, Key};
 use super::objects::{Object, Problem, Reader};
 use super::own::Held;
 use super::present::Handle;
-use crate::image::v8::{Constant, Field};
 use crate::runtime_model::{InterpretedHandle, interpreted_identity};
-use crate::{SourceLanguage, TypeIdentity};
+use microscope_core::{SourceLanguage, TypeIdentity};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const MAX_PROTOTYPES: usize = 64;
 

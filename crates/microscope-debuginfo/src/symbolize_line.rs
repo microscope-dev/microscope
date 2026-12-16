@@ -5,7 +5,8 @@ use std::sync::Arc;
 use microscope_data::capture::builder::LineInput;
 use microscope_data::capture::records::role_number;
 
-use crate::{CodeInstanceKind, CodeRole, ImageAddress, InlineFrameLookup, ModuleImage};
+use crate::ModuleImage;
+use microscope_core::{CodeInstanceKind, CodeRole, ImageAddress, InlineFrameLookup};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OwnedLine {
@@ -63,13 +64,13 @@ pub fn symbolize_lines(image: &ModuleImage, address: ImageAddress) -> Vec<OwnedL
     let path = |file| {
         image
             .source_file(file)
-            .map(|file: &crate::SourceFile| file.path.display().to_string())
+            .map(|file: &microscope_core::SourceFile| file.path.display().to_string())
     };
 
     let line = |function: Arc<str>,
                 role: CodeRole,
-                declaration: Option<&crate::SourceLocation>,
-                source: Option<&crate::SourceLocation>| OwnedLine {
+                declaration: Option<&microscope_core::SourceLocation>,
+                source: Option<&microscope_core::SourceLocation>| OwnedLine {
         function,
         role,
         file: source.and_then(|source| path(source.file)),
@@ -250,10 +251,13 @@ fn unnamed_function(image: &ModuleImage, address: ImageAddress) -> Option<u64> {
         .or_else(|| view.proved_function_start(address))
 }
 
-fn physical_name(function: &crate::FunctionInfo, symbol: Option<crate::Symbol<'_>>) -> Arc<str> {
+fn physical_name(
+    function: &microscope_core::FunctionInfo,
+    symbol: Option<crate::Symbol<'_>>,
+) -> Arc<str> {
     if function.linkage_name.is_none()
         && let Some(named) =
-            symbol.and_then(|symbol| crate::demangle::qualified_name(symbol.name()))
+            symbol.and_then(|symbol| microscope_core::demangle::qualified_name(symbol.name()))
         && named
             .strip_suffix(&*function.name)
             .is_some_and(|scopes| scopes.ends_with("::"))
@@ -264,10 +268,10 @@ fn physical_name(function: &crate::FunctionInfo, symbol: Option<crate::Symbol<'_
     qualified(function)
 }
 
-fn qualified(function: &crate::FunctionInfo) -> Arc<str> {
+fn qualified(function: &microscope_core::FunctionInfo) -> Arc<str> {
     function
         .linkage_name
         .as_deref()
-        .and_then(crate::demangle::qualified_name)
+        .and_then(microscope_core::demangle::qualified_name)
         .map_or_else(|| function.name.clone(), Arc::from)
 }

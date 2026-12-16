@@ -23,7 +23,7 @@ use crate::image::python::{
     Constant, FREE_THREADED, Field, GENERATED_TABLE, MAX_STRUCTURE, PyVersion, PythonLayout,
     PythonRuntime, TARGET_TABLE,
 };
-use crate::{AddressRange, CodeRole, FunctionInfo, ImageAddress, SymbolInfo};
+use microscope_core::{AddressRange, CodeRole, FunctionInfo, ImageAddress, SymbolInfo};
 
 pub(super) const RUNTIME_SECTION: &str = ".PyRuntime";
 

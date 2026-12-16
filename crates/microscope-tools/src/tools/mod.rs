@@ -13,7 +13,7 @@ use rayon::prelude::*;
 
 use serde::{Deserialize, Serialize};
 
-use crate::timings::{Options, Recording, Report};
+use microscope_infra::timings::{Options, Recording, Report};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Measured {
@@ -32,27 +32,31 @@ pub struct Measured {
 
 pub fn measure_load(path: &Path, instructions: bool) -> anyhow::Result<Measured> {
     let recording = Recording::start(Options { instructions })?;
-    let before = crate::timings::alloc::totals();
-    let loaded = crate::debug_info::load_module(
+    let before = microscope_infra::timings::alloc::totals();
+    let loaded = microscope_debuginfo::debug_info::load_module(
         path,
-        crate::ModuleImageId::new(0),
-        &crate::debug_info::DebugFileSearch::new(&crate::protocol::DebugFileOptions::default()),
+        microscope_core::ModuleImageId::new(0),
+        &microscope_debuginfo::debug_info::DebugFileSearch::new(
+            &microscope_engine::protocol::DebugFileOptions::default(),
+        ),
     );
-    let retained = crate::timings::alloc::totals().since(&before).live_bytes;
+    let retained = microscope_infra::timings::alloc::totals()
+        .since(&before)
+        .live_bytes;
     let report = recording.finish()?;
     let counted = report.summary.allocations.is_some();
     let mut retained_parts = Vec::new();
     let mut unkept_in_cache = None;
     let outcome = loaded.map(|loaded| {
         unkept_in_cache = loaded.image.unkept_in_cache().map(ToString::to_string);
-        let live = || crate::timings::alloc::totals().live_bytes;
+        let live = || microscope_infra::timings::alloc::totals().live_bytes;
         let mut freed = |name: &str, part: Box<dyn FnOnce() + '_>| {
             let held = live();
             part();
             retained_parts.push((name.to_owned(), held - live()));
         };
 
-        let crate::debug_info::DebugInfo {
+        let microscope_debuginfo::debug_info::DebugInfo {
             image,
             unwind,
             variables,
@@ -87,18 +91,24 @@ pub fn warm(paths: &[PathBuf]) -> anyhow::Result<Warmed> {
     }
 
     modules.sort();
-    let search = crate::debug_info::DebugFileSearch::new(&crate::DebugFileOptions::default());
-    let loads = crate::pool::install(|| {
+    let search = microscope_debuginfo::debug_info::DebugFileSearch::new(
+        &microscope_core::DebugFileOptions::default(),
+    );
+    let loads = microscope_infra::pool::install(|| {
         modules
             .par_iter()
             .map(|path| {
-                crate::debug_info::load_module(path, crate::ModuleImageId::new(0), &search)
-                    .map(|info| {
-                        info.image
-                            .unkept_in_cache()
-                            .map(|why| (path.clone(), why.to_string()))
-                    })
-                    .map_err(|error| (path.clone(), error.to_string()))
+                microscope_debuginfo::debug_info::load_module(
+                    path,
+                    microscope_core::ModuleImageId::new(0),
+                    &search,
+                )
+                .map(|info| {
+                    info.image
+                        .unkept_in_cache()
+                        .map(|why| (path.clone(), why.to_string()))
+                })
+                .map_err(|error| (path.clone(), error.to_string()))
             })
             .collect::<Vec<_>>()
     })?;

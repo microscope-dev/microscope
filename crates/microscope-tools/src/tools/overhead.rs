@@ -10,7 +10,9 @@ use nix::sched::{CpuSet, sched_setaffinity};
 use nix::unistd::Pid;
 use serde::{Deserialize, Serialize};
 
-use crate::profiler::{Preset, Profile, RecordOptions, Stopping, Walk, Watch, record_watched};
+use microscope_engine::profiler::{
+    Preset, Profile, RecordOptions, Stopping, Walk, Watch, record_watched,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Measure {
@@ -139,7 +141,7 @@ fn setups(workload: &Workload, privileged: bool) -> Vec<&'static str> {
 }
 
 fn privileged() -> bool {
-    crate::backend::syscall_engines::bpf::Probe::read()
+    microscope_engine::backend::syscall_engines::bpf::Probe::read()
         .lacks_privileges()
         .is_none()
 }

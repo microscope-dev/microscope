@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use super::super::{Member, RuntimeImage};
-use crate::{ImageAddress, IntegerValue, ThreadLocal};
+use microscope_core::{ImageAddress, IntegerValue};
+use microscope_debuginfo::ThreadLocal;
 
 pub type Missing = Arc<str>;
 

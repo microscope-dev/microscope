@@ -9,7 +9,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::strings::{StrId, StringsBuilder};
 use super::{Builder, Image, NONE, Record, TableKind};
-use crate::ImageAddress;
+use microscope_core::ImageAddress;
 
 mod program;
 mod translation;
@@ -2559,7 +2559,7 @@ mod tests {
     #[test]
     fn validation_rejects_an_inspector_startup_without_its_first_wait() {
         let (record, strings) = encoded();
-        let mut builder = Builder::new(crate::TargetDescription::X86_64);
+        let mut builder = Builder::new(microscope_core::TargetDescription::X86_64);
         builder.owned_table(vec![record]);
         builder.bytes(TableKind::Strings, strings);
         assert!(builder.seal(Limits::default()).is_ok());
@@ -2567,7 +2567,7 @@ mod tests {
         for word in 11..14 {
             let (mut record, strings) = encoded();
             record.inspector[word] = 0x80.into();
-            let mut builder = Builder::new(crate::TargetDescription::X86_64);
+            let mut builder = Builder::new(microscope_core::TargetDescription::X86_64);
             builder.owned_table(vec![record]);
             builder.bytes(TableKind::Strings, strings);
             let refusal = builder.seal(Limits::default()).map(|_| ()).unwrap_err();

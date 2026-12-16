@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::debug_info::VariableRuntime;
 use crate::model::{CompositeStorage, PieceLocation, StoragePiece, ValueStorage};
-use crate::{
+use microscope_core::{
     ByteOrder, OptimizedOutReason, ValueBitRange, VariableUnavailableReason, VariableValueSource,
     VirtualAddress,
 };
@@ -22,7 +22,7 @@ pub(super) fn offset(storage: ValueStorage, offset: i64) -> Result<ValueStorage,
             .map(|address| ValueStorage::Memory(VirtualAddress::new(address)))
             .ok_or({
                 EvaluateError::Unavailable(VariableUnavailableReason::ValueAccess(
-                    crate::ValueAccessUnavailableReason::AddressOverflow,
+                    microscope_core::ValueAccessUnavailableReason::AddressOverflow,
                 ))
             }),
         ValueStorage::Bytes {
@@ -339,7 +339,7 @@ fn read_composite(
                     .checked_add(first / 8)
                     .map(VirtualAddress::new)
                     .ok_or(VariableUnavailableReason::ValueAccess(
-                        crate::ValueAccessUnavailableReason::AddressOverflow,
+                        microscope_core::ValueAccessUnavailableReason::AddressOverflow,
                     ))?;
                 budget.consume_memory(length)?;
                 let raw = runtime.read_memory(address, length)?;

@@ -6,8 +6,8 @@
 use std::collections::HashSet;
 
 use super::objects::{Problem, Reader};
-use crate::VirtualAddress;
-use crate::image::python::Field;
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::python::Field;
 
 const MAX_INTERPRETERS: usize = 256;
 const MAX_THREAD_STATES: usize = 1 << 14;

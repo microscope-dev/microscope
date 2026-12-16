@@ -8,7 +8,7 @@ use super::scan::Checkpoints;
 use super::syntax::{self, Language};
 use super::{ViewSet, choose};
 use crate::eval::fake::{Place, Step, World};
-use crate::{
+use microscope_core::{
     BaseTypeEncoding as E, IntegerValue, SourceLanguage, TextCompletion, TypeArgument,
     TypeReference, VariableValue,
 };
@@ -157,7 +157,7 @@ fn summary(world: &mut World, views: &ViewSet, name: &str) -> String {
 }
 
 fn rendered(child: &Child) -> String {
-    let value = |value: &crate::InspectedValue| {
+    let value = |value: &microscope_core::InspectedValue| {
         super::summary::value(value.type_info.as_ref(), &value.state)
     };
 
@@ -826,7 +826,7 @@ proptest::proptest! {
     ) {
         let views = ViewSet::built_in();
         let mut world = laid_out(&contents);
-        let count = |items: usize| Some(crate::PresentedCount::Exact(u64::try_from(items).expect("small")));
+        let count = |items: usize| Some(microscope_core::PresentedCount::Exact(u64::try_from(items).expect("small")));
 
         let elements: Vec<String> = contents
             .elements
@@ -1023,7 +1023,7 @@ fn formatted_and_linked(world: &mut World, int: TypeReference, tagged: TypeRefer
     world.variable("slot", handle, &ints([2]));
 }
 
-fn lineage(world: &World, index: usize) -> Vec<crate::TypeIdentity> {
+fn lineage(world: &World, index: usize) -> Vec<microscope_core::TypeIdentity> {
     world
         .lineage(index)
         .iter()
@@ -1104,7 +1104,9 @@ fn example_outcome(views: &ViewSet, name: &str, outcome: &str) -> String {
         return presented.summary;
     }
 
-    let elements = presented.count.map_or(0, crate::PresentedCount::known);
+    let elements = presented
+        .count
+        .map_or(0, microscope_core::PresentedCount::known);
 
     match children(&bound, &mut world, this, elements, 0, 64, &mut checkpoints) {
         Ok(children) => format!(
@@ -1353,7 +1355,9 @@ fn paged(world: &mut World, views: &ViewSet, name: &str, size: u64) -> Vec<Strin
     let this = place(world, name);
     let mut checkpoints = Checkpoints::default();
     let presented = present(&bound, world, this.clone(), &mut checkpoints).expect("presents");
-    let count = presented.count.map_or(0, crate::PresentedCount::known);
+    let count = presented
+        .count
+        .map_or(0, microscope_core::PresentedCount::known);
     let mut elements = Vec::new();
     let mut offset = 0;
 
@@ -1393,7 +1397,7 @@ view c list {
     );
     world.work = Some(400);
     let shown = presented(&mut world, &views, "long").expect("presents");
-    let Some(crate::PresentedCount::AtLeast(count)) = shown.count else {
+    let Some(microscope_core::PresentedCount::AtLeast(count)) = shown.count else {
         panic!("{:?}", shown.count);
     };
 
@@ -1473,7 +1477,9 @@ fn an_element_a_scan_reaches_is_a_place() {
     assert!(
         matches!(
             crate::eval::target::Machine::load(&mut world, &second),
-            Ok(VariableValue::Scalar(crate::ScalarValue::Signed(2)))
+            Ok(VariableValue::Scalar(microscope_core::ScalarValue::Signed(
+                2
+            )))
         ),
         "{second:?}"
     );
@@ -1481,8 +1487,8 @@ fn an_element_a_scan_reaches_is_a_place() {
     assert!(
         matches!(
             &past,
-            Err(Failure::Problem(crate::ViewProblem::Unavailable(
-                crate::VariableUnavailableReason::IndexOutOfBounds {
+            Err(Failure::Problem(microscope_core::ViewProblem::Unavailable(
+                microscope_core::VariableUnavailableReason::IndexOutOfBounds {
                     index: 3,
                     lower_bound: 0,
                     count: 3
@@ -1807,7 +1813,7 @@ fn a_cycle_behind_a_checkpoint_is_still_found() {
     };
 
     assert!(
-        matches!(found, crate::ViewProblem::Cycle { at } if at > 300),
+        matches!(found, microscope_core::ViewProblem::Cycle { at } if at > 300),
         "{found:?}"
     );
 }

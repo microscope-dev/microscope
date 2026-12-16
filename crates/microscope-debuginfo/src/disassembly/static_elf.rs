@@ -13,11 +13,12 @@ use super::{
     AssemblySyntax, BoundaryEvidence, CodeRead, CodeSource, DisassembledFunction, Disassembly,
     DisassemblyView, Engine, FunctionOrigin, MAX_WINDOW_AFTER, decoder_for,
 };
+use crate::ModuleImage;
 use crate::image::functions::{CodeInstance, Function};
 use crate::image::symbols::Symbol;
-use crate::{
+use microscope_core::{
     AddressDescription, AddressRange, Error, ImageAddress, LoadBias, MemoryReadUnavailableReason,
-    ModuleAddress, ModuleId, ModuleImage, Result, SourceLocation, StopId, TypeInfo, VirtualAddress,
+    ModuleAddress, ModuleId, Result, SourceLocation, StopId, TypeInfo, VirtualAddress,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,12 +31,12 @@ pub enum StaticDisassemblyTarget<'a> {
 pub fn static_module_snapshot(
     executable: std::path::PathBuf,
     image: &ModuleImage,
-) -> (crate::LoadedModuleSnapshot, ModuleId) {
+) -> (microscope_core::LoadedModuleSnapshot, ModuleId) {
     let module_id = ModuleId::new(0);
-    let snapshot = crate::LoadedModuleSnapshot {
+    let snapshot = microscope_core::LoadedModuleSnapshot {
         revision: 0,
-        modules: std::sync::Arc::from([crate::LoadedModuleRecord {
-            module: crate::LoadedModule {
+        modules: std::sync::Arc::from([microscope_core::LoadedModuleRecord {
+            module: microscope_core::LoadedModule {
                 id: module_id,
                 image: image.id(),
                 load_bias: LoadBias::new(0),
@@ -55,7 +56,7 @@ pub fn static_type_info(image: &ModuleImage, name: &str) -> Result<TypeInfo> {
         .find_map(|prefix| trimmed.strip_prefix(prefix))
         .map_or(trimmed, str::trim);
 
-    let pick = |candidates: Vec<crate::TypeReference>| -> Option<TypeInfo> {
+    let pick = |candidates: Vec<microscope_core::TypeReference>| -> Option<TypeInfo> {
         let mut fallback = None;
         for reference in candidates {
             let Some(info) = image.type_info(reference) else {
@@ -81,7 +82,7 @@ pub fn static_type_info(image: &ModuleImage, name: &str) -> Result<TypeInfo> {
     }
 
     if let Ok(global) = image.global_named(trimmed)
-        && let crate::GlobalVariableType::Resolved(info) = global.type_info
+        && let microscope_core::GlobalVariableType::Resolved(info) = global.type_info
     {
         return Ok(info);
     }
@@ -271,10 +272,11 @@ fn matching_functions<'a>(image: &'a ModuleImage, name: &str) -> Vec<Function<'a
         .filter(|function| {
             function.name() == name
                 || function.linkage_name() == Some(name)
-                || crate::demangle::qualified_name(function.name()).as_deref() == Some(name)
+                || microscope_core::demangle::qualified_name(function.name()).as_deref()
+                    == Some(name)
                 || function
                     .linkage_name()
-                    .and_then(crate::demangle::qualified_name)
+                    .and_then(microscope_core::demangle::qualified_name)
                     .as_deref()
                     == Some(name)
         })
@@ -292,7 +294,7 @@ fn matching_symbol<'a>(image: &'a ModuleImage, name: &str) -> Option<Symbol<'a>>
 
     image.symbols().find(|symbol| {
         symbol.name() == name
-            || crate::demangle::qualified_name(symbol.name()).as_deref() == Some(name)
+            || microscope_core::demangle::qualified_name(symbol.name()).as_deref() == Some(name)
     })
 }
 
@@ -448,8 +450,10 @@ fn inlined_function_ranges(
             if first_instance.is_none() {
                 first_instance = Some(instance.id());
                 let raw = function.name();
-                display_name =
-                    Some(crate::demangle::qualified_name(raw).unwrap_or_else(|| raw.to_owned()));
+                display_name = Some(
+                    microscope_core::demangle::qualified_name(raw)
+                        .unwrap_or_else(|| raw.to_owned()),
+                );
             }
             if let Some(outer) = enclosing_physical_name(image, instance) {
                 outers.insert(outer);
@@ -510,7 +514,9 @@ fn enclosing_physical_name<'a>(
         if instance.is_out_of_line() {
             let function = image.function(instance.function())?;
             let raw = function.name();
-            return Some(crate::demangle::qualified_name(raw).unwrap_or_else(|| raw.to_owned()));
+            return Some(
+                microscope_core::demangle::qualified_name(raw).unwrap_or_else(|| raw.to_owned()),
+            );
         }
     }
     None

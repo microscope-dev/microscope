@@ -11,8 +11,8 @@ use super::{
     RegisterFile, STACK_POINTER, UnwindModule, interrupted_registers,
 };
 
-use crate::capture::records::Truncation;
-use crate::{CodeRole, ImageAddress, ModuleImageId, UnwindTermination, VirtualAddress};
+use microscope_core::{CodeRole, ImageAddress, ModuleImageId, UnwindTermination, VirtualAddress};
+use microscope_data::capture::records::Truncation;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SampledState<'a> {
@@ -527,7 +527,7 @@ mod tests {
     use object::{Object as _, ObjectSection as _, ObjectSymbol as _};
 
     use super::*;
-    use crate::{LoadedModule, ModuleId, ModuleImageId};
+    use microscope_core::{LoadedModule, ModuleId, ModuleImageId};
 
     struct Work {
         info: crate::debug_info::DebugInfo,
@@ -638,7 +638,7 @@ mod tests {
             loaded: LoadedModule {
                 id: ModuleId::new(1),
                 image: ModuleImageId::new(1),
-                load_bias: crate::LoadBias::default(),
+                load_bias: microscope_core::LoadBias::default(),
                 window: None,
             },
             image: &info.image,

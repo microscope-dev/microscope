@@ -2,11 +2,11 @@ use super::super::expressions::hash_text;
 use super::super::values::Types;
 use super::values::{Kind, Table, children_of, describe, read_value, value_at, with_runtime};
 use super::{FILE, Process, SMALL, layout};
-use crate::image::python::{Constant, Field};
 use crate::runtime_model::{
     InterpretedChild, InterpretedFailure, InterpretedSlot, InterpretedStep, InterpretedValue,
 };
-use crate::{InspectionLimits, VirtualAddress};
+use microscope_core::{InspectionLimits, VirtualAddress};
+use microscope_debuginfo::image::python::{Constant, Field};
 
 const STATIC_BUILTIN: u64 = 1 << 1;
 const MANAGED_DICT: u64 = 1 << 4;

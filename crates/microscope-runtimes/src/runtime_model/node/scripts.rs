@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::objects::{Object, Problem, Reader, address_at};
-use crate::image::v8::{Constant, Field};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const MAX_ROWS: usize = 1 << 16;
 
@@ -359,9 +359,9 @@ mod tests {
 
     use super::super::objects::{Object, Reader};
     use super::Table;
-    use crate::image::v8::{Constant, Field, V8Layout, V8Version};
     use crate::runtime_model::RuntimeStop;
-    use crate::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_debuginfo::image::v8::{Constant, Field, V8Layout, V8Version};
 
     #[derive(Default)]
     struct Heap(HashMap<u64, u8>);
@@ -407,7 +407,8 @@ mod tests {
     }
 
     fn layout() -> V8Layout {
-        let mut layout = crate::debug_info::v8::generated_layout(14, 6).expect("a layout");
+        let mut layout =
+            microscope_debuginfo::debug_info::v8::generated_layout(14, 6).expect("a layout");
         for (constant, value) in [
             (Constant::SmiTag, 0),
             (Constant::SmiTagMask, 1),

@@ -5,7 +5,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::SharedRecord;
 use super::strings::{StrId, Strings};
-use crate::{AddressRange, ImageAddress};
+use microscope_core::{AddressRange, ImageAddress};
 
 /// Half-open `[start, end)` address interval augmented with `prefix_max_end`.
 ///

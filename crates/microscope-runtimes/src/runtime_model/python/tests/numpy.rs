@@ -1,8 +1,8 @@
 use super::super::values::Types;
 use super::values::{read_value, with_values};
 use super::{Process, layout};
-use crate::image::python::Field;
-use crate::{InspectionLimits, VirtualAddress};
+use microscope_core::{InspectionLimits, VirtualAddress};
+use microscope_debuginfo::image::python::Field;
 
 const INT8: i32 = 1;
 const INT32: i32 = 5;

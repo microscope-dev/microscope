@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::eval::syntax::Expression;
 use crate::eval::syntax::ast::NodeKind;
-use crate::{Error, Result};
+use microscope_core::{Error, Result};
 
 const MAX_TEXT_BYTES: usize = 4096;
 

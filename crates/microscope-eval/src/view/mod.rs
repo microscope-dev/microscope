@@ -23,7 +23,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::eval::target::Scope;
 use crate::eval::types::TypeSource;
-use crate::{TypeInfo, TypeReference, ViewName};
+use microscope_core::{TypeInfo, TypeReference, ViewName};
 
 use bind::{BoundView, Rejection, SelfType};
 use syntax::View;
@@ -154,7 +154,7 @@ pub struct ViewSet {
 
     kernels: BTreeMap<String, (Arc<str>, Arc<kernel::Kernel>)>,
 
-    renderers: BTreeMap<String, Arc<crate::Renderer>>,
+    renderers: BTreeMap<String, Arc<microscope_core::Renderer>>,
     errors: Vec<syntax::Error>,
 }
 
@@ -221,17 +221,17 @@ impl ViewSet {
 
             self.renderers.insert(
                 name.to_owned(),
-                Arc::new(crate::Renderer::new(name, origin, source)),
+                Arc::new(microscope_core::Renderer::new(name, origin, source)),
             );
         }
     }
 
     #[must_use]
-    pub fn renderer(&self, name: &str) -> Option<&Arc<crate::Renderer>> {
+    pub fn renderer(&self, name: &str) -> Option<&Arc<microscope_core::Renderer>> {
         self.renderers.get(name)
     }
 
-    pub fn renderers(&self) -> impl Iterator<Item = &Arc<crate::Renderer>> + '_ {
+    pub fn renderers(&self) -> impl Iterator<Item = &Arc<microscope_core::Renderer>> + '_ {
         self.renderers.values()
     }
 
@@ -274,10 +274,10 @@ impl ViewSet {
         self.kernels.get(name).map(|(_, kernel)| Arc::clone(kernel))
     }
 
-    pub fn kernels(&self) -> impl Iterator<Item = crate::KernelSource> + '_ {
+    pub fn kernels(&self) -> impl Iterator<Item = microscope_core::KernelSource> + '_ {
         self.kernels
             .values()
-            .map(|(origin, kernel)| crate::KernelSource {
+            .map(|(origin, kernel)| microscope_core::KernelSource {
                 name: Arc::clone(kernel.name()),
                 origin: Arc::clone(origin),
                 source: Arc::from(kernel.source()),
@@ -312,7 +312,7 @@ impl ViewSet {
     }
 
     #[must_use]
-    pub fn names(&self, identity: &crate::TypeIdentity) -> bool {
+    pub fn names(&self, identity: &microscope_core::TypeIdentity) -> bool {
         self.by_base.contains_key(identity.base.as_ref())
             || pattern::go_kind_word(identity).is_some_and(|kind| self.by_base.contains_key(kind))
     }
@@ -367,11 +367,11 @@ pub fn stands_for_container(types: &dyn TypeSource, mut ty: TypeReference) -> bo
         }
 
         match info.kind {
-            crate::TypeKind::Named {
+            microscope_core::TypeKind::Named {
                 target: Some(target),
                 ..
             }
-            | crate::TypeKind::Modified { target, .. } => ty = target,
+            | microscope_core::TypeKind::Modified { target, .. } => ty = target,
             _ => return false,
         }
     }
@@ -410,7 +410,7 @@ pub fn choose_among<S: Scope>(sets: &[&ViewSet], ty: TypeReference, scope: &S) -
 
 pub fn choose_dynamic<S: Scope>(
     sets: &[&ViewSet],
-    lineage: &[crate::TypeIdentity],
+    lineage: &[microscope_core::TypeIdentity],
     scope: &S,
 ) -> Choice<S::Step> {
     let mut choice = Choice::default();
@@ -428,7 +428,7 @@ pub fn choose_dynamic<S: Scope>(
 
 fn choose_identity<S: Scope>(
     sets: &[&ViewSet],
-    identity: &crate::TypeIdentity,
+    identity: &microscope_core::TypeIdentity,
     self_type: SelfType,
     scope: &S,
     choice: &mut Choice<S::Step>,
@@ -535,8 +535,8 @@ fn wrappers(types: &dyn TypeSource, ty: TypeReference) -> Vec<(TypeReference, &T
         };
 
         let next = match &info.kind {
-            crate::TypeKind::Modified { target, .. }
-            | crate::TypeKind::Named {
+            microscope_core::TypeKind::Modified { target, .. }
+            | microscope_core::TypeKind::Named {
                 target: Some(target),
                 ..
             } => Some(*target),

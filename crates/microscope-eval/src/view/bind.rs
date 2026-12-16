@@ -17,7 +17,7 @@ use crate::eval::target::{
 };
 
 use crate::eval::types::{Category, Ty, TypeSource, category, is_character, representation};
-use crate::{BaseTypeEncoding, TypeArgument, TypeInfo, TypeKind, TypeReference};
+use microscope_core::{BaseTypeEncoding, TypeArgument, TypeInfo, TypeKind, TypeReference};
 
 use super::pattern::{Captured, Captures};
 use super::syntax::{
@@ -255,7 +255,7 @@ pub struct BoundVisualizer<St> {
 
 #[derive(Debug, Clone)]
 pub struct BoundDrawing<St> {
-    pub renderer: Arc<crate::Renderer>,
+    pub renderer: Arc<microscope_core::Renderer>,
     pub inputs: Vec<BoundInput<St>>,
 }
 
@@ -422,11 +422,11 @@ impl<S: Scope> TypeSource for ViewScope<'_, S> {
         self.base.pointer_size()
     }
 
-    fn byte_order(&self) -> crate::ByteOrder {
+    fn byte_order(&self) -> microscope_core::ByteOrder {
         self.base.byte_order()
     }
 
-    fn c_base_type(&self, ty: crate::CBaseType) -> Option<crate::BaseType> {
+    fn c_base_type(&self, ty: microscope_core::CBaseType) -> Option<microscope_core::BaseType> {
         self.base.c_base_type(ty)
     }
 

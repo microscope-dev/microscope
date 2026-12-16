@@ -8,8 +8,10 @@ use super::{Process, layout};
 use crate::runtime_model::{
     InterpretedChild, InterpretedFailure, InterpretedKey, InterpretedSlot, InterpretedStep,
 };
-use crate::{InspectionLimit, InspectionLimits, VariableUnavailableReason, VirtualAddress};
 use microscope_core::ExpressionErrorKind as ErrorKind;
+use microscope_core::{
+    InspectionLimit, InspectionLimits, VariableUnavailableReason, VirtualAddress,
+};
 
 fn code_points(text: &str) -> Vec<u32> {
     text.chars().map(u32::from).collect()

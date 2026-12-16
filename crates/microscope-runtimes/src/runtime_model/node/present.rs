@@ -4,12 +4,12 @@ use super::inspect::{self, Kind as Shape, Layout, Value};
 use super::objects::{Object, Problem, Reader, address_at};
 use super::own::{self, Held};
 use super::values::Builder;
-use crate::image::v8::NodeRelease;
 use crate::runtime_model::{
     ArrayElement, InterpretedArray, InterpretedChild, InterpretedHandle, InterpretedKind,
     InterpretedNumber, InterpretedSlot, InterpretedValue,
 };
-use crate::{FloatValue, NumberKind, ScalarValue, VirtualAddress};
+use microscope_core::{FloatValue, NumberKind, ScalarValue, VirtualAddress};
+use microscope_debuginfo::image::v8::NodeRelease;
 
 #[derive(Debug, Clone)]
 pub(super) struct Writer {
@@ -53,7 +53,7 @@ pub(super) fn address(reader: &Reader<'_>, handle: InterpretedHandle) -> Option<
         Handle::Tagged(word) => {
             let object = reader.object(word).ok()??;
             let tag = reader
-                .constant(crate::image::v8::Constant::HeapObjectTag)
+                .constant(microscope_debuginfo::image::v8::Constant::HeapObjectTag)
                 .ok()?;
             Some(VirtualAddress::new(object.0 - tag.cast_unsigned()))
         }
@@ -247,7 +247,10 @@ fn typed_array(reader: &Reader<'_>, word: u64) -> Result<Option<Arc<InterpretedA
     let Some(object) = reader.object(word)? else {
         return Ok(None);
     };
-    if !reader.is(object, crate::image::v8::Constant::JSTypedArrayType)? {
+    if !reader.is(
+        object,
+        microscope_debuginfo::image::v8::Constant::JSTypedArrayType,
+    )? {
         return Ok(None);
     }
     let (element, length, data) = super::typed::extent(reader, object)?;
@@ -312,8 +315,13 @@ pub(super) fn children(
         let start = range.start.max(elements) - elements;
         let end = range.end - elements;
         let mut index = 0;
-        let indexed = reader.is(object, crate::image::v8::Constant::JSArrayType)?
-            || reader.is(object, crate::image::v8::Constant::JSTypedArrayType)?;
+        let indexed = reader.is(
+            object,
+            microscope_debuginfo::image::v8::Constant::JSArrayType,
+        )? || reader.is(
+            object,
+            microscope_debuginfo::image::v8::Constant::JSTypedArrayType,
+        )?;
         if !indexed {
             for element in own::elements(reader, object, 0..u32::MAX)? {
                 if !element.enumerable {
@@ -356,7 +364,7 @@ fn element_children(
     range: std::ops::Range<u64>,
     writer: &Writer,
 ) -> Result<Vec<InterpretedChild>, Problem> {
-    use crate::image::v8::Constant;
+    use microscope_debuginfo::image::v8::Constant;
     if let Some(array) = &value.array {
         let (_, _, kind) = array
             .contiguous()
@@ -503,11 +511,15 @@ fn key_text(reader: &Reader<'_>, key: Object, symbol: bool) -> Result<String, Pr
     if !symbol {
         return reader.string(key);
     }
-    let word = reader.field(key, crate::image::v8::Field::SymbolDescription)?;
+    let word = reader.field(
+        key,
+        microscope_debuginfo::image::v8::Field::SymbolDescription,
+    )?;
     let description = match reader.object(word)? {
         Some(text)
             if reader.instance_type(text)?
-                < reader.constant(crate::image::v8::Constant::FirstNonstringType)? =>
+                < reader
+                    .constant(microscope_debuginfo::image::v8::Constant::FirstNonstringType)? =>
         {
             reader.string(text)?
         }

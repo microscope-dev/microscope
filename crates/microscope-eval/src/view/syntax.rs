@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use crate::IntegerValue;
 use crate::eval::syntax::Expression;
+use microscope_core::IntegerValue;
 
 pub const VERSION: u32 = 1;
 
@@ -2009,7 +2009,7 @@ fn parse_argument(text: &str, depth: usize) -> Result<ArgumentPattern, String> {
         return Ok(ArgumentPattern::Wildcard);
     }
 
-    if let Some(value) = crate::type_identity::parse_integer(text) {
+    if let Some(value) = microscope_core::type_identity::parse_integer(text) {
         return Ok(ArgumentPattern::Value(value));
     }
 

@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use anyhow::{Result, anyhow};
 
-use crate::backend::bpf::sampler;
-use crate::backend::syscall_engines::bpf;
-use crate::syscalls::filter::Filter;
+use microscope_data::syscalls::filter::Filter;
+use microscope_engine::backend::bpf::sampler;
+use microscope_engine::backend::syscall_engines::bpf;
 
 pub fn measure(filter: &str) -> Result<BTreeMap<String, u64>> {
     let calls = Filter::parse(&[filter.to_owned()], &|_| None)

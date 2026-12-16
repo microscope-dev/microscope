@@ -9,12 +9,13 @@ use super::frames;
 use super::objects::{Problem, Reader};
 use super::positions::Encoding;
 use super::scripts::Table;
-use crate::image::v8::Constant;
 use crate::runtime_model::{
     CodeAt, CodeFrame, InterpretedFrame, LiveFrames, LiveThread, RuntimeStop,
 };
-use crate::unwind::{FRAME_POINTER, RegisterFile};
-use crate::{AddressRange, CodeRole, ImageAddress, SourceLanguage, ThreadLocal, VirtualAddress};
+use microscope_core::{AddressRange, CodeRole, ImageAddress, SourceLanguage, VirtualAddress};
+use microscope_debuginfo::ThreadLocal;
+use microscope_debuginfo::image::v8::Constant;
+use microscope_debuginfo::unwind::{FRAME_POINTER, RegisterFile};
 
 const MOST_FRAMES: usize = 4096;
 
@@ -544,8 +545,8 @@ mod tests {
     use super::super::scripts::Table;
     use super::super::{DispatchTable, Statics};
     use super::*;
-    use crate::image::v8::{V8Layout, V8Version};
-    use crate::{LoadBias, ThreadId};
+    use microscope_core::{LoadBias, ThreadId};
+    use microscope_debuginfo::image::v8::{V8Layout, V8Version};
 
     #[derive(Default, Clone)]
     struct Memory(HashMap<u64, u8>);
@@ -630,7 +631,8 @@ mod tests {
     const FOREIGN: u64 = 0x9000_0000;
 
     fn layout() -> V8Layout {
-        let mut layout = crate::debug_info::v8::generated_layout(14, 6).expect("a layout");
+        let mut layout =
+            microscope_debuginfo::debug_info::v8::generated_layout(14, 6).expect("a layout");
         for (constant, value) in [
             (Constant::FrameEntry, ENTRY_TYPE),
             (Constant::FrameConstructEntry, CONSTRUCT_ENTRY_TYPE),

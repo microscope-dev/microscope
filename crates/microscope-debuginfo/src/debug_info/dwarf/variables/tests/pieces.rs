@@ -57,8 +57,8 @@ impl VariableRuntime for Machine {
         };
 
         Ok(crate::debug_info::VariableRegister {
-            descriptor: crate::RegisterDescriptor {
-                id: crate::RegisterId::new(u32::from(number)),
+            descriptor: microscope_core::RegisterDescriptor {
+                id: microscope_core::RegisterId::new(u32::from(number)),
                 name: format!("r{number}").into(),
                 bits: 64,
                 role: None,
@@ -75,7 +75,7 @@ impl VariableRuntime for Machine {
         &mut self,
         _offset: u64,
     ) -> std::result::Result<VirtualAddress, VariableUnavailableReason> {
-        Err(crate::UnsupportedVariableFeature::Tls.into())
+        Err(microscope_core::UnsupportedVariableFeature::Tls.into())
     }
 
     fn relocate(&self, address: ImageAddress) -> std::result::Result<VirtualAddress, Arc<str>> {
@@ -189,7 +189,7 @@ fn outcome<T>(
 }
 
 fn expected_read(bits: &[Bit]) -> std::result::Result<Vec<u8>, EvaluateError> {
-    let mut ranges: Vec<crate::ValueBitRange> = Vec::new();
+    let mut ranges: Vec<microscope_core::ValueBitRange> = Vec::new();
 
     for (index, bit) in bits.iter().enumerate() {
         if *bit != Bit::Undefined {
@@ -200,7 +200,7 @@ fn expected_read(bits: &[Bit]) -> std::result::Result<Vec<u8>, EvaluateError> {
 
         match ranges.last_mut() {
             Some(last) if last.offset + last.size == index => last.size += 1,
-            _ => ranges.push(crate::ValueBitRange {
+            _ => ranges.push(microscope_core::ValueBitRange {
                 offset: index,
                 size: 1,
             }),
@@ -211,13 +211,13 @@ fn expected_read(bits: &[Bit]) -> std::result::Result<Vec<u8>, EvaluateError> {
         [] => {}
         [only] if only.size == bits.len() as u64 => {
             return Err(VariableUnavailableReason::OptimizedOut(
-                crate::OptimizedOutReason::EmptyLocation,
+                microscope_core::OptimizedOutReason::EmptyLocation,
             )
             .into());
         }
         _ => {
             return Err(VariableUnavailableReason::OptimizedOut(
-                crate::OptimizedOutReason::UndefinedPieces {
+                microscope_core::OptimizedOutReason::UndefinedPieces {
                     ranges: ranges.into(),
                 },
             )
@@ -713,7 +713,7 @@ proptest! {
             let (storage, _) = read_pieces(&pieces, byte_size, RunTimeEndian::Big, &mut machine);
             prop_assert_eq!(
                 storage,
-                Err(crate::UnsupportedVariableFeature::CompositeLocation.into())
+                Err(microscope_core::UnsupportedVariableFeature::CompositeLocation.into())
             );
         }
     }

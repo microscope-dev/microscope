@@ -12,10 +12,10 @@ pub(super) use text::bigint_to_string;
 #[cfg(test)]
 mod tests;
 
-use crate::VirtualAddress;
-pub use crate::image::v8::NodeRelease;
+use microscope_core::VirtualAddress;
+pub use microscope_debuginfo::image::v8::NodeRelease;
 
-crate::model::id_type!(ObjectId, "An object's row in one [`ValueGraph`].");
+microscope_debuginfo::model::id_type!(ObjectId, "An object's row in one [`ValueGraph`].");
 
 #[derive(Debug, Default)]
 pub struct ValueGraph {

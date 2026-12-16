@@ -5,11 +5,11 @@ use foldhash::{HashMap, HashMapExt, HashSet};
 use rayon::prelude::*;
 
 use crate::debug_info::dwarf::{DieKey, Reader, die_reference_with_signatures, string_attribute};
-use crate::type_identity::{
+use microscope_core::type_identity::{
     ANONYMOUS_NAMESPACE, NameIndex as _, NameSyntax, TypeIndex, TypeLookup, TypeName, parse_integer,
 };
 
-use crate::{
+use microscope_core::{
     ArgumentOrigin, ArrayBound, ArrayExtent, GoKind, GoTypeAttributes, ModuleImageId,
     RuntimeDimension, SourceLanguage, TypeArgument, TypeId, TypeIdentity, TypeInfo, TypeKind,
     TypeReference,
@@ -863,7 +863,7 @@ pub(super) fn resolve_parsed_arguments(
 
     let alike = Alike::new(classes);
     let lookup = EntryLookup(entries);
-    let index_phase = crate::span!("types.identities.index");
+    let index_phase = microscope_infra::span!("types.identities.index");
     let index = TypeIndex::build_searching(
         Some(image),
         entries.len(),
@@ -874,7 +874,7 @@ pub(super) fn resolve_parsed_arguments(
         },
     );
     drop(index_phase);
-    let _resolve_phase = crate::span!("types.identities.resolve");
+    let _resolve_phase = microscope_infra::span!("types.identities.resolve");
 
     let mut pointers = HashMap::new();
     let spelled_pointer = pending.iter().any(|pending| {
@@ -892,7 +892,7 @@ pub(super) fn resolve_parsed_arguments(
             if let TypeEntry::Resolved(TypeInfo {
                 reference,
                 kind:
-                    crate::TypeKind::Pointer {
+                    microscope_core::TypeKind::Pointer {
                         target: Some(target),
                         ..
                     },
@@ -906,7 +906,7 @@ pub(super) fn resolve_parsed_arguments(
     }
 
     let (spellings, ordered) = spellings(entries, pending);
-    crate::count!("type_arguments_spelled", ordered.len());
+    microscope_infra::count!("type_arguments_spelled", ordered.len());
 
     let answers = ordered
         .par_iter()

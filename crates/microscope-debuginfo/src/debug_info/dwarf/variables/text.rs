@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use crate::inspection::InspectionBudget;
 use crate::model::{TextCompletion, TextSummary, ValueStorage};
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     BaseTypeEncoding, GoKind, ImageAddress, InspectionExhaustion, RecordMember, RecordMemberLayout,
     SourceLanguage, TypeId, TypeKind, ValueAccessUnavailableReason, VariableUnavailableReason,
     VariableValue, VirtualAddress,
@@ -91,7 +91,7 @@ impl TextReader<'_> {
         &mut self,
         address: VirtualAddress,
         width: usize,
-        byte_order: crate::ByteOrder,
+        byte_order: microscope_core::ByteOrder,
     ) -> TextSummary {
         let (bytes, terminated, stopped) =
             self.read_text(address, TextSummary::MAX_BYTES * width, width, true);
@@ -114,7 +114,7 @@ impl TextReader<'_> {
         address: VirtualAddress,
         length: u64,
         width: usize,
-        byte_order: crate::ByteOrder,
+        byte_order: microscope_core::ByteOrder,
     ) -> TextSummary {
         let limit = usize::try_from(length)
             .unwrap_or(usize::MAX)
@@ -171,7 +171,7 @@ impl TextReader<'_> {
 fn text(
     bytes: Vec<u8>,
     width: usize,
-    byte_order: crate::ByteOrder,
+    byte_order: microscope_core::ByteOrder,
     completion: TextCompletion,
 ) -> TextSummary {
     if width == 1 {
@@ -634,7 +634,7 @@ fn member_offset(members: &[RecordMember], name: &str) -> Option<u64> {
 mod tests {
     use super::*;
     use crate::debug_info::{VariableRegister, VariableRuntimeError};
-    use crate::{ImageAddress, VariableUnavailableReason};
+    use microscope_core::{ImageAddress, VariableUnavailableReason};
 
     struct Filled(&'static [u8]);
 
@@ -651,7 +651,7 @@ mod tests {
         }
 
         fn tls_address(&mut self, _: u64) -> Result<VirtualAddress, VariableUnavailableReason> {
-            Err(crate::UnsupportedVariableFeature::Tls.into())
+            Err(microscope_core::UnsupportedVariableFeature::Tls.into())
         }
 
         fn relocate(&self, address: ImageAddress) -> Result<VirtualAddress, Arc<str>> {
@@ -699,7 +699,7 @@ mod tests {
         let text = reader.c_string(
             VirtualAddress::new(u64::MAX - 2),
             1,
-            crate::ByteOrder::Little,
+            microscope_core::ByteOrder::Little,
         );
         assert_eq!(&*text.bytes, b"xxx");
         assert_eq!(text.completion, TextCompletion::Truncated { length: None });
@@ -714,12 +714,20 @@ mod tests {
             budget: &mut budget,
         };
 
-        let wide = reader.c_string(VirtualAddress::new(0), 2, crate::ByteOrder::Little);
+        let wide = reader.c_string(
+            VirtualAddress::new(0),
+            2,
+            microscope_core::ByteOrder::Little,
+        );
         assert_eq!(&*wide.bytes, "hé!".as_bytes());
         assert_eq!(wide.completion, TextCompletion::Complete);
         assert_eq!(wide.extent, Some(8));
 
-        let narrow = reader.c_string(VirtualAddress::new(0), 1, crate::ByteOrder::Little);
+        let narrow = reader.c_string(
+            VirtualAddress::new(0),
+            1,
+            microscope_core::ByteOrder::Little,
+        );
         assert_eq!(&*narrow.bytes, b"h");
         assert_eq!(narrow.extent, Some(2));
     }

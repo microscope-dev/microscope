@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
+use crate::ModuleImage;
 use crate::debug_info::UnwindInfo;
-use crate::{ImageAddress, LoadedModule, ModuleImage, UnwindTermination, VirtualAddress};
+use microscope_core::{ImageAddress, LoadedModule, UnwindTermination, VirtualAddress};
 
 pub mod code_copies;
 pub mod sample;

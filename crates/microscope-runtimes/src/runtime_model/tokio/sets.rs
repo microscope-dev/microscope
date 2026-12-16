@@ -7,7 +7,7 @@ use std::sync::Arc;
 use super::{TokioRuntime, holds_pointee, local_type, records};
 use crate::runtime_model::futures::{AsyncFrameKind, trait_object};
 use crate::runtime_model::{DrivenFuture, Partial, RuntimeStop};
-use crate::{
+use microscope_core::{
     CoroutineKind, CoroutineStateKind, RecordMemberLayout, TypeKind, TypeReference,
     VariantDiscriminant, VirtualAddress,
 };
@@ -295,7 +295,7 @@ impl TokioRuntime {
         Ok(())
     }
 
-    fn trait_object(&self, members: &[crate::RecordMember]) -> Option<(u64, u64)> {
+    fn trait_object(&self, members: &[microscope_core::RecordMember]) -> Option<(u64, u64)> {
         let member = |name: &str| {
             members
                 .iter()

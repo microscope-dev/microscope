@@ -9,10 +9,10 @@ use proptest::prelude::*;
 use super::super::{
     ImageSymbol, Member, RuntimeImage, RuntimeModel, RuntimeStop, TaskRef, ThreadActivity,
 };
-use crate::{
-    ImageAddress, IntegerValue, ModuleImage, StackSegment, TaskState, ThreadId, ThreadLocal,
-    VirtualAddress,
+use microscope_core::{
+    ImageAddress, IntegerValue, StackSegment, TaskState, ThreadId, VirtualAddress,
 };
+use microscope_debuginfo::{ModuleImage, ThreadLocal};
 
 const FIXTURE: &str = "steps-go-o2";
 
@@ -39,10 +39,10 @@ impl Image {
     fn load() -> Self {
         static MODULE: OnceLock<Arc<ModuleImage>> = OnceLock::new();
         let module = MODULE.get_or_init(|| {
-            crate::debug_info::load_module(
+            microscope_debuginfo::debug_info::load_module(
                 &fixture_path(),
-                crate::ModuleImageId::new(0),
-                &crate::debug_info::DebugFileSearch::default(),
+                microscope_core::ModuleImageId::new(0),
+                &microscope_debuginfo::debug_info::DebugFileSearch::default(),
             )
             .expect("run `just build-test-programs`")
             .image
@@ -187,8 +187,8 @@ impl RuntimeStop for Memory {
         None
     }
 
-    fn load_bias(&self) -> crate::LoadBias {
-        crate::LoadBias::default()
+    fn load_bias(&self) -> microscope_core::LoadBias {
+        microscope_core::LoadBias::default()
     }
 
     fn threads(&self) -> Vec<ThreadId> {

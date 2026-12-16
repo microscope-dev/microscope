@@ -6,10 +6,10 @@ use super::frames::Walk;
 use super::linetable::CODE_UNIT;
 use super::objects::{self, Reader};
 use super::threads::{self, ThreadState};
-use crate::image::python::{Constant, Field, PythonLayout};
-use crate::inspection::InspectionBudget;
 use crate::runtime_model::{InterpretedFrame, RuntimeStop, SampledCode, SampledFrame};
-use crate::{InspectionLimits, LoadBias, ThreadId, VirtualAddress};
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{InspectionLimits, LoadBias, ThreadId, VirtualAddress};
+use microscope_debuginfo::image::python::{Constant, Field, PythonLayout};
 
 const HEAP: u64 = 0x7000_0000_0000;
 
@@ -942,14 +942,14 @@ fn a_stops_threads_are_in_the_order_of_their_ids_not_their_native_ids() {
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
-        version: crate::image::python::PyVersion(0x030e_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Ok(super::Reading {
-            runtime: crate::AddressRange {
-                start: crate::ImageAddress::new(runtime),
-                end: crate::ImageAddress::new(runtime + SMALL),
+            runtime: microscope_core::AddressRange {
+                start: microscope_core::ImageAddress::new(runtime),
+                end: microscope_core::ImageAddress::new(runtime + SMALL),
             },
             layout: process.layout.clone(),
-            code_type: crate::ImageAddress::new(process.code_type),
+            code_type: microscope_core::ImageAddress::new(process.code_type),
             types: Err("not needed for frames".into()),
             secret: None,
             code: std::sync::Mutex::default(),
@@ -1017,14 +1017,14 @@ fn a_thread_whose_frames_change_while_read_is_read_again() {
                 free_threaded: false,
                 entries: Vec::new(),
                 evaluation: Vec::new(),
-                version: crate::image::python::PyVersion(0x030e_00f0),
+                version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
                 reading: Ok(super::Reading {
-                    runtime: crate::AddressRange {
-                        start: crate::ImageAddress::new(runtime),
-                        end: crate::ImageAddress::new(runtime + SMALL),
+                    runtime: microscope_core::AddressRange {
+                        start: microscope_core::ImageAddress::new(runtime),
+                        end: microscope_core::ImageAddress::new(runtime + SMALL),
                     },
                     layout: process.layout.clone(),
-                    code_type: crate::ImageAddress::new(process.code_type),
+                    code_type: microscope_core::ImageAddress::new(process.code_type),
                     types: Err("not needed for frames".into()),
                     secret: None,
                     code: std::sync::Mutex::default(),
@@ -1073,7 +1073,7 @@ fn an_unreadable_runtime_finds_its_loop_and_says_why_its_frames_are_missing() {
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
-        version: crate::image::python::PyVersion(0x0310_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x0310_00f0),
         reading: Err(Arc::clone(&reason)),
     };
 
@@ -1084,32 +1084,32 @@ fn an_unreadable_runtime_finds_its_loop_and_says_why_its_frames_are_missing() {
     assert!(stacks.value.threads.is_empty());
     assert_eq!(stacks.gaps, [reason]);
 
-    let mut evaluating = crate::StackFrame::from_parts(
+    let mut evaluating = microscope_core::StackFrame::from_parts(
         0,
-        crate::FrameKind::Physical,
+        microscope_core::FrameKind::Physical,
         None,
         Some(VirtualAddress::new(0x1000)),
-        crate::model::FrameMetadata {
+        microscope_debuginfo::model::FrameMetadata {
             code_instance: None,
             function: None,
             source: None,
-            symbol: Some(crate::SymbolLocation {
-                symbol: crate::SymbolId::new(0),
+            symbol: Some(microscope_core::SymbolLocation {
+                symbol: microscope_core::SymbolId::new(0),
                 name: "_PyEval_EvalFrameDefault".into(),
-                kind: crate::SymbolKind::Function,
+                kind: microscope_core::SymbolKind::Function,
                 offset: 0x10,
-                provenance: crate::SymbolExtentProvenance::Declared,
+                provenance: microscope_core::SymbolExtentProvenance::Declared,
             }),
-            role: crate::CodeRole::Interpreter,
+            role: microscope_core::CodeRole::Interpreter,
         },
     );
     assert_eq!(model.driven(&evaluating, None), Some(Driven::Interpreted));
 
-    let named = |name: &str| crate::StackFrame {
+    let named = |name: &str| microscope_core::StackFrame {
         symbol: evaluating
             .symbol
             .clone()
-            .map(|symbol| crate::SymbolLocation {
+            .map(|symbol| microscope_core::SymbolLocation {
                 name: name.into(),
                 ..symbol
             }),
@@ -1191,12 +1191,12 @@ fn reads_in_a_block_read_before_cost_nothing_and_bytes_in_a_block_not_mapped_who
 #[test]
 fn agent_reports_are_read_from_the_calling_threads_registers() {
     use crate::runtime_model::{HookEvent, HookPlace, RuntimeModel as _};
-    use crate::unwind::{ARGUMENTS, RegisterFile};
+    use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
     let model = super::PythonRuntime {
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
-        version: crate::image::python::PyVersion(0x030e_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Err("no heap is needed for the hook ABI".into()),
     };
     let stop = Memory::default();
@@ -1274,7 +1274,7 @@ fn agent_reports_are_read_from_the_calling_threads_registers() {
         model
             .hook_event(
                 &stop,
-                HookPlace::Own(crate::ImageAddress::new(1)),
+                HookPlace::Own(microscope_core::ImageAddress::new(1)),
                 &registers
             )
             .is_err()
@@ -1324,30 +1324,32 @@ fn unreadable_runtime_reports_breakpoint_problem_and_refuses_arming() {
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
-        version: crate::image::python::PyVersion(0x0310_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x0310_00f0),
         reading: Err(Arc::clone(&reason)),
     };
 
-    let py_line = crate::BreakpointSpec::Source {
+    let py_line = microscope_core::BreakpointSpec::Source {
         path: "app.py".into(),
-        line: crate::LineNumber::new(10).expect("line"),
+        line: microscope_core::LineNumber::new(10).expect("line"),
     };
-    let c_line = crate::BreakpointSpec::Source {
+    let c_line = microscope_core::BreakpointSpec::Source {
         path: "app.c".into(),
-        line: crate::LineNumber::new(10).expect("line"),
+        line: microscope_core::LineNumber::new(10).expect("line"),
     };
     assert_eq!(model.breakpoint_problem(&py_line).as_ref(), Some(&reason));
     assert_eq!(model.breakpoint_problem(&c_line), None);
     assert_eq!(
         model
-            .breakpoint_problem(&crate::BreakpointSpec::Function("py:work".to_owned()))
+            .breakpoint_problem(&microscope_core::BreakpointSpec::Function(
+                "py:work".to_owned()
+            ))
             .as_ref(),
         Some(&reason)
     );
 
     let process = Process::new(layout());
     let bootstrapped_unreadable = super::PythonRuntime {
-        version: crate::image::python::PyVersion(0x030c_00b3),
+        version: microscope_debuginfo::image::python::PyVersion(0x030c_00b3),
         reading: Err(Arc::clone(&reason)),
         ..model
     };

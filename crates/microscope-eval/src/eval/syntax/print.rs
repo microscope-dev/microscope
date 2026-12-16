@@ -373,10 +373,10 @@ impl Printer<'_> {
 
     fn float(&mut self, value: Float) {
         match value.to_value() {
-            crate::FloatValue::Binary32(bits) => {
+            microscope_core::FloatValue::Binary32(bits) => {
                 let _ = write!(self.out, "{:?}f32", f32::from_bits(bits));
             }
-            crate::FloatValue::Binary64(bits) => {
+            microscope_core::FloatValue::Binary64(bits) => {
                 let _ = write!(self.out, "{:?}", f64::from_bits(bits));
             }
 

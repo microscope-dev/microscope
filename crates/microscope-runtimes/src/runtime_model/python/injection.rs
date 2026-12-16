@@ -9,9 +9,9 @@ use std::sync::Arc;
 
 use super::objects::{Problem, Reader};
 use super::threads;
-use crate::image::python::{Constant, Field};
 use crate::runtime_model::{RuntimeWrite, TargetThreadId};
-use crate::{ThreadId, VirtualAddress};
+use microscope_core::{ThreadId, VirtualAddress};
+use microscope_debuginfo::image::python::{Constant, Field};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Candidate {
@@ -57,7 +57,9 @@ pub(super) fn prepare(
     script: &str,
     candidates: &[Candidate],
 ) -> Result<Plan, AgentFailure> {
-    let mut fallback = crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
+    let mut fallback = microscope_core::inspection::InspectionBudget::new(
+        microscope_core::InspectionLimits::default(),
+    );
     let fallback = super::values::Budget::new(&mut fallback);
     let accounting = ReadAccounting {
         payer: reader.charge.unwrap_or(&fallback),
@@ -211,7 +213,7 @@ fn control_ranges(reader: &Reader<'_>) -> Result<[std::ops::Range<u64>; 3], Agen
     let path = support.checked_add(field(Field::DebugScript)?);
     let breaker = field(Field::DebugEvalBreaker)?;
     let size = field(Field::ThreadSize)?;
-    if size > crate::image::python::MAX_STRUCTURE {
+    if size > microscope_debuginfo::image::python::MAX_STRUCTURE {
         return Err("CPython's thread state exceeds the structure read limit".into());
     }
     let [Some(pending), Some(path), Some(breaker)] = [

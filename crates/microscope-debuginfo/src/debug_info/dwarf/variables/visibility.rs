@@ -7,7 +7,9 @@
 use crate::image::Image;
 use crate::image::functions::FunctionView;
 use crate::image::lines::LineView;
-use crate::{AddressRange, CodeInstanceId, CodeInstanceKind, ImageAddress, SourceLocation};
+use microscope_core::{
+    AddressRange, CodeInstanceId, CodeInstanceKind, ImageAddress, SourceLocation,
+};
 
 pub(super) use crate::image::variables::GoDeclaration;
 

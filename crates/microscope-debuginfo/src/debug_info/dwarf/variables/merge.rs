@@ -24,7 +24,7 @@ use crate::debug_info::dwarf::{DieKey, DieMap, DwarfError, is_type_unit};
 use crate::image::lines::Files;
 use crate::image::locations::ExpressionId;
 use crate::image::variables::TypeResolution;
-use crate::{SourceFileId, SourceLocation, TypeArgument, TypeId, TypeReference};
+use microscope_core::{SourceFileId, SourceLocation, TypeArgument, TypeId, TypeReference};
 
 pub(super) struct Pooled {
     expressions: Vec<ExpressionId>,
@@ -211,7 +211,7 @@ struct Frozen<'a, 'data> {
     dwarf: &'a DwarfSet<'data>,
     units: &'a crate::debug_info::dwarf::Units<'data>,
     type_signatures: &'a crate::debug_info::dwarf::TypeSignatures,
-    image: crate::ModuleImageId,
+    image: microscope_core::ModuleImageId,
     context: std::sync::Arc<super::types::TypeContext>,
     by_die: Layered<DieMap<TypeId>>,
     entries: Rows<TypeEntry>,
@@ -220,7 +220,7 @@ struct Frozen<'a, 'data> {
     go_identity_parts: Layered<HashMap<TypeId, super::identity::GoParts>>,
     go_dict_indices: Layered<HashMap<TypeId, u64>>,
     passed_by_value: Layered<HashMap<TypeId, bool>>,
-    byte_order: crate::ByteOrder,
+    byte_order: microscope_core::ByteOrder,
     void_type: Option<TypeId>,
     character_type: Option<TypeId>,
     budget: Meter,
@@ -962,7 +962,7 @@ impl Merge<'_, '_, '_> {
     }
 
     fn walk_in_order(&mut self, unit: usize) {
-        crate::count!("units_rewalked_in_order", 1);
+        microscope_infra::count!("units_rewalked_in_order", 1);
         let result = walk_unit(
             self.cx,
             unit,
@@ -998,7 +998,7 @@ pub(super) fn walk_units_apart<'data>(
         return false;
     }
 
-    let _phase = crate::span!("variables.walk_apart");
+    let _phase = microscope_infra::span!("variables.walk_apart");
 
     let Ok(groups) = units.groups() else {
         return false;
@@ -1044,7 +1044,7 @@ pub(super) fn walk_units_apart<'data>(
         }
     }
 
-    crate::count!(
+    microscope_infra::count!(
         "unit_groups",
         members.iter().filter(|units| !units.is_empty()).count()
     );

@@ -14,10 +14,11 @@ use object::{
     SectionKind, SegmentFlags, SymbolFlags, SymbolSection, elf,
 };
 
-use crate::{
+use crate::ThreadLocal;
+use microscope_core::{
     AddressRange, EmbeddedSymbolTable, GotSlot, GotTarget, ImageAddress, SectionId, SectionInfo,
     SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind,
-    SymbolTableSources, ThreadLocal,
+    SymbolTableSources,
 };
 
 const EMBEDDED_TABLE_LIMIT: usize = 64 << 20;
@@ -1685,7 +1686,8 @@ fn normalize_with_code_starts(
 }
 
 fn entry_label(name: &[u8]) -> bool {
-    super::roles::symbol_role(&String::from_utf8_lossy(name)) == crate::CodeRole::Outermost
+    super::roles::symbol_role(&String::from_utf8_lossy(name))
+        == microscope_core::CodeRole::Outermost
 }
 
 fn storage(
@@ -1767,7 +1769,7 @@ pub(super) fn fuzz(data: &[u8]) {
             symbol.id,
             SymbolId::new(u32::try_from(index).expect("count"))
         );
-        let _ = crate::demangle::demangle(&symbol.name);
+        let _ = microscope_core::demangle::demangle(&symbol.name);
 
         if let Some(storage) = symbol.storage {
             assert_eq!(symbol.kind, SymbolKind::Data);
@@ -1786,7 +1788,7 @@ pub(super) fn fuzz(data: &[u8]) {
             matches!(
                 symbol.kind,
                 SymbolKind::Function | SymbolKind::IndirectFunction
-            ) || symbol.role == crate::CodeRole::Outermost
+            ) || symbol.role == microscope_core::CodeRole::Outermost
         );
         assert_eq!(extent.range.start, symbol.address);
         assert!(extent.range.start < extent.range.end);
@@ -1809,10 +1811,10 @@ pub(super) fn fuzz(data: &[u8]) {
     let symbols = table.symbols.clone();
     let image = crate::ModuleImage::new(
         std::path::PathBuf::from("/fuzz"),
-        crate::TargetDescription {
-            architecture: crate::Architecture::X86_64,
-            byte_order: crate::ByteOrder::Little,
-            pointer_width: crate::PointerWidth::Bits64,
+        microscope_core::TargetDescription {
+            architecture: microscope_core::Architecture::X86_64,
+            byte_order: microscope_core::ByteOrder::Little,
+            pointer_width: microscope_core::PointerWidth::Bits64,
         },
         AddressRange {
             start: ImageAddress::new(0),
@@ -2386,7 +2388,7 @@ mod tests {
                 ),
             ]
         );
-        assert_eq!(table.symbols[0].role, crate::CodeRole::Outermost);
+        assert_eq!(table.symbols[0].role, microscope_core::CodeRole::Outermost);
     }
 
     #[test]

@@ -39,13 +39,15 @@ use super::{
     RuntimeStop, SampledFrame, StartedTask, StopMemory, StoredValue, TaskContext, TaskPage,
     TaskRef, TaskStarter, ThreadActivity, ThreadLabels, Unbound, WalkedThread,
 };
-use crate::demangle::split_from;
-use crate::image::python::{EVALUATION_LOOP, Field, PyVersion, PythonLayout, TAIL_CALL_PREFIX};
-use crate::inspection::InspectionBudget;
-use crate::unwind::RegisterFile;
-use crate::{
+use microscope_core::demangle::split_from;
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     AddressRange, CodeRole, ImageAddress, StackFrame, StackSegment, ThreadId, VirtualAddress,
 };
+use microscope_debuginfo::image::python::{
+    EVALUATION_LOOP, Field, PyVersion, PythonLayout, TAIL_CALL_PREFIX,
+};
+use microscope_debuginfo::unwind::RegisterFile;
 
 pub(super) const fn address(object: InterpretedHandle) -> VirtualAddress {
     VirtualAddress::new(object.get())
@@ -69,7 +71,7 @@ pub struct EarlyPythonNaming {
 impl EarlyPythonNaming {
     #[must_use]
     pub fn new(
-        runtime: &crate::image::python::PythonRuntime,
+        runtime: &microscope_debuginfo::image::python::PythonRuntime,
         code_type: Option<ImageAddress>,
     ) -> Option<Self> {
         Some(Self {
@@ -237,7 +239,9 @@ impl PythonRuntime {
 
     fn expressions(&self) -> Result<&Reading, InterpretedFailure> {
         self.reading().map_err(|reason| {
-            InterpretedFailure::Unavailable(crate::VariableUnavailableReason::Interpreted(reason))
+            InterpretedFailure::Unavailable(
+                microscope_core::VariableUnavailableReason::Interpreted(reason),
+            )
         })
     }
 }
@@ -331,7 +335,7 @@ impl Reading {
         let runtime = loaded(self.runtime.start)?;
 
         let charged = budget.is_some();
-        let mut unpaid = InspectionBudget::new(crate::InspectionLimits::default());
+        let mut unpaid = InspectionBudget::new(microscope_core::InspectionLimits::default());
         let budget = values::Budget::new(budget.unwrap_or(&mut unpaid));
 
         let read_now = StopMemory::default();
@@ -368,9 +372,9 @@ impl Reading {
     ) -> Result<R, InterpretedFailure> {
         self.values(stop, budget, |values, table| Ok(read(values, table)))
             .map_err(|problem| {
-                InterpretedFailure::Unavailable(crate::VariableUnavailableReason::Interpreted(
-                    problem,
-                ))
+                InterpretedFailure::Unavailable(
+                    microscope_core::VariableUnavailableReason::Interpreted(problem),
+                )
             })?
     }
 
@@ -387,9 +391,11 @@ impl Reading {
         ) -> Result<R, InterpretedFailure>,
     ) -> Result<R, InterpretedFailure> {
         let code_type = stop.load_bias().load(self.code_type).ok_or_else(|| {
-            InterpretedFailure::Unavailable(crate::VariableUnavailableReason::Interpreted(
-                "CPython's code type lies outside the process".into(),
-            ))
+            InterpretedFailure::Unavailable(
+                microscope_core::VariableUnavailableReason::Interpreted(
+                    "CPython's code type lies outside the process".into(),
+                ),
+            )
         })?;
 
         self.interpreted(stop, budget, |values, table| {
@@ -774,10 +780,10 @@ impl RuntimeModel for PythonRuntime {
     fn resolve_breakpoint(
         &self,
         _stop: &dyn RuntimeStop,
-        spec: &crate::BreakpointSpec,
-    ) -> Option<Result<Vec<crate::ManagedPlace>, Arc<str>>> {
+        spec: &microscope_core::BreakpointSpec,
+    ) -> Option<Result<Vec<microscope_core::ManagedPlace>, Arc<str>>> {
         let place = match spec {
-            crate::BreakpointSpec::Source { path, line }
+            microscope_core::BreakpointSpec::Source { path, line }
                 if path.extension().is_some_and(|extension| extension == "py") =>
             {
                 let path = path
@@ -790,12 +796,12 @@ impl RuntimeModel for PythonRuntime {
                 let Ok(line) = u32::try_from(line.get()) else {
                     return Some(Err("the Python source line exceeds 32 bits".into()));
                 };
-                crate::ManagedPlace::Line {
+                microscope_core::ManagedPlace::Line {
                     path: path.into(),
                     line,
                 }
             }
-            crate::BreakpointSpec::Function(name)
+            microscope_core::BreakpointSpec::Function(name)
                 if let Some(name) = name.strip_prefix("py:")
                     && !name.starts_with(':') =>
             {
@@ -804,19 +810,19 @@ impl RuntimeModel for PythonRuntime {
                         "a Python function breakpoint needs a function name".into()
                     ));
                 }
-                crate::ManagedPlace::Function { name: name.into() }
+                microscope_core::ManagedPlace::Function { name: name.into() }
             }
             _ => return None,
         };
         Some(Ok(vec![place]))
     }
 
-    fn breakpoint_problem(&self, spec: &crate::BreakpointSpec) -> Option<Arc<str>> {
+    fn breakpoint_problem(&self, spec: &microscope_core::BreakpointSpec) -> Option<Arc<str>> {
         let is_python = match spec {
-            crate::BreakpointSpec::Source { path, .. } => {
+            microscope_core::BreakpointSpec::Source { path, .. } => {
                 path.extension().is_some_and(|extension| extension == "py")
             }
-            crate::BreakpointSpec::Function(name) => name
+            microscope_core::BreakpointSpec::Function(name) => name
                 .strip_prefix("py:")
                 .is_some_and(|rest| !rest.starts_with(':')),
             _ => false,
@@ -842,7 +848,7 @@ impl RuntimeModel for PythonRuntime {
         if hook != super::HookPlace::Companion(hook::SYMBOL) {
             return Err("not Python's agent hook".into());
         }
-        let [first, second, third, ..] = crate::unwind::ARGUMENTS;
+        let [first, second, third, ..] = microscope_debuginfo::unwind::ARGUMENTS;
         let argument = |register| {
             registers.get(register).ok_or_else(|| -> Arc<str> {
                 format!("Python agent hook argument register {register} is unavailable").into()
@@ -868,7 +874,7 @@ impl RuntimeModel for PythonRuntime {
             },
             agent::Report::Breakpoints { count, address } => {
                 let mut bytes = vec![0; count * 8];
-                if !stop.read(crate::VirtualAddress::new(address), &mut bytes) {
+                if !stop.read(microscope_core::VirtualAddress::new(address), &mut bytes) {
                     return Err(format!(
                         "the Python agent's {count} breakpoint hits at {address:#x} are unreadable"
                     )
@@ -895,7 +901,7 @@ impl RuntimeModel for PythonRuntime {
             },
             agent::Report::StepCalls { number, callable } => self
                 .reading()?
-                .native_callee(stop, crate::VirtualAddress::new(callable))?
+                .native_callee(stop, microscope_core::VirtualAddress::new(callable))?
                 .map_or(super::HookEvent::Continue, |target| {
                     super::HookEvent::StepCalls {
                         number: number - 1,
@@ -1399,7 +1405,7 @@ impl RuntimeModel for PythonRuntime {
         stop: &dyn RuntimeStop,
         class: InterpretedHandle,
         budget: &mut InspectionBudget,
-    ) -> Result<Vec<crate::TypeIdentity>, InterpretedFailure> {
+    ) -> Result<Vec<microscope_core::TypeIdentity>, InterpretedFailure> {
         self.expressions()?.interpreted(stop, budget, |values, _| {
             values
                 .lineage(address(class))

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use super::{BoundaryEvidence, CodeRead, CodeSource};
 use crate::unwind::RegisterFile;
-use crate::{
+use microscope_core::{
     AddressDescription, AddressRange, MemoryReadUnavailableReason, Result, SourceLocation,
     VirtualAddress,
 };

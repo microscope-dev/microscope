@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use super::agent;
+use crate::ExceptionStops;
 use crate::runtime_model::{RuntimeException, RuntimeStop};
-use crate::{ExceptionFilter, ExceptionStops, LanguageExceptionKind, VirtualAddress};
+use microscope_core::{ExceptionFilter, LanguageExceptionKind, VirtualAddress};
 
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 2] = [RAISED, UNCAUGHT];
 

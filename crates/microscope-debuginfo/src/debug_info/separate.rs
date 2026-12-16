@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use object::{Object, ObjectSection};
 
-use crate::DebugFileOptions;
+use microscope_core::DebugFileOptions;
 
 const SYSTEM_DEBUG_DIRECTORY: &str = "/usr/lib/debug";
 
@@ -80,13 +80,13 @@ impl DebugFileSearch {
                     .unwrap_or_default()
             });
             let allow_creds = machine
-                || std::env::var_os(crate::credentials::CREDENTIALS_ENV)
+                || std::env::var_os(microscope_infra::credentials::CREDENTIALS_ENV)
                     .is_some_and(|v| !v.is_empty());
-            if allow_creds && let Some(creds) = crate::credentials::load() {
-                let origin = crate::credentials::normalize_origin(&creds.server);
+            if allow_creds && let Some(creds) = microscope_infra::credentials::load() {
+                let origin = microscope_infra::credentials::normalize_origin(&creds.server);
                 if !list
                     .iter()
-                    .any(|u| crate::credentials::normalize_origin(u) == origin)
+                    .any(|u| microscope_infra::credentials::normalize_origin(u) == origin)
                 {
                     list.insert(0, creds.server);
                 }
@@ -353,7 +353,7 @@ impl DebugFileSearch {
         for server in &self.servers {
             let url = format!("{}/buildid/{hex}/debuginfo", server.trim_end_matches('/'));
             let (request, authenticated) = if let Some(creds) = &self.credentials
-                && crate::credentials::normalize_origin(server) == creds.0
+                && microscope_infra::credentials::normalize_origin(server) == creds.0
             {
                 (
                     agent
@@ -734,7 +734,7 @@ mod tests {
             directories: Vec::new(),
             servers: vec![third_party_url, authed_url.clone()],
             credentials: Some(Box::new((
-                crate::credentials::normalize_origin(&authed_url),
+                microscope_infra::credentials::normalize_origin(&authed_url),
                 "msu_secret_debuginfod_token".to_owned(),
             ))),
             cache: Some(tmp.join("cache")),

@@ -58,20 +58,20 @@ fn model(process: &Process, runtime: u64) -> super::super::PythonRuntime {
 fn model_with(
     process: &Process,
     runtime: u64,
-    types: Result<[crate::ImageAddress; 23], Arc<str>>,
+    types: Result<[microscope_core::ImageAddress; 23], Arc<str>>,
 ) -> super::super::PythonRuntime {
     super::super::PythonRuntime {
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
-        version: crate::image::python::PyVersion(0x030e_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Ok(super::super::Reading {
-            runtime: crate::AddressRange {
-                start: crate::ImageAddress::new(runtime),
-                end: crate::ImageAddress::new(runtime + SMALL),
+            runtime: microscope_core::AddressRange {
+                start: microscope_core::ImageAddress::new(runtime),
+                end: microscope_core::ImageAddress::new(runtime + SMALL),
             },
             layout: process.layout.clone(),
-            code_type: crate::ImageAddress::new(process.code_type),
+            code_type: microscope_core::ImageAddress::new(process.code_type),
             types,
             secret: None,
             code: std::sync::Mutex::new(CodeTable::default()),

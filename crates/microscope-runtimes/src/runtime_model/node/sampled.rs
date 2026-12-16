@@ -9,9 +9,9 @@ use super::frames;
 use super::objects::{Object, Problem, Reader};
 use super::positions::Encoding;
 use super::scripts::Table;
-use crate::image::v8::{Constant, Field};
 use crate::runtime_model::SampledCodeFrame;
-use crate::{RecordedFrame, RecordedPlace};
+use microscope_core::{RecordedFrame, RecordedPlace};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const COMPILED: &str = "the frame runs code that is not V8's interpreter, or not a copy of it \
                         microscope proved, and the walker does not prove which compiled code it \
@@ -34,7 +34,7 @@ pub(super) fn describe(
         Ok(recorded) => recorded,
         Err(problem) => RecordedFrame {
             function: "<unknown>".into(),
-            language: crate::SourceLanguage::JavaScript,
+            language: microscope_core::SourceLanguage::JavaScript,
             place: None,
             first_line: None,
             declared_in: None,

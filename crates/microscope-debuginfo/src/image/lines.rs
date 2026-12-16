@@ -15,7 +15,7 @@ use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, FromZeros, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::{NONE, Record, TableKind};
-use crate::{
+use microscope_core::{
     AddressRange, ColumnNumber, ImageAddress, LineNumber, LineSequenceId, SourceFileId,
     SourceLocation, StatementFlags, StatementRow,
 };
@@ -598,7 +598,7 @@ impl StatementsByAddress<'_> {
     }
 
     #[must_use]
-    pub fn line_at(&self, address: ImageAddress) -> Option<crate::LineNumber> {
+    pub fn line_at(&self, address: ImageAddress) -> Option<microscope_core::LineNumber> {
         let end = self
             .order
             .partition_point(|at| self.address(*at) <= address);

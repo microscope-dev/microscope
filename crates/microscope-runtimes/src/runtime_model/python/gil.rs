@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use super::objects::{Problem, Reader};
 use super::threads::ThreadState;
-use crate::VirtualAddress;
-use crate::image::python::Field;
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::python::Field;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Gil {

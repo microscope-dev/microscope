@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::profiler::{GapReason, RecordOptions, Stopping, Walk, Watch, record_watched};
+use microscope_engine::profiler::{
+    GapReason, RecordOptions, Stopping, Walk, Watch, record_watched,
+};
 
 pub const INTERPRETERS: [&str; 5] = ["3.12", "3.14", "3.14t", "3.15", "standalone-3.14"];
 

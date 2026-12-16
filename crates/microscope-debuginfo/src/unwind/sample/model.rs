@@ -4,18 +4,19 @@ use std::path::PathBuf;
 use proptest::prelude::*;
 
 use super::{CHAIN_LIMIT, FrameRules, SampledFrame, SampledState, StackEnd, unwind_sample};
-use crate::capture::records::Truncation;
+use crate::ModuleImage;
 use crate::debug_info::UnwindInfo;
 use crate::unwind::x86_64::{SIGCONTEXT_REGISTERS, UCONTEXT_MCONTEXT};
 use crate::unwind::{
     DwarfRegister, FRAME_POINTER, MemoryReader, PROGRAM_COUNTER, RegisterFile, STACK_POINTER,
     UnwindModule, UnwindStep,
 };
-use crate::{
-    AddressRange, CodeRole, ImageAddress, LoadedModule, ModuleId, ModuleImage, ModuleImageId,
-    SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind,
-    UnwindTermination, VirtualAddress,
+use microscope_core::{
+    AddressRange, CodeRole, ImageAddress, LoadedModule, ModuleId, ModuleImageId, SymbolBinding,
+    SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind, UnwindTermination,
+    VirtualAddress,
 };
+use microscope_data::capture::records::Truncation;
 
 const CODE: u64 = 0x1000;
 const FUNCTION: u64 = 0x100;
@@ -351,10 +352,10 @@ fn image(stack: &Stack) -> ModuleImage {
 
     ModuleImage::new(
         PathBuf::from("/model"),
-        crate::TargetDescription {
-            architecture: crate::Architecture::X86_64,
-            byte_order: crate::ByteOrder::Little,
-            pointer_width: crate::PointerWidth::Bits64,
+        microscope_core::TargetDescription {
+            architecture: microscope_core::Architecture::X86_64,
+            byte_order: microscope_core::ByteOrder::Little,
+            pointer_width: microscope_core::PointerWidth::Bits64,
         },
         AddressRange {
             start: ImageAddress::new(CODE),
@@ -564,7 +565,7 @@ fn unwind(stack: &Stack, sample: SampledState<'_>) -> (Vec<SampledFrame>, StackE
         loaded: LoadedModule {
             id: ModuleId::new(1),
             image: ModuleImageId::new(1),
-            load_bias: crate::LoadBias::default(),
+            load_bias: microscope_core::LoadBias::default(),
             window: None,
         },
         image: &image,

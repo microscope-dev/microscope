@@ -7,13 +7,14 @@ use proptest::test_runner::TestCaseError;
 use super::{AsyncFrame, AsyncFrameKind, AwaitChain, ChainEnd, MAX_DEPTH, walk};
 use crate::runtime_model::{ImageSymbol, Member, RuntimeImage, RuntimeStop};
 use crate::test_strategies::hostile_address;
-use crate::{
+use microscope_core::{
     Accessibility, ArgumentOrigin, CoroutineInfo, CoroutineKind, CoroutineState,
     CoroutineStateKind, ImageAddress, IntegerValue, LineNumber, ModuleImageId, RecordKind,
     RecordMember, RecordMemberLayout, SourceFileId, SourceLanguage, SourceLocation, StateMember,
-    ThreadId, ThreadLocal, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeReference, Variant,
+    ThreadId, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeReference, Variant,
     VariantDiscriminant, VariantSelection, VariantSelector, VariantStorageKind, VirtualAddress,
 };
+use microscope_debuginfo::ThreadLocal;
 
 const OUTER: u32 = 0;
 const INNER: u32 = 1;
@@ -410,8 +411,8 @@ impl RuntimeStop for Memory {
         None
     }
 
-    fn load_bias(&self) -> crate::LoadBias {
-        crate::LoadBias::default()
+    fn load_bias(&self) -> microscope_core::LoadBias {
+        microscope_core::LoadBias::default()
     }
 
     fn threads(&self) -> Vec<ThreadId> {

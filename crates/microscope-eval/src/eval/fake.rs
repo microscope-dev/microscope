@@ -13,22 +13,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::error::ErrorKind;
-use super::number::Exact;
-use super::number::Float;
+use super::number::{Exact, Float};
 use super::target::{
     Key, Loaded, LoadedValue, Lookup, Machine, Planned, Refusal, Register, Rules, Scope, StepKind,
     Stop, TextSpan, TypeLookup, TypeQuery,
 };
-
 use super::types::{TypeSource, c_type_key_of_name};
-use crate::{
+use microscope_core::{
     AddressValue, ArrayDimension, ArrayOrdering, BaseType, BaseTypeEncoding, ByteOrder,
     DereferenceState, EnumerationOrigin, Enumerator, FloatValue, InspectedValue,
     InspectionCompletion, InspectionUsage, IntegerValue, ModuleImageId, NamedTypeRelationship,
     OptimizedOutReason, RecordKind, RecordMember, RecordMemberLayout, ScalarValue, SliceWords,
-    TextCompletion, TextSummary, TypeId, TypeInfo, TypeKind, TypeModifier, TypeReference,
-    ValueAccessUnavailableReason, ValueChildren, VariableState, VariableUnavailableReason,
-    VariableValue, VariableValueSource, VirtualAddress,
+    TextCompletion, TextSummary, TypeArgument, TypeId, TypeInfo, TypeKind, TypeModifier,
+    TypeReference, ValueAccessUnavailableReason, ValueChildren, VariableState,
+    VariableUnavailableReason, VariableValue, VariableValueSource, VariantDiscriminant,
+    VirtualAddress,
 };
 
 const IMAGE: ModuleImageId = ModuleImageId::new(1);
@@ -255,13 +254,13 @@ impl World {
     }
 
     pub fn set_bases(&mut self, record: TypeReference, bases: &[(TypeReference, u64)]) {
-        let bases: Vec<crate::BaseClass> = bases
+        let bases: Vec<microscope_core::BaseClass> = bases
             .iter()
-            .map(|(ty, offset)| crate::BaseClass {
+            .map(|(ty, offset)| microscope_core::BaseClass {
                 type_ref: *ty,
                 layout: RecordMemberLayout::ByteOffset(*offset),
-                accessibility: crate::Accessibility::Public,
-                virtuality: crate::BaseClassVirtuality::None,
+                accessibility: microscope_core::Accessibility::Public,
+                virtuality: microscope_core::BaseClassVirtuality::None,
             })
             .collect();
         let TypeKind::Record {
@@ -301,7 +300,7 @@ impl World {
                 name: Some((*member).into()),
                 type_ref: *ty,
                 layout: RecordMemberLayout::ByteOffset(*offset),
-                accessibility: crate::Accessibility::Public,
+                accessibility: microscope_core::Accessibility::Public,
                 artificial: false,
                 embedded: false,
                 declaration: None,
@@ -337,19 +336,19 @@ impl World {
             name: name.map(Into::into),
             type_ref: ty,
             layout: RecordMemberLayout::ByteOffset(offset),
-            accessibility: crate::Accessibility::Public,
+            accessibility: microscope_core::Accessibility::Public,
             artificial: name.is_none(),
             embedded: false,
             declaration: None,
         };
 
-        let variants: Vec<crate::Variant> = variants
+        let variants: Vec<microscope_core::Variant> = variants
             .iter()
             .zip(0_u128..)
-            .map(|((variant, ty, offset), index)| crate::Variant {
+            .map(|((variant, ty, offset), index)| microscope_core::Variant {
                 name: None,
-                selection: crate::VariantSelection::Selectors(Arc::from([
-                    crate::VariantSelector::Value(IntegerValue::Unsigned(index)),
+                selection: microscope_core::VariantSelection::Selectors(Arc::from([
+                    microscope_core::VariantSelector::Value(IntegerValue::Unsigned(index)),
                 ])),
                 members: Arc::from([member(Some(variant), *ty, *offset)]),
             })
@@ -358,10 +357,10 @@ impl World {
             name,
             Some(byte_size),
             TypeKind::Variant {
-                storage: crate::VariantStorageKind::Struct,
+                storage: microscope_core::VariantStorageKind::Struct,
                 common_members: Arc::from([]),
                 bases: Arc::from([]),
-                discriminant: Box::new(crate::VariantDiscriminant::Stored(member(None, tag, 0))),
+                discriminant: Box::new(VariantDiscriminant::Stored(member(None, tag, 0))),
                 variants: variants.into(),
                 incomplete: false,
             },
@@ -389,7 +388,7 @@ impl World {
             &name,
             Some(8),
             TypeKind::Reference {
-                kind: crate::ReferenceKind::Lvalue,
+                kind: microscope_core::ReferenceKind::Lvalue,
                 target,
                 address_class: 0,
             },
@@ -528,20 +527,20 @@ impl World {
     pub fn identify(
         &mut self,
         ty: TypeReference,
-        language: crate::SourceLanguage,
+        language: microscope_core::SourceLanguage,
         path: &[&str],
         base: &str,
-        arguments: Vec<crate::TypeArgument>,
+        arguments: Vec<microscope_core::TypeArgument>,
     ) {
-        self.info_mut(ty).identity = Some(Arc::new(crate::TypeIdentity {
+        self.info_mut(ty).identity = Some(Arc::new(microscope_core::TypeIdentity {
             language,
             path: path.iter().map(|segment| Arc::from(*segment)).collect(),
             inline_namespaces: Arc::default(),
             base: base.into(),
             origin: if arguments.is_empty() {
-                crate::ArgumentOrigin::None
+                microscope_core::ArgumentOrigin::None
             } else {
-                crate::ArgumentOrigin::Dwarf
+                microscope_core::ArgumentOrigin::Dwarf
             },
             arguments: arguments.into(),
             pack: None,
@@ -929,7 +928,7 @@ impl World {
 
     fn plan_variant_member(
         info: &TypeInfo,
-        variants: &[crate::Variant],
+        variants: &[microscope_core::Variant],
         name: &str,
     ) -> Result<Planned<Step>, Refusal> {
         let (tag, member) = variants
@@ -986,12 +985,12 @@ impl TypeSource for World {
         ByteOrder::Little
     }
 
-    fn c_base_type(&self, ty: crate::CBaseType) -> Option<crate::BaseType> {
-        crate::model::c_base_type(
-            crate::TargetDescription {
-                architecture: crate::Architecture::X86_64,
+    fn c_base_type(&self, ty: microscope_core::CBaseType) -> Option<microscope_core::BaseType> {
+        microscope_core::model::c_base_type(
+            microscope_core::TargetDescription {
+                architecture: microscope_core::Architecture::X86_64,
                 byte_order: ByteOrder::Little,
-                pointer_width: crate::PointerWidth::Bits64,
+                pointer_width: microscope_core::PointerWidth::Bits64,
             },
             ty,
         )
@@ -1018,7 +1017,7 @@ impl TypeSource for World {
                 .iter()
                 .zip(right.arguments.iter())
                 .all(|pair| match pair {
-                    (crate::TypeArgument::Type(left), crate::TypeArgument::Type(right)) => {
+                    (TypeArgument::Type(left), TypeArgument::Type(right)) => {
                         self.same_type(*left, *right)
                     }
                     (left, right) => left == right,
@@ -1282,8 +1281,8 @@ impl Machine for World {
     fn charge(&mut self) -> Result<(), Stop> {
         match &mut self.work {
             Some(0) => Err(Stop::missing(VariableState::Unavailable(
-                VariableUnavailableReason::InspectionLimit(crate::InspectionExhaustion {
-                    resource: crate::InspectionLimit::ExpressionWork,
+                VariableUnavailableReason::InspectionLimit(microscope_core::InspectionExhaustion {
+                    resource: microscope_core::InspectionLimit::ExpressionWork,
                     limit: 0,
                     used: 0,
                     requested: 1,
@@ -2030,14 +2029,14 @@ impl World {
             _ => None,
         };
 
-        let presentation = crate::Presentation {
-            view: Arc::new(crate::ViewName {
+        let presentation = microscope_core::Presentation {
+            view: Arc::new(microscope_core::ViewName {
                 source: "world".into(),
                 line: 0,
                 header: "dynamic values".into(),
                 extend: false,
             }),
-            shape: crate::PresentedShape::Value,
+            shape: microscope_core::PresentedShape::Value,
             count: None,
             summary: self.repr(index).into(),
             detail: None,

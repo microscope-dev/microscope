@@ -14,10 +14,10 @@ use super::{
     ThreadActivity,
 };
 
-use crate::unwind::{ARGUMENTS, RegisterFile};
-use crate::{
+use microscope_core::{
     ExceptionFilter, ImageAddress, LanguageExceptionKind, StackSegment, ThreadId, VirtualAddress,
 };
+use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
 
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 1] = [PANIC];
 
@@ -40,8 +40,8 @@ const NO_STRING: u64 = 1 << 63;
 
 const MAX_MESSAGE: u64 = 1 << 16;
 
-pub fn has_panic_hook(image: &crate::ModuleImage) -> bool {
-    crate::rust_names::RUST_PANIC.iter().any(|name| {
+pub fn has_panic_hook(image: &microscope_debuginfo::ModuleImage) -> bool {
+    microscope_core::rust_names::RUST_PANIC.iter().any(|name| {
         image.functions_located(name, None).is_ok()
             || image.symbols_answering(name).next().is_some()
     })
@@ -56,7 +56,7 @@ pub fn detect(image: &Arc<dyn RuntimeImage + Send + Sync>) -> Option<Arc<dyn Run
         return None;
     }
 
-    let (panic, abi) = crate::rust_names::RUST_PANIC
+    let (panic, abi) = microscope_core::rust_names::RUST_PANIC
         .iter()
         .find_map(|&name| Some((image.function_answering(name)?, PanicAbi::for_symbol(name))))?;
     Some(Arc::new(RustRuntime {
@@ -557,9 +557,9 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::IntegerValue;
     use crate::runtime_model::{ImageSymbol, Member};
     use crate::test_strategies::hostile_address;
+    use microscope_core::IntegerValue;
 
     const DATA: u64 = 0x1000;
     const VTABLE: u64 = 0x2000;
@@ -632,7 +632,10 @@ mod tests {
             None
         }
 
-        fn thread_local(&self, _name: &str) -> Option<Result<crate::ThreadLocal, Arc<str>>> {
+        fn thread_local(
+            &self,
+            _name: &str,
+        ) -> Option<Result<microscope_debuginfo::ThreadLocal, Arc<str>>> {
             None
         }
     }
@@ -676,8 +679,8 @@ mod tests {
             None
         }
 
-        fn load_bias(&self) -> crate::LoadBias {
-            crate::LoadBias::default()
+        fn load_bias(&self) -> microscope_core::LoadBias {
+            microscope_core::LoadBias::default()
         }
 
         fn threads(&self) -> Vec<ThreadId> {

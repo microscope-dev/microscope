@@ -1,7 +1,7 @@
 use proptest::prelude::*;
 
 use super::*;
-use crate::{LineNumber, SourceFileId};
+use microscope_core::{LineNumber, SourceFileId};
 
 fn range(start: u64, end: u64) -> AddressRange<ImageAddress> {
     AddressRange {
@@ -66,7 +66,7 @@ fn image(
     calls: &[Call],
 ) -> crate::image::Image {
     use crate::image::lines::{Files, LineTables, Row};
-    use crate::{CodeInstanceInfo, CodeRole, FunctionId, FunctionInfo, SourceLanguage};
+    use microscope_core::{CodeInstanceInfo, CodeRole, FunctionId, FunctionInfo, SourceLanguage};
 
     let mut files = Files::default();
     for name in ["/a.go", "/b.go"] {
@@ -129,7 +129,7 @@ fn image(
         breakpoint_entry: None,
     }));
 
-    let mut builder = crate::image::Builder::new(crate::TargetDescription::X86_64);
+    let mut builder = crate::image::Builder::new(microscope_core::TargetDescription::X86_64);
     tables.add_to(&mut builder);
     let mut paths = crate::image::PathsBuilder::default();
     files

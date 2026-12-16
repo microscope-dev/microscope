@@ -12,7 +12,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 use super::index::{self, Interval, NameEntry};
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::{Builder, Image, NONE, Record, TableKind};
-use crate::{
+use microscope_core::{
     AddressRange, CodeRole, GotSlot, GotTarget, ImageAddress, SectionId, SectionInfo,
     SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind,
 };
@@ -471,14 +471,14 @@ impl<'a> Symbol<'a> {
 
     #[must_use]
     pub fn demangled_name(self) -> Option<String> {
-        crate::demangle::demangle(self.name())
+        microscope_core::demangle::demangle(self.name())
     }
 
     #[must_use]
     pub fn answers_to(self, name: &str) -> bool {
         self.name() == name
             || self.unversioned_name() == name
-            || crate::demangle::spells(self.name(), name)
+            || microscope_core::demangle::spells(self.name(), name)
     }
 
     #[must_use]

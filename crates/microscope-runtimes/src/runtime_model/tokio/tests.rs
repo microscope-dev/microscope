@@ -10,10 +10,10 @@ use crate::runtime_model::{
     ThreadActivity,
 };
 
-use crate::{
-    ImageAddress, IntegerValue, ModuleImage, TaskState, ThreadId, ThreadLocal, TypeInfo,
-    TypeReference, VirtualAddress,
+use microscope_core::{
+    ImageAddress, IntegerValue, TaskState, ThreadId, TypeInfo, TypeReference, VirtualAddress,
 };
+use microscope_debuginfo::{ModuleImage, ThreadLocal};
 
 const FIXTURE: &str = "tokio-workers-1.51-o0";
 
@@ -40,10 +40,10 @@ fn module() -> Arc<ModuleImage> {
         .join("build/test-programs")
         .join(FIXTURE);
     Arc::clone(MODULE.get_or_init(|| {
-        crate::debug_info::load_module(
+        microscope_debuginfo::debug_info::load_module(
             &path,
-            crate::ModuleImageId::new(0),
-            &crate::debug_info::DebugFileSearch::default(),
+            microscope_core::ModuleImageId::new(0),
+            &microscope_debuginfo::debug_info::DebugFileSearch::default(),
         )
         .expect("run `just build-test-programs`")
         .image
@@ -190,8 +190,8 @@ impl RuntimeStop for Memory {
         None
     }
 
-    fn load_bias(&self) -> crate::LoadBias {
-        crate::LoadBias::default()
+    fn load_bias(&self) -> microscope_core::LoadBias {
+        microscope_core::LoadBias::default()
     }
 
     fn threads(&self) -> Vec<ThreadId> {
@@ -239,7 +239,7 @@ impl World {
             let polls = module
                 .symbols()
                 .filter_map(|symbol| {
-                    let name = crate::demangle::demangle(symbol.name())?;
+                    let name = microscope_core::demangle::demangle(symbol.name())?;
                     name.starts_with(POLL).then(|| {
                         let launch = super::LAUNCH.iter().any(|launch| name.contains(launch));
                         (launch, symbol.address().get())
@@ -656,7 +656,7 @@ const SHARDS: u64 = 3;
 
 #[expect(clippy::too_many_lines, reason = "one type graph, written out")]
 fn sharded_pool() -> Vec<TypeInfo> {
-    use crate::{
+    use microscope_core::{
         Accessibility, ArrayDimension, ArrayOrdering, ModuleImageId, RecordKind, RecordMember,
         RecordMemberLayout, TypeId, TypeKind, Variant, VariantDiscriminant, VariantSelection,
         VariantSelector, VariantStorageKind,
@@ -1073,10 +1073,10 @@ fn locks_are_held_as_their_mutex_says() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("build/test-programs/tokio-workers-parking-lot");
-    let parking_lot = crate::debug_info::load_module(
+    let parking_lot = microscope_debuginfo::debug_info::load_module(
         &path,
-        crate::ModuleImageId::new(0),
-        &crate::debug_info::DebugFileSearch::default(),
+        microscope_core::ModuleImageId::new(0),
+        &microscope_debuginfo::debug_info::DebugFileSearch::default(),
     )
     .expect("run `just build-test-programs`")
     .image;
@@ -1166,10 +1166,10 @@ fn a_futures_type_says_whether_it_may_run_a_set() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .join("build/test-programs/tokio-runtimes-o0");
-    let image = crate::debug_info::load_module(
+    let image = microscope_debuginfo::debug_info::load_module(
         &path,
-        crate::ModuleImageId::new(0),
-        &crate::debug_info::DebugFileSearch::default(),
+        microscope_core::ModuleImageId::new(0),
+        &microscope_debuginfo::debug_info::DebugFileSearch::default(),
     )
     .expect("run `just build-test-programs`")
     .image;
@@ -1177,7 +1177,7 @@ fn a_futures_type_says_whether_it_may_run_a_set() {
         image
             .types()
             .filter_map(|node| match node {
-                crate::TypeNode::Resolved(info) if wanted(info) => Some(info.reference),
+                microscope_core::TypeNode::Resolved(info) if wanted(info) => Some(info.reference),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -1491,16 +1491,20 @@ proptest! {
     }
 }
 
-fn named_frame(linkage: &str, name: &str) -> crate::StackFrame {
-    let mut frame =
-        crate::StackFrame::new(0, crate::FrameKind::Physical, None, VirtualAddress::new(1));
-    frame.function = Some(crate::FunctionInfo {
-        id: crate::FunctionId::new(0),
+fn named_frame(linkage: &str, name: &str) -> microscope_core::StackFrame {
+    let mut frame = microscope_core::StackFrame::new(
+        0,
+        microscope_core::FrameKind::Physical,
+        None,
+        VirtualAddress::new(1),
+    );
+    frame.function = Some(microscope_core::FunctionInfo {
+        id: microscope_core::FunctionId::new(0),
         name: name.into(),
         linkage_name: Some(linkage.into()),
         declaration: None,
-        language: crate::SourceLanguage::Rust,
-        role: crate::CodeRole::RuntimeInternal,
+        language: microscope_core::SourceLanguage::Rust,
+        role: microscope_core::CodeRole::RuntimeInternal,
         enclosing: None,
         coroutine: None,
         generics: Arc::from([]),
@@ -1537,8 +1541,8 @@ fn the_poller_and_drivers_are_known_under_either_mangling() {
         .functions()
         .find(|function| {
             function.linkage_name().is_some_and(|linkage| {
-                crate::demangle::demangle(linkage).is_some_and(|name| {
-                    crate::demangle::rust_path(&name).as_deref()
+                microscope_core::demangle::demangle(linkage).is_some_and(|name| {
+                    microscope_core::demangle::rust_path(&name).as_deref()
                         == Some("tokio::runtime::task::core::Core::poll::{closure#0}")
                 })
             })

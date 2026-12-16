@@ -3,7 +3,7 @@
 //! Supports both the pre-V8-14 signed-statement zigzag encoding and the V8 14+ flag-bits encoding.
 
 use super::objects::{Object, Problem, Reader};
-use crate::image::v8::{Constant, Field, V8Version};
+use microscope_debuginfo::image::v8::{Constant, Field, V8Version};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Encoding {
@@ -137,7 +137,7 @@ pub(super) fn byte_array(reader: &Reader<'_>, array: Object) -> Result<Vec<u8>, 
     }
     reader
         .stop
-        .read(crate::VirtualAddress::new(address), &mut bytes)
+        .read(microscope_core::VirtualAddress::new(address), &mut bytes)
         .then_some(bytes)
         .ok_or_else(unreadable)
 }

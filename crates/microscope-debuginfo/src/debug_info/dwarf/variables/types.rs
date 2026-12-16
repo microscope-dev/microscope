@@ -18,7 +18,7 @@ use crate::debug_info::dwarf::{
 
 use crate::image::type_facts::BoundPart;
 use crate::model::{ArrayDimension, ArrayOrdering};
-use crate::{
+use microscope_core::{
     Accessibility, ArrayBound, ArrayExtent, BaseClass, BaseClassVirtuality, BaseType,
     BaseTypeEncoding, ByteOrder, EnumerationOrigin, Enumerator, GoKind, IntegerValue,
     ModuleImageId, NamedTypeRelationship, RecordKind, RecordMember, RecordMemberLayout,
@@ -1839,7 +1839,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
 
         self.reject_inline_storage_cycles();
 
-        let names_phase = crate::span!("types.names");
+        let names_phase = microscope_infra::span!("types.names");
 
         let mut visiting = HashSet::new();
         let names = (0..self.entries.len())
@@ -1863,7 +1863,7 @@ impl<'a, 'data> TypeArenaBuilder<'a, 'data> {
         }
 
         drop(names_phase);
-        let _phase = crate::span!("types.identities");
+        let _phase = microscope_infra::span!("types.identities");
         self.assign_identities();
     }
 
@@ -5148,8 +5148,10 @@ impl<T: TypeMetadataEntry> TypeEntries for [T] {
 impl TypeEntries for crate::image::types::TypeTable {
     fn entry(&self, id: TypeId) -> std::result::Result<&TypeInfo, Arc<str>> {
         match self.node(id) {
-            Some(crate::TypeNode::Resolved(info)) => Ok(info),
-            Some(crate::TypeNode::Malformed { description, .. }) => Err(Arc::clone(description)),
+            Some(microscope_core::TypeNode::Resolved(info)) => Ok(info),
+            Some(microscope_core::TypeNode::Malformed { description, .. }) => {
+                Err(Arc::clone(description))
+            }
             None => Err("type ID is outside the module arena".into()),
         }
     }

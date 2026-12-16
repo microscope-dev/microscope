@@ -6,7 +6,7 @@ use gimli::Reader as _;
 use rayon::prelude::*;
 
 use crate::debug_info::dwarf::{DieWalk, DwarfError, Reader, Units, unit_dwarf};
-use crate::{AddressRange, ImageAddress, VariableUnavailableReason};
+use microscope_core::{AddressRange, ImageAddress, VariableUnavailableReason};
 
 use super::die::{ByteSize, base_type_encoding, byte_size_attribute};
 use super::{ConstantValue, Metadata, MetadataAbsence, ValueDescription};
@@ -44,7 +44,7 @@ pub(super) fn select(
         if let Some((_, expression)) = specific.next() {
             if specific.next().is_some() {
                 return Err(LocationSelectionError::Unavailable(
-                    crate::UnsupportedVariableFeature::AlternativeLocations.into(),
+                    microscope_core::UnsupportedVariableFeature::AlternativeLocations.into(),
                 ));
             }
 

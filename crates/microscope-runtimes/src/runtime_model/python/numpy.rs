@@ -9,12 +9,12 @@ use super::instances::Class;
 use super::objects::{Head, Problem, malformed};
 use super::text;
 use super::values::{SUMMARY_DEPTH, SUMMARY_ITEMS, SUMMARY_OBJECTS, Summary, Values, note};
-use crate::image::python::Field;
 use crate::runtime_model::{
     ArrayElement, InterpretedArray, InterpretedChild, InterpretedKind, InterpretedNumber,
     InterpretedSlot, InterpretedValue,
 };
-use crate::{FloatValue, NumberKind, ScalarValue, VirtualAddress};
+use microscope_core::{FloatValue, NumberKind, ScalarValue, VirtualAddress};
+use microscope_debuginfo::image::python::Field;
 
 const DATA: u64 = 0;
 const AXES: u64 = 8;

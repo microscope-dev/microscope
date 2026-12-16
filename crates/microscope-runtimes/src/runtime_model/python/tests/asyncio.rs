@@ -9,9 +9,9 @@ use super::super::threads::ThreadState;
 use super::super::values::Types;
 use super::values::with_values;
 use super::{FRAME_SIZE, Process, layout};
-use crate::image::python::{Constant, Field, PythonLayout};
 use crate::runtime_model::TaskState;
-use crate::{InspectionLimits, ThreadId, VirtualAddress};
+use microscope_core::{InspectionLimits, ThreadId, VirtualAddress};
+use microscope_debuginfo::image::python::{Constant, Field, PythonLayout};
 
 const TASK_SIZE: u64 = 72;
 
@@ -160,14 +160,14 @@ fn model(process: &Process, types: &Types, runtime: u64) -> super::super::Python
         free_threaded: false,
         entries: Vec::new(),
         evaluation: Vec::new(),
-        version: crate::image::python::PyVersion(0x030e_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Ok(super::super::Reading {
-            runtime: crate::AddressRange {
-                start: crate::ImageAddress::new(runtime),
-                end: crate::ImageAddress::new(runtime + 8),
+            runtime: microscope_core::AddressRange {
+                start: microscope_core::ImageAddress::new(runtime),
+                end: microscope_core::ImageAddress::new(runtime + 8),
             },
             layout: process.layout.clone(),
-            code_type: crate::ImageAddress::new(process.code_type),
+            code_type: microscope_core::ImageAddress::new(process.code_type),
             types: Ok(types.images()),
             secret: None,
             code: std::sync::Mutex::new(CodeTable::default()),
@@ -535,7 +535,7 @@ fn current_task_and_context_use_proven_identity_and_refuse_missing_proof() {
         model.thread_activity(&process.memory, host),
         ThreadActivity::Task {
             number: task,
-            stack: crate::StackSegment::Thread
+            stack: microscope_core::StackSegment::Thread
         }
     );
     assert_eq!(

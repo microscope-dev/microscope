@@ -14,7 +14,7 @@ use super::paged::Paged;
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::types::Item;
 use super::{Builder, Image, NONE, Record, SharedRecord, Span, TableKind};
-use crate::{
+use microscope_core::{
     AddressRange, CodeInstanceId, ImageAddress, SourceLanguage, SourceLocation, TypeId,
     VariableKind,
 };

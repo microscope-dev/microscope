@@ -10,7 +10,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 use super::index::{self, Interval};
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::{Builder, Image, NONE, Record, TableKind};
-use crate::{AddressRange, ImageAddress};
+use microscope_core::{AddressRange, ImageAddress};
 
 #[repr(C)]
 #[derive(

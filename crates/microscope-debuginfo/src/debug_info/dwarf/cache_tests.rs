@@ -46,9 +46,9 @@ impl Drop for ScratchDir {
 }
 
 fn search(directories: &[&Path]) -> super::super::DebugFileSearch {
-    super::super::DebugFileSearch::new(&crate::DebugFileOptions {
+    super::super::DebugFileSearch::new(&microscope_core::DebugFileOptions {
         directories: directories.iter().map(|path| path.to_path_buf()).collect(),
-        ..crate::DebugFileOptions::default()
+        ..microscope_core::DebugFileOptions::default()
     })
 }
 
@@ -59,11 +59,11 @@ fn load(
     cache: Option<&ImageCache>,
 ) -> (DebugInfo, CacheOutcome) {
     let data = fs::read(path).expect("run `just build-test-programs`");
-    crate::pool::install(|| {
+    microscope_infra::pool::install(|| {
         load_debug_info(
             path,
             &data,
-            crate::ModuleImageId::new(id),
+            microscope_core::ModuleImageId::new(id),
             search,
             LoadLimits::default(),
             cache,
@@ -97,11 +97,11 @@ fn collection_images_never_satisfy_full_metadata_loads() {
         let data = fs::read(&path).unwrap();
         let search = search(&[&fixture("split/debug-root")]);
         let profile = |cache| {
-            crate::pool::install(|| {
+            microscope_infra::pool::install(|| {
                 load_debug_info_kind(
                     &path,
                     &data,
-                    crate::ModuleImageId::new(0),
+                    microscope_core::ModuleImageId::new(0),
                     &search,
                     LoadLimits::default(),
                     cache,
@@ -122,7 +122,7 @@ fn collection_images_never_satisfy_full_metadata_loads() {
         assert!(first.image.symbols_named("main").next().is_some());
         assert!(matches!(
             first.image.debug_information(),
-            crate::DebugInformation::Incomplete { .. }
+            microscope_core::DebugInformation::Incomplete { .. }
         ));
 
         let (full, outcome) = load(&path, 0, &search, Some(&cache));
@@ -154,11 +154,11 @@ fn collection_does_not_traverse_malformed_unit_dwarf() {
     data[usize::try_from(start).unwrap()..usize::try_from(start + size).unwrap()].fill(0xff);
     let search = search(&[]);
     let read = |kind| {
-        crate::pool::install(|| {
+        microscope_infra::pool::install(|| {
             load_debug_info_kind(
                 &path,
                 &data,
-                crate::ModuleImageId::new(0),
+                microscope_core::ModuleImageId::new(0),
                 &search,
                 LoadLimits::default(),
                 None,
@@ -173,12 +173,12 @@ fn collection_does_not_traverse_malformed_unit_dwarf() {
     assert!(profile.image.symbols_named("main").next().is_some());
     assert!(matches!(
         profile.image.debug_information(),
-        crate::DebugInformation::Incomplete { .. }
+        microscope_core::DebugInformation::Incomplete { .. }
     ));
     let full = read(LoadKind::Full);
     assert!(matches!(
         full.image.debug_information(),
-        crate::DebugInformation::Unusable { .. }
+        microscope_core::DebugInformation::Unusable { .. }
     ));
 }
 
@@ -245,11 +245,14 @@ fn one_image_serves_every_binding() {
         (&two, &second, &second_root, 9),
     ] {
         assert_eq!(info.image.path(), path);
-        assert_eq!(info.image.id(), crate::ModuleImageId::new(id));
+        assert_eq!(info.image.id(), microscope_core::ModuleImageId::new(id));
         let debug = info.image.debug_file().expect("the debug file is used");
         assert!(debug.starts_with(root), "{}", debug.display());
         let ty = info.image.types().next().expect("the program has types");
-        assert_eq!(ty.reference().image, crate::ModuleImageId::new(id));
+        assert_eq!(
+            ty.reference().image,
+            microscope_core::ModuleImageId::new(id)
+        );
     }
 }
 
@@ -291,7 +294,7 @@ fn a_supplementary_file_found_later_is_another_entry() {
     assert_eq!(outcome, CacheOutcome::Miss);
     assert!(matches!(
         refused.image.separate_debug_file(),
-        Some(crate::DebugFile::Unusable { .. })
+        Some(microscope_core::DebugFile::Unusable { .. })
     ));
     std::fs::rename(&moved, root.join(".dwz/shapes")).unwrap();
     let (found, outcome) = load(&program, 0, &search(&[&root]), Some(&cache));

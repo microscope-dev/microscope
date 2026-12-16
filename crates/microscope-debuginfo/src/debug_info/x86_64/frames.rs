@@ -13,7 +13,7 @@ use iced_x86::{
 use super::{full_register, is_immediate, is_push_register, is_register_move};
 use crate::unwind::x86_64::{RAX, RBP, RIP, RSP};
 use crate::unwind::{MemoryReader, RegisterFile, UnwindStep};
-use crate::{AddressRange, ImageAddress, UnwindTermination, VirtualAddress};
+use microscope_core::{AddressRange, ImageAddress, UnwindTermination, VirtualAddress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::debug_info) enum CodeFrame {

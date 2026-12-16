@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::{
     ControlFlow, InstructionReferenceKind, InstructionToken, InstructionTokenKind, RawDecode,
 };
-use crate::ByteOrder;
 use crate::unwind::RegisterFile;
+use microscope_core::ByteOrder;
 
 const A64_LEN: usize = 4;
 

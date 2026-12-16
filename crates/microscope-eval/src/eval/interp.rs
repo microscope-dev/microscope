@@ -17,7 +17,7 @@ use super::target::{
     Stop,
 };
 use super::types::{Category, Ty, category, size_of, type_info};
-use crate::{
+use microscope_core::{
     ByteOrder, DereferenceState, InspectedValue, ScalarValue, TextCompletion,
     ValueAccessUnavailableReason, ValueChildren, VariableMalformedKind, VariableMalformedReason,
     VariableState, VariableUnavailableReason, VariableValue, VariableValueSource, VirtualAddress,
@@ -71,7 +71,7 @@ pub enum Assigned<P> {
 #[derive(Debug)]
 pub enum Failure {
     Expression(ExpressionError),
-    Debugger(crate::Error),
+    Debugger(microscope_core::Error),
 }
 
 #[derive(Debug, Clone)]
@@ -94,7 +94,7 @@ enum Halt {
         cause: Span,
     },
     Error(ExpressionError),
-    Failed(crate::Error),
+    Failed(microscope_core::Error),
 }
 
 pub fn run<M: Machine>(
@@ -194,7 +194,7 @@ impl<M: Machine> Interpreter<'_, M> {
     }
 
     fn invariant<T>(fact: &'static str) -> Result<T, Halt> {
-        Err(Halt::Failed(crate::Error::internal(fact)))
+        Err(Halt::Failed(microscope_core::Error::internal(fact)))
     }
 
     fn integer(&mut self, node: &Node<M::Object, M::Step>) -> Result<Integer, Halt> {
@@ -231,7 +231,7 @@ impl<M: Machine> Interpreter<'_, M> {
             Value::Int(integer) => LoadedValue::Int(integer.value()),
             Value::Float(value) => LoadedValue::Float(value),
             Value::Bool(value) => LoadedValue::Bool(value),
-            Value::Text(bytes) => LoadedValue::Text(crate::TextSummary {
+            Value::Text(bytes) => LoadedValue::Text(microscope_core::TextSummary {
                 extent: None,
                 bytes: bytes.into(),
                 completion: TextCompletion::Complete,
@@ -657,7 +657,7 @@ impl<M: Machine> Interpreter<'_, M> {
             }
             (Category::Pointer(_), VariableValue::ImplicitPointer) => {
                 return Err(Stop::missing(unavailable(
-                    crate::UnsupportedVariableFeature::ImplicitPointer.into(),
+                    microscope_core::UnsupportedVariableFeature::ImplicitPointer.into(),
                 )));
             }
             _ => {
@@ -698,20 +698,20 @@ impl<M: Machine> Interpreter<'_, M> {
             Category::Pointer(_) => Value::Pointer(u64::try_from(raw).unwrap_or(u64::MAX)),
             Category::Float(format) => {
                 let value = match format {
-                    FloatFormat::Binary16 => {
-                        crate::FloatValue::Binary16(u16::try_from(raw).unwrap_or_default())
-                    }
-                    FloatFormat::BFloat16 => {
-                        crate::FloatValue::BFloat16(u16::try_from(raw).unwrap_or_default())
-                    }
-                    FloatFormat::Binary128 => crate::FloatValue::Binary128(raw),
-                    FloatFormat::Binary32 => {
-                        crate::FloatValue::Binary32(u32::try_from(raw).unwrap_or_default())
-                    }
-                    FloatFormat::Binary64 => {
-                        crate::FloatValue::Binary64(u64::try_from(raw).unwrap_or_default())
-                    }
-                    FloatFormat::X87Extended => crate::FloatValue::X87Extended {
+                    FloatFormat::Binary16 => microscope_core::FloatValue::Binary16(
+                        u16::try_from(raw).unwrap_or_default(),
+                    ),
+                    FloatFormat::BFloat16 => microscope_core::FloatValue::BFloat16(
+                        u16::try_from(raw).unwrap_or_default(),
+                    ),
+                    FloatFormat::Binary128 => microscope_core::FloatValue::Binary128(raw),
+                    FloatFormat::Binary32 => microscope_core::FloatValue::Binary32(
+                        u32::try_from(raw).unwrap_or_default(),
+                    ),
+                    FloatFormat::Binary64 => microscope_core::FloatValue::Binary64(
+                        u64::try_from(raw).unwrap_or_default(),
+                    ),
+                    FloatFormat::X87Extended => microscope_core::FloatValue::X87Extended {
                         significand: u64::try_from(raw & u128::from(u64::MAX)).unwrap_or_default(),
                         sign_exponent: u16::try_from((raw >> 64) & 0xffff).unwrap_or_default(),
                     },
@@ -977,7 +977,7 @@ impl<M: Machine> Interpreter<'_, M> {
             let same = float.is_nan()
                 || wide.convert(float.format()).compare(float) == Some(std::cmp::Ordering::Equal);
             match (same, wide.to_value()) {
-                (true, crate::FloatValue::Binary64(bits)) => {
+                (true, microscope_core::FloatValue::Binary64(bits)) => {
                     Ok(Assigned::Float(f64::from_bits(bits)))
                 }
                 _ => Err(refuse("a float wider than 64 bits")),
@@ -1000,7 +1000,7 @@ impl<M: Machine> Interpreter<'_, M> {
                     LoadedValue::Int(value) => Ok(Assigned::BigInt(value)),
                     LoadedValue::Float(value) => float(value),
                     LoadedValue::Text(text)
-                        if matches!(text.completion, crate::TextCompletion::Complete) =>
+                        if matches!(text.completion, microscope_core::TextCompletion::Complete) =>
                     {
                         String::from_utf8(text.bytes.to_vec())
                             .map(Assigned::Text)
@@ -1362,14 +1362,14 @@ impl<M: Machine> Interpreter<'_, M> {
                 Rules::Python => "Python objects",
                 Rules::JavaScript => "JavaScript values",
             };
-            *presentation = Some(std::sync::Arc::new(crate::Presentation {
-                view: std::sync::Arc::new(crate::ViewName {
+            *presentation = Some(std::sync::Arc::new(microscope_core::Presentation {
+                view: std::sync::Arc::new(microscope_core::ViewName {
                     source: "microscope".into(),
                     line: 0,
                     header: header.into(),
                     extend: false,
                 }),
-                shape: crate::PresentedShape::Value,
+                shape: microscope_core::PresentedShape::Value,
                 count: None,
                 summary: summary.into(),
                 detail: None,
@@ -1422,7 +1422,7 @@ impl<M: Machine> Interpreter<'_, M> {
             }
             Value::Float(value) => VariableValue::Scalar(ScalarValue::Floating(value.to_value())),
             Value::Bool(value) => VariableValue::Scalar(ScalarValue::Boolean(*value)),
-            Value::Pointer(address) => VariableValue::Address(crate::AddressValue {
+            Value::Pointer(address) => VariableValue::Address(microscope_core::AddressValue {
                 function: None,
                 address: VirtualAddress::new(*address),
             }),
@@ -1450,7 +1450,7 @@ impl<M: Machine> Interpreter<'_, M> {
     }
 
     fn present_text(&self, ty: &Ty, bytes: Vec<u8>) -> InspectedValue {
-        let text = crate::TextSummary {
+        let text = microscope_core::TextSummary {
             extent: None,
             bytes: bytes.clone().into(),
             completion: TextCompletion::Complete,
@@ -1516,13 +1516,14 @@ impl<M: Machine> Interpreter<'_, M> {
     }
 }
 
-fn float_bits(value: crate::FloatValue) -> u128 {
+fn float_bits(value: microscope_core::FloatValue) -> u128 {
     match value {
-        crate::FloatValue::Binary16(bits) | crate::FloatValue::BFloat16(bits) => u128::from(bits),
-        crate::FloatValue::Binary128(bits) => bits,
-        crate::FloatValue::Binary32(bits) => u128::from(bits),
-        crate::FloatValue::Binary64(bits) => u128::from(bits),
-        crate::FloatValue::X87Extended {
+        microscope_core::FloatValue::Binary16(bits)
+        | microscope_core::FloatValue::BFloat16(bits) => u128::from(bits),
+        microscope_core::FloatValue::Binary128(bits) => bits,
+        microscope_core::FloatValue::Binary32(bits) => u128::from(bits),
+        microscope_core::FloatValue::Binary64(bits) => u128::from(bits),
+        microscope_core::FloatValue::X87Extended {
             significand,
             sign_exponent,
         } => u128::from(sign_exponent) << 64 | u128::from(significand),

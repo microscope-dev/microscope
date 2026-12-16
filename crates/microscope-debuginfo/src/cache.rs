@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
+use microscope_core::record;
+
 use crate::image::backing::FileStamp;
 use crate::image::{AlignedBytes, Image, ImageError, Limits};
 
@@ -115,9 +117,9 @@ pub fn configure(setting: Option<Setting>) -> Result<(), CacheError> {
 }
 
 pub fn report(problem: fmt::Arguments<'_>) {
-    crate::count!("cache_problems", 1);
+    microscope_infra::count!("cache_problems", 1);
     #[cfg(debug_assertions)]
-    crate::flight_recorder::record(problem);
+    microscope_core::flight_recorder::record(problem);
     #[cfg(not(debug_assertions))]
     let _ = problem;
 }
@@ -276,7 +278,7 @@ impl ImageCache {
         if let Some((stamp, image)) = held
             && std::fs::metadata(&path).is_ok_and(|metadata| FileStamp::of(&metadata) == stamp)
         {
-            crate::count!("cache_live_hits", 1);
+            microscope_infra::count!("cache_live_hits", 1);
             return Lookup::Hit { image, stamp };
         }
 

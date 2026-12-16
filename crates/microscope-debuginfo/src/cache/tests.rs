@@ -26,7 +26,7 @@ impl Drop for ScratchDir {
 }
 
 fn image(views: &[u8]) -> Image {
-    let mut builder = crate::image::Builder::new(crate::TargetDescription::X86_64);
+    let mut builder = crate::image::Builder::new(microscope_core::TargetDescription::X86_64);
     builder.bytes(TableKind::EmbeddedViews, views.to_vec());
     builder.seal(Limits::default()).unwrap()
 }
@@ -336,7 +336,7 @@ fn the_first_source_that_names_a_cache_wins() {
 )]
 fn symbol_cache_round_trips_discards_corrupt_and_respects_permissions_and_cap() {
     use crate::profiler::OwnedLine;
-    use crate::{CodeRole, ImageAddress};
+    use microscope_core::{CodeRole, ImageAddress};
 
     let dir = ScratchDir::new("cache-symbols");
     let cache = ImageCache::open(&dir.join("images"), DEFAULT_CAPACITY).unwrap();

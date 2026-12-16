@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use super::objects::{Object, Problem, Reader, address_at};
 use super::variables::{self, Kind};
-use crate::VirtualAddress;
-use crate::image::v8::{Constant, Field};
 use crate::runtime_model::{InterpretedFrameRef, InterpretedPlace, InterpretedWatch};
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 pub(super) fn watch(
     reader: &Reader<'_>,
@@ -274,7 +274,7 @@ fn frame_slot(reader: &Reader<'_>, fp: u64, address: u64) -> Result<bool, Proble
 #[cfg(test)]
 mod tests {
     use super::super::objects::tests::{Heap, layout, reader};
-    use crate::image::v8::{Constant, Field};
+    use microscope_debuginfo::image::v8::{Constant, Field};
 
     #[test]
     fn a_frame_whose_argument_count_overflows_is_a_problem() {

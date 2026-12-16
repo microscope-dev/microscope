@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::objects::{Object, Problem, Reader, address_at};
-use crate::image::v8::{Constant, Field, ScopeInfoSlice, scope_info_slice};
 use crate::runtime_model::{InterpretedFrameRef, ReportedLocal, ReportedValue};
+use microscope_debuginfo::image::v8::{Constant, Field, ScopeInfoSlice, scope_info_slice};
 
 pub(super) const MAX_CONTEXTS: usize = 256;
 
@@ -32,14 +32,14 @@ pub(super) enum Kind {
 }
 
 impl Kind {
-    pub(super) const fn shown(&self) -> crate::VariableKind {
+    pub(super) const fn shown(&self) -> microscope_core::VariableKind {
         match self {
-            Self::Receiver | Self::Argument(_) => crate::VariableKind::Parameter,
-            Self::Local | Self::Named(_) | Self::Optimized => crate::VariableKind::Local,
-            Self::Captured => crate::VariableKind::Captured,
-            Self::Module => crate::VariableKind::Module,
-            Self::Register { .. } => crate::VariableKind::Unnamed,
-            Self::Global => crate::VariableKind::Global,
+            Self::Receiver | Self::Argument(_) => microscope_core::VariableKind::Parameter,
+            Self::Local | Self::Named(_) | Self::Optimized => microscope_core::VariableKind::Local,
+            Self::Captured => microscope_core::VariableKind::Captured,
+            Self::Module => microscope_core::VariableKind::Module,
+            Self::Register { .. } => microscope_core::VariableKind::Unnamed,
+            Self::Global => microscope_core::VariableKind::Global,
         }
     }
 }
@@ -478,7 +478,10 @@ fn stack_names(
     argument: &dyn Fn(u32) -> Result<u64, Problem>,
     register: &dyn Fn(u32) -> Result<u64, Problem>,
 ) -> Names {
-    let Some(reported) = reader.stop.reported_locals(crate::VirtualAddress::new(fp)) else {
+    let Some(reported) = reader
+        .stop
+        .reported_locals(microscope_core::VirtualAddress::new(fp))
+    else {
         return Names::default();
     };
     let reported = match reported {
@@ -882,9 +885,9 @@ fn local_names(
 #[cfg(test)]
 mod tests {
     use super::super::objects::tests::{Heap, layout, reader};
-    use crate::VirtualAddress;
-    use crate::image::v8::{Constant, Field};
     use crate::runtime_model::InterpretedFrameRef;
+    use microscope_core::VirtualAddress;
+    use microscope_debuginfo::image::v8::{Constant, Field};
 
     #[test]
     fn a_frame_whose_argument_count_overflows_is_a_problem() {

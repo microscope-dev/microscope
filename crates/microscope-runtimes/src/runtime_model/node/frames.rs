@@ -5,10 +5,10 @@ use super::compiled;
 use super::objects::{Object, Problem, Reader};
 use super::positions::{self, Encoding};
 use super::scripts::Table;
-use crate::image::v8::{Constant, Field};
 use crate::runtime_model::{CodeFrame, DescribedFrame};
-use crate::unwind::FRAME_POINTER;
-use crate::{CodeRole, RecordedFrame, RecordedPlace, SourceLanguage};
+use microscope_core::{CodeRole, RecordedFrame, RecordedPlace, SourceLanguage};
+use microscope_debuginfo::image::v8::{Constant, Field};
+use microscope_debuginfo::unwind::FRAME_POINTER;
 
 pub(super) fn describe(
     reader: &Reader<'_>,

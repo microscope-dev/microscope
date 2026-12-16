@@ -13,12 +13,12 @@ use nix::sys::wait::{WaitStatus, waitpid};
 use nix::unistd::Pid;
 use object::{Object as _, ObjectSegment as _};
 
-use crate::debug_info::{DebugFileSearch, DebugInfo};
-use crate::unwind::sample::{
+use microscope_core::{LoadBias, LoadedModule, ModuleId, ModuleImageId, VirtualAddress};
+use microscope_debuginfo::debug_info::{DebugFileSearch, DebugInfo};
+use microscope_debuginfo::unwind::sample::{
     CHAIN_LIMIT, FrameRules, SampledState, StackEnd, unwind_memory, unwind_sample,
 };
-use crate::unwind::{DwarfRegister, MemoryReader, UnwindModule, unwind_module_at};
-use crate::{LoadBias, LoadedModule, ModuleId, ModuleImageId, VirtualAddress};
+use microscope_debuginfo::unwind::{DwarfRegister, MemoryReader, UnwindModule, unwind_module_at};
 
 const LIMIT: usize = 256;
 
@@ -94,7 +94,7 @@ impl Modules {
                     std::fs::read(&path).ok()
                 }?;
                 let id = ModuleImageId::new(u32::try_from(next + 1).ok()?);
-                let info = crate::debug_info::load_profile_module_bytes(
+                let info = microscope_debuginfo::debug_info::load_profile_module_bytes(
                     Path::new(name),
                     &data,
                     id,
@@ -313,7 +313,7 @@ fn kernel_chain(memory: &File, rip: u64, rbp: u64) -> Vec<u64> {
 pub fn run(options: &Options) -> Result<String> {
     let mut command = Command::new(&options.program);
     command.args(&options.args);
-    crate::backend::trace_on_exec(&mut command);
+    microscope_engine::backend::trace_on_exec(&mut command);
     let child = command.spawn().context("start the program")?;
     let pid = Pid::from_raw(i32::try_from(child.id())?);
     match waitpid(pid, None)? {

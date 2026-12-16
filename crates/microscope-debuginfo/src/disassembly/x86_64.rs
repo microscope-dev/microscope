@@ -11,9 +11,9 @@ use super::{
     RawDecode, RawIndirect,
 };
 
-use crate::ByteOrder;
 use crate::unwind::x86_64::{FS_BASE, GS_BASE};
 use crate::unwind::{DwarfRegister, RegisterFile};
+use microscope_core::ByteOrder;
 
 const MAX_INSTRUCTION_LENGTH: usize = 15;
 

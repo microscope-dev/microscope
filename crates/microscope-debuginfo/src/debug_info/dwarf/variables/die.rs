@@ -9,7 +9,7 @@ use crate::debug_info::dwarf::{
     DieKey, DwarfError, Reader, Units, die_reference, is_type_unit, source_path, string_attribute,
 };
 
-use crate::{
+use microscope_core::{
     AddressRange, ColumnNumber, ImageAddress, LineNumber, SourceFileId, SourceLocation,
     VariableKind,
 };
@@ -37,7 +37,9 @@ pub(super) fn variable_order_key(object: &DataObject) -> (u8, u8, SourceFileId, 
                 0,
                 location.file,
                 location.line.get(),
-                location.column.map_or(0, crate::ColumnNumber::get),
+                location
+                    .column
+                    .map_or(0, microscope_core::ColumnNumber::get),
                 object.order,
             )
         },

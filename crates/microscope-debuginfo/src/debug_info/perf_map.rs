@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use super::x86_64::frames::{CodeFrame, CodeFrames, frame_caller, frame_cfa};
 use super::{DebugInfo, UnwindInfo};
 use crate::unwind::{MemoryReader, RegisterFile, UnwindStep};
-use crate::{
+use microscope_core::{
     AddressRange, CodeRole, ImageAddress, ModuleImageId, SymbolBinding, SymbolExtent,
     SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind, UnwindTermination, VirtualAddress,
 };
@@ -94,10 +94,10 @@ pub fn load_with_options(
     let functions = within(range, jitted);
     let (files, lines) = build_lines(&functions, debug_lines);
     let tables = crate::model::seal(
-        crate::TargetDescription {
-            architecture: crate::Architecture::X86_64,
-            byte_order: crate::ByteOrder::Little,
-            pointer_width: crate::PointerWidth::Bits64,
+        microscope_core::TargetDescription {
+            architecture: microscope_core::Architecture::X86_64,
+            byte_order: microscope_core::ByteOrder::Little,
+            pointer_width: microscope_core::PointerWidth::Bits64,
         },
         range,
         crate::model::ModuleMetadata {

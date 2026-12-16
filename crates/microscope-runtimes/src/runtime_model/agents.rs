@@ -8,7 +8,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use super::{Arming, RuntimeStop, RuntimeWrite};
-use crate::{ImageAddress, ThreadId, VirtualAddress};
+use microscope_core::{ImageAddress, ThreadId, VirtualAddress};
 
 /// Process ID as observed inside the target's PID namespace.
 ///

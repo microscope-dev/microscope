@@ -10,7 +10,7 @@ use gimli::{Location, Value};
 
 use crate::debug_info::{EntryParameter, VariableRuntimeError};
 use crate::unwind::DwarfRegister;
-use crate::{
+use microscope_core::{
     Accessibility, Architecture, ArrayDimension, BaseType, BaseTypeEncoding, FloatValue,
     IntegerValue, NamedTypeRelationship, RecordKind, RecordMember, RecordMemberLayout, ScalarValue,
     TypeKind, TypeModifier, VariableInvalidReason, VariableUnavailableReason, VariableValueSource,
@@ -404,8 +404,8 @@ impl VariableRuntime for Runtime {
         })?;
 
         Ok(crate::debug_info::VariableRegister {
-            descriptor: crate::RegisterDescriptor {
-                id: crate::RegisterId::new(u32::from(register)),
+            descriptor: microscope_core::RegisterDescriptor {
+                id: microscope_core::RegisterId::new(u32::from(register)),
                 name: format!("r{register}").into(),
                 bits: 64,
                 role: None,
@@ -422,7 +422,7 @@ impl VariableRuntime for Runtime {
         &mut self,
         _offset: u64,
     ) -> std::result::Result<VirtualAddress, VariableUnavailableReason> {
-        Err(crate::UnsupportedVariableFeature::Tls.into())
+        Err(microscope_core::UnsupportedVariableFeature::Tls.into())
     }
 
     fn relocate(&self, address: ImageAddress) -> std::result::Result<VirtualAddress, Arc<str>> {
@@ -454,7 +454,9 @@ impl VariableRuntime for Runtime {
             .iter()
             .find_map(|(passed, value)| (*passed == parameter).then_some(*value))
             .ok_or(VariableRuntimeError::Unavailable(
-                VariableUnavailableReason::EntryValue(crate::EntryValueUnavailableReason::NoCaller),
+                VariableUnavailableReason::EntryValue(
+                    microscope_core::EntryValueUnavailableReason::NoCaller,
+                ),
             ))
     }
 }
@@ -580,7 +582,7 @@ fn target(byte_order: ByteOrder) -> TargetDescription {
     TargetDescription {
         architecture: Architecture::X86_64,
         byte_order,
-        pointer_width: crate::PointerWidth::Bits64,
+        pointer_width: microscope_core::PointerWidth::Bits64,
     }
 }
 
@@ -605,7 +607,10 @@ fn malformed_backward_branch_expression_fails_instead_of_hanging() {
             VariableUnavailableReason::EvaluationLimit
         ))
     ));
-    assert_eq!(budget.completion(), crate::InspectionCompletion::Complete);
+    assert_eq!(
+        budget.completion(),
+        microscope_core::InspectionCompletion::Complete
+    );
 }
 
 #[test]
@@ -690,10 +695,10 @@ fn an_empty_location_expression_describes_an_optimized_out_value() {
 
     assert_eq!(
         composite(&pieces, 8, &mut runtime).map(drop),
-        Err(
-            VariableUnavailableReason::OptimizedOut(crate::OptimizedOutReason::EmptyLocation)
-                .into()
+        Err(VariableUnavailableReason::OptimizedOut(
+            microscope_core::OptimizedOutReason::EmptyLocation
         )
+        .into())
     );
 }
 
@@ -823,10 +828,10 @@ fn entry_value_operands_ask_the_caller_for_what_they_name() {
     ]);
     assert_eq!(
         pool.run(missing, &mut runtime),
-        Err(
-            VariableUnavailableReason::EntryValue(crate::EntryValueUnavailableReason::NoCaller)
-                .into()
+        Err(VariableUnavailableReason::EntryValue(
+            microscope_core::EntryValueUnavailableReason::NoCaller
         )
+        .into())
     );
 
     let other = pool.add(&[
@@ -838,7 +843,7 @@ fn entry_value_operands_ask_the_caller_for_what_they_name() {
     ]);
     assert_eq!(
         pool.run(other, &mut runtime),
-        Err(crate::UnsupportedVariableFeature::EntryValue.into())
+        Err(microscope_core::UnsupportedVariableFeature::EntryValue.into())
     );
 }
 
@@ -892,7 +897,7 @@ fn called_procedures_run_on_the_same_stack() {
     let alone = pool.add(&bytes);
     assert_eq!(
         pool.run(alone, &mut runtime),
-        Err(crate::UnsupportedVariableFeature::CrossDieEvaluation.into())
+        Err(microscope_core::UnsupportedVariableFeature::CrossDieEvaluation.into())
     );
 }
 
@@ -903,7 +908,7 @@ fn unimplemented_operations_are_unsupported() {
     let uninitialized = pool.add(&[gimli::DW_OP_lit0.0, gimli::DW_OP_GNU_uninit.0]);
     assert_eq!(
         pool.run(uninitialized, &mut runtime),
-        Err(crate::UnsupportedVariableFeature::ExpressionOperation.into())
+        Err(microscope_core::UnsupportedVariableFeature::ExpressionOperation.into())
     );
 }
 
@@ -919,7 +924,7 @@ fn missing_base_types_have_a_stable_typed_reason() {
     ]);
     assert_eq!(
         pool.run(missing_type, &mut runtime),
-        Err(crate::UnsupportedVariableFeature::TypedValue.into())
+        Err(microscope_core::UnsupportedVariableFeature::TypedValue.into())
     );
 }
 
@@ -948,14 +953,14 @@ fn expression_memory_reads_are_strictly_bounded() {
             None,
             &mut FrameBase::Unsupported,
             &mut runtime,
-            &mut InspectionBudget::new(crate::InspectionLimits {
+            &mut InspectionBudget::new(microscope_core::InspectionLimits {
                 memory_reads: 64,
-                ..crate::InspectionLimits::default()
+                ..microscope_core::InspectionLimits::default()
             }),
         ),
         Err(
-            VariableUnavailableReason::InspectionLimit(crate::InspectionExhaustion {
-                resource: crate::InspectionLimit::MemoryReads,
+            VariableUnavailableReason::InspectionLimit(microscope_core::InspectionExhaustion {
+                resource: microscope_core::InspectionLimit::MemoryReads,
                 limit: 64,
                 used: 64,
                 requested: 1,
@@ -1116,7 +1121,7 @@ fn implicit_pointer_offsets_are_bounded_and_never_return_partial_values() {
             matches!(
                 implicit_pointer_range(offset, size, 8),
                 Err(VariableUnavailableReason::ValueAccess(
-                    crate::ValueAccessUnavailableReason::ImplicitPointerOutOfBounds { .. }
+                    microscope_core::ValueAccessUnavailableReason::ImplicitPointerOutOfBounds { .. }
                 ))
             ),
             "{offset} {size}"
@@ -1326,12 +1331,12 @@ fn member(target: u32) -> RecordMember {
     }
 }
 
-fn base_class(target: u32) -> crate::BaseClass {
-    crate::BaseClass {
+fn base_class(target: u32) -> microscope_core::BaseClass {
+    microscope_core::BaseClass {
         type_ref: reference(target),
         layout: RecordMemberLayout::ByteOffset(0),
         accessibility: Accessibility::Public,
-        virtuality: crate::BaseClassVirtuality::None,
+        virtuality: microscope_core::BaseClassVirtuality::None,
     }
 }
 
@@ -1356,13 +1361,13 @@ fn cycle_type(id: u32, shape: &CycleShape) -> TypeEntry {
             address_class: 0,
         },
         2 => TypeKind::Reference {
-            kind: crate::ReferenceKind::Lvalue,
+            kind: microscope_core::ReferenceKind::Lvalue,
             target: first_or_outside(),
             address_class: 0,
         },
         3 => TypeKind::Slice {
             element: first_or_outside(),
-            words: crate::SliceWords::POINTER_LENGTH,
+            words: microscope_core::SliceWords::POINTER_LENGTH,
             text: false,
         },
         4 => TypeKind::Base(scalar_type(BaseTypeEncoding::Signed, 4)),
@@ -1386,7 +1391,7 @@ fn cycle_type(id: u32, shape: &CycleShape) -> TypeEntry {
             representation: scalar_type(BaseTypeEncoding::Signed, 4),
             underlying: first.map(reference),
             enumerators: Arc::default(),
-            origin: crate::EnumerationOrigin::Language,
+            origin: microscope_core::EnumerationOrigin::Language,
             scoped: false,
         },
         9 => TypeKind::Union {
@@ -1402,13 +1407,13 @@ fn cycle_type(id: u32, shape: &CycleShape) -> TypeEntry {
                     .map(|(_, target)| *target)
             };
             let discriminant = match (shape.choice % 3, tag) {
-                (0, Some(tag)) => crate::VariantDiscriminant::Stored(member(tag)),
-                (1, Some(tag)) => crate::VariantDiscriminant::TagType(reference(tag)),
-                _ => crate::VariantDiscriminant::Absent,
+                (0, Some(tag)) => microscope_core::VariantDiscriminant::Stored(member(tag)),
+                (1, Some(tag)) => microscope_core::VariantDiscriminant::TagType(reference(tag)),
+                _ => microscope_core::VariantDiscriminant::Absent,
             };
 
             TypeKind::Variant {
-                storage: crate::VariantStorageKind::Struct,
+                storage: microscope_core::VariantStorageKind::Struct,
                 common_members: part(0).map(member).collect(),
                 bases: part(1).map(base_class).collect(),
                 discriminant: Box::new(discriminant),
@@ -1654,10 +1659,10 @@ fn a_global_of_a_malformed_type_reports_a_malformed_type_graph() {
     let mut runtime = Runtime::new([]);
     runtime.memory = Some(Arc::from([0_u8; 0x20]));
     let context = crate::debug_info::VariableContext {
-        stop_id: crate::StopId::new(1),
-        context: crate::ThreadId::new(1).into(),
-        frame: crate::StackFrameId::new(0),
-        module: crate::ModuleId::new(0),
+        stop_id: microscope_core::StopId::new(1),
+        context: microscope_core::ThreadId::new(1).into(),
+        frame: microscope_core::StackFrameId::new(0),
+        module: microscope_core::ModuleId::new(0),
         image: ModuleImageId::new(0),
         address: None,
     };
@@ -1790,12 +1795,12 @@ fn a_nameless_artificial_variable_is_the_compilers_own() {
         .inspect(
             address,
             None,
-            &crate::VariableQuery::All,
+            &microscope_core::VariableQuery::All,
             crate::debug_info::VariableContext {
-                stop_id: crate::StopId::new(1),
-                context: crate::ThreadId::new(1).into(),
-                frame: crate::StackFrameId::new(0),
-                module: crate::ModuleId::new(0),
+                stop_id: microscope_core::StopId::new(1),
+                context: microscope_core::ThreadId::new(1).into(),
+                frame: microscope_core::StackFrameId::new(0),
+                module: microscope_core::ModuleId::new(0),
                 image: ModuleImageId::new(0),
                 address: None,
             },

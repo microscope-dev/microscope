@@ -11,7 +11,7 @@ use crate::unwind::{
     STACK_POINTER, UnwindStep,
 };
 
-use crate::{ImageAddress, UnwindTermination, VirtualAddress};
+use microscope_core::{ImageAddress, UnwindTermination, VirtualAddress};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerFramePointer {

@@ -1,7 +1,7 @@
 use super::inspect::{ElementType, Kind, Value, ViewRange};
 use super::objects::{Object, Problem, Reader};
 use super::own::elements_kind;
-use crate::image::v8::{Constant, Field};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 pub(super) const SHOWN: u64 = 100;
 

@@ -4,8 +4,10 @@
 //! enforces consistency when the same capture name appears more than once.
 
 use crate::eval::types::TypeSource;
-use crate::type_identity::same_integer;
-use crate::{GoKind, IntegerValue, SourceLanguage, TypeArgument, TypeIdentity, TypeReference};
+use microscope_core::type_identity::same_integer;
+use microscope_core::{
+    GoKind, IntegerValue, SourceLanguage, TypeArgument, TypeIdentity, TypeReference,
+};
 
 use super::syntax::{ArgumentPattern, Language, Pattern, Segment};
 

@@ -1348,7 +1348,7 @@ fn fuzz_table(table: &GoTable, code: &[u8]) {
             assert!(instance.ranges.iter().all(|range| range.start < range.end));
         }
 
-        let mut image = crate::image::Builder::new(crate::TargetDescription::X86_64);
+        let mut image = crate::image::Builder::new(microscope_core::TargetDescription::X86_64);
         lines.add_to(&mut image);
         let mut paths = crate::image::PathsBuilder::default();
         files
@@ -1507,10 +1507,12 @@ mod tests {
             .image;
             let mut compared = 0;
 
-            for instance in image
-                .code_instances()
-                .filter(|instance| matches!(instance.kind(), crate::CodeInstanceKind::OutOfLine))
-            {
+            for instance in image.code_instances().filter(|instance| {
+                matches!(
+                    instance.kind(),
+                    microscope_core::CodeInstanceKind::OutOfLine
+                )
+            }) {
                 let entry = instance.ranges().next().expect("a range").start.get();
                 let Some(function) = table
                     .function_containing(entry)
@@ -1521,7 +1523,7 @@ mod tests {
 
                 let marked = image
                     .recommended_entries_for_instance(instance.id())
-                    .filter(|entry| entry.provenance == crate::EntryProvenance::Statement)
+                    .filter(|entry| entry.provenance == microscope_core::EntryProvenance::Statement)
                     .map(|entry| entry.address.get())
                     .collect::<Vec<_>>();
                 let derived = table.prologue(function, code).expect("a prologue").end;

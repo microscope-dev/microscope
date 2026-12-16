@@ -16,7 +16,7 @@ use std::fmt;
 use rustc_apfloat::ieee::{BFloat, Double, Half, Quad, Single, X87DoubleExtended};
 use rustc_apfloat::{Float as _, FloatConvert as _, Round};
 
-use crate::FloatValue;
+use microscope_core::FloatValue;
 
 pub const MAX_WIDTH: u8 = 128;
 
@@ -246,11 +246,11 @@ fn shift_amount(amount: Exact) -> Result<u32, NumberError> {
     Ok(u32::try_from(amount.magnitude).unwrap_or(u32::MAX))
 }
 
-impl From<crate::IntegerValue> for Exact {
-    fn from(value: crate::IntegerValue) -> Self {
+impl From<microscope_core::IntegerValue> for Exact {
+    fn from(value: microscope_core::IntegerValue) -> Self {
         match value {
-            crate::IntegerValue::Signed(value) => Self::from(value),
-            crate::IntegerValue::Unsigned(value) => Self::from(value),
+            microscope_core::IntegerValue::Signed(value) => Self::from(value),
+            microscope_core::IntegerValue::Unsigned(value) => Self::from(value),
         }
     }
 }
@@ -578,8 +578,8 @@ pub enum FloatFormat {
 impl FloatFormat {
     #[doc(hidden)]
     #[must_use]
-    pub const fn of(layout: crate::model::FloatLayout) -> Self {
-        use crate::model::FloatLayout;
+    pub const fn of(layout: microscope_core::model::FloatLayout) -> Self {
+        use microscope_core::model::FloatLayout;
         match layout {
             FloatLayout::Binary16 => Self::Binary16,
             FloatLayout::BFloat16 => Self::BFloat16,

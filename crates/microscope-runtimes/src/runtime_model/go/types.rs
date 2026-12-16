@@ -6,7 +6,7 @@ use std::sync::Arc;
 use super::layout::{Missing, constant, offset, symbol};
 use super::{read_unsigned, word};
 use crate::runtime_model::{DynamicValue, HeldPlace, RuntimeImage, RuntimeStop, StoredValue};
-use crate::{ImageAddress, VirtualAddress};
+use microscope_core::{ImageAddress, VirtualAddress};
 
 const MAX_MODULES: usize = 256;
 

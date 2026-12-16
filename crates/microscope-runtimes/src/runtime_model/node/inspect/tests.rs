@@ -2,7 +2,7 @@ use super::{
     Array, Constructor, Element, ErrorDetails, Inspected, JsString, Key, Kind, Layout, NodeRelease,
     Object, ObjectId, Property, Slot, Value, ValueGraph, inspect,
 };
-use crate::VirtualAddress;
+use microscope_core::VirtualAddress;
 
 fn s(text: &str) -> Value {
     Value::String(JsString::from(text))

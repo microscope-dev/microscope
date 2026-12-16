@@ -8,8 +8,8 @@ use super::Statics;
 use super::objects::{Object, Problem, Reader};
 use super::positions::{self, Encoding};
 use super::translation::{self, Offset};
-use crate::image::v8::{Constant, DispatchTable, Field};
 use crate::runtime_model::CodeFrame;
+use microscope_debuginfo::image::v8::{Constant, DispatchTable, Field};
 
 const MAX_FEEDBACK_SLOTS: u64 = 1 << 16;
 
@@ -406,7 +406,7 @@ pub(super) fn baseline_offset(
         reader.field_address(bytecode, Field::BytecodeArrayBytes)?,
         &mut bytes,
     )?;
-    let sizes = crate::image::v8::bytecode_sizes(reader.version)?;
+    let sizes = microscope_debuginfo::image::v8::bytecode_sizes(reader.version)?;
     Ok((bytecode, bytecode_at(&table, &bytes, sizes, offset)?))
 }
 
@@ -463,7 +463,7 @@ mod tests {
     use super::super::objects::Object;
     use super::super::objects::tests::{Heap, layout, reader};
     use super::{bytecode_at, cached_code};
-    use crate::image::v8::{Constant, Field};
+    use microscope_debuginfo::image::v8::{Constant, Field};
 
     #[test]
     fn a_feedback_vector_at_the_top_of_memory_ends_there() {

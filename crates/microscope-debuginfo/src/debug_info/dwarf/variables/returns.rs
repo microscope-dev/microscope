@@ -3,9 +3,9 @@
 use std::sync::Arc;
 
 use crate::debug_info::{Located, ReturnedValue, VariableRuntime};
-use crate::inspection::InspectionBudget;
 use crate::model::ValueStorage;
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     BaseTypeEncoding, ImageAddress, RecordMemberLayout, Result, SourceLanguage, TypeId, TypeKind,
     TypeNode, VariableKind, VariableMalformedKind, VariableValueSource, VirtualAddress,
 };
@@ -233,14 +233,17 @@ impl DwarfVariableInfo {
         })
     }
 
-    fn underlying(&self, ty: TypeId) -> std::result::Result<&crate::TypeInfo, Unassigned> {
+    fn underlying(
+        &self,
+        ty: TypeId,
+    ) -> std::result::Result<&microscope_core::TypeInfo, Unassigned> {
         self.underlying_type(ty).map(|(_, info)| info)
     }
 
     fn underlying_type(
         &self,
         ty: TypeId,
-    ) -> std::result::Result<(TypeId, &crate::TypeInfo), Unassigned> {
+    ) -> std::result::Result<(TypeId, &microscope_core::TypeInfo), Unassigned> {
         let mut id = ty;
 
         for _ in 0..64 {
@@ -501,7 +504,7 @@ impl DwarfVariableInfo {
         offset: u64,
         leaves: &mut Vec<Leaf>,
     ) -> std::result::Result<(), Unassigned> {
-        let members = |members: &[crate::RecordMember], leaves: &mut Vec<Leaf>| {
+        let members = |members: &[microscope_core::RecordMember], leaves: &mut Vec<Leaf>| {
             members.iter().try_for_each(|member| match member.layout {
                 RecordMemberLayout::ByteOffset(at) => {
                     self.rust_leaves(member.type_ref.id, offset + at, leaves)
@@ -526,7 +529,7 @@ impl DwarfVariableInfo {
                 ..
             } if bases.is_empty() => {
                 members(common_members, leaves)?;
-                if let crate::VariantDiscriminant::Stored(tag) = discriminant.as_ref() {
+                if let microscope_core::VariantDiscriminant::Stored(tag) = discriminant.as_ref() {
                     members(std::slice::from_ref(tag), leaves)?;
                 }
 
@@ -643,7 +646,7 @@ impl DwarfVariableInfo {
 
     fn member_leaves(
         &self,
-        member: &crate::RecordMember,
+        member: &microscope_core::RecordMember,
         offset: u64,
         leaves: &mut Vec<Leaf>,
     ) -> std::result::Result<(), Unassigned> {
@@ -802,8 +805,10 @@ impl Assignment {
 
 fn placed(unassigned: Unassigned) -> EvaluateError {
     match unassigned {
-        Unassigned::Unsupported => crate::UnsupportedVariableFeature::TypeRepresentation.into(),
-        Unassigned::Unspecified => crate::UnsupportedVariableFeature::ReturnPlace.into(),
+        Unassigned::Unsupported => {
+            microscope_core::UnsupportedVariableFeature::TypeRepresentation.into()
+        }
+        Unassigned::Unspecified => microscope_core::UnsupportedVariableFeature::ReturnPlace.into(),
         Unassigned::Malformed(description) => EvaluateError::Malformed(description),
         Unassigned::Stack => "a type has no stack layout".into(),
     }

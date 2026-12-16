@@ -16,7 +16,7 @@ use super::functions::{
 use super::index::{self, NameEntry};
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::{Builder, Image, NONE, Record, SharedRecord, Span, TableKind};
-use crate::{
+use microscope_core::{
     Accessibility, ArgumentOrigin, ArrayBound, ArrayDimension, ArrayExtent, ArrayOrdering,
     BaseClass, BaseClassVirtuality, BaseType, BaseTypeEncoding, EnumerationOrigin, Enumerator,
     GoKind, GoTypeAttributes, IntegerValue, ModuleImageId, NamedTypeRelationship, RecordKind,
@@ -1594,8 +1594,9 @@ pub struct TypeTable {
     id: ModuleImageId,
     decoded: Box<[OnceLock<Box<TypeNode>>]>,
 
-    coroutines:
-        OnceLock<std::collections::BTreeMap<TypeId, Result<crate::CoroutineInfo, Arc<str>>>>,
+    coroutines: OnceLock<
+        std::collections::BTreeMap<TypeId, Result<microscope_core::CoroutineInfo, Arc<str>>>,
+    >,
 }
 
 impl TypeTable {
@@ -1659,7 +1660,10 @@ impl TypeTable {
         }
     }
 
-    pub fn coroutine(&self, id: TypeId) -> Option<Result<&crate::CoroutineInfo, &Arc<str>>> {
+    pub fn coroutine(
+        &self,
+        id: TypeId,
+    ) -> Option<Result<&microscope_core::CoroutineInfo, &Arc<str>>> {
         self.coroutines
             .get_or_init(|| crate::debug_info::coroutines::in_table(self))
             .get(&id)
@@ -1674,7 +1678,7 @@ impl TypeTable {
     }
 }
 
-impl crate::type_identity::TypeLookup for TypeTable {
+impl microscope_core::type_identity::TypeLookup for TypeTable {
     fn type_info(&self, reference: TypeReference) -> Option<&TypeInfo> {
         self.info(reference)
     }

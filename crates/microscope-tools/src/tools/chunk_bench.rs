@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 
-use crate::capture::Capture;
+use microscope_data::capture::Capture;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
@@ -147,7 +147,7 @@ pub fn measure(
     sizes: &[usize],
 ) -> Result<Vec<Row>> {
     let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let read = crate::capture::file::read(&bytes)
+    let read = microscope_data::capture::file::read(&bytes)
         .with_context(|| format!("reading {}", path.display()))?;
     let capture = read.capture;
     let (start, end) = capture.span();

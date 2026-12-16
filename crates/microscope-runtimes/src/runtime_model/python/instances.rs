@@ -8,11 +8,11 @@ use std::sync::Arc;
 use super::library::LibraryType;
 use super::objects::{Problem, malformed};
 use super::values::{Dict, Object, Values};
-use crate::image::python::{Constant, Field};
 use crate::runtime_model::interpreted_identity;
 use crate::runtime_model::{InterpretedFailure, InterpretedKey};
-use crate::{SourceLanguage, TypeIdentity, VariableUnavailableReason, VirtualAddress};
 use microscope_core::ExpressionErrorKind as ErrorKind;
+use microscope_core::{SourceLanguage, TypeIdentity, VariableUnavailableReason, VirtualAddress};
+use microscope_debuginfo::image::python::{Constant, Field};
 
 const MAX_ATTRIBUTES: u64 = 1 << 16;
 

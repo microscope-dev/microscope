@@ -8,9 +8,9 @@ use crate::debug_info::{
     ObjectStorage, PlannedStep, Step, StorageClass, VariableContext, VariableRuntime,
 };
 
-use crate::inspection::InspectionBudget;
 use crate::model::{ArrayDimension, ArrayOrdering, ValueStorage};
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     Accessibility, AddressValue, BaseType, BaseTypeEncoding, ByteOrder, CodeInstanceId,
     DereferenceReference, DereferenceState, DereferenceUnavailableReason, DereferencedValue, Error,
     ImageAddress, InspectedValue, IntegerValue, RecordMember, RecordMemberLayout, Result,
@@ -159,9 +159,9 @@ fn shape_error_state(error: ValueShapeError) -> VariableState {
             VariableMalformedKind::InvalidTypeGraph,
             description,
         )),
-        ValueShapeError::Unsupported(_) => {
-            VariableState::Unavailable(crate::UnsupportedVariableFeature::TypeRepresentation.into())
-        }
+        ValueShapeError::Unsupported(_) => VariableState::Unavailable(
+            microscope_core::UnsupportedVariableFeature::TypeRepresentation.into(),
+        ),
     }
 }
 
@@ -181,7 +181,7 @@ fn supported_shape<T>(result: std::result::Result<T, ValueShapeError>) -> Result
     }
 }
 
-fn base_hop(aggregate: TypeId, index: usize, base: &crate::BaseClass) -> MemberHop {
+fn base_hop(aggregate: TypeId, index: usize, base: &microscope_core::BaseClass) -> MemberHop {
     MemberHop {
         aggregate,
         child: DynamicAggregateChild::Base(index),
@@ -194,7 +194,7 @@ fn base_hop(aggregate: TypeId, index: usize, base: &crate::BaseClass) -> MemberH
             embedded: false,
             declaration: None,
         },
-        virtual_base: base.virtuality == crate::BaseClassVirtuality::Virtual,
+        virtual_base: base.virtuality == microscope_core::BaseClassVirtuality::Virtual,
         then: None,
     }
 }
@@ -343,8 +343,8 @@ pub(super) fn static_member_layout_is_valid(
 
 fn symbolic(
     value: IntegerValue,
-    enumerators: &[crate::Enumerator],
-    origin: crate::EnumerationOrigin,
+    enumerators: &[microscope_core::Enumerator],
+    origin: microscope_core::EnumerationOrigin,
     byte_size: u64,
 ) -> VariableValue {
     let exact = enumerators
@@ -352,7 +352,7 @@ fn symbolic(
         .filter(|enumerator| enumerator.value == value)
         .cloned()
         .collect::<Vec<_>>();
-    let language = origin == crate::EnumerationOrigin::Language;
+    let language = origin == microscope_core::EnumerationOrigin::Language;
     if !exact.is_empty() || (language && !are_flags(enumerators)) {
         return VariableValue::Enumeration {
             value,
@@ -400,8 +400,8 @@ fn symbolic(
     })
 }
 
-fn are_flags(enumerators: &[crate::Enumerator]) -> bool {
-    let value = |enumerator: &crate::Enumerator| match enumerator.value {
+fn are_flags(enumerators: &[microscope_core::Enumerator]) -> bool {
+    let value = |enumerator: &microscope_core::Enumerator| match enumerator.value {
         IntegerValue::Signed(value) => u128::try_from(value).ok(),
         IntegerValue::Unsigned(value) => Some(value),
     };
@@ -567,7 +567,7 @@ impl DwarfVariableInfo {
 
         let malformed = |description| Error::debug_info(DwarfError::MalformedVariable(description));
         let info = self.type_info(aggregate).map_err(malformed)?;
-        let (members, bases): (&[RecordMember], &[crate::BaseClass]) = match &info.kind {
+        let (members, bases): (&[RecordMember], &[microscope_core::BaseClass]) = match &info.kind {
             TypeKind::Record { members, bases, .. } => (members, bases),
             TypeKind::Union { members, .. } => (members, &[]),
             _ => return Ok(Vec::new()),
@@ -768,14 +768,17 @@ impl DwarfVariableInfo {
             result,
         };
 
-        let unsupported =
-            || PathStep::Unavailable(crate::UnsupportedVariableFeature::TypeRepresentation.into());
+        let unsupported = || {
+            PathStep::Unavailable(
+                microscope_core::UnsupportedVariableFeature::TypeRepresentation.into(),
+            )
+        };
         let mut steps = Vec::new();
 
         match step {
             Step::Deref if self.type_facts().dictionary_index(from).is_some() => {
                 let reason = VariableUnavailableReason::ValueAccess(
-                    crate::ValueAccessUnavailableReason::UnspecifiedPointee,
+                    microscope_core::ValueAccessUnavailableReason::UnspecifiedPointee,
                 );
                 Ok(planned(vec![PathStep::Unavailable(reason)], 0, None))
             }
@@ -796,13 +799,13 @@ impl DwarfVariableInfo {
                     } => (target.id, *address_class),
                     TypeKind::Pointer { target: None, .. } => {
                         let reason = VariableUnavailableReason::ValueAccess(
-                            crate::ValueAccessUnavailableReason::UnspecifiedPointee,
+                            microscope_core::ValueAccessUnavailableReason::UnspecifiedPointee,
                         );
                         return Ok(planned(vec![PathStep::Unavailable(reason)], 0, None));
                     }
                     _ => {
                         let reason = VariableUnavailableReason::ValueAccess(
-                            crate::ValueAccessUnavailableReason::NotPointerOrReference,
+                            microscope_core::ValueAccessUnavailableReason::NotPointerOrReference,
                         );
                         return Ok(planned(vec![PathStep::Unavailable(reason)], 0, None));
                     }
@@ -1185,7 +1188,7 @@ impl DwarfVariableInfo {
         let address = decode_address(&raw, byte_size, self.target)?;
         if address.get() == 0 {
             return Err(VariableUnavailableReason::ValueAccess(
-                crate::ValueAccessUnavailableReason::NullPointer,
+                microscope_core::ValueAccessUnavailableReason::NullPointer,
             )
             .into());
         }
@@ -1219,7 +1222,9 @@ impl DwarfVariableInfo {
             Metadata::Value(description) => description,
             Metadata::Absent(MetadataAbsence::NoLocation) => {
                 return Err(EvaluateError::Unavailable(
-                    VariableUnavailableReason::OptimizedOut(crate::OptimizedOutReason::NoLocation),
+                    VariableUnavailableReason::OptimizedOut(
+                        microscope_core::OptimizedOutReason::NoLocation,
+                    ),
                 ));
             }
             Metadata::Absent(MetadataAbsence::NoFrameBase | MetadataAbsence::NotApplicable) => {
@@ -1440,7 +1445,7 @@ impl DwarfVariableInfo {
             )),
             Some(Err(_)) | None => {
                 ValueChildren::Unavailable(VariableUnavailableReason::ValueAccess(
-                    crate::ValueAccessUnavailableReason::UndescribedClosure,
+                    microscope_core::ValueAccessUnavailableReason::UndescribedClosure,
                 ))
             }
         };
@@ -1484,7 +1489,7 @@ impl DwarfVariableInfo {
     fn capture_member(
         &self,
         capture: &Capture,
-        image: crate::ModuleImageId,
+        image: microscope_core::ModuleImageId,
     ) -> Result<(RecordMember, bool)> {
         let malformed = |description: &str| {
             Error::debug_info(DwarfError::MalformedVariable(description.into()))
@@ -1578,7 +1583,7 @@ impl DwarfVariableInfo {
             _ => {
                 return Err(EvaluateError::Unavailable(
                     VariableUnavailableReason::ValueAccess(
-                        crate::ValueAccessUnavailableReason::NonIntegralBitField,
+                        microscope_core::ValueAccessUnavailableReason::NonIntegralBitField,
                     ),
                 ));
             }
@@ -1646,7 +1651,7 @@ impl DwarfVariableInfo {
     ) -> std::result::Result<ValueStorage, EvaluateError> {
         let object_address = storage::concrete_address(storage).ok_or({
             EvaluateError::Unavailable(VariableUnavailableReason::ValueAccess(
-                crate::ValueAccessUnavailableReason::NoConcreteObjectAddress,
+                microscope_core::ValueAccessUnavailableReason::NoConcreteObjectAddress,
             ))
         })?;
         let key = DynamicAggregateLayoutKey { aggregate, child };
@@ -1697,7 +1702,7 @@ impl DwarfVariableInfo {
                 .map(|index| (None, Some(index)))
                 .ok_or_else(|| {
                     EvaluateError::Unavailable(
-                        crate::UnsupportedVariableFeature::TypeRepresentation.into(),
+                        microscope_core::UnsupportedVariableFeature::TypeRepresentation.into(),
                     )
                 });
         };
@@ -1779,7 +1784,7 @@ impl DwarfVariableInfo {
             self.located_data_object(object, address, runtime, frame_base_cache, budget)?;
         if matches!(referenced, ValueStorage::ImplicitPointer { .. }) {
             return Err(EvaluateError::Unavailable(
-                crate::UnsupportedVariableFeature::CrossDieEvaluation.into(),
+                microscope_core::UnsupportedVariableFeature::CrossDieEvaluation.into(),
             ));
         }
 
@@ -1796,13 +1801,15 @@ impl DwarfVariableInfo {
         budget: &mut InspectionBudget,
     ) -> std::result::Result<ValueStorage, EvaluateError> {
         let procedure = self.catalog().procedure(debug_info_offset).ok_or_else(|| {
-            EvaluateError::Unavailable(crate::UnsupportedVariableFeature::CrossDieEvaluation.into())
+            EvaluateError::Unavailable(
+                microscope_core::UnsupportedVariableFeature::CrossDieEvaluation.into(),
+            )
         })?;
         let location = match procedure {
             Metadata::Value(location) => location,
             Metadata::Absent(_) => {
                 return Err(VariableUnavailableReason::OptimizedOut(
-                    crate::OptimizedOutReason::NoLocation,
+                    microscope_core::OptimizedOutReason::NoLocation,
                 )
                 .into());
             }
@@ -1838,7 +1845,7 @@ impl DwarfVariableInfo {
             },
         ] = pieces.as_slice()
         else {
-            return Err(crate::UnsupportedVariableFeature::ImplicitPointer.into());
+            return Err(microscope_core::UnsupportedVariableFeature::ImplicitPointer.into());
         };
 
         let raw: Arc<[u8]> = Arc::from(value.slice());
@@ -1911,7 +1918,7 @@ impl DwarfVariableInfo {
                         if *address_class != 0 {
                             return Ok(Err(EvaluateError::Unavailable(
                                 VariableUnavailableReason::ValueAccess(
-                                    crate::ValueAccessUnavailableReason::AddressClass(
+                                    microscope_core::ValueAccessUnavailableReason::AddressClass(
                                         *address_class,
                                     ),
                                 ),
@@ -1927,7 +1934,7 @@ impl DwarfVariableInfo {
                         if pointer.get() == 0 {
                             return Ok(Err(EvaluateError::Unavailable(
                                 VariableUnavailableReason::ValueAccess(
-                                    crate::ValueAccessUnavailableReason::NullPointer,
+                                    microscope_core::ValueAccessUnavailableReason::NullPointer,
                                 ),
                             )));
                         }
@@ -1964,7 +1971,7 @@ impl DwarfVariableInfo {
                         Resolved::NotAllocated | Resolved::NotAssociated => {
                             return Ok(Err(EvaluateError::Unavailable(
                                 VariableUnavailableReason::ValueAccess(
-                                    crate::ValueAccessUnavailableReason::NullPointer,
+                                    microscope_core::ValueAccessUnavailableReason::NullPointer,
                                 ),
                             )));
                         }
@@ -2041,9 +2048,9 @@ impl DwarfVariableInfo {
                                 .unwrap_or("<anonymous>");
                             return Ok(Err(EvaluateError::Unavailable(
                                 VariableUnavailableReason::ValueAccess(
-                                    crate::ValueAccessUnavailableReason::InactiveVariant(Some(
-                                        name.into(),
-                                    )),
+                                    microscope_core::ValueAccessUnavailableReason::InactiveVariant(
+                                        Some(name.into()),
+                                    ),
                                 ),
                             )));
                         }
@@ -2433,7 +2440,7 @@ impl DwarfVariableInfo {
                 let Some(placement) = Resolved::placement(&bounds, &strides) else {
                     return Ok(VariableState::Unavailable(
                         VariableUnavailableReason::ValueAccess(
-                            crate::ValueAccessUnavailableReason::UnknownLength,
+                            microscope_core::ValueAccessUnavailableReason::UnknownLength,
                         ),
                     ));
                 };
@@ -2922,7 +2929,7 @@ impl DwarfVariableInfo {
                         let address = decode_address(&raw, pointer_size, self.target)?;
                         if address.get() == 0 {
                             return Err(VariableUnavailableReason::ValueAccess(
-                                crate::ValueAccessUnavailableReason::NullPointer,
+                                microscope_core::ValueAccessUnavailableReason::NullPointer,
                             )
                             .into());
                         }
@@ -3273,7 +3280,7 @@ pub(super) fn implicit_pointer_range(
 ) -> std::result::Result<(u64, u64), VariableUnavailableReason> {
     let unavailable = || {
         VariableUnavailableReason::ValueAccess(
-            crate::ValueAccessUnavailableReason::ImplicitPointerOutOfBounds {
+            microscope_core::ValueAccessUnavailableReason::ImplicitPointerOutOfBounds {
                 offset: byte_offset,
                 size,
                 containing_size,

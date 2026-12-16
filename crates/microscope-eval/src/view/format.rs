@@ -2,8 +2,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use crate::eval::target::{Machine, Stop};
-use crate::model::ValueStorage;
-use crate::{
+use microscope_core::model::ValueStorage;
+use microscope_core::{
     InspectedValue, IntegerValue, ScalarValue, TextCompletion, TextSummary, TypeKind,
     ValueChildren, VariableState, VariableValue, VariableValueSource,
 };
@@ -95,8 +95,8 @@ pub fn write<M: Machine>(
                 .0
                 .iter()
                 .map(|unit| match order {
-                    crate::ByteOrder::Little => u16::from_le_bytes(*unit),
-                    crate::ByteOrder::Big => u16::from_be_bytes(*unit),
+                    microscope_core::ByteOrder::Little => u16::from_le_bytes(*unit),
+                    microscope_core::ByteOrder::Big => u16::from_be_bytes(*unit),
                 })
                 .take_while(|unit| *unit != 0)
                 .collect::<Vec<_>>();
@@ -217,7 +217,7 @@ fn character(value: i128) -> Option<String> {
 
 fn enumerators<M: Machine>(
     machine: &M,
-    enumeration: crate::TypeReference,
+    enumeration: microscope_core::TypeReference,
 ) -> Vec<(Arc<str>, i128)> {
     let Some(info) = machine.type_info(enumeration) else {
         return Vec::new();
@@ -469,7 +469,7 @@ mod tests {
             text(
                 b"ab",
                 TextCompletion::Unreadable {
-                    address: crate::VirtualAddress::new(2)
+                    address: microscope_core::VirtualAddress::new(2)
                 }
             ),
             None

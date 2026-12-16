@@ -1,5 +1,5 @@
 use super::objects::{Object, Problem, Reader, address_at};
-use crate::image::v8::{Constant, Field};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const MAX_PROTOTYPES: usize = 64;
 

@@ -9,7 +9,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::strings::{StrId, StringsBuilder};
 use super::{Builder, Image, NONE, Record, TableKind};
-use crate::{AddressRange, ImageAddress};
+use microscope_core::{AddressRange, ImageAddress};
 
 macro_rules! entries {
     ($(#[$meta:meta])* $kind:ident { $($(#[$doc:meta])* $variant:ident = $name:literal,)* }) => {

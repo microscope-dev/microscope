@@ -8,7 +8,7 @@ use gimli::{Location, Piece, Reader as _, RunTimeEndian, Value};
 use crate::debug_info::dwarf::Reader;
 use crate::debug_info::{VariableRuntime, VariableRuntimeError};
 use crate::model::{CompositeStorage, PieceLocation, StoragePiece, ValueStorage};
-use crate::{
+use microscope_core::{
     BaseType, OptimizedOutReason, TargetDescription, VariableUnavailableReason,
     VariableValueSource, VirtualAddress,
 };
@@ -44,7 +44,7 @@ pub(super) fn storage_from_pieces(
             whole(piece, byte_size, scalar, endian, target, runtime)
         }
         _ if endian == RunTimeEndian::Big => {
-            Err(crate::UnsupportedVariableFeature::CompositeLocation.into())
+            Err(microscope_core::UnsupportedVariableFeature::CompositeLocation.into())
         }
         _ => composite(pieces, byte_size, bits, runtime),
     }

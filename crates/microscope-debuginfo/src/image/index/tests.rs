@@ -5,7 +5,7 @@ use crate::image::sample::{TARGET, range};
 use crate::image::symbols::{self, SymbolView};
 use crate::image::unwind::{FdeLookup, FdeMiss};
 use crate::image::{Builder, Limits, StringsBuilder, TableKind};
-use crate::{
+use microscope_core::{
     AddressRange, CodeRole, ImageAddress, SymbolBinding, SymbolExtent, SymbolExtentProvenance,
     SymbolId, SymbolInfo, SymbolKind,
 };

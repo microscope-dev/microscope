@@ -2,12 +2,12 @@ use std::cmp::Ordering;
 use std::num::FpCategory;
 
 use super::{arithmetic, holds, nearest, refused, texts};
-use crate::TextCompletion;
 use crate::eval::error::ErrorKind;
 use crate::eval::number::{BitOperator, Exact, Float, NumberError};
 use crate::eval::syntax::ast::{BinaryOp, UnaryOp};
 use crate::eval::syntax::binary_text;
 use crate::eval::target::{Key, Loaded, LoadedValue, Stop};
+use microscope_core::TextCompletion;
 
 #[derive(Debug, Clone, Copy)]
 enum Number {

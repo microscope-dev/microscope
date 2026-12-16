@@ -18,8 +18,8 @@ use crate::debug_info::{
     Step, TextLocation, VariableContext, VariableInfo, VariableRuntime, VariableRuntimeError,
 };
 
-use crate::inspection::InspectionBudget;
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     AddressRange, ByteOrder, CodeInstanceId, DereferenceReference, DereferencedValue, Error,
     GlobalVariableId, ImageAddress, InspectedValue, ModuleImageId, Result, SourceFileId,
     SourceLanguage, SourceLocation, TargetDescription, TypeId, TypeInfo, TypeNode, TypeReference,
@@ -157,7 +157,7 @@ struct Scope {
 
     rust: Option<RustScope>,
 
-    awaitee: Option<crate::LineNumber>,
+    awaitee: Option<microscope_core::LineNumber>,
     malformed: Option<Arc<str>>,
 
     defined: bool,
@@ -172,7 +172,7 @@ pub(super) struct DwarfVariableInfo {
 }
 
 pub(super) struct LoadedVariables {
-    pub types: Arc<[crate::TypeNode]>,
+    pub types: Arc<[microscope_core::TypeNode]>,
 
     pub variables: crate::image::variables::Variables,
 
@@ -186,9 +186,9 @@ pub(super) struct LoadedVariables {
 
     pub coroutine_bodies: BTreeMap<CodeInstanceId, TypeId>,
 
-    pub coroutines: BTreeMap<TypeId, std::result::Result<crate::CoroutineInfo, Arc<str>>>,
+    pub coroutines: BTreeMap<TypeId, std::result::Result<microscope_core::CoroutineInfo, Arc<str>>>,
 
-    pub function_generics: BTreeMap<CodeInstanceId, crate::FunctionGenerics>,
+    pub function_generics: BTreeMap<CodeInstanceId, microscope_core::FunctionGenerics>,
 }
 
 fn unit_producer(
@@ -352,7 +352,7 @@ pub(super) fn load_variable_info<'data>(
     let units = &catalog.units;
     let instance_ids = code.instance_ids;
     let mut walked = Walked::default();
-    let phase = crate::span!("variables.evaluation_units");
+    let phase = microscope_infra::span!("variables.evaluation_units");
 
     let pool = std::sync::Mutex::new(LocationsBuilder::default());
     load_evaluation_units(
@@ -369,7 +369,7 @@ pub(super) fn load_variable_info<'data>(
         })
         .collect::<Vec<_>>();
     drop(phase);
-    let phase = crate::span!("variables.type_arena");
+    let phase = microscope_infra::span!("variables.type_arena");
     let die_buffers = types::DieBuffers::default();
     let mut types = TypeArenaBuilder::new(
         dwarf,
@@ -382,7 +382,7 @@ pub(super) fn load_variable_info<'data>(
         budget,
     );
     drop(phase);
-    let phase = crate::span!("variables.globals");
+    let phase = microscope_infra::span!("variables.globals");
     let globals = load_globals(
         dwarf,
         units,
@@ -395,7 +395,7 @@ pub(super) fn load_variable_info<'data>(
     drop(phase);
 
     types.freeze();
-    let phase = crate::span!("variables.main_walk");
+    let phase = microscope_infra::span!("variables.main_walk");
 
     let mut declared_files = die::DeclaredFiles::default();
     let cx = WalkContext {
@@ -408,7 +408,7 @@ pub(super) fn load_variable_info<'data>(
     };
 
     if !merge::walk_units_apart(&cx, &mut walked, &mut types, files, &pool, walk_ahead) {
-        crate::count!("units_walked_in_order", units.len());
+        microscope_infra::count!("units_walked_in_order", units.len());
         for (unit_index, unit) in units.iter().enumerate() {
             if is_type_unit(unit) {
                 continue;
@@ -446,19 +446,19 @@ pub(super) fn load_variable_info<'data>(
     });
 
     drop(phase);
-    let phase = crate::span!("variables.constants_and_members");
+    let phase = microscope_infra::span!("variables.constants_and_members");
     let constants = types.named_constants();
     types.populate_go_named_constants();
     types.populate_record_member_declarations(files);
     drop(phase);
-    let phase = crate::span!("variables.finalize_types");
+    let phase = microscope_infra::span!("variables.finalize_types");
     types.finalize_type_graph();
     drop(phase);
 
     types.budget.check()?;
-    crate::count!("budget_spent", types.budget.spent());
+    microscope_infra::count!("budget_spent", types.budget.spent());
     let mut types = types.finish();
-    let phase = crate::span!("types.deduplicate");
+    let phase = microscope_infra::span!("types.deduplicate");
 
     if let Some(remap) = types.deduplicate() {
         remap_catalog(&remap, &mut objects, &mut functions);
@@ -483,7 +483,7 @@ pub(super) fn load_variable_info<'data>(
     }
 
     drop(phase);
-    let _phase = crate::span!("variables.catalog");
+    let _phase = microscope_infra::span!("variables.catalog");
     let finalized_types = std::mem::take(&mut types.entries)
         .into_iter()
         .enumerate()
@@ -625,7 +625,7 @@ struct Walked {
 
     unnamed_parameters: Vec<(CodeInstanceId, TypeId, Option<usize>)>,
     abstract_bodies: Vec<(CodeInstanceId, TypeId)>,
-    function_generics: BTreeMap<CodeInstanceId, crate::FunctionGenerics>,
+    function_generics: BTreeMap<CodeInstanceId, microscope_core::FunctionGenerics>,
     order: u64,
     names: Names,
 }
@@ -695,7 +695,7 @@ fn walk_unit<'data>(
     let rust = unit_language == Some(gimli::DW_LANG_Rust);
 
     let go_registers = go
-        && target.architecture == crate::Architecture::X86_64
+        && target.architecture == microscope_core::Architecture::X86_64
         && unit_producer(dwarf, unit)?.is_some_and(|producer| {
             producer
                 .split_once(';')
@@ -703,7 +703,7 @@ fn walk_unit<'data>(
         });
 
     let language = source_language(unit_language, types.produced_language(unit_index));
-    let system_v = target.architecture == crate::Architecture::X86_64
+    let system_v = target.architecture == microscope_core::Architecture::X86_64
         && matches!(
             language,
             SourceLanguage::C
@@ -1181,7 +1181,7 @@ fn walk_unit<'data>(
                         let line = entry
                             .attr(gimli::DW_AT_decl_line)
                             .and_then(gimli::Attribute::udata_value)
-                            .and_then(crate::LineNumber::new)?;
+                            .and_then(microscope_core::LineNumber::new)?;
                         Some(SourceLocation {
                             file: scope.go_file?,
                             line,
@@ -1499,7 +1499,7 @@ fn origin_awaitee<'data>(
     units: &Units<'data>,
     unit_index: usize,
     entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
-) -> Option<crate::LineNumber> {
+) -> Option<microscope_core::LineNumber> {
     let origin = die_reference(
         entry.attr_value(gimli::DW_AT_abstract_origin),
         unit_index,
@@ -1523,7 +1523,7 @@ fn origin_awaitee<'data>(
             return entry
                 .attr(gimli::DW_AT_decl_line)
                 .and_then(gimli::Attribute::udata_value)
-                .and_then(crate::LineNumber::new);
+                .and_then(microscope_core::LineNumber::new);
         }
     }
 
@@ -1734,7 +1734,7 @@ impl VariableInfo for DwarfVariableInfo {
         selected: Option<CodeInstanceId>,
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
-    ) -> Option<crate::VirtualAddress> {
+    ) -> Option<microscope_core::VirtualAddress> {
         let mut frame_base = FrameBaseCache::Empty;
         self.captured_future(address, selected, runtime, &mut frame_base, budget)
             .map(|(future, _)| future)
@@ -1862,7 +1862,7 @@ impl VariableInfo for DwarfVariableInfo {
         context: VariableContext,
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
-    ) -> Result<std::result::Result<crate::VariableValue, VariableState>> {
+    ) -> Result<std::result::Result<microscope_core::VariableValue, VariableState>> {
         match self.decode_state(at.ty, &at.storage, context, runtime, budget)? {
             VariableState::Available { value, .. } => Ok(Ok(value)),
             state => Ok(Err(state)),

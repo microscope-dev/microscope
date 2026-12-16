@@ -1,7 +1,7 @@
 use super::lookup::{self, Key};
 use super::objects::{MAX_STRING, Object, Problem, Reader};
 use super::own::Held;
-use crate::image::v8::{Constant, Field};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const MAX_PROTOTYPES: usize = 64;
 

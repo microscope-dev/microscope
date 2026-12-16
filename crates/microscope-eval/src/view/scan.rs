@@ -5,10 +5,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::ViewProblem;
 use crate::eval::interp::{self, Value};
 use crate::eval::number::{Exact, Integer};
 use crate::eval::target::{Machine, Stop};
+use microscope_core::ViewProblem;
 
 use super::bind::{BoundClause, BoundGenerator, BoundItem, BoundScan, ViewProgram};
 use super::kernel::{self, Recordings, RunError};

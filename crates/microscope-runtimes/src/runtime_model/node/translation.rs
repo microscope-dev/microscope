@@ -5,7 +5,7 @@
 
 use super::objects::{Object, Problem, Reader};
 use super::positions;
-use crate::image::v8::{Constant, Field, TranslationOpcode, Translations, V8Layout};
+use microscope_debuginfo::image::v8::{Constant, Field, TranslationOpcode, Translations, V8Layout};
 
 const MAX_SAFEPOINT_TABLE: u64 = 1 << 20;
 
@@ -651,12 +651,15 @@ mod tests {
     use super::{
         Offset, SafepointFormat, TranslatedFrame, deopt_index, safepoints, summarize, vlq_unsigned,
     };
-    use crate::image::v8::{TranslationOpcode as T, Translations, V8Layout, V8Version};
+    use microscope_debuginfo::image::v8::{
+        TranslationOpcode as T, Translations, V8Layout, V8Version,
+    };
 
     const VERSIONS: [(u32, u32); 3] = [(12, 4), (13, 6), (14, 6)];
 
     fn layout((major, minor): (u32, u32)) -> V8Layout {
-        crate::debug_info::v8::generated_layout(major, minor).expect("a generated layout")
+        microscope_debuginfo::debug_info::v8::generated_layout(major, minor)
+            .expect("a generated layout")
     }
 
     fn opcodes((major, minor): (u32, u32)) -> &'static Translations {

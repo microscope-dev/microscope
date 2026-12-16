@@ -3,11 +3,11 @@ use super::objects::{Object, Problem, Reader, address_at};
 use super::own;
 use super::present::{Handle, Writer};
 use super::variables::{self, Variable};
-use crate::image::v8::{Constant, Field};
 use crate::runtime_model::{
     InterpretedFrameRef, InterpretedHandle, InterpretedKey, InterpretedKind, InterpretedOperand,
 };
-use crate::{TextCompletion, TextSummary};
+use microscope_core::{TextCompletion, TextSummary};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const MAX_SCRIPTS: i64 = 1 << 16;
 
@@ -394,7 +394,7 @@ pub(super) fn operand(
             Some(TextSummary::from_units(
                 &raw,
                 2,
-                crate::ByteOrder::Little,
+                microscope_core::ByteOrder::Little,
                 completion,
             ))
         }
@@ -411,7 +411,7 @@ pub(super) fn operand(
 mod tests {
     use super::super::objects::Object;
     use super::super::objects::tests::{Heap, layout, reader};
-    use crate::image::v8::{Constant, Field};
+    use microscope_debuginfo::image::v8::{Constant, Field};
 
     #[test]
     fn a_float64_element_at_an_unaligned_address_is_refused() {

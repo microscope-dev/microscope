@@ -12,8 +12,8 @@ use std::sync::Arc;
 use crate::image::functions::{CodeInstance, Function, FunctionView};
 use crate::image::lines::LineView;
 use crate::image::symbols::{Symbol, SymbolView};
-use crate::type_identity::NameIndex as _;
-use crate::{Error, Result};
+use microscope_core::type_identity::NameIndex as _;
+use microscope_core::{Error, Result};
 
 mod locations;
 
@@ -66,9 +66,9 @@ pub struct ModuleMetadata {
 
     pub packages: Vec<PackageInfo>,
 
-    pub debug_file: Option<crate::DebugFile>,
+    pub debug_file: Option<microscope_core::DebugFile>,
 
-    pub debug_information: crate::DebugInformation,
+    pub debug_information: microscope_core::DebugInformation,
 
     pub locals_left_out: Option<Arc<str>>,
 
@@ -88,7 +88,7 @@ pub enum ThreadLocal {
 
 struct TypeNames<'a>(&'a crate::image::types::TypeTable);
 
-impl crate::type_identity::NameIndex for TypeNames<'_> {
+impl microscope_core::type_identity::NameIndex for TypeNames<'_> {
     fn image(&self) -> Option<ModuleImageId> {
         Some(self.0.image())
     }
@@ -255,11 +255,11 @@ pub fn seal(
 ) -> std::result::Result<crate::image::Image, SealError> {
     validate_dense_ids(&metadata);
     metadata.lines.clip_at(&function_starts(&metadata.symbols));
-    crate::count!("types", metadata.types.len());
-    let phase = crate::span!("image.seal");
+    microscope_infra::count!("types", metadata.types.len());
+    let phase = microscope_infra::span!("image.seal");
     let tables = seal_image(target, address_range, metadata)?;
     drop(phase);
-    crate::count!("image_bytes", tables.as_bytes().len());
+    microscope_infra::count!("image_bytes", tables.as_bytes().len());
 
     Ok(tables)
 }
@@ -290,7 +290,7 @@ fn seal_image(
         || {
             let (classes, before) = rayon::join(
                 || {
-                    let _phase = crate::span!("image.type_classes");
+                    let _phase = microscope_infra::span!("image.type_classes");
                     type_classes(&types)
                 },
                 || {
@@ -305,7 +305,7 @@ fn seal_image(
             );
 
             before?;
-            let phase = crate::span!("image.encode_types");
+            let phase = microscope_infra::span!("image.encode_types");
             crate::image::types::add_to(
                 &mut builder,
                 &mut strings,
@@ -367,7 +367,7 @@ fn encode_without_strings<'a>(
     metadata: &'a ModuleMetadata,
     code_instances: &[CodeInstanceInfo],
 ) -> std::result::Result<crate::image::Builder<'a>, SealError> {
-    let _phase = crate::span!("image.encode_without_strings");
+    let _phase = microscope_infra::span!("image.encode_without_strings");
     let mut builder = crate::image::Builder::new(target);
     let mut paths = crate::image::PathsBuilder::default();
     metadata.lines.add_to(&mut builder);
@@ -416,7 +416,7 @@ fn encode_strings_before_types<'a>(
             locals_left_out: metadata.locals_left_out.as_deref(),
         },
     )?;
-    let phase = crate::span!("image.encode_variables");
+    let phase = microscope_infra::span!("image.encode_variables");
     crate::image::variables::add_to(builder, strings, variables)?;
     drop(phase);
     crate::image::calls::add_to(builder, strings, &metadata.calls)?;
@@ -427,11 +427,12 @@ fn encode_strings_before_types<'a>(
 }
 
 fn type_classes(types: &[TypeNode]) -> std::result::Result<Vec<u32>, SealError> {
-    let keys =
-        crate::type_identity::canonical_keys(types.len(), |index| match types.get(index)? {
+    let keys = microscope_core::type_identity::canonical_keys(types.len(), |index| {
+        match types.get(index)? {
             TypeNode::Resolved(info) => Some(info),
             TypeNode::Malformed { .. } => None,
-        });
+        }
+    });
 
     u32::try_from(keys.len()).map_err(|_| crate::image::types::TooMany)?;
     let mut classes = foldhash::HashMap::default();
@@ -473,7 +474,7 @@ fn validate_dense_ids(metadata: &ModuleMetadata) {
                     symbol.kind,
                     SymbolKind::Function | SymbolKind::IndirectFunction
                 ) || (symbol.kind == SymbolKind::Unknown
-                    && symbol.role == crate::CodeRole::Outermost))
+                    && symbol.role == microscope_core::CodeRole::Outermost))
                     && extent.range.start == symbol.address
                     && extent.range.start < extent.range.end,
                 "symbol extents are non-empty code ranges beginning at the symbol"
@@ -543,7 +544,7 @@ pub struct ModuleImage {
 
     resume_code: RangeIndex<CodeInstanceId>,
 
-    debug_file: Option<crate::DebugFile>,
+    debug_file: Option<microscope_core::DebugFile>,
 
     pub unkept: Option<crate::cache::Unkept>,
 }
@@ -561,9 +562,8 @@ impl ModuleImage {
         metadata: ModuleMetadata,
     ) -> Self {
         let debug_path = metadata.debug_file.as_ref().map(|file| match file {
-            crate::DebugFile::Used(path) | crate::DebugFile::Unusable { path, .. } => {
-                Arc::clone(path)
-            }
+            microscope_core::DebugFile::Used(path)
+            | microscope_core::DebugFile::Unusable { path, .. } => Arc::clone(path),
         });
         let tables = Arc::new(seal(target, address_range, metadata).expect("the metadata seals"));
 
@@ -613,13 +613,13 @@ impl ModuleImage {
     #[must_use]
     pub const fn debug_file(&self) -> Option<&Arc<PathBuf>> {
         match &self.debug_file {
-            Some(crate::DebugFile::Used(path)) => Some(path),
+            Some(microscope_core::DebugFile::Used(path)) => Some(path),
             _ => None,
         }
     }
 
     #[must_use]
-    pub const fn separate_debug_file(&self) -> Option<&crate::DebugFile> {
+    pub const fn separate_debug_file(&self) -> Option<&microscope_core::DebugFile> {
         self.debug_file.as_ref()
     }
 
@@ -629,7 +629,7 @@ impl ModuleImage {
     }
 
     #[must_use]
-    pub fn debug_information(&self) -> crate::DebugInformation {
+    pub fn debug_information(&self) -> microscope_core::DebugInformation {
         self.facts().debug_information()
     }
 
@@ -841,7 +841,7 @@ impl ModuleImage {
     ) -> Option<std::result::Result<ThreadLocal, Arc<str>>> {
         let mut found = self.facts().thread_locals().filter(|(symbol, _)| {
             symbol.contains(name)
-                && crate::demangle::demangle(symbol).is_some_and(|demangled| {
+                && microscope_core::demangle::demangle(symbol).is_some_and(|demangled| {
                     demangled
                         .strip_prefix(scope)
                         .is_some_and(|rest| rest.starts_with("::"))
@@ -885,10 +885,12 @@ impl ModuleImage {
 
         let entry = view.global_entry(index)?;
         let malformed = |description| {
-            crate::GlobalVariableType::Malformed(crate::VariableMalformedReason {
-                kind: crate::VariableMalformedKind::InvalidTypeGraph,
-                description,
-            })
+            microscope_core::GlobalVariableType::Malformed(
+                microscope_core::VariableMalformedReason {
+                    kind: microscope_core::VariableMalformedKind::InvalidTypeGraph,
+                    description,
+                },
+            )
         };
 
         Some(GlobalVariableInfo {
@@ -900,7 +902,7 @@ impl ModuleImage {
             type_info: match entry.object.type_info() {
                 TypeResolution::Resolved(ty) => match self.types.node(ty) {
                     Some(TypeNode::Resolved(info)) => {
-                        crate::GlobalVariableType::Resolved(info.clone())
+                        microscope_core::GlobalVariableType::Resolved(info.clone())
                     }
                     Some(TypeNode::Malformed { description, .. }) => {
                         malformed(Arc::clone(description))
@@ -910,9 +912,9 @@ impl ModuleImage {
                 TypeResolution::Malformed(description) => malformed(description),
             },
             visibility: if entry.external {
-                crate::GlobalVariableVisibility::External
+                microscope_core::GlobalVariableVisibility::External
             } else {
-                crate::GlobalVariableVisibility::CompilationUnit
+                microscope_core::GlobalVariableVisibility::CompilationUnit
             },
         })
     }
@@ -943,7 +945,7 @@ impl ModuleImage {
     pub fn enumerators_named(
         &self,
         name: &str,
-    ) -> Vec<(String, crate::IntegerValue, TypeReference)> {
+    ) -> Vec<(String, microscope_core::IntegerValue, TypeReference)> {
         let view = self.types.view();
 
         let mut candidates = view.with_enumerator(name).collect::<Vec<_>>();
@@ -960,7 +962,7 @@ impl ModuleImage {
                 continue;
             };
 
-            let crate::TypeKind::Enumeration { enumerators, .. } = &info.kind else {
+            let microscope_core::TypeKind::Enumeration { enumerators, .. } = &info.kind else {
                 continue;
             };
 
@@ -1001,7 +1003,7 @@ impl ModuleImage {
     }
 
     #[must_use]
-    pub fn constant(&self, name: &str) -> Option<crate::IntegerValue> {
+    pub fn constant(&self, name: &str) -> Option<microscope_core::IntegerValue> {
         self.declarations().constant(name)
     }
 
@@ -1027,7 +1029,7 @@ impl ModuleImage {
     pub fn coroutine(
         &self,
         ty: TypeId,
-    ) -> Option<std::result::Result<&crate::CoroutineInfo, &Arc<str>>> {
+    ) -> Option<std::result::Result<&microscope_core::CoroutineInfo, &Arc<str>>> {
         self.types.coroutine(ty)
     }
 
@@ -1057,7 +1059,7 @@ impl ModuleImage {
     pub fn resume_points(
         &self,
         instance: CodeInstanceId,
-    ) -> Option<std::result::Result<crate::ResumePoints, Arc<str>>> {
+    ) -> Option<std::result::Result<microscope_core::ResumePoints, Arc<str>>> {
         crate::image::resumes::ResumeView::new(&self.tables).resume_points(instance)
     }
 
@@ -1076,7 +1078,7 @@ impl ModuleImage {
     pub fn vtable_class(&self, address: ImageAddress) -> Option<(String, ImageAddress)> {
         let location = self.symbolize_data(address)?;
         let symbol = self.symbol(location.symbol)?;
-        let name = crate::demangle::demangle(symbol.name())?;
+        let name = microscope_core::demangle::demangle(symbol.name())?;
         let class = name
             .strip_prefix("vtable for ")
             .or_else(|| name.strip_prefix("{vtable(")?.strip_suffix(")}"))?;
@@ -1126,7 +1128,7 @@ impl ModuleImage {
                 candidates: matches
                     .iter()
                     .filter_map(|id| self.global(*id))
-                    .map(|global| crate::GlobalVariableCandidate {
+                    .map(|global| microscope_core::GlobalVariableCandidate {
                         id: global.id,
                         qualified_name: Arc::clone(&global.qualified_name),
                         declaration_path: global
@@ -1538,7 +1540,7 @@ impl ModuleImage {
     }
 
     pub fn symbols_answering<'a>(&'a self, name: &'a str) -> impl Iterator<Item = Symbol<'a>> {
-        let clue = crate::demangle::Clue::of(name);
+        let clue = microscope_core::demangle::Clue::of(name);
         self.symbols()
             .filter(move |symbol| clue.is_in(symbol.name()))
             .filter(move |symbol| symbol.answers_to(name))
@@ -1552,7 +1554,7 @@ impl ModuleImage {
     #[must_use]
     pub fn imports_function(&self, name: &str) -> bool {
         self.got_slots.iter().any(
-            |slot| matches!(&slot.target, crate::GotTarget::Import(import) if &**import == name || crate::demangle::spells(import, name)),
+            |slot| matches!(&slot.target, microscope_core::GotTarget::Import(import) if &**import == name || microscope_core::demangle::spells(import, name)),
         )
     }
 
@@ -1713,7 +1715,9 @@ impl ModuleImage {
         self.source_files.get(id.index())
     }
 
-    pub fn constants_for_dump(&self) -> impl Iterator<Item = (&str, crate::IntegerValue)> {
+    pub fn constants_for_dump(
+        &self,
+    ) -> impl Iterator<Item = (&str, microscope_core::IntegerValue)> {
         self.declarations().constants()
     }
 
@@ -1785,12 +1789,12 @@ fn path_matches(candidate: &Path, requested: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::EntryProvenance;
     use crate::model::{
         Architecture, BaseType, BaseTypeEncoding, ByteOrder, GlobalVariableType,
         GlobalVariableVisibility, LineSequenceId, PointerWidth, StatementFlags, SymbolBinding,
         SymbolExtent, TypeId, TypeKind,
     };
+    use microscope_core::EntryProvenance;
 
     fn test_image(end: u64, metadata: ModuleMetadata) -> ModuleImage {
         ModuleImage::new(
@@ -1826,7 +1830,7 @@ mod tests {
                 name: (*name).into(),
                 linkage_name: None,
                 declaration: None,
-                language: crate::SourceLanguage::C,
+                language: microscope_core::SourceLanguage::C,
                 role: CodeRole::Ordinary,
                 enclosing: None,
                 coroutine: None,
@@ -1860,7 +1864,7 @@ mod tests {
 
         let object = |file, type_info| DataObject {
             debug_info_offset: None,
-            kind: crate::VariableKind::Global,
+            kind: microscope_core::VariableKind::Global,
             name: "shared".into(),
             declaration: Some(SourceLocation {
                 file: SourceFileId::new(file),
@@ -1923,8 +1927,8 @@ mod tests {
         assert_eq!(left.type_info, GlobalVariableType::Resolved(int));
         assert_eq!(
             right.type_info,
-            GlobalVariableType::Malformed(crate::VariableMalformedReason {
-                kind: crate::VariableMalformedKind::InvalidTypeGraph,
+            GlobalVariableType::Malformed(microscope_core::VariableMalformedReason {
+                kind: microscope_core::VariableMalformedKind::InvalidTypeGraph,
                 description: "no type".into(),
             })
         );

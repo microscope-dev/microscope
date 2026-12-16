@@ -7,10 +7,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use super::RuntimeStop;
-use crate::image::v8::NodeInspector;
+use microscope_debuginfo::image::v8::NodeInspector;
 
 pub(super) struct Server {
-    pub agent: crate::VirtualAddress,
+    pub agent: microscope_core::VirtualAddress,
     pub address: SocketAddr,
     pub target: Arc<str>,
 }
@@ -18,8 +18,8 @@ pub(super) struct Server {
 pub(super) fn target(
     layout: &NodeInspector,
     stop: &dyn RuntimeStop,
-    caller: crate::VirtualAddress,
-    delegate: crate::VirtualAddress,
+    caller: microscope_core::VirtualAddress,
+    delegate: microscope_core::VirtualAddress,
 ) -> Result<Option<Arc<str>>, Arc<str>> {
     let caller = stop.load_bias().wrapping_unload(caller);
     if caller == layout.targets.upgrade {
@@ -46,7 +46,7 @@ pub(super) fn target(
 pub(super) fn startup_pending(
     layout: &NodeInspector,
     stop: &dyn RuntimeStop,
-    agent: crate::VirtualAddress,
+    agent: microscope_core::VirtualAddress,
 ) -> Result<bool, Arc<str>> {
     let startup = layout
         .startup
@@ -61,7 +61,7 @@ pub(super) fn startup_pending(
     }
     let mut bytes = [0; 4];
     if !stop.read(
-        crate::VirtualAddress::new(checked(handle, 120)?),
+        microscope_core::VirtualAddress::new(checked(handle, 120)?),
         &mut bytes,
     ) {
         return Err("Node's startup async pending flag is unreadable".into());
@@ -116,7 +116,7 @@ pub(super) fn server(
         }
         let mut port = [0; 2];
         if !stop.read(
-            crate::VirtualAddress::new(checked(host_port, layout.port)?),
+            microscope_core::VirtualAddress::new(checked(host_port, layout.port)?),
             &mut port,
         ) {
             return Err("Node's inspector port is unreadable".into());
@@ -139,7 +139,7 @@ pub(super) fn server(
         }
         if found
             .replace(Server {
-                agent: crate::VirtualAddress::new(agent),
+                agent: microscope_core::VirtualAddress::new(agent),
                 address: SocketAddr::new(ip, port),
                 target: id.into(),
             })
@@ -153,7 +153,7 @@ pub(super) fn server(
 
 pub(super) fn message_matches(
     stop: &dyn RuntimeStop,
-    view: crate::VirtualAddress,
+    view: microscope_core::VirtualAddress,
     expected: &[u8],
 ) -> Result<bool, Arc<str>> {
     let mut is8 = [0];
@@ -171,7 +171,7 @@ pub(super) fn message_matches(
         _ => return Err("the inspector dispatch's StringView has an invalid encoding".into()),
     };
     let mut bytes = vec![0; expected.len() * width];
-    if !stop.read(crate::VirtualAddress::new(data), &mut bytes) {
+    if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
         return Err("the inspector dispatch's message is unreadable".into());
     }
     Ok(if width == 1 {
@@ -188,7 +188,7 @@ pub(super) fn message_matches(
 
 pub(super) fn received_matches(
     stop: &dyn RuntimeStop,
-    message: crate::VirtualAddress,
+    message: microscope_core::VirtualAddress,
     expected: &[u8],
 ) -> Result<bool, Arc<str>> {
     let length = word(stop, checked(message.get(), 8)?)?;
@@ -197,7 +197,7 @@ pub(super) fn received_matches(
     }
     let data = word(stop, message.get())?;
     let mut bytes = vec![0; expected.len()];
-    if !stop.read(crate::VirtualAddress::new(data), &mut bytes) {
+    if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
         return Err("the message Node's inspector received is unreadable".into());
     }
     Ok(bytes == expected)
@@ -210,7 +210,7 @@ fn checked(base: u64, offset: u64) -> Result<u64, Arc<str>> {
 
 fn word(stop: &dyn RuntimeStop, address: u64) -> Result<u64, Arc<str>> {
     let mut bytes = [0; 8];
-    if !stop.read(crate::VirtualAddress::new(address), &mut bytes) {
+    if !stop.read(microscope_core::VirtualAddress::new(address), &mut bytes) {
         return Err("Node's native inspector state is unreadable".into());
     }
     Ok(u64::from_le_bytes(bytes))
@@ -224,7 +224,7 @@ fn string(stop: &dyn RuntimeStop, address: u64, maximum: usize) -> Result<String
         return Err("Node's inspector string has an unsupported length".into());
     }
     let mut bytes = vec![0; length];
-    if !stop.read(crate::VirtualAddress::new(data), &mut bytes) {
+    if !stop.read(microscope_core::VirtualAddress::new(data), &mut bytes) {
         return Err("Node's inspector string is unreadable".into());
     }
     String::from_utf8(bytes).map_err(|_| "Node's inspector string is not UTF-8".into())
@@ -233,7 +233,7 @@ fn string(stop: &dyn RuntimeStop, address: u64, maximum: usize) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
 
     struct Heap(Vec<u8>);
 
@@ -264,8 +264,8 @@ mod tests {
 
     fn layout() -> NodeInspector {
         NodeInspector {
-            registry: crate::ImageAddress::new(128),
-            signal_handler: crate::ImageAddress::new(1),
+            registry: microscope_core::ImageAddress::new(128),
+            signal_handler: microscope_core::ImageAddress::new(1),
             vector: false,
             io: 0,
             host_port: 0,
@@ -273,17 +273,17 @@ mod tests {
             port: 0,
             id: 0,
             close: None,
-            startup: Some(crate::image::v8::InspectorStartup {
-                before_wait: crate::ImageAddress::new(1),
-                after_wait: crate::ImageAddress::new(2),
-                check: crate::ImageAddress::new(3),
+            startup: Some(microscope_debuginfo::image::v8::InspectorStartup {
+                before_wait: microscope_core::ImageAddress::new(1),
+                after_wait: microscope_core::ImageAddress::new(2),
+                check: microscope_core::ImageAddress::new(3),
                 async_offset: 8,
             }),
-            targets: crate::image::v8::InspectorTargets {
-                entry: crate::ImageAddress::new(4),
+            targets: microscope_debuginfo::image::v8::InspectorTargets {
+                entry: microscope_core::ImageAddress::new(4),
                 source: 8,
-                hidden: [5, 6, 7].map(crate::ImageAddress::new),
-                upgrade: crate::ImageAddress::new(8),
+                hidden: [5, 6, 7].map(microscope_core::ImageAddress::new),
+                upgrade: microscope_core::ImageAddress::new(8),
             },
         }
     }

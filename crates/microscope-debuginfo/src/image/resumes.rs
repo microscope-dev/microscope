@@ -6,7 +6,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::variables::CodeRange;
 use super::{Builder, Image, NONE, Record, Span, TableKind};
-use crate::{AddressRange, CodeInstanceId, ImageAddress, ResumePoint, ResumePoints};
+use microscope_core::{AddressRange, CodeInstanceId, ImageAddress, ResumePoint, ResumePoints};
 
 pub type Decoded = (CodeInstanceId, Result<ResumePoints, Arc<str>>);
 

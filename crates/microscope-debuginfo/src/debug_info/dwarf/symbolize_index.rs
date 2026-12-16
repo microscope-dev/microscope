@@ -14,7 +14,7 @@ use super::{
     DwarfError, LoadLimits, Reader, Sections, check_object, is_runtime_binary, parse_object,
     parse_object_ref,
 };
-use crate::ImageAddress;
+use microscope_core::ImageAddress;
 
 pub(super) type SectionMap<'data> = std::collections::HashMap<SectionId, Cow<'data, [u8]>>;
 
@@ -58,7 +58,7 @@ pub(super) struct HeaderProbe {
     pub(super) separate: Option<super::super::separate::DebugFile>,
     pub(super) rejected: Option<(super::super::separate::DebugFile, String)>,
     pub(super) supplementary: super::Supplementary,
-    pub(super) exec_ranges: Vec<crate::AddressRange<ImageAddress>>,
+    pub(super) exec_ranges: Vec<microscope_core::AddressRange<ImageAddress>>,
     pub(super) has_debug_info: bool,
 }
 

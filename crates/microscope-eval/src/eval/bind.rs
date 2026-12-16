@@ -22,7 +22,7 @@ use super::types::{
     Category, Ty, builtin, c_type_key, category, is_character, representation, size_of, type_name,
 };
 
-use crate::{CBaseType, RecordMemberLayout, TypeKind, TypeReference};
+use microscope_core::{CBaseType, RecordMemberLayout, TypeKind, TypeReference};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -1401,7 +1401,7 @@ impl<'a, S: Scope> Binder<'a, S> {
             return Ok(None);
         };
 
-        let names = |variant: &crate::Variant| {
+        let names = |variant: &microscope_core::Variant| {
             variant
                 .name
                 .clone()

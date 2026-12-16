@@ -30,7 +30,7 @@ mod records;
 pub mod rust;
 
 #[must_use]
-pub fn has_exception_hook(image: &crate::ModuleImage, filter_id: &str) -> bool {
+pub fn has_exception_hook(image: &microscope_debuginfo::ModuleImage, filter_id: &str) -> bool {
     match filter_id {
         "rust-panic" => rust::has_panic_hook(image),
         _ => true,
@@ -49,14 +49,14 @@ mod tokio;
 
 use std::sync::Arc;
 
-use crate::inspection::InspectionBudget;
-use crate::unwind::RegisterFile;
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     AddressRange, CodeRole, CoroutineInfo, EntryProvenance, ExceptionFilter, ImageAddress,
-    IntegerValue, ModuleImage, RecordMemberLayout, RecordedPlace, SourceLanguage, StackFrame,
-    StackSegment, TaskState, ThreadId, ThreadLocal, TypeInfo, TypeKind, TypeReference,
-    VirtualAddress,
+    IntegerValue, RecordMemberLayout, RecordedPlace, SourceLanguage, StackFrame, StackSegment,
+    TaskState, ThreadId, TypeInfo, TypeKind, TypeReference, VirtualAddress,
 };
+use microscope_debuginfo::unwind::RegisterFile;
+use microscope_debuginfo::{ModuleImage, ThreadLocal};
 
 /// Result paired with non-fatal diagnostic gaps encountered while reading
 /// target state.
@@ -72,11 +72,11 @@ pub struct Partial<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DrivenFuture {
     pub object: VirtualAddress,
-    pub ty: crate::TypeReference,
+    pub ty: microscope_core::TypeReference,
 
     pub chain: Vec<futures::AsyncFrame>,
 
-    pub running: Vec<crate::TypeReference>,
+    pub running: Vec<microscope_core::TypeReference>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -181,11 +181,11 @@ pub trait RuntimeImage: std::fmt::Debug {
         None
     }
 
-    fn python(&self) -> Option<crate::image::python::PythonRuntime> {
+    fn python(&self) -> Option<microscope_debuginfo::image::python::PythonRuntime> {
         None
     }
 
-    fn v8(&self) -> Option<crate::image::v8::V8Runtime> {
+    fn v8(&self) -> Option<microscope_debuginfo::image::v8::V8Runtime> {
         None
     }
 }
@@ -278,7 +278,7 @@ pub trait RuntimeStop {
 
     fn instruction(&self, thread: ThreadId) -> Option<VirtualAddress>;
 
-    fn load_bias(&self) -> crate::LoadBias;
+    fn load_bias(&self) -> microscope_core::LoadBias;
 
     fn threads(&self) -> Vec<ThreadId>;
 
@@ -502,7 +502,7 @@ pub struct TaskStarter {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartedTask {
     pub task: RuntimeTask,
-    pub coroutine: Option<crate::TypeReference>,
+    pub coroutine: Option<microscope_core::TypeReference>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,7 +520,7 @@ pub struct RuntimeTask {
 
     pub creation: Option<CodeAddress>,
 
-    pub spawned: Option<crate::RecordedPlace>,
+    pub spawned: Option<microscope_core::RecordedPlace>,
 
     pub entry: Option<VirtualAddress>,
 
@@ -538,7 +538,7 @@ pub struct RuntimeTask {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskCallback {
     pub function: Arc<str>,
-    pub place: Option<crate::RecordedPlace>,
+    pub place: Option<microscope_core::RecordedPlace>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -744,7 +744,7 @@ pub enum AssignedValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeStep {
     pub number: u64,
-    pub kind: crate::StepKind,
+    pub kind: microscope_core::StepKind,
 
     pub thread: ThreadId,
 
@@ -756,7 +756,7 @@ pub struct RuntimeStep {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedArm {
     pub number: u64,
-    pub place: crate::ManagedPlace,
+    pub place: microscope_core::ManagedPlace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -881,13 +881,13 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
     fn resolve_breakpoint(
         &self,
         stop: &dyn RuntimeStop,
-        spec: &crate::BreakpointSpec,
-    ) -> Option<Result<Vec<crate::ManagedPlace>, Arc<str>>> {
+        spec: &microscope_core::BreakpointSpec,
+    ) -> Option<Result<Vec<microscope_core::ManagedPlace>, Arc<str>>> {
         let _ = (stop, spec);
         None
     }
 
-    fn breakpoint_problem(&self, spec: &crate::BreakpointSpec) -> Option<Arc<str>> {
+    fn breakpoint_problem(&self, spec: &microscope_core::BreakpointSpec) -> Option<Arc<str>> {
         let _ = spec;
         None
     }
@@ -1017,7 +1017,7 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
         }
     }
 
-    fn may_run_task_set(&self, ty: crate::TypeReference) -> bool {
+    fn may_run_task_set(&self, ty: microscope_core::TypeReference) -> bool {
         let _ = ty;
         false
     }
@@ -1084,7 +1084,7 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
         &self,
         stop: &dyn RuntimeStop,
         frame: &SampledCodeFrame,
-    ) -> Option<Vec<crate::RecordedFrame>> {
+    ) -> Option<Vec<microscope_core::RecordedFrame>> {
         let _ = (stop, frame);
         None
     }
@@ -1239,8 +1239,8 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
         Err(InterpretedFailure::interprets_nothing())
     }
 
-    fn interpreted_language(&self) -> crate::SourceLanguage {
-        crate::SourceLanguage::Python
+    fn interpreted_language(&self) -> microscope_core::SourceLanguage {
+        microscope_core::SourceLanguage::Python
     }
 
     fn object_types(&self) -> Option<ObjectTypes> {
@@ -1291,7 +1291,7 @@ pub trait RuntimeModel: Send + Sync + std::fmt::Debug {
         stop: &dyn RuntimeStop,
         class: InterpretedHandle,
         budget: &mut InspectionBudget,
-    ) -> Result<Vec<crate::TypeIdentity>, InterpretedFailure> {
+    ) -> Result<Vec<microscope_core::TypeIdentity>, InterpretedFailure> {
         let _ = (stop, class, budget);
         Err(InterpretedFailure::interprets_nothing())
     }
@@ -1457,7 +1457,7 @@ pub enum LiveFrames {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DescribedFrame {
-    pub functions: Vec<crate::RecordedFrame>,
+    pub functions: Vec<microscope_core::RecordedFrame>,
 
     pub role: CodeRole,
 
@@ -1526,7 +1526,7 @@ pub struct InterpretedFrame {
 
     pub outermost: bool,
 
-    pub role: crate::CodeRole,
+    pub role: microscope_core::CodeRole,
 }
 
 impl InterpretedStacks {
@@ -1587,7 +1587,7 @@ impl InterpretedStacks {
 pub struct InterpretedLocal {
     pub name: Arc<str>,
 
-    pub kind: crate::VariableKind,
+    pub kind: microscope_core::VariableKind,
 
     pub unnamed: Option<Arc<str>>,
     pub slot: InterpretedSlot,
@@ -1601,7 +1601,7 @@ pub enum InterpretedSlot {
 
     Unbound,
 
-    Limit(crate::InspectionExhaustion),
+    Limit(microscope_core::InspectionExhaustion),
 
     Unreadable(Arc<str>),
 }
@@ -1667,7 +1667,7 @@ pub struct InterpretedArray {
 
 impl InterpretedArray {
     #[must_use]
-    pub fn contiguous(&self) -> Option<(VirtualAddress, u64, crate::NumberKind)> {
+    pub fn contiguous(&self) -> Option<(VirtualAddress, u64, microscope_core::NumberKind)> {
         let (&[count], &[stride], ArrayElement::Number(kind)) =
             (&*self.shape, &*self.strides, self.element)
         else {
@@ -1682,13 +1682,13 @@ impl InterpretedArray {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrayElement {
     Bool,
-    Number(crate::NumberKind),
+    Number(microscope_core::NumberKind),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterpretedNumber {
     pub address: VirtualAddress,
-    pub value: crate::ScalarValue,
+    pub value: microscope_core::ScalarValue,
     pub element: ArrayElement,
     pub module: Option<Arc<str>>,
     pub type_name: Arc<str>,
@@ -1821,14 +1821,14 @@ pub struct InterpretedOperand {
     pub type_name: Arc<str>,
     pub kind: InterpretedKind,
 
-    pub text: Option<crate::TextSummary>,
+    pub text: Option<microscope_core::TextSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterpretedFailure {
     Refused(microscope_core::ExpressionErrorKind, Arc<str>),
 
-    Unavailable(crate::VariableUnavailableReason),
+    Unavailable(microscope_core::VariableUnavailableReason),
 }
 
 impl InterpretedFailure {
@@ -1871,11 +1871,11 @@ impl RuntimeImage for ModuleImage {
         Self::producers(self).collect()
     }
 
-    fn python(&self) -> Option<crate::image::python::PythonRuntime> {
+    fn python(&self) -> Option<microscope_debuginfo::image::python::PythonRuntime> {
         self.python_runtime()
     }
 
-    fn v8(&self) -> Option<crate::image::v8::V8Runtime> {
+    fn v8(&self) -> Option<microscope_debuginfo::image::v8::V8Runtime> {
         self.v8_runtime()
     }
 
@@ -1890,7 +1890,7 @@ impl RuntimeImage for ModuleImage {
     fn function_answering(&self, name: &str) -> Option<ImageSymbol> {
         let mut found = self
             .symbols_answering(name)
-            .filter(|symbol| symbol.kind() == crate::SymbolKind::Function);
+            .filter(|symbol| symbol.kind() == microscope_core::SymbolKind::Function);
         let symbol = found.next()?;
         found.next().is_none().then_some(ImageSymbol {
             address: symbol.address(),
@@ -1908,7 +1908,7 @@ impl RuntimeImage for ModuleImage {
         let symbol = self
             .symbolize(address)
             .filter(|symbol| symbol.offset == 0)?;
-        Some(crate::demangle::demangle(&symbol.name).map_or(symbol.name, Arc::from))
+        Some(microscope_core::demangle::demangle(&symbol.name).map_or(symbol.name, Arc::from))
     }
 
     fn symbol(&self, name: &str) -> Option<ImageSymbol> {
@@ -1927,7 +1927,8 @@ impl RuntimeImage for ModuleImage {
     fn functions_starting(&self, prefix: &str) -> Vec<ImageSymbol> {
         self.symbols()
             .filter(|symbol| {
-                symbol.kind() == crate::SymbolKind::Function && symbol.name().starts_with(prefix)
+                symbol.kind() == microscope_core::SymbolKind::Function
+                    && symbol.name().starts_with(prefix)
             })
             .filter_map(|symbol| {
                 let range = symbol.extent()?.range;
@@ -1942,7 +1943,12 @@ impl RuntimeImage for ModuleImage {
     fn function_entries(&self, name: &str) -> Vec<ImageAddress> {
         self.functions_called(name)
             .flat_map(|function| self.instances_for_function(function.id()))
-            .filter(|instance| matches!(instance.kind(), crate::CodeInstanceKind::OutOfLine))
+            .filter(|instance| {
+                matches!(
+                    instance.kind(),
+                    microscope_core::CodeInstanceKind::OutOfLine
+                )
+            })
             .filter_map(|instance| instance.ranges().map(|range| range.start).min())
             .collect()
     }
@@ -2052,7 +2058,12 @@ impl RuntimeImage for ModuleImage {
             .coroutine_functions(ty.id)
             .into_iter()
             .flat_map(|function| self.instances_for_function(function.id()))
-            .filter(|instance| matches!(instance.kind(), crate::CodeInstanceKind::OutOfLine))
+            .filter(|instance| {
+                matches!(
+                    instance.kind(),
+                    microscope_core::CodeInstanceKind::OutOfLine
+                )
+            })
             .filter_map(|instance| instance.ranges().map(|range| range.start).min());
         let first = starts.next()?;
 

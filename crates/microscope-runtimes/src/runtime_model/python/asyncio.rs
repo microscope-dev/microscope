@@ -10,9 +10,9 @@ use super::frames::Walk;
 use super::objects::{Problem, malformed};
 use super::threads::ThreadState;
 use super::values::{Object, Values, exact};
-use crate::image::python::{Constant, Field};
 use crate::runtime_model::{InterpretedFrame, RuntimeTask, TaskLabels, TaskState};
-use crate::{ThreadId, VirtualAddress};
+use microscope_core::{ThreadId, VirtualAddress};
+use microscope_debuginfo::image::python::{Constant, Field};
 
 const MAX_TASKS: usize = 1 << 16;
 

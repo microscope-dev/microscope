@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::{RuntimeStop, TargetThreadId};
-use crate::ThreadId;
+use microscope_core::ThreadId;
 
 type Problem = Arc<str>;
 

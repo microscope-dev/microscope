@@ -21,10 +21,11 @@ use super::{
     TaskEntries, TaskPage, TaskRef, TaskStarter, ThreadActivity,
 };
 
-use crate::unwind::{ARGUMENTS, RegisterFile};
-use crate::{
-    ImageAddress, StackSegment, TaskState, ThreadId, ThreadLocal, TypeReference, VirtualAddress,
+use microscope_core::{
+    ImageAddress, StackSegment, TaskState, ThreadId, TypeReference, VirtualAddress,
 };
+use microscope_debuginfo::ThreadLocal;
+use microscope_debuginfo::unwind::{ARGUMENTS, RegisterFile};
 
 pub(super) const TASK_NOUN: (&str, &str) = ("task", "tasks");
 
@@ -115,7 +116,7 @@ pub fn detect(
             reason: format!(
                 "tokio's context is described, but its thread-local storage is not named \
                  {} within {}",
-                crate::rust_names::THREAD_LOCAL_STORAGE.join(" or "),
+                microscope_core::rust_names::THREAD_LOCAL_STORAGE.join(" or "),
                 layout::CONTEXT_SCOPE,
             )
             .into(),
@@ -157,9 +158,9 @@ struct TokioRuntime {
 
     futures: Mutex<BTreeMap<ImageAddress, Result<future::FutureLayout, Arc<str>>>>,
 
-    bodies: Mutex<BTreeMap<crate::TypeReference, Option<ImageAddress>>>,
+    bodies: Mutex<BTreeMap<microscope_core::TypeReference, Option<ImageAddress>>>,
 
-    holds_sets: Mutex<BTreeMap<(crate::TypeReference, bool), bool>>,
+    holds_sets: Mutex<BTreeMap<(microscope_core::TypeReference, bool), bool>>,
 
     starters: Vec<(ImageAddress, bool)>,
 }
@@ -251,7 +252,7 @@ impl TokioRuntime {
         let starters = STARTERS
             .iter()
             .flat_map(|&(name, symbol, schedules)| {
-                crate::rust_names::with_each_arc(name)
+                microscope_core::rust_names::with_each_arc(name)
                     .iter()
                     .flat_map(|name| image.function_entries(name))
                     .collect::<Vec<_>>()
@@ -787,7 +788,7 @@ impl RuntimeModel for TokioRuntime {
         self.held_sets(stop, driven)
     }
 
-    fn may_run_task_set(&self, ty: crate::TypeReference) -> bool {
+    fn may_run_task_set(&self, ty: microscope_core::TypeReference) -> bool {
         self.has_task_sets() && self.may_hold(ty, false)
     }
 
@@ -830,7 +831,7 @@ impl RuntimeModel for TokioRuntime {
                      alloc::alloc::Global>"
                 );
                 Some(
-                    crate::rust_names::drop_glue_of(&boxed)
+                    microscope_core::rust_names::drop_glue_of(&boxed)
                         .iter()
                         .flat_map(|glue| self.image.function_entries(glue))
                         .collect::<Vec<_>>(),
@@ -900,24 +901,24 @@ impl RuntimeModel for TokioRuntime {
         })
     }
 
-    fn driver_role(&self) -> Option<crate::CodeRole> {
-        Some(crate::CodeRole::RuntimeInternal)
+    fn driver_role(&self) -> Option<microscope_core::CodeRole> {
+        Some(microscope_core::CodeRole::RuntimeInternal)
     }
 
     fn driven(
         &self,
-        frame: &crate::StackFrame,
-        _inner: Option<&crate::StackFrame>,
+        frame: &microscope_core::StackFrame,
+        _inner: Option<&microscope_core::StackFrame>,
     ) -> Option<Driven> {
         future::driven_future(frame).map(|variable| Driven::Future { variable })
     }
 
-    fn polling(&self, frame: &crate::StackFrame) -> Option<&'static str> {
+    fn polling(&self, frame: &microscope_core::StackFrame) -> Option<&'static str> {
         future::polled_future(frame)
     }
 }
 
-fn local_type(info: &crate::TypeInfo) -> Option<&str> {
+fn local_type(info: &microscope_core::TypeInfo) -> Option<&str> {
     let identity = info.identity.as_ref()?;
     identity
         .path
@@ -927,7 +928,7 @@ fn local_type(info: &crate::TypeInfo) -> Option<&str> {
         .then_some(&*identity.base)
 }
 
-fn holds_pointee(info: &crate::TypeInfo) -> bool {
+fn holds_pointee(info: &microscope_core::TypeInfo) -> bool {
     info.identity.as_ref().is_some_and(|identity| {
         let path = identity.path.iter().map(AsRef::as_ref);
         match &*identity.base {
@@ -942,12 +943,12 @@ fn holds_pointee(info: &crate::TypeInfo) -> bool {
 /// `LocalSet`, `RunUntil`, or `dyn Future` (which might erase one).
 ///
 /// Used by `sets` to prune irrelevant fields before reading target memory.
-fn may_hold_set(image: &dyn RuntimeImage, ty: crate::TypeReference, boxed: bool) -> bool {
-    use crate::TypeKind;
+fn may_hold_set(image: &dyn RuntimeImage, ty: microscope_core::TypeReference, boxed: bool) -> bool {
+    use microscope_core::TypeKind;
     fn members(
-        fields: &[crate::RecordMember],
+        fields: &[microscope_core::RecordMember],
         boxed: bool,
-    ) -> impl Iterator<Item = (crate::TypeReference, bool)> + '_ {
+    ) -> impl Iterator<Item = (microscope_core::TypeReference, bool)> + '_ {
         fields.iter().map(move |member| (member.type_ref, boxed))
     }
 

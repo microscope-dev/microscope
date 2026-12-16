@@ -1,7 +1,7 @@
 use super::objects::{Object, Problem, Reader};
 use super::own::{MAX_ENTRIES, is_hole};
 use super::typed::SHOWN;
-use crate::image::v8::{Constant, Field};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 #[allow(
     clippy::type_complexity,

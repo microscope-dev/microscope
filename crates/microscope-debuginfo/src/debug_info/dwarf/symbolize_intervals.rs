@@ -10,9 +10,10 @@ use super::symbolize::{
     resolve_qualified, unique_inline_chain,
 };
 use super::{FunctionMetadata, LineTables};
+use crate::ModuleImage;
 use crate::cache::symbols::CachedInterval;
 use crate::profiler::OwnedLine;
-use crate::{CodeInstanceId, CodeInstanceKind, CodeRole, ImageAddress, ModuleImage, SymbolInfo};
+use microscope_core::{CodeInstanceId, CodeInstanceKind, CodeRole, ImageAddress, SymbolInfo};
 
 const MAX_EXPANDED_INTERVALS: usize = 16_384;
 
@@ -148,7 +149,7 @@ pub(super) fn build_cache_intervals<'a, 'data, R: object::ReadRef<'data>>(
     line_tables: &LineTables,
     physical_ci: &[Option<CodeInstanceId>],
     lines_by_pc: &BTreeMap<ImageAddress, Vec<OwnedLine>>,
-    file_path: &impl Fn(crate::SourceFileId) -> Option<String>,
+    file_path: &impl Fn(microscope_core::SourceFileId) -> Option<String>,
     get_owned_unwind: &impl Fn() -> Option<&'a crate::image::unwind::Unwind>,
 ) -> Vec<CachedInterval> {
     let mut fresh_intervals = Vec::new();
@@ -259,7 +260,7 @@ pub(super) fn build_cache_intervals<'a, 'data, R: object::ReadRef<'data>>(
                         iv_elf_at.get(i).copied().flatten().map(|sym| {
                             (
                                 sym.name.as_ref(),
-                                crate::demangle::demangle(&sym.name),
+                                microscope_core::demangle::demangle(&sym.name),
                                 sym.role,
                             )
                         })

@@ -7,9 +7,9 @@ use super::layout::{Missing, constant, member, offset, symbol};
 use super::types::TypeTables;
 use super::{read_unsigned, word};
 use crate::runtime_model::{RuntimeException, RuntimeHook, RuntimeImage, RuntimeStop};
-use crate::unwind::x86_64::{RAX, RBX};
-use crate::unwind::{DwarfRegister, RegisterFile};
-use crate::{ExceptionFilter, ImageAddress, LanguageExceptionKind, VirtualAddress};
+use microscope_core::{ExceptionFilter, ImageAddress, LanguageExceptionKind, VirtualAddress};
+use microscope_debuginfo::unwind::x86_64::{RAX, RBX};
+use microscope_debuginfo::unwind::{DwarfRegister, RegisterFile};
 
 pub const EXCEPTION_FILTERS: [ExceptionFilter; 3] = [UNHANDLED, FATAL, PANIC];
 
@@ -602,7 +602,7 @@ mod tests {
     use super::{Layout, Reader, Scalar, go_complex, go_float};
     use crate::runtime_model::RuntimeStop;
     use crate::test_strategies::hostile_address;
-    use crate::{ThreadId, VirtualAddress};
+    use microscope_core::{ThreadId, VirtualAddress};
 
     const DATA: u64 = 0x1000;
     const PANICS: u64 = 0x1_0000;
@@ -613,10 +613,10 @@ mod tests {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../..")
                 .join("build/test-programs/steps-go-o2");
-            let image = crate::debug_info::load_module(
+            let image = microscope_debuginfo::debug_info::load_module(
                 &path,
-                crate::ModuleImageId::new(0),
-                &crate::debug_info::DebugFileSearch::default(),
+                microscope_core::ModuleImageId::new(0),
+                &microscope_debuginfo::debug_info::DebugFileSearch::default(),
             )
             .expect("run `just build-test-programs`")
             .image;
@@ -663,8 +663,8 @@ mod tests {
             None
         }
 
-        fn load_bias(&self) -> crate::LoadBias {
-            crate::LoadBias::default()
+        fn load_bias(&self) -> microscope_core::LoadBias {
+            microscope_core::LoadBias::default()
         }
 
         fn threads(&self) -> Vec<ThreadId> {

@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{
+use microscope_core::{
     CoroutineInfo, CoroutineKind, CoroutineState, CoroutineStateKind, IntegerValue,
     RecordMemberLayout, StateMember, TypeId, TypeInfo, TypeKind, TypeNode, VariantDiscriminant,
     VariantSelection, VariantSelector,
@@ -48,7 +48,7 @@ pub fn in_table(
     table: &crate::image::types::TypeTable,
 ) -> BTreeMap<TypeId, Result<CoroutineInfo, Arc<str>>> {
     let by_id = |id: TypeId| {
-        table.info(crate::TypeReference {
+        table.info(microscope_core::TypeReference {
             image: table.image(),
             id,
         })
@@ -215,7 +215,7 @@ pub fn pinned_coroutine(types: &[TypeNode], ty: TypeId) -> Option<TypeId> {
 }
 
 fn read_state<'a>(
-    variant: &crate::Variant,
+    variant: &microscope_core::Variant,
     types: &impl Fn(TypeId) -> Option<&'a TypeInfo>,
 ) -> Result<CoroutineState, Arc<str>> {
     let value = match &variant.selection {

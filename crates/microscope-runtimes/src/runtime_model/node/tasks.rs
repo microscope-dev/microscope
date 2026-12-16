@@ -9,9 +9,12 @@ use std::sync::Arc;
 
 use super::objects::{Object, Problem, Reader, address_at};
 use super::scripts::Table;
-use crate::image::v8::{Constant, Field, NodeTasks, ScopeInfoSlice, scope_info_slice};
 use crate::runtime_model::{RuntimeImage, RuntimeTask, TaskCallback};
-use crate::{TaskState, ThreadId, ThreadLocal};
+use microscope_core::{TaskState, ThreadId};
+use microscope_debuginfo::ThreadLocal;
+use microscope_debuginfo::image::v8::{
+    Constant, Field, NodeTasks, ScopeInfoSlice, scope_info_slice,
+};
 
 const POOL_JOB: u64 = 1 << 62;
 
@@ -490,7 +493,7 @@ fn class(walk: &Walk<'_>, vtable: u64) -> Option<String> {
         .reader
         .stop
         .load_bias()
-        .unload(crate::VirtualAddress::new(vtable))?;
+        .unload(microscope_core::VirtualAddress::new(vtable))?;
     let (class, start) = walk.image.vtable_class(pointer)?;
     (start.get().checked_add(16) == Some(pointer.get())).then_some(class)
 }
@@ -858,7 +861,7 @@ fn describe(
     ) {
         (Some((script, path)), Some(offset)) => {
             let (line, column) = table.line_column(reader, script, offset)?;
-            Some(crate::RecordedPlace { path, line, column })
+            Some(microscope_core::RecordedPlace { path, line, column })
         }
         _ => None,
     };
@@ -921,9 +924,10 @@ mod tests {
     use super::super::objects::tests::{Heap, layout, reader};
     use super::super::scripts::Table;
     use super::{Environment, Owner, Walk};
-    use crate::image::v8::{NODEDBG, NodeTasks};
     use crate::runtime_model::{ImageSymbol, Member, RuntimeImage};
-    use crate::{ImageAddress, IntegerValue, ThreadId, ThreadLocal};
+    use microscope_core::{ImageAddress, IntegerValue, ThreadId};
+    use microscope_debuginfo::ThreadLocal;
+    use microscope_debuginfo::image::v8::{NODEDBG, NodeTasks};
 
     #[derive(Debug)]
     struct Image;

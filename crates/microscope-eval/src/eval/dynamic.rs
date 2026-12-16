@@ -11,7 +11,7 @@ use super::error::ErrorKind;
 use super::number::{Exact, Float, FloatFormat, NumberError};
 use super::syntax::ast::{BinaryOp, UnaryOp};
 use super::target::{Key, Loaded, LoadedValue, Refusal, Rules, Stop};
-use crate::{TextCompletion, TextSummary, VariableState};
+use microscope_core::{TextCompletion, TextSummary, VariableState};
 
 mod javascript;
 mod python;
@@ -35,7 +35,7 @@ fn incomplete(completion: TextCompletion) -> Stop {
 
 fn own(value: &Loaded) -> Result<Rules, Stop> {
     value.language.ok_or_else(|| {
-        Stop::Failed(crate::Error::internal(
+        Stop::Failed(microscope_core::Error::internal(
             "an operation on a dynamic value has one of the program's",
         ))
     })
@@ -55,7 +55,7 @@ fn rules(left: &Loaded, right: &Loaded) -> Result<Rules, Stop> {
             ),
         )),
         (Some(rules), _) | (None, Some(rules)) => Ok(rules),
-        (None, None) => Err(Stop::Failed(crate::Error::internal(
+        (None, None) => Err(Stop::Failed(microscope_core::Error::internal(
             "an operation on dynamic values has one of the program's",
         ))),
     }

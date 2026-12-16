@@ -26,11 +26,11 @@ pub mod types;
 )]
 pub enum Evaluation {
     Value {
-        value: crate::InspectedValue,
+        value: microscope_core::InspectedValue,
         cause: Option<syntax::Span>,
     },
 
-    Range(crate::ValueChildPage),
+    Range(microscope_core::ValueChildPage),
 }
 
 #[cfg(test)]

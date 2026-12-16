@@ -16,7 +16,7 @@ use object::{Object as _, ObjectSection as _};
 
 use super::super::x86_64::frames::{self, CodeFrame};
 use crate::image::unwind::{FdeLookup, UnwindView};
-use crate::{AddressRange, ImageAddress};
+use microscope_core::{AddressRange, ImageAddress};
 
 /// Undescribed `.text` threshold above which profiling defers static frame
 /// proving to on-demand per-PC analysis.
@@ -101,7 +101,7 @@ impl LazyProved {
         }
         let mut symbol_starts: Vec<u64> = crate::image::symbols::SymbolView::new(tables)
             .all()
-            .filter(|sym| sym.kind() == crate::SymbolKind::Function)
+            .filter(|sym| sym.kind() == microscope_core::SymbolKind::Function)
             .map(|sym| sym.address().get())
             .collect();
         symbol_starts.sort_unstable();
@@ -359,7 +359,7 @@ mod tests {
         let full = crate::debug_info::load_module_bytes(
             &path,
             &bytes,
-            crate::ModuleImageId::new(0),
+            microscope_core::ModuleImageId::new(0),
             &DebugFileSearch::default(),
         )
         .expect("load image");

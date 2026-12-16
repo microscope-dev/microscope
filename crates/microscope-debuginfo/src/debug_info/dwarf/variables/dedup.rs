@@ -11,8 +11,8 @@ use foldhash::HashSet;
 use rayon::prelude::*;
 
 use super::types::{BuiltTypes, TypeEntry, TypeResolution};
-use crate::type_identity::ANONYMOUS_NAMESPACE;
-use crate::{
+use microscope_core::type_identity::ANONYMOUS_NAMESPACE;
+use microscope_core::{
     BaseClass, RecordMember, TypeArgument, TypeId, TypeInfo, TypeKind, TypeReference,
     VariantDiscriminant,
 };
@@ -91,7 +91,7 @@ impl BuiltTypes {
             })
             .collect::<Vec<_>>();
         let merged = ids.len() - retained as usize;
-        crate::count!("types_merged", merged);
+        microscope_infra::count!("types_merged", merged);
         if merged == 0 {
             return None;
         }
@@ -101,7 +101,7 @@ impl BuiltTypes {
             retained: retained as usize,
         };
 
-        let _phase = crate::span!("types.deduplicate.apply");
+        let _phase = microscope_infra::span!("types.deduplicate.apply");
         self.apply(&remap, &kept);
         Some(remap)
     }
@@ -113,7 +113,7 @@ impl BuiltTypes {
         &mut self,
         hasher: &H,
     ) -> Option<Vec<u32>> {
-        let signatures_phase = crate::span!("types.deduplicate.signatures");
+        let signatures_phase = microscope_infra::span!("types.deduplicate.signatures");
         let (mergeable, offsets, edges) = self.zero_references();
         let fields = self
             .entries
@@ -134,7 +134,7 @@ impl BuiltTypes {
             .collect::<Vec<_>>();
 
         drop(signatures_phase);
-        let refine_phase = crate::span!("types.deduplicate.refine");
+        let refine_phase = microscope_infra::span!("types.deduplicate.refine");
 
         let classes = refine(
             &Signatures {
@@ -146,7 +146,7 @@ impl BuiltTypes {
         );
         drop(refine_phase);
 
-        let _phase = crate::span!("types.deduplicate.signatures");
+        let _phase = microscope_infra::span!("types.deduplicate.signatures");
         self.restore_references(&mergeable, &offsets, &edges);
         classes
     }
@@ -364,7 +364,7 @@ fn refine<H: std::hash::BuildHasher + Clone + Sync>(
             .flatten()
             .collect::<Vec<_>>();
         if splits.is_empty() {
-            crate::count!("types_dedup_rounds", round);
+            microscope_infra::count!("types_dedup_rounds", round);
             return Some(numbered_by_first_appearance(&classes));
         }
 
@@ -400,7 +400,7 @@ fn refine<H: std::hash::BuildHasher + Clone + Sync>(
         }
     }
 
-    crate::count!("types_dedup_abandoned", 1);
+    microscope_infra::count!("types_dedup_abandoned", 1);
     None
 }
 

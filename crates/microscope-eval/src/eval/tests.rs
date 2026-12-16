@@ -6,7 +6,7 @@ use super::fake::world;
 use super::interp::{Assigned, Failure, Outcome, run};
 use super::number::{Exact, Float};
 use super::syntax::Expression;
-use crate::{FloatValue, IntegerValue, ScalarValue, VariableState, VariableValue};
+use microscope_core::{FloatValue, IntegerValue, ScalarValue, VariableState, VariableValue};
 
 const REFERENCE: &str = include_str!("../../../../docs/expressions.md");
 

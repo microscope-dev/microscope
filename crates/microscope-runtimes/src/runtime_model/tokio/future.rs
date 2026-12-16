@@ -7,7 +7,7 @@ use super::{TokioRuntime, records};
 use crate::runtime_model::futures::{self, AsyncFrameKind};
 use crate::runtime_model::records::Sum;
 use crate::runtime_model::{RuntimeImage, RuntimeStop};
-use crate::{ImageAddress, TypeReference, VirtualAddress};
+use microscope_core::{ImageAddress, TypeReference, VirtualAddress};
 
 #[derive(Debug, Clone)]
 pub(super) struct FutureLayout {
@@ -69,7 +69,7 @@ const POLLER: (&str, &str) = (
     "future",
 );
 
-pub(super) fn driven_future(frame: &crate::StackFrame) -> Option<&'static str> {
+pub(super) fn driven_future(frame: &microscope_core::StackFrame) -> Option<&'static str> {
     let path = frame_path(frame)?;
     DRIVERS
         .iter()
@@ -77,15 +77,15 @@ pub(super) fn driven_future(frame: &crate::StackFrame) -> Option<&'static str> {
         .map(|(_, variable)| *variable)
 }
 
-pub(super) fn polled_future(frame: &crate::StackFrame) -> Option<&'static str> {
+pub(super) fn polled_future(frame: &microscope_core::StackFrame) -> Option<&'static str> {
     let (poller, variable) = POLLER;
     (frame_path(frame)? == poller).then_some(variable)
 }
 
-pub(super) fn frame_path(frame: &crate::StackFrame) -> Option<String> {
+pub(super) fn frame_path(frame: &microscope_core::StackFrame) -> Option<String> {
     let function = frame.function.as_ref()?;
-    let demangled = crate::demangle::demangle(function.linkage_name.as_deref()?)?;
-    let path = crate::demangle::rust_path(&demangled)?;
+    let demangled = microscope_core::demangle::demangle(function.linkage_name.as_deref()?)?;
+    let path = microscope_core::demangle::rust_path(&demangled)?;
     let Some(within) = path.strip_suffix("::{{closure}}") else {
         return Some(path);
     };

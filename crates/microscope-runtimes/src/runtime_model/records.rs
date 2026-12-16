@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use super::{RuntimeImage, RuntimeStop};
-use crate::{
+use microscope_core::{
     IntegerValue, RecordMember, RecordMemberLayout, TypeInfo, TypeKind, TypeReference,
     VariantDiscriminant, VariantSelection, VariantSelector, VirtualAddress,
 };

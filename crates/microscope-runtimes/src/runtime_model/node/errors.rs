@@ -6,7 +6,7 @@ use super::own::{self, Held};
 use super::properties;
 use super::values;
 use super::values::Builder;
-use crate::image::v8::{Constant, Field};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 const HIDDEN: [&str; 4] = ["cause", "errors", "error", "suppressed"];
 

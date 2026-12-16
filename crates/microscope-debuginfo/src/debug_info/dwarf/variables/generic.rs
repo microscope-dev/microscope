@@ -3,9 +3,9 @@
 //! Reads the caller-supplied `.dict` pointer and maps its type-descriptor slot
 //! back to a DWARF `TypeId` via `runtime.firstmoduledata`'s types table.
 
-use crate::inspection::InspectionBudget;
 use crate::model::ValueStorage;
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     CodeInstanceId, ImageAddress, RecordMemberLayout, ShapeUnresolvedReason, TypeId,
     VariableUnavailableReason, VirtualAddress,
 };
@@ -46,13 +46,13 @@ impl DwarfVariableInfo {
         address: Option<ImageAddress>,
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
-    ) -> crate::Result<Generic> {
+    ) -> microscope_core::Result<Generic> {
         let Some(index) = self.type_facts().dictionary_index(type_id) else {
             return Ok(Generic::Plain);
         };
 
         let shape = match self.type_info(type_id).map(|info| &info.kind) {
-            Ok(crate::TypeKind::Named {
+            Ok(microscope_core::TypeKind::Named {
                 target: Some(target),
                 ..
             }) => target.id,
@@ -62,7 +62,9 @@ impl DwarfVariableInfo {
         match self.type_argument(index, shape, instance, address, runtime, budget) {
             Ok(argument) => Ok(Generic::Resolved(argument)),
             Err(Failure::Unresolved(reason)) => Ok(Generic::Unresolved(shape, reason)),
-            Err(Failure::Fatal(description)) => Err(crate::Error::VariableRuntime(description)),
+            Err(Failure::Fatal(description)) => {
+                Err(microscope_core::Error::VariableRuntime(description))
+            }
         }
     }
 
@@ -158,9 +160,10 @@ impl DwarfVariableInfo {
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
     ) -> Result<(u64, u64), Failure> {
-        let missing = ShapeUnresolvedReason::ModuleDataUnavailable(
-            VariableUnavailableReason::OptimizedOut(crate::OptimizedOutReason::NoLocation),
-        );
+        let missing =
+            ShapeUnresolvedReason::ModuleDataUnavailable(VariableUnavailableReason::OptimizedOut(
+                microscope_core::OptimizedOutReason::NoLocation,
+            ));
         let module_data = self
             .catalog()
             .globals()
@@ -226,7 +229,7 @@ impl DwarfVariableInfo {
         let address = decode_address(&raw, 8, self.target)?;
         if address.get() == 0 {
             return Err(VariableUnavailableReason::ValueAccess(
-                crate::ValueAccessUnavailableReason::NullPointer,
+                microscope_core::ValueAccessUnavailableReason::NullPointer,
             )
             .into());
         }

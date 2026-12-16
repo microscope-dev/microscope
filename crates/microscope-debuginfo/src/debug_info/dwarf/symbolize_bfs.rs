@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rayon::prelude::*;
 
 use super::{DieWalk, DwarfError, Reader, first_error, unit_failure};
-use crate::ImageAddress;
+use microscope_core::ImageAddress;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum OutwardTarget {

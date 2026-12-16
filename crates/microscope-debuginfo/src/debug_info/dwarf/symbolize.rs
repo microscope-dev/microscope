@@ -31,10 +31,11 @@ use super::{
     load_lines_filtered, load_unwind_info, parse_object, parse_object_ref, split,
     target_description, unit_end, unit_failure,
 };
+use crate::ModuleImage;
 use crate::profiler::OwnedLine;
-use crate::{
-    CodeInstanceId, CodeInstanceKind, CodeRole, Error, FunctionInfo, ImageAddress, ModuleImage,
-    ModuleImageId, SourceLocation, SymbolInfo, SymbolKind,
+use microscope_core::{
+    CodeInstanceId, CodeInstanceKind, CodeRole, Error, FunctionInfo, ImageAddress, ModuleImageId,
+    SourceLocation, SymbolInfo, SymbolKind,
 };
 
 #[cfg(test)]
@@ -127,7 +128,7 @@ fn try_cached_symbolize(
         }
     };
     let incomplete = match info.image.debug_information() {
-        crate::DebugInformation::Incomplete { reason }
+        microscope_core::DebugInformation::Incomplete { reason }
             if info.image.locals_left_out().as_deref() != Some(&*reason) =>
         {
             Some(reason)
@@ -153,8 +154,8 @@ pub fn symbolize_bytes(
     addresses: &[ImageAddress],
     existing: Option<&ModuleImage>,
     search: &super::super::DebugFileSearch,
-) -> crate::Result<SymbolizedModule> {
-    crate::pool::install(|| {
+) -> microscope_core::Result<SymbolizedModule> {
+    microscope_infra::pool::install(|| {
         symbolize_source_with_cache(
             path,
             ElfSource::Bytes(data),
@@ -181,8 +182,8 @@ pub fn symbolize_file(
     addresses: &[ImageAddress],
     existing: Option<&ModuleImage>,
     search: &super::super::DebugFileSearch,
-) -> crate::Result<SymbolizedModule> {
-    crate::pool::install(|| {
+) -> microscope_core::Result<SymbolizedModule> {
+    microscope_infra::pool::install(|| {
         symbolize_source_with_cache(
             path,
             ElfSource::File(file, len),
@@ -204,7 +205,7 @@ fn symbolize_bytes_with_cache(
     existing: Option<&ModuleImage>,
     search: &super::super::DebugFileSearch,
     cache: Option<&crate::cache::ImageCache>,
-) -> crate::Result<SymbolizedModule> {
+) -> microscope_core::Result<SymbolizedModule> {
     symbolize_source_with_cache(
         path,
         ElfSource::Bytes(data),
@@ -228,7 +229,7 @@ fn symbolize_source_with_cache(
     existing: Option<&ModuleImage>,
     search: &super::super::DebugFileSearch,
     cache: Option<&crate::cache::ImageCache>,
-) -> crate::Result<SymbolizedModule> {
+) -> microscope_core::Result<SymbolizedModule> {
     let mut pcs: Vec<ImageAddress> = addresses.to_vec();
     pcs.sort_unstable();
     pcs.dedup();
@@ -256,7 +257,7 @@ fn symbolize_source_with_cache(
         let data = source.read_all().map_err(Error::debug_info)?;
         let info = super::load_bytes(path, &data, ModuleImageId::new(0), search)?;
         let incomplete = match info.image.debug_information() {
-            crate::DebugInformation::Incomplete { reason }
+            microscope_core::DebugInformation::Incomplete { reason }
                 if info.image.locals_left_out().as_deref() != Some(&*reason) =>
             {
                 Some(reason)
@@ -587,7 +588,7 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
     );
 
     let file_paths = files.paths();
-    let file_path = |id: crate::SourceFileId| -> Option<String> {
+    let file_path = |id: microscope_core::SourceFileId| -> Option<String> {
         file_paths
             .get(id.index())
             .map(|p| p.to_string_lossy().into_owned())
@@ -615,7 +616,7 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
                 owned_sym_at.get(idx).copied().flatten().map(|sym| {
                     (
                         sym.name.as_ref(),
-                        crate::demangle::demangle(&sym.name),
+                        microscope_core::demangle::demangle(&sym.name),
                         sym.role,
                     )
                 })
@@ -884,7 +885,7 @@ fn load_dwarf_with_fallback(
     path: &Path,
     source: ElfSource<'_>,
     own_has_debug_info: bool,
-    exec_ranges: &[crate::AddressRange<ImageAddress>],
+    exec_ranges: &[microscope_core::AddressRange<ImageAddress>],
     separate: Option<&super::super::separate::DebugFile>,
     rejected: Option<&(super::super::separate::DebugFile, String)>,
     supplementary: &super::Supplementary,
@@ -967,7 +968,7 @@ fn load_dwarf_with_fallback(
 fn load_matched_dwarf(
     program: &Path,
     dwarf_source: ElfSource<'_>,
-    exec_ranges: &[crate::AddressRange<ImageAddress>],
+    exec_ranges: &[microscope_core::AddressRange<ImageAddress>],
     supplementary: &super::Supplementary,
     endian: RunTimeEndian,
     limits: LoadLimits,
@@ -1255,7 +1256,7 @@ fn load_matched_dwarf(
     let mut function_metadata = function_metadata?;
     super::super::roles::link_loop_bodies(&mut function_metadata.functions);
     let unit_lines = first_error(unit_lines)?;
-    let merged: Vec<(LineTables, Vec<crate::SourceFileId>)> = unit_lines
+    let merged: Vec<(LineTables, Vec<microscope_core::SourceFileId>)> = unit_lines
         .into_iter()
         .map(|(unit_files, tables)| {
             let ids = unit_files
@@ -1394,7 +1395,7 @@ pub(super) fn resolve_elf_symbols_for_pcs<'a>(
 
 pub(super) fn resolve_physical_name(function: &FunctionInfo, elf_name: Option<&str>) -> Arc<str> {
     if function.linkage_name.is_none()
-        && let Some(named) = elf_name.and_then(crate::demangle::qualified_name)
+        && let Some(named) = elf_name.and_then(microscope_core::demangle::qualified_name)
         && named
             .strip_suffix(&*function.name)
             .is_some_and(|scopes| scopes.ends_with("::"))
@@ -1408,7 +1409,7 @@ pub(super) fn resolve_qualified(function: &FunctionInfo) -> Arc<str> {
     function
         .linkage_name
         .as_deref()
-        .and_then(crate::demangle::qualified_name)
+        .and_then(microscope_core::demangle::qualified_name)
         .map_or_else(|| function.name.clone(), Arc::from)
 }
 
@@ -1417,7 +1418,7 @@ pub(super) fn make_owned_line(
     role: CodeRole,
     declaration: Option<&SourceLocation>,
     source: Option<&LazyLine>,
-    file_path: &impl Fn(crate::SourceFileId) -> Option<String>,
+    file_path: &impl Fn(microscope_core::SourceFileId) -> Option<String>,
 ) -> OwnedLine {
     let declared = declaration.and_then(|decl| {
         Some((
@@ -1453,9 +1454,9 @@ mod tests {
     }
 
     fn search(dirs: &[&str]) -> DebugFileSearch {
-        DebugFileSearch::new(&crate::DebugFileOptions {
+        DebugFileSearch::new(&microscope_core::DebugFileOptions {
             directories: dirs.iter().map(|dir| fixture(dir)).collect(),
-            ..crate::DebugFileOptions::default()
+            ..microscope_core::DebugFileOptions::default()
         })
     }
 

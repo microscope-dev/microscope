@@ -5,9 +5,9 @@
 
 use super::objects::{Problem, Reader};
 use super::tasks::{pool_job, pool_thread};
-use crate::image::v8::UvPool;
 use crate::runtime_model::RuntimeTask;
-use crate::{TaskState, ThreadId};
+use microscope_core::{TaskState, ThreadId};
+use microscope_debuginfo::image::v8::UvPool;
 
 const MOST_THREADS: u32 = 1024;
 
@@ -30,7 +30,7 @@ pub(super) fn read(reader: &Reader<'_>, pool: &UvPool) -> Result<Pool, Problem> 
     let bias = stop.load_bias();
     let load = |address| {
         bias.load(address)
-            .map(crate::VirtualAddress::get)
+            .map(microscope_core::VirtualAddress::get)
             .ok_or_else(|| Problem::from("libuv's pool is outside the address space"))
     };
     let count = u32_at(reader, load(pool.nthreads)?)?;
@@ -117,9 +117,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::super::objects::Reader;
-    use crate::image::v8::{UvPool, V8Version};
     use crate::runtime_model::RuntimeStop;
-    use crate::{ImageAddress, LoadBias, ThreadId, VirtualAddress};
+    use microscope_core::{ImageAddress, LoadBias, ThreadId, VirtualAddress};
+    use microscope_debuginfo::image::v8::{UvPool, V8Version};
 
     #[derive(Default)]
     struct Memory(HashMap<u64, u8>);
@@ -175,7 +175,8 @@ mod tests {
         memory.bytes(0x2000, &2_u32.to_le_bytes());
         memory.bytes(0x3000, &0_u32.to_le_bytes());
         memory.bytes(u64::MAX - 7, &[0; 8]);
-        let layout = crate::debug_info::v8::generated_layout(14, 6).expect("a layout");
+        let layout =
+            microscope_debuginfo::debug_info::v8::generated_layout(14, 6).expect("a layout");
         let reader = Reader {
             stop: &memory,
             layout: &layout,

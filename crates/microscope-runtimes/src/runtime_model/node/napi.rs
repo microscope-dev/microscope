@@ -1,5 +1,5 @@
 use super::objects::{Problem, Reader};
-use crate::image::v8::{Constant, Field, V8Version};
+use microscope_debuginfo::image::v8::{Constant, Field, V8Version};
 
 pub(super) const INVOKE: &str = "_ZN6v8impl12_GLOBAL__N_123FunctionCallbackWrapper6InvokeERKN2v820FunctionCallbackInfoINS2_5ValueEEE";
 
@@ -52,9 +52,9 @@ mod tests {
     use std::collections::HashMap;
 
     use super::super::objects::Reader;
-    use crate::image::v8::{V8Layout, V8Version};
     use crate::runtime_model::RuntimeStop;
-    use crate::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_debuginfo::image::v8::{V8Layout, V8Version};
 
     #[derive(Default)]
     struct Memory(HashMap<u64, u8>);
@@ -110,7 +110,8 @@ mod tests {
 
     #[test]
     fn an_info_near_the_top_of_the_address_space_is_unreadable() {
-        let layout = crate::debug_info::v8::generated_layout(14, 6).expect("a layout");
+        let layout =
+            microscope_debuginfo::debug_info::v8::generated_layout(14, 6).expect("a layout");
         let memory = Memory::default();
         let top = reader(&memory, &layout, 14);
         assert!(super::callback(&top, top.version, u64::MAX - 8).is_err());

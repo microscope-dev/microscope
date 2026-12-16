@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::type_identity::{NameSyntax, functions};
-use crate::{Error, Result};
+use microscope_core::type_identity::{NameSyntax, functions};
+use microscope_core::{Error, Result};
 
 use crate::image::packages::PackageView;
 
@@ -80,14 +80,15 @@ impl ModuleImage {
             found = self.packaged_functions(location);
         }
         if found.is_empty() {
-            let clue = crate::demangle::Clue::of(location);
+            let clue = microscope_core::demangle::Clue::of(location);
             found = self
                 .functions()
                 .filter(|function| Self::locatable(*function))
                 .filter(|function| {
                     function.linkage_name().is_some_and(|linkage| {
                         linkage == location
-                            || (clue.is_in(linkage) && crate::demangle::spells(linkage, location))
+                            || (clue.is_in(linkage)
+                                && microscope_core::demangle::spells(linkage, location))
                     })
                 })
                 .collect();

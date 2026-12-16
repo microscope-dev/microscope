@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use iced_x86::{FlowControl, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register};
 
-use crate::ImageAddress;
 use crate::image::v8::InspectorTargets;
+use microscope_core::ImageAddress;
 
 const GET: &str = "_ZN4node9inspector19InspectorIoDelegate12GetTargetIdsB5cxx11Ev";
 const START: &str = "_ZN4node9inspector21InspectorSocketServer5StartEv";

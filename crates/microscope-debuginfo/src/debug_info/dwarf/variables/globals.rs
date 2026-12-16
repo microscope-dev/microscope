@@ -6,10 +6,10 @@ use std::sync::{Arc, PoisonError};
 use foldhash::HashMap;
 use rayon::prelude::*;
 
-use crate::VariableKind;
 use crate::debug_info::dwarf::{
     DieKey, DieWalk, DwarfError, Reader, Units, is_type_unit, str_attribute,
 };
+use microscope_core::VariableKind;
 
 use crate::image::variables::Global;
 

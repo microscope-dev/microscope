@@ -19,10 +19,12 @@ use super::{
     TaskLabels, TaskPage, TaskRef, TaskStarter, ThreadActivity, Unbound,
 };
 
-use crate::unwind::x86_64::{R12, RAX, RBP, RDI, RIP, RSI, RSP};
-use crate::unwind::{DwarfRegister, RegisterFile};
+use microscope_debuginfo::unwind::x86_64::{R12, RAX, RBP, RDI, RIP, RSI, RSP};
+use microscope_debuginfo::unwind::{DwarfRegister, RegisterFile};
 
-use crate::{AddressRange, ImageAddress, StackSegment, TaskState, ThreadId, VirtualAddress};
+use microscope_core::{
+    AddressRange, ImageAddress, StackSegment, TaskState, ThreadId, VirtualAddress,
+};
 
 const VERIFIED: (u64, u64) = (1, 27);
 

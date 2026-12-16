@@ -35,15 +35,16 @@ use super::{
     Builder, Image, ImageError, Limits, PathId, Paths, PathsBuilder, StringsBuilder, TableKind,
 };
 
-use crate::{
-    AddressRange, BoundaryEvidence, BreakpointEntry, CodeInstanceId, CodeInstanceInfo,
-    CodeInstanceKind, CodeRole, ColumnNumber, EntryProvenance, FunctionId, FunctionInfo, GotSlot,
-    GotTarget, ImageAddress, LineNumber, SectionId, SectionInfo, SourceFileId, SourceLanguage,
-    SourceLocation, SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo,
-    SymbolKind, TypeId,
+use crate::BoundaryEvidence;
+use microscope_core::{
+    AddressRange, BreakpointEntry, CodeInstanceId, CodeInstanceInfo, CodeInstanceKind, CodeRole,
+    ColumnNumber, EntryProvenance, FunctionId, FunctionInfo, GotSlot, GotTarget, ImageAddress,
+    LineNumber, SectionId, SectionInfo, SourceFileId, SourceLanguage, SourceLocation,
+    SymbolBinding, SymbolExtent, SymbolExtentProvenance, SymbolId, SymbolInfo, SymbolKind, TypeId,
 };
 
-pub(super) const TARGET: crate::TargetDescription = crate::TargetDescription::X86_64;
+pub(super) const TARGET: microscope_core::TargetDescription =
+    microscope_core::TargetDescription::X86_64;
 
 pub(super) fn row(address: u64, file: Option<u32>, line: u64) -> Row {
     Row {
@@ -362,21 +363,22 @@ pub(super) fn sample_unwind() -> unwind::Unwind {
     }
 }
 
-pub(super) const fn sample_address_range() -> crate::AddressRange<crate::ImageAddress> {
-    crate::AddressRange {
-        start: crate::ImageAddress::new(0x40_0000),
-        end: crate::ImageAddress::new(0x48_0000),
+pub(super) const fn sample_address_range()
+-> microscope_core::AddressRange<microscope_core::ImageAddress> {
+    microscope_core::AddressRange {
+        start: microscope_core::ImageAddress::new(0x40_0000),
+        end: microscope_core::ImageAddress::new(0x48_0000),
     }
 }
 
-pub(super) fn sample_sources() -> crate::SymbolTableSources {
-    crate::SymbolTableSources {
+pub(super) fn sample_sources() -> microscope_core::SymbolTableSources {
+    microscope_core::SymbolTableSources {
         static_table: true,
         dynamic_table: false,
-        embedded_table: crate::EmbeddedSymbolTable::Unusable {
+        embedded_table: microscope_core::EmbeddedSymbolTable::Unusable {
             reason: "the table is truncated".into(),
         },
-        runtime_function_table: crate::EmbeddedSymbolTable::Loaded,
+        runtime_function_table: microscope_core::EmbeddedSymbolTable::Loaded,
     }
 }
 
@@ -412,8 +414,8 @@ pub(super) fn sample_packaged() -> Vec<Option<(&'static str, String)>> {
 }
 
 #[expect(clippy::too_many_lines, reason = "one type of each kind and shape")]
-pub(super) fn sample_types() -> (Vec<crate::TypeNode>, Vec<u32>) {
-    use crate::{
+pub(super) fn sample_types() -> (Vec<microscope_core::TypeNode>, Vec<u32>) {
+    use microscope_core::{
         Accessibility, ArgumentOrigin, ArrayDimension, ArrayOrdering, BaseClass,
         BaseClassVirtuality, BaseType, BaseTypeEncoding, EnumerationOrigin, Enumerator, GoKind,
         GoTypeAttributes, IntegerValue, ModuleImageId, NamedTypeRelationship, RecordKind,
@@ -619,7 +621,7 @@ pub(super) fn sample_types() -> (Vec<crate::TypeNode>, Vec<u32>) {
             Some(24),
             TypeKind::Slice {
                 element: reference(0),
-                words: crate::SliceWords::POINTER_LENGTH_CAPACITY,
+                words: microscope_core::SliceWords::POINTER_LENGTH_CAPACITY,
                 text: false,
             },
             None,
@@ -737,27 +739,31 @@ pub(super) fn sample_types() -> (Vec<crate::TypeNode>, Vec<u32>) {
             TypeKind::RuntimeArray {
                 element: reference(0),
                 dimensions: [
-                    crate::RuntimeDimension {
-                        lower_bound: crate::ArrayBound::Computed {
+                    microscope_core::RuntimeDimension {
+                        lower_bound: microscope_core::ArrayBound::Computed {
                             byte_size: 8,
                             signed: true,
                         },
-                        extent: crate::ArrayExtent::Upper(crate::ArrayBound::Stored {
-                            byte_size: 4,
-                            signed: false,
-                        }),
-                        byte_stride: Some(crate::ArrayBound::Constant(-8)),
+                        extent: microscope_core::ArrayExtent::Upper(
+                            microscope_core::ArrayBound::Stored {
+                                byte_size: 4,
+                                signed: false,
+                            },
+                        ),
+                        byte_stride: Some(microscope_core::ArrayBound::Constant(-8)),
                     },
-                    crate::RuntimeDimension {
-                        lower_bound: crate::ArrayBound::Constant(i128::MIN),
-                        extent: crate::ArrayExtent::Count(crate::ArrayBound::Variable {
-                            debug_info_offset: u64::MAX,
-                        }),
+                    microscope_core::RuntimeDimension {
+                        lower_bound: microscope_core::ArrayBound::Constant(i128::MIN),
+                        extent: microscope_core::ArrayExtent::Count(
+                            microscope_core::ArrayBound::Variable {
+                                debug_info_offset: u64::MAX,
+                            },
+                        ),
                         byte_stride: None,
                     },
-                    crate::RuntimeDimension {
-                        lower_bound: crate::ArrayBound::Constant(0),
-                        extent: crate::ArrayExtent::Unknown,
+                    microscope_core::RuntimeDimension {
+                        lower_bound: microscope_core::ArrayBound::Constant(0),
+                        extent: microscope_core::ArrayExtent::Unknown,
                         byte_stride: None,
                     },
                 ]
@@ -856,7 +862,7 @@ pub(super) fn sample_variables() -> Variables {
 
     let local = |name: &str, value| DataObject {
         debug_info_offset: Some(0x40),
-        kind: crate::VariableKind::Local,
+        kind: microscope_core::VariableKind::Local,
         name: name.into(),
         declaration: Some(declared.clone()),
         ranges: std::sync::Arc::clone(&code),
@@ -883,7 +889,7 @@ pub(super) fn sample_variables() -> Variables {
         ),
         DataObject {
             debug_info_offset: Some(0x30),
-            kind: crate::VariableKind::Parameter,
+            kind: microscope_core::VariableKind::Parameter,
             declaration: None,
             go_declaration: None,
             instance: None,
@@ -901,7 +907,7 @@ pub(super) fn sample_variables() -> Variables {
         },
         DataObject {
             debug_info_offset: None,
-            kind: crate::VariableKind::Global,
+            kind: microscope_core::VariableKind::Global,
             ranges: [].into(),
             go_declaration: None,
             instance: None,
@@ -1134,7 +1140,7 @@ pub(super) fn sample_type_facts() -> type_facts::TypeFacts {
 }
 
 pub(super) fn sample_declarations() -> declarations::Declarations {
-    use crate::IntegerValue::{Signed, Unsigned};
+    use microscope_core::IntegerValue::{Signed, Unsigned};
     declarations::Declarations {
         constants: vec![
             ("runtime._Grunning".into(), Unsigned(2)),
@@ -1152,18 +1158,19 @@ pub(super) fn sample_declarations() -> declarations::Declarations {
 }
 
 pub(super) fn sample_resumes() -> resumes::Resumes {
-    let point = |state, address, resumption: &[AddressRange<ImageAddress>]| crate::ResumePoint {
-        state,
-        address: ImageAddress::new(address),
-        resumption: resumption.into(),
-    };
+    let point =
+        |state, address, resumption: &[AddressRange<ImageAddress>]| microscope_core::ResumePoint {
+            state,
+            address: ImageAddress::new(address),
+            resumption: resumption.into(),
+        };
 
     resumes::Resumes {
         points: vec![
             (CodeInstanceId::new(3), Err("an indirect dispatch".into())),
             (
                 CodeInstanceId::new(0),
-                Ok(crate::ResumePoints {
+                Ok(microscope_core::ResumePoints {
                     dispatch: [range(0x1000, 0x1002), range(0x2000, 0x2000)].into(),
                     points: [
                         point(0, 0x1002, &[range(0x1002, 0x1004)]),
@@ -1240,11 +1247,11 @@ pub(super) fn seal(tables: &LineTables, files: &lines::Files) -> Result<Image, I
             symbol_sources: &sample_sources(),
             thread_local_storage: true,
             thread_locals: &sample_thread_locals(),
-            debug_file: Some(&crate::DebugFile::Unusable {
+            debug_file: Some(&microscope_core::DebugFile::Unusable {
                 path: std::sync::Arc::new("/usr/lib/debug/.build-id/ab/cdef.debug".into()),
                 reason: "its build id differs".into(),
             }),
-            debug_information: &crate::DebugInformation::Incomplete {
+            debug_information: &microscope_core::DebugInformation::Incomplete {
                 reason: "a unit is in a split DWARF file".into(),
             },
             locals_left_out: Some("they exceed the budget"),
@@ -1345,14 +1352,16 @@ pub(super) fn read_everything(image: &Image) -> u64 {
     let view = TypeView::new(image);
     for index in 0..view.len() {
         let id = TypeId::new(u32::try_from(index).unwrap());
-        if let Some(crate::TypeNode::Resolved(info)) = view.node(crate::ModuleImageId::new(0), id) {
+        if let Some(microscope_core::TypeNode::Resolved(info)) =
+            view.node(microscope_core::ModuleImageId::new(0), id)
+        {
             read += view.named(&info.name).count() as u64;
             read += u64::from(view.class(id).is_some());
             if let Some(identity) = &info.identity {
                 read += view.with_base(&identity.base).count() as u64;
             }
 
-            if let crate::TypeKind::Enumeration { enumerators, .. } = &info.kind {
+            if let microscope_core::TypeKind::Enumeration { enumerators, .. } = &info.kind {
                 for enumerator in enumerators.iter() {
                     read += view.with_enumerator(&enumerator.name).count() as u64;
                 }

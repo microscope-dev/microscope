@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use crate::VirtualAddress;
-use crate::image::v8::{Constant, Field, V8Layout, V8Version};
 use crate::runtime_model::{RuntimeStop, StopMemory};
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::v8::{Constant, Field, V8Layout, V8Version};
 
 pub(super) type Problem = Arc<str>;
 
@@ -412,9 +412,9 @@ pub(super) mod tests {
     use proptest::prelude::*;
 
     use super::{Object, Reader};
-    use crate::image::v8::{Constant, Field, V8Layout, V8Version};
     use crate::runtime_model::RuntimeStop;
-    use crate::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_debuginfo::image::v8::{Constant, Field, V8Layout, V8Version};
 
     #[derive(Default)]
     pub(in super::super) struct Heap(HashMap<u64, u8>);
@@ -460,7 +460,8 @@ pub(super) mod tests {
     }
 
     pub(in super::super) fn layout() -> V8Layout {
-        let mut layout = crate::debug_info::v8::generated_layout(14, 6).expect("a layout");
+        let mut layout =
+            microscope_debuginfo::debug_info::v8::generated_layout(14, 6).expect("a layout");
         for (constant, value) in [
             (Constant::SmiTag, 0),
             (Constant::SmiTagMask, 1),

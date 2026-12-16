@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use super::linetable;
 use super::objects::{Problem, Reader, Record, malformed};
-use crate::VirtualAddress;
-use crate::image::python::{Constant, Field};
 use crate::runtime_model::SampledCode;
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::python::{Constant, Field};
 
-crate::model::id_type!(CodeId, "A code object's row in one process's code table.");
-crate::model::id_type!(NameId, "A string in one process's code table.");
+microscope_debuginfo::model::id_type!(CodeId, "A code object's row in one process's code table.");
+microscope_debuginfo::model::id_type!(NameId, "A string in one process's code table.");
 
 #[derive(Debug)]
 pub(super) struct Span<T> {

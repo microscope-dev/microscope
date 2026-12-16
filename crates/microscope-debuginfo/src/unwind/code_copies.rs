@@ -3,7 +3,8 @@
 
 use std::ops::Range;
 
-use crate::{ImageAddress, LoadedModule, ModuleImage, SymbolKind};
+use crate::ModuleImage;
+use microscope_core::{ImageAddress, LoadedModule, SymbolKind};
 
 pub const PAGE: u64 = 4096;
 

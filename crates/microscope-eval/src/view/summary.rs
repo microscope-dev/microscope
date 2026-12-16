@@ -10,7 +10,7 @@ use std::sync::Arc;
 use rustc_apfloat::Float as _;
 use rustc_apfloat::ieee::{BFloat, Half, Quad, X87DoubleExtended};
 
-use crate::{
+use microscope_core::{
     BaseType, BaseTypeEncoding, FloatValue, IntegerValue, PresentedCount, PresentedShape,
     ScalarValue, TextCompletion, TextSummary, TypeInfo, TypeKind, ValueChildren, VariableState,
     VariableUnavailableReason, VariableValue, VirtualAddress,
@@ -361,7 +361,7 @@ pub fn value(type_info: Option<&TypeInfo>, state: &VariableState) -> String {
 }
 
 #[must_use]
-pub fn symbol(value: IntegerValue, matches: &[crate::Enumerator]) -> Option<String> {
+pub fn symbol(value: IntegerValue, matches: &[microscope_core::Enumerator]) -> Option<String> {
     if matches.iter().any(|enumerator| enumerator.value == value) {
         return matches
             .first()

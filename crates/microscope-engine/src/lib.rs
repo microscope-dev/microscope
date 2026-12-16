@@ -18,7 +18,7 @@
 
 macro_rules! record {
     ($($argument:tt)*) => {{
-        $crate::record!($($argument)*);
+        microscope_core::record!($($argument)*);
     }};
 }
 

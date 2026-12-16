@@ -6,7 +6,7 @@
 
 use gimli::{EndianSlice, LittleEndian, Reader};
 
-use crate::ImageAddress;
+use microscope_core::ImageAddress;
 
 /// Bytes enough for any LSDA header: two encodings, an encoded landing pad
 /// base, and two ULEB128 lengths.

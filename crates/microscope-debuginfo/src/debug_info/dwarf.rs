@@ -21,14 +21,15 @@ use rayon::prelude::*;
 
 use super::separate::Supplementary;
 use super::{DebugInfo, UnwindInfo};
+use crate::ModuleImage;
 use crate::image::lines::{Files, LineTables, Row, StatementsByAddress};
 use crate::model::{Binding, ModuleMetadata};
 use crate::unwind::{DwarfRegister, FramePointerRule, MemoryReader, RegisterFile, UnwindStep};
-use crate::{
+use microscope_core::{
     AddressRange, Architecture, BreakpointEntry, ByteOrder, CodeInstanceId, CodeInstanceInfo,
     CodeInstanceKind, ColumnNumber, EmbeddedSymbolTable, EntryProvenance, Error, FunctionId,
-    FunctionInfo, ImageAddress, LineNumber, ModuleImage, PointerWidth, Result, SourceLanguage,
-    SourceLocation, TargetDescription, UnwindTermination, VirtualAddress,
+    FunctionInfo, ImageAddress, LineNumber, PointerWidth, Result, SourceLanguage, SourceLocation,
+    TargetDescription, UnwindTermination, VirtualAddress,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -972,7 +973,7 @@ pub(super) fn fuzz_load(data: &[u8]) {
     let _ = load_bytes(
         Path::new("fuzz.elf"),
         data,
-        crate::ModuleImageId::new(1),
+        microscope_core::ModuleImageId::new(1),
         &super::DebugFileSearch::default(),
     );
 }
@@ -991,13 +992,13 @@ struct DwarfUnwindInfo {
 
 pub fn load(
     path: &Path,
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
     search: &super::DebugFileSearch,
 ) -> Result<DebugInfo> {
-    let _load = crate::span!("load", "{}", path.display());
-    let phase = crate::span!("read");
+    let _load = microscope_infra::span!("load", "{}", path.display());
+    let phase = microscope_infra::span!("read");
     let (data, _) = crate::image::backing::read_input(path)?;
-    crate::count!("input_bytes", data.len());
+    microscope_infra::count!("input_bytes", data.len());
     drop(phase);
 
     load_bytes_on_pool(
@@ -1013,10 +1014,10 @@ pub fn load(
 pub fn load_bytes(
     path: &Path,
     data: &[u8],
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
     search: &super::DebugFileSearch,
 ) -> Result<DebugInfo> {
-    let _load = crate::span!("load", "{}", path.display());
+    let _load = microscope_infra::span!("load", "{}", path.display());
     load_bytes_on_pool(path, data, image_id, search, crate::cache::current(), false)
 }
 
@@ -1032,17 +1033,17 @@ pub(super) fn is_runtime_binary<'data, R: object::ReadRef<'data>>(
 pub fn load_profile_bytes(
     path: &Path,
     data: &[u8],
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
     search: &super::DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
-    let _load = crate::span!("load", "{}", path.display());
+    let _load = microscope_infra::span!("load", "{}", path.display());
     let object = parse_object(data).map_err(Error::debug_info)?;
     if is_runtime_binary(&object) {
         return load_bytes(path, data, image_id, search).map(|info| (info, false));
     }
     let cache = crate::cache::current();
     alone(path, data.len() as u64, LoadKind::Profile, cache, || {
-        crate::pool::install(|| {
+        microscope_infra::pool::install(|| {
             load_debug_info_kind(
                 path,
                 data,
@@ -1069,10 +1070,10 @@ pub fn load_profile_file(
     file: &std::fs::File,
     len: u64,
     digest: [u8; 16],
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
     search: &super::DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
-    let _load = crate::span!("load", "{}", path.display());
+    let _load = microscope_infra::span!("load", "{}", path.display());
     let (runtime, separate, rejected) = {
         let header_cache = super::elf_file::read_cache(file, len);
         let object = parse_object_ref(&header_cache, len).map_err(Error::debug_info)?;
@@ -1112,7 +1113,7 @@ pub fn load_profile_file(
             match cache.get(key) {
                 crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
                     Ok(info) => {
-                        crate::count!("cache_hits", 1);
+                        microscope_infra::count!("cache_hits", 1);
                         return Ok((info, true));
                     }
                     Err(error) => {
@@ -1128,7 +1129,7 @@ pub fn load_profile_file(
         }
         drop((separate, rejected));
         let data = super::elf_file::read_all(file, len).map_err(Error::debug_info)?;
-        crate::pool::install(|| {
+        microscope_infra::pool::install(|| {
             load_debug_info_kind(
                 path,
                 &data,
@@ -1148,9 +1149,9 @@ pub fn load_profile_file(
 pub fn load_transient_bytes(
     path: &Path,
     data: &[u8],
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
 ) -> Result<DebugInfo> {
-    let _load = crate::span!("load", "{}", path.display());
+    let _load = microscope_infra::span!("load", "{}", path.display());
     let search = super::DebugFileSearch::default();
     load_bytes_on_pool(path, data, image_id, &search, None, true)
 }
@@ -1158,17 +1159,17 @@ pub fn load_transient_bytes(
 fn load_bytes_on_pool(
     path: &Path,
     data: &[u8],
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
     search: &super::DebugFileSearch,
     cache: Option<&crate::cache::ImageCache>,
     transient: bool,
 ) -> Result<DebugInfo> {
     let load = || load_debug_info(path, data, image_id, search, LoadLimits::default(), cache);
     if transient {
-        crate::pool::install_small(load)
+        microscope_infra::pool::install_small(load)
     } else {
         alone(path, data.len() as u64, LoadKind::Full, cache, || {
-            crate::pool::install(load)
+            microscope_infra::pool::install(load)
         })
     }
     .map_err(Error::debug_info)?
@@ -1215,7 +1216,7 @@ pub(super) enum CacheOutcome {
 fn load_debug_info(
     path: &Path,
     data: &[u8],
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
     search: &super::DebugFileSearch,
     limits: LoadLimits,
     cache: Option<&crate::cache::ImageCache>,
@@ -1232,7 +1233,7 @@ enum LoadKind {
 fn load_debug_info_kind(
     path: &Path,
     data: &[u8],
-    image_id: crate::ModuleImageId,
+    image_id: microscope_core::ModuleImageId,
     search: &super::DebugFileSearch,
     limits: LoadLimits,
     cache: Option<&crate::cache::ImageCache>,
@@ -1240,7 +1241,7 @@ fn load_debug_info_kind(
 ) -> std::result::Result<(DebugInfo, CacheOutcome), DwarfError> {
     let object = parse_object(data)?;
     check_object(&object)?;
-    let phase = crate::span!("separate_debug_file");
+    let phase = microscope_infra::span!("separate_debug_file");
     let super::separate::Search {
         found: separate,
         rejected,
@@ -1292,7 +1293,7 @@ fn load_debug_info_kind(
         return Ok((built(read.seal()?, None)?, CacheOutcome::Off));
     };
 
-    let phase = crate::span!("cache.read");
+    let phase = microscope_infra::span!("cache.read");
     let key = cache_key_for(
         path,
         data,
@@ -1304,7 +1305,7 @@ fn load_debug_info_kind(
     let outcome = match cache.get(key) {
         crate::cache::Lookup::Hit { image, stamp } => match bind(&binding, image, None) {
             Ok(info) => {
-                crate::count!("cache_hits", 1);
+                microscope_infra::count!("cache_hits", 1);
                 return Ok((info, CacheOutcome::Hit));
             }
             Err(error) => {
@@ -1321,11 +1322,11 @@ fn load_debug_info_kind(
     };
 
     drop(phase);
-    crate::count!("cache_misses", 1);
+    microscope_infra::count!("cache_misses", 1);
     let read = read(separate.as_ref(), &supplementary)?;
     drop((separate, supplementary, rejected));
     let tables = read.seal()?;
-    let phase = crate::span!("cache.write");
+    let phase = microscope_infra::span!("cache.write");
     let (image, unkept) = cache_and_map(cache, key, path, tables);
     drop(phase);
     Ok((
@@ -1518,7 +1519,7 @@ struct Read {
 
 impl Read {
     fn seal(self) -> std::result::Result<crate::image::Image, DwarfError> {
-        let _phase = crate::span!("image_indexes");
+        let _phase = microscope_infra::span!("image_indexes");
         crate::model::seal(self.target, self.address_range, self.metadata).map_err(DwarfError::Seal)
     }
 }
@@ -1547,7 +1548,7 @@ fn load_image(
         .map(|file| object::File::parse(file.data.as_slice()))
         .transpose()?;
 
-    let phase = crate::span!("sections");
+    let phase = microscope_infra::span!("sections");
     let (sections, mut input) = match dwarf_use {
         DwarfUse::Read => load_sections(dwarf_object, limits)?,
         DwarfUse::Deferred | DwarfUse::Unusable(_) => (
@@ -1572,7 +1573,7 @@ fn load_image(
             input += bytes;
             sections
         });
-    crate::count!("debug_bytes", input);
+    microscope_infra::count!("debug_bytes", input);
 
     let endian = if object.is_little_endian() {
         RunTimeEndian::Little
@@ -1627,7 +1628,7 @@ fn load_image(
         .filter_map(|(index, found)| found.ok().map(|(_, bytes)| (index, bytes)))
         .collect();
     let dwo_bytes: u64 = dwo_files.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-    crate::count!("dwo_bytes", dwo_bytes);
+    microscope_infra::count!("dwo_bytes", dwo_bytes);
     input += dwo_bytes;
     let dwo_sections: Vec<(usize, Sections<'_>)> = dwo_files
         .iter()
@@ -1641,7 +1642,7 @@ fn load_image(
         code: CodeRanges(super::elf::executable_ranges(&object)),
     };
 
-    crate::count!("units", catalog.units.len());
+    microscope_infra::count!("units", catalog.units.len());
     drop(phase);
 
     let (mut go_table, mut runtime_function_table) = match super::gopclntab::load(&object) {
@@ -1652,11 +1653,11 @@ fn load_image(
 
     let (function_metadata, unit_lines) = rayon::join(
         || {
-            let _phase = crate::span!("functions");
+            let _phase = microscope_infra::span!("functions");
             load_function_metadata(&dwarf, &catalog, go_table.as_deref(), &mut files)
         },
         || {
-            let _phase = crate::span!("lines");
+            let _phase = microscope_infra::span!("lines");
             catalog
                 .units
                 .par_iter()
@@ -1683,7 +1684,7 @@ fn load_image(
     );
     let mut function_metadata = function_metadata?;
     let unit_lines = first_error(unit_lines)?;
-    let phase = crate::span!("lines.merge");
+    let phase = microscope_infra::span!("lines.merge");
 
     let unit_lines = unit_lines
         .into_iter()
@@ -1699,10 +1700,10 @@ fn load_image(
     let mut line_tables = LineTables::concat(&unit_lines)?;
     crate::model::free(unit_lines, line_tables.rows.len());
 
-    crate::count!("line_rows", line_tables.rows.len());
+    microscope_infra::count!("line_rows", line_tables.rows.len());
     drop(phase);
 
-    let phase = crate::span!("go_completion");
+    let phase = microscope_infra::span!("go_completion");
     let code = |address: u64, length: usize| {
         code_bytes(&object, address, address.checked_add(length as u64)?)
     };
@@ -1742,7 +1743,7 @@ fn load_image(
     }
 
     drop(phase);
-    let phase = crate::span!("prologues");
+    let phase = microscope_infra::span!("prologues");
 
     let statements = line_tables.statements_by_address();
     super::roles::link_loop_bodies(&mut function_metadata.functions);
@@ -1762,13 +1763,13 @@ fn load_image(
 
     let (variables, unwind_and_symbols) = rayon::join(
         || {
-            let _phase = crate::span!("variables");
+            let _phase = microscope_infra::span!("variables");
             let read = |files: &mut Files, locals| {
                 variables::load_variable_info(
                     &dwarf,
                     &catalog,
                     target,
-                    crate::ModuleImageId::new(0),
+                    microscope_core::ModuleImageId::new(0),
                     variables::CodeMetadata {
                         instance_ids: &function_metadata.instance_ids,
                     },
@@ -1783,7 +1784,7 @@ fn load_image(
 
             match read(&mut files, variables::Locals::Read) {
                 Err(error @ DwarfError::Budget { .. }) => {
-                    let _phase = crate::span!("variables.without_locals");
+                    let _phase = microscope_infra::span!("variables.without_locals");
                     files.truncate(known);
                     read(&mut files, variables::Locals::LeftOut)
                         .map(|variables| (variables, Some(error)))
@@ -1792,7 +1793,7 @@ fn load_image(
             }
         },
         || {
-            let _phase = crate::span!("unwind_and_symbols");
+            let _phase = microscope_infra::span!("unwind_and_symbols");
             let go_code = go_code_ranges(&dwarf, &catalog)?;
             let go = go_table.as_ref().map(|table| {
                 let (bytes, facts) = table.source();
@@ -1839,7 +1840,7 @@ fn load_image(
         }
     }
 
-    let phase = crate::span!("resume_points");
+    let phase = microscope_infra::span!("resume_points");
     let coroutines = std::mem::take(&mut variables.coroutines);
 
     for (instance, ty) in &variables.coroutine_bodies {
@@ -1960,27 +1961,35 @@ fn load_image(
             python: super::cpython::runtime(&object),
             v8: super::v8::runtime(&object),
             debug_information: match dwarf_use {
-                DwarfUse::Deferred => crate::DebugInformation::Incomplete {
+                DwarfUse::Deferred => microscope_core::DebugInformation::Incomplete {
                     reason: "unit DWARF deferred until collection ends".into(),
                 },
-                DwarfUse::Unusable(reason) => crate::DebugInformation::Unusable { reason },
+                DwarfUse::Unusable(reason) => {
+                    microscope_core::DebugInformation::Unusable { reason }
+                }
                 DwarfUse::Read => match (split_units(&dwarf, &catalog)?, &locals_left_out) {
-                    (Some(split), Some(locals)) => crate::DebugInformation::Incomplete {
+                    (Some(split), Some(locals)) => microscope_core::DebugInformation::Incomplete {
                         reason: format!("{locals}; and {split}").into(),
                     },
-                    (Some(reason), None) => crate::DebugInformation::Incomplete { reason },
-                    (None, Some(reason)) => crate::DebugInformation::Incomplete {
+                    (Some(reason), None) => {
+                        microscope_core::DebugInformation::Incomplete { reason }
+                    }
+                    (None, Some(reason)) => microscope_core::DebugInformation::Incomplete {
                         reason: Arc::clone(reason),
                     },
-                    (None, None) if catalog.units.is_empty() => crate::DebugInformation::Absent,
-                    (None, None) => crate::DebugInformation::Loaded,
+                    (None, None) if catalog.units.is_empty() => {
+                        microscope_core::DebugInformation::Absent
+                    }
+                    (None, None) => microscope_core::DebugInformation::Loaded,
                 },
             },
             locals_left_out,
             debug_file: match separate {
                 Separate::None => None,
-                Separate::Used(file) => Some(crate::DebugFile::Used(Arc::new(file.path.clone()))),
-                Separate::Unusable(path, reason) => Some(crate::DebugFile::Unusable {
+                Separate::Used(file) => Some(microscope_core::DebugFile::Used(Arc::new(
+                    file.path.clone(),
+                ))),
+                Separate::Unusable(path, reason) => Some(microscope_core::DebugFile::Unusable {
                     path: Arc::new(path.to_path_buf()),
                     reason,
                 }),
@@ -2166,7 +2175,10 @@ fn unusable_table(error: &super::gopclntab::PclntabError) -> EmbeddedSymbolTable
     }
 }
 
-fn assign_go_symbol_roles(table: &super::gopclntab::GoTable, symbols: &mut [crate::SymbolInfo]) {
+fn assign_go_symbol_roles(
+    table: &super::gopclntab::GoTable,
+    symbols: &mut [microscope_core::SymbolInfo],
+) {
     for symbol in symbols {
         let Some(function) = table
             .function_containing(symbol.address.get())
@@ -3781,7 +3793,7 @@ fn load_function_metadata_with_mode<'data>(
     allow_missing_refs: bool,
     pc_filter: Option<(&[ImageAddress], &std::collections::BTreeSet<usize>, bool)>,
 ) -> std::result::Result<FunctionMetadata, DwarfError> {
-    let phase = crate::span!("functions.collect");
+    let phase = microscope_infra::span!("functions.collect");
     let (raw, futures) = match pc_filter {
         Some((pcs, primary_units, keep_matched_inlines)) => collect_function_dies_for_pcs(
             dwarf,
@@ -3793,9 +3805,9 @@ fn load_function_metadata_with_mode<'data>(
         )?,
         None => collect_function_dies(dwarf, catalog, files, allow_missing_refs)?,
     };
-    crate::count!("function_dies", raw.len());
+    microscope_infra::count!("function_dies", raw.len());
     drop(phase);
-    let _phase = crate::span!("functions.resolve");
+    let _phase = microscope_infra::span!("functions.resolve");
 
     let definitions = first_error(
         raw.par_iter()
@@ -3872,9 +3884,9 @@ fn load_function_metadata_with_mode<'data>(
 
     let (code_instances, instance_ids) =
         code_instances(&raw, &definitions, &function_ids, &nameless)?;
-    crate::count!("functions", functions.len());
-    crate::count!("code_instances", code_instances.len());
-    let roles = crate::span!("functions.go_roles");
+    microscope_infra::count!("functions", functions.len());
+    microscope_infra::count!("code_instances", code_instances.len());
+    let roles = microscope_infra::span!("functions.go_roles");
     assign_go_function_roles(
         &mut functions,
         &trampolines,
@@ -4009,13 +4021,13 @@ fn code_instances(
     Ok((code_instances, instance_ids))
 }
 
-fn origin_role(origin: &RawFunction, name: &str, futures: &Futures) -> crate::CodeRole {
+fn origin_role(origin: &RawFunction, name: &str, futures: &Futures) -> microscope_core::CodeRole {
     let role = super::roles::function_role(
         origin.linkage_name.as_deref().unwrap_or(name),
         origin.trampoline || builds_future(origin, futures),
     );
 
-    if origin.language == SourceLanguage::Rust && role != crate::CodeRole::Wrapper {
+    if origin.language == SourceLanguage::Rust && role != microscope_core::CodeRole::Wrapper {
         if let (Some(namespace), Some(own)) = (&origin.namespace, &origin.name)
             && let Some(rust) = super::roles::rust_role(namespace, own)
         {
@@ -4033,8 +4045,8 @@ fn origin_role(origin: &RawFunction, name: &str, futures: &Futures) -> crate::Co
 
 fn written_name(language: SourceLanguage, name: &str) -> Option<String> {
     match language {
-        SourceLanguage::Nim => crate::demangle::qualified_name(name),
-        SourceLanguage::Ada => crate::demangle::ada_name(name),
+        SourceLanguage::Nim => microscope_core::demangle::qualified_name(name),
+        SourceLanguage::Ada => microscope_core::demangle::ada_name(name),
         _ => None,
     }
 }
@@ -4064,7 +4076,7 @@ fn function_name(function: &RawFunction) -> Option<Arc<str>> {
         function
             .linkage_name
             .as_deref()
-            .and_then(crate::demangle::demangle)
+            .and_then(microscope_core::demangle::demangle)
             .map(Arc::from)
     });
 
@@ -4079,8 +4091,11 @@ fn function_name(function: &RawFunction) -> Option<Arc<str>> {
 fn link_bodies_by_name(
     functions: &mut [FunctionInfo],
     body_futures: &[(FunctionId, Arc<str>)],
-    types: &[crate::TypeNode],
-    coroutines: &BTreeMap<crate::TypeId, std::result::Result<crate::CoroutineInfo, Arc<str>>>,
+    types: &[microscope_core::TypeNode],
+    coroutines: &BTreeMap<
+        microscope_core::TypeId,
+        std::result::Result<microscope_core::CoroutineInfo, Arc<str>>,
+    >,
 ) {
     if body_futures.iter().all(|(function, _)| {
         functions
@@ -4090,12 +4105,12 @@ fn link_bodies_by_name(
         return;
     }
 
-    let mut named: HashMap<String, Vec<crate::TypeId>> = HashMap::new();
+    let mut named: HashMap<String, Vec<microscope_core::TypeId>> = HashMap::new();
     for ty in coroutines
         .iter()
         .filter_map(|(ty, info)| info.is_ok().then_some(*ty))
     {
-        let Some(crate::TypeNode::Resolved(info)) = types.get(ty.index()) else {
+        let Some(microscope_core::TypeNode::Resolved(info)) = types.get(ty.index()) else {
             continue;
         };
 
@@ -4193,11 +4208,11 @@ fn assign_go_function_roles(
     {
         if function.language == SourceLanguage::Go {
             function.role = super::roles::go_role(&function.name, facts, generated);
-        } else if function.role == crate::CodeRole::Ordinary {
+        } else if function.role == microscope_core::CodeRole::Ordinary {
             if generated {
-                function.role = crate::CodeRole::Wrapper;
+                function.role = microscope_core::CodeRole::Wrapper;
             } else if runtime_c && go_table.is_some() {
-                function.role = crate::CodeRole::RuntimeInternal;
+                function.role = microscope_core::CodeRole::RuntimeInternal;
             }
         }
     }
@@ -4214,7 +4229,7 @@ struct UnitFunctions {
 struct UnitFiles {
     files: Files,
 
-    by_index: HashMap<u64, Option<crate::SourceFileId>>,
+    by_index: HashMap<u64, Option<microscope_core::SourceFileId>>,
 }
 
 struct RawFunctions {
@@ -4285,7 +4300,7 @@ fn collect_function_dies<'data>(
             })
             .collect(),
     )?;
-    let _merge = crate::span!("functions.merge");
+    let _merge = microscope_infra::span!("functions.merge");
     let mut futures = Futures::new();
     let mut starts = vec![0];
     let mut renumbered = Vec::with_capacity(batches.len());
@@ -4561,7 +4576,7 @@ fn collect_function_dies_for_pcs<'data>(
                 enqueue_from(func, &seen, &mut pending);
             }
             if let Some(target) = batches.get_mut(unit_index) {
-                let ids: Vec<crate::SourceFileId> = extra
+                let ids: Vec<microscope_core::SourceFileId> = extra
                     .files
                     .files
                     .paths()
@@ -5158,7 +5173,7 @@ fn future_of(
 
     let name = unit_dwarf(dwarf, unit).attr_string(unit, name)?;
     Ok((super::coroutines::coroutine_kind(&text(name))
-        == Some(crate::CoroutineKind::AsyncFunction))
+        == Some(microscope_core::CoroutineKind::AsyncFunction))
     .then(|| namespace.and_then(|namespace| namespace.rsplit("::").next()))
     .flatten()
     .map(Arc::from))
@@ -5460,7 +5475,7 @@ fn add_sequence(
     sequence: &[gimli::LineRow],
     files: &mut Files,
     tables: &mut LineTables,
-    file_ids: &mut HashMap<u64, crate::SourceFileId>,
+    file_ids: &mut HashMap<u64, microscope_core::SourceFileId>,
 ) -> std::result::Result<(), DwarfError> {
     tables.begin_sequence()?;
     let mut open: Option<(u64, u32, bool)> = None;
@@ -5712,10 +5727,13 @@ fn decode_resume_points(
     rows: &StatementsByAddress<'_>,
     functions: &[FunctionInfo],
     instances: &mut [CodeInstanceInfo],
-    coroutines: &BTreeMap<crate::TypeId, std::result::Result<crate::CoroutineInfo, Arc<str>>>,
+    coroutines: &BTreeMap<
+        microscope_core::TypeId,
+        std::result::Result<microscope_core::CoroutineInfo, Arc<str>>,
+    >,
 ) -> Vec<(
     CodeInstanceId,
-    std::result::Result<crate::ResumePoints, Arc<str>>,
+    std::result::Result<microscope_core::ResumePoints, Arc<str>>,
 )> {
     let image = ObjectCode(object);
     let mut decoded = Vec::new();
@@ -5775,9 +5793,9 @@ fn decode_resume_points(
                     .points
                     .iter()
                     .find(|point| {
-                        coroutine
-                            .state(point.state)
-                            .is_some_and(|state| state.kind == crate::CoroutineStateKind::Unresumed)
+                        coroutine.state(point.state).is_some_and(|state| {
+                            state.kind == microscope_core::CoroutineStateKind::Unresumed
+                        })
                     })
                     .map(|point| super::dispatch::flood_all(&image, point.address, &in_function))
                     .filter(|(_, complete)| *complete)
@@ -5789,7 +5807,7 @@ fn decode_resume_points(
                         continue;
                     };
 
-                    if state.kind == crate::CoroutineStateKind::Unresumed {
+                    if state.kind == microscope_core::CoroutineStateKind::Unresumed {
                         let body = body_after(point.address).unwrap_or(point.address);
                         point.resumption = [AddressRange {
                             start: point.address,
@@ -5920,7 +5938,7 @@ mod tests {
     use gimli::{Encoding, Format, LineEncoding, LittleEndian, Register};
 
     use super::*;
-    use crate::{LineSequenceId, SourceFileId, StatementFlags, StatementRow};
+    use microscope_core::{LineSequenceId, SourceFileId, StatementFlags, StatementRow};
     use std::fs;
 
     fn elf_with_dwarf(
@@ -6070,7 +6088,7 @@ mod tests {
             let loaded = load_debug_info(
                 Path::new("bomb"),
                 &elf,
-                crate::ModuleImageId::new(0),
+                microscope_core::ModuleImageId::new(0),
                 &super::super::DebugFileSearch::default(),
                 limits,
                 None,
@@ -6079,7 +6097,8 @@ mod tests {
             stop_totals();
 
             let (info, _) = loaded.expect(case);
-            let crate::DebugInformation::Unusable { reason } = info.image.debug_information()
+            let microscope_core::DebugInformation::Unusable { reason } =
+                info.image.debug_information()
             else {
                 panic!("{case}: {:?}", info.image.debug_information());
             };
@@ -6109,7 +6128,7 @@ mod tests {
         load_debug_info(
             Path::new("claims"),
             &elf,
-            crate::ModuleImageId::new(0),
+            microscope_core::ModuleImageId::new(0),
             &super::super::DebugFileSearch::default(),
             LoadLimits::default(),
             None,
@@ -6148,7 +6167,7 @@ mod tests {
         load_debug_info(
             Path::new("v8"),
             &object.write().unwrap(),
-            crate::ModuleImageId::new(0),
+            microscope_core::ModuleImageId::new(0),
             &super::super::DebugFileSearch::default(),
             LoadLimits::default(),
             None,
@@ -6191,11 +6210,15 @@ mod tests {
         written.write(&mut sections).expect("write test DWARF");
 
         let elf = elf_with_dwarf(0x1000, 0x20, &sections);
-        let info = load_transient_bytes(Path::new("nameless"), &elf, crate::ModuleImageId::new(0))
-            .expect("load");
+        let info = load_transient_bytes(
+            Path::new("nameless"),
+            &elf,
+            microscope_core::ModuleImageId::new(0),
+        )
+        .expect("load");
         assert_eq!(
             info.image.debug_information(),
-            crate::DebugInformation::Loaded
+            microscope_core::DebugInformation::Loaded
         );
         let named = info.image.function_named("named").expect("named");
         assert_eq!(
@@ -6290,17 +6313,23 @@ mod tests {
         written.write(&mut sections).expect("write test DWARF");
 
         let elf = elf_with_dwarf(0x1000, 0x20, &sections);
-        let info = load_transient_bytes(Path::new("remotes"), &elf, crate::ModuleImageId::new(0))
-            .expect("load");
+        let info = load_transient_bytes(
+            Path::new("remotes"),
+            &elf,
+            microscope_core::ModuleImageId::new(0),
+        )
+        .expect("load");
         let named = |name: &str| {
             info.image.types().find_map(|node| match node {
-                crate::TypeNode::Resolved(info) if info.name.as_ref() == name => Some(info),
+                microscope_core::TypeNode::Resolved(info) if info.name.as_ref() == name => {
+                    Some(info)
+                }
                 _ => None,
             })
         };
 
-        let Some(crate::TypeInfo {
-            kind: crate::TypeKind::Slice { element, .. },
+        let Some(microscope_core::TypeInfo {
+            kind: microscope_core::TypeKind::Slice { element, .. },
             ..
         }) = named("&[Remote]")
         else {
@@ -6998,7 +7027,7 @@ mod tests {
                         load_debug_info(
                             &path,
                             &data,
-                            crate::ModuleImageId::new(0),
+                            microscope_core::ModuleImageId::new(0),
                             &super::super::DebugFileSearch::default(),
                             limits,
                             None,
@@ -7022,8 +7051,10 @@ mod tests {
                 "{fixture} differs walking one unit ahead"
             );
             assert!(!serial.is_empty(), "{fixture}");
-            let recording = crate::timings::Recording::start(crate::timings::Options::default())
-                .expect("no other recording");
+            let recording = microscope_infra::timings::Recording::start(
+                microscope_infra::timings::Options::default(),
+            )
+            .expect("no other recording");
             let apart = load(8);
             let report = recording.finish().unwrap();
             assert!(apart == serial, "{fixture} differs with 8 workers");
@@ -7059,7 +7090,7 @@ mod tests {
             let (info, _) = load_debug_info(
                 &path,
                 &data,
-                crate::ModuleImageId::new(0),
+                microscope_core::ModuleImageId::new(0),
                 &super::super::DebugFileSearch::default(),
                 LoadLimits::default(),
                 None,
@@ -7150,7 +7181,7 @@ mod tests {
             load_debug_info(
                 &path,
                 &data,
-                crate::ModuleImageId::new(0),
+                microscope_core::ModuleImageId::new(0),
                 &super::super::DebugFileSearch::default(),
                 LoadLimits {
                     per_input_byte: 0,
@@ -7166,11 +7197,12 @@ mod tests {
         let full = load(u64::MAX);
         assert_eq!(
             full.image.debug_information(),
-            crate::DebugInformation::Loaded
+            microscope_core::DebugInformation::Loaded
         );
 
         let over = load(64 << 10);
-        let crate::DebugInformation::Unusable { reason } = over.image.debug_information() else {
+        let microscope_core::DebugInformation::Unusable { reason } = over.image.debug_information()
+        else {
             panic!("{:?}", over.image.debug_information());
         };
         assert!(
@@ -7192,13 +7224,14 @@ mod tests {
             let floor = (small.isqrt() * large.isqrt()).clamp(small + 1, large - 1);
             let info = load(floor);
             match info.image.debug_information() {
-                crate::DebugInformation::Loaded => large = floor,
-                crate::DebugInformation::Unusable { .. } => small = floor,
+                microscope_core::DebugInformation::Loaded => large = floor,
+                microscope_core::DebugInformation::Unusable { .. } => small = floor,
                 _ => break info,
             }
         };
 
-        let crate::DebugInformation::Incomplete { reason } = partial.image.debug_information()
+        let microscope_core::DebugInformation::Incomplete { reason } =
+            partial.image.debug_information()
         else {
             panic!("{:?}", partial.image.debug_information());
         };
@@ -7251,7 +7284,7 @@ mod tests {
         assert!(
             matches!(
                 visible(&partial),
-                Err(crate::Error::LocalsLeftOut(ref why)) if *why == reason
+                Err(microscope_core::Error::LocalsLeftOut(ref why)) if *why == reason
             ),
             "{:?}",
             visible(&partial)
@@ -7298,7 +7331,7 @@ mod tests {
             let info = load_bytes(
                 &path,
                 &data,
-                crate::ModuleImageId::new(0),
+                microscope_core::ModuleImageId::new(0),
                 &super::super::DebugFileSearch::default(),
             )
             .expect("load the fixture");
@@ -7533,7 +7566,7 @@ mod tests {
             let info = load_bytes(
                 &path,
                 &data,
-                crate::ModuleImageId::new(0),
+                microscope_core::ModuleImageId::new(0),
                 &super::super::DebugFileSearch::default(),
             )
             .expect("load");
@@ -7555,38 +7588,38 @@ mod tests {
             linkage_name: None,
             declaration: None,
             language: SourceLanguage::Rust,
-            role: crate::CodeRole::Ordinary,
+            role: microscope_core::CodeRole::Ordinary,
             enclosing: None,
-            coroutine: coroutine.map(crate::TypeId::new),
+            coroutine: coroutine.map(microscope_core::TypeId::new),
             generics: Arc::from([]),
             main_subprogram: false,
         };
         let coroutine_type = |id: u32, path: &[&str], name: &str| {
-            crate::TypeNode::Resolved(crate::TypeInfo {
-                reference: crate::TypeReference {
-                    image: crate::ModuleImageId::new(0),
-                    id: crate::TypeId::new(id),
+            microscope_core::TypeNode::Resolved(microscope_core::TypeInfo {
+                reference: microscope_core::TypeReference {
+                    image: microscope_core::ModuleImageId::new(0),
+                    id: microscope_core::TypeId::new(id),
                 },
                 name: name.into(),
                 byte_size: Some(16),
-                kind: crate::TypeKind::Opaque {
+                kind: microscope_core::TypeKind::Opaque {
                     description: "a coroutine".into(),
                 },
-                identity: Some(Arc::new(crate::TypeIdentity {
+                identity: Some(Arc::new(microscope_core::TypeIdentity {
                     language: SourceLanguage::Rust,
                     path: path.iter().map(|&part| part.into()).collect(),
                     inline_namespaces: Arc::new([]),
                     base: name.into(),
                     arguments: Arc::new([]),
                     pack: None,
-                    origin: crate::ArgumentOrigin::Dwarf,
+                    origin: microscope_core::ArgumentOrigin::Dwarf,
                     go: None,
                 })),
             })
         };
-        let info = || crate::CoroutineInfo {
-            kind: crate::CoroutineKind::AsyncFunction,
-            state: crate::StateMember { offset: 0, size: 1 },
+        let info = || microscope_core::CoroutineInfo {
+            kind: microscope_core::CoroutineKind::AsyncFunction,
+            state: microscope_core::StateMember { offset: 0, size: 1 },
             states: Arc::new([]),
             captures: Arc::new([]),
         };
@@ -7600,18 +7633,18 @@ mod tests {
             coroutine_type(5, &["steps", "linked"], "{async_fn_env#0}"),
         ];
         let coroutines = BTreeMap::from_iter([
-            (crate::TypeId::new(0), Ok(info())),
-            (crate::TypeId::new(1), Ok(info())),
-            (crate::TypeId::new(2), Ok(info())),
-            (crate::TypeId::new(3), Ok(info())),
+            (microscope_core::TypeId::new(0), Ok(info())),
+            (microscope_core::TypeId::new(1), Ok(info())),
+            (microscope_core::TypeId::new(2), Ok(info())),
+            (microscope_core::TypeId::new(3), Ok(info())),
             (
-                crate::TypeId::new(4),
+                microscope_core::TypeId::new(4),
                 Err(Arc::from("its layout is damaged")),
             ),
-            (crate::TypeId::new(5), Ok(info())),
+            (microscope_core::TypeId::new(5), Ok(info())),
         ]);
         let mut functions = (0..6).map(|id| function(id, None)).collect::<Vec<_>>();
-        functions[5].coroutine = Some(crate::TypeId::new(0));
+        functions[5].coroutine = Some(microscope_core::TypeId::new(0));
         let futures = [
             (FunctionId::new(0), "steps::leaf::{async_fn_env#0}"),
             (FunctionId::new(1), "steps::leaf::{async_fn_env#0}<u32>"),
@@ -7625,7 +7658,7 @@ mod tests {
         link_bodies_by_name(&mut functions, &futures, &types, &coroutines);
         let linked = functions
             .iter()
-            .map(|function| function.coroutine.map(crate::TypeId::get))
+            .map(|function| function.coroutine.map(microscope_core::TypeId::get))
             .collect::<Vec<_>>();
         assert_eq!(linked, [Some(0), Some(1), Some(2), None, None, Some(0)]);
     }

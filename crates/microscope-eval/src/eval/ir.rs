@@ -8,7 +8,8 @@ use super::syntax::Span;
 use super::syntax::ast::{BinaryOp, UnaryOp};
 use super::target::Register;
 use super::types::Ty;
-use crate::{ExpressionError, TypeReference};
+use crate::ExpressionError;
+use microscope_core::TypeReference;
 
 #[derive(Debug, Clone)]
 pub struct Program<O, S> {

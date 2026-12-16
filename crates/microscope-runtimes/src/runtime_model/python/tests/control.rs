@@ -269,7 +269,7 @@ fn partial_unresumed_publication_is_retired_but_foreign_and_incomplete_state_is_
 fn a_python_function_breakpoint_needs_a_name() {
     use crate::runtime_model::RuntimeModel as _;
     let model = super::super::PythonRuntime {
-        version: crate::image::python::PyVersion(0x030e_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Err("not needed to resolve".into()),
         free_threaded: false,
         entries: Vec::new(),
@@ -277,17 +277,20 @@ fn a_python_function_breakpoint_needs_a_name() {
     };
     let memory = Memory::default();
     let resolve = |name: &str| {
-        model.resolve_breakpoint(&memory, &crate::BreakpointSpec::Function(name.into()))
+        model.resolve_breakpoint(
+            &memory,
+            &microscope_core::BreakpointSpec::Function(name.into()),
+        )
     };
 
     assert!(matches!(resolve("py:"), Some(Err(_))));
     assert!(matches!(
         resolve("py:main").expect("a Python function").as_deref(),
-        Ok([crate::ManagedPlace::Function { name }]) if &**name == "main"
+        Ok([microscope_core::ManagedPlace::Function { name }]) if &**name == "main"
     ));
     assert!(matches!(
         resolve("py:outer.<locals>.area").expect("a Python function").as_deref(),
-        Ok([crate::ManagedPlace::Function { name }]) if &**name == "outer.<locals>.area"
+        Ok([microscope_core::ManagedPlace::Function { name }]) if &**name == "outer.<locals>.area"
     ));
     assert!(resolve("py::run").is_none());
     assert!(resolve("main").is_none());
@@ -297,7 +300,7 @@ fn a_python_function_breakpoint_needs_a_name() {
 fn a_python_line_breakpoint_path_ignores_its_dot_components() {
     use crate::runtime_model::RuntimeModel as _;
     let model = super::super::PythonRuntime {
-        version: crate::image::python::PyVersion(0x030e_00f0),
+        version: microscope_debuginfo::image::python::PyVersion(0x030e_00f0),
         reading: Err("not needed to resolve".into()),
         free_threaded: false,
         entries: Vec::new(),
@@ -305,10 +308,10 @@ fn a_python_line_breakpoint_path_ignores_its_dot_components() {
     };
     let memory = Memory::default();
     let resolve = |path: &str| {
-        let line = crate::LineNumber::new(5).expect("a line");
+        let line = microscope_core::LineNumber::new(5).expect("a line");
         model.resolve_breakpoint(
             &memory,
-            &crate::BreakpointSpec::Source {
+            &microscope_core::BreakpointSpec::Source {
                 path: path.into(),
                 line,
             },
@@ -324,7 +327,7 @@ fn a_python_line_breakpoint_path_ignores_its_dot_components() {
         assert!(
             matches!(
                 resolve(requested).expect("a Python line").as_deref(),
-                Ok([crate::ManagedPlace::Line { path, line: 5 }]) if &**path == armed
+                Ok([microscope_core::ManagedPlace::Line { path, line: 5 }]) if &**path == armed
             ),
             "{requested}"
         );

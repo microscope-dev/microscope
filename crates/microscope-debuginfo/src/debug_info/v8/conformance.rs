@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use super::headers::Headers;
 use super::{layouts, requires_constant, requires_field};
-use crate::ImageAddress;
 use crate::image::v8::{Constant, DYNAMIC_SYMBOLS, DispatchTable, Field};
+use microscope_core::ImageAddress;
 
 const GENERATED_FILE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),

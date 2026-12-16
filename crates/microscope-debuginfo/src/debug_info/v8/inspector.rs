@@ -163,7 +163,7 @@ pub(super) fn named_function(object: &object::File<'_>, name: &str) -> Option<(u
     clippy::too_many_lines,
     reason = "the constructor branches and vtable form one proof"
 )]
-fn dispatch_from_connect(object: &object::File<'_>) -> Option<crate::ImageAddress> {
+fn dispatch_from_connect(object: &object::File<'_>) -> Option<microscope_core::ImageAddress> {
     if object.architecture() != object::Architecture::X86_64
         || !object.is_little_endian()
         || super::accessors::node_release(object).ok()?.major != 24
@@ -451,7 +451,10 @@ fn dispatch_from_connect(object: &object::File<'_>) -> Option<crate::ImageAddres
         {
             return None;
         }
-        if result.replace(crate::ImageAddress::new(dispatch)).is_some() {
+        if result
+            .replace(microscope_core::ImageAddress::new(dispatch))
+            .is_some()
+        {
             return None;
         }
     }
@@ -460,14 +463,14 @@ fn dispatch_from_connect(object: &object::File<'_>) -> Option<crate::ImageAddres
 
 fn close_functions(
     object: &object::File<'_>,
-) -> Option<(crate::ImageAddress, crate::ImageAddress)> {
+) -> Option<(microscope_core::ImageAddress, microscope_core::ImageAddress)> {
     let dispatch = named_function(object, DISPATCH)
-        .map(|(address, _)| crate::ImageAddress::new(address))
+        .map(|(address, _)| microscope_core::ImageAddress::new(address))
         .or_else(|| dispatch_from_connect(object))?;
     let (stop, _) = named_function(object, STOP)?;
     image_bytes(object, dispatch.get(), 1, true)?;
     image_bytes(object, stop, 1, true)?;
-    Some((dispatch, crate::ImageAddress::new(stop)))
+    Some((dispatch, microscope_core::ImageAddress::new(stop)))
 }
 
 pub(super) fn layout(object: &object::File<'_>) -> Result<NodeInspector, Arc<str>> {
@@ -541,8 +544,9 @@ fn startup(
     let [wait] = waits.as_slice() else {
         return Err("Node's watchdog has no unique semaphore-wait checkpoint".into());
     };
-    let named =
-        |name| named_function(object, name).map(|(address, _)| crate::ImageAddress::new(address));
+    let named = |name| {
+        named_function(object, name).map(|(address, _)| microscope_core::ImageAddress::new(address))
+    };
     let async_offset = if vector {
         let request = named("_ZN4node9inspector5Agent20RequestIoThreadStartEv")
             .ok_or("Node's startup posting function is unavailable")?
@@ -563,8 +567,8 @@ fn startup(
         0
     };
     Ok(crate::image::v8::InspectorStartup {
-        before_wait: crate::ImageAddress::new(wait.ip()),
-        after_wait: crate::ImageAddress::new(wait.next_ip()),
+        before_wait: microscope_core::ImageAddress::new(wait.ip()),
+        after_wait: microscope_core::ImageAddress::new(wait.next_ip()),
         check: named("_ZN4node11Environment14CheckImmediateEP10uv_check_s")
             .ok_or("Node's check-phase callback is unavailable")?,
         async_offset,

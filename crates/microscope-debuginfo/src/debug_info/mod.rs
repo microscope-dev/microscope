@@ -68,20 +68,21 @@ pub fn fuzz_js_source_map(data: &[u8]) {
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::inspection::InspectionBudget;
+use crate::ModuleImage;
 use crate::model::ValueStorage;
 use crate::unwind::{DwarfRegister, FramePointerRule, MemoryReader, RegisterFile, UnwindStep};
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     CodeInstanceId, DereferenceReference, DereferencedValue, GlobalVariableId, ImageAddress,
-    InspectedValue, ModuleId, ModuleImage, ModuleImageId, RegisterDescriptor, Result, StackFrameId,
-    StopId, TypeId, UnwindTermination, ValueChildPage, ValueChildrenReference, Variable,
-    VariableQuery, VariableState, VariableUnavailableReason, VirtualAddress,
+    InspectedValue, ModuleId, ModuleImageId, RegisterDescriptor, Result, StackFrameId, StopId,
+    TypeId, UnwindTermination, ValueChildPage, ValueChildrenReference, Variable, VariableQuery,
+    VariableState, VariableUnavailableReason, VirtualAddress,
 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct VariableContext {
     pub stop_id: StopId,
-    pub context: crate::ExecutionContext,
+    pub context: microscope_core::ExecutionContext,
 
     pub frame: StackFrameId,
     pub module: ModuleId,
@@ -119,7 +120,7 @@ pub enum StorageClass {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectStorage {
     pub class: StorageClass,
-    pub ranges: Arc<[crate::AddressRange<ImageAddress>]>,
+    pub ranges: Arc<[microscope_core::AddressRange<ImageAddress>]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,7 +140,7 @@ pub struct ReturnedValue {
 
     pub value: Accessed,
 
-    pub unresolved_shape: Option<crate::ShapeUnresolvedReason>,
+    pub unresolved_shape: Option<microscope_core::ShapeUnresolvedReason>,
 }
 
 pub type Accessed = std::result::Result<Located, VariableState>;
@@ -360,7 +361,7 @@ pub trait VariableInfo: Send + Sync {
         context: VariableContext,
         runtime: &mut dyn VariableRuntime,
         budget: &mut InspectionBudget,
-    ) -> Result<std::result::Result<crate::VariableValue, VariableState>>;
+    ) -> Result<std::result::Result<microscope_core::VariableValue, VariableState>>;
 
     fn text_span(
         &self,
@@ -496,17 +497,17 @@ pub fn load_program_static(
     data: &[u8],
     search: &DebugFileSearch,
 ) -> Result<DebugInfo> {
-    dwarf::load_bytes(path, data, crate::ModuleImageId::new(0), search)
+    dwarf::load_bytes(path, data, microscope_core::ModuleImageId::new(0), search)
 }
 
 pub fn check_architecture(info: &DebugInfo) -> Result<()> {
     check_architecture_target(info.image.target())
 }
 
-pub fn check_architecture_target(target: crate::TargetDescription) -> Result<()> {
+pub fn check_architecture_target(target: microscope_core::TargetDescription) -> Result<()> {
     let architecture = target.architecture;
     if architecture != HOST_ARCHITECTURE {
-        return Err(crate::Error::UnsupportedFile(
+        return Err(microscope_core::Error::UnsupportedFile(
             format!(
                 "it is a program for {}, and this debugger debugs {} programs",
                 architecture_name(architecture),
@@ -520,21 +521,21 @@ pub fn check_architecture_target(target: crate::TargetDescription) -> Result<()>
 }
 
 #[cfg(target_arch = "x86_64")]
-const HOST_ARCHITECTURE: crate::Architecture = crate::Architecture::X86_64;
+const HOST_ARCHITECTURE: microscope_core::Architecture = microscope_core::Architecture::X86_64;
 
 #[cfg(target_arch = "aarch64")]
-const HOST_ARCHITECTURE: crate::Architecture = crate::Architecture::Aarch64;
+const HOST_ARCHITECTURE: microscope_core::Architecture = microscope_core::Architecture::Aarch64;
 
-const fn architecture_name(architecture: crate::Architecture) -> &'static str {
+const fn architecture_name(architecture: microscope_core::Architecture) -> &'static str {
     match architecture {
-        crate::Architecture::X86_64 => "x86-64",
-        crate::Architecture::Aarch64 => "AArch64",
+        microscope_core::Architecture::X86_64 => "x86-64",
+        microscope_core::Architecture::Aarch64 => "AArch64",
     }
 }
 
 pub fn load_module(
     path: &Path,
-    id: crate::ModuleImageId,
+    id: microscope_core::ModuleImageId,
     search: &DebugFileSearch,
 ) -> Result<DebugInfo> {
     dwarf::load(path, id, search)
@@ -542,12 +543,12 @@ pub fn load_module(
 
 #[must_use]
 pub fn load_modules(
-    modules: &[(std::path::PathBuf, crate::ModuleImageId)],
+    modules: &[(std::path::PathBuf, microscope_core::ModuleImageId)],
     search: &DebugFileSearch,
 ) -> Vec<Result<DebugInfo>> {
     use rayon::prelude::*;
-    let _batch = crate::span!("load_modules", "{} modules", modules.len());
-    crate::pool::install(|| {
+    let _batch = microscope_infra::span!("load_modules", "{} modules", modules.len());
+    microscope_infra::pool::install(|| {
         modules
             .par_iter()
             .map(|(path, id)| load_module(path, *id, search))
@@ -556,7 +557,7 @@ pub fn load_modules(
     .unwrap_or_else(|error| {
         modules
             .iter()
-            .map(|_| Err(crate::Error::debug_info(error.clone())))
+            .map(|_| Err(microscope_core::Error::debug_info(error.clone())))
             .collect()
     })
 }
@@ -564,7 +565,7 @@ pub fn load_modules(
 pub fn load_module_bytes(
     path: &Path,
     data: &[u8],
-    id: crate::ModuleImageId,
+    id: microscope_core::ModuleImageId,
     search: &DebugFileSearch,
 ) -> Result<DebugInfo> {
     dwarf::load_bytes(path, data, id, search)
@@ -576,7 +577,7 @@ pub use dwarf::SymbolizedModule;
 pub fn symbolize_module_bytes(
     path: &Path,
     data: &[u8],
-    addresses: &[crate::ImageAddress],
+    addresses: &[microscope_core::ImageAddress],
     existing: Option<&crate::ModuleImage>,
     search: &DebugFileSearch,
 ) -> Result<SymbolizedModule> {
@@ -588,7 +589,7 @@ pub fn symbolize_module_file(
     file: &std::fs::File,
     len: u64,
     digest: [u8; 16],
-    addresses: &[crate::ImageAddress],
+    addresses: &[microscope_core::ImageAddress],
     existing: Option<&crate::ModuleImage>,
     search: &DebugFileSearch,
 ) -> Result<SymbolizedModule> {
@@ -598,7 +599,7 @@ pub fn symbolize_module_file(
 pub fn load_profile_module_bytes(
     path: &Path,
     data: &[u8],
-    id: crate::ModuleImageId,
+    id: microscope_core::ModuleImageId,
     search: &DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
     dwarf::load_profile_bytes(path, data, id, search)
@@ -609,7 +610,7 @@ pub fn load_profile_module_file(
     file: &std::fs::File,
     len: u64,
     digest: [u8; 16],
-    id: crate::ModuleImageId,
+    id: microscope_core::ModuleImageId,
     search: &DebugFileSearch,
 ) -> Result<(DebugInfo, bool)> {
     dwarf::load_profile_file(path, file, len, digest, id, search)
@@ -617,7 +618,7 @@ pub fn load_profile_module_file(
 
 pub type PythonEarlyRuntime = (
     crate::image::python::PythonRuntime,
-    Option<crate::ImageAddress>,
+    Option<microscope_core::ImageAddress>,
 );
 
 #[must_use]
@@ -635,7 +636,7 @@ pub fn python_early_runtime(path: &Path) -> Option<PythonEarlyRuntime> {
 pub type V8EarlyRuntime = (
     crate::image::v8::V8Runtime,
     Option<std::result::Result<crate::ThreadLocal, std::sync::Arc<str>>>,
-    Option<crate::AddressRange<crate::ImageAddress>>,
+    Option<microscope_core::AddressRange<microscope_core::ImageAddress>>,
 );
 
 #[must_use]
@@ -647,7 +648,7 @@ pub fn v8_early_runtime(path: &Path) -> Option<V8EarlyRuntime> {
 pub fn load_transient_bytes(
     path: &Path,
     data: &[u8],
-    id: crate::ModuleImageId,
+    id: microscope_core::ModuleImageId,
 ) -> Result<DebugInfo> {
     dwarf::load_transient_bytes(path, data, id)
 }
@@ -656,7 +657,7 @@ pub fn load_transient_bytes(
 mod tests {
     use std::path::PathBuf;
 
-    use crate::ModuleImageId;
+    use microscope_core::ModuleImageId;
 
     #[test]
     fn a_batch_answers_each_module_in_its_place() {

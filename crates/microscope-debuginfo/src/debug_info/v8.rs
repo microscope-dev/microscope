@@ -424,7 +424,7 @@ struct Exports {
 
 fn builtin_bounds<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
-) -> Option<crate::AddressRange<crate::ImageAddress>> {
+) -> Option<microscope_core::AddressRange<microscope_core::ImageAddress>> {
     let mut start: Option<u64> = None;
     let mut end: Option<u64> = None;
     for symbol in object.symbols().chain(object.dynamic_symbols()) {
@@ -441,9 +441,9 @@ fn builtin_bounds<'data, R: object::ReadRef<'data>>(
         }
     }
     let (start, end) = (start?, end?);
-    (start <= end).then(|| crate::AddressRange {
-        start: crate::ImageAddress::new(start),
-        end: crate::ImageAddress::new(end),
+    (start <= end).then(|| microscope_core::AddressRange {
+        start: microscope_core::ImageAddress::new(start),
+        end: microscope_core::ImageAddress::new(end),
     })
 }
 
@@ -965,7 +965,7 @@ mod tests {
 
         struct Words(std::collections::HashMap<u64, u64>);
         impl MemoryReader for Words {
-            fn read_u64(&mut self, address: crate::VirtualAddress) -> Option<u64> {
+            fn read_u64(&mut self, address: microscope_core::VirtualAddress) -> Option<u64> {
                 self.0.get(&address.get()).copied()
             }
         }
@@ -1002,7 +1002,11 @@ mod tests {
             let mut memory = Words([(rbp, 0x1111), (rbp + 8, 0x2222)].into());
             let step = info
                 .unwind
-                .unwind(crate::ImageAddress::new(returned), &registers, &mut memory)
+                .unwind(
+                    microscope_core::ImageAddress::new(returned),
+                    &registers,
+                    &mut memory,
+                )
                 .unwrap_or_else(|stop| panic!("{entry}: {stop:?}"));
             assert_eq!(step.registers.get(PROGRAM_COUNTER), Some(0x2222), "{entry}");
             assert_eq!(step.registers.get(FRAME_POINTER), Some(0x1111), "{entry}");

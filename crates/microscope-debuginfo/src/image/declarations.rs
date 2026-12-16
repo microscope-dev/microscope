@@ -6,7 +6,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 use super::strings::{StrId, Strings, StringsBuilder};
 use super::types::Item;
 use super::{Builder, Image, NONE, Record, TableKind};
-use crate::{ImageAddress, IntegerValue, TypeId};
+use microscope_core::{ImageAddress, IntegerValue, TypeId};
 
 #[derive(Debug, Clone, Default)]
 pub struct Declarations {

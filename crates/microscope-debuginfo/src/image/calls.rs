@@ -10,8 +10,8 @@ use super::strings::{StrId, Strings, StringsBuilder};
 use super::types::Item;
 use super::variables::{Keyed, Metadata};
 use super::{Builder, Image, NONE, Record, Span, TableKind};
-use crate::ImageAddress;
 use crate::debug_info::TailJump;
+use microscope_core::ImageAddress;
 
 #[derive(Debug, Clone)]
 pub struct CallingFunction {

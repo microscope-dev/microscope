@@ -4,7 +4,7 @@ use gimli::{EvaluationResult, Location, RunTimeEndian, Value};
 
 use crate::debug_info::dwarf::Reader;
 use crate::debug_info::{EntryParameter, VariableRuntime, VariableRuntimeError};
-use crate::{
+use microscope_core::{
     BaseType, BaseTypeEncoding, ImageAddress, TargetDescription, VariableUnavailableReason,
     VirtualAddress,
 };
@@ -62,8 +62,8 @@ impl From<VariableRuntimeError> for EvaluateError {
     }
 }
 
-impl From<crate::InspectionExhaustion> for EvaluateError {
-    fn from(exhaustion: crate::InspectionExhaustion) -> Self {
+impl From<microscope_core::InspectionExhaustion> for EvaluateError {
+    fn from(exhaustion: microscope_core::InspectionExhaustion) -> Self {
         Self::Unavailable(exhaustion.into())
     }
 }
@@ -84,15 +84,15 @@ impl From<ValueShapeError> for EvaluateError {
     fn from(error: ValueShapeError) -> Self {
         match error {
             ValueShapeError::Malformed(description) => Self::Malformed(description),
-            ValueShapeError::Unsupported(_) => {
-                Self::Unavailable(crate::UnsupportedVariableFeature::TypeRepresentation.into())
-            }
+            ValueShapeError::Unsupported(_) => Self::Unavailable(
+                microscope_core::UnsupportedVariableFeature::TypeRepresentation.into(),
+            ),
         }
     }
 }
 
-impl From<crate::UnsupportedVariableFeature> for EvaluateError {
-    fn from(feature: crate::UnsupportedVariableFeature) -> Self {
+impl From<microscope_core::UnsupportedVariableFeature> for EvaluateError {
+    fn from(feature: microscope_core::UnsupportedVariableFeature) -> Self {
         Self::Unavailable(feature.into())
     }
 }
@@ -146,7 +146,7 @@ fn resolve_frame_base(
                 | MetadataAbsence::NotApplicable
                 | MetadataAbsence::NoLocation,
             ) => FrameBaseCache::Unavailable(VariableUnavailableReason::CallFrameUnavailable(
-                crate::CallFrameUnavailableReason::NoInstructionContext,
+                microscope_core::CallFrameUnavailableReason::NoInstructionContext,
             )),
             Metadata::Malformed(description) => FrameBaseCache::Malformed(Arc::clone(description)),
         };
@@ -228,7 +228,7 @@ pub(super) fn evaluate_dynamic_aggregate_address(
         .and_then(|child| layouts.dynamic_layout(key.aggregate, child))
         .ok_or_else(|| {
             EvaluateError::Unavailable(
-                crate::UnsupportedVariableFeature::RuntimeAggregateLocation.into(),
+                microscope_core::UnsupportedVariableFeature::RuntimeAggregateLocation.into(),
             )
         })?;
     let expression = tables.expression(expression);
@@ -248,7 +248,7 @@ pub(super) fn evaluate_dynamic_aggregate_address(
     };
 
     if piece.size_in_bits.is_some() || piece.bit_offset.is_some() {
-        return Err(crate::UnsupportedVariableFeature::CompositeLocation.into());
+        return Err(microscope_core::UnsupportedVariableFeature::CompositeLocation.into());
     }
 
     let Location::Address { address } = piece.location else {
@@ -352,7 +352,7 @@ pub(super) fn evaluate_with_object<'expression>(
                 evaluation_step(evaluation.resume_with_memory(value))?
             }
             EvaluationResult::RequiresMemory { space: Some(_), .. } => {
-                return Err(crate::UnsupportedVariableFeature::AddressSpace.into());
+                return Err(microscope_core::UnsupportedVariableFeature::AddressSpace.into());
             }
             EvaluationResult::RequiresEntryValue(operand) => {
                 evaluation_step(evaluation.resume_with_entry_value(entry_value(
@@ -378,7 +378,7 @@ pub(super) fn evaluate_with_object<'expression>(
             EvaluationResult::RequiresWasmLocal { .. }
             | EvaluationResult::RequiresWasmGlobal { .. }
             | EvaluationResult::RequiresWasmStack { .. } => {
-                return Err(crate::UnsupportedVariableFeature::WasmLocation.into());
+                return Err(microscope_core::UnsupportedVariableFeature::WasmLocation.into());
             }
         };
     }
@@ -390,7 +390,7 @@ fn evaluation_step<T>(
     result.map_err(|error| match error {
         gimli::Error::TooManyIterations => VariableUnavailableReason::EvaluationLimit.into(),
         gimli::Error::UnsupportedEvaluation => {
-            crate::UnsupportedVariableFeature::ExpressionOperation.into()
+            microscope_core::UnsupportedVariableFeature::ExpressionOperation.into()
         }
         error => evaluation_error(error).into(),
     })
@@ -448,7 +448,7 @@ fn called_procedure(
 
     let procedure = offset
         .and_then(|offset| expression.procedure(offset))
-        .ok_or(crate::UnsupportedVariableFeature::CrossDieEvaluation)?;
+        .ok_or(microscope_core::UnsupportedVariableFeature::CrossDieEvaluation)?;
 
     let Some(location) = procedure.locations() else {
         return Ok(&[]);
@@ -508,7 +508,7 @@ fn entry_parameter(
             EntryParameter::Referent(register.into()),
             gimli::ValueType::Generic,
         ),
-        _ => return Err(crate::UnsupportedVariableFeature::EntryValue.into()),
+        _ => return Err(microscope_core::UnsupportedVariableFeature::EntryValue.into()),
     };
 
     Ok(parameter)
@@ -525,7 +525,7 @@ fn evaluation_value_type(
     u64::try_from(offset)
         .ok()
         .and_then(|offset| expression.base_type(offset))
-        .ok_or_else(|| crate::UnsupportedVariableFeature::TypedValue.into())
+        .ok_or_else(|| microscope_core::UnsupportedVariableFeature::TypedValue.into())
 }
 
 fn evaluation_value(

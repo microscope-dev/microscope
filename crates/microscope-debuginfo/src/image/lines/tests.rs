@@ -6,7 +6,7 @@ use super::{Files, LineTables, LineView, Row};
 use crate::image::sample::{TARGET, range};
 use crate::image::{Builder, Image, Limits, PathsBuilder, TableKind};
 use crate::test_strategies::u64_edges;
-use crate::{ImageAddress, LineSequenceId, SourceFileId, StatementFlags, StatementRow};
+use microscope_core::{ImageAddress, LineSequenceId, SourceFileId, StatementFlags, StatementRow};
 
 const FILES: u32 = 3;
 

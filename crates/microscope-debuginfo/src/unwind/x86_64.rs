@@ -2,7 +2,7 @@
 //! (`ucontext_t`) register recovery.
 
 use super::{DwarfRegister, MemoryReader, RegisterFile};
-use crate::VirtualAddress;
+use microscope_core::VirtualAddress;
 
 pub const RAX: DwarfRegister = DwarfRegister(0);
 

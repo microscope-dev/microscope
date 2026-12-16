@@ -9,9 +9,9 @@ use std::sync::Arc;
 use super::code::{CodeId, CodeTable};
 use super::objects::{Problem, Reader, Record, stack_reference};
 use super::threads::ThreadState;
-use crate::image::python::{Constant, Field};
 use crate::runtime_model::{InterpretedFrame, SampledFrame};
-use crate::{RecordedPlace, SourceLanguage, VirtualAddress};
+use microscope_core::{RecordedPlace, SourceLanguage, VirtualAddress};
+use microscope_debuginfo::image::python::{Constant, Field};
 
 pub(super) const MAX_FRAMES: usize = 1 << 13;
 
@@ -130,7 +130,7 @@ impl Walk<'_, '_> {
             problem: None,
             first_line: None,
             outermost: false,
-            role: crate::CodeRole::Ordinary,
+            role: microscope_core::CodeRole::Ordinary,
         };
 
         match self.code_of(frame) {
@@ -306,7 +306,7 @@ impl Walk<'_, '_> {
             problem: None,
             first_line: None,
             outermost: false,
-            role: crate::CodeRole::Ordinary,
+            role: microscope_core::CodeRole::Ordinary,
         };
 
         let located = self
@@ -391,13 +391,13 @@ impl Walk<'_, '_> {
     }
 }
 
-fn role(path: &str) -> crate::CodeRole {
+fn role(path: &str) -> microscope_core::CodeRole {
     if super::agent::is_agent_filename(path)
         || super::agent::is_bootstrap_filename(path)
         || super::agent::is_script_filename(path)
     {
-        crate::CodeRole::Interpreter
+        microscope_core::CodeRole::Interpreter
     } else {
-        crate::CodeRole::Ordinary
+        microscope_core::CodeRole::Ordinary
     }
 }

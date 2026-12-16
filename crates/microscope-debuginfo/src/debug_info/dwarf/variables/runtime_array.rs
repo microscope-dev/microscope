@@ -4,9 +4,9 @@ use gimli::Location;
 
 use crate::debug_info::VariableRuntime;
 use crate::image::type_facts::{BoundPart, LayoutChild};
-use crate::inspection::InspectionBudget;
 use crate::model::{ArrayOrdering, ArrayPlacement, ValueStorage};
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     ArrayBound, ArrayDimension, ArrayExtent, ImageAddress, RuntimeDimension, ScalarValue,
     TextSummary, TypeId, VariableUnavailableReason, VariableValue, VirtualAddress,
 };
@@ -349,7 +349,7 @@ impl Parts<'_, '_, '_> {
                     &value.to_le_bytes(),
                     byte_size.min(8),
                     signed,
-                    crate::ByteOrder::Little,
+                    microscope_core::ByteOrder::Little,
                 ))
             }
             ArrayBound::Stored { byte_size, signed } => {
@@ -391,7 +391,7 @@ impl Parts<'_, '_, '_> {
                     .info
                     .catalog()
                     .object_at_offset(debug_info_offset)
-                    .ok_or(crate::UnsupportedVariableFeature::CrossDieEvaluation)?;
+                    .ok_or(microscope_core::UnsupportedVariableFeature::CrossDieEvaluation)?;
                 let TypeResolution::Resolved(ty) = variable.type_info() else {
                     return Err(EvaluateError::Malformed(
                         "an array's bound is a variable of no type".into(),
@@ -457,18 +457,25 @@ pub(super) fn adjacent_strides(
                 .and_then(|count| adjacent.checked_mul(count))
                 .ok_or(VariableUnavailableReason::EvaluationLimit)?,
             None if position + 1 == bounds.len() => 0,
-            None => return Err(crate::UnsupportedVariableFeature::TypeRepresentation.into()),
+            None => {
+                return Err(microscope_core::UnsupportedVariableFeature::TypeRepresentation.into());
+            }
         };
     }
 
     Ok(adjacent)
 }
 
-fn integer(bytes: &[u8], byte_size: u8, signed: bool, byte_order: crate::ByteOrder) -> i128 {
+fn integer(
+    bytes: &[u8],
+    byte_size: u8,
+    signed: bool,
+    byte_order: microscope_core::ByteOrder,
+) -> i128 {
     let size = usize::from(byte_size).min(bytes.len()).min(16);
     let bytes = match byte_order {
-        crate::ByteOrder::Little => bytes.get(..size),
-        crate::ByteOrder::Big => bytes.get(bytes.len() - size..),
+        microscope_core::ByteOrder::Little => bytes.get(..size),
+        microscope_core::ByteOrder::Big => bytes.get(bytes.len() - size..),
     };
     let bytes = bytes.unwrap_or_default();
 

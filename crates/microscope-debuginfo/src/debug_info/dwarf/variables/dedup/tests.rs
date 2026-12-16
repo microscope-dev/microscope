@@ -9,7 +9,7 @@ use super::super::types::{
 };
 
 use super::*;
-use crate::{
+use microscope_core::{
     Accessibility, ModuleImageId, RecordKind, RecordMember, RecordMemberLayout, SourceLanguage,
     TypeIdentity, TypeInfo, TypeKind, TypeReference,
 };
@@ -178,7 +178,7 @@ fn types_that_keep_their_provenance_never_merge() {
             base: "Hidden".into(),
             arguments: Arc::from([]),
             pack: None,
-            origin: crate::ArgumentOrigin::Dwarf,
+            origin: microscope_core::ArgumentOrigin::Dwarf,
             go: None,
         }));
         TypeEntry::Resolved(info)
@@ -445,7 +445,7 @@ fn named_types(
                     })
                     .collect(),
                 pack: None,
-                origin: crate::ArgumentOrigin::ParsedName,
+                origin: microscope_core::ArgumentOrigin::ParsedName,
                 go: None,
             }));
 

@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use super::objects::{Object, Problem, Reader};
 use super::properties::{descriptor, field_value, part};
-use crate::image::v8::{Constant, Field};
+use microscope_debuginfo::image::v8::{Constant, Field};
 
 pub(super) const MAX_ENTRIES: i64 = 1 << 20;
 

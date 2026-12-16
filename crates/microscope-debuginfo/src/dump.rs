@@ -6,12 +6,13 @@ use std::sync::Arc;
 
 use regex::{Captures, Regex};
 
+use crate::ModuleImage;
 use crate::debug_info::{DebugInfo, VariableContext, VariableRuntime, VariableRuntimeError};
-use crate::inspection::InspectionBudget;
 use crate::unwind::{DwarfRegister, MemoryReader, RegisterFile};
-use crate::{
-    AddressRange, CodeInstanceKind, ImageAddress, LineNumber, ModuleImage, TypeKind, TypeNode,
-    TypeReference, VariableQuery, VariableUnavailableReason, VirtualAddress,
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
+    AddressRange, CodeInstanceKind, ImageAddress, LineNumber, TypeKind, TypeNode, TypeReference,
+    VariableQuery, VariableUnavailableReason, VirtualAddress,
 };
 
 /// The parts of a dump, each printed under its own heading.
@@ -65,7 +66,7 @@ impl Default for Options {
 pub fn dump(path: &Path, options: &Options, out: &mut dyn Write) -> anyhow::Result<()> {
     let info = crate::debug_info::load_module(
         path,
-        crate::ModuleImageId::new(0),
+        microscope_core::ModuleImageId::new(0),
         &crate::debug_info::DebugFileSearch::default(),
     )?;
     dump_info(&info, options, out)
@@ -124,7 +125,7 @@ impl Names {
             .iter()
             .map(|file| file.path.display().to_string())
             .collect::<Vec<_>>();
-        let location = |location: &Option<crate::SourceLocation>| {
+        let location = |location: &Option<microscope_core::SourceLocation>| {
             location.as_ref().map_or_else(
                 || "?".to_owned(),
                 |location| {
@@ -188,7 +189,7 @@ impl Names {
             .collect();
         let key_index = Regex::new(r"#\d+")?;
         let nodes = image.types().collect::<Vec<_>>();
-        let type_keys = crate::type_identity::TypeIndex::build(
+        let type_keys = microscope_core::type_identity::TypeIndex::build(
             nodes.first().map(|node| node.reference().image),
             nodes.len(),
             |index| match *nodes.get(index)? {
@@ -364,8 +365,8 @@ impl<'a> Dumper<'a> {
         self.line(&format!(
             "debug_file {:?}",
             image.separate_debug_file().map(|file| match file {
-                crate::DebugFile::Used(path) => format!("used {}", path.display()),
-                crate::DebugFile::Unusable { path, reason } =>
+                microscope_core::DebugFile::Used(path) => format!("used {}", path.display()),
+                microscope_core::DebugFile::Unusable { path, reason } =>
                     format!("unusable {}: {reason}", path.display()),
             })
         ))?;
@@ -695,7 +696,7 @@ impl<'a> Dumper<'a> {
             );
             let location = image.locate(at);
             let description = image.describe(at);
-            let symbol = |symbol: Option<&crate::SymbolLocation>| {
+            let symbol = |symbol: Option<&microscope_core::SymbolLocation>| {
                 symbol.map_or_else(
                     || "-".to_owned(),
                     |symbol| {
@@ -709,7 +710,7 @@ impl<'a> Dumper<'a> {
                 )
             };
 
-            let chain = |chain: &crate::InlineChain| {
+            let chain = |chain: &microscope_core::InlineChain| {
                 chain
                     .instances
                     .iter()
@@ -729,9 +730,9 @@ impl<'a> Dumper<'a> {
                     .physical_instance
                     .map_or("-", |instance| names.instances[instance.index()].as_str()),
                 match &location.inline_frames {
-                    crate::InlineFrameLookup::None => "-".to_owned(),
-                    crate::InlineFrameLookup::Unique(unique) => chain(unique),
-                    crate::InlineFrameLookup::Ambiguous(chains) => format!(
+                    microscope_core::InlineFrameLookup::None => "-".to_owned(),
+                    microscope_core::InlineFrameLookup::Unique(unique) => chain(unique),
+                    microscope_core::InlineFrameLookup::Ambiguous(chains) => format!(
                         "ambiguous [{}]",
                         chains.iter().map(chain).collect::<Vec<_>>().join("; ")
                     ),
@@ -742,7 +743,7 @@ impl<'a> Dumper<'a> {
                         "{}:{}:{}",
                         names.files[source.file.index()],
                         source.line,
-                        source.column.map_or(0, crate::ColumnNumber::get)
+                        source.column.map_or(0, microscope_core::ColumnNumber::get)
                     )
                 ),
                 symbol(location.symbol.as_ref()),
@@ -889,12 +890,12 @@ impl<'a> Dumper<'a> {
             symbol_names.insert(symbol.name().to_string());
             symbol_names.insert(symbol.unversioned_name().to_owned());
             if let Some(demangled) = symbol.demangled_name() {
-                symbol_names.insert(crate::demangle::last_part(&demangled).to_owned());
+                symbol_names.insert(microscope_core::demangle::last_part(&demangled).to_owned());
             }
         }
 
         for slot in image.got_slots() {
-            if let crate::GotTarget::Import(name) = &slot.target {
+            if let microscope_core::GotTarget::Import(name) = &slot.target {
                 symbol_names.insert(name.to_string());
             }
         }
@@ -976,11 +977,11 @@ impl<'a> Dumper<'a> {
         let variables = &self.loaded()?.variables;
         self.heading("variables")?;
         let context = |address| VariableContext {
-            stop_id: crate::StopId::new(1),
-            context: crate::ThreadId::new(1).into(),
-            frame: crate::StackFrameId::new(0),
-            module: crate::ModuleId::new(0),
-            image: crate::ModuleImageId::new(0),
+            stop_id: microscope_core::StopId::new(1),
+            context: microscope_core::ThreadId::new(1).into(),
+            frame: microscope_core::StackFrameId::new(0),
+            module: microscope_core::ModuleId::new(0),
+            image: microscope_core::ModuleImageId::new(0),
             address: Some(address),
         };
 
@@ -1163,8 +1164,8 @@ impl VariableRuntime for Synthetic {
         let mut contents = value.to_le_bytes().to_vec();
         contents.resize(usize::from(bits / 8), 0);
         Ok(crate::debug_info::VariableRegister {
-            descriptor: crate::RegisterDescriptor {
-                id: crate::RegisterId::new(u32::from(register)),
+            descriptor: microscope_core::RegisterDescriptor {
+                id: microscope_core::RegisterId::new(u32::from(register)),
                 name: format!("r{register}").into(),
                 bits,
                 role: None,
@@ -1214,9 +1215,10 @@ impl VariableRuntime for Synthetic {
 mod tests {
     use std::path::PathBuf;
 
+    use crate::ModuleImage;
     use crate::image::lines::{Files, LineTables, Row};
     use crate::model::ModuleMetadata;
-    use crate::{AddressRange, ImageAddress, ModuleImage, SourceFileId};
+    use microscope_core::{AddressRange, ImageAddress, SourceFileId};
 
     fn dumped(rows: &[Row]) -> String {
         let mut files = Files::default();
@@ -1241,7 +1243,7 @@ mod tests {
 
         let image = ModuleImage::new(
             PathBuf::from("/a"),
-            crate::TargetDescription::X86_64,
+            microscope_core::TargetDescription::X86_64,
             AddressRange {
                 start: ImageAddress::new(0),
                 end: ImageAddress::new(0x1000),

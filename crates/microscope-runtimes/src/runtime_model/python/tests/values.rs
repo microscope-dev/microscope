@@ -4,16 +4,16 @@ use super::super::code::CodeTable;
 use super::super::objects::Reader;
 use super::super::values::{Budget, Types, Values};
 use super::{Process, UNMAPPED, layout};
-use crate::image::python::{Constant, Field};
-use crate::inspection::InspectionBudget;
 use crate::runtime_model::StopMemory;
 use crate::runtime_model::{
     InterpretedChild, InterpretedKind, InterpretedLocal, InterpretedSlot, InterpretedValue,
 };
-use crate::{
+use microscope_core::inspection::InspectionBudget;
+use microscope_core::{
     InspectionExhaustion, InspectionLimit, InspectionLimits, VariableUnavailableReason,
     VirtualAddress,
 };
+use microscope_debuginfo::image::python::{Constant, Field};
 
 const SUMMARY_DEPTH: usize = 6;
 
@@ -757,7 +757,7 @@ fn a_stack_reference_reads_its_object_and_a_tagged_integer_is_unreadable() {
 }
 
 impl Types {
-    pub(super) fn images(&self) -> [crate::ImageAddress; 23] {
+    pub(super) fn images(&self) -> [microscope_core::ImageAddress; 23] {
         [
             self.none,
             self.bool,
@@ -783,6 +783,6 @@ impl Types {
             self.method,
             self.generic_getattr,
         ]
-        .map(|address| crate::ImageAddress::new(address.get()))
+        .map(|address| microscope_core::ImageAddress::new(address.get()))
     }
 }

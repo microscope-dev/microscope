@@ -170,7 +170,7 @@ pub fn revisions() -> [u64; 3] {
 pub struct Image {
     bytes: AlignedBytes,
     tables: [Option<Placed>; TableKind::COUNT],
-    target: crate::TargetDescription,
+    target: microscope_core::TargetDescription,
 }
 
 impl Image {
@@ -202,7 +202,7 @@ impl Image {
     }
 
     #[must_use]
-    pub const fn target(&self) -> crate::TargetDescription {
+    pub const fn target(&self) -> microscope_core::TargetDescription {
         self.target
     }
 
@@ -277,7 +277,7 @@ impl Image {
 }
 
 pub struct Builder<'a> {
-    target: crate::TargetDescription,
+    target: microscope_core::TargetDescription,
     tables: Tables<'a, DebugImage>,
 }
 
@@ -313,7 +313,7 @@ impl Format for DebugImage {
 
 impl<'a> Builder<'a> {
     #[must_use]
-    pub const fn new(target: crate::TargetDescription) -> Self {
+    pub const fn new(target: microscope_core::TargetDescription) -> Self {
         Self {
             target,
             tables: Tables::new(),

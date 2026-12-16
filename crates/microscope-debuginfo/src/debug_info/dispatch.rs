@@ -12,7 +12,7 @@ use iced_x86::{
     Register,
 };
 
-use crate::{AddressRange, ImageAddress, ResumePoint, ResumePoints, StateMember};
+use microscope_core::{AddressRange, ImageAddress, ResumePoint, ResumePoints, StateMember};
 
 const MAX_STEPS: usize = 96;
 

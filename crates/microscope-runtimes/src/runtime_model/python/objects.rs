@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use crate::VirtualAddress;
-use crate::image::python::{Constant, Field, PythonLayout};
 use crate::runtime_model::{RuntimeStop, StopMemory};
+use microscope_core::VirtualAddress;
+use microscope_debuginfo::image::python::{Constant, Field, PythonLayout};
 
 pub(super) const MAX_STRING: u64 = 4096;
 

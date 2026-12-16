@@ -3,7 +3,7 @@ use std::sync::Arc;
 use foldhash::{HashSet, HashSetExt};
 
 use crate::model::{ArrayDimension, ArrayOrdering, RuntimeDimension};
-use crate::{
+use microscope_core::{
     BaseClass, BaseType, BaseTypeEncoding, EnumerationOrigin, Enumerator, RecordMember, SliceWords,
     TypeId, TypeInfo, TypeKind, TypeModifier, TypeReference, Variant, VariantDiscriminant,
     VariantSelection,

@@ -12,7 +12,9 @@ use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic};
 use super::x86_64::frames::{Below, CallerFramePointer, CodeFrame, frame_caller, frame_cfa};
 use super::{DebugInfo, UnwindInfo};
 use crate::unwind::{MemoryReader, RegisterFile, UnwindStep};
-use crate::{AddressRange, ImageAddress, ModuleImageId, UnwindTermination, VirtualAddress};
+use microscope_core::{
+    AddressRange, ImageAddress, ModuleImageId, UnwindTermination, VirtualAddress,
+};
 
 const BEFORE: u64 = 8;
 
@@ -30,13 +32,13 @@ pub(super) fn load_named(
     path: &Path,
     id: ModuleImageId,
     range: AddressRange<ImageAddress>,
-    symbols: Vec<crate::SymbolInfo>,
+    symbols: Vec<microscope_core::SymbolInfo>,
 ) -> Result<DebugInfo, crate::model::SealError> {
     let tables = crate::model::seal(
-        crate::TargetDescription {
-            architecture: crate::Architecture::X86_64,
-            byte_order: crate::ByteOrder::Little,
-            pointer_width: crate::PointerWidth::Bits64,
+        microscope_core::TargetDescription {
+            architecture: microscope_core::Architecture::X86_64,
+            byte_order: microscope_core::ByteOrder::Little,
+            pointer_width: microscope_core::PointerWidth::Bits64,
         },
         range,
         crate::model::ModuleMetadata {

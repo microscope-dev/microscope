@@ -7,12 +7,12 @@
 use std::sync::Arc;
 
 use super::{PythonRuntime, agent, exceptions, frames, hook, injection, objects, threads, values};
-use crate::image::python::{Field, PythonLayout};
 use crate::runtime_model::{
     AgentFailure, AgentRequestTicket, AgentRetirement, AgentRetirementProof, Arming, AssignedValue,
     PreparedAgentRequest, RuntimeAgent, RuntimeStop, RuntimeWrite, TargetProcessId,
 };
-use crate::{ImageAddress, ThreadId, VirtualAddress};
+use microscope_core::{ImageAddress, ThreadId, VirtualAddress};
+use microscope_debuginfo::image::python::{Field, PythonLayout};
 
 impl PythonRuntime {
     fn prepare_agent(
@@ -63,8 +63,9 @@ impl PythonRuntime {
         });
         candidates.dedup();
 
-        let mut budget =
-            crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
+        let mut budget = microscope_core::inspection::InspectionBudget::new(
+            microscope_core::InspectionLimits::default(),
+        );
         let mut classification = None;
         let result = reading.values(stop, &mut budget, |values, code| {
             let plan = injection::prepare(&values.reader, values.runtime, script, &candidates)
@@ -132,10 +133,10 @@ fn probes<'a>(arming: &Arming<'a>) -> Result<Vec<agent::Probe<'a>>, Arc<str>> {
                 .checked_add(1)
                 .ok_or_else(|| Arc::<str>::from("Python breakpoint identifiers are exhausted"))?;
             match &arm.place {
-                crate::ManagedPlace::Line { path, line } => {
+                microscope_core::ManagedPlace::Line { path, line } => {
                     Ok(("LINE", 1, number, path.as_ref(), *line, ""))
                 }
-                crate::ManagedPlace::Function { name } => {
+                microscope_core::ManagedPlace::Function { name } => {
                     Ok(("PY_START", 1, number, "", 0, name.as_ref()))
                 }
             }
@@ -285,9 +286,9 @@ impl super::Reading {
         };
         let kind = match active.kind {
             _ if active.returning => agent::BACK,
-            crate::StepKind::IntoSource => agent::INTO,
-            crate::StepKind::OverSource => agent::OVER,
-            crate::StepKind::Out => agent::OUT,
+            microscope_core::StepKind::IntoSource => agent::INTO,
+            microscope_core::StepKind::OverSource => agent::OVER,
+            microscope_core::StepKind::Out => agent::OUT,
             _ => return Err("Python code steps by lines: into, over, or out".into()),
         };
         let number = active
@@ -607,8 +608,9 @@ impl AgentRequestTicket for Ticket {
         stop: &dyn RuntimeStop,
         proof: AgentRetirementProof,
     ) -> Result<AgentRetirement, Arc<str>> {
-        let mut budget =
-            crate::inspection::InspectionBudget::new(crate::InspectionLimits::default());
+        let mut budget = microscope_core::inspection::InspectionBudget::new(
+            microscope_core::InspectionLimits::default(),
+        );
         let charge = values::Budget::new(&mut budget);
         let reader = objects::Reader {
             stop,

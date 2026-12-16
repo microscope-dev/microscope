@@ -1,5 +1,5 @@
 use super::objects::{Object, Problem, Reader, address_at};
-use crate::image::v8::{Constant, Field, ScopeInfoSlice, scope_info_slice};
+use microscope_debuginfo::image::v8::{Constant, Field, ScopeInfoSlice, scope_info_slice};
 
 pub(super) fn debug_name(
     reader: &Reader<'_>,

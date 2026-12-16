@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use super::super::RuntimeImage;
 use super::super::records::{self, Field, Missing, Sum};
-use crate::{ThreadLocal, TypeReference};
+use microscope_core::TypeReference;
+use microscope_debuginfo::ThreadLocal;
 
 pub const CONTEXT_SCOPE: &str = "tokio::runtime::context::CONTEXT";
 
@@ -10,7 +11,7 @@ pub fn thread_local_storage(
     image: &dyn RuntimeImage,
     scope: &str,
 ) -> Option<Result<ThreadLocal, Arc<str>>> {
-    crate::rust_names::THREAD_LOCAL_STORAGE
+    microscope_core::rust_names::THREAD_LOCAL_STORAGE
         .iter()
         .find_map(|name| image.thread_local_within(scope, name))
 }

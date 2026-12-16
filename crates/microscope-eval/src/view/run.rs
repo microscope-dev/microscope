@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::eval::interp::{self, Outcome, Value};
 use crate::eval::target::{Key, Machine, Refusal, Register, Stop, TextSpan};
 use crate::eval::types::{Category, TypeSource, category};
-use crate::{
+use microscope_core::{
     InspectedValue, PresentedShape, TextCompletion, TextSummary, TypeInfo, TypeReference,
     ValueAccessUnavailableReason, VariableState, VariableUnavailableReason, VariableValue,
     ViewProblem,
@@ -27,7 +27,7 @@ const PAGE_SIZE: u64 = 4096;
 pub enum Failure {
     Problem(ViewProblem),
 
-    Debugger(crate::Error),
+    Debugger(microscope_core::Error),
 }
 
 impl From<Stop> for Failure {
@@ -79,7 +79,7 @@ fn unsupported(message: &str) -> Stop {
 pub struct Presented {
     pub shape: PresentedShape,
 
-    pub count: Option<crate::PresentedCount>,
+    pub count: Option<microscope_core::PresentedCount>,
     pub text: Option<TextSummary>,
     pub summary: String,
 
@@ -179,11 +179,11 @@ impl<M: Machine> TypeSource for ViewMachine<'_, M> {
         self.base.pointer_size()
     }
 
-    fn byte_order(&self) -> crate::ByteOrder {
+    fn byte_order(&self) -> microscope_core::ByteOrder {
         self.base.byte_order()
     }
 
-    fn c_base_type(&self, ty: crate::CBaseType) -> Option<crate::BaseType> {
+    fn c_base_type(&self, ty: microscope_core::CBaseType) -> Option<microscope_core::BaseType> {
         self.base.c_base_type(ty)
     }
 
@@ -548,7 +548,7 @@ fn formatted<M: Machine>(
         ..
     } = &mut value.state
     {
-        *presentation = Some(Arc::new(crate::Presentation {
+        *presentation = Some(Arc::new(microscope_core::Presentation {
             view: super::name_of(&bound.view),
             shape: PresentedShape::Formatted,
             count: None,
@@ -738,8 +738,8 @@ fn element<M: Machine>(
         }
         Err(Failure::Problem(problem)) => Ok(machine.finish(
             None,
-            VariableState::Malformed(crate::VariableMalformedReason {
-                kind: crate::VariableMalformedKind::InvalidExpression,
+            VariableState::Malformed(microscope_core::VariableMalformedReason {
+                kind: microscope_core::VariableMalformedKind::InvalidExpression,
                 description: problem.to_string().into(),
             }),
         )),
@@ -1068,13 +1068,13 @@ fn preview<M: Machine>(
     }
 
     let count = match declared {
-        Some(declared) => crate::PresentedCount::Exact(declared),
-        None if ended || walk.is_none() => crate::PresentedCount::Exact(counted),
-        None => crate::PresentedCount::AtLeast(counted),
+        Some(declared) => microscope_core::PresentedCount::Exact(declared),
+        None if ended || walk.is_none() => microscope_core::PresentedCount::Exact(counted),
+        None => microscope_core::PresentedCount::AtLeast(counted),
     };
 
-    let complete =
-        items.len() as u64 == count.known() && matches!(count, crate::PresentedCount::Exact(_));
+    let complete = items.len() as u64 == count.known()
+        && matches!(count, microscope_core::PresentedCount::Exact(_));
     let presented = if is_map {
         Presented::new(PresentedShape::Map, summary::map(count, &items, complete))
     } else {
@@ -1535,7 +1535,7 @@ fn read_units<M: Machine>(
                         exhaustion,
                     },
                     _ => TextCompletion::Unreadable {
-                        address: crate::VirtualAddress::new(next),
+                        address: microscope_core::VirtualAddress::new(next),
                     },
                 });
             }
@@ -1777,8 +1777,8 @@ fn tuple_key_matches<M: Machine>(
         }
         Err(Stop::Refused(refusal)) => {
             return Err(Stop::missing(VariableState::Malformed(
-                crate::VariableMalformedReason {
-                    kind: crate::VariableMalformedKind::InvalidExpression,
+                microscope_core::VariableMalformedReason {
+                    kind: microscope_core::VariableMalformedKind::InvalidExpression,
                     description: refusal.message.into(),
                 },
             )));
@@ -1816,7 +1816,7 @@ fn read_bytes<M: Machine>(
                         exhaustion,
                     )) => TextCompletion::Limited { length, exhaustion },
                     _ => TextCompletion::Unreadable {
-                        address: crate::VirtualAddress::new(next),
+                        address: microscope_core::VirtualAddress::new(next),
                     },
                 });
             }

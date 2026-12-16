@@ -5,7 +5,7 @@ use gimli::{Reader as _, RunTimeEndian};
 use crate::debug_info::VariableRuntime;
 use crate::debug_info::dwarf::Reader;
 use crate::model::FloatLayout;
-use crate::{
+use microscope_core::{
     Architecture, BaseType, BaseTypeEncoding, ByteOrder, FloatValue, IntegerValue, ScalarValue,
     TargetDescription, VariableInvalidReason, VariableUnavailableReason, VirtualAddress,
 };
@@ -316,7 +316,7 @@ pub(super) fn wrapping_integer_bytes(
     target: TargetDescription,
 ) -> std::result::Result<Arc<[u8]>, EvaluateError> {
     if size == 0 || size > 16 {
-        return Err(crate::UnsupportedVariableFeature::ScalarRepresentation.into());
+        return Err(microscope_core::UnsupportedVariableFeature::ScalarRepresentation.into());
     }
 
     integer_bytes(value & low_bits_mask(size * 8), size, target)
@@ -330,7 +330,7 @@ pub(super) fn decode_address(
     let size =
         usize::try_from(byte_size).map_err(|_| VariableUnavailableReason::EvaluationLimit)?;
     if size == 0 || size > 8 {
-        return Err(crate::UnsupportedVariableFeature::ScalarRepresentation.into());
+        return Err(microscope_core::UnsupportedVariableFeature::ScalarRepresentation.into());
     }
 
     if raw.len() != size {
@@ -373,12 +373,12 @@ pub(super) fn signed_integer_bytes(
     target: TargetDescription,
 ) -> std::result::Result<Arc<[u8]>, EvaluateError> {
     if size == 0 || size > 16 {
-        return Err(crate::UnsupportedVariableFeature::ScalarRepresentation.into());
+        return Err(microscope_core::UnsupportedVariableFeature::ScalarRepresentation.into());
     }
 
     let bits = size * 8;
-    let signed_bits =
-        u32::try_from(bits).map_err(|_| crate::UnsupportedVariableFeature::ScalarRepresentation)?;
+    let signed_bits = u32::try_from(bits)
+        .map_err(|_| microscope_core::UnsupportedVariableFeature::ScalarRepresentation)?;
     if !fits_signed(value, signed_bits) {
         return Err(EvaluateError::Malformed(
             "signed constant value does not fit its scalar type".into(),
@@ -651,7 +651,7 @@ fn decode_float(
             })
         }
         _ => Err(ScalarDecodeError::Unavailable(
-            crate::UnsupportedVariableFeature::ScalarRepresentation.into(),
+            microscope_core::UnsupportedVariableFeature::ScalarRepresentation.into(),
         )),
     }
 }

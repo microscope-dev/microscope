@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
 use super::layouts;
+use crate::ModuleImage;
 use crate::debug_info::{DebugFileSearch, load_module};
 use crate::image::python::{Constant, Field, PyVersion};
-use crate::{
-    DebugFileOptions, IntegerValue, ModuleImage, ModuleImageId, NamedTypeRelationship,
-    RecordMember, RecordMemberLayout, TypeInfo, TypeKind, TypeReference,
+use microscope_core::{
+    DebugFileOptions, IntegerValue, ModuleImageId, NamedTypeRelationship, RecordMember,
+    RecordMemberLayout, TypeInfo, TypeKind, TypeReference,
 };
 
 const DESCRIBED: usize = 4;

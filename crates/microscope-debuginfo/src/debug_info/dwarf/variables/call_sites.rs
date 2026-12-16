@@ -16,7 +16,7 @@ use crate::debug_info::{
     VariableRuntimeError,
 };
 
-use crate::{
+use microscope_core::{
     AddressRange, EntryValueUnavailableReason, ImageAddress, VariableUnavailableReason,
     VirtualAddress,
 };
@@ -882,7 +882,7 @@ mod tests {
     use super::*;
 
     fn sealed(calls: &Calls, pool: &LocationsBuilder) -> crate::image::Image {
-        let mut builder = crate::image::Builder::new(crate::TargetDescription::X86_64);
+        let mut builder = crate::image::Builder::new(microscope_core::TargetDescription::X86_64);
         let mut strings = crate::image::StringsBuilder::default();
         pool.add_to(&mut builder);
         calls::add_to(&mut builder, &mut strings, calls).expect("the calls fit");

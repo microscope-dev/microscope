@@ -9,8 +9,8 @@ use std::sync::Arc;
 use iced_x86::{Decoder, DecoderOptions, Instruction, MemorySize, Mnemonic, OpKind, Register};
 use object::{Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind};
 
-use crate::ImageAddress;
 use crate::image::v8::{DispatchTable, EmbeddedBlob, NodeRelease, V8Version};
+use microscope_core::ImageAddress;
 
 const DISPATCH_TABLE_ADDRESS: &str =
     "_ZN2v88internal17ExternalReference25js_dispatch_table_address";

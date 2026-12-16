@@ -5,7 +5,7 @@ use crate::eval::error::ErrorKind;
 use crate::eval::number::{BitOperator, Exact, Float, IntType};
 use crate::eval::syntax::ast::{BinaryOp, UnaryOp};
 use crate::eval::target::{Key, Loaded, LoadedValue, Stop};
-use crate::{TextCompletion, TextSummary};
+use microscope_core::{TextCompletion, TextSummary};
 
 #[derive(Debug, Clone, Copy)]
 enum Primitive<'a> {

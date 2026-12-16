@@ -55,7 +55,7 @@ pub(super) fn contents(image: &Image) -> Result<(), ImageError> {
 
     let parallel = image.as_bytes().len() >= PARALLEL_VALIDATION;
     let lines = || {
-        let _phase = crate::span!("validate.lines");
+        let _phase = microscope_infra::span!("validate.lines");
         let tables = Lines {
             addresses: image.table(),
             rows: image.table(),
@@ -98,7 +98,7 @@ pub(super) fn contents(image: &Image) -> Result<(), ImageError> {
         ("validate.v8", super::v8::validate),
     ];
     let family = |&(name, validate): &(&'static str, Validation)| {
-        let _phase = crate::timings::span(
+        let _phase = microscope_infra::timings::span(
             name,
             None,
             None,

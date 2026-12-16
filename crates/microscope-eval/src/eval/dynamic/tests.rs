@@ -3,7 +3,7 @@ use crate::eval::error::ErrorKind;
 use crate::eval::number::{Exact, Float};
 use crate::eval::syntax::ast::{BinaryOp, UnaryOp};
 use crate::eval::target::{Key, Loaded, LoadedValue, Rules, Stop};
-use crate::{TextCompletion, TextSummary};
+use microscope_core::{TextCompletion, TextSummary};
 
 fn of(language: Option<Rules>, value: LoadedValue) -> Loaded {
     Loaded {

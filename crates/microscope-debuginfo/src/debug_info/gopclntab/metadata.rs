@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use super::{GoFunction, GoPosition, GoTable, PcRun, Result};
 use crate::image::lines::{LineTables, Row};
-use crate::{
+use microscope_core::{
     AddressRange, BreakpointEntry, CodeInstanceId, CodeInstanceInfo, CodeInstanceKind,
     EntryProvenance, FunctionId, FunctionInfo, ImageAddress, LineNumber, SourceFileId,
     SourceLanguage, SourceLocation,
@@ -142,7 +142,7 @@ impl Builder<'_, '_> {
         name: Arc<str>,
         declaration: Option<SourceLocation>,
         language: SourceLanguage,
-        role: crate::CodeRole,
+        role: microscope_core::CodeRole,
     ) -> Result<FunctionId> {
         let id = FunctionId::new(
             u32::try_from(self.first_function + self.functions.len())

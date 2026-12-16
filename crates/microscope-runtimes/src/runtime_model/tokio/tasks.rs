@@ -16,7 +16,7 @@ use crate::runtime_model::{
     Partial, RuntimeStop, RuntimeTask, StartedTask, TaskPage, TaskRef, ThreadActivity,
 };
 
-use crate::{RecordedPlace, StackSegment, TaskState, ThreadId, VirtualAddress};
+use microscope_core::{RecordedPlace, StackSegment, TaskState, ThreadId, VirtualAddress};
 
 #[derive(Debug, Clone, Copy)]
 struct Node {

@@ -10,9 +10,9 @@ use std::sync::Arc;
 use super::objects::{Object, Problem, Reader};
 use super::positions::Encoding;
 use super::scripts::Table;
-use crate::image::v8::{Builtin, Constant, Field};
 use crate::runtime_model::{Awaiting, InterpretedFrame};
-use crate::{CodeRole, VirtualAddress};
+use microscope_core::{CodeRole, VirtualAddress};
+use microscope_debuginfo::image::v8::{Builtin, Constant, Field};
 
 const MAX_STEPS: usize = 256;
 
@@ -32,7 +32,7 @@ const FULFILLS: [Builtin; 3] = [
     Builtin::AsyncGeneratorYieldWithAwaitResolveClosure,
 ];
 
-pub(super) type Builtins = crate::image::v8::Numbers;
+pub(super) type Builtins = microscope_debuginfo::image::v8::Numbers;
 
 pub(super) fn awaiting(
     reader: &Reader<'_>,
@@ -336,7 +336,7 @@ impl Walk<'_, '_> {
         );
         self.frames.push(InterpretedFrame {
             frame: VirtualAddress::new(element.0),
-            language: crate::SourceLanguage::JavaScript,
+            language: microscope_core::SourceLanguage::JavaScript,
             function: Some(format!("Promise.{name} (index {index})").into()),
             place: None,
             problem: None,
@@ -504,8 +504,8 @@ pub(super) fn saved_registers(
 ) -> Result<u32, Problem> {
     const WIDTHS: [usize; 3] = [1, 2, 4];
     let (bytecode, offset) = suspended_at(reader, generator, shared)?;
-    let sizes = crate::image::v8::bytecode_sizes(reader.version)?;
-    let suspend = crate::image::v8::suspend_generator(reader.version)?;
+    let sizes = microscope_debuginfo::image::v8::bytecode_sizes(reader.version)?;
+    let suspend = microscope_debuginfo::image::v8::suspend_generator(reader.version)?;
     let count = sizes.len() / 3;
     let offset = usize::try_from(offset).map_err(|_| "a negative bytecode offset")?;
     let length = usize::try_from(reader.smi_field(bytecode, Field::BytecodeArrayLength)?)
@@ -573,9 +573,9 @@ mod tests {
     use super::super::positions::Encoding;
     use super::super::scripts::Table;
     use super::{Builtins, MAX_BYTECODE, MAX_STEPS};
-    use crate::image::v8::{Builtin, Constant, Field, V8Layout, V8Version};
     use crate::runtime_model::{Awaiting, RuntimeStop};
-    use crate::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_core::{LoadBias, ThreadId, VirtualAddress};
+    use microscope_debuginfo::image::v8::{Builtin, Constant, Field, V8Layout, V8Version};
 
     #[derive(Default)]
     struct Heap(HashMap<u64, u8>);
@@ -647,7 +647,8 @@ mod tests {
     const UNREADABLE: u64 = 0xdead_0000;
 
     fn layout() -> V8Layout {
-        let mut layout = crate::debug_info::v8::generated_layout(14, 6).expect("a layout");
+        let mut layout =
+            microscope_debuginfo::debug_info::v8::generated_layout(14, 6).expect("a layout");
         let function = layout.constant(Constant::JSFunctionType).expect("a type");
         for (constant, value) in [
             (Constant::SmiTag, 0),
