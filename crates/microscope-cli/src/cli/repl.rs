@@ -143,7 +143,7 @@ pub async fn run(cli: &Cli, confirm: bool) -> Result<()> {
             line_editor(
                 &input_sender,
                 &acknowledgements,
-                renderers,
+                &renderers,
                 prompt,
                 history_size,
                 context,
@@ -261,7 +261,7 @@ fn quits(cli: &Cli, line: &str) -> bool {
 fn line_editor(
     input: &tokio::sync::mpsc::Sender<Input>,
     acknowledgements: &mpsc::Receiver<Reply>,
-    renderers: Renderers,
+    renderers: &Renderers,
     mut prompt: String,
     history_size: u32,
     context: Arc<complete::Context>,

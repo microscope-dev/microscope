@@ -2224,7 +2224,7 @@ fn perf_event_source(
     }
 }
 
-fn apply_queue_limit(events: &mut perf::Events, options: &RecordOptions) {
+const fn apply_queue_limit(events: &mut perf::Events, options: &RecordOptions) {
     if let Some(limit) = options.max_queue_bytes {
         events.set_queue_bytes(limit);
     }

@@ -263,7 +263,7 @@ pub struct Look {
     pub hyperlinks: bool,
 }
 
-pub(crate) static DEFAULT_LOOK: Look = Look {
+pub static DEFAULT_LOOK: Look = Look {
     palette: Palette::DEFAULT,
     paths: PathStyle::Absolute,
     root: None,
