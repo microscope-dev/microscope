@@ -1106,7 +1106,7 @@ impl RuntimeModel for NodeRuntime {
         })?;
         let refused = |reason: &str| {
             InterpretedFailure::Refused(
-                crate::eval::error::ErrorKind::Assignment,
+                microscope_core::ExpressionErrorKind::Assignment,
                 format!("{} {reason}", found.name).into(),
             )
         };
@@ -1151,7 +1151,7 @@ impl RuntimeModel for NodeRuntime {
         budget: &mut InspectionBudget,
     ) -> Result<InterpretedWatch, InterpretedFailure> {
         let refused = |reason: Arc<str>| {
-            InterpretedFailure::Refused(crate::eval::error::ErrorKind::Unsupported, reason)
+            InterpretedFailure::Refused(microscope_core::ExpressionErrorKind::Unsupported, reason)
         };
         if self.collector.is_none() || self.replacers.len() != ON_STACK_REPLACEMENT.len() {
             return Err(refused(
@@ -1233,7 +1233,7 @@ impl RuntimeModel for NodeRuntime {
         })?;
         found.ok_or_else(|| {
             InterpretedFailure::Refused(
-                crate::eval::error::ErrorKind::MissingKey,
+                microscope_core::ExpressionErrorKind::MissingKey,
                 "the value has no such property".into(),
             )
         })

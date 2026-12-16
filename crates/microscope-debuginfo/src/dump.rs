@@ -377,8 +377,13 @@ impl<'a> Dumper<'a> {
             self.line(&format!("producer {producer}"))?;
         }
 
-        for error in image.view_errors() {
-            self.line(&format!("view error {error:?}"))?;
+        let embedded = image.embedded_views();
+        if !embedded.is_empty() {
+            let hash = twox_hash::XxHash3_64::oneshot(embedded);
+            self.line(&format!(
+                "embedded_views {} bytes ({hash:016x})",
+                embedded.len()
+            ))?;
         }
 
         self.heading("sections")?;

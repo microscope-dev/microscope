@@ -543,8 +543,6 @@ pub struct ModuleImage {
 
     resume_code: RangeIndex<CodeInstanceId>,
 
-    views: std::sync::OnceLock<Arc<crate::view::ViewSet>>,
-
     debug_file: Option<crate::DebugFile>,
 
     pub unkept: Option<crate::cache::Unkept>,
@@ -606,7 +604,6 @@ impl ModuleImage {
             resume_code: RangeIndex::new(
                 crate::image::resumes::ResumeView::new(&tables).resume_code(),
             ),
-            views: std::sync::OnceLock::new(),
             debug_file,
             unkept: None,
             tables,
@@ -642,19 +639,8 @@ impl ModuleImage {
     }
 
     #[must_use]
-    pub fn views(&self) -> &Arc<crate::view::ViewSet> {
-        self.views.get_or_init(|| {
-            let bytes = self.tables.bytes(crate::image::TableKind::EmbeddedViews);
-            if bytes.is_empty() {
-                return crate::view::ViewSet::empty();
-            }
-
-            let module = self
-                .path
-                .file_name()
-                .map_or_else(|| "module".into(), |name| name.to_string_lossy());
-            Arc::new(crate::view::embedded::view_set(&module, bytes))
-        })
+    pub fn embedded_views(&self) -> &[u8] {
+        self.tables.bytes(crate::image::TableKind::EmbeddedViews)
     }
 
     #[must_use]
@@ -668,11 +654,6 @@ impl ModuleImage {
 
     pub const fn type_table(&self) -> &Arc<crate::image::types::TypeTable> {
         &self.types
-    }
-
-    #[must_use]
-    pub fn view_errors(&self) -> &[crate::ViewFileError] {
-        self.views().errors()
     }
 
     #[must_use]

@@ -46,6 +46,8 @@ pub(super) struct Views {
     pub(super) set: Arc<ViewSet>,
     pub(super) enabled: bool,
 
+    embedded: RefCell<BTreeMap<crate::ModuleImageId, Arc<ViewSet>>>,
+
     choices: RefCell<ChoiceCache>,
 
     classes: RefCell<ClassChoices>,
@@ -88,6 +90,7 @@ impl Default for Views {
         Self {
             set: ViewSet::empty(),
             enabled: true,
+            embedded: RefCell::default(),
             choices: RefCell::default(),
             classes: RefCell::default(),
             scans: RefCell::default(),
@@ -103,10 +106,24 @@ impl Views {
         self.forget_scans();
     }
 
+    pub(super) fn embedded(&self, image: &crate::ModuleImage) -> Arc<ViewSet> {
+        let id = image.id();
+        if let Some(set) = self.embedded.borrow().get(&id) {
+            return Arc::clone(set);
+        }
+        let set = crate::embedded_view_set(image);
+        self.embedded.borrow_mut().insert(id, Arc::clone(&set));
+        set
+    }
+
     pub(super) fn evict_module(&mut self, id: crate::ModuleId) {
         self.choices
             .get_mut()
             .retain(|&(module, _), _| module != id);
+    }
+
+    pub(super) fn evict_image(&mut self, image: crate::ModuleImageId) {
+        self.embedded.get_mut().remove(&image);
     }
 
     #[cfg(test)]
@@ -470,8 +487,9 @@ impl<P: InspectionOps> Controller<P> {
             .borrow_mut()
             .insert(key, Arc::new(Choice::default()));
 
+        let embedded = self.views.embedded(&module.image);
         let choice = Arc::new(crate::view::choose_among(
-            &[&self.views.set, module.image.views(), &ViewSet::built_in()],
+            &[&self.views.set, &embedded, &ViewSet::built_in()],
             ty,
             &ModuleScope {
                 controller: self,
@@ -512,7 +530,8 @@ impl<P: InspectionOps> Controller<P> {
         let mut types = Vec::new();
         let mut used = std::collections::BTreeSet::new();
         for module in self.modules.values() {
-            let sets = [&*self.views.set, &**module.image.views(), &*built_in];
+            let embedded = self.views.embedded(&module.image);
+            let sets = [&*self.views.set, &*embedded, &*built_in];
             let mut seen = std::collections::BTreeSet::new();
             for node in module.image.types() {
                 let crate::model::TypeNode::Resolved(info) = node else {
@@ -554,16 +573,17 @@ impl<P: InspectionOps> Controller<P> {
         types.sort_by(|left, right| {
             (&left.type_info.name, &left.module).cmp(&(&right.type_info.name, &right.module))
         });
+        let embedded_sets: Vec<Arc<ViewSet>> = self
+            .modules
+            .values()
+            .map(|module| self.views.embedded(&module.image))
+            .collect();
         let unused = self
             .views
             .set
             .views()
             .iter()
-            .chain(
-                self.modules
-                    .values()
-                    .flat_map(|module| module.image.views().views().iter()),
-            )
+            .chain(embedded_sets.iter().flat_map(|set| set.views().iter()))
             .filter(|view| !used.contains(&(Arc::clone(&view.source), view.line)))
             .map(|view| crate::view::name_of(view))
             .collect();
@@ -572,22 +592,14 @@ impl<P: InspectionOps> Controller<P> {
             .views
             .set
             .kernels()
-            .chain(
-                self.modules
-                    .values()
-                    .flat_map(|module| module.image.views().kernels()),
-            )
+            .chain(embedded_sets.iter().flat_map(|set| set.kernels()))
             .collect();
 
         let renderers = self
             .views
             .set
             .renderers()
-            .chain(
-                self.modules
-                    .values()
-                    .flat_map(|module| module.image.views().renderers()),
-            )
+            .chain(embedded_sets.iter().flat_map(|set| set.renderers()))
             .cloned()
             .collect();
 

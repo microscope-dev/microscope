@@ -166,8 +166,7 @@ pub trait Scope: TypeSource {
     }
 }
 
-pub const MAX_TUPLE_KEYS: usize = 64;
-pub const MAX_TUPLE_DEPTH: usize = 8;
+pub use microscope_core::{MAX_TUPLE_DEPTH, MAX_TUPLE_KEYS};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Key {

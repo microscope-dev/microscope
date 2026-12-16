@@ -16,7 +16,6 @@ workspace = true
 [dependencies]
 microscope-core = { path = "../microscope-core" }
 microscope-debuginfo = { path = "../microscope-debuginfo" }
-microscope-eval = { path = "../microscope-eval" }
 microscope-primitives = { path = "../microscope-primitives" }
 serde_json = "1.0"
 thiserror = "2.0"

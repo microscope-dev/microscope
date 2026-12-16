@@ -5,11 +5,11 @@ use super::super::expressions::{hash_float, hash_int, hash_text};
 use super::super::values::Types;
 use super::values::{Kind, Table, with_secret};
 use super::{Process, layout};
-use crate::eval::error::ErrorKind;
 use crate::runtime_model::{
     InterpretedChild, InterpretedFailure, InterpretedKey, InterpretedSlot, InterpretedStep,
 };
 use crate::{InspectionLimit, InspectionLimits, VariableUnavailableReason, VirtualAddress};
+use microscope_core::ExpressionErrorKind as ErrorKind;
 
 fn code_points(text: &str) -> Vec<u32> {
     text.chars().map(u32::from).collect()

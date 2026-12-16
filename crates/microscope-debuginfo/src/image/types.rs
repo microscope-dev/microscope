@@ -1107,7 +1107,7 @@ pub fn add_to(
             && let Some(encoded) = encoder.identities.get(record.identity.get() as usize)
         {
             bases.push((&*identity.base, StrId(encoded.base.get()), id));
-            if let Some(key) = crate::eval::types::c_type_key_of_name(&identity.base)
+            if let Some(key) = microscope_core::c_type_key_of_name(&identity.base)
                 && key != identity.base.as_ref()
             {
                 base_keys.push((key, id));
@@ -2147,7 +2147,7 @@ fn validate_indexes(image: &Image) -> Result<(), String> {
                 .get(record.identity.get() as usize)
                 .ok_or("a type names no identity")?;
             let base = strings.get(StrId(identity.base.get()));
-            let key = crate::eval::types::c_type_key_of_name(base).filter(|key| key != base);
+            let key = microscope_core::c_type_key_of_name(base).filter(|key| key != base);
             expected += 1 + usize::from(key.is_some());
             Some((base, key))
         };

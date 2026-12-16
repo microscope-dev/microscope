@@ -12,14 +12,13 @@ use super::objects::{Problem, Record, malformed};
 use super::text;
 use super::values::{Dict, Object, Values, exact};
 use super::{address, handle};
-use crate::eval::error::ErrorKind;
-use crate::eval::target::{MAX_TUPLE_DEPTH, MAX_TUPLE_KEYS};
 use crate::image::python::{Constant, Field};
 use crate::runtime_model::{
     InterpretedFailure, InterpretedKey, InterpretedKind, InterpretedName, InterpretedOperand,
     InterpretedStep,
 };
 use crate::{TextCompletion, TextSummary, VariableUnavailableReason, VirtualAddress};
+use microscope_core::{ExpressionErrorKind as ErrorKind, MAX_TUPLE_DEPTH, MAX_TUPLE_KEYS};
 
 const OPERAND_TEXT: u64 = 1 << 16;
 

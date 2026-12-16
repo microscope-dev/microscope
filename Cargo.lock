@@ -2306,7 +2306,6 @@ dependencies = [
  "memchr",
  "microscope-core",
  "microscope-data",
- "microscope-eval",
  "microscope-infra",
  "microscope-primitives",
  "microscope-probes",
@@ -2411,7 +2410,6 @@ version = "0.1.0"
 dependencies = [
  "microscope-core",
  "microscope-debuginfo",
- "microscope-eval",
  "microscope-primitives",
  "object",
  "proptest",

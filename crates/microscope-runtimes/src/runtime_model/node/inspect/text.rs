@@ -1,7 +1,7 @@
 use std::fmt::Write as _;
 
 use super::BigInt;
-pub use crate::view::summary::number_to_string;
+pub use microscope_core::js_number::number_to_string;
 
 fn meta(unit: u16) -> Option<&'static str> {
     const LOW: [&str; 32] = [

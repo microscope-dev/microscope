@@ -98,7 +98,7 @@ impl Session {
                 self.client.important(warning).await?;
             }
 
-            for error in image.view_errors() {
+            for error in microscope_engine::embedded_view_errors(image) {
                 self.client.important(format!("views: {error}")).await?;
             }
         }

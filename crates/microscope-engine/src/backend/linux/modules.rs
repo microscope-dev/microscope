@@ -92,6 +92,7 @@ impl<P: InspectionOps> Controller<P> {
         self.views.evict_module(id);
         let image = module.loaded.image;
         if !self.modules.values().any(|m| m.loaded.image == image) {
+            self.views.evict_image(image);
             self.runtime_models.get_mut().remove(&image);
             self.landing_pad_cache
                 .get_mut()

@@ -20,7 +20,6 @@ foldhash = "0.2"
 memchr = "2.8"
 microscope-core = { path = "../microscope-core" }
 microscope-data = { path = "../microscope-data" }
-microscope-eval = { path = "../microscope-eval" }
 microscope-infra = { path = "../microscope-infra" }
 microscope-primitives = { path = "../microscope-primitives" }
 microscope-probes = { path = "../../sdk/rust-probes" }

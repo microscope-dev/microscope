@@ -28,6 +28,7 @@ pub mod error;
 #[doc(hidden)]
 pub mod flight_recorder;
 pub mod inspection;
+pub mod js_number;
 pub mod model;
 pub mod rust_names;
 pub mod shared;
@@ -83,3 +84,7 @@ pub use shared::{
     c_type_key_of_name, interpreted_identity,
 };
 pub use source_map::SourcePathMap;
+
+pub const EMBEDDED_VIEWS_SECTION: &str = ".debug_microscope_views";
+pub const MAX_TUPLE_DEPTH: usize = 8;
+pub const MAX_TUPLE_KEYS: usize = 64;

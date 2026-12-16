@@ -8,7 +8,7 @@ use std::sync::Arc;
 use super::ViewSet;
 use super::syntax::{Error, MAX_FILE_BYTES};
 
-pub const SECTION: &str = ".debug_microscope_views";
+pub use microscope_core::EMBEDDED_VIEWS_SECTION as SECTION;
 
 pub const VIEW_TEXT: u8 = 1;
 

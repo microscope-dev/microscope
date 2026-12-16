@@ -1826,7 +1826,7 @@ pub struct InterpretedOperand {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterpretedFailure {
-    Refused(crate::eval::error::ErrorKind, Arc<str>),
+    Refused(microscope_core::ExpressionErrorKind, Arc<str>),
 
     Unavailable(crate::VariableUnavailableReason),
 }
@@ -1834,7 +1834,7 @@ pub enum InterpretedFailure {
 impl InterpretedFailure {
     fn interprets_nothing() -> Self {
         Self::Refused(
-            crate::eval::error::ErrorKind::Unsupported,
+            microscope_core::ExpressionErrorKind::Unsupported,
             "the runtime interprets no code".into(),
         )
     }

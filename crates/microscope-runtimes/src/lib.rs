@@ -60,7 +60,6 @@ pub use microscope_debuginfo::{
     CodeInstance, Function, ModuleImage, Symbol, ThreadLocal, cache, debug_info, disassembly,
     image, model, unwind,
 };
-pub use microscope_eval::{condition, eval, view, view_files};
 pub(crate) use microscope_primitives::span;
 
 pub mod runtime_model;

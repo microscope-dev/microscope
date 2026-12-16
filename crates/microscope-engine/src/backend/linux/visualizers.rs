@@ -314,14 +314,15 @@ impl<P: InspectionOps> Controller<P> {
 
     pub(super) fn renderers(&self) -> Arc<[Arc<Renderer>]> {
         let built_in = crate::view::ViewSet::built_in();
+        let embedded: Vec<Arc<crate::view::ViewSet>> = self
+            .modules
+            .values()
+            .map(|module| self.views.embedded(&module.image))
+            .collect();
         self.views
             .set
             .renderers()
-            .chain(
-                self.modules
-                    .values()
-                    .flat_map(|module| module.image.views().renderers()),
-            )
+            .chain(embedded.iter().flat_map(|set| set.renderers()))
             .chain(built_in.renderers())
             .cloned()
             .collect()

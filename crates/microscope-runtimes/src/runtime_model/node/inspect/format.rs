@@ -1108,7 +1108,7 @@ const fn plural(count: usize) -> &'static str {
 }
 
 pub fn format_number(value: f64) -> String {
-    crate::view::summary::javascript_number(value)
+    microscope_core::js_number::javascript_number(value)
 }
 
 fn format_bigint(value: &BigInt) -> String {

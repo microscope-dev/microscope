@@ -68,7 +68,6 @@ pub use microscope_core::{
     inspection, record, rust_names, source_map, suggest, type_identity,
 };
 pub use microscope_data::{capture, object, sanitize, symbols, syscalls, view as capture_view};
-pub use microscope_eval::{ViewFileError, condition, eval, view, view_files};
 pub use microscope_infra::{count, credentials, pool, span, timings};
 
 pub mod cache;

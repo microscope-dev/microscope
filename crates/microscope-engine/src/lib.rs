@@ -37,6 +37,25 @@ pub use microscope_eval::{
     ReplayedRun, built_in_views, condition, eval, is_built_in_view, replay_kernel_runs, view,
     view_files,
 };
+
+#[must_use]
+pub fn embedded_view_set(image: &ModuleImage) -> Arc<view::ViewSet> {
+    let bytes = image.embedded_views();
+    if bytes.is_empty() {
+        return view::ViewSet::empty();
+    }
+
+    let module = image
+        .path()
+        .file_name()
+        .map_or_else(|| "module".into(), |name| name.to_string_lossy());
+    Arc::new(view::embedded::view_set(&module, bytes))
+}
+
+#[must_use]
+pub fn embedded_view_errors(image: &ModuleImage) -> Vec<ViewFileError> {
+    embedded_view_set(image).errors().to_vec()
+}
 pub use microscope_runtimes::runtime_model;
 
 #[doc(hidden)]

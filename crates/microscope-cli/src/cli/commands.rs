@@ -4512,12 +4512,16 @@ impl RunLines {
                             format!("{}: {warning}", renderer.paint(Role::Warning, "warning"))
                         }),
                 );
-                self.lines.extend(image.view_errors().iter().map(|error| {
-                    format!(
-                        "{}: views: {error}",
-                        renderer.paint(Role::Warning, "warning")
-                    )
-                }));
+                self.lines.extend(
+                    microscope_engine::embedded_view_errors(&image)
+                        .into_iter()
+                        .map(|error| {
+                            format!(
+                                "{}: views: {error}",
+                                renderer.paint(Role::Warning, "warning")
+                            )
+                        }),
+                );
                 images.push(image);
             }
         }

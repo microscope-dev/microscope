@@ -147,7 +147,7 @@ pub(super) fn member(
     if name == "-0"
         || name
             .parse::<f64>()
-            .is_ok_and(|number| crate::view::summary::number_to_string(number) == name)
+            .is_ok_and(|number| microscope_core::js_number::number_to_string(number) == name)
     {
         return element(reader, object, name);
     }

@@ -2021,7 +2021,7 @@ fn embedded_views(
     object: &object::File<'_>,
     most: u64,
 ) -> std::result::Result<Vec<u8>, DwarfError> {
-    let section = object.section_by_name(crate::view::embedded::SECTION);
+    let section = object.section_by_name(microscope_core::EMBEDDED_VIEWS_SECTION);
     Ok(super::compressed::read_one(section, most)?.into_owned())
 }
 

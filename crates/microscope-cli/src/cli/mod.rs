@@ -432,11 +432,9 @@ impl Cli {
         warnings.extend(self.reload_views().await);
 
         warnings.extend(
-            self.debugger()
-                .module_image()
-                .view_errors()
-                .iter()
-                .map(ToString::to_string),
+            microscope_engine::embedded_view_errors(&self.debugger().module_image())
+                .into_iter()
+                .map(|error| error.to_string()),
         );
 
         warnings
