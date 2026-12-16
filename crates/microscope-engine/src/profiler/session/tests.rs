@@ -1,0 +1,426 @@
+use std::time::Duration;
+
+#[test]
+fn a_program_ending_before_its_first_task_snapshot_explains_the_empty_result() {
+    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("build/test-programs/profile-kernel");
+    let mut command = std::process::Command::new(program);
+    command.arg("2000000");
+    let recording = crate::profiler::record(
+        command,
+        &super::RecordOptions {
+            snapshots: Some(Duration::from_secs(60)),
+            stopping: super::Stopping::Allowed,
+            ..super::RecordOptions::default()
+        },
+    )
+    .expect("record short target");
+    assert!(recording.status.success());
+    let (taken, _, failed) = recording.profile.task_snapshots();
+    assert_eq!((taken, failed), (0, 0));
+    let notes = recording.profile.task_snapshot_problems();
+    assert!(
+        notes
+            .iter()
+            .any(|(_, note)| note.contains("no task snapshot was taken before recording ended")),
+        "{notes:?}"
+    );
+}
+
+struct Caller {
+    asking: std::io::PipeWriter,
+    answers: std::io::BufReader<std::io::PipeReader>,
+}
+
+impl Caller {
+    fn launch(ring_pages: usize) -> (super::perf::Launched, Self, super::perf::EventOptions) {
+        use nix::sched::{CpuSet, sched_getaffinity, sched_setaffinity};
+        use nix::unistd::Pid;
+
+        let allowed = sched_getaffinity(Pid::from_raw(0)).expect("read allowed CPUs");
+        let cpu = (0..CpuSet::count())
+            .find(|&cpu| allowed.is_set(cpu).unwrap_or(false))
+            .expect("an allowed CPU");
+        let mut affinity = CpuSet::new();
+        affinity.set(cpu).expect("select one CPU");
+        let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("build/test-programs/profile-calls");
+        let (source, _) = super::perf_source(
+            &program,
+            &super::SampleSource::Function {
+                symbol: "hot".into(),
+            },
+            None,
+            1,
+        )
+        .expect("find hot");
+        let options = super::perf::EventOptions {
+            source,
+            extra_sources: Vec::new(),
+            stack_bytes: 32768,
+            kernel: false,
+            ring_pages,
+            switches: false,
+        };
+        let (asked, asking) = std::io::pipe().expect("a pipe");
+        let (answers, answering) = std::io::pipe().expect("a pipe");
+        let mut command = std::process::Command::new(program);
+        command.arg("-").stdin(asked).stdout(answering);
+        let launched = super::perf::launch(
+            command,
+            &options,
+            &super::perf::LaunchOptions {
+                no_address_randomization: true,
+                filter: None,
+                cpus: None,
+            },
+            |pid, _| {
+                sched_setaffinity(Pid::from_raw(pid.cast_signed()), &affinity)
+                    .map_err(|error| error.to_string())
+            },
+        )
+        .expect("launch the program");
+        let caller = Self {
+            asking,
+            answers: std::io::BufReader::new(answers),
+        };
+
+        (launched, caller, options)
+    }
+
+    fn call(&mut self, events: &super::perf::Events, calls: u64) {
+        use std::io::{BufRead as _, Write as _};
+
+        events.holding_the_reader(|| {
+            writeln!(self.asking, "{calls}").expect("ask for calls");
+            let mut answer = String::new();
+            self.answers
+                .read_line(&mut answer)
+                .expect("hear the calls end");
+            assert_eq!(answer, "called\n", "{calls} calls");
+        });
+    }
+}
+
+fn read_everything(events: &super::perf::Events) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !events.rings_read() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the reader left records in the rings: {} bytes queued, {:?}",
+            events.queued(),
+            events.counts()
+        );
+        std::thread::sleep(Duration::from_micros(100)); // sleep-ok: poll
+    }
+}
+
+#[test]
+fn breakpoint_samples_are_read_while_processing_is_busy() {
+    let (
+        super::perf::Launched {
+            events, exit, gate, ..
+        },
+        mut caller,
+        _,
+    ) = Caller::launch(32);
+    let status = events
+        .read_while(|| {
+            gate.open().expect("open the gate");
+            for _ in 0..6 {
+                caller.call(&events, 1);
+                read_everything(&events);
+            }
+            drop(caller);
+            exit.join()
+        })
+        .expect("the waiter ends")
+        .expect("the program exits");
+    assert!(status.success(), "{status}");
+    let counts = events.counts();
+    assert_eq!(counts.counted, 6, "every call is counted: {counts:?}");
+    assert_eq!(counts.lost_samples, 0, "{counts:?}");
+    assert_eq!(events.behind(Some(super::monotonic())), []);
+
+    let mut records = Vec::new();
+    events.drain(&mut records);
+    let mut remaining = records.as_slice();
+    let mut samples = 0;
+    while let Some(record) = super::perf::decode::next(remaining) {
+        let (record, bytes) = record.expect("a whole perf record");
+        if matches!(record, super::perf::decode::Record::Sample(_)) {
+            samples += 1;
+        }
+        remaining = &remaining[bytes..];
+    }
+    assert!(remaining.is_empty(), "no partial record remains");
+    assert_eq!(samples, 6, "every counted call has its sample");
+}
+
+#[test]
+fn collection_at_a_low_rate_stops_at_once() {
+    let program = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("build/test-programs/profile-calls");
+    let options = super::perf::EventOptions {
+        source: super::perf::Source::Clock {
+            period: Duration::from_millis(20),
+        },
+        extra_sources: Vec::new(),
+        stack_bytes: 1024,
+        kernel: false,
+        ring_pages: 8,
+        switches: false,
+    };
+    let mut command = std::process::Command::new(program);
+    command.arg("1000000000");
+    let super::perf::Launched {
+        events,
+        exit,
+        killer,
+        gate,
+        ..
+    } = super::perf::launch(
+        command,
+        &options,
+        &super::perf::LaunchOptions {
+            no_address_randomization: true,
+            filter: None,
+            cpus: None,
+        },
+        |_, _| Ok(()),
+    )
+    .expect("launch the program");
+    let stopping = events.read_while(|| {
+        gate.open().expect("open the gate");
+        std::thread::sleep(Duration::from_millis(30)); // sleep-ok: workload
+        std::time::Instant::now()
+    });
+    let stopped = stopping.elapsed();
+    killer.kill();
+    let _ = exit.join();
+    assert!(stopped < Duration::from_millis(20), "took {stopped:?}");
+}
+
+#[test]
+fn a_full_breakpoint_queue_keeps_counting_calls() {
+    let (
+        super::perf::Launched {
+            mut events,
+            exit,
+            gate,
+            ..
+        },
+        mut caller,
+        options,
+    ) = Caller::launch(128);
+    let queue = 256 * 1024;
+    events.set_queue_bytes(queue);
+    let status = events
+        .read_while(|| {
+            gate.open().expect("open the gate");
+            let mut calls = 0;
+            while events.queued() < queue {
+                caller.call(&events, 1);
+                calls += 1;
+                read_everything(&events);
+            }
+            caller.call(&events, 20000 - calls);
+            drop(caller);
+            exit.join()
+        })
+        .expect("the waiter ends")
+        .expect("the program exits");
+    assert!(status.success(), "{status}");
+    let counts = events.counts();
+    assert_eq!(counts.counted, 20000, "{counts:?}");
+    assert!(counts.lost_samples > 0, "the queue overflows: {counts:?}");
+    assert_eq!(events.behind(Some(super::monotonic())), []);
+    let mut records = Vec::new();
+    events.drain(&mut records);
+    assert!(
+        records.len() >= queue,
+        "the queue filled: {} bytes, {counts:?}",
+        records.len()
+    );
+    let ring = options.ring_pages * 4096;
+    assert!(
+        records.len() <= queue + 2 * ring,
+        "collection is bounded: {}",
+        records.len()
+    );
+}
+
+#[test]
+fn jsc_command_detection_and_jitdump_dir_cleanup() {
+    use std::process::Command;
+
+    assert!(super::is_jsc_command(&Command::new("/usr/local/bin/bun")));
+    assert!(super::is_jsc_command(&Command::new("bun-profile")));
+    assert!(super::is_jsc_command(&Command::new("jsc")));
+    let mut wrapped = Command::new("taskset");
+    wrapped.args(["-c", "2", "/opt/bun/bun-profile", "run", "bench.js"]);
+    assert!(super::is_jsc_command(&wrapped));
+    assert!(!super::is_jsc_command(&Command::new("python3")));
+    let mut non_jsc_wrapped = Command::new("taskset");
+    non_jsc_wrapped.args(["-c", "2", "/bin/true"]);
+    assert!(!super::is_jsc_command(&non_jsc_wrapped));
+
+    let dir = super::JitDumpDir::create().expect("create temp jitdump dir");
+    let path = dir.path.clone();
+    assert!(path.is_dir());
+    drop(dir);
+    assert!(!path.exists(), "JitDumpDir must clean up on drop");
+}
+
+#[test]
+fn a_live_read_that_ends_after_the_next_was_due_says_so() {
+    let ms = Duration::from_millis;
+    let every = ms(1);
+    assert!(super::fell_behind(ms(0), Duration::from_micros(300), every).is_none());
+    assert!(
+        super::fell_behind(ms(0), ms(3), every).is_some(),
+        "took long"
+    );
+    let late = super::fell_behind(ms(3), Duration::from_micros(200), every);
+    assert!(
+        late.is_some_and(|note| note.starts_with("a live read took")),
+        "began late"
+    );
+}
+
+#[test]
+fn opportunistic_cycles_falls_back_to_cpu_clock_on_permission_or_missing_pmu() {
+    use super::super::{ProfileEvent, RecordNote, RecordOptions, SampleSource};
+    use super::perf::SamplingPrecision;
+
+    for errno in [
+        nix::libc::EACCES,
+        nix::libc::EPERM,
+        nix::libc::ENOENT,
+        nix::libc::EOPNOTSUPP,
+    ] {
+        let mut opts = RecordOptions {
+            source: SampleSource::Event {
+                event: ProfileEvent::Cycles,
+                period: None,
+                rate: 999,
+            },
+            fallback_to_clock: true,
+            ..RecordOptions::default()
+        };
+        let note = opts
+            .resolve_cycles_fallback_with(|_| Err(std::io::Error::from_raw_os_error(errno)))
+            .expect("fallback note");
+        assert_eq!(opts.source, SampleSource::Clock { rate: 999 });
+        assert!(!opts.fallback_to_clock);
+        let reason = opts
+            .cycles_fallback_reason
+            .as_deref()
+            .expect("recorded fallback reason");
+        assert!(reason.contains("fell back to cpu-clock"), "{reason}");
+        assert_eq!(
+            note,
+            RecordNote::CyclesFallback {
+                why: reason.to_owned()
+            }
+        );
+    }
+
+    // Succeeding probe keeps hardware cycles with no fallback reason.
+    let mut ok_opts = RecordOptions {
+        source: SampleSource::Event {
+            event: ProfileEvent::Cycles,
+            period: None,
+            rate: 999,
+        },
+        fallback_to_clock: true,
+        ..RecordOptions::default()
+    };
+    assert!(
+        ok_opts
+            .resolve_cycles_fallback_with(|_| Ok(SamplingPrecision::AmdIbs))
+            .is_none()
+    );
+    assert_eq!(
+        ok_opts.source,
+        SampleSource::Event {
+            event: ProfileEvent::Cycles,
+            period: None,
+            rate: 999,
+        }
+    );
+    assert!(ok_opts.cycles_fallback_reason.is_none());
+
+    // Explicit cycles (fallback_to_clock = false) does not fall back.
+    let mut explicit = RecordOptions {
+        source: SampleSource::Event {
+            event: ProfileEvent::Cycles,
+            period: None,
+            rate: 999,
+        },
+        fallback_to_clock: false,
+        ..RecordOptions::default()
+    };
+    assert!(
+        explicit
+            .resolve_cycles_fallback_with(|_| {
+                Err(std::io::Error::from_raw_os_error(nix::libc::ENOENT))
+            })
+            .is_none()
+    );
+    assert_eq!(
+        explicit.source,
+        SampleSource::Event {
+            event: ProfileEvent::Cycles,
+            period: None,
+            rate: 999,
+        }
+    );
+}
+
+#[test]
+fn syscalls_unavailable_note_prints_setcap_only_when_privileges_missing() {
+    let missing_caps = super::RecordNote::SyscallsUnavailable {
+        why: "this process has neither CAP_BPF nor CAP_PERFMON".into(),
+        needs_capabilities: true,
+    }
+    .to_string();
+    assert!(
+        missing_caps.contains(&crate::backend::syscall_engines::bpf::setcap_command()),
+        "{missing_caps}"
+    );
+
+    let missing_btf = super::RecordNote::SyscallsUnavailable {
+        why: "the kernel's BTF, /sys/kernel/btf/vmlinux, is missing".into(),
+        needs_capabilities: false,
+    }
+    .to_string();
+    assert!(!missing_btf.contains("setcap"), "{missing_btf}");
+}
+
+#[test]
+fn attached_perf_source_applies_live_program_bias_for_function_breakpoints() {
+    use super::super::{RecordOptions, SampleSource};
+
+    let pid = std::process::id();
+    let Some(live_bias) = super::perf::program_bias(pid) else {
+        return;
+    };
+    let options = RecordOptions {
+        source: SampleSource::Function {
+            symbol: "main".into(),
+        },
+        ..RecordOptions::default()
+    };
+    let (_program, source, calls) =
+        super::attached_perf_source(pid, &options).expect("resolve main in current test binary");
+    let calls = calls.expect("breakpoint plan");
+    assert_eq!(calls.bias, live_bias);
+    assert!(matches!(
+        source,
+        super::perf::Source::Breakpoint { address, .. } if address == calls.loaded().get()
+    ));
+}
