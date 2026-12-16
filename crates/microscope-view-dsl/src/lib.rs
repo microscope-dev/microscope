@@ -1,5 +1,5 @@
-//! Pure expression evaluator, type visualizers (`.views`), breakpoint conditions,
-//! and project view discovery.
+//! Type visualizers (`.views` DSL), embedded view discovery, and WebAssembly
+//! view kernels.
 
 #![cfg_attr(
     not(test),
@@ -14,8 +14,6 @@
     )
 )]
 
-pub mod condition;
-pub mod eval;
 pub mod view;
 pub mod view_files;
 
@@ -25,12 +23,7 @@ pub(crate) use microscope_primitives::test_strategies;
 
 use microscope_core::ViewName;
 
-pub use condition::{Condition, LogMessage, LogSegment};
-pub use eval::Evaluation;
-pub use eval::bind::Mode as EvaluationMode;
-pub use eval::error::{ErrorKind as ExpressionErrorKind, ExpressionError};
-pub use eval::syntax::{Expression, Span};
-pub use view::summary::{
+pub use microscope_expr::summary::{
     Characters, characters as characters_of, float as float_text, function as function_text,
     integer as integer_text, quoted as quoted_text, scalar as scalar_text, symbol as symbol_text,
     value as value_summary,

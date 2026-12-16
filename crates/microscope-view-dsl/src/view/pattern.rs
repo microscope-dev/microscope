@@ -3,11 +3,11 @@
 //! Captures generic type and const arguments for use during view binding, and
 //! enforces consistency when the same capture name appears more than once.
 
-use crate::eval::types::TypeSource;
 use microscope_core::type_identity::same_integer;
 use microscope_core::{
     GoKind, IntegerValue, SourceLanguage, TypeArgument, TypeIdentity, TypeReference,
 };
+use microscope_expr::eval::types::TypeSource;
 
 use super::syntax::{ArgumentPattern, Language, Pattern, Segment};
 

@@ -12,7 +12,7 @@ pub mod kernel;
 pub mod pattern;
 pub mod run;
 pub mod scan;
-pub mod summary;
+pub use microscope_expr::summary;
 pub mod syntax;
 
 #[cfg(test)]
@@ -21,9 +21,9 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
-use crate::eval::target::Scope;
-use crate::eval::types::TypeSource;
 use microscope_core::{TypeInfo, TypeReference, ViewName};
+use microscope_expr::eval::target::Scope;
+use microscope_expr::eval::types::TypeSource;
 
 use bind::{BoundView, Rejection, SelfType};
 use syntax::View;

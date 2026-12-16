@@ -7,11 +7,11 @@ use super::run::{Child, Failure, Presented, children, present};
 use super::scan::Checkpoints;
 use super::syntax::{self, Language};
 use super::{ViewSet, choose};
-use crate::eval::fake::{Place, Step, World};
 use microscope_core::{
     BaseTypeEncoding as E, IntegerValue, SourceLanguage, TextCompletion, TypeArgument,
     TypeReference, VariableValue,
 };
+use microscope_expr::eval::fake::{Place, Step, World};
 
 fn bytes(values: &[u64]) -> Vec<u8> {
     values
@@ -34,7 +34,7 @@ fn world() -> World {
 }
 
 fn add_python(world: &mut World) {
-    use crate::eval::fake::Dynamic;
+    use microscope_expr::eval::fake::Dynamic;
 
     let x = world.dynamic(Dynamic::Int(3));
     let y = world.dynamic(Dynamic::Int(4));
@@ -1476,7 +1476,7 @@ fn an_element_a_scan_reaches_is_a_place() {
         .expect("a place");
     assert!(
         matches!(
-            crate::eval::target::Machine::load(&mut world, &second),
+            microscope_expr::eval::target::Machine::load(&mut world, &second),
             Ok(VariableValue::Scalar(microscope_core::ScalarValue::Signed(
                 2
             )))

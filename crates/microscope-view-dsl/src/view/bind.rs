@@ -6,18 +6,20 @@
 
 use std::sync::Arc;
 
-use crate::eval::bind::{Mode, bind as bind_expression, bind_condition, bind_value};
-use crate::eval::error::ErrorKind;
-use crate::eval::ir::Program;
-use crate::eval::number::Exact;
-use crate::eval::syntax::Expression;
-use crate::eval::syntax::ast::{BinaryOp, NodeKind};
-use crate::eval::target::{
+use microscope_expr::eval::bind::{Mode, bind as bind_expression, bind_condition, bind_value};
+use microscope_expr::eval::error::ErrorKind;
+use microscope_expr::eval::ir::Program;
+use microscope_expr::eval::number::Exact;
+use microscope_expr::eval::syntax::Expression;
+use microscope_expr::eval::syntax::ast::{BinaryOp, NodeKind};
+use microscope_expr::eval::target::{
     Lookup, Planned, Refusal, Register, Scope, StepKind, TypeLookup, TypeQuery,
 };
 
-use crate::eval::types::{Category, Ty, TypeSource, category, is_character, representation};
 use microscope_core::{BaseTypeEncoding, TypeArgument, TypeInfo, TypeKind, TypeReference};
+use microscope_expr::eval::types::{
+    Category, Ty, TypeSource, category, is_character, representation,
+};
 
 use super::pattern::{Captured, Captures};
 use super::syntax::{
@@ -1069,7 +1071,7 @@ fn suits(format: BoundFormat, ty: &Ty, types: &dyn TypeSource) -> Result<(), Str
 fn explain<S: Scope>(
     scope: &ViewScope<'_, S>,
     expr: &Expr,
-    error: &crate::ExpressionError,
+    error: &microscope_expr::ExpressionError,
 ) -> String {
     let at = error.span.text(expr.expression.text());
     if error.kind == ErrorKind::UnknownName {
@@ -1089,7 +1091,7 @@ fn explain<S: Scope>(
 fn rejection<S: Scope>(
     scope: &ViewScope<'_, S>,
     expr: &Expr,
-    error: &crate::ExpressionError,
+    error: &microscope_expr::ExpressionError,
 ) -> Rejection {
     Rejection {
         line: expr.line,
@@ -1158,8 +1160,8 @@ const NODES_ARE_POINTERS: &str = "a linked structure's nodes are pointers";
 
 fn conjuncts(expr: &Expr) -> Vec<Expr> {
     fn split(
-        tree: &crate::eval::syntax::Tree,
-        id: crate::eval::syntax::ast::NodeId,
+        tree: &microscope_expr::eval::syntax::Tree,
+        id: microscope_expr::eval::syntax::ast::NodeId,
         text: &str,
         out: &mut Vec<String>,
     ) {

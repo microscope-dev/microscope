@@ -1,12 +1,12 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use crate::eval::target::{Machine, Stop};
 use microscope_core::model::ValueStorage;
 use microscope_core::{
     InspectedValue, IntegerValue, ScalarValue, TextCompletion, TextSummary, TypeKind,
     ValueChildren, VariableState, VariableValue, VariableValueSource,
 };
+use microscope_expr::eval::target::{Machine, Stop};
 
 use super::bind::BoundFormat;
 use super::syntax::TimeUnit;

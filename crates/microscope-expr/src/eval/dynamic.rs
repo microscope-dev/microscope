@@ -99,7 +99,7 @@ fn computed(rules: Rules, value: LoadedValue) -> Loaded {
 }
 
 pub fn shown(value: &Loaded) -> Option<String> {
-    use crate::view::summary::{javascript_number, python_float};
+    use crate::summary::{javascript_number, python_float};
     Some(match (value.language?, &value.value) {
         (Rules::Python, LoadedValue::Bool(true)) => "True".to_owned(),
         (Rules::Python, LoadedValue::Bool(false)) => "False".to_owned(),

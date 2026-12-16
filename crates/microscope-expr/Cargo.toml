@@ -1,11 +1,14 @@
 [package]
-name = "microscope-eval"
+name = "microscope-expr"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Pure expression evaluator, type visualizers (.views), conditions, and view discovery for Microscope"
+description = "Pure expression parser, binder, evaluator, scalar summaries, and breakpoint conditions for Microscope"
 repository = "https://github.com/microscope-dev/microscope"
 publish = false
+
+[features]
+test-doubles = []
 
 [lints]
 workspace = true
@@ -14,7 +17,6 @@ workspace = true
 microscope-core = { path = "../microscope-core" }
 microscope-primitives = { path = "../microscope-primitives" }
 rustc_apfloat = "=0.2.3"
-wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
 
 [dev-dependencies]
 microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }

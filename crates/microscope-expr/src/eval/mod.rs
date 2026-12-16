@@ -9,8 +9,9 @@
 pub mod bind;
 mod dynamic;
 pub mod error;
-#[cfg(test)]
-pub(crate) mod fake;
+#[cfg(any(test, feature = "test-doubles"))]
+#[doc(hidden)]
+pub mod fake;
 pub mod interp;
 pub mod ir;
 pub mod number;

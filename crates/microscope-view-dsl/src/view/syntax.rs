@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use crate::eval::syntax::Expression;
 use microscope_core::IntegerValue;
+use microscope_expr::eval::syntax::Expression;
 
 pub const VERSION: u32 = 1;
 

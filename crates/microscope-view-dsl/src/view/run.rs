@@ -2,14 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::eval::interp::{self, Outcome, Value};
-use crate::eval::target::{Key, Machine, Refusal, Register, Stop, TextSpan};
-use crate::eval::types::{Category, TypeSource, category};
 use microscope_core::{
     InspectedValue, PresentedShape, TextCompletion, TextSummary, TypeInfo, TypeReference,
     ValueAccessUnavailableReason, VariableState, VariableUnavailableReason, VariableValue,
     ViewProblem,
 };
+use microscope_expr::eval::interp::{self, Outcome, Value};
+use microscope_expr::eval::target::{Key, Machine, Refusal, Register, Stop, TextSpan};
+use microscope_expr::eval::types::{Category, TypeSource, category};
 
 use super::bind::{
     BoundDynamic, BoundField, BoundFormat, BoundInputValue, BoundScan, BoundShape, BoundView,
@@ -70,7 +70,7 @@ fn refused(message: impl Into<Arc<str>>) -> Failure {
 
 fn unsupported(message: &str) -> Stop {
     Stop::Refused(Refusal::new(
-        crate::ExpressionErrorKind::Unsupported,
+        microscope_expr::ExpressionErrorKind::Unsupported,
         message,
     ))
 }
@@ -330,7 +330,10 @@ impl<M: Machine> Machine for ViewMachine<'_, M> {
         self.base.dynamic_key(at)
     }
 
-    fn load_dynamic(&mut self, at: &Self::Place) -> Result<crate::eval::target::Loaded, Stop> {
+    fn load_dynamic(
+        &mut self,
+        at: &Self::Place,
+    ) -> Result<microscope_expr::eval::target::Loaded, Stop> {
         self.base.load_dynamic(at)
     }
 
@@ -1786,7 +1789,9 @@ fn tuple_key_matches<M: Machine>(
         Err(stop) => return Err(stop),
     };
 
-    crate::eval::target::tuple_matches(key, &place, machine, &mut |machine, at| machine.present(at))
+    microscope_expr::eval::target::tuple_matches(key, &place, machine, &mut |machine, at| {
+        machine.present(at)
+    })
 }
 
 fn read_bytes<M: Machine>(

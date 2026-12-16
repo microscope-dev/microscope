@@ -1,0 +1,22 @@
+[package]
+name = "microscope-view-dsl"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Type visualizers (.views DSL), embedded view discovery, and WebAssembly view kernels for Microscope"
+repository = "https://github.com/microscope-dev/microscope"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+microscope-core = { path = "../microscope-core" }
+microscope-expr = { path = "../microscope-expr" }
+microscope-primitives = { path = "../microscope-primitives" }
+wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate"] }
+
+[dev-dependencies]
+microscope-expr = { path = "../microscope-expr", features = ["test-doubles"] }
+microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

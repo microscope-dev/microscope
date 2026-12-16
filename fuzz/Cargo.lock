@@ -2177,13 +2177,14 @@ dependencies = [
  "microscope-core",
  "microscope-data",
  "microscope-debuginfo",
- "microscope-eval",
+ "microscope-expr",
  "microscope-infra",
  "microscope-lang-node",
  "microscope-lang-python",
  "microscope-primitives",
  "microscope-probes",
  "microscope-runtimes",
+ "microscope-view-dsl",
  "nix",
  "object",
  "rayon",
@@ -2198,13 +2199,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "microscope-eval"
+name = "microscope-expr"
 version = "0.1.0"
 dependencies = [
  "microscope-core",
  "microscope-primitives",
  "rustc_apfloat",
- "wasmi",
 ]
 
 [[package]]
@@ -2394,6 +2394,16 @@ dependencies = [
  "rayon",
  "serde",
  "zstd",
+]
+
+[[package]]
+name = "microscope-view-dsl"
+version = "0.1.0"
+dependencies = [
+ "microscope-core",
+ "microscope-expr",
+ "microscope-primitives",
+ "wasmi",
 ]
 
 [[package]]

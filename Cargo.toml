@@ -10,7 +10,8 @@ members = [
     "crates/microscope-data",
     "crates/microscope-debuginfo",
     "crates/microscope-engine",
-    "crates/microscope-eval",
+    "crates/microscope-expr",
+    "crates/microscope-view-dsl",
     "crates/microscope-infra",
     "crates/microscope-lang-node",
     "crates/microscope-lang-python",
@@ -34,7 +35,8 @@ default-members = [
     "crates/microscope-data",
     "crates/microscope-debuginfo",
     "crates/microscope-engine",
-    "crates/microscope-eval",
+    "crates/microscope-expr",
+    "crates/microscope-view-dsl",
     "crates/microscope-infra",
     "crates/microscope-lang-node",
     "crates/microscope-lang-python",
@@ -181,7 +183,11 @@ debug = 0
 opt-level = 0
 debug = 0
 
-[profile.test.package.microscope-eval]
+[profile.test.package.microscope-expr]
+opt-level = 1
+debug = 0
+
+[profile.test.package.microscope-view-dsl]
 opt-level = 1
 debug = 0
 

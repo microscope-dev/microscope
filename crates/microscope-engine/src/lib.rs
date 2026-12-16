@@ -33,9 +33,9 @@ pub mod step_skip;
 pub use microscope_debuginfo::{
     CodeInstance, Function, Symbol, cache, debug_info, disassembly, image, model, unwind,
 };
-pub use microscope_eval::{
-    ReplayedRun, built_in_views, condition, eval, is_built_in_view, replay_kernel_runs, view,
-    view_files,
+pub use microscope_expr::{condition, eval};
+pub use microscope_view_dsl::{
+    ReplayedRun, built_in_views, is_built_in_view, replay_kernel_runs, view, view_files,
 };
 
 #[must_use]
