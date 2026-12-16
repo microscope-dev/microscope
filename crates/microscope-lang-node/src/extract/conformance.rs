@@ -7,10 +7,7 @@ use super::{layouts, requires_constant, requires_field};
 use crate::image::v8::{Constant, DYNAMIC_SYMBOLS, DispatchTable, Field};
 use microscope_core::ImageAddress;
 
-const GENERATED_FILE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/src/debug_info/v8/layouts.gen.rs"
-);
+const GENERATED_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/extract/layouts.gen.rs");
 
 const RENAMED: [(Field, &str); 4] = [
     (Field::ByteArrayValues, "ByteArray::Bytes"),
@@ -972,11 +969,11 @@ fn layouts_match_torque() {
     let actual = std::fs::read_to_string(GENERATED_FILE).unwrap_or_default();
     assert!(
         actual == expected,
-        "src/debug_info/v8/layouts.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
+        "src/extract/layouts.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
     );
 }
 
-const SLICES_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/image/v8/slices.gen.rs");
+const SLICES_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/layout/slices.gen.rs");
 
 #[test]
 fn slices_match_torque() {
@@ -989,14 +986,12 @@ fn slices_match_torque() {
     let actual = std::fs::read_to_string(SLICES_FILE).unwrap_or_default();
     assert!(
         actual == expected,
-        "src/image/v8/slices.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
+        "src/layout/slices.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
     );
 }
 
-const TRANSLATIONS_FILE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/src/image/v8/translation.gen.rs"
-);
+const TRANSLATIONS_FILE: &str =
+    concat!(env!("CARGO_MANIFEST_DIR"), "/src/layout/translation.gen.rs");
 
 #[test]
 fn translations_match_torque() {
@@ -1009,11 +1004,11 @@ fn translations_match_torque() {
     let actual = std::fs::read_to_string(TRANSLATIONS_FILE).unwrap_or_default();
     assert!(
         actual == expected,
-        "src/image/v8/translation.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
+        "src/layout/translation.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
     );
 }
 
-const BYTECODES_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/image/v8/bytecodes.gen.rs");
+const BYTECODES_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/layout/bytecodes.gen.rs");
 
 #[test]
 fn bytecode_sizes_match_torque() {
@@ -1026,11 +1021,11 @@ fn bytecode_sizes_match_torque() {
     let actual = std::fs::read_to_string(BYTECODES_FILE).unwrap_or_default();
     assert!(
         actual == expected,
-        "src/image/v8/bytecodes.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
+        "src/layout/bytecodes.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
     );
 }
 
-const BUILTINS_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/image/v8/builtins.gen.rs");
+const BUILTINS_FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/layout/builtins.gen.rs");
 
 #[test]
 fn builtin_ids_match_release() {
@@ -1048,7 +1043,7 @@ fn builtin_ids_match_release() {
     let actual = std::fs::read_to_string(BUILTINS_FILE).unwrap_or_default();
     assert!(
         actual == expected,
-        "src/image/v8/builtins.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
+        "src/layout/builtins.gen.rs is stale; rerun with MICROSCOPE_UPDATE_V8=1"
     );
 }
 
