@@ -1002,51 +1002,61 @@ impl Controller<CoreTarget> {
                 continue;
             };
 
-            record!("request {}", request.describe());
-            match request {
-                Request::Shutdown { reply } => {
-                    let _ = reply.send(Ok(()));
-                    return;
-                }
-
-                Request::AddBreakpoint { reply, .. }
-                | Request::RemoveBreakpoint { reply, .. }
-                | Request::SetBreakpointEnabled { reply, .. }
-                | Request::SetBreakpointHitCondition { reply, .. }
-                | Request::SetBreakpointCondition { reply, .. }
-                | Request::SetBreakpointLogMessage { reply, .. } => reject(reply),
-                Request::RemoveAllBreakpoints { reply } => reject(reply),
-                Request::ResolveWatchTarget { reply, .. } => reject(reply),
-                Request::AddWatchpoint { reply, .. }
-                | Request::RemoveWatchpoint { reply, .. }
-                | Request::SetWatchpointEnabled { reply, .. }
-                | Request::SetWatchpointHitCondition { reply, .. }
-                | Request::SetWatchpointCondition { reply, .. } => reject(reply),
-                Request::RemoveAllWatchpoints { reply } => reject(reply),
-                Request::AddCatchpoint { reply, .. } | Request::RemoveCatchpoint { reply, .. } => {
-                    reject(reply);
-                }
-
-                Request::Launch { reply, .. }
-                | Request::Continue { reply, .. }
-                | Request::Step { reply, .. }
-                | Request::Advance { reply, .. }
-                | Request::Jump { reply, .. }
-                | Request::Pause { reply, .. } => reject(reply),
-                Request::Attach { reply, .. } => reject(reply),
-                Request::Kill { reply }
-                | Request::Terminate { reply }
-                | Request::ReleaseOnShutdown { reply } => reject(reply),
-                Request::WriteMemory { reply, .. } => reject(reply),
-                Request::SetExceptionStops { stops, reply } => {
-                    let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
-                }
-                Request::SetExecStops { stops, reply } => {
-                    let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
-                }
-                request => self.handle_inspection_request(request),
+            if !self.handle_post_mortem_request(request) {
+                return;
             }
         }
+    }
+}
+
+impl<P: InspectionOps> Controller<P> {
+    fn handle_post_mortem_request(&mut self, request: Request) -> bool {
+        record!("request {}", request.describe());
+        match request {
+            Request::Shutdown { reply } => {
+                let _ = reply.send(Ok(()));
+                return false;
+            }
+
+            Request::AddBreakpoint { reply, .. }
+            | Request::RemoveBreakpoint { reply, .. }
+            | Request::SetBreakpointEnabled { reply, .. }
+            | Request::SetBreakpointHitCondition { reply, .. }
+            | Request::SetBreakpointCondition { reply, .. }
+            | Request::SetBreakpointLogMessage { reply, .. } => reject(reply),
+            Request::RemoveAllBreakpoints { reply } => reject(reply),
+            Request::ResolveWatchTarget { reply, .. } => reject(reply),
+            Request::AddWatchpoint { reply, .. }
+            | Request::RemoveWatchpoint { reply, .. }
+            | Request::SetWatchpointEnabled { reply, .. }
+            | Request::SetWatchpointHitCondition { reply, .. }
+            | Request::SetWatchpointCondition { reply, .. } => reject(reply),
+            Request::RemoveAllWatchpoints { reply } => reject(reply),
+            Request::AddCatchpoint { reply, .. } | Request::RemoveCatchpoint { reply, .. } => {
+                reject(reply);
+            }
+
+            Request::Launch { reply, .. }
+            | Request::LaunchByExec { reply, .. }
+            | Request::Continue { reply, .. }
+            | Request::Step { reply, .. }
+            | Request::Advance { reply, .. }
+            | Request::Jump { reply, .. }
+            | Request::Pause { reply, .. } => reject(reply),
+            Request::Attach { reply, .. } => reject(reply),
+            Request::Kill { reply }
+            | Request::Terminate { reply }
+            | Request::ReleaseOnShutdown { reply } => reject(reply),
+            Request::WriteMemory { reply, .. } => reject(reply),
+            Request::SetExceptionStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exception_stops, stops)));
+            }
+            Request::SetExecStops { stops, reply } => {
+                let _ = reply.send(Ok(std::mem::replace(&mut self.exec_stops, stops)));
+            }
+            request => self.handle_inspection_request(request),
+        }
+        true
     }
 }
 
@@ -1146,6 +1156,26 @@ mod tests {
             choose_unproven(only_unplaced(), false),
             Err(Error::CoreModuleMismatch { path, detail })
                 if path == Path::new("/a") && detail == "unplaced"
+        ));
+    }
+
+    #[test]
+    fn post_mortem_rejects_launch_by_exec() {
+        let mut harness = crate::backend::linux::tests::watch_harness(1);
+        let (reply, mut receiver) = tokio::sync::oneshot::channel();
+        assert!(
+            harness
+                .controller
+                .handle_post_mortem_request(Request::LaunchByExec {
+                    process_id: crate::ProcessId::new(1),
+                    stop_at_entry: false,
+                    release: Box::new(|| {}),
+                    reply,
+                })
+        );
+        assert!(matches!(
+            receiver.try_recv(),
+            Ok(Err(Error::PostMortemTarget))
         ));
     }
 }
