@@ -2428,6 +2428,7 @@ name = "microscope-sanitize"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "base64 0.22.1",
  "foldhash 0.2.0",
  "memchr",
  "microscope-capture",

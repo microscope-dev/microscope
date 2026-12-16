@@ -15,6 +15,7 @@ use crate::image::{StrId, Strings};
 use crate::object::SharedSymbols;
 
 pub use builder::CaptureBuilder;
+pub use compact::ProjectionPolicy;
 pub use records::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

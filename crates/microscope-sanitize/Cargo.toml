@@ -10,6 +10,7 @@ publish = false
 
 [dependencies]
 aws-lc-rs = "1.19"
+base64 = "0.22"
 foldhash = "0.2"
 memchr = "2.8"
 microscope-capture = { path = "../microscope-capture" }

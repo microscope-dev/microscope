@@ -1,9 +1,8 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use microscope_data::{
     object::TimeUnit,
-    sanitize::{Action, Builtin, HashKey, Rule, RuleSpec, Sanitizer},
+    sanitize::{Builtin, HashKey, Sanitizer},
 };
 
 use microscope_engine::{
@@ -106,97 +105,18 @@ pub fn build_sanitizers(
     }
 }
 
-pub type BuiltSanitizers = (Arc<Sanitizer>, BTreeMap<String, Arc<Sanitizer>>);
+pub use microscope_data::sanitize::BuiltSanitizers;
 
 pub fn try_build_sanitizers(
     local: &SanitizeConfig,
     remote: Option<&SanitizerPolicyDirective>,
 ) -> Result<BuiltSanitizers, String> {
-    let mut builtins: Vec<Builtin> = Builtin::DEFAULT
-        .iter()
-        .copied()
-        .filter(|b| !local.disable_builtins.contains(b))
-        .collect();
-    if let Some(rem) = remote {
-        for name in &rem.enabled_builtins {
-            let b = name
-                .parse::<Builtin>()
-                .map_err(|e| format!("unknown builtin rule {name:?}: {e}"))?;
-            if !local.disable_builtins.contains(&b) && !builtins.contains(&b) {
-                builtins.push(b);
-            }
-        }
-    }
-
-    let key_bytes: Vec<u8> = match remote.and_then(|r| r.hash_key.as_deref()) {
-        Some(b64) => {
-            let decoded = URL_SAFE_NO_PAD
-                .decode(b64)
-                .map_err(|e| format!("invalid base64 hash_key: {e}"))?;
-            if decoded.is_empty() {
-                return Err("empty sanitizer hash_key".to_owned());
-            }
-            decoded
-        }
-        None => b"microscope-agent-local".to_vec(),
-    };
-
-    let mut org_specs: Vec<RuleSpec> = local.rules.clone();
-    let mut per_project_specs: BTreeMap<String, Vec<RuleSpec>> = BTreeMap::new();
-    if let Some(rem) = remote {
-        for r in &rem.rules {
-            let action = Action::parse(&r.action).ok_or_else(|| {
-                format!(
-                    "unknown sanitizer action {:?} on rule {:?}",
-                    r.action, r.name
-                )
-            })?;
-            let spec = RuleSpec {
-                name: r.name.clone(),
-                fields: r.fields.clone(),
-                pattern: r.pattern.clone(),
-                action,
-            };
-            Rule::new(&spec).map_err(|e| format!("invalid rule {:?}: {e}", r.name))?;
-            if let Some(proj) = &r.project {
-                per_project_specs
-                    .entry(proj.to_ascii_lowercase())
-                    .or_default()
-                    .push(spec);
-            } else {
-                org_specs.push(spec);
-            }
-        }
-    }
-
-    let compile = |specs: &[RuleSpec]| -> Result<Vec<Rule>, String> {
-        specs
-            .iter()
-            .map(|spec| Rule::new(spec).map_err(|e| format!("invalid rule {:?}: {e}", spec.name)))
-            .collect()
-    };
-
-    let org_sanitizer = Arc::new(Sanitizer::new(
-        &builtins,
-        compile(&org_specs)?,
-        HashKey::new(&key_bytes),
-    ));
-
-    let mut project_sanitizers = BTreeMap::new();
-    for (proj_key, extra_specs) in per_project_specs {
-        let mut combined = org_specs.clone();
-        combined.extend(extra_specs);
-        project_sanitizers.insert(
-            proj_key,
-            Arc::new(Sanitizer::new(
-                &builtins,
-                compile(&combined)?,
-                HashKey::new(&key_bytes),
-            )),
-        );
-    }
-
-    Ok((org_sanitizer, project_sanitizers))
+    microscope_data::sanitize::build_policy_sanitizers(
+        &local.disable_builtins,
+        &local.rules,
+        remote,
+        b"microscope-agent-local",
+    )
 }
 
 pub fn remote_selection_rules(policy: Option<&PolicyDirective>) -> Vec<SelectionRule> {

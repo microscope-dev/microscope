@@ -5,7 +5,7 @@ use std::{
 };
 
 use microscope_data::{
-    capture::{Capture, records::NONE},
+    capture::{Capture, ProjectionPolicy, records::NONE},
     object::{ChunkData, ChunkRow, DimensionRow, TimeUnit, shift_capture_times},
     sanitize::sanitize_chunk,
 };
@@ -16,7 +16,7 @@ use super::{
 };
 use microscope_engine::profiler::{Preset, Profile};
 
-use crate::{config::RecordConfig, select::SelectedProcess, split::filter_capture_by_pids};
+use crate::{config::RecordConfig, select::SelectedProcess};
 
 pub fn unix_now_ns() -> i64 {
     SystemTime::now()
@@ -414,7 +414,7 @@ pub fn enqueue_multi_project_cut(
 
     for ((proj_opt, _, _), (time_unit, members)) in by_bucket {
         let allowed_pids = bucket_allowed_pids(&members);
-        let filtered = filter_capture_by_pids(capture, &allowed_pids);
+        let filtered = capture.project(ProjectionPolicy::OnlyPids(&allowed_pids));
         if !capture_has_data(&filtered) {
             continue;
         }

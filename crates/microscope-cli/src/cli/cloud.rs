@@ -4,13 +4,10 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use aws_lc_rs::digest::{SHA256, digest};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use microscope_agent::wire::{SanitizerPolicyDirective, Server};
 use microscope_data::capture::{Capture, file::write as write_capture};
 use microscope_engine::credentials::{self, Credentials};
-use microscope_engine::sanitize::{
-    Action, Builtin, HashKey, Rule, RuleSpec, Sanitizer, sanitize_capture,
-};
+use microscope_engine::sanitize::{Sanitizer, sanitize_capture};
 use serde::{Deserialize, Serialize};
 
 use super::auth::http_agent;
@@ -237,62 +234,12 @@ pub fn resolve_project_id(
 }
 
 pub fn build_sanitizer(policy: &SanitizerPolicyDirective, project_name: &str) -> Result<Sanitizer> {
-    let mut builtins: Vec<Builtin> = Builtin::DEFAULT.to_vec();
-    for name in &policy.enabled_builtins {
-        let b = name.parse::<Builtin>().map_err(|e| {
-            anyhow::anyhow!("server sanitizer policy enabled unknown builtin {name:?}: {e}")
-        })?;
-        if !builtins.contains(&b) {
-            builtins.push(b);
-        }
-    }
-
-    let key_bytes = match policy.hash_key.as_deref() {
-        Some(b64) => {
-            let decoded = URL_SAFE_NO_PAD
-                .decode(b64)
-                .context("server sanitizer policy returned invalid base64 hash_key")?;
-            anyhow::ensure!(
-                !decoded.is_empty(),
-                "server sanitizer policy returned empty hash_key"
-            );
-            decoded
-        }
-        None => b"microscope-workstation-local".to_vec(),
-    };
-
-    let mut custom = Vec::new();
-    for rule in &policy.rules {
-        let applies = rule
-            .project
-            .as_deref()
-            .is_none_or(|p| p.eq_ignore_ascii_case(project_name));
-        if !applies {
-            continue;
-        }
-        let action = Action::parse(&rule.action).ok_or_else(|| {
-            anyhow::anyhow!(
-                "server sanitizer policy rule {:?} has unsupported action {:?}",
-                rule.name,
-                rule.action
-            )
-        })?;
-        let compiled = Rule::new(&RuleSpec {
-            name: rule.name.clone(),
-            fields: rule.fields.clone(),
-            pattern: rule.pattern.clone(),
-            action,
-        })
-        .with_context(|| {
-            format!(
-                "server sanitizer policy rule {:?} failed to compile",
-                rule.name
-            )
-        })?;
-        custom.push(compiled);
-    }
-
-    Ok(Sanitizer::new(&builtins, custom, HashKey::new(&key_bytes)))
+    microscope_engine::sanitize::build_project_sanitizer(
+        policy,
+        project_name,
+        b"microscope-workstation-local",
+    )
+    .map_err(|e| anyhow::anyhow!("server sanitizer policy: {e}"))
 }
 
 #[expect(

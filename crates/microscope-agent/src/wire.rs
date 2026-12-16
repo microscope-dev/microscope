@@ -511,25 +511,7 @@ pub struct ProjectPolicyDirective {
     pub time_unit: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SanitizerRuleDirective {
-    pub name: String,
-    pub fields: Vec<String>,
-    pub pattern: String,
-    pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SanitizerPolicyDirective {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub enabled_builtins: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub rules: Vec<SanitizerRuleDirective>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hash_key: Option<String>,
-}
+pub use microscope_data::sanitize::{SanitizerPolicyDirective, SanitizerRuleDirective};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyDirective {

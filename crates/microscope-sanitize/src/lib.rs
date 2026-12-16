@@ -3,6 +3,7 @@
 
 mod builtin;
 pub mod chunk;
+pub mod policy;
 pub mod telemetry;
 
 use std::borrow::Cow;
@@ -18,6 +19,10 @@ pub use chunk::{
     EncodedPost, SanitizedCapture, SanitizedChunk, capture_is_clean_for_sanitizer,
     decode_post_metadata, encode_post, re_sanitize_sections_verbatim, sanitize_capture,
     sanitize_chunk,
+};
+pub use policy::{
+    BuiltSanitizers, SanitizerPolicyDirective, SanitizerRuleDirective, build_policy_sanitizers,
+    build_project_sanitizer,
 };
 pub use telemetry::{
     re_sanitize_telemetry_sections, sanitize_logs_chunk, sanitize_metrics_chunk,
