@@ -110,6 +110,8 @@ impl<P: InspectionOps> Controller<P> {
         for id in dynamic {
             self.unregister_module(id);
         }
+        self.code_copies.clear();
+        self.mapped_modules.clear();
 
         let Some(main) = self.modules.get_mut(&self.main.id) else {
             return;
@@ -738,4 +740,42 @@ pub fn mapped_module_load_bias(mapping: &ModuleMapping) -> Result<LoadBias> {
     }
 
     Err(backend_error(LinuxError::LoadBias(mapping.path.clone())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::linux::code_copies;
+    use crate::backend::linux::tests::watch_harness;
+
+    #[test]
+    fn reset_runtime_modules_clears_code_copies_and_mapped_modules() {
+        let mut harness = watch_harness(1);
+        let stale_module = crate::ModuleId::new(99);
+        harness.controller.code_copies.insert(
+            (0x7f00_0000_0000, 0x7f00_0001_0000),
+            code_copies::Copy::Runtime {
+                module: stale_module,
+            },
+        );
+        harness.controller.mapped_modules.insert(
+            ModuleMapping {
+                path: PathBuf::from("/opt/lib/libfoo.so"),
+                inode: 42,
+                start: 0x7f00_0002_0000,
+                file_offset: 0,
+                deleted: false,
+                executable: true,
+            },
+            (
+                PathBuf::from("/opt/lib/libfoo.so"),
+                LoadBias::new(0x7f00_0002_0000),
+            ),
+        );
+
+        harness.controller.reset_runtime_modules();
+
+        assert!(harness.controller.code_copies.is_empty());
+        assert!(harness.controller.mapped_modules.is_empty());
+    }
 }
