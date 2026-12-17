@@ -134,7 +134,7 @@ impl Processor {
     }
 
     pub(super) fn kernel_leaf(&mut self, sample: &decode::Sample<'_>) -> Option<u32> {
-        sample.kernel.then(|| {
+        (self.unwind.kernel_stacks && sample.kernel).then(|| {
             let call = self
                 .probes
                 .paired

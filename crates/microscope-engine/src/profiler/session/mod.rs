@@ -884,6 +884,7 @@ fn processor(
         ..crate::DebugFileOptions::default()
     });
     let mut processor = record::Processor::new(search, options.max_frames);
+    processor.set_kernel_stacks(options.kernel_stacks);
     processor.cuts(options.cuts);
     if defer_debug
         && options.snapshots.is_none()

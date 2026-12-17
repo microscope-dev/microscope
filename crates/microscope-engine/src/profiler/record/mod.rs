@@ -266,6 +266,7 @@ impl Processor {
                 registers: Vec::with_capacity(decode::DWARF_REGISTERS.len()),
                 scratch: SampleScratch::default(),
                 kernel_leaves: HashMap::default(),
+                kernel_stacks: false,
                 chain: Vec::new(),
                 frames: Vec::new(),
                 stacks: Stacks::default(),
@@ -322,6 +323,10 @@ impl Processor {
 
     pub const fn copies_stacks_of(&mut self, bytes: u32) {
         self.unwind.stack_bytes = bytes as u64;
+    }
+
+    pub const fn set_kernel_stacks(&mut self, enabled: bool) {
+        self.unwind.kernel_stacks = enabled;
     }
 
     pub(super) fn restrict_pids(&mut self, pids: BTreeSet<Pid>) {

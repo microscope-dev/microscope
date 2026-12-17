@@ -1280,20 +1280,28 @@ fn frames_record(time: u64, holds: bool, task: u64) -> Vec<u8> {
 
 #[test]
 fn kernel_samples_keep_the_user_stack_and_a_sample_time_syscall_leaf() {
-    for (kernel, metadata, expected) in [
-        (true, Some((0, 0)), Some("[kernel: read]")),
-        (true, Some((1, 0)), Some("[kernel: write]")),
-        (true, Some((u64::MAX, 0)), Some("[kernel: unknown]")),
-        (true, Some((0, 3)), Some("[kernel: unknown]")),
-        (true, None, Some("[kernel: unknown]")),
-        (false, Some((0, 0)), None),
+    for (enabled, kernel, metadata, expected) in [
+        (true, true, Some((0, 0)), Some("[kernel: read]")),
+        (true, true, Some((1, 0)), Some("[kernel: write]")),
+        (true, true, Some((u64::MAX, 0)), Some("[kernel: unknown]")),
+        (true, true, Some((0, 3)), Some("[kernel: unknown]")),
+        (true, true, None, Some("[kernel: unknown]")),
+        (true, false, Some((0, 0)), None),
+        (false, true, Some((0, 0)), None),
+        (false, true, None, None),
     ] {
-        check_kernel_sample(kernel, metadata, expected);
+        check_kernel_sample(enabled, kernel, metadata, expected);
     }
 }
 
-fn check_kernel_sample(kernel: bool, metadata: Option<(u64, u32)>, expected: Option<&str>) {
+fn check_kernel_sample(
+    enabled: bool,
+    kernel: bool,
+    metadata: Option<(u64, u32)>,
+    expected: Option<&str>,
+) {
     let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.set_kernel_stacks(enabled);
     processor.interpret(vec![42]);
     let mut output = frames_record(10_500, false, 0);
     if let Some((syscall, abi)) = metadata {

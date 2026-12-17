@@ -293,6 +293,7 @@ pub(super) struct UnwindEngine {
     pub(super) registers: Vec<(crate::unwind::DwarfRegister, u64)>,
     pub(super) scratch: SampleScratch,
     pub(super) kernel_leaves: HashMap<Option<crate::syscalls::SyscallId>, String>,
+    pub(super) kernel_stacks: bool,
     pub(super) chain: Vec<u64>,
     pub(super) frames: Vec<u32>,
     pub(super) stacks: Stacks,
