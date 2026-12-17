@@ -1463,11 +1463,11 @@ mod bpf {
 
             let mut spin_samples = 0_usize;
             let mut stitched_samples = 0_usize;
-            let mut switch_truncations = 0_usize;
+            let mut switch_truncations = Vec::new();
             for stack in profile.stacks() {
                 if matches!(&stack.ending, StackEnding::Truncated(reason) if reason.contains("stack"))
                 {
-                    switch_truncations += 1;
+                    switch_truncations.push((stack.ending.clone(), stack.functions.clone()));
                 }
                 let names = &stack.functions;
                 if names.iter().any(|name| name == "spin_leaf") {
@@ -1487,9 +1487,10 @@ mod bpf {
                 spin_samples > 0,
                 "{fixture}: expected CPU samples in spin_leaf"
             );
-            assert_eq!(
-                switch_truncations, 0,
-                "{fixture}: expected zero stack-switch truncations"
+            assert!(
+                switch_truncations.is_empty(),
+                "{fixture}: expected zero stack-switch truncations, got {}: {switch_truncations:?}",
+                switch_truncations.len()
             );
             assert_eq!(
                 stitched_samples, spin_samples,

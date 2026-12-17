@@ -362,13 +362,22 @@ fn unwind_cgo_alignment_shim<M: Modules + ?Sized>(
     // alignment on the current stack and keep a standard `%rbp` frame.
     let (index, image_address) = found?;
     let sym = modules.module(index).image.symbolize(image_address)?;
-    if !matches!(
-        sym.name.strip_suffix(".abi0").unwrap_or(&sym.name),
-        "runtime.callCgoSigaction" | "runtime.callCgoMmap" | "runtime.callCgoMunmap"
-    ) {
-        return None;
-    }
+    let name = sym.name.strip_suffix(".abi0").unwrap_or(&sym.name);
     let fp = registers.get(FRAME_POINTER)?;
+    match name {
+        "runtime.callCgoSigaction" | "runtime.callCgoMmap" | "runtime.callCgoMunmap" => {}
+        "runtime.asmcgocall" => {
+            // Only unwind via `%rbp` when `asmcgocall` is still on its caller's
+            // stack (pre-switch prologue, post-switch epilogue, or already on `g0`).
+            // Once switched onto `g0` for a goroutine call, `%rbp` points to the
+            // goroutine's heap stack far from `%rsp`, leaving it for BPF stitching.
+            let sp = registers.get(STACK_POINTER)?;
+            if fp < sp || fp.wrapping_sub(sp) > 64 {
+                return None;
+            }
+        }
+        _ => return None,
+    }
     let saved_bp = memory.read_u64(VirtualAddress::new(fp))?;
     let caller_ip = memory.read_u64(VirtualAddress::new(fp.wrapping_add(8)))?;
     if caller_ip == 0 {

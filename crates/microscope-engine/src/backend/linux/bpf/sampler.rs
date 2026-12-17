@@ -537,7 +537,11 @@ pub(crate) fn stitch_go_stack<M: crate::unwind::Modules + ?Sized>(
     if appended == 0 {
         return if matches!(
             name,
-            "runtime.mcall" | "runtime.systemstack" | "gogo" | "runtime.gogo"
+            "runtime.asmcgocall"
+                | "runtime.mcall"
+                | "runtime.systemstack"
+                | "gogo"
+                | "runtime.gogo"
         ) && go.end == GoEnd::Complete
             && go.sched_pc == 0
             && go.sp_ret == 0
