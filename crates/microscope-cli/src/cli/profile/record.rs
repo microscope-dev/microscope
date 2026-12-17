@@ -353,9 +353,18 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
         None => None,
     };
 
-    let mut saves = 0;
+    let cut_writer = (options.cuts != Cuts::Whole).then(|| {
+        CutWriter::spawn(
+            continuous.map(|(dir, keep)| (dir.to_path_buf(), keep)),
+            args.output.clone(),
+        )
+    });
 
-    let mut save = |profile: Profile| save_cut(&profile, continuous, &args.output, &mut saves);
+    let mut save = |profile: Profile| {
+        if let Some(writer) = &cut_writer {
+            writer.send(profile);
+        }
+    };
 
     if let Cuts::Window(window) = options.cuts {
         status_line(format_args!(
@@ -397,6 +406,7 @@ fn record(args: &RecordArgs, color: ColorChoice) -> Result<i32> {
         record_launched(args, &options, &mut watch, &stop, repeated)?
     };
 
+    drop(cut_writer);
     write_record_output(args, &profile, continuous, run_count)?;
     Ok(code)
 }
@@ -516,6 +526,51 @@ fn record_launched(
         profile.symbolize(&microscope_engine::DebugFileOptions::default());
     }
     Ok((profile, code, run_count))
+}
+
+/// Writes `--window` (`SIGUSR2`) and `--continuous` segment snapshots on an
+/// ordered background thread so zstd compression and disk I/O never stall the
+/// profiler's perf/BPF ring-draining loop.
+struct CutWriter {
+    tx: Option<std::sync::mpsc::SyncSender<Profile>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl CutWriter {
+    fn spawn(continuous: Option<(PathBuf, Duration)>, output: PathBuf) -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Profile>(4);
+        let worker = std::thread::Builder::new()
+            .name("microscope-cut-writer".into())
+            .spawn(move || {
+                let mut saves = 0;
+                while let Ok(profile) = rx.recv() {
+                    let cont = continuous
+                        .as_ref()
+                        .map(|(dir, keep)| (dir.as_path(), *keep));
+                    save_cut(&profile, cont, &output, &mut saves);
+                }
+            })
+            .ok();
+        Self {
+            tx: worker.is_some().then_some(tx),
+            worker,
+        }
+    }
+
+    fn send(&self, profile: Profile) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(profile);
+        }
+    }
+}
+
+impl Drop for CutWriter {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 fn status_line(args: std::fmt::Arguments<'_>) {
