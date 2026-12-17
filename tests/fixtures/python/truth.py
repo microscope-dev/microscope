@@ -447,16 +447,19 @@ def checkpoint(name, gate=None, abort=False, records=()):
     del frames
     for record in records:
         report(*record)
-    with _print_lock:
-        sys.stdout.write("READY\n")
-        sys.stdout.flush()
     if abort:
+        with _print_lock:
+            sys.stdout.write("READY\n")
+            sys.stdout.flush()
         os.abort()
-    park()
+    park(ready=True)
 
 
-def park():
-
+def park(ready=False):
+    if ready:
+        with _print_lock:
+            sys.stdout.write("READY\n")
+            sys.stdout.flush()
     if not sys.stdin.readline():
         threading.Event().wait()
 
