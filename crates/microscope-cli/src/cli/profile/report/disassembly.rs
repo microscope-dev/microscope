@@ -69,13 +69,19 @@ fn block_total(block: &CodeBlock) -> u64 {
 }
 
 /// Returns `(total, own)` for instructions in `block` belonging to `name` when
-/// `inlined` is true and line info matches `name`, otherwise the full block.
+/// `inlined` is true and line info is present (returning `(0, 0)` if lined
+/// instructions contain no match), falling back to the full block only when
+/// line info is unavailable.
 fn block_target_weights(name: &str, inlined: bool, block: &CodeBlock) -> (u64, u64) {
     if inlined {
+        let mut has_lines = false;
         let mut matched = false;
         let mut total = 0u64;
         let mut own = 0u64;
         for instr in &block.instructions {
+            if !instr.lines.is_empty() {
+                has_lines = true;
+            }
             if instr.lines.iter().any(|line| line.function == name) {
                 matched = true;
                 total = total.saturating_add(instr.total);
@@ -84,6 +90,9 @@ fn block_target_weights(name: &str, inlined: bool, block: &CodeBlock) -> (u64, u
         }
         if matched {
             return (if total > 0 { total } else { own }, own);
+        }
+        if has_lines {
+            return (0, 0);
         }
     }
     (block_total(block), block_own(block))

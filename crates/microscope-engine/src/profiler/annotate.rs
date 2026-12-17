@@ -312,7 +312,7 @@ impl Profile {
                 .iter()
                 .map(|&id| function_name(id))
                 .collect();
-            sort_inlined_blocks(&mut code.blocks, &target_names);
+            filter_and_sort_inlined_blocks(&mut code.blocks, &target_names);
         }
         Ok(code)
     }
@@ -656,6 +656,34 @@ fn block_sort_key(block: &CodeBlock) -> (std::cmp::Reverse<u64>, std::cmp::Rever
     )
 }
 
+fn block_matches_target(
+    block: &CodeBlock,
+    target_names: &std::collections::BTreeSet<&str>,
+) -> bool {
+    block.instructions.iter().any(|instr| {
+        instr
+            .lines
+            .iter()
+            .any(|line| target_names.contains(line.function.as_str()))
+    })
+}
+
+/// Drops host blocks that contain no instructions attributed to `target_names`
+/// whenever at least one decoded host does match (keeping all blocks only as a
+/// fallback when debug line info is unavailable), then sorts by target weight.
+fn filter_and_sort_inlined_blocks(
+    blocks: &mut Vec<CodeBlock>,
+    target_names: &std::collections::BTreeSet<&str>,
+) {
+    if blocks
+        .iter()
+        .any(|block| block_matches_target(block, target_names))
+    {
+        blocks.retain(|block| block_matches_target(block, target_names));
+    }
+    sort_inlined_blocks(blocks, target_names);
+}
+
 /// Re-sorts blocks for an inlined target symbol by the weight of instructions
 /// attributed to `target_names`, rather than the outer physical caller's weight.
 fn sort_inlined_blocks(blocks: &mut [CodeBlock], target_names: &std::collections::BTreeSet<&str>) {
@@ -686,6 +714,7 @@ fn sort_inlined_blocks(blocks: &mut [CodeBlock], target_names: &std::collections
             (outer_total, outer_own)
         };
         (
+            std::cmp::Reverse(matched),
             std::cmp::Reverse(primary_total),
             std::cmp::Reverse(primary_own),
             std::cmp::Reverse(outer_total),
@@ -999,5 +1028,62 @@ mod tests {
 
         let ordered: Vec<&str> = blocks.iter().map(|b| b.symbol.as_str()).collect();
         assert_eq!(ordered, vec!["account_event", "create_transfer"]);
+    }
+
+    #[test]
+    fn filter_and_sort_inlined_blocks_drops_unrelated_homonymous_hosts() {
+        let make_blocks = || {
+            vec![
+                // Unrelated generic instantiation sharing short name `ensure_next`
+                // with huge outer weight but zero instructions of `beats`.
+                CodeBlock {
+                    symbol: "ensure_next<u64>".to_owned(),
+                    start_address: 0x1000,
+                    code_hash: [0; 16],
+                    instructions: vec![instruction(
+                        10_000,
+                        10_000,
+                        vec![line("ensure_next", Some("tm.zig"), 366)],
+                    )],
+                    stopped: None,
+                },
+                // Real host where `beats` is inlined, smaller outer weight.
+                CodeBlock {
+                    symbol: "ensure_next<u128>".to_owned(),
+                    start_address: 0x2000,
+                    code_hash: [0; 16],
+                    instructions: vec![
+                        instruction(200, 200, vec![line("ensure_next", Some("tm.zig"), 366)]),
+                        instruction(300, 300, vec![line("beats", Some("merge.zig"), 187)]),
+                    ],
+                    stopped: None,
+                },
+            ]
+        };
+
+        let targets = std::collections::BTreeSet::from(["beats"]);
+
+        // `sort_inlined_blocks` alone must still rank matched blocks ahead of unmatched ones.
+        let mut sorted_only = make_blocks();
+        sort_inlined_blocks(&mut sorted_only, &targets);
+        let sorted_names: Vec<&str> = sorted_only.iter().map(|b| b.symbol.as_str()).collect();
+        assert_eq!(sorted_names, vec!["ensure_next<u128>", "ensure_next<u64>"]);
+
+        // `filter_and_sort_inlined_blocks` excludes unmatched hosts once at least one matches.
+        let mut filtered = make_blocks();
+        filter_and_sort_inlined_blocks(&mut filtered, &targets);
+        let filtered_names: Vec<&str> = filtered.iter().map(|b| b.symbol.as_str()).collect();
+        assert_eq!(filtered_names, vec!["ensure_next<u128>"]);
+
+        // When no block has line info matching the target, keep blocks as fallback.
+        let mut unlined = vec![CodeBlock {
+            symbol: "ensure_next<u64>".to_owned(),
+            start_address: 0x1000,
+            code_hash: [0; 16],
+            instructions: vec![instruction(10_000, 10_000, Vec::new())],
+            stopped: None,
+        }];
+        filter_and_sort_inlined_blocks(&mut unlined, &targets);
+        assert_eq!(unlined.len(), 1);
     }
 }
