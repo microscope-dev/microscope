@@ -48,6 +48,30 @@ else
     use_cache=0
 fi
 
+# Isolate CARGO_HOME so host ~/.cargo/bin (which cargo searches before PATH) and
+# ~/.cargo/config.toml cannot override Nix-pinned tools, while still sharing the
+# host crate download cache when writable.
+if [[ -z "${CARGO_HOME:-}" ]]; then
+    export CARGO_HOME="$repo/target/nix-env/cargo-home"
+    mkdir -p "$CARGO_HOME"
+    if [[ -n "${HOME:-}" ]] \
+        && mkdir -p "$HOME/.cargo/registry" "$HOME/.cargo/git" 2>/dev/null \
+        && touch "$HOME/.cargo/registry/.probe.$$" 2>/dev/null; then
+        rm -f "$HOME/.cargo/registry/.probe.$$"
+        for sub in registry git; do
+            if [[ ! -e "$CARGO_HOME/$sub" && ! -L "$CARGO_HOME/$sub" ]]; then
+                ln -s "$HOME/.cargo/$sub" "$CARGO_HOME/$sub"
+            fi
+        done
+    else
+        for sub in registry git; do
+            if [[ -L "$CARGO_HOME/$sub" ]]; then
+                rm -f "$CARGO_HOME/$sub"
+            fi
+        done
+    fi
+fi
+
 if (( use_cache == 0 )); then
     export MICROSCOPE_HERMETIC=1
     arguments=()
