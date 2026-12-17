@@ -112,7 +112,7 @@ stress:
     ulimit -c 0; MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
         ./scripts/nextest.sh --run-ignored only --test node --test go -E '(binary(node) & test(/^live::live_reads_under_/)) | (binary(go) & test(/_stress$/))'
     MICROSCOPE_E2E_SOAK=1 just web-e2e e2e/soak.spec.ts
-    ./scripts/kind.sh
+    just kind-if-docker
     just props
     just fuzz-replay
     just miri-seeds "8..64"
@@ -204,7 +204,7 @@ fuzz *ARGS:
     just build-test-programs
     leaks=1
     [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
-    ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run "$target" -- -detect_leaks="$leaks" "$@"
+    ASAN_OPTIONS="detect_leaks=$leaks" cargo fuzz run --codegen-units 16 "$target" -- -detect_leaks="$leaks" "$@"
 
 # Developer tools & benchmarks: `just tool <bench|bench-smoke|cache-push|compiler-matrix|overhead|syscall-overhead|snapshot-pause|chunk-bench|dump|timings|unwind-oracle|probe-cost|profile-instructions|profile-heap|profile-counters|bench-large> [args]`.
 [group('focused')]
@@ -319,7 +319,7 @@ build-static PROFILE="debug" *ARGS: web-build
 audit-bin PROFILE="release": (build-static PROFILE)
     cargo audit --db "$(./scripts/advisory-db.sh)" --no-fetch --deny warnings \
         --ignore RUSTSEC-2026-0367 --ignore RUSTSEC-2026-0368 --ignore RUSTSEC-2026-0369 --ignore RUSTSEC-2026-0429 \
-        bin "target/x86_64-unknown-linux-musl/$1/microscope"
+        bin --max-binary-size 4294967296 "target/x86_64-unknown-linux-musl/$1/microscope"
 
 [private]
 [script]
@@ -370,6 +370,15 @@ test-bpf-if-installed LAUNCHER="/run/wrappers/bin/microscope-bpf":
 
 [private]
 [script]
+kind-if-docker:
+    if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+        echo "WARNING: kind integration test SKIPPED (docker unavailable)." >&2
+        exit 0
+    fi
+    ./scripts/kind.sh
+
+[private]
+[script]
 miri-prepare:
     mkdir -p "$PWD/target/miri"
     stamp="$PWD/target/miri/.toolchain-stamp"
@@ -413,23 +422,27 @@ cache-warm: build-test-programs
 [private]
 [script]
 stress-load COUNT="3" *ARGS: build-test-programs
+    unset _PYTHON_SYSCONFIGDATA_NAME
     cargo nextest run --no-run
     cpus="$(lscpu -p=CORE,SOCKET | grep -v '^#' | sort -u | wc -l)"
     ulimit -c 0
-    quota_cmd=()
-    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope -p CPUQuota=50% -- true >/dev/null 2>&1; then
-        quota_cmd=(systemd-run --user --scope -p CPUQuota=50% --)
+    cpu_quota="$(( cpus * 50 ))%"
+    if command -v systemd-run >/dev/null 2>&1 && systemd-run --user --scope -p "CPUQuota=$cpu_quota" -- true >/dev/null 2>&1; then
+        export MICROSCOPE_CPU_QUOTA="$cpu_quota"
     else
         burners=()
         trap 'kill "${burners[@]}" 2>/dev/null || true' EXIT
         for (( i = 0; i < cpus / 2; i++ )); do (while :; do :; done) & burners+=($!); done
     fi
-    MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
-        "${quota_cmd[@]}" ./scripts/contained.sh setarch "$(uname -m)" \
+    MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" \
+        MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+        ./scripts/contained.sh setarch "$(uname -m)" \
         cargo nextest run --test-threads "$(( cpus * 2 ))" --stress-count "$1" "${@:2}"
     if (( ${SOAK_MINUTES:-0} > 0 )); then
-        MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \
-            MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" "${quota_cmd[@]}" ./scripts/contained.sh setarch "$(uname -m)" \
+        MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" \
+            MICROSCOPE_SOAK_SECONDS="$(( SOAK_MINUTES * 60 ))" \
+            MICROSCOPE_RING_LEASE_DIR="$PWD/target/ring-lease" XDG_CONFIG_HOME="$PWD/target/test-config" \
+            ./scripts/contained.sh setarch "$(uname -m)" \
             cargo nextest run --profile soak --no-capture --run-ignored only --test tokio -E 'test(=soak::soak)'
     fi
 
@@ -503,23 +516,23 @@ docs:
 [private]
 [script]
 fuzz-replay: build-test-programs
-    cargo fuzz build
+    cargo fuzz build --codegen-units 16
     for target in $(cargo fuzz list); do
         leaks=1
         [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
         mkdir -p "fuzz/corpus/$target"
-        ASAN_OPTIONS="detect_leaks=$leaks" ./scripts/contained.sh cargo fuzz run "$target" -- -runs=0 -detect_leaks="$leaks"
+        ASAN_OPTIONS="detect_leaks=$leaks" ./scripts/contained.sh cargo fuzz run --codegen-units 16 "$target" -- -runs=0 -detect_leaks="$leaks"
     done
 
 [private]
 [script]
 fuzz-nightly SECONDS="30": build-test-programs
-    cargo fuzz build
+    cargo fuzz build --codegen-units 16
     for target in $(cargo fuzz list); do
         leaks=1
         [[ " {{decoding_fuzz_targets}} " == *" $target "* ]] && leaks=0
         mkdir -p "fuzz/corpus/$target"
-        ASAN_OPTIONS="detect_leaks=$leaks" ./scripts/contained.sh cargo fuzz run "$target" -- -max_total_time="$1" -detect_leaks="$leaks"
+        ASAN_OPTIONS="detect_leaks=$leaks" ./scripts/contained.sh cargo fuzz run --codegen-units 16 "$target" -- -max_total_time="$1" -detect_leaks="$leaks"
     done
 
 [private]
