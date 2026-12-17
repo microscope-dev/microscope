@@ -1040,6 +1040,15 @@ mod bpf {
         assert!(spinning > 0, "no sample through work: {python:#?}");
     }
 
+    fn work_started(stacks: &[microscope::profiler::SampledStack], fallback: i64) -> i64 {
+        stacks
+            .iter()
+            .filter(|stack| stack.functions.iter().any(|f| f == "work"))
+            .map(|stack| stack.time)
+            .min()
+            .unwrap_or(fallback)
+    }
+
     fn assert_readable_middle(
         interpreter: &str,
         stacks: &[microscope::profiler::SampledStack],
@@ -1052,12 +1061,7 @@ mod bpf {
         // enters `work`, rather than assuming startup completes inside 100 ms
         // on slower VMs where ephemeral `<module>`/`class` code objects are
         // still being created and freed in <1 ms.
-        let started_work = stacks
-            .iter()
-            .filter(|stack| stack.functions.iter().any(|f| f == "work"))
-            .map(|stack| stack.time)
-            .min()
-            .unwrap_or(first + ends);
+        let started_work = work_started(stacks, first + ends);
         let unreadable: Vec<_> = stacks
             .iter()
             .filter(|stack| stack.time >= started_work && stack.time + ends < last)
@@ -1170,10 +1174,11 @@ mod bpf {
             assert_readable_middle(interpreter, &stacks, first, last, ends);
 
             if interpreter.ends_with('t') {
+                let started_work = work_started(&stacks, first + ends);
                 let spun: Vec<_> = profile
                     .zones()
                     .into_iter()
-                    .filter(|zone| zone.name == "gil" && zone.start > first + ends)
+                    .filter(|zone| zone.name == "gil" && zone.start >= started_work)
                     .collect();
                 assert!(spun.is_empty(), "{interpreter}: {spun:?}");
             } else {
