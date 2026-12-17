@@ -1014,7 +1014,7 @@ fn disassemble_report(
         base_scale.scale_disassembly(base_code);
     }
     if let Some(base) = base.as_ref() {
-        pmu_diff_summary(base, profile, args.metric, out)?;
+        pmu_diff_summary(base, profile, args.metric, args.has_process_filter(), out)?;
         if !args.waits {
             other_shared_events_hint(profile, base, event, out)?;
         }
@@ -1058,7 +1058,7 @@ fn selected_report(
         .transpose()?
         .flatten();
     if let Some(base) = base.as_ref() {
-        pmu_diff_summary(base, profile, args.metric, out)?;
+        pmu_diff_summary(base, profile, args.metric, args.has_process_filter(), out)?;
         if !args.waits {
             other_shared_events_hint(profile, base, event, out)?;
         }

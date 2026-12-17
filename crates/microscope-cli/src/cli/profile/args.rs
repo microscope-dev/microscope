@@ -595,6 +595,12 @@ pub struct ReportArgs {
     pub cache: crate::args::CacheArgs,
 }
 
+impl ReportArgs {
+    pub(super) const fn has_process_filter(&self) -> bool {
+        !self.pid.is_empty() || !self.tid.is_empty() || self.command.is_some()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum MetricArg {
     Time,

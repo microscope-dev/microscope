@@ -504,7 +504,7 @@ pub(super) fn summary(
     {
         writeln!(out, "Note: {fallback}.")?;
     }
-    pmu_summary(profile, unit, out)?;
+    pmu_summary(profile, unit, false, out)?;
     cost(profile, out)?;
     syscall_overhead_note(profile, out)?;
     snapshots(profile, out)?;
@@ -551,10 +551,12 @@ pub(super) fn resolve_report_event(
 pub(super) fn pmu_summary(
     profile: &Profile,
     unit: &str,
+    filtered: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     use microscope_engine::profiler::pmu_keys;
 
+    let scope = if filtered { " (all processes)" } else { "" };
     let count_of = |key: &str| profile.setting(key).and_then(|v| v.parse::<u64>().ok());
     let pct_of = |key: &str| profile.setting(key).and_then(|v| v.parse::<f64>().ok());
     if let Some(cycles) = count_of(pmu_keys::CYCLES).filter(|&c| c > 0) {
@@ -572,7 +574,7 @@ pub(super) fn pmu_summary(
             parts.push(format!("IPC: {ipc:.2}"));
             writeln!(
                 out,
-                "{} ({} cycles, {} instructions)",
+                "{}{scope} ({} cycles, {} instructions)",
                 parts.join(", "),
                 report::grouped(u128::from(cycles)),
                 report::grouped(u128::from(insns)),
@@ -580,7 +582,7 @@ pub(super) fn pmu_summary(
         } else if !parts.is_empty() {
             writeln!(
                 out,
-                "{} ({} cycles)",
+                "{}{scope} ({} cycles)",
                 parts.join(", "),
                 report::grouped(u128::from(cycles)),
             )?;
@@ -613,7 +615,7 @@ pub(super) fn pmu_summary(
         }
     }
     if !detail.is_empty() {
-        writeln!(out, "Hardware events: {}", detail.join(", "))?;
+        writeln!(out, "Hardware events{scope}: {}", detail.join(", "))?;
     }
 
     if let (Some(ret), Some(bad), Some(fe), Some(be)) = (
@@ -632,12 +634,12 @@ pub(super) fn pmu_summary(
         if let Some(smt) = pct_of(pmu_keys::TOPDOWN_SMT_CONTENTION).filter(|&s| s >= 0.05) {
             writeln!(
                 out,
-                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}, SMT Contention {smt:.1}%"
+                "TopDown L1{scope}: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}, SMT Contention {smt:.1}%"
             )?;
         } else {
             writeln!(
                 out,
-                "TopDown L1: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}"
+                "TopDown L1{scope}: Retiring {ret:.1}%, Bad Speculation {bad:.1}%, Frontend Bound {fe:.1}%, Backend Bound {be:.1}%{l2}"
             )?;
         }
     } else if let Some(note) = profile.setting(pmu_keys::TOPDOWN_NOTE) {
@@ -658,10 +660,12 @@ pub(super) fn pmu_diff_summary(
     base: &Profile,
     current: &Profile,
     metric: Option<MetricArg>,
+    filtered: bool,
     out: &mut impl std::io::Write,
 ) -> Result<()> {
     use microscope_engine::profiler::pmu_keys;
 
+    let scope = if filtered { " (all processes)" } else { "" };
     let parse = |p: &Profile, key: &str| p.setting(key).and_then(|v| v.parse::<u64>().ok());
     let parse_f64 = |p: &Profile, key: &str| p.setting(key).and_then(|v| v.parse::<f64>().ok());
     let pct_delta = |before: u64, after: u64| -> String {
@@ -693,14 +697,14 @@ pub(super) fn pmu_diff_summary(
             let ipc1 = i1 as f64 / c1 as f64;
             writeln!(
                 out,
-                "Hardware counters: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%), {} \u{2192} {} instructions ({i_delta}), IPC {ipc0:.2} \u{2192} {ipc1:.2}",
+                "Hardware counters{scope}: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%), {} \u{2192} {} instructions ({i_delta}), IPC {ipc0:.2} \u{2192} {ipc1:.2}",
                 report::grouped(u128::from(i0)),
                 report::grouped(u128::from(i1)),
             )?;
         } else {
             writeln!(
                 out,
-                "Hardware counters: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%)"
+                "Hardware counters{scope}: {c0_s} \u{2192} {c1_s} cycles ({c_pct:+.1}%)"
             )?;
         }
     }
@@ -747,7 +751,7 @@ pub(super) fn pmu_diff_summary(
         }
     }
     if !detail.is_empty() {
-        writeln!(out, "Hardware events: {}", detail.join(", "))?;
+        writeln!(out, "Hardware events{scope}: {}", detail.join(", "))?;
     }
 
     if let (Some(r0), Some(r1), Some(b0), Some(b1), Some(f0), Some(f1), Some(e0), Some(e1)) = (
@@ -773,7 +777,7 @@ pub(super) fn pmu_diff_summary(
         };
         writeln!(
             out,
-            "TopDown L1: Retiring {r0:.1}% \u{2192} {r1:.1}%, Bad Spec {b0:.1}% \u{2192} {b1:.1}%, Frontend {f0:.1}% \u{2192} {f1:.1}%, Backend {e0:.1}% \u{2192} {e1:.1}%{l2}"
+            "TopDown L1{scope}: Retiring {r0:.1}% \u{2192} {r1:.1}%, Bad Spec {b0:.1}% \u{2192} {b1:.1}%, Frontend {f0:.1}% \u{2192} {f1:.1}%, Backend {e0:.1}% \u{2192} {e1:.1}%{l2}"
         )?;
     }
 

@@ -326,7 +326,7 @@ fn pmu_summary_and_diff_render_topdown_l2_and_omit_when_absent() {
     ]);
 
     let mut single = Vec::new();
-    super::pmu_summary(&base, "cycles", &mut single).expect("summary");
+    super::pmu_summary(&base, "cycles", false, &mut single).expect("summary");
     let single_text = String::from_utf8(single).expect("utf8");
     assert!(
         single_text.contains(
@@ -336,11 +336,34 @@ fn pmu_summary_and_diff_render_topdown_l2_and_omit_when_absent() {
     );
 
     let mut diff = Vec::new();
-    super::pmu_diff_summary(&base, &after, None, &mut diff).expect("diff summary");
+    super::pmu_diff_summary(&base, &after, None, false, &mut diff).expect("diff summary");
     let diff_text = String::from_utf8(diff).expect("utf8");
     assert!(
         diff_text.contains("Backend 63.8% → 53.0% (Memory 49.2% → 35.0%, Core 14.6% → 18.0%)"),
         "{diff_text}"
+    );
+    assert!(!diff_text.contains("(all processes)"), "{diff_text}");
+
+    let mut filtered_diff = Vec::new();
+    let with_counters = |profile: &Profile, cycles: &str| {
+        profile
+            .clone()
+            .with_settings(&[(pmu_keys::CYCLES, cycles), (pmu_keys::BRANCH_MISSES, "10")])
+    };
+    super::pmu_diff_summary(
+        &with_counters(&base, "1000"),
+        &with_counters(&after, "800"),
+        None,
+        true,
+        &mut filtered_diff,
+    )
+    .expect("filtered diff summary");
+    let filtered_text = String::from_utf8(filtered_diff).expect("utf8");
+    assert!(
+        filtered_text.contains("Hardware counters (all processes):")
+            && filtered_text.contains("Hardware events (all processes):")
+            && filtered_text.contains("TopDown L1 (all processes):"),
+        "{filtered_text}"
     );
 
     // Graceful omission when L2 counters are absent.
@@ -351,7 +374,7 @@ fn pmu_summary_and_diff_render_topdown_l2_and_omit_when_absent() {
         (pmu_keys::TOPDOWN_BACKEND_BOUND, "53.00"),
     ]);
     let mut l1_out = Vec::new();
-    super::pmu_summary(&l1_only, "cycles", &mut l1_out).expect("l1 summary");
+    super::pmu_summary(&l1_only, "cycles", false, &mut l1_out).expect("l1 summary");
     let l1_text = String::from_utf8(l1_out).expect("utf8");
     assert!(!l1_text.contains("Memory"), "{l1_text}");
 }
