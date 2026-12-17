@@ -678,7 +678,7 @@ pub fn spinners(output: &str) -> Vec<(String, u32)> {
 
 pub fn isolate_lies(
     (spinners, outside): (&[(String, u32)], &[u32]),
-    weights: &BTreeMap<u32, u64>,
+    stacks: &[microscope::profiler::SampledStack],
     zones: &[microscope::profiler::ProfileZone],
 ) -> Vec<String> {
     let mut lies = Vec::new();
@@ -716,11 +716,20 @@ pub fn isolate_lies(
         if let Some(other) = seen.insert(value.to_owned(), name) {
             lies.push(format!("{name} ({tid}) is in {other}'s isolate {value}"));
         }
-        let labelled: i64 = labels.iter().map(|zone| zone.end - zone.start).sum();
-        let sampled = weights.get(tid).copied().unwrap_or(0);
-        if u64::try_from(labelled).unwrap_or(0) * 2 < sampled {
+        let mut covered = 0u64;
+        let mut sampled = 0u64;
+        for stack in stacks.iter().filter(|stack| stack.tid == *tid) {
+            sampled = sampled.saturating_add(stack.weight);
+            if labels
+                .iter()
+                .any(|zone| zone.start <= stack.time && stack.time <= zone.end)
+            {
+                covered = covered.saturating_add(stack.weight);
+            }
+        }
+        if sampled == 0 || covered * 2 < sampled {
             lies.push(format!(
-                "{name} ({tid}) is labelled for {labelled} of {sampled} ns"
+                "{name} ({tid}) is labelled for {covered} of {sampled} sampled weight"
             ));
         }
     }
@@ -903,23 +912,6 @@ mod bpf {
         assert_eq!(spinners.len(), 2, "{entry}: {spinners:?}");
         let profile = Profile::read(&profile).expect("read the profile").profile;
         let threads = profile.threads();
-        // `isolate` zones are measured in nanoseconds, while `thread.weight`
-        // may be in hardware cycles (e.g. default `cycles` / AMD IBS). Measure
-        // each thread's sampled duration in nanoseconds from stack timestamps.
-        let mut bounds: BTreeMap<u32, (i64, i64)> = BTreeMap::new();
-        for stack in profile.stacks() {
-            bounds
-                .entry(stack.tid)
-                .and_modify(|(first, last)| {
-                    *first = (*first).min(stack.time);
-                    *last = (*last).max(stack.time);
-                })
-                .or_insert((stack.time, stack.time));
-        }
-        let sampled_ns: BTreeMap<u32, u64> = bounds
-            .into_iter()
-            .map(|(tid, (first, last))| (tid, u64::try_from(last - first).unwrap_or(0)))
-            .collect();
         let pool: Vec<u32> = threads
             .iter()
             .filter(|thread| {
@@ -945,9 +937,10 @@ mod bpf {
             !pool.is_empty(),
             "{entry}: no pool thread worked: {sampled:?}"
         );
+        let stacks = profile.stacks();
         let zones = profile.zones();
-        let lies = isolate_lies((&spinners, &pool), &sampled_ns, &zones);
-        assert!(lies.is_empty(), "{entry}: {lies:#?}\n{sampled_ns:?}");
+        let lies = isolate_lies((&spinners, &pool), &stacks, &zones);
+        assert!(lies.is_empty(), "{entry}: {lies:#?}\n{sampled:?}");
     }
 
     #[test]
