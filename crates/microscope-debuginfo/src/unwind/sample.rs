@@ -267,22 +267,28 @@ fn walk_cfi<M: Modules + ?Sized>(
         }
 
         if role == CodeRole::StackSwitch {
+            if let Some((cfa, next)) =
+                unwind_cgo_alignment_shim(modules, found, &mut registers, memory)
+            {
+                if let Some(last) = frames.last_mut() {
+                    last.cfa = Some(cfa.get());
+                }
+                if previous_cfa == Some(cfa) {
+                    break StackEnd::Truncated(Truncation::InvalidCaller, index);
+                }
+                previous_cfa = Some(cfa);
+                address = next;
+                continue;
+            }
             break StackEnd::Truncated(Truncation::StackSwitch, index);
         }
 
         if role == CodeRole::SignalTrampoline {
-            let Some((interrupted, instruction)) = registers
-                .get(STACK_POINTER)
-                .and_then(|context| interrupted_registers(context, memory).ok())
-                .and_then(|interrupted| {
-                    let instruction = interrupted.get(PROGRAM_COUNTER)?;
-                    Some((interrupted, instruction))
-                })
+            let Some((interrupted, instruction)) = unwind_signal_trampoline(&registers, memory)
             else {
                 break StackEnd::Truncated(Truncation::StackCopyExhausted, None);
             };
-
-            address = VirtualAddress::new(instruction);
+            address = instruction;
             registers = interrupted;
             continue;
         }
@@ -294,16 +300,8 @@ fn walk_cfi<M: Modules + ?Sized>(
 
         let step = match module.unwind.unwind(image_address, &registers, memory) {
             Ok(step) => step,
-            Err(UnwindTermination::Complete) => {
-                return Walked::certain(StackEnd::Complete);
-            }
-            Err(UnwindTermination::NoUnwindInfo { .. }) => {
-                break StackEnd::Truncated(Truncation::NoUnwindInfo, index);
-            }
-            Err(UnwindTermination::MemoryReadFailed { .. }) => {
-                break StackEnd::Truncated(Truncation::StackCopyExhausted, None);
-            }
-            Err(_) => break StackEnd::Truncated(Truncation::InvalidCaller, index),
+            Err(UnwindTermination::Complete) => return Walked::certain(StackEnd::Complete),
+            Err(err) => break termination_end(&err, index),
         };
 
         if let Some(last) = frames.last_mut() {
@@ -328,18 +326,12 @@ fn walk_cfi<M: Modules + ?Sized>(
                 return Walked::certain(StackEnd::Truncated(Truncation::DepthLimit, None));
             }
 
-            let interrupted = step
-                .registers
-                .get(STACK_POINTER)
-                .and_then(|context| interrupted_registers(context, memory).ok());
-            let Some((interrupted, instruction)) = interrupted.and_then(|interrupted| {
-                let instruction = interrupted.get(PROGRAM_COUNTER)?;
-                Some((interrupted, instruction))
-            }) else {
+            let Some((interrupted, instruction)) =
+                unwind_signal_trampoline(&step.registers, memory)
+            else {
                 break StackEnd::Truncated(Truncation::StackCopyExhausted, None);
             };
-
-            address = VirtualAddress::new(instruction);
+            address = instruction;
             registers = interrupted;
             continue;
         }
@@ -356,6 +348,58 @@ fn walk_cfi<M: Modules + ?Sized>(
     Walked {
         end,
         certain: false,
+    }
+}
+
+fn unwind_cgo_alignment_shim<M: Modules + ?Sized>(
+    modules: &M,
+    found: Option<(usize, ImageAddress)>,
+    registers: &mut RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Option<(VirtualAddress, VirtualAddress)> {
+    // Go's C-ABI alignment shims (`callCgoSigaction`, `callCgoMmap`,
+    // `callCgoMunmap`) are marked `sp_write` solely for `and $-16, %rsp`
+    // alignment on the current stack and keep a standard `%rbp` frame.
+    let (index, image_address) = found?;
+    let sym = modules.module(index).image.symbolize(image_address)?;
+    if !matches!(
+        sym.name.strip_suffix(".abi0").unwrap_or(&sym.name),
+        "runtime.callCgoSigaction" | "runtime.callCgoMmap" | "runtime.callCgoMunmap"
+    ) {
+        return None;
+    }
+    let fp = registers.get(FRAME_POINTER)?;
+    let saved_bp = memory.read_u64(VirtualAddress::new(fp))?;
+    let caller_ip = memory.read_u64(VirtualAddress::new(fp.wrapping_add(8)))?;
+    if caller_ip == 0 {
+        return None;
+    }
+    let cfa = VirtualAddress::new(fp.wrapping_add(16));
+    registers.set(FRAME_POINTER, saved_bp);
+    registers.set(STACK_POINTER, cfa.get());
+    registers.set(PROGRAM_COUNTER, caller_ip);
+    Some((cfa, VirtualAddress::new(caller_ip.wrapping_sub(1))))
+}
+
+fn unwind_signal_trampoline(
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Option<(RegisterFile, VirtualAddress)> {
+    let context = registers.get(STACK_POINTER)?;
+    let interrupted = interrupted_registers(context, memory).ok()?;
+    let instruction = interrupted.get(PROGRAM_COUNTER)?;
+    Some((interrupted, VirtualAddress::new(instruction)))
+}
+
+const fn termination_end(err: &UnwindTermination, index: Option<usize>) -> StackEnd {
+    match err {
+        UnwindTermination::NoUnwindInfo { .. } => {
+            StackEnd::Truncated(Truncation::NoUnwindInfo, index)
+        }
+        UnwindTermination::MemoryReadFailed { .. } => {
+            StackEnd::Truncated(Truncation::StackCopyExhausted, None)
+        }
+        _ => StackEnd::Truncated(Truncation::InvalidCaller, index),
     }
 }
 

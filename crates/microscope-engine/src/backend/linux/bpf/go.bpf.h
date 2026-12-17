@@ -64,13 +64,22 @@ __noinline int go_walk(const struct go_layout *layout, struct go_stack *stack)
 	    go_word(m + layout->m_curg, &curg))
 		return 0;
 
-	if ((g != g0 && g != gsignal) || !curg || curg == g)
+	if (g != g0 && g != gsignal)
 		return 0;
-
 	u64 curg_m = 0, lo = 0, hi = 0;
 	u64 sched_sp = 0, sched_pc = 0, sched_bp = 0;
-	if (go_word(curg + layout->g_m, &curg_m) || curg_m != m)
-		return 0;
+	if (!curg || curg == g || go_word(curg + layout->g_m, &curg_m) || curg_m != m) {
+		// On g0/gsignal with no bound goroutine (e.g. after dropg() inside
+		// runtime.mcall -> park_m -> schedule, or mid-handoff in runtime.execute):
+		// emit an empty complete record so userspace does not report a false
+		// StackSwitch truncation.
+		struct go_stack_record *header = &stack->header;
+		header->sched_pc = 0;
+		header->sp_ret = 0;
+		header->frames = 0;
+		header->end = GO_END_COMPLETE;
+		return 1;
+	}
 	if (go_word(curg + layout->g_stack_lo, &lo) ||
 	    go_word(curg + layout->g_stack_hi, &hi) || lo >= hi)
 		return 0;

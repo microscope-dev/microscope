@@ -58,6 +58,7 @@ fn bpf_programs(manifest: &Path, out: &Path) {
     }
 
     for path in &files {
+        println!("cargo::rerun-if-changed={}", path.display());
         let contents = std::fs::read(path).expect("read a BPF source");
         let name = path.file_name().expect("a file");
         digest.write_usize(name.len());

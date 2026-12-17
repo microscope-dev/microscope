@@ -499,7 +499,7 @@ pub(crate) fn stitch_go_stack<M: crate::unwind::Modules + ?Sized>(
         .unwrap_or(&location.name);
     let lead: [u64; 2] = match name {
         "runtime.asmcgocall" | "runtime.systemstack" => [go.sp_ret, 0],
-        "runtime.mcall" => [go.sched_pc, 0],
+        "runtime.mcall" | "gogo" | "runtime.gogo" => [go.sched_pc, 0],
         "runtime.morestack" | "runtime.morestack_noctxt" => [go.sched_pc, go.sp_ret],
         _ => return end,
     };
@@ -535,7 +535,17 @@ pub(crate) fn stitch_go_stack<M: crate::unwind::Modules + ?Sized>(
     }
 
     if appended == 0 {
-        return end;
+        return if matches!(
+            name,
+            "runtime.mcall" | "runtime.systemstack" | "gogo" | "runtime.gogo"
+        ) && go.end == GoEnd::Complete
+            && go.sched_pc == 0
+            && go.sp_ret == 0
+        {
+            StackEnd::Complete
+        } else {
+            end
+        };
     }
 
     match go.end {
