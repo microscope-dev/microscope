@@ -542,6 +542,8 @@ pub(crate) fn stitch_go_stack<M: crate::unwind::Modules + ?Sized>(
                 | "runtime.systemstack"
                 | "gogo"
                 | "runtime.gogo"
+                | "runtime.morestack"
+                | "runtime.morestack_noctxt"
         ) && go.end == GoEnd::Complete
             && go.sched_pc == 0
             && go.sp_ret == 0
