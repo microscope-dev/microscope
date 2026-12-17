@@ -2,12 +2,12 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, root, test } from "./support";
+import { expect, localApp, pieSymbolAddress, root, test } from "./support";
 
 const fixture = (name: string) => path.join(root, "build", "test-programs", name);
 const records = fixture("records-c-gcc-o0");
 /** `global_record`; fixed, since the debugger turns off address randomization. */
-const RECORD = "0x555555558010";
+const RECORD = pieSymbolAddress(records, "global_record");
 /** Where records' executable is mapped; the page below it is not. */
 const IMAGE = "0x555555554000";
 

@@ -2,11 +2,11 @@ import * as path from "node:path";
 
 import type { Page } from "@playwright/test";
 
-import { expect, localApp, root, test } from "./support";
+import { expect, localApp, pieSymbolAddress, root, test } from "./support";
 
 const records = path.join(root, "build", "test-programs", "records-c-gcc-o0");
 /** `global_record`, which `record` points at. Fixed, since the debugger turns off address randomization. */
-const RECORD = "0x555555558010";
+const RECORD = pieSymbolAddress(records, "global_record");
 
 const toolbar = (page: Page) => page.getByRole("toolbar", { name: "Run controls" });
 const stack = (page: Page) => page.getByRole("list", { name: "Call stack" });

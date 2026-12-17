@@ -1,4 +1,4 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import {
@@ -22,6 +22,19 @@ export { expect };
 
 export const root = path.join(import.meta.dirname, "..", "..");
 const built = path.join(root, "build", "web");
+
+/** Runtime address of a defined symbol in a PIE binary with ASLR disabled (`0x555555554000` base). */
+export function pieSymbolAddress(binary: string, symbol: string): string {
+  const output = execFileSync("nm", ["--defined-only", "-P", binary], { encoding: "utf8" });
+  const prefix = `${symbol} `;
+  for (const line of output.split("\n")) {
+    if (line.startsWith(prefix)) {
+      const offset = line.split(/\s+/u)[2];
+      if (offset) return `0x${(0x555555554000n + BigInt(`0x${offset}`)).toString(16)}`;
+    }
+  }
+  throw new Error(`symbol ${symbol} not found in ${binary}`);
+}
 
 export const servicesBinary =
   process.env.MICROSCOPE_SERVICES_BINARY ??
