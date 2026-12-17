@@ -331,3 +331,41 @@ fn live_query_over_query_sock_while_microscope_run_is_running() {
 
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+#[test]
+fn schema_exits_cleanly_on_broken_pipe() {
+    use std::io::Read as _;
+
+    for format in ["json", "table"] {
+        let mut child = Command::new(microscope_bin())
+            .args(["schema", "--format", format])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+
+        let mut stdout = child.stdout.take().unwrap();
+        let mut buf = [0u8; 16];
+        let _ = stdout.read(&mut buf);
+        // Close the read end immediately so subsequent writes hit EPIPE.
+        drop(stdout);
+
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        let status = child.wait().unwrap();
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "format={format} failed with status={status}, stderr={stderr:?}"
+        );
+        assert!(
+            stderr.is_empty(),
+            "format={format} wrote unexpected stderr: {stderr:?}"
+        );
+    }
+}

@@ -529,11 +529,10 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
         match explain_query(&target, &spans_sql, from_ns, to_ns) {
             Ok(exp) => {
                 let mut stdout = std::io::stdout().lock();
-                if let Err(e) = render_explain(&exp, fmt, &mut stdout) {
-                    eprintln!("error: {e:#}");
-                    return ExitCode::from(EXIT_ERR);
-                }
-                return ExitCode::from(EXIT_OK);
+                return finish_stdout(
+                    render_explain(&exp, fmt, &mut stdout),
+                    ExitCode::from(EXIT_OK),
+                );
             }
             Err(e) => {
                 eprintln!("error: {e:#}");
@@ -590,16 +589,12 @@ fn run_trace(trace_id: &str, target: &QueryTargetArgs) -> ExitCode {
         }
         OutputFormat::Table | OutputFormat::Tsv => render_trace_text(&view, &mut stdout),
     };
-    if let Err(e) = res {
-        eprintln!("error: {e:#}");
-        return ExitCode::from(EXIT_ERR);
-    }
-
-    if view.span_count == 0 && view.log_count == 0 {
+    let ok_code = if view.span_count == 0 && view.log_count == 0 {
         ExitCode::from(EXIT_EMPTY)
     } else {
         ExitCode::from(EXIT_OK)
-    }
+    };
+    finish_stdout(res, ok_code)
 }
 
 fn build_span_tree(res: &ExecutedQuery) -> Vec<TraceSpanNode> {
@@ -861,11 +856,10 @@ pub fn run_schema(args: &SchemaArgs) -> ExitCode {
         {
             let fmt = args.target.output_format();
             let mut stdout = std::io::stdout().lock();
-            if let Err(e) = render_explain(&exp, fmt, &mut stdout) {
-                eprintln!("error: {e:#}");
-                return ExitCode::from(EXIT_ERR);
-            }
-            return ExitCode::from(EXIT_OK);
+            return finish_stdout(
+                render_explain(&exp, fmt, &mut stdout),
+                ExitCode::from(EXIT_OK),
+            );
         }
         println!("sql: {attr_sql}");
         return ExitCode::from(EXIT_OK);
@@ -887,11 +881,18 @@ pub fn run_schema(args: &SchemaArgs) -> ExitCode {
         }
         OutputFormat::Table | OutputFormat::Tsv => render_schema_text(&payload, &mut stdout),
     };
-    if let Err(e) = res {
-        eprintln!("error: {e:#}");
-        return ExitCode::from(EXIT_ERR);
+    finish_stdout(res, ExitCode::from(EXIT_OK))
+}
+
+fn finish_stdout(res: Result<()>, ok_code: ExitCode) -> ExitCode {
+    match res {
+        Ok(()) => ok_code,
+        Err(e) if crate::cli::is_broken_pipe(&e) => ExitCode::from(EXIT_OK),
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::from(EXIT_ERR)
+        }
     }
-    ExitCode::from(EXIT_OK)
 }
 
 fn render_schema_text<W: Write>(schema: &SchemaOutput, out: &mut W) -> Result<()> {
@@ -968,11 +969,10 @@ fn run_single_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
         match explain_query(&target, sql, from_ns, to_ns) {
             Ok(exp) => {
                 let mut stdout = std::io::stdout().lock();
-                if let Err(e) = render_explain(&exp, fmt, &mut stdout) {
-                    eprintln!("error: {e:#}");
-                    return ExitCode::from(EXIT_ERR);
-                }
-                return ExitCode::from(EXIT_OK);
+                return finish_stdout(
+                    render_explain(&exp, fmt, &mut stdout),
+                    ExitCode::from(EXIT_OK),
+                );
             }
             Err(e) => {
                 eprintln!("error: {e:#}");
@@ -986,14 +986,10 @@ fn run_single_sql(sql: &str, target_args: &QueryTargetArgs) -> ExitCode {
             let count = res.rows.len();
             let mut stdout = std::io::stdout().lock();
             let mut stderr = std::io::stderr().lock();
-            if let Err(e) = render_query_result(&res, fmt, &mut stdout, &mut stderr) {
-                if crate::cli::is_broken_pipe(&e) {
-                    return ExitCode::from(EXIT_OK);
-                }
-                eprintln!("error: {e:#}");
-                return ExitCode::from(EXIT_ERR);
-            }
-            exit_code_for_rows(count)
+            finish_stdout(
+                render_query_result(&res, fmt, &mut stdout, &mut stderr),
+                exit_code_for_rows(count),
+            )
         }
         Err(e) => {
             eprintln!("error: {e:#}");
