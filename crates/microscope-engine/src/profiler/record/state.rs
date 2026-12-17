@@ -317,6 +317,7 @@ pub(super) struct ProbeTracker {
     pub(super) probes_executed: BTreeMap<Pid, Vec<Found>>,
     pub(super) triggered: bool,
     pub(super) interpreted: Option<Interpreted>,
+    pub(super) label_period_ns: Option<u64>,
     pub(super) paired: Option<(interpreted::RecordKey, Vec<u8>)>,
     pub(super) paired_bytes: Vec<u8>,
 }

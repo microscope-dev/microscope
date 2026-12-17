@@ -1723,3 +1723,25 @@ fn exited_v8_process_maps_its_builtin_copy_instead_of_generated_code() {
         Some(interpreted::CodeAt::Runtime(ImageAddress::new(0x10_1234)))
     );
 }
+
+#[test]
+fn label_period_ns_sizes_gil_zones_independently_of_hardware_sample_period() {
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.interpret(vec![42]);
+    // 1 kHz hardware event (`cycles`): each sample spans 1 ms even when
+    // `sample.period` is 25,000,000 hardware cycles.
+    processor.set_label_period_ns(Some(1_000_000));
+
+    let mut sample_rest = Vec::new();
+    for word in [25_000_000_u64, 0, 0, 0] {
+        sample_rest.extend_from_slice(&word.to_le_bytes());
+    }
+    let mut batch = frames_record(100_000_000, true, 0);
+    batch.extend(perf_record(1, 100_000_000, &sample_rest));
+    processor.ingest(&batch, None);
+
+    let capture = processor.finish();
+    assert_eq!(capture.zones.start.len(), 1);
+    assert_eq!(capture.zones.start[0], 99_000_000);
+    assert_eq!(capture.zones.end[0], 100_000_000);
+}

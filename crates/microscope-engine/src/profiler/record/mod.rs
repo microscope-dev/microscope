@@ -285,6 +285,7 @@ impl Processor {
                 probes_executed: BTreeMap::new(),
                 triggered: false,
                 interpreted: None,
+                label_period_ns: None,
                 paired: None,
                 paired_bytes: Vec::new(),
             },
@@ -327,6 +328,12 @@ impl Processor {
 
     pub const fn set_kernel_stacks(&mut self, enabled: bool) {
         self.unwind.kernel_stacks = enabled;
+    }
+
+    /// Sets the nanosecond span attributed to each sample for GIL / V8 isolate
+    /// label zones when `sample.period` is in non-nanosecond hardware units.
+    pub const fn set_label_period_ns(&mut self, period_ns: Option<u64>) {
+        self.probes.label_period_ns = period_ns;
     }
 
     pub(super) fn restrict_pids(&mut self, pids: BTreeSet<Pid>) {

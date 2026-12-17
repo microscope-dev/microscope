@@ -513,11 +513,12 @@ impl Processor {
             .filter(|(_, bytes)| !crate::backend::bpf::sampler::is_v8(bytes))
             .and_then(|(_, bytes)| crate::backend::bpf::sampler::decode(bytes).ok());
         let time = sample.time.cast_signed();
+        let label_period = self.probes.label_period_ns.unwrap_or(sample.period);
         if let Some(stack) = &stack {
             interpreted.label(
                 &mut self.sink.builder,
                 thread,
-                (time, sample.period),
+                (time, label_period),
                 stack.gil,
             );
         }
@@ -529,7 +530,7 @@ impl Processor {
             interpreted.isolate(
                 &mut self.sink.builder,
                 (sample.pid, sample.tid, thread),
-                (time, sample.period),
+                (time, label_period),
                 javascript.isolate,
             );
         }

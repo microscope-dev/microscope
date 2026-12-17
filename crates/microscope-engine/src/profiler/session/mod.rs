@@ -885,6 +885,12 @@ fn processor(
     });
     let mut processor = record::Processor::new(search, options.max_frames);
     processor.set_kernel_stacks(options.kernel_stacks);
+    if let SampleSource::Event { event, rate, .. } = &options.source
+        && event.unit() != "nanoseconds"
+    {
+        let hz = u64::from((*rate).max(1));
+        processor.set_label_period_ns(Some(1_000_000_000 / hz));
+    }
     processor.cuts(options.cuts);
     if defer_debug
         && options.snapshots.is_none()
