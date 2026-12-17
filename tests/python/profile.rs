@@ -1047,17 +1047,29 @@ mod bpf {
         last: i64,
         ends: i64,
     ) {
+        // Measure steady-state readability once `profiled.py` finishes its
+        // startup imports (`ctypes`, `dataclasses`, `make_dataclass`) and
+        // enters `work`, rather than assuming startup completes inside 100 ms
+        // on slower VMs where ephemeral `<module>`/`class` code objects are
+        // still being created and freed in <1 ms.
+        let started_work = stacks
+            .iter()
+            .filter(|stack| stack.functions.iter().any(|f| f == "work"))
+            .map(|stack| stack.time)
+            .min()
+            .unwrap_or(first + ends);
         let unreadable: Vec<_> = stacks
             .iter()
-            .filter(|stack| stack.time > first + ends && stack.time + ends < last)
+            .filter(|stack| stack.time >= started_work && stack.time + ends < last)
             .filter(|stack| stack.functions.iter().any(|f| f == UNREADABLE))
             .collect();
         assert!(
             unreadable.len() * 200 < stacks.len(),
-            "{interpreter}: {} of {} samples, away from the program's first and last 100 ms, \
-             have frames that could not be read (span={} ms); first samples: {:?}",
+            "{interpreter}: {} of {} samples, after work began ({} ms) and away from the last \
+             100 ms, have frames that could not be read (span={} ms); first samples: {:?}",
             unreadable.len(),
             stacks.len(),
+            (started_work - first) / 1_000_000,
             (last - first) / 1_000_000,
             unreadable
                 .iter()
