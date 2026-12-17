@@ -187,6 +187,7 @@ pub(super) const LOCATED_KEPT: usize = 4;
 pub(super) struct PreUnwound {
     pub(super) frames: Vec<SampledFrame>,
     pub(super) end: StackEnd,
+    pub(super) leaf_unwind_address: Option<crate::VirtualAddress>,
     pub(super) modules: Arc<ModuleIndex>,
 }
 

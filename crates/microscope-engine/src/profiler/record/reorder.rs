@@ -522,7 +522,7 @@ impl Processor {
             chain.clear();
             chain.extend(sample.user_chain());
             let mut frames = Vec::new();
-            let end = unwind_with_modules(
+            let (end, leaf_unwind_address) = unwind_with_modules(
                 &modules,
                 rules,
                 registers,
@@ -534,6 +534,7 @@ impl Processor {
             Some(PreUnwound {
                 frames,
                 end,
+                leaf_unwind_address,
                 modules,
             })
         };

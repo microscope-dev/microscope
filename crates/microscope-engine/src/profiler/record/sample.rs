@@ -15,22 +15,135 @@ use crate::unwind::sample::{FrameRules, SampledFrame, SampledState, StackEnd, un
 use super::state::{Mapped, PreUnwound, Share, classify_stack_end};
 use super::{NamedFrame, Processor, code_at, find_interpreter, image_of};
 
-fn same_symbol_in_modules(modules: &ModuleIndex, a: u64, b: u64) -> bool {
-    use crate::unwind::Modules as _;
+fn is_v8_builtin(name: &str) -> bool {
+    name.starts_with("Builtins_")
+}
 
-    let (Some((mod_a, img_a)), Some((mod_b, img_b))) = (
-        modules.module_at(crate::VirtualAddress::new(a)),
-        modules.module_at(crate::VirtualAddress::new(b)),
-    ) else {
-        return false;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AddressMeta {
+    module: Option<usize>,
+    symbol: Option<crate::SymbolId>,
+    name: Option<std::sync::Arc<str>>,
+    role: crate::CodeRole,
+}
+
+fn address_meta(modules: &ModuleIndex, address: u64) -> AddressMeta {
+    use crate::unwind::Modules as _;
+    let Some((module_index, image_address)) =
+        modules.module_at(crate::VirtualAddress::new(address))
+    else {
+        return AddressMeta {
+            module: None,
+            symbol: None,
+            name: None,
+            role: crate::CodeRole::Ordinary,
+        };
     };
-    if mod_a != mod_b {
+    let um = modules.module(module_index);
+    let role = um.image.code_role(image_address);
+    let (symbol, name) = match um.image.symbolize(image_address) {
+        Some(loc) => (Some(loc.symbol), Some(loc.name)),
+        None => (None, None),
+    };
+    AddressMeta {
+        module: Some(module_index),
+        symbol,
+        name,
+        role,
+    }
+}
+
+fn same_activation(precise: &AddressMeta, frame_index: usize, frame: &AddressMeta) -> bool {
+    if precise.module.is_some()
+        && precise.module == frame.module
+        && precise.symbol.is_some()
+        && precise.symbol == frame.symbol
+    {
+        return true;
+    }
+    if precise.role == crate::CodeRole::Interpreter
+        && frame.role == crate::CodeRole::Interpreter
+        && precise.module == frame.module
+    {
+        return true;
+    }
+    if frame_index != 0 {
         return false;
     }
-    let um = modules.module(mod_a);
-    let sym_a = um.image.symbolize(img_a).map(|s| s.symbol);
-    let sym_b = um.image.symbolize(img_b).map(|s| s.symbol);
-    sym_a.is_some() && sym_a == sym_b
+    // At the leaf frame, V8 builtins tail-jump to each other within one JS
+    // frame, and anonymous JIT pages carry no ELF symbols.
+    match (precise.module, frame.module) {
+        (Some(mod_a), Some(mod_b)) if mod_a == mod_b => {
+            match (precise.name.as_deref(), frame.name.as_deref()) {
+                (Some(a), Some(b)) => is_v8_builtin(a) && is_v8_builtin(b),
+                (None, None) => true,
+                _ => false,
+            }
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn reconcile_precise_leaf(
+    frames: &mut Vec<SampledFrame>,
+    limit: usize,
+    precise_va: crate::VirtualAddress,
+    mut describe: impl FnMut(u64) -> AddressMeta,
+) -> Option<crate::VirtualAddress> {
+    let precise = describe(precise_va.get());
+
+    // If `precise_va` belongs to the leaf or one of its callers in the unwound
+    // stack — or to a sibling tail-calling interpreter / V8 builtin at the
+    // leaf — trim any post-tag callees instead of prepending a duplicate frame.
+    let caller_idx = frames.iter().enumerate().position(|(idx, frame)| {
+        let frame_meta = describe(frame.address.get());
+        same_activation(&precise, idx, &frame_meta)
+    });
+
+    if let Some(caller_idx) = caller_idx {
+        if caller_idx > 0 {
+            frames.drain(..caller_idx);
+        }
+        if let Some(leaf) = frames.first_mut() {
+            let unwind_addr = leaf.address;
+            leaf.address = precise_va;
+            leaf.module = precise.module;
+            leaf.role = precise.role;
+            return Some(unwind_addr);
+        }
+        return None;
+    }
+
+    if limit == 0 {
+        return None;
+    }
+
+    // Do not synthesize a `frame_pointer: None` leaf across a V8 builtin or
+    // anonymous JIT transition: BPF V8 frame placement matches `frames` by
+    // `(address, frame_pointer)` against the interrupt-time stack.
+    let leaf_is_jit_or_builtin = frames.first().is_some_and(|leaf| {
+        let leaf_meta = describe(leaf.address.get());
+        leaf_meta.module.is_none() || leaf_meta.name.as_deref().is_some_and(is_v8_builtin)
+    });
+    let precise_is_jit_or_builtin =
+        precise.module.is_none() || precise.name.as_deref().is_some_and(is_v8_builtin);
+    if leaf_is_jit_or_builtin || precise_is_jit_or_builtin {
+        return frames.first().map(|_| precise_va);
+    }
+
+    frames.insert(
+        0,
+        SampledFrame {
+            address: precise_va,
+            module: precise.module,
+            role: precise.role,
+            frame_pointer: None,
+            cfa: None,
+        },
+    );
+    frames.truncate(limit);
+    None
 }
 
 pub(super) fn unwind_with_modules(
@@ -41,8 +154,8 @@ pub(super) fn unwind_with_modules(
     sample: &decode::Sample<'_>,
     (limit, stack_bytes): (usize, u64),
     frames: &mut Vec<SampledFrame>,
-) -> StackEnd {
-    use crate::unwind::{Modules as _, PROGRAM_COUNTER};
+) -> (StackEnd, Option<crate::VirtualAddress>) {
+    use crate::unwind::PROGRAM_COUNTER;
 
     // For precise samples (PEBS / AMD IBS), the kernel writes the precise IP
     // into `REGS_USER` while `RSP`/`RBP`/stack copy and `PERF_SAMPLE_CALLCHAIN`
@@ -73,39 +186,24 @@ pub(super) fn unwind_with_modules(
         chain,
     };
     let end = unwind_sample_into(&**modules, rules, state, limit, frames);
-
-    if let Some((pc_idx, precise_ip, intr_ip)) = pc_entry {
+    let leaf_unwind_address = if let Some((pc_idx, precise_ip, _intr_ip)) = pc_entry {
         if let Some(slot) = registers.get_mut(pc_idx) {
             slot.1 = precise_ip;
         }
-        let precise_va = crate::VirtualAddress::new(precise_ip);
-        if same_symbol_in_modules(modules, precise_ip, intr_ip) {
-            if let Some(leaf) = frames.first_mut() {
-                leaf.address = precise_va;
-            }
-        } else if limit > 0 {
-            let (module, role) = match modules.module_at(precise_va) {
-                Some((index, image_address)) => {
-                    let role = modules.module(index).image.code_role(image_address);
-                    (Some(index), role)
-                }
-                None => (None, crate::CodeRole::Ordinary),
-            };
-            frames.insert(
-                0,
-                SampledFrame {
-                    address: precise_va,
-                    module,
-                    role,
-                    frame_pointer: None,
-                    cfa: None,
-                },
-            );
-            frames.truncate(limit);
-        }
-    }
+        reconcile_precise_leaf(
+            frames,
+            limit,
+            crate::VirtualAddress::new(precise_ip),
+            |addr| address_meta(modules, addr),
+        )
+    } else {
+        None
+    };
 
-    classify_stack_end(end, sample, stack_bytes)
+    (
+        classify_stack_end(end, sample, stack_bytes),
+        leaf_unwind_address,
+    )
 }
 
 impl Processor {
@@ -113,7 +211,7 @@ impl Processor {
         &mut self,
         sample: &decode::Sample<'_>,
         frames: &mut Vec<SampledFrame>,
-    ) -> (StackEnd, Arc<ModuleIndex>) {
+    ) -> (StackEnd, Option<crate::VirtualAddress>, Arc<ModuleIndex>) {
         let modules = self
             .modules
             .processes
@@ -121,7 +219,7 @@ impl Processor {
             .or_default()
             .mapped
             .index(&self.modules.images);
-        let end = unwind_with_modules(
+        let (end, leaf_unwind_address) = unwind_with_modules(
             &modules,
             &mut self.unwind.rules,
             &mut self.unwind.registers,
@@ -130,7 +228,7 @@ impl Processor {
             (self.unwind.limit, self.unwind.stack_bytes),
             frames,
         );
-        (end, modules)
+        (end, leaf_unwind_address, modules)
     }
 
     pub(super) fn kernel_leaf(&mut self, sample: &decode::Sample<'_>) -> Option<u32> {
@@ -221,7 +319,7 @@ impl Processor {
             .count(AccountKind::StackBytes as u32, sample.stack.len() as u64);
 
         let mut scratch = std::mem::take(&mut self.unwind.scratch);
-        let (mut end, mut modules) = match preunwound {
+        let (mut end, mut leaf_unwind_address, mut modules) = match preunwound {
             Some(pre) => {
                 let current = self
                     .modules
@@ -232,7 +330,7 @@ impl Processor {
                     .index(&self.modules.images);
                 if Arc::ptr_eq(&current, &pre.modules) {
                     scratch.frames = pre.frames;
-                    (pre.end, pre.modules)
+                    (pre.end, pre.leaf_unwind_address, pre.modules)
                 } else {
                     self.unwind(sample, &mut scratch.frames)
                 }
@@ -240,7 +338,7 @@ impl Processor {
             None => self.unwind(sample, &mut scratch.frames),
         };
         if self.refresh_perf_map(sample, &scratch.frames, &mut scratch.addresses) {
-            (end, modules) = self.unwind(sample, &mut scratch.frames);
+            (end, leaf_unwind_address, modules) = self.unwind(sample, &mut scratch.frames);
         }
         if let Some((_, bytes)) = &self.probes.paired {
             end = crate::backend::bpf::sampler::stitch_go_stack(
@@ -286,7 +384,12 @@ impl Processor {
             });
         let cut = interpreted::v8_cut(&interpreted, runs_v8);
         let marker = if let Sampled::Placed { frames: placed, .. } = interpreted {
-            self.splice_placed(native, (frames, &scratch.keys), &placed);
+            self.splice_placed(
+                native,
+                (frames, &scratch.keys),
+                leaf_unwind_address,
+                &placed,
+            );
             cut
         } else {
             self.splice_interpreted(native, interpreted).or(cut)
@@ -570,12 +673,28 @@ impl Processor {
         &mut self,
         native: &[(u32, bool)],
         (frames, keys): (&[crate::unwind::sample::SampledFrame], &[(u32, u64)]),
+        leaf_unwind_address: Option<crate::VirtualAddress>,
         placed: &[interpreted::PlacedFrame],
     ) {
         self.unwind.frames.clear();
         let natives: Vec<_> = frames
             .iter()
-            .map(|frame| (frame.address, frame.frame_pointer))
+            .enumerate()
+            .map(|(index, frame)| {
+                let alt = (index == 0).then_some(leaf_unwind_address).flatten();
+                let address = if let Some(alt) = alt
+                    && placed.first().is_some_and(|first| {
+                        first.address == alt
+                            && frame
+                                .frame_pointer
+                                .is_none_or(|fp| fp == first.frame_pointer)
+                    }) {
+                    alt
+                } else {
+                    frame.address
+                };
+                (address, frame.frame_pointer)
+            })
             .collect();
         let walked: Vec<_> = placed
             .iter()
@@ -620,5 +739,187 @@ impl Processor {
         if let Some(outer) = before.last() {
             self.unwind.frames.extend_from_slice(outer);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{SymbolId, VirtualAddress};
+
+    fn frame(address: u64, module: Option<usize>, role: CodeRole, fp: Option<u64>) -> SampledFrame {
+        SampledFrame {
+            address: VirtualAddress::new(address),
+            module,
+            role,
+            frame_pointer: fp,
+            cfa: None,
+        }
+    }
+
+    fn meta(
+        module: Option<usize>,
+        sym: Option<u32>,
+        name: Option<&str>,
+        role: CodeRole,
+    ) -> AddressMeta {
+        AddressMeta {
+            module,
+            symbol: sym.map(SymbolId::new),
+            name: name.map(Into::into),
+            role,
+        }
+    }
+
+    #[test]
+    fn reconcile_precise_leaf_trims_post_tag_callees_on_call_skid() {
+        let mut frames = vec![
+            frame(0x2004, Some(0), CodeRole::Ordinary, Some(0x7000)),
+            frame(0x1010, Some(0), CodeRole::Interpreter, Some(0x7020)),
+            frame(0x3008, Some(0), CodeRole::Ordinary, Some(0x7040)),
+        ];
+        let alt =
+            reconcile_precise_leaf(
+                &mut frames,
+                16,
+                VirtualAddress::new(0x1008),
+                |addr| match addr {
+                    0x1000..=0x1fff => meta(
+                        Some(0),
+                        Some(1),
+                        Some("_PyEval_EvalFrameDefault"),
+                        CodeRole::Interpreter,
+                    ),
+                    0x2000..=0x2fff => meta(
+                        Some(0),
+                        Some(2),
+                        Some("_PyLong_FromMedium"),
+                        CodeRole::Ordinary,
+                    ),
+                    _ => meta(Some(0), Some(3), Some("thread_run"), CodeRole::Ordinary),
+                },
+            );
+        assert_eq!(alt, Some(VirtualAddress::new(0x1010)));
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].address, VirtualAddress::new(0x1008));
+        assert_eq!(frames[0].role, CodeRole::Interpreter);
+        assert_eq!(frames[1].address, VirtualAddress::new(0x3008));
+    }
+
+    #[test]
+    fn reconcile_precise_leaf_merges_tail_calling_interpreter_handlers() {
+        let mut frames = vec![
+            frame(0x2004, Some(0), CodeRole::Interpreter, Some(0x7000)),
+            frame(0x3008, Some(0), CodeRole::Ordinary, Some(0x7020)),
+        ];
+        let alt =
+            reconcile_precise_leaf(
+                &mut frames,
+                16,
+                VirtualAddress::new(0x1008),
+                |addr| match addr {
+                    0x1000..=0x1fff => meta(
+                        Some(0),
+                        Some(1),
+                        Some("_TAIL_CALL_LOAD_FAST"),
+                        CodeRole::Interpreter,
+                    ),
+                    0x2000..=0x2fff => meta(
+                        Some(0),
+                        Some(2),
+                        Some("_TAIL_CALL_BINARY_OP"),
+                        CodeRole::Interpreter,
+                    ),
+                    _ => meta(Some(0), Some(3), Some("main"), CodeRole::Ordinary),
+                },
+            );
+        assert_eq!(alt, Some(VirtualAddress::new(0x2004)));
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].address, VirtualAddress::new(0x1008));
+        assert_eq!(frames[0].role, CodeRole::Interpreter);
+    }
+
+    #[test]
+    fn reconcile_precise_leaf_handles_v8_builtins_and_jit_without_synthetic_frames() {
+        // Sibling V8 builtins at leaf update in place and keep frame_pointer + precise role.
+        let mut frames = vec![
+            frame(0x2004, Some(0), CodeRole::Interpreter, Some(0x7000)),
+            frame(0x3008, Some(0), CodeRole::Interpreter, Some(0x7020)),
+        ];
+        let alt =
+            reconcile_precise_leaf(
+                &mut frames,
+                16,
+                VirtualAddress::new(0x1008),
+                |addr| match addr {
+                    0x1000..=0x1fff => meta(
+                        Some(0),
+                        Some(1),
+                        Some("Builtins_IncHandler"),
+                        CodeRole::Ordinary,
+                    ),
+                    0x2000..=0x2fff => meta(
+                        Some(0),
+                        Some(2),
+                        Some("Builtins_InterpreterEntryTrampoline"),
+                        CodeRole::Interpreter,
+                    ),
+                    _ => meta(
+                        Some(0),
+                        Some(3),
+                        Some("Builtins_JSEntry"),
+                        CodeRole::Ordinary,
+                    ),
+                },
+            );
+        assert_eq!(alt, Some(VirtualAddress::new(0x2004)));
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].address, VirtualAddress::new(0x1008));
+        assert_eq!(frames[0].role, CodeRole::Ordinary);
+        assert_eq!(frames[0].frame_pointer, Some(0x7000));
+
+        // Transition between V8 builtin and anonymous JIT preserves interrupt-time leaf and
+        // returns precise_va as the alternate leaf IP for V8 frame placement.
+        let mut jit_frames = vec![
+            frame(0x2004, Some(0), CodeRole::Ordinary, Some(0x7000)),
+            frame(0x3008, Some(0), CodeRole::Interpreter, Some(0x7020)),
+        ];
+        let jit_alt =
+            reconcile_precise_leaf(&mut jit_frames, 16, VirtualAddress::new(0x9000), |addr| {
+                match addr {
+                    0x2000..=0x2fff => meta(
+                        Some(0),
+                        Some(2),
+                        Some("Builtins_Multiply_Baseline"),
+                        CodeRole::Ordinary,
+                    ),
+                    0x3000..=0x3fff => meta(
+                        Some(0),
+                        Some(3),
+                        Some("Builtins_InterpreterEntryTrampoline"),
+                        CodeRole::Interpreter,
+                    ),
+                    _ => meta(None, None, None, CodeRole::Ordinary),
+                }
+            });
+        assert_eq!(jit_alt, Some(VirtualAddress::new(0x9000)));
+        assert_eq!(jit_frames.len(), 2);
+        assert_eq!(jit_frames[0].address, VirtualAddress::new(0x2004));
+
+        // Ordinary native return-skid still prepends the returned callee leaf.
+        let mut native = vec![frame(0x2004, Some(0), CodeRole::Ordinary, Some(0x7000))];
+        let native_alt = reconcile_precise_leaf(
+            &mut native,
+            16,
+            VirtualAddress::new(0x1008),
+            |addr| match addr {
+                0x1000..=0x1fff => meta(Some(0), Some(1), Some("leaf_helper"), CodeRole::Ordinary),
+                _ => meta(Some(0), Some(2), Some("caller_fn"), CodeRole::Ordinary),
+            },
+        );
+        assert_eq!(native_alt, None);
+        assert_eq!(native.len(), 2);
+        assert_eq!(native[0].address, VirtualAddress::new(0x1008));
+        assert_eq!(native[1].address, VirtualAddress::new(0x2004));
     }
 }
