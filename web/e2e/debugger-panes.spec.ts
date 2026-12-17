@@ -183,6 +183,7 @@ test.describe("debugger panes", () => {
       await tab(page, "Stops");
       await page.keyboard.press("F10");
       await expect(stops(page)).toHaveCount(2);
+      await expect(watch.locator("svg[data-points='2']")).toBeVisible();
       await page.keyboard.press("F10");
       await expect(stops(page)).toHaveCount(3);
       await tab(page, "Watch");

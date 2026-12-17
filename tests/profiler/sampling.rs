@@ -583,7 +583,7 @@ fn a_stack_on_the_system_stack_goes_on_into_the_goroutine_that_switched() {
 #[test]
 fn a_go_programs_complete_stacks_all_end_where_stacks_begin() {
     let options = RecordOptions::preset(Preset::Maximum);
-    let recording = record(go_command("o2", 40), &options).expect("record");
+    let recording = record(go_command("o2", 80), &options).expect("record");
     assert!(recording.status.success());
     let stacks = recording.profile.stacks();
     let in_main = stacks
