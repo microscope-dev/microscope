@@ -429,8 +429,6 @@ impl Interpreted {
 
     pub(super) fn forget(&mut self, pid: Pid) {
         self.found.remove(&pid);
-        self.early_python.remove(&pid);
-        self.early_v8.remove(&pid);
         self.isolates.remove(&pid);
     }
 

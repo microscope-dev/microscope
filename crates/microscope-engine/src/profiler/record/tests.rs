@@ -1745,3 +1745,87 @@ fn label_period_ns_sizes_gil_zones_independently_of_hardware_sample_period() {
     assert_eq!(capture.zones.start[0], 99_000_000);
     assert_eq!(capture.zones.end[0], 100_000_000);
 }
+
+#[test]
+fn exec_comm_does_not_drop_post_exec_early_python_naming() {
+    use object::{Object as _, ObjectSegment as _};
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let mut processor = Processor::new(DebugFileSearch::default(), 64);
+    processor.interpret(vec![42]);
+    let pid = Pid::new(77);
+
+    let Some(cpython) = std::env::var_os("MICROSCOPE_CPYTHON") else {
+        return;
+    };
+    let lib_dir = std::path::PathBuf::from(cpython).join("3.12");
+    let python = std::fs::canonicalize(lib_dir.join("python")).expect("python 3.12");
+    let lib = python
+        .parent()
+        .and_then(|bin| bin.parent())
+        .map(|root| root.join("lib/libpython3.12.so.1.0"))
+        .expect("libpython 3.12");
+    let Ok(meta) = std::fs::metadata(&lib) else {
+        return;
+    };
+    let bytes = std::fs::read(&lib).expect("read libpython");
+    let elf = object::File::parse(bytes.as_slice()).expect("parse libpython");
+    let text_offset = elf
+        .segments()
+        .find(
+            |seg| matches!(seg.flags(), object::SegmentFlags::Elf { p_flags } if p_flags & 1 != 0),
+        )
+        .expect("executable segment")
+        .file_range()
+        .0;
+
+    // Post-exec Mmap is observed early (during `drain_while_loading`) at t = 1_500.
+    let path_bytes = lib.as_os_str().as_bytes();
+    processor.mapped_early(&decode::Mmap {
+        pid,
+        start: 0x7f00_0000_0000 + text_offset,
+        length: meta.len().saturating_sub(text_offset),
+        file_offset: text_offset,
+        inode: Some(meta.ino()),
+        executable: true,
+        path: path_bytes,
+        time: 1_500,
+    });
+    assert!(
+        processor
+            .probes
+            .interpreted
+            .as_ref()
+            .is_some_and(|interp| interp.has_runtime(pid)),
+        "early_python should be active after post-exec mmap"
+    );
+
+    // Later, `Comm { exec: true }` at t = 1_000 (< 1_500) crosses the watermark.
+    processor.process(decode::Record::Comm {
+        pid,
+        tid: Tid::new(77),
+        name: b"python3.12",
+        exec: true,
+        time: 1_000,
+    });
+    assert!(
+        processor
+            .probes
+            .interpreted
+            .as_ref()
+            .is_some_and(|interp| interp.has_runtime(pid)),
+        "post-exec early_python naming must survive Comm {{ exec: true }} from earlier timestamp"
+    );
+
+    // Exiting the process must clear early_python.
+    processor.exited(pid);
+    assert!(
+        processor
+            .probes
+            .interpreted
+            .as_ref()
+            .is_some_and(|interp| !interp.has_runtime(pid)),
+        "exited must clear early_python"
+    );
+}
