@@ -1,75 +1,88 @@
-# Agent Instructions
+# microscope — Agent Instructions
 
-@README.md
+Linux `x86-64` observability tool combining interactive debugging, core-dump analysis, sampling profiling, and eBPF/ptrace syscall tracing in one binary (`microscope`), plus a SolidJS web UI (`web/`) and DAP server (`microscope dap`).
 
-We practice Kaizen in our development processes and are always on the lookout to improve. When you find a potential way to improve how we work, flag it to the user for review. Our goal is to maximize total system quality as well as efficiency in our work process.
-
-## Engineering Practices
-
-Always work in the repository’s Nix development environment. Enter it with `./scripts/dev.sh` from the repo root. All tools are pinned via the nix flake.
-
-After any change to the dev shell, such as `flake.nix`, `flake.lock`, `bench/corpus/`, or the tokio fixture `Cargo.lock` files, run `just cache-push` with a Cachix write token in an exported `CACHIX_AUTH_TOKEN`. Amp orb setup fails until Cachix has the new shell.
-
-Use the `justfile` for project tasks. Run `just --list` to see available recipes.
-
-- Keep our systems and code as simple and straightforward as possible, avoiding fancy tricks unless we have specific reason (performance, security, etc.).
-- Always ask yourself "what is the best possible architecture for the system and code". We are very open to refactoring our architecture to find global quality maximums.
-    - When you find a bug, ask yourself "what is the best possible fix, even if it's a large change" rather than simply putting a local band-aid in place. Present options to the user to choose from if unsure.
-- Use all common rust best practices to maintain a high code quality (handle errors rigorously, newtype, make invalid states unrepresentable, etc.).
-- Prefer state machines instead of long, complicated logic chains when managing complex logic flows.
-- Never add unsafe code without checking with the user. Keep unsafe blocks as small as possible and always test them with miri.
-- Never add dependencies without checking with the user.
-- When exploring the code, use `rg` to scope down your searches to save tokens.
-- We practice poka-yoke wherever possible to ensure our systems are mistake proof.
+Also follow org-wide practices in `../meta/AGENTS.md` (kaizen, high quality bar, no LLM-slop prose, ask before adding dependencies or `unsafe`).
 
 ## Commands
 
-Every repo follows the same five-verb `just` contract (run `just --list` for the full list):
+All `just` recipes run inside the pinned Nix dev shell via `scripts/hermetic.sh`. Run standalone commands via `./scripts/dev.sh --command ...`—never use host compilers or toolchains.
 
-- `just check` — Fast (<5s) edit loop: diff-scoped fmt, invariant checks, crate-aware deterministic unit/property tests + workspace typecheck, and web lint+unit (in parallel). Run after every edit.
-- `just verify` — Pre-push / PR gate: full lint, supply chain (`deny`/`vet`), integration suite, `miri`, web browser and e2e tests, and docs.
-- `just stress` — Deep / nightly gate: `verify` plus CPU-loaded stress, 10k proptests, fuzz replay, `miri 8..64`, `bench-smoke`, `audit-bin`, and BPF tests.
-- `just fmt` — Format all Rust and TypeScript/JSON files in place.
-- `just dev` — Enter the hermetic Nix shell (set `MICROSCOPE_SHELL=core` on Amp hosted orbs for the lean shell, `web` for Chromium-only web work, or `compiler-matrix` for multi-version GCC/Clang testing).
+| Command | Purpose |
+| --- | --- |
+| `just check` | Fast (<10s) inner loop: diff-scoped `rustfmt`, `unsafe-sites`, `test-sleeps`, `arch-hygiene`, crate-scoped deterministic unit/proptests, and parallel web lint+unit. Run after every edit. |
+| `just verify` | Pre-push / PR gate: `just lint` (`deny`, `vet`, hygiene, `fmt`, workspace + `wasm32` + `fuzz` + `sdk/rust-probes` clippy), full `just test` (fixtures + all integration suites + `sdk/rust-probes`), `just miri`, `just web-test`, `just web-e2e`, and `just docs`. |
+| `just stress` | Deep/nightly gate: `verify` plus 100k SQL-vs-DuckDB diff, Go/Node stress, web E2E soak, 10k Rust & web proptests, ASAN `fuzz-replay`, `miri 8..64`, CPU-loaded stress, `bench-smoke`, `audit-bin`, and BPF tests. |
+| `just fmt` | Format all Rust (`workspace`, `fuzz/`, `sdk/rust-probes/`) and web TypeScript/JSON files. |
+| `just dev` | Enter the Nix shell (`MICROSCOPE_SHELL=core`, `web`, or `compiler-matrix` for specialized shells). |
 
-Focused commands: `just test [FILTER]`, `just web [dev|lint|test|e2e]`, `just fuzz <TARGET|replay>`, `just tool <compiler-matrix|bench|dump|unwind-oracle|...>`.
+Focused recipes: `just test [FILTER]`, `just web [dev|lint|test|e2e|e2e-cloud|props|wasm]`, `just fuzz <TARGET|replay>`, `just tool <bench|bench-smoke|compiler-matrix|unwind-oracle|dump|...>`.
 
-## Testing
+After changing the dev shell (`flake.nix`, `flake.lock`, `bench/corpus/`, or tokio fixture lockfiles), run `just cache-push` with `CACHIX_AUTH_TOKEN` set so Amp orb setup stays green.
 
-- Always ensure our feedback loops are as fast as possible.
-- Test each behavior at one owning layer instead of re-testing it at every layer above:
-  - Pure parsers, codecs, SQL/eval logic, and state machines → fast `--lib` unit and property tests (`just check`), plus `fuzz/` targets only at untrusted-input boundaries.
-  - `ptrace` / signal / `ESRCH` / DR0–DR3 kernel races → `FakeTrace` + `session_model.rs` in `microscope-engine` (do not use mocks for happy-path debugger flows).
-  - Real DWARF/ELF/unwind and Python/Node/Tokio/Go semantics → real integration tests against real compilers and runtimes, batched per process/session. Scope multi-version matrices to version- or layout-sensitive tests.
-  - CLI, DAP, VS Code, and Web UI → thin protocol, formatting, wiring, and sandbox tests only; do not re-test engine semantics or backend HTTP validation rules in UI suites.
-- Keep tests honest and lean: exercise production entry points (no test-only `pub` leaks or Cargo features), avoid mirror oracles and tests of test helpers, and never duplicate what a proptest or external oracle already covers.
-- Run `just check` as you iterate, `just verify` before pushing or merging, and `just stress` when hunting concurrency/load bugs.
-- Cloud web E2E specs require `../services` (`just up` there) and run via `just web e2e-cloud`; standalone `just web-e2e` runs local Chromium E2E without Docker.
+## Architecture & Mechanical Guardrails
 
-## Style Guide
+`scripts/arch-hygiene.sh` runs in both `just check` and `just lint` and mechanically enforces:
 
-- Keep code comments minimal, high-level, and written in simple, human-like language.
-    - Explain *why* things are the way they are (invariants, subtle ordering, kernel/ABI/runtime quirks), and explain *how* only for genuinely complicated logic.
-    - Prefer doc comments (`//!`, `///`, `/** ... */`) over inline comments where possible. Avoid trivial comments that restate the code.
-    - Never leave load-bearing assumptions solely to comments or documentation. Systems and code must be correct by construction.
-- Keep source files under 1,500 lines and test files under 2,000 lines (enforced by `scripts/test-hygiene.sh`), organized so the code is easy to consume later.
+- **Size & sprawl caps**: Production Rust files ≤ 1,500 lines (excluding `*.gen.rs`), test files ≤ 2,000 lines (`scripts/test-hygiene.sh`), and inherent `impl StructName` blocks in ≤ 6 production files per struct.
+- **No production panics**: Every workspace crate and `src/main.rs` denies `clippy::{unwrap_used, expect_used, panic, todo, unimplemented, unreachable}` under `not(test)`.
+- **Strict crate DAG**:
+  - `microscope-primitives` depends on no other workspace crate (except `microscope-probes`).
+  - `microscope-core` never depends on `capture`, `data`, `expr`, or `view-dsl`.
+  - `microscope-symbols` is `#![forbid(unsafe_code)]`, enforces `ParseBudget::SERVER`, and never depends on `microscope-core`.
+  - `microscope-debuginfo` never depends on `capture`, `data`, `expr`, `view-dsl`, `runtimes`, `lang-node`, or `lang-python`.
+  - `microscope-expr` has zero `wasmi` (isolated in `microscope-view-dsl`); `microscope-wasm` never depends on `microscope-sql`.
+  - `microscope-cli` never depends on `microscope-agent`, `kube`, or `k8s-openapi`.
+- **Intra-crate boundaries**:
+  - `microscope-engine/src/backend/linux/` never imports `crate::profiler`. Read-only inspection lives in platform-neutral `inspect/` over `TargetView<'a, P>`; shared `/proc/<pid>/maps`, intervals, live memory, and symbolization live in `process_atlas/`; core dumps use standalone `PostMortemDriver`.
+  - `Controller<P>` coordinates 4 sub-engines (`ModuleRegistry`, `TrapManager`, `StepEngine`, `RuntimeCoordinator`)—keep logic in the owning sub-engine, not on `Controller<P>`.
+  - `microscope-cli/src/present/` never imports `crate::cli`; `dap/` embeds `CommandSession` and never touches `ReplUi`.
+- **Cross-repo compatibility**: `../services` pins `microscope-data` (zero-logic re-export facade) and `microscope-sql`. Keep facade re-exports intact or coordinate a lockstep PR in `../services`.
+- **Unsafe & dependencies**: Never add `unsafe` or new dependencies without asking the user. All `unsafe` sites must be allowlisted in `scripts/unsafe-sites.sh` and tested with Miri. Use `cfg` target dependencies instead of adding new Cargo features.
+- **When moving/renaming files or crates**, check: `scripts/unsafe-sites.sh`, `scripts/test-hygiene.sh`, `scripts/arch-hygiene.sh`, `justfile`, `.config/nextest.toml`, `Cargo.toml`, and `supply-chain/config.toml`.
+
+## Engineering & Testing Practices
+
+- Prefer simple, explicit designs and state machines over ad-hoc flag chains; make invalid states unrepresentable with newtypes.
+- Isolate bug fixes from refactors and pair every bug fix with a regression test.
+- Keep comments minimal and human-written: explain *why* (invariants, kernel/ABI quirks), prefer doc comments, and make invariants enforceable in types or tests rather than comments alone.
+- Test each behavior once at its owning layer:
+  - Pure parsers, codecs, SQL/expr/view logic, state machines → fast `--lib` unit & property tests (`just check`) + `fuzz/` at untrusted boundaries.
+  - `ptrace` / signal / `ESRCH` / DR0–DR3 kernel races → `FakeTrace` + `session_model.rs` in `microscope-engine` (do not mock happy-path debugger flows).
+  - Real DWARF/ELF/unwind & language runtime semantics → batched real integration tests in `tests/`.
+  - CLI, DAP, editors, Web UI → thin protocol, formatting, wiring, and sandbox tests only; do not re-test engine semantics in UI suites.
+- Exercise production entry points (no test-only `pub` leaks or banned Cargo features: `fuzzing`, `loom`, `ring-lease`, `bpf-faults`, `bpf-walk-timing`, `testing`).
+- Cloud E2E specs require `../services` (`just up`) via `just web e2e-cloud`; `just web-e2e` runs local Chromium E2E without Docker.
 
 ## Code Map
 
-Rust workspace (`src/` facade + `crates/microscope-*/`), plus a TypeScript web UI (`web/`).
+Workspace (`src/` thin facade + 22 `crates/microscope-*/` crates + `web/`):
 
-- `crates/microscope-core/src/`: core newtypes (`Pid`, `Tid`, `model.rs`), shared protocol types (`protocol.rs`), `timings/`, `ring.rs`
-- `crates/microscope-data/src/`: capture files (`capture/`), columnar object storage (`object/`), profile queries/diffs (`analysis/`), syscall tables (`syscalls/`, `*.gen.rs` are generated), sanitization (`sanitize/`), symbols (`symbols/`), shared view queries (`view/`)
-- `crates/microscope-wasm/src/`: browser WASM capture engine
-- `crates/microscope-eval/src/`: expression language (parse in `syntax/`, bind, IR, interpret) + `view/` type visualizer DSL & built-in visualizers (`views/*.views`)
-- `crates/microscope-debuginfo/src/`: ELF, DWARF, gopclntab, CPython, V8, GDB JIT, perf maps, JS source maps (`debug_info/`), indexed/cached per-binary facts (`image/`), stack unwinding (`unwind/`)
-- `crates/microscope-runtimes/src/`: language runtimes (`go/`, `python/`, `node/`, `rust/`, `tokio/`, futures)
-- `crates/microscope-engine/src/`: ptrace tracer, run control, stepping, breakpoints/watchpoints, frames, memory, core dumps, BPF (`bpf/`), perf (`perf/`), CDP inspector, syscalls (`backend/linux/`), sampling profiler (`profiler/`), multi-process groups (`group.rs`)
-- `crates/microscope-agent/src/`: remote machine agent, cloud, inventory, wire protocol
-- `crates/microscope-cli/src/`: CLI/REPL (`cli/`), Debug Adapter Protocol (`dap/`), shared formatting (`present/`)
-- `crates/microscope-tools/src/`: internal developer tools, unwind oracle, benchmarks (`src/bin/microscope-tools.rs`)
-- `src/`: thin root facade (`lib.rs`) + binaries (`microscope`, `microscope-tools`)
-- `web/`: SolidJS TypeScript UI (`src/`), Vitest unit/browser suites (`test/`), Playwright E2E (`e2e/`)
-- `tests/`: grouped integration test binaries (`debugger`, `profiler`, `interfaces`, `dap`, `go`, `python`, `node`, `tokio`); `tests/fixtures/<lang>/` debuggee programs; `tests/support/` harness helpers
-- `fuzz/`, `bench/`: fuzz targets, benchmarks (Miri tests live in `crates/microscope-core/tests/` and `sdk/rust-probes`)
-- `sdk/`: in-process probe SDKs per language; `editors/`: VS Code and Neovim integrations; `docs/`: user docs (VitePress)
+- **Layer 0–1 (Foundation & Data):**
+  - `microscope-primitives`: zero-dependency wire/telemetry enums, catalogs, shared test strategies (`wasm32`-clean)
+  - `microscope-infra`: `credentials`, `timings/`, `pool`, `ring` (+ Miri tests in `tests/`)
+  - `microscope-core`: core newtypes (`model/`), debugger `protocol`, `type_identity`, `view` protocol types
+  - `microscope-symbols`: `#![forbid(unsafe_code)]` ELF/DWARF/gopclntab symbolization & `USCOPESY` container
+  - `microscope-syscalls`: Linux x86-64 syscall tables & decoders (`*.gen.rs` generated)
+  - `microscope-capture`: columnar SoA `Capture`, `USCOPEOB` container, `CaptureRecorder`/`CaptureMerger`, `analysis/`, `view/`
+  - `microscope-sanitize`: capture/text redaction & sanitizer policies
+  - `microscope-sql`: SQL parser & capture query interpreter
+  - `microscope-data`: zero-logic compatibility re-export facade for `../services`, `fuzz/`, and `examples/`
+  - `microscope-cloud-wire`: agent/cloud HTTP wire types & `AgentArgs` CLI definition
+  - `microscope-wasm`: browser WASM capture engine (+ TS protocol parity tests in `tests/parity.rs`)
+- **Layer 2 (Debuginfo & Evaluation):**
+  - `microscope-debuginfo`: ELF, DWARF, gopclntab, GDB JIT, perf maps, JS source maps, `USCOPEIM` cache + `ImageExtension` hooks, stack unwinder (language-runtime-free)
+  - `microscope-expr`: expression parser (`AmbiguousPrefix`), binder, IR, interpreter (zero `wasmi`)
+  - `microscope-view-dsl`: `.views` DSL, built-in `views/*.views`, and isolated `wasmi` kernel runner
+- **Layer 3 (Runtimes & Engine):**
+  - `microscope-runtimes`: capability-split `RuntimeModel` traits + Go, Rust, Tokio runtimes
+  - `microscope-lang-python`: CPython layouts (`PYTHON01` extension) & Python runtime
+  - `microscope-lang-node`: V8 layouts (`V8NODE01` extension), Torque conformance, Node.js/V8 runtime
+  - `microscope-engine`: Linux `ptrace`/eBPF/perf/CDP backend (`backend/linux/`), platform-neutral `inspect/` (`TargetView`), `post_mortem`, `process_atlas/`, staged `profiler/`, multi-process `group/`
+- **Layer 4 (Surfaces & Tooling):**
+  - `microscope-telemetry`: OTLP/telemetry export & ingestion
+  - `microscope-agent`: remote fleet agent, Kubernetes discovery (`k8s.rs`), spooling & upload
+  - `microscope-cli`: CLI/REPL (`cli/` with `CommandSession` + `ReplUi`), DAP (`dap/`), leaf formatting (`present/`)
+  - `microscope-tools`: internal developer tools, `unwind-oracle`, benchmarks
+  - `src/`: root public facade (`lib.rs`) and `microscope` binary (`main.rs`)
+- **Non-Rust:** `web/` (SolidJS UI, Vitest `test/`, Playwright `e2e/`), `tests/` (grouped integration binaries + `fixtures/`), `fuzz/` (14 libFuzzer targets), `bench/`, `sdk/` (`rust-probes` + language SDKs), `editors/` (VS Code, Neovim), `docs/` (VitePress).
