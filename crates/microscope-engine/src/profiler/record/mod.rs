@@ -485,7 +485,7 @@ impl Processor {
     }
 
     pub fn observed(&self, at: u64) -> bool {
-        self.sink.cut.observed(at)
+        self.sink.cut.observed(at, self.reorder.processed_to)
     }
 
     fn account_before(&mut self, time: u64) {

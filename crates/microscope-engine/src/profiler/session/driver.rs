@@ -228,6 +228,7 @@ pub(super) fn drive(
                 events,
                 syscalls,
                 triggered || called,
+                false,
                 &mut pending_save,
                 &mut pending_cut,
                 &mut segments,
@@ -235,7 +236,7 @@ pub(super) fn drive(
         }
 
         if started && published.elapsed() >= publish {
-            if !segmented {
+            if !segmented && pending_save.is_none() {
                 processor.observe(monotonic(), events.counts());
             }
             (watch.publish)(live(processor));
@@ -280,6 +281,7 @@ pub(super) fn drive(
             events,
             syscalls,
             false,
+            true,
             &mut pending_save,
             &mut no_cut,
             &mut segments,
@@ -297,6 +299,7 @@ fn save_when_due(
     events: &perf::Events,
     syscalls: Option<&SyscallTrace>,
     triggered: bool,
+    flush: bool,
     pending: &mut Option<u64>,
     pending_cut: &mut Option<u64>,
     segments: &mut Option<(Duration, std::time::Instant)>,
@@ -323,7 +326,7 @@ fn save_when_due(
 
     let ready = pending
         .or(*pending_cut)
-        .is_some_and(|at| processor.observed(at));
+        .is_some_and(|at| flush || processor.observed(at));
     if !ready {
         return;
     }

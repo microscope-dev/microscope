@@ -119,9 +119,9 @@ impl Cut {
         }
     }
 
-    pub(super) fn observed(&self, at: u64) -> bool {
+    pub(super) fn observed(&self, at: u64, processed_to: u64) -> bool {
         match self.end() {
-            End::Records => true,
+            End::Records => processed_to >= at,
             End::Unobserved => false,
             End::At(mark) => mark.time >= at,
         }
@@ -528,5 +528,25 @@ mod tests {
                 prop_assert_eq!(off, expected);
             }
         }
+    }
+
+    #[test]
+    fn whole_recording_observed_waits_for_watermark() {
+        let mut processor = Processor::new(DebugFileSearch::default(), 64);
+        processor.observe(
+            25_000,
+            perf::Counts {
+                counted: 25_000,
+                ..perf::Counts::default()
+            },
+        );
+        assert!(
+            !processor.observed(25_000),
+            "whole recording must wait for samples up to the observed time"
+        );
+        processor.ingest(&sample(20_000), Some(24_999));
+        assert!(!processor.observed(25_000));
+        processor.ingest(&[], Some(25_000));
+        assert!(processor.observed(25_000));
     }
 }
