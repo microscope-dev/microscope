@@ -1074,7 +1074,8 @@ def build_all() -> None:
                 task(build_c_shared, "gcc", C_DIR / "shared/library.c", OUT / "libglobals.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer"),
                 task(run_cached_build, [C_DIR / "embedded-views", Path("sdk/c")], OUT / "libembedded-views.so", gcc_meta, ["gcc", "-std=c17", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC", "-O0", "-g3", "-gdwarf-5", "-Isdk/c", str(C_DIR / "embedded-views/library.c"), "-o", str(OUT / "libembedded-views.so")]),
                 task(build_c_shared, "gcc", C_DIR / "moved-code/library.c", OUT / "libmoved-code.so", "-O0", "-g3", "-gdwarf-5"),
-                task(build_c_shared, "gcc", C_DIR / "tls-accessors/library.c", OUT / "libtls-accessors.so", "-O2", "-g3", "-gdwarf-5"),
+                task(build_c_shared, "gcc", C_DIR / "tls-accessors/library.c", OUT / "libtls-accessors.so", "-O2", "-g3", "-gdwarf-5", "-mtls-dialect=gnu"),
+                task(build_c_shared, "gcc", C_DIR / "tls-accessors/library.c", OUT / "libtls-accessors-desc.so", "-O2", "-g3", "-gdwarf-5", "-mtls-dialect=gnu2"),
                 task(build_c_shared, "gcc", C_DIR / "module-frames/library.c", OUT / "libmodule-frames.so", "-O0", "-g3", "-gdwarf-5", "-fno-omit-frame-pointer"),
                 task(build_c, "gcc", C_DIR / "basic.c", OUT / "split/basic-debuglink.full", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie"),
                 task(build_c, "gcc", C_DIR / "basic.c", OUT / "split/basic-build-id.full", "-O0", "-g3", "-gdwarf-5", "-fPIE", "-pie", "-Wl,--build-id"),
@@ -1381,12 +1382,12 @@ def build_all() -> None:
                 task(build_zig_self, ZIG_DIR / "containers.zig", OUT / "containers-zig-self-hosted", "-O", "Debug"),
             ])
 
-            # Exotic DWARF gallery fixtures (14 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
+            # Exotic DWARF gallery fixtures (13 binaries: MICROSCOPE_GALLERY_FIXTURES or compiled)
             for lang, src, name, fl in [
                 ("odin", "odin/values.odin", "values-odin-o0", ("-o:none",)), ("odin", "odin/values.odin", "values-odin-o2", ("-o:speed",)),
                 ("odin", "odin/containers.odin", "containers-odin-o0", ("-o:none",)), ("odin", "odin/containers.odin", "containers-odin-o2", ("-o:speed",)),
                 ("fortran", "fortran/values.f90", "values-fortran-o0", ("-O0",)), ("fortran", "fortran/values.f90", "values-fortran-o2", ("-O2",)),
-                ("d", "d/values.d", "values-d-o0", ("-O0",)), ("d", "d/values.d", "values-d-o2", ("-O2",)),
+                ("d", "d/values.d", "values-d-o0", ("-O0",)),
                 ("d", "d/containers.d", "containers-d-o0", ("-O0",)), ("d", "d/containers.d", "containers-d-o2", ("-O2",)),
                 ("nim", "nim/values.nim", "values-nim-gcc-o0", ("--cc:gcc", "--opt:none")), ("nim", "nim/values.nim", "values-nim-clang-o2", ("--cc:clang", "--opt:speed")),
                 ("ada", "ada/values.adb", "values-ada-o0", ("-O0",)), ("ada", "ada/values.adb", "values-ada-o2", ("-O2",)),

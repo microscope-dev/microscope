@@ -1,22 +1,8 @@
 microscope-views 1
 
-
-
-
-
-
-
-
-
-
 view javascript TypedArray {
     visualize "line-plot"
 }
-
-
-
-
-
 
 view javascript node::events::EventEmitter {
     field listeners = self._events

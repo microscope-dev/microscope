@@ -779,8 +779,8 @@ pub fn load_thread_locals<'data, R: object::ReadRef<'data>>(
         .collect()
 }
 
-/// Decodes a compiler-emitted x86-64 TLS accessor function (GD, LD, IE, or LE)
-/// into the `ThreadLocal` descriptor it reads.
+/// Decodes a compiler-emitted x86-64 TLS accessor function (GD, LD, IE, LE,
+/// or a TLS descriptor call) into the `ThreadLocal` descriptor it reads.
 pub fn accessor_thread_local<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     address: u64,
@@ -878,6 +878,22 @@ fn tls_access<'data, R: object::ReadRef<'data>>(
         )));
     }
 
+    // The descriptor dialect (`-mtls-dialect=gnu2`) calls through a GOT pair
+    // and gets the variable's distance from the thread pointer back in `RAX`.
+    // The pair names either the variable or its module's whole block, which
+    // the access then indexes.
+    if first.mnemonic() == Mnemonic::Lea
+        && first.op0_register() == Register::RAX
+        && first.is_ip_rel_memory_operand()
+    {
+        return tls_descriptor_access(
+            object,
+            relocations,
+            first.ip_rel_memory_address(),
+            &mut instructions,
+        );
+    }
+
     if first.mnemonic() == Mnemonic::Mov
         && first.op1_kind() == OpKind::Memory
         && first.is_ip_rel_memory_operand()
@@ -904,6 +920,50 @@ fn tls_access<'data, R: object::ReadRef<'data>>(
     Err("the accessor reads no thread-local variable the TLS ABI's way".into())
 }
 
+fn tls_descriptor_access<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    relocations: &BTreeMap<u64, object::Relocation>,
+    descriptor: u64,
+    instructions: &mut impl Iterator<Item = iced_x86::Instruction>,
+) -> Result<TlsAccess, Arc<str>> {
+    use iced_x86::{Mnemonic, OpKind, Register};
+
+    let through_rax = |instruction: &iced_x86::Instruction| {
+        instruction.memory_base() == Register::RAX && instruction.memory_index() == Register::None
+    };
+    let fs_access = |instruction: &iced_x86::Instruction| {
+        instruction.segment_prefix() == Register::FS
+            && (0..instruction.op_count())
+                .any(|operand| instruction.op_kind(operand) == OpKind::Memory)
+    };
+    if !instructions.next().is_some_and(|call| {
+        call.mnemonic() == Mnemonic::Call
+            && call.op0_kind() == OpKind::Memory
+            && through_rax(&call)
+            && call.memory_displacement64() == 0
+    }) {
+        return Err("the accessor's lea is not followed by a call through it".into());
+    }
+    let relocation = relocations
+        .get(&descriptor)
+        .filter(|rel| {
+            rel.flags()
+                == (object::RelocationFlags::Elf {
+                    r_type: elf::R_X86_64_TLSDESC,
+                })
+        })
+        .ok_or("the accessor's lea names no descriptor")?;
+    let named = block_offset(object, relocation)?;
+    let access = instructions
+        .next()
+        .filter(|access| fs_access(access) && through_rax(access))
+        .ok_or("the accessor does not read through its descriptor")?;
+    named
+        .checked_add_signed(access.memory_displacement64().cast_signed())
+        .map(|offset| TlsAccess::Found(ThreadLocal::Dynamic(offset)))
+        .ok_or_else(|| "the accessor's offset overflows".into())
+}
+
 fn dynamic_pair_offset<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     relocations: &BTreeMap<u64, object::Relocation>,
@@ -917,19 +977,7 @@ fn dynamic_pair_offset<'data, R: object::ReadRef<'data>>(
         {
             return Err("the pair's offset is relocated some other way".into());
         }
-        let base = match relocation.target() {
-            object::RelocationTarget::Absolute => 0,
-            object::RelocationTarget::Symbol(index) => object
-                .dynamic_symbol_table()
-                .and_then(|table| table.symbol_by_index(index).ok())
-                .filter(|symbol| matches!(symbol.section(), SymbolSection::Section(_)))
-                .ok_or("the pair's offset names a variable another module defines")?
-                .address(),
-            _ => return Err("the pair's offset names no variable".into()),
-        };
-        return base
-            .checked_add_signed(relocation.addend())
-            .ok_or_else(|| "the pair's offset overflows".into());
+        return block_offset(object, relocation);
     }
 
     object
@@ -939,6 +987,25 @@ fn dynamic_pair_offset<'data, R: object::ReadRef<'data>>(
             Some(u64::from_le_bytes(word.try_into().ok()?))
         })
         .ok_or_else(|| "the pair's offset is not in the image".into())
+}
+
+/// Where in its own module's TLS block a relocation's variable is.
+fn block_offset<'data, R: object::ReadRef<'data>>(
+    object: &object::File<'data, R>,
+    relocation: &object::Relocation,
+) -> Result<u64, Arc<str>> {
+    let base = match relocation.target() {
+        object::RelocationTarget::Absolute => 0,
+        object::RelocationTarget::Symbol(index) => object
+            .dynamic_symbol_table()
+            .and_then(|table| table.symbol_by_index(index).ok())
+            .filter(|symbol| matches!(symbol.section(), SymbolSection::Section(_)))
+            .ok_or("the relocation names a variable another module defines")?
+            .address(),
+        _ => return Err("the relocation names no variable".into()),
+    };
+    base.checked_add_signed(relocation.addend())
+        .ok_or_else(|| "the relocation's offset overflows".into())
 }
 
 mod fuzz;

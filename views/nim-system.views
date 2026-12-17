@@ -1,16 +1,9 @@
 microscope-views 1
 
-
-
-
-
-
 view nim NimStringV2 {
     check len >= 0
     show text((u8*)((usize)p + offsetof(NimStrPayload, data)), len)
 }
-
-
 
 view nim seq<T> {
     check len >= 0 && (len == 0 || p != null)

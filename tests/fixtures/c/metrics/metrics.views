@@ -1,10 +1,8 @@
 microscope-views 1
 
-
 view c samples {
     show sequence(count) for i in range(count) => data[i]
 }
-
 
 extend c metrics {
     visualize "line-plot" {

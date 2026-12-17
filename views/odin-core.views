@@ -1,15 +1,5 @@
 microscope-views 1
 
-
-
-
-
-
-
-
-
-
-
 view odin map {
     type Key = typeof(data->key)
     type Value = typeof(data->value)
@@ -32,8 +22,6 @@ view odin map {
     field capacity = capacity
 }
 
-
-
 view odin container_queue::Queue {
     let capacity = len(data)
     check self.len <= capacity && (capacity == 0 || offset < capacity)
@@ -45,7 +33,6 @@ view odin container_small_array::Small_Array {
     check self.len >= 0 && self.len <= len(data)
     show sequence(self.len) for i in range(self.len) => data[i]
 }
-
 
 view odin strings::Builder {
     show value(buf)

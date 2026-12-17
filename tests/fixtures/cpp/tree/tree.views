@@ -1,6 +1,5 @@
 microscope-views 1
 
-
 extend c++ Tree {
     visualize "tree" {
         nodes = pool

@@ -1,11 +1,5 @@
 microscope-views 1
 
-
-
-
-
-
-
 view c++ std::basic_string<C, _, _> {
     check __rep_.__s.__is_long_ || __rep_.__s.__size_ < len(__rep_.__s.__data_)
     check !__rep_.__s.__is_long_ || __rep_.__l.__size_ <= __rep_.__l.__cap_ * 2
@@ -20,16 +14,12 @@ view c++ std::basic_string_view<C, _> {
     show text(__data_, __size_)
 }
 
-
-
 view c++ std::vector<T, _> {
     let capacity_end = __cap_ or __end_cap_.__value_
     check __begin_ <= __end_ && __end_ <= capacity_end
     show sequence(__end_ - __begin_) for i in range(__end_ - __begin_) => __begin_[i]
     field capacity = capacity_end - __begin_
 }
-
-
 
 view c++ std::array<T, N> {
     show sequence(N) for i in range(N) => __elems_[i]
@@ -39,8 +29,6 @@ view c++ std::span<T, E> {
     let size = __size_ or E
     show sequence(size) for i in range(size) => __data_[i]
 }
-
-
 
 view c++ std::map<K, V, _, _> {
     type Node = arg(typeof(__tree_.__node_alloc_), 0)
@@ -70,7 +58,6 @@ view c++ std::multiset<K, _, _> {
         => ((Node*)x)->__value_
 }
 
-
 view c++ std::unordered_map<K, V, _, _, _> {
     type Node = arg(typeof(__table_.__node_alloc_), 0)
     show map(__table_.__size_) for x in list(__table_.__first_node_.__next_, n => n->__next_)
@@ -95,7 +82,6 @@ view c++ std::unordered_multiset<K, _, _, _> {
         => ((Node*)x)->__value_
 }
 
-
 view c++ std::list<T, _> {
     type Node = arg(typeof(__node_alloc_), 0)
     let sentinel = &__end_
@@ -103,16 +89,11 @@ view c++ std::list<T, _> {
         => ((Node*)x)->__value_
 }
 
-
 view c++ std::forward_list<T, _> {
     type Node = arg(typeof(__alloc_), 0)
     show sequence(_) for x in list(__before_begin_.__next_, n => n->__next_)
         => ((Node*)x)->__value_
 }
-
-
-
-
 
 view c++ std::deque<T, _> {
     let block = sizeof(T) < 256 ? 4096 / sizeof(T) : 16
@@ -124,18 +105,11 @@ view c++ std::deque<T, _> {
     show sequence(size) for i in range(size) => map[(start + i) / block][(start + i) % block]
 }
 
-
-
-
 view c++ std::unique_ptr<T, _> {
     check sizeof(T) > 0
     let pointer = __ptr_.__value_ or __ptr_
     show if pointer == 0 { empty("nullptr") } else { value(*pointer) }
 }
-
-
-
-
 
 view c++ std::shared_ptr<T> {
     check sizeof(T) > 0
@@ -149,8 +123,6 @@ view c++ std::shared_ptr<T> {
     check sizeof(T) > 0
     show if __ptr_ == 0 { empty("nullptr") } else { value(*__ptr_) }
 }
-
-
 
 view c++ std::weak_ptr<T> {
     check sizeof(T) > 0
@@ -170,8 +142,6 @@ view c++ std::optional<T> {
     show if __engaged_ { value(__val_) } else { empty("nullopt") }
 }
 
-
-
 view c++ std::variant {
     type Index = typeof(__impl_.__index)
     show if __impl_.__index == (Index)-1 {
@@ -180,9 +150,6 @@ view c++ std::variant {
         dynamic(&__impl_.__data, arg(typeof(self), __impl_.__index))
     }
 }
-
-
-
 
 view c++ std::tuple<A> {
     type L0 = std::__tuple_leaf<0, A>
@@ -251,17 +218,12 @@ view c++ std::tuple<A, B, C, D, E, F> {
     }
 }
 
-
-
 view c++ std::vector<bool, _> {
     let bits = sizeof(*__begin_) * 8
     check __size_ <= __cap_ * bits
     show sequence(__size_) for i in range(__size_) => (__begin_[i / bits] >> (i % bits) & 1) != 0
     field capacity = __cap_ * bits
 }
-
-
-
 
 view c++ std::bitset<N> {
     let words = (u64*)&__first_
@@ -275,7 +237,6 @@ view c++ std::initializer_list<T> {
     show sequence(__size_) for i in range(__size_) => __begin_[i]
 }
 
-
 view c++ std::flat_map<K, V, _, _, _> {
     let keys = __containers_.keys.__begin_
     let values = __containers_.values.__begin_
@@ -288,9 +249,6 @@ view c++ std::flat_set<K, _, _> {
     let keys = __keys_.__begin_
     show sequence(__keys_.__end_ - keys) for i in range(__keys_.__end_ - keys) => keys[i]
 }
-
-
-
 
 view c++ std::chrono::duration<_, std::ratio<1, 1000000000>> {
     show value(__rep_)
@@ -322,9 +280,6 @@ view c++ std::chrono::duration<_, std::ratio<3600, 1>> {
     format self as duration(s)
 }
 
-
-
-
 view c++ std::chrono::time_point<std::chrono::system_clock, std::chrono::duration<_, std::ratio<1, 1000000>>> {
     show value(__d_.__rep_)
     format self as time(us)
@@ -351,12 +306,9 @@ view c++ std::filesystem::path {
     show value(__pn_)
 }
 
-
-
 view c++ std::function<_> {
     show if __f_.__f_ == null { empty("empty") } else { value(*__f_.__f_) }
 }
-
 
 view c++ std::mutex {
     show value(__m_)
@@ -366,11 +318,9 @@ view c++ std::recursive_mutex {
     show value(__m_)
 }
 
-
 view c++ std::__thread_id {
     show if __id_ == 0 { empty("no thread") } else { value(__id_) }
 }
-
 
 view c++ std::any {
     show if __h_ == null { empty("empty") } else { value(__h_) }

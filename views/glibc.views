@@ -1,11 +1,5 @@
 microscope-views 1
 
-
-
-
-
-
-
 view any pthread_mutex_t {
     show if __data.__lock == 0 { empty("unlocked") } else { empty("locked") }
     field owner = __data.__owner

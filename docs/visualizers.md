@@ -98,7 +98,6 @@ microscope.draw(({ cells, columns, generation }, { previous }) => {
 ```text
 microscope-views 1
 
-
 extend c life {
     visualize "life" {
         cells = bytes(&cells[0][0], sizeof(cells))

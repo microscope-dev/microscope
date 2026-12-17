@@ -1,6 +1,5 @@
 microscope-views 1
 
-
 view rust profile::Node {
     field name = name
     field value = samples

@@ -1,13 +1,5 @@
 microscope-views 1
 
-
-
-
-
-
-
-
-
 view go map<K, V> {
     type Group = typeof(*(**self.dirPtr).groups.data)
     show if self == null {
@@ -26,8 +18,6 @@ view go map<K, V> {
             => group->slots[s].key : group->slots[s].elem
     }
 }
-
-
 
 view go chan<T> {
     show if self == null {

@@ -600,7 +600,7 @@ fn views_check_and_explain_a_programs_types_without_a_process() {
         &assert_success(clean),
         &[
             "presented:",
-            "intvec by embedded-views.views[0]:4 `c intvec`",
+            "intvec by embedded-views.views[0]:3 `c intvec`",
         ],
     );
     let failed = run(&[
@@ -643,9 +643,9 @@ fn views_check_and_explain_a_programs_types_without_a_process() {
         &assert_success(explained),
         &[
             "intvec in ",
-            "presented by embedded-views.views[0]:4 `c intvec`",
+            "presented by embedded-views.views[0]:3 `c intvec`",
             "views tried, in order:",
-            "embedded-views.views[0]:4 `c intvec`: binds",
+            "embedded-views.views[0]:3 `c intvec`: binds",
         ],
     );
 }

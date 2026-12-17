@@ -67,12 +67,17 @@ fn accessors_are_decoded_to_their_variables_under_every_tls_model() {
         .expect("the fixture; run `just build-test-programs`")
     };
     let library = fixture("libtls-accessors.so");
+    let descriptors = fixture("libtls-accessors-desc.so");
     let program = fixture("tls-accessors");
     for (data, accessor, variable) in [
         (&library, "tls_general_get", "tls_general"),
         (&library, "tls_hidden_get", "tls_hidden"),
         (&library, "tls_local_get", "tls_local_first"),
         (&library, "tls_initial_get", "tls_initial"),
+        (&descriptors, "tls_general_get", "tls_general"),
+        (&descriptors, "tls_hidden_get", "tls_hidden"),
+        (&descriptors, "tls_local_get", "tls_local_first"),
+        (&descriptors, "tls_initial_get", "tls_initial"),
         (&program, "tls_program_get", "tls_program"),
     ] {
         let object = object::File::parse(data.as_slice()).expect("an ELF file");

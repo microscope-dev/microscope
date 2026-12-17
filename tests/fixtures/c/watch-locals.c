@@ -56,7 +56,7 @@ __attribute__((noinline)) int tail_caller(int value) {
 }
 
 __attribute__((noinline)) void jumper(void) {
-    volatile int doomed = 1;
+    __attribute__((unused)) volatile int doomed = 1;
     doomed += 1;
     longjmp(escape, 1);
 }
@@ -67,7 +67,7 @@ __attribute__((noinline)) void after_longjmp(void) {
 
 static void *local_owner(void *argument) {
     (void)argument;
-    volatile int owned = 3;
+    __attribute__((unused)) volatile int owned = 3;
     owned += 1;
     return NULL;
 }

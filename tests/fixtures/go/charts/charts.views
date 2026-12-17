@@ -1,7 +1,5 @@
 microscope-views 1
 
-
-
 extend go main.Hits {
     visualize "bar-chart" {
         entries = self

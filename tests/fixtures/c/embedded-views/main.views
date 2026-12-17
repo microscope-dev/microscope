@@ -1,6 +1,5 @@
 microscope-views 1
 
-
 view c intvec {
     check n <= cap
     show sequence(n) for i in range(n) => data[i]

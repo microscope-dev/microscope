@@ -1,10 +1,5 @@
 microscope-views 1
 
-
-
-
-
-
 view go sync.Mutex {
     let state = mu.state
     show match state {
@@ -18,10 +13,6 @@ view go sync.Mutex {
         }
     }
 }
-
-
-
-
 
 view go sync.RWMutex {
     let readers = readerCount.v
@@ -38,7 +29,6 @@ view go sync.RWMutex {
         }
     }
 }
-
 
 view go `sync/atomic`.Int32 {
     show value(v)
@@ -71,8 +61,6 @@ view go `sync/atomic`.Pointer[T] {
 view go `sync/atomic`.Value {
     show value(v)
 }
-
-
 
 view go sync.WaitGroup {
     show record { counter = state.v >> 32, waiters = state.v & 0x7fffffff }

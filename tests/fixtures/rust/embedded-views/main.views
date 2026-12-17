@@ -1,17 +1,13 @@
 microscope-views 1
 
-
 view rust embedded_views::Tags {
     show value(names)
 }
-
 
 view rust embedded_views::Celsius {
     show value(self.0)
     summary "{self.0}°C"
 }
-
-
 
 view rust embedded_views::Tree {
     show sequence(count) for at in kernel("tree", &root, offsetof(embedded_views::Node, child), offsetof(embedded_views::Node, sibling))

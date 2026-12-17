@@ -1,33 +1,22 @@
 microscope-views 1
 
-
-
-
-
-
-
-
 view go errors.errorString {
     show text(s.str, s.len)
 }
-
 
 view go fmt.wrapError {
     show text(msg.str, msg.len)
     field wrapped = err
 }
 
-
 view go fmt.wrapErrors {
     show text(msg.str, msg.len)
     field wrapped = errs
 }
 
-
 view go errors.joinError {
     show sequence(len(errs)) for i in range(len(errs)) => errs[i]
 }
-
 
 view go syscall.Errno {
     let texts = global(`syscall.errors`)
