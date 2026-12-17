@@ -104,11 +104,11 @@ fi
 
 case "$profile" in
     test)
-        cargo build --quiet --profile test --features tools --bin microscope-tools
+        cargo build --quiet --profile test --bin microscope-tools
         tools_bin="$repo/target/debug/microscope-tools"
         ;;
     release)
-        cargo build --quiet --release --features tools --bin microscope-tools
+        cargo build --quiet --release --bin microscope-tools
         tools_bin="$repo/target/release/microscope-tools"
         ;;
     *)
