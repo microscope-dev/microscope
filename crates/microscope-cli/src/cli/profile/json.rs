@@ -631,9 +631,9 @@ fn build_diff_functions(
                 Some((file, _)) => (Some(file.to_owned()), None),
                 None => (None, None),
             };
-            let status = if row.base_own == 0 {
+            let status = if row.base_own == 0 && row.base_total == 0 {
                 "new"
-            } else if row.own == 0 {
+            } else if row.side == Side::Base || (row.own == 0 && row.total == 0) {
                 "gone"
             } else {
                 "changed"

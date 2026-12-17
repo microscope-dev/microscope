@@ -306,10 +306,7 @@ pub fn write(
         writeln!(out, "Own cost (after - before):")?;
         let rows = rows.iter().take(options.limit).map(|row| {
             let label = display_diff_row(&keys, &base_keys, row);
-            (
-                comparison(row.cost.base_own, row.cost.own, unit).to_vec(),
-                label,
-            )
+            (own_comparison(&row.cost, unit).to_vec(), label)
         });
         table(&COMPARISON, "function", rows, out)?;
     }
@@ -912,10 +909,7 @@ fn relations(
         rows.sort_by_key(|row| std::cmp::Reverse(row.cost.own.abs_diff(row.cost.base_own)));
         let rows = rows.iter().take(options.limit).map(|row| {
             let label = display_diff_row(keys, base_keys, row);
-            (
-                comparison(row.cost.base_own, row.cost.own, unit).to_vec(),
-                label,
-            )
+            (own_comparison(&row.cost, unit).to_vec(), label)
         });
         table(&COMPARISON, "function", rows, out)?;
     } else {
@@ -976,6 +970,23 @@ fn weight(value: i128, unit: &str, signed: bool) -> String {
 }
 
 const COMPARISON: [&str; 4] = ["before", "after", "change", ""];
+
+fn own_comparison(row: &microscope_data::analysis::DiffCost, unit: &str) -> [String; 4] {
+    let label = match (row.base_own, row.own) {
+        (0, 0) => "=".to_owned(),
+        (0, _) if row.base_total == 0 => "new".to_owned(),
+        (0, _) => "changed".to_owned(),
+        (_, 0) if row.side == Side::Base || row.total == 0 => "gone".to_owned(),
+        (_, 0) => "-100.0%".to_owned(),
+        (before, after) => relative(before, after),
+    };
+    [
+        weight(row.base_own.into(), unit, false),
+        weight(row.own.into(), unit, false),
+        weight(i128::from(row.own) - i128::from(row.base_own), unit, true),
+        label,
+    ]
+}
 
 fn comparison(before: u64, after: u64, unit: &str) -> [String; 4] {
     [

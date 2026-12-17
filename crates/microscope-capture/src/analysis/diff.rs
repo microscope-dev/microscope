@@ -188,11 +188,11 @@ fn pairs(
     for &node in &theirs {
         names.ensure(Side::Base, base, node);
     }
-    let our_refs: Vec<(&str, &str)> = ours
+    let our_refs: Vec<PairKey<'_>> = ours
         .iter()
         .map(|&node| names.get(Side::Current, current.1.key[node as usize]))
         .collect();
-    let their_refs: Vec<(&str, &str)> = theirs
+    let their_refs: Vec<PairKey<'_>> = theirs
         .iter()
         .map(|&node| names.get(Side::Base, base.1.key[node as usize]))
         .collect();
@@ -227,16 +227,39 @@ fn pairs(
     paired
 }
 
+#[derive(Clone, Copy)]
+struct PairKey<'a> {
+    name: &'a str,
+    qualified: &'a str,
+    file: Option<&'a str>,
+}
+
+struct OwnedPairKey {
+    name: String,
+    qualified: String,
+    file: Option<String>,
+}
+
+impl OwnedPairKey {
+    fn as_ref(&self) -> PairKey<'_> {
+        PairKey {
+            name: self.name.as_str(),
+            qualified: self.qualified.as_str(),
+            file: self.file.as_deref(),
+        }
+    }
+}
+
 struct Names {
-    current: Vec<Option<(String, String)>>,
-    base: Vec<Option<(String, String)>>,
+    current: Vec<Option<OwnedPairKey>>,
+    base: Vec<Option<OwnedPairKey>>,
 }
 
 impl Names {
     fn new(current_keys: usize, base_keys: usize) -> Self {
         Self {
-            current: vec![None; current_keys],
-            base: vec![None; base_keys],
+            current: (0..current_keys).map(|_| None).collect(),
+            base: (0..base_keys).map(|_| None).collect(),
         }
     }
 
@@ -252,7 +275,11 @@ impl Names {
         };
         if slot.is_none() {
             let k = tree.key[node as usize];
-            *slot = Some((keys.name(k), keys.qualified(k)));
+            *slot = Some(OwnedPairKey {
+                name: keys.name(k),
+                qualified: keys.qualified(k),
+                file: keys.location(k).map(|(file, _)| file.to_owned()),
+            });
         }
     }
 
@@ -260,59 +287,119 @@ impl Names {
         clippy::indexing_slicing,
         reason = "`ensure` populated this key slot before `get`"
     )]
-    fn get(&self, side: Side, key: u32) -> (&str, &str) {
+    fn get(&self, side: Side, key: u32) -> PairKey<'_> {
         let entry = match side {
             Side::Current => self.current[key as usize].as_ref(),
             Side::Base => self.base[key as usize].as_ref(),
         };
-        entry.map_or(("", ""), |(n, q)| (n.as_str(), q.as_str()))
+        entry.map_or(
+            PairKey {
+                name: "",
+                qualified: "",
+                file: None,
+            },
+            OwnedPairKey::as_ref,
+        )
     }
 }
 
-/// Matches in two passes so module/file-qualified collisions stay accurate while
-/// still pairing functions whose source path shifted between captures.
-fn pair_refs<'a>(
-    ours: &[(&'a str, &'a str)],
-    theirs: &[(&'a str, &'a str)],
-) -> (Vec<Option<usize>>, Vec<bool>) {
+/// Matches in three passes:
+/// 1. Exact `qualified` (`name [module, file:line]`).
+/// 2. `(name, file)` so renamed binaries and shifted line numbers still pair
+///    within the same source file.
+/// 3. Bare `name`, only when at least one side lacks a source file—never
+///    cross-pairing two homonymous functions known to live in different files.
+fn pair_refs<'a>(ours: &[PairKey<'a>], theirs: &[PairKey<'a>]) -> (Vec<Option<usize>>, Vec<bool>) {
     let mut taken = vec![false; theirs.len()];
+    let mut matched = vec![None; ours.len()];
+
     #[expect(
         clippy::indexing_slicing,
         reason = "`left` holds positions within `theirs`, which `taken` has an entry for each of"
     )]
-    let mut by = |matched: &mut [Option<usize>], name: fn(&(&'a str, &'a str)) -> &'a str| {
-        let mut left: HashMap<&str, VecDeque<usize>> =
+    {
+        // Pass 1: exact qualified match.
+        let mut by_qualified: HashMap<&str, VecDeque<usize>> =
             HashMap::with_capacity_and_hasher(theirs.len(), foldhash::fast::RandomState::default());
-        for (at, (theirs, _)) in
-            (theirs.iter().zip(&taken).enumerate()).filter(|(_, (_, taken))| !**taken)
-        {
-            left.entry(name(theirs)).or_default().push_back(at);
+        for (at, their) in theirs.iter().enumerate() {
+            by_qualified
+                .entry(their.qualified)
+                .or_default()
+                .push_back(at);
         }
-
-        for (matched, ours) in matched
-            .iter_mut()
-            .zip(ours)
-            .filter(|(matched, _)| matched.is_none())
-        {
-            *matched = left.get_mut(name(ours)).and_then(VecDeque::pop_front);
-            if let Some(at) = *matched {
+        for (slot, our) in matched.iter_mut().zip(ours) {
+            if let Some(at) = by_qualified
+                .get_mut(our.qualified)
+                .and_then(VecDeque::pop_front)
+            {
+                *slot = Some(at);
                 taken[at] = true;
             }
         }
-    };
 
-    let mut matched = vec![None; ours.len()];
-    by(&mut matched, |(_, qualified)| qualified);
-    by(&mut matched, |(name, _)| name);
+        // Pass 2: same `(name, file)` when both sides know their source file.
+        let mut by_file: HashMap<(&str, &str), VecDeque<usize>> =
+            HashMap::with_capacity_and_hasher(theirs.len(), foldhash::fast::RandomState::default());
+        for (at, their) in theirs.iter().enumerate() {
+            if !taken[at]
+                && let Some(file) = their.file
+            {
+                by_file.entry((their.name, file)).or_default().push_back(at);
+            }
+        }
+        for (slot, our) in matched.iter_mut().zip(ours) {
+            if slot.is_none()
+                && let Some(file) = our.file
+                && let Some(at) = by_file
+                    .get_mut(&(our.name, file))
+                    .and_then(VecDeque::pop_front)
+            {
+                *slot = Some(at);
+                taken[at] = true;
+            }
+        }
+
+        // Pass 3: bare `name` only when at least one side has no source file.
+        let mut no_file: HashMap<&str, VecDeque<usize>> =
+            HashMap::with_capacity_and_hasher(theirs.len(), foldhash::fast::RandomState::default());
+        let mut with_file: HashMap<&str, VecDeque<usize>> =
+            HashMap::with_capacity_and_hasher(theirs.len(), foldhash::fast::RandomState::default());
+        for (at, their) in theirs.iter().enumerate() {
+            if taken[at] {
+                continue;
+            }
+            if their.file.is_some() {
+                with_file.entry(their.name).or_default().push_back(at);
+            } else {
+                no_file.entry(their.name).or_default().push_back(at);
+            }
+        }
+        for (slot, our) in matched.iter_mut().zip(ours) {
+            if slot.is_some() {
+                continue;
+            }
+            let picked = no_file
+                .get_mut(our.name)
+                .and_then(VecDeque::pop_front)
+                .or_else(|| {
+                    our.file
+                        .is_none()
+                        .then(|| with_file.get_mut(our.name).and_then(VecDeque::pop_front))
+                        .flatten()
+                });
+            if let Some(at) = picked {
+                *slot = Some(at);
+                taken[at] = true;
+            }
+        }
+    }
+
     (matched, taken)
 }
 
-fn pair(ours: &[(String, String)], theirs: &[(String, String)]) -> (Vec<Option<usize>>, Vec<bool>) {
-    let our_refs: Vec<(&str, &str)> = ours.iter().map(|(n, q)| (n.as_str(), q.as_str())).collect();
-    let their_refs: Vec<(&str, &str)> = theirs
-        .iter()
-        .map(|(n, q)| (n.as_str(), q.as_str()))
-        .collect();
+fn pair(ours: &[OwnedPairKey], theirs: &[OwnedPairKey]) -> (Vec<Option<usize>>, Vec<bool>) {
+    let our_refs: Vec<PairKey<'_>> = ours.iter().map(OwnedPairKey::as_ref).collect();
+    let their_refs: Vec<PairKey<'_>> = theirs.iter().map(OwnedPairKey::as_ref).collect();
     pair_refs(&our_refs, &their_refs)
 }
 
@@ -328,11 +415,15 @@ pub struct DiffCost {
 
 #[must_use]
 pub fn diff_costs(current: (&Keys<'_>, &Costs), base: (&Keys<'_>, &Costs)) -> Vec<DiffCost> {
-    let named = |(keys, costs): (&Keys<'_>, &Costs)| -> Vec<(String, String)> {
+    let named = |(keys, costs): (&Keys<'_>, &Costs)| -> Vec<OwnedPairKey> {
         costs
             .rows
             .iter()
-            .map(|cost| (keys.name(cost.key), keys.qualified(cost.key)))
+            .map(|cost| OwnedPairKey {
+                name: keys.name(cost.key),
+                qualified: keys.qualified(cost.key),
+                file: keys.location(cost.key).map(|(file, _)| file.to_owned()),
+            })
             .collect()
     };
     let (matched, taken) = pair(&named(current), &named(base));

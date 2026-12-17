@@ -561,3 +561,78 @@ fn base_diff_pairs_compiler_anonymous_suffixes_safely_and_honors_exact_symbols()
         "expected normalized JSON diff entry: {diff_funcs:?}"
     );
 }
+
+#[test]
+fn base_diff_marks_delegating_function_with_zero_own_as_changed_not_gone() {
+    // `put` had own cost 1000 in `before`, and in `after` delegates to `put_slot`
+    // (own = 0, total = 1200). It is still present in `after`, so it must show
+    // `-100.0%` / `"changed"`, not `"gone"`.
+    let before = fixture(
+        "cycles",
+        &[
+            (&[("main", 1), ("put@table_memory.zig", 576)], 1000),
+            (&[("main", 1), ("removed@table_memory.zig", 10)], 500),
+        ],
+    );
+    let after = fixture(
+        "cycles",
+        &[(
+            &[
+                ("main", 1),
+                ("put@table_memory.zig", 788),
+                ("put_slot@table_memory.zig", 800),
+            ],
+            1200,
+        )],
+    );
+
+    let text = render(&after, Some(&before), &options());
+    let put_line = text
+        .lines()
+        .find(|line| line.contains("put [") || line.trim_end().ends_with("  put"))
+        .unwrap_or_else(|| panic!("expected put row in:\n{text}"));
+    assert!(
+        put_line.contains("-100.0%") && !put_line.contains("gone"),
+        "delegating `put` should be `-100.0%`, not `gone`:\n{put_line}"
+    );
+    let removed_line = text
+        .lines()
+        .find(|line| line.contains("removed"))
+        .unwrap_or_else(|| panic!("expected removed row in:\n{text}"));
+    assert!(
+        removed_line.contains("gone"),
+        "truly absent `removed` should be `gone`:\n{removed_line}"
+    );
+
+    let keys = after.keys(Granularity::Function);
+    let base_keys = before.keys(Granularity::Function);
+    let query = microscope_engine::profiler::Query::default();
+    let mut json_buf = Vec::new();
+    json::write_report(
+        &after,
+        "tb-all",
+        &keys,
+        &query,
+        Some((&before, "tb-main", &base_keys, &query)),
+        json::JsonOptions {
+            limit: 20,
+            ..json::JsonOptions::default()
+        },
+        &mut json_buf,
+    )
+    .expect("json diff");
+    let doc: serde_json::Value = serde_json::from_slice(&json_buf).expect("valid json");
+    let diff_funcs = doc["diff"]["functions"].as_array().expect("diff functions");
+    let put_entry = diff_funcs
+        .iter()
+        .find(|f| f["name"] == "put")
+        .expect("put entry");
+    assert_eq!(put_entry["status"], "changed");
+    assert_eq!(put_entry["after_own"], 0);
+    assert_eq!(put_entry["after_total"], 1200);
+    let removed_entry = diff_funcs
+        .iter()
+        .find(|f| f["name"] == "removed")
+        .expect("removed entry");
+    assert_eq!(removed_entry["status"], "gone");
+}

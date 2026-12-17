@@ -2386,3 +2386,94 @@ fn calls_as_leaves_weigh_what_no_sample_of_their_thread_stands_for() {
     };
     assert_eq!(paths(&inverted).get(&path(&[&first, "b", "a"])), Some(&70));
 }
+
+#[test]
+fn diff_pairs_by_file_across_renamed_binaries_and_never_cross_pairs_different_files() {
+    let build = |binary: &str, entries: &[(&str, &str, u32, u64)]| -> Capture {
+        let mut builder = CaptureBuilder::new();
+        let module = builder.module(binary, None, [0; 16], 0);
+        let thread = builder.thread(Pid::new(1), Tid::new(1), 0);
+        for (i, &(name, file, line_no, weight)) in (0_u32..).zip(entries) {
+            let frame = builder.frame(FrameKind::Native, module, 0x1000 + u64::from(i) * 0x100, 0);
+            builder.symbolize(
+                frame,
+                module,
+                &[LineInput {
+                    file: Some(file),
+                    line: line_no,
+                    declared: Some((file, line_no)),
+                    ..line(name)
+                }],
+            );
+            let stack = builder.stack(&[frame]);
+            builder.sample(thread, i64::from(i), weight, stack, NONE);
+        }
+        builder.finish()
+    };
+
+    // Base binary `tb-main` has `put` and `pop` in `table_memory.zig`.
+    let base = build(
+        "/tmp/tb-main",
+        &[
+            ("put", "/repo/src/lsm/table_memory.zig", 576, 1350),
+            ("pop", "/repo/src/lsm/table_memory.zig", 297, 1250),
+            ("pop", "/repo/src/lsm/k_way_merge.zig", 300, 10),
+        ],
+    );
+    // Current binary `tb-all` has `put` shifted in `table_memory.zig` and only `k_way_merge.zig:pop`.
+    let current = build(
+        "/tmp/tb-all",
+        &[
+            ("put", "/repo/src/lsm/table_memory.zig", 788, 900),
+            ("pop", "/repo/src/lsm/k_way_merge.zig", 303, 9),
+        ],
+    );
+
+    let (keys, base_keys) = (
+        Keys::new(&current, Granularity::Function),
+        Keys::new(&base, Granularity::Function),
+    );
+    let query = Query::default();
+    let rows = diff_costs(
+        (&keys, &keys.functions(&query)),
+        (&base_keys, &base_keys.functions(&query)),
+    );
+
+    let describe = |row: &DiffCost| {
+        let owner = match row.side {
+            Side::Current => &keys,
+            Side::Base => &base_keys,
+        };
+        let file = owner.location(row.key).map(|(f, _)| f.to_owned());
+        (owner.name(row.key), file, row.side, row.base_own, row.own)
+    };
+    let mut got: Vec<_> = rows.iter().map(describe).collect();
+    got.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+
+    assert_eq!(
+        got,
+        vec![
+            (
+                "pop".to_owned(),
+                Some("/repo/src/lsm/k_way_merge.zig".to_owned()),
+                Side::Current,
+                10,
+                9,
+            ),
+            (
+                "pop".to_owned(),
+                Some("/repo/src/lsm/table_memory.zig".to_owned()),
+                Side::Base,
+                1250,
+                0,
+            ),
+            (
+                "put".to_owned(),
+                Some("/repo/src/lsm/table_memory.zig".to_owned()),
+                Side::Current,
+                1350,
+                900,
+            ),
+        ]
+    );
+}
