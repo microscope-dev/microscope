@@ -903,9 +903,22 @@ mod bpf {
         assert_eq!(spinners.len(), 2, "{entry}: {spinners:?}");
         let profile = Profile::read(&profile).expect("read the profile").profile;
         let threads = profile.threads();
-        let weights: BTreeMap<u32, u64> = threads
-            .iter()
-            .map(|thread| (thread.tid, thread.weight))
+        // `isolate` zones are measured in nanoseconds, while `thread.weight`
+        // may be in hardware cycles (e.g. default `cycles` / AMD IBS). Measure
+        // each thread's sampled duration in nanoseconds from stack timestamps.
+        let mut bounds: BTreeMap<u32, (i64, i64)> = BTreeMap::new();
+        for stack in profile.stacks() {
+            bounds
+                .entry(stack.tid)
+                .and_modify(|(first, last)| {
+                    *first = (*first).min(stack.time);
+                    *last = (*last).max(stack.time);
+                })
+                .or_insert((stack.time, stack.time));
+        }
+        let sampled_ns: BTreeMap<u32, u64> = bounds
+            .into_iter()
+            .map(|(tid, (first, last))| (tid, u64::try_from(last - first).unwrap_or(0)))
             .collect();
         let pool: Vec<u32> = threads
             .iter()
@@ -933,8 +946,8 @@ mod bpf {
             "{entry}: no pool thread worked: {sampled:?}"
         );
         let zones = profile.zones();
-        let lies = isolate_lies((&spinners, &pool), &weights, &zones);
-        assert!(lies.is_empty(), "{entry}: {lies:#?}\n{weights:?}");
+        let lies = isolate_lies((&spinners, &pool), &sampled_ns, &zones);
+        assert!(lies.is_empty(), "{entry}: {lies:#?}\n{sampled_ns:?}");
     }
 
     #[test]
