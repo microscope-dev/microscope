@@ -27,11 +27,13 @@ const GIL: &str = "gil";
 
 const ISOLATE: &str = "isolate";
 
+#[derive(Clone)]
 struct Runtime {
     bias: LoadBias,
     kind: Kind,
 }
 
+#[derive(Clone)]
 enum Kind {
     Python {
         model: Arc<dyn RuntimeModel>,
@@ -349,29 +351,16 @@ impl Interpreted {
             if let Some(python) = microscope_lang_python::runtime_from_runtime_image(image.as_ref())
             {
                 let state = loaded.load_bias.load(python.runtime.start);
-                if let Some(Runtime {
-                    bias,
-                    kind:
-                        Kind::Python {
-                            model,
-                            layout,
-                            state: existing_state,
-                        },
-                }) = self
+                if let Some(existing) = self
                     .found
                     .get(&pid)
                     .and_then(|found| found.runtime.as_ref())
-                    && *bias == loaded.load_bias
-                    && *existing_state == state
+                    .filter(|rt| {
+                        rt.bias == loaded.load_bias
+                            && matches!(rt.kind, Kind::Python { state: s, .. } if s == state)
+                    })
                 {
-                    return Some(Runtime {
-                        bias: loaded.load_bias,
-                        kind: Kind::Python {
-                            model: Arc::clone(model),
-                            layout: layout.clone(),
-                            state,
-                        },
-                    });
+                    return Some(existing.clone());
                 }
                 let stop = LiveStop::memory(pid.get(), loaded.load_bias);
                 let model = crate::runtime_extensions::detect_runtimes(&image)
@@ -400,8 +389,10 @@ impl Interpreted {
             })
         });
 
-        if runtime.is_some() {
-            self.early_python.remove(&pid);
+        if let Some(found) = &runtime {
+            if !matches!(found.kind, Kind::Python { .. }) {
+                self.early_python.remove(&pid);
+            }
             self.early_v8.remove(&pid);
         }
         self.found.insert(pid, Found { mappings, runtime });
@@ -450,7 +441,14 @@ impl Interpreted {
         }
 
         let aligned = record.to_vec();
-        let drained = if let Some(runtime) = self
+        let drained = if let Some((bias, early)) = self.early_python.get(&pid).cloned() {
+            let stop = LiveStop::memory(pid.get(), bias);
+            Drained::Read(read_record_with(
+                |stop, frames| early.sampled_frames(stop, frames),
+                &stop,
+                Some(&aligned),
+            ))
+        } else if let Some(runtime) = self
             .found
             .get(&pid)
             .and_then(|found| found.runtime.as_ref())
@@ -490,13 +488,6 @@ impl Interpreted {
                 }
                 Kind::Go { .. } => return,
             }
-        } else if let Some((bias, early)) = self.early_python.get(&pid).cloned() {
-            let stop = LiveStop::memory(pid.get(), bias);
-            Drained::Read(read_record_with(
-                |stop, frames| early.sampled_frames(stop, frames),
-                &stop,
-                Some(&aligned),
-            ))
         } else if let Some((bias, early)) = self.early_v8.get(&pid).cloned() {
             let stop = LiveStop::memory(pid.get(), bias);
             let blocks = self
@@ -584,7 +575,12 @@ impl Interpreted {
 
         let stop = LiveStop::memory(pid.get(), runtime.bias);
         match &runtime.kind {
-            Kind::Python { model, .. } => read_record(model.as_ref(), &stop, record),
+            Kind::Python { model, .. } => match self.early_python.get(&pid) {
+                Some((bias, early)) if *bias == runtime.bias => {
+                    read_record_with(|s, f| early.sampled_frames(s, f), &stop, record)
+                }
+                _ => read_record(model.as_ref(), &stop, record),
+            },
             Kind::V8 { model, .. } => read_v8_record(model.as_ref(), &stop, record, code),
             Kind::Go { .. } => Sampled::None,
         }
