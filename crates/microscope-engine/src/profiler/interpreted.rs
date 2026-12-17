@@ -230,17 +230,9 @@ impl Interpreted {
         }
     }
 
-    pub(super) fn mapped_early(&mut self, mmap: &decode::Mmap<'_>, program: u64) {
-        if self.early.contains_key(&mmap.pid) {
-            return;
-        }
-
-        let Some((file, bias)) = crate::backend::perf::identify(mmap) else {
-            return;
-        };
-        let runtime = self
-            .runtimes
-            .entry((file, mmap.inode.unwrap_or(0)))
+    fn early_runtime_for(&mut self, file: std::path::PathBuf, inode: u64) -> EarlyRuntime {
+        self.runtimes
+            .entry((file, inode))
             .or_insert_with_key(|(file, _)| {
                 microscope_lang_python::python_early_runtime(file).map_or_else(
                     || {
@@ -249,8 +241,23 @@ impl Interpreted {
                     },
                     |python| EarlyRuntime::Python(Arc::new(python)),
                 )
-            });
-        let walked = match runtime {
+            })
+            .clone()
+    }
+
+    pub(super) fn warm_early(&mut self, path: &std::path::Path, inode: u64) {
+        let _ = self.early_runtime_for(path.to_path_buf(), inode);
+    }
+
+    pub(super) fn mapped_early(&mut self, mmap: &decode::Mmap<'_>, program: u64) {
+        if self.early.contains_key(&mmap.pid) {
+            return;
+        }
+
+        let Some((file, bias)) = crate::backend::perf::identify(mmap) else {
+            return;
+        };
+        let walked = match self.early_runtime_for(file, mmap.inode.unwrap_or(0)) {
             EarlyRuntime::None => return,
             EarlyRuntime::Python(early) => {
                 let (runtime, code_type) = early.as_ref();
@@ -341,6 +348,31 @@ impl Interpreted {
             }
             if let Some(python) = microscope_lang_python::runtime_from_runtime_image(image.as_ref())
             {
+                let state = loaded.load_bias.load(python.runtime.start);
+                if let Some(Runtime {
+                    bias,
+                    kind:
+                        Kind::Python {
+                            model,
+                            layout,
+                            state: existing_state,
+                        },
+                }) = self
+                    .found
+                    .get(&pid)
+                    .and_then(|found| found.runtime.as_ref())
+                    && *bias == loaded.load_bias
+                    && *existing_state == state
+                {
+                    return Some(Runtime {
+                        bias: loaded.load_bias,
+                        kind: Kind::Python {
+                            model: Arc::clone(model),
+                            layout: layout.clone(),
+                            state,
+                        },
+                    });
+                }
                 let stop = LiveStop::memory(pid.get(), loaded.load_bias);
                 let model = crate::runtime_extensions::detect_runtimes(&image)
                     .into_iter()
@@ -356,7 +388,7 @@ impl Interpreted {
                     kind: Kind::Python {
                         model,
                         layout: python.layout.map(Box::new),
-                        state: loaded.load_bias.load(python.runtime.start),
+                        state,
                     },
                 });
             }

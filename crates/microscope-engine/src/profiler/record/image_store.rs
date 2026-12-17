@@ -413,14 +413,24 @@ impl Processor {
         let pool_before = crate::pool::cpu();
         let after_collection = self.modules.debug_loading == DebugLoading::AfterCollection;
         let search = self.modules.search.clone();
+        let background_threshold = if self.probes.interpreted.is_some() {
+            512 * 1024
+        } else {
+            4 * 1024 * 1024
+        };
         let spawn_background = match &source {
-            Some(PendingSource::Bytes(data)) => data.len() > 4 * 1024 * 1024,
-            Some(PendingSource::File(_, len)) => *len > 4 * 1024 * 1024,
+            Some(PendingSource::Bytes(data)) => data.len() > background_threshold,
+            Some(PendingSource::File(_, len)) => *len > background_threshold as u64,
             None => false,
         };
-        // Keep `pending` present while large runtime DWARF (> 4 MiB) parses on a scoped
-        // thread so periodic `tick` drains resolve transient Python/V8 heap frames without
-        // paying thread-spawn overhead on small startup libraries (`ld-linux`, `libc`).
+        // Keep `pending` present while DWARF parses on a scoped thread so periodic
+        // `tick` drains resolve transient Python/V8 heap frames without paying
+        // thread-spawn overhead on small startup libraries (`ld-linux`, `libdl`).
+        let tick_every = if self.probes.interpreted.is_some() {
+            std::time::Duration::from_millis(1)
+        } else {
+            std::time::Duration::from_millis(5)
+        };
         let (loaded, pinned_file, worker_cpu) = if spawn_background {
             std::thread::scope(|scope| {
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -437,7 +447,7 @@ impl Processor {
                     ));
                 });
                 loop {
-                    match rx.recv_timeout(std::time::Duration::from_millis(5)) {
+                    match rx.recv_timeout(tick_every) {
                         Ok(done) => break done,
                         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => tick(self),
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {

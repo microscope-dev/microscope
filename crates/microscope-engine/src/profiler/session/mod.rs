@@ -812,9 +812,12 @@ impl Walker {
         program: &Path,
         go_layout: Option<crate::backend::bpf::sampler::RawGoLayout>,
     ) {
-        let result = if let Some(path) =
-            which(program).and_then(|path| std::fs::canonicalize(path).ok())
-            && let Some(layout) = processor.program_v8_layout(&path)
+        let canonical = which(program).and_then(|path| std::fs::canonicalize(path).ok());
+        if let Some(path) = &canonical {
+            processor.warm_early_runtime(path);
+        }
+        let result = if let Some(path) = &canonical
+            && let Some(layout) = processor.program_v8_layout(path)
         {
             self.sampler.set_v8_layout(pid, &layout)
         } else if let Some(layout) = go_layout {

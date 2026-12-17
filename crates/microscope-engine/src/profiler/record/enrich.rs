@@ -97,6 +97,15 @@ impl Processor {
         Some((sites, dynamic, function))
     }
 
+    pub fn warm_early_runtime(&mut self, path: &std::path::Path) {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(interpreted) = self.probes.interpreted.as_mut()
+            && let Ok(meta) = std::fs::metadata(path)
+        {
+            interpreted.warm_early(path, meta.ino());
+        }
+    }
+
     pub fn program_v8_layout(
         &mut self,
         path: &std::path::Path,

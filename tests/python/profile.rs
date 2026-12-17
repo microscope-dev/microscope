@@ -1040,6 +1040,38 @@ mod bpf {
         assert!(spinning > 0, "no sample through work: {python:#?}");
     }
 
+    fn assert_readable_middle(
+        interpreter: &str,
+        stacks: &[microscope::profiler::SampledStack],
+        first: i64,
+        last: i64,
+        ends: i64,
+    ) {
+        let unreadable: Vec<_> = stacks
+            .iter()
+            .filter(|stack| stack.time > first + ends && stack.time + ends < last)
+            .filter(|stack| stack.functions.iter().any(|f| f == UNREADABLE))
+            .collect();
+        assert!(
+            unreadable.len() * 200 < stacks.len(),
+            "{interpreter}: {} of {} samples, away from the program's first and last 100 ms, \
+             have frames that could not be read (span={} ms); first samples: {:?}",
+            unreadable.len(),
+            stacks.len(),
+            (last - first) / 1_000_000,
+            unreadable
+                .iter()
+                .take(5)
+                .map(|s| (
+                    (s.time - first) / 1_000_000,
+                    (last - s.time) / 1_000_000,
+                    s.tid,
+                    &s.functions
+                ))
+                .collect::<Vec<_>>()
+        );
+    }
+
     #[test]
     #[ignore = "needs CAP_BPF and CAP_PERFMON: run with `just test-bpf`"]
     fn samples_hold_each_threads_python_frames_by_line() {
@@ -1123,22 +1155,7 @@ mod bpf {
             let first = stacks.iter().map(|stack| stack.time).min().unwrap_or(0);
             let last = stacks.iter().map(|stack| stack.time).max().unwrap_or(0);
             let ends = 100_000_000;
-            let unreadable = stacks
-                .iter()
-                .filter(|stack| stack.time > first + ends && stack.time + ends < last)
-                .filter(|stack| {
-                    stack
-                        .functions
-                        .iter()
-                        .any(|function| function == UNREADABLE)
-                })
-                .count();
-
-            assert!(
-                unreadable * 200 < samples,
-                "{interpreter}: {unreadable} of {samples} samples, away from the program's first \
-                 and last 100 ms, have frames that could not be read"
-            );
+            assert_readable_middle(interpreter, &stacks, first, last, ends);
 
             if interpreter.ends_with('t') {
                 let spun: Vec<_> = profile
