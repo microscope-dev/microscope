@@ -69,4 +69,4 @@ pub(super) fn ask_pause(connection: &Connection, session: &Session, isolate: &mu
     sent
 }
 
-const INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+const INTERRUPT_WAIT: std::time::Duration = std::time::Duration::from_millis(250);

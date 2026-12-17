@@ -165,10 +165,18 @@ pub(super) fn task_watch_invalidation<P: InspectionOps>(
         view,
         Activation::on_task(task, activation),
         evidence,
+        record.watchpoint.address.get(),
     )?;
 
     Ok((!live).then_some(WatchpointInvalidation::ScopeExited))
 }
+
+fn slot_popped_by_epilogue(registers: &crate::unwind::RegisterFile, watched_address: u64) -> bool {
+    registers
+        .get(crate::unwind::STACK_POINTER)
+        .is_some_and(|sp| watched_address < sp)
+}
+
 fn task_activation_is_live<P: InspectionOps>(
     ctrl: &Controller<P>,
     inferior: &Inferior,
@@ -176,6 +184,7 @@ fn task_activation_is_live<P: InspectionOps>(
     view: StackView,
     activation: Activation,
     evidence: &FrameScopeEvidence,
+    watched_address: u64,
 ) -> Result<bool> {
     let Some(module) = ctrl
         .modules
@@ -200,6 +209,16 @@ fn task_activation_is_live<P: InspectionOps>(
 
         let frame = view.activation(cfa);
         if frame == activation {
+            // Go task stacks have no red zone; once the epilogue advances RSP past the
+            // watched slot (e.g. before `ret` when `runtime.asyncPreempt` fires), the
+            // local's scope has ended even though the activation's CFA is still on the stack.
+            if stack
+                .frames
+                .get(index - 1)
+                .is_some_and(|owning| slot_popped_by_epilogue(&owning.registers, watched_address))
+            {
+                return Ok(false);
+            }
             let Some(address) = stack
                 .lookup_address(index - 1)
                 .and_then(|address| module.loaded.image_address(address).ok())
@@ -546,4 +565,23 @@ fn watched_tasks(inferior: &Inferior) -> BTreeSet<TaskId> {
             _ => None,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slot_popped_by_epilogue;
+    use crate::unwind::{RegisterFile, STACK_POINTER};
+
+    #[test]
+    fn watched_slot_below_frame_sp_is_popped() {
+        let live = RegisterFile::new([(STACK_POINTER, 0x2230_0445_ff78)]);
+        assert!(!slot_popped_by_epilogue(&live, 0x2230_0445_ff90));
+        assert!(!slot_popped_by_epilogue(&live, 0x2230_0445_ff78));
+
+        let epilogue = RegisterFile::new([(STACK_POINTER, 0x2230_0445_ffa0)]);
+        assert!(slot_popped_by_epilogue(&epilogue, 0x2230_0445_ff90));
+
+        let unknown = RegisterFile::new([]);
+        assert!(!slot_popped_by_epilogue(&unknown, 0x2230_0445_ff90));
+    }
 }
