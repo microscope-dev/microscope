@@ -121,7 +121,12 @@ impl CodeTable {
         };
         let proof = proof(&header)?;
         if proof.ty != code_type.get() {
-            return Err(malformed(address, "code object"));
+            return self
+                .index
+                .get(&address)
+                .copied()
+                .filter(|&id| self.proves(id, sampled))
+                .ok_or_else(|| malformed(address, "code object"));
         }
         let id = if let Some(&id) = self.index.get(&address)
             && self.row(id).proof == proof

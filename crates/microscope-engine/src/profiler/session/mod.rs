@@ -661,7 +661,7 @@ fn thinned(
     }
 }
 
-const EARLY_DRAINS: Duration = Duration::from_millis(50);
+const EARLY_DRAINS: Duration = Duration::from_millis(250);
 
 const WALK_REFRESH: Duration = Duration::from_millis(20);
 

@@ -611,6 +611,39 @@ fn sampled_frames_reject_stale_code_proof_and_missing_offset() {
 }
 
 #[test]
+fn sampled_code_keeps_cached_proof_when_freed_slot_holds_non_code_object() {
+    let mut process = Process::new(layout());
+    let code_addr = process.code("ephemeral", 10, &[(2, 1)]);
+    let outer = process.entry(0);
+    let frame = process.frame(outer, code_addr, process.instruction(code_addr, 0));
+    let chain = [sampled(&process, frame), sampled(&process, outer)];
+
+    let mut code = CodeTable::default();
+    let mut walk = |process: &Process, chain: &[SampledFrame]| {
+        Walk {
+            reader: process.reader(),
+            code: &mut code,
+            code_type: VirtualAddress::new(process.code_type),
+        }
+        .sampled(chain)
+    };
+
+    let (initial, _) = walk(&process, &chain);
+    assert_eq!(initial[0].function.as_deref(), Some("ephemeral"));
+
+    // Simulate pymalloc freeing and reusing the slot for a non-PyCodeObject.
+    process.word(code_addr, Field::ObjectType, 0xdead_beef);
+    let (reused, _) = walk(&process, &chain);
+    assert_eq!(reused[0].function.as_deref(), Some("ephemeral"));
+
+    // A mismatched proof against the reused slot is still rejected.
+    let mut mismatched = chain;
+    mismatched[0].proof.first_line += 1;
+    let (rejected, _) = walk(&process, &mismatched);
+    assert_eq!(rejected[0].function, None);
+}
+
+#[test]
 fn a_frame_chain_that_loops_ends_the_walk_and_keeps_the_frames_before_the_loop() {
     let mut process = Process::new(layout());
     let a = process.code("a", 10, &[(1, 0)]);
