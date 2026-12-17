@@ -3,14 +3,12 @@
 //! Reads the active coroutine's `__state` discriminant to identify suspend points
 //! and suppresses locals declared before an `await` that were not saved across it.
 
-#[cfg(target_arch = "x86_64")]
 use rayon::prelude::*;
 
 use crate::debug_info::VariableRuntime;
 use crate::model::ValueStorage;
 use microscope_core::inspection::InspectionBudget;
 
-#[cfg(target_arch = "x86_64")]
 use crate::debug_info::dispatch::{DispatchImage, first_beyond, flood_all};
 use microscope_core::{
     CodeInstanceId, CoroutineState, CoroutineStateKind, ImageAddress, RecordMemberLayout, Variable,
@@ -146,7 +144,6 @@ pub(super) fn resolve_captured_future(
     Some((VirtualAddress::new(future), ty))
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(in crate::debug_info) fn held_ranges(
     code: &(dyn DispatchImage + Sync),
     variables: &crate::image::variables::Variables,

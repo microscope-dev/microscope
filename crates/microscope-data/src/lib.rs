@@ -18,7 +18,8 @@ pub mod image;
 
 pub use microscope_capture::{analysis, capture, object, view};
 pub use microscope_primitives::{
-    Architecture, ByteOrder, CodeRole, PointerWidth, TargetDescription, model, span, spans,
+    Architecture, ByteOrder, CodeRole, PointerWidth, TargetDescription, TargetOs, model, span,
+    spans,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use microscope_sanitize as sanitize;

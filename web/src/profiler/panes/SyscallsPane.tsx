@@ -1,6 +1,6 @@
 import { createMemo, For, Show } from "solid-js";
 
-import { Heatmap } from "../../charts/Heatmap";
+import { Heatmap } from "../../charts/HeatmapChart";
 import type { Column } from "../../table/rows";
 import { Table } from "../../table/Table";
 import { createLoad } from "../async";

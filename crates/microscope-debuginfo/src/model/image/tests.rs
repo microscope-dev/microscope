@@ -1,20 +1,15 @@
 use super::queries::path_matches;
 use super::*;
 use crate::model::{
-    Architecture, BaseType, BaseTypeEncoding, ByteOrder, GlobalVariableType,
-    GlobalVariableVisibility, LineSequenceId, PointerWidth, StatementFlags, SymbolBinding,
-    SymbolExtent, TypeId, TypeKind,
+    BaseType, BaseTypeEncoding, GlobalVariableType, GlobalVariableVisibility, LineSequenceId,
+    StatementFlags, SymbolBinding, SymbolExtent, TypeId, TypeKind,
 };
 use microscope_core::EntryProvenance;
 
 fn test_image(end: u64, metadata: ModuleMetadata) -> ModuleImage {
     ModuleImage::new(
         PathBuf::from("/test"),
-        TargetDescription {
-            architecture: Architecture::X86_64,
-            byte_order: ByteOrder::Little,
-            pointer_width: PointerWidth::Bits64,
-        },
+        TargetDescription::X86_64,
         AddressRange {
             start: ImageAddress::new(0),
             end: ImageAddress::new(end),

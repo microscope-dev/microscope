@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use super::{Architecture, ModuleImageId, PointerWidth, SourceLocation, TargetDescription, TypeId};
+use super::{
+    Architecture, ModuleImageId, PointerWidth, SourceLocation, TargetDescription, TargetOs, TypeId,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BaseTypeEncoding {
@@ -26,7 +28,7 @@ pub enum FloatLayout {
 
 impl BaseType {
     #[must_use]
-    pub fn float_layout(&self) -> Option<FloatLayout> {
+    pub fn float_layout(&self, target: TargetDescription) -> Option<FloatLayout> {
         if self.encoding != BaseTypeEncoding::Floating {
             return None;
         }
@@ -37,9 +39,16 @@ impl BaseType {
             (2, "__bf16") => FloatLayout::BFloat16,
             (4, _) => FloatLayout::Binary32,
             (8, _) => FloatLayout::Binary64,
-            (10 | 12 | 16, "long double" | "__float80" | "_Float64x" | "f80" | "c_longdouble") => {
+            (10 | 12, "long double" | "__float80" | "_Float64x" | "f80" | "c_longdouble")
+                if target.architecture == Architecture::X86_64 =>
+            {
                 FloatLayout::X87Extended
             }
+            (16, "__float80" | "_Float64x" | "f80") => FloatLayout::X87Extended,
+            (16, "long double" | "c_longdouble") => match target.architecture {
+                Architecture::X86_64 => FloatLayout::X87Extended,
+                Architecture::Aarch64 => FloatLayout::Binary128,
+            },
             (16, "_Float128" | "__float128" | "f128") => FloatLayout::Binary128,
             _ => return None,
         })
@@ -625,12 +634,19 @@ impl TypeNode {
 #[must_use]
 pub fn c_base_type(target: TargetDescription, ty: CBaseType) -> Option<BaseType> {
     use BaseTypeEncoding as E;
-    if target.architecture != Architecture::X86_64 || target.pointer_width != PointerWidth::Bits64 {
+    if target.pointer_width != PointerWidth::Bits64 {
         return None;
     }
 
+    let (char_encoding, long_double_bytes) = match (target.architecture, target.os) {
+        (Architecture::X86_64, _) => (E::SignedCharacter, 16),
+        (Architecture::Aarch64, TargetOs::Macos) => (E::SignedCharacter, 8),
+        (Architecture::Aarch64, TargetOs::Linux) => (E::UnsignedCharacter, 16),
+    };
+
     let (encoding, byte_size) = match ty {
-        CBaseType::Char | CBaseType::SignedChar => (E::SignedCharacter, 1),
+        CBaseType::Char => (char_encoding, 1),
+        CBaseType::SignedChar => (E::SignedCharacter, 1),
         CBaseType::UnsignedChar => (E::UnsignedCharacter, 1),
         CBaseType::Short => (E::Signed, 2),
         CBaseType::UnsignedShort => (E::Unsigned, 2),
@@ -640,7 +656,7 @@ pub fn c_base_type(target: TargetDescription, ty: CBaseType) -> Option<BaseType>
         CBaseType::UnsignedLong | CBaseType::UnsignedLongLong => (E::Unsigned, 8),
         CBaseType::Float => (E::Floating, 4),
         CBaseType::Double => (E::Floating, 8),
-        CBaseType::LongDouble => (E::Floating, 16),
+        CBaseType::LongDouble => (E::Floating, long_double_bytes),
     };
 
     let name: Arc<str> = ty.name().into();
@@ -713,5 +729,68 @@ impl CBaseType {
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|ty| ty.name() == name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn c_base_types_reflect_target_abi() {
+        let x86_char = c_base_type(TargetDescription::X86_64, CBaseType::Char).unwrap();
+        assert_eq!(x86_char.encoding, BaseTypeEncoding::SignedCharacter);
+        assert_eq!(x86_char.byte_size, 1);
+
+        let x86_ld = c_base_type(TargetDescription::X86_64, CBaseType::LongDouble).unwrap();
+        assert_eq!(x86_ld.byte_size, 16);
+        assert_eq!(
+            x86_ld.float_layout(TargetDescription::X86_64),
+            Some(FloatLayout::X87Extended)
+        );
+
+        let mac_char = c_base_type(TargetDescription::AARCH64_MACOS, CBaseType::Char).unwrap();
+        assert_eq!(mac_char.encoding, BaseTypeEncoding::SignedCharacter);
+        assert_eq!(mac_char.byte_size, 1);
+
+        let mac_ld = c_base_type(TargetDescription::AARCH64_MACOS, CBaseType::LongDouble).unwrap();
+        assert_eq!(mac_ld.byte_size, 8);
+        assert_eq!(
+            mac_ld.float_layout(TargetDescription::AARCH64_MACOS),
+            Some(FloatLayout::Binary64)
+        );
+
+        let arm_linux_char =
+            c_base_type(TargetDescription::AARCH64_LINUX, CBaseType::Char).unwrap();
+        assert_eq!(arm_linux_char.encoding, BaseTypeEncoding::UnsignedCharacter);
+        assert_eq!(arm_linux_char.byte_size, 1);
+
+        let arm_linux_ld =
+            c_base_type(TargetDescription::AARCH64_LINUX, CBaseType::LongDouble).unwrap();
+        assert_eq!(arm_linux_ld.byte_size, 16);
+        assert_eq!(
+            arm_linux_ld.float_layout(TargetDescription::AARCH64_LINUX),
+            Some(FloatLayout::Binary128)
+        );
+
+        let c_longdouble_16 = BaseType {
+            name: "c_longdouble".into(),
+            base_name: "c_longdouble".into(),
+            encoding: BaseTypeEncoding::Floating,
+            byte_size: 16,
+            bit_size: None,
+        };
+        assert_eq!(
+            c_longdouble_16.float_layout(TargetDescription::X86_64),
+            Some(FloatLayout::X87Extended)
+        );
+        assert_eq!(
+            c_longdouble_16.float_layout(TargetDescription::AARCH64_LINUX),
+            Some(FloatLayout::Binary128)
+        );
+        assert_eq!(
+            c_longdouble_16.float_layout(TargetDescription::AARCH64_MACOS),
+            Some(FloatLayout::Binary128)
+        );
     }
 }

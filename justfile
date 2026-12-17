@@ -7,6 +7,8 @@ decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image c
 js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 miri_seeds := "0..8"
+portable_crates := "microscope-primitives microscope-core microscope-infra microscope-symbols microscope-syscalls microscope-capture microscope-sanitize microscope-sql microscope-data microscope-cloud-wire microscope-wasm microscope-expr microscope-view-dsl microscope-debuginfo microscope-runtimes microscope-lang-python microscope-lang-node"
+darwin_pure_rust_crates := "microscope-primitives microscope-core microscope-syscalls microscope-sql microscope-expr microscope-view-dsl"
 
 [private]
 default: check
@@ -69,7 +71,33 @@ check *args:
             fi
         fi
 
-        if (( ${#pkg_args[@]} > 0 )); then
+        if [[ "$(uname -s)" == Darwin ]]; then
+            portable_args=()
+            for pkg in {{portable_crates}}; do
+                portable_args+=(-p "$pkg")
+            done
+            scoped_portable=0
+            if (( ${#pkg_args[@]} > 0 )); then
+                scoped_portable=1
+                for (( i = 1; i < ${#pkg_args[@]}; i += 2 )); do
+                    if [[ " {{portable_crates}} " != *" ${pkg_args[$i]} "* ]]; then
+                        scoped_portable=0
+                        break
+                    fi
+                done
+            fi
+            if (( scoped_portable == 1 )); then
+                MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                    cargo nextest run --profile check --test-threads "$test_threads" "${pkg_args[@]}" \
+                    --lib --status-level fail --final-status-level slow --failure-output immediate
+                cargo check --quiet "${portable_args[@]}" --lib
+            else
+                MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
+                    cargo nextest run --profile check "${portable_args[@]}" \
+                    --test-threads "$test_threads" --lib --status-level fail --final-status-level slow \
+                    --failure-output immediate "$@"
+            fi
+        elif (( ${#pkg_args[@]} > 0 )); then
             MIMALLOC_ALLOW_THP=0 MICROSCOPE_CACHE_DIR="$PWD/target/image-cache" XDG_CONFIG_HOME="$PWD/target/test-config" \
                 cargo nextest run --profile check --test-threads "$test_threads" "${pkg_args[@]}" \
                 --lib --status-level fail --final-status-level slow --failure-output immediate
@@ -340,6 +368,13 @@ lint:
     cargo fmt --check
     cargo clippy --all-targets --all-features -- -D warnings
     env -u RUSTFLAGS cargo clippy --quiet -p microscope-primitives -p microscope-syscalls -p microscope-capture -p microscope-data -p microscope-wasm --target wasm32-unknown-unknown -- -D warnings
+    if [[ "$(uname -s)" == Linux ]]; then
+        darwin_args=()
+        for pkg in {{darwin_pure_rust_crates}}; do
+            darwin_args+=(-p "$pkg")
+        done
+        env -u RUSTFLAGS cargo check --quiet "${darwin_args[@]}" --target aarch64-apple-darwin --lib
+    fi
     cargo check --quiet --manifest-path fuzz/Cargo.toml
     cargo fmt --check --manifest-path sdk/rust-probes/Cargo.toml
     CARGO_TARGET_DIR="$PWD/target/sdk-probes" cargo clippy --quiet --manifest-path sdk/rust-probes/Cargo.toml --all-targets --features c -- -D warnings

@@ -190,6 +190,7 @@ fn memory_read(address: u64, bytes: Vec<u8>, requested: u64, width: PointerWidth
         stop_id: microscope_engine::StopId::new(3),
         target: microscope_engine::TargetDescription {
             architecture: microscope_engine::Architecture::X86_64,
+            os: microscope_engine::TargetOs::Linux,
             byte_order: ByteOrder::Little,
             pointer_width: width,
         },

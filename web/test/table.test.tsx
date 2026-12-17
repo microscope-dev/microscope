@@ -3,8 +3,8 @@ import { describe, expect, test } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { nextFrame } from "../src/charts/canvas";
-import { Heatmap } from "../src/charts/Heatmap";
 import { drawHeatmap, type HeatGrid, hitHeatmap } from "../src/charts/heatmap";
+import { Heatmap } from "../src/charts/HeatmapChart";
 import { chartColors } from "../src/charts/theme";
 import { buildLane, type Lane, type Span } from "../src/charts/timeline/data";
 import {

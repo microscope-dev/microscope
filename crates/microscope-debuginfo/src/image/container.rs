@@ -9,7 +9,7 @@ use super::backing::AlignedBytes;
 use super::format::{self, DirectoryEntry, Header, Trailer};
 use super::validate::{ImageError, Limits};
 use super::{MAX_ROWS, Placed};
-use microscope_primitives::{Architecture, ByteOrder, PointerWidth, TargetDescription};
+use microscope_primitives::{Architecture, ByteOrder, PointerWidth, TargetDescription, TargetOs};
 
 pub trait Format {
     type Kind: Copy + Ord + Debug;
@@ -108,7 +108,7 @@ fn check_header<F: Format>(bytes: &[u8], limits: Limits) -> Result<&Header, Imag
         return Err(ImageError::Truncated);
     }
 
-    if target_of(header).is_none() || header.flags != 0 || header.reserved != [0; 24] {
+    if target_of(header).is_none() || header.flags != 0 || header.reserved != [0; 23] {
         return Err(malformed("the header has fields it does not define"));
     }
 
@@ -389,7 +389,11 @@ fn header<F: Format>(
         },
         address_size: target.pointer_width.bytes(),
         flags: 0,
-        reserved: [0; 24],
+        os: match target.os {
+            TargetOs::Linux => 1,
+            TargetOs::Macos => 2,
+        },
+        reserved: [0; 23],
     })
 }
 
@@ -398,6 +402,12 @@ pub const fn target_of(header: &Header) -> Option<TargetDescription> {
     let architecture = match header.architecture {
         1 => Architecture::X86_64,
         2 => Architecture::Aarch64,
+        _ => return None,
+    };
+
+    let os = match header.os {
+        1 => TargetOs::Linux,
+        2 => TargetOs::Macos,
         _ => return None,
     };
 
@@ -415,6 +425,7 @@ pub const fn target_of(header: &Header) -> Option<TargetDescription> {
 
     Some(TargetDescription {
         architecture,
+        os,
         byte_order,
         pointer_width,
     })

@@ -1,7 +1,6 @@
 //! Tokenized `strace`-style formatting for syscall entries, returns, and trace events.
 
 pub mod dumps;
-#[cfg(any(target_arch = "wasm32", test))]
 mod linux;
 mod names;
 pub mod sets;
@@ -20,10 +19,7 @@ use crate::{
     Abi, Capture, CaptureState, Errno, EventFlags, Outcome, Pid, ProcessEnd, SyscallEvent,
     TraceEvent,
 };
-#[cfg(target_arch = "wasm32")]
 use linux as libc;
-#[cfg(not(target_arch = "wasm32"))]
-use nix::libc;
 
 use sets::Shape;
 
@@ -390,6 +386,12 @@ fn octal(out: &mut Tokens, value: u64) {
     }
 }
 
+const fn at_fdcwd(abi: Abi) -> i32 {
+    match abi {
+        Abi::X86_64 | Abi::X86_32 | Abi::X32 => linux::AT_FDCWD,
+    }
+}
+
 pub(super) fn descriptor(out: &mut Tokens, process: Pid, fd: i64, context: Context<'_>) {
     out.push(Kind::Fd, fd.to_string());
     let Some(table) = context.fds.filter(|_| fd >= 0) else {
@@ -441,11 +443,12 @@ fn argument(
         Arg::Ptr => pointer(out, word),
         Arg::Fd => descriptor(out, event.process, fd_value(word), context),
         Arg::DirFd => {
-            if int(word) == libc::AT_FDCWD {
+            let at_fdcwd = at_fdcwd(event.call.abi);
+            if int(word) == at_fdcwd {
                 out.push(Kind::Constant, "AT_FDCWD");
                 if let Some(cwd) = context
                     .fds
-                    .and_then(|table| table.describe(event.process, i64::from(libc::AT_FDCWD)))
+                    .and_then(|table| table.describe(event.process, i64::from(at_fdcwd)))
                 {
                     out.punct("<");
                     out.push(Kind::Path, cwd.text.as_ref());

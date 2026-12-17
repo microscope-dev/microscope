@@ -66,11 +66,7 @@ pub(in crate::debug_info) fn fuzz(data: &[u8]) {
     let symbols = table.symbols.clone();
     let image = crate::ModuleImage::new(
         std::path::PathBuf::from("/fuzz"),
-        microscope_core::TargetDescription {
-            architecture: microscope_core::Architecture::X86_64,
-            byte_order: microscope_core::ByteOrder::Little,
-            pointer_width: microscope_core::PointerWidth::Bits64,
-        },
+        microscope_core::TargetDescription::X86_64,
         AddressRange {
             start: ImageAddress::new(0),
             end: ImageAddress::new(u64::MAX),

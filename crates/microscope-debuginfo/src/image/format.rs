@@ -7,7 +7,7 @@ pub const MAGIC: [u8; 8] = *b"USCOPEIM";
 
 /// Outer container framing version; bump only when `Header`, `DirectoryEntry`,
 /// or `Trailer` layout changes.
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Semantic normalization revision; bump when indexer output changes for the
 /// same input binary even if table record layouts stay identical.
@@ -36,7 +36,8 @@ pub struct Header {
     pub byte_order: u8,
     pub address_size: u8,
     pub flags: u8,
-    pub reserved: [u8; 24],
+    pub os: u8,
+    pub reserved: [u8; 23],
 }
 
 #[repr(C)]

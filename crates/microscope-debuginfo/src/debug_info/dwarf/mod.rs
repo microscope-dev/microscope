@@ -956,7 +956,6 @@ fn die_code_ranges<'data>(
 
 mod budget;
 use budget::LoadLimits;
-#[cfg(target_arch = "x86_64")]
 mod lazy_unwind;
 mod split;
 pub(in crate::debug_info) use split::DwarfSet;
@@ -980,13 +979,11 @@ pub(super) fn fuzz_load(data: &[u8]) {
 
 struct DwarfUnwindInfo {
     tables: Arc<crate::image::Image>,
-    #[cfg(target_arch = "x86_64")]
     path: Arc<PathBuf>,
 
     go: std::sync::OnceLock<Option<super::gopclntab::GoUnwind>>,
 
     rows: std::sync::Mutex<HashMap<(bool, u64), Arc<FrameRow>>>,
-    #[cfg(target_arch = "x86_64")]
     lazy_proved: std::sync::OnceLock<Option<lazy_unwind::LazyProved>>,
 }
 

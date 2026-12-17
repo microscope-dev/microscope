@@ -13,7 +13,7 @@ anyhow = "1.0"
 aws-lc-rs = "1.19"
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
-getrandom = "0.3"
+getrandom = { version = "0.3", features = ["std"] }
 microscope-sanitize = { path = "../microscope-sanitize" }
 rustls = { version = "0.23.48", default-features = false, features = ["aws-lc-rs", "prefer-post-quantum", "std"] }
 serde = { version = "1.0", features = ["derive", "rc"] }

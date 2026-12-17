@@ -67,7 +67,7 @@ pub use model::{
     SourceLanguage, SourceLine, SourceLocation, StackFrame, StackFrameId, StackSegment,
     StateMember, StatementFlags, StatementRow, SymbolBinding, SymbolExtent, SymbolExtentProvenance,
     SymbolId, SymbolInfo, SymbolKind, SymbolLocation, SymbolTableSources, TargetDescription,
-    TaskCursor, TaskId, TaskLocation, TaskPage, TaskSnapshot, TaskState, TextCompletion,
+    TargetOs, TaskCursor, TaskId, TaskLocation, TaskPage, TaskSnapshot, TaskState, TextCompletion,
     TextSummary, ThreadActivity, ThreadId, ThreadLabel, TrapAddress, TypeArgument, TypeId,
     TypeIdentity, TypeInfo, TypeKind, TypeModifier, TypeNode, TypeReference, Unfollowed,
     UnsupportedVariableFeature, UnwindTermination, ValueAccessUnavailableReason, ValueBitRange,

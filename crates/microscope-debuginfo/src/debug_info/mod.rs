@@ -4,36 +4,23 @@
 //! and JIT descriptors into a uniform `DebugInfo` bundle of indexed metadata,
 //! stack unwinding, and variable inspection.
 
-#[cfg(not(target_os = "linux"))]
-compile_error!("microscope currently supports debug information only on Linux");
-
-#[cfg(target_os = "linux")]
 mod compressed;
 pub mod coroutines;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod dispatch;
-#[cfg(target_os = "linux")]
 mod dwarf;
-#[cfg(target_os = "linux")]
 pub mod elf;
-#[cfg(target_os = "linux")]
 pub mod elf_file;
 pub mod gdb_jit;
-#[cfg(target_os = "linux")]
 pub mod gopclntab;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod jitdump;
 #[allow(dead_code, reason = "until frames and breakpoints read source maps")]
 pub mod js_source_map;
 
 pub mod lsda;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod perf_map;
 mod roles;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 pub mod runtime_code;
-#[cfg(target_os = "linux")]
 mod separate;
 pub mod x86_64;
 
@@ -328,7 +315,6 @@ pub trait UnwindInfo: Send + Sync {
     }
 }
 
-#[cfg(target_os = "linux")]
 pub use separate::DebugFileSearch;
 
 pub fn load_bytes(path: &Path, data: &[u8]) -> Result<DebugInfo> {
@@ -423,7 +409,6 @@ pub fn load_module_bytes(
     dwarf::load_bytes(path, data, id, search)
 }
 
-#[cfg(target_os = "linux")]
 pub use dwarf::SymbolizedModule;
 
 pub fn symbolize_module_bytes(

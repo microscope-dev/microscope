@@ -98,7 +98,6 @@ pub(super) fn load_unwind_info(
     Ok(unwind)
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) fn proved_frames(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
@@ -179,7 +178,6 @@ pub(super) fn proved_frames(
     frames
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) fn clone_returns(
     object: &object::File<'_>,
     unwind: &crate::image::unwind::Unwind,
@@ -207,7 +205,6 @@ pub(super) fn clone_returns(
         .collect()
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) fn runtime_proved_frames(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
@@ -253,13 +250,10 @@ pub(super) fn runtime_proved_frames(
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) type ProvedFrames = Vec<(AddressRange<ImageAddress>, u32)>;
 
-#[cfg(target_arch = "x86_64")]
 pub(super) const SCANNED_CODE: u64 = 64 * 1024;
 
-#[cfg(target_arch = "x86_64")]
 pub(super) fn scanned(object: &object::File<'_>, unwind: &crate::image::unwind::Unwind) -> bool {
     let code = object
         .sections()
@@ -279,7 +273,6 @@ pub(super) fn scanned(object: &object::File<'_>, unwind: &crate::image::unwind::
     described.saturating_mul(2) < code
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) fn function_entries(
     (object, debug_object): (&object::File<'_>, Option<&object::File<'_>>),
     sections: &[(u64, &[u8])],
@@ -339,7 +332,6 @@ pub(super) fn function_entries(
     entries
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) fn undescribed_frames(
     (object, debug_object): (&object::File<'_>, Option<&object::File<'_>>),
     unwind: &crate::image::unwind::Unwind,
@@ -680,7 +672,6 @@ impl DwarfUnwindInfo {
         Ok(row)
     }
 
-    #[cfg(target_arch = "x86_64")]
     pub(super) fn lazy_proved_frame(
         &self,
         view: crate::image::unwind::UnwindView<'_>,

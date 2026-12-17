@@ -26,6 +26,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 thiserror = "2.0"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 nix = { version = "0.31", features = ["process", "resource", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 perf-event = "0.4"

@@ -31,8 +31,8 @@ pub use catalog::{
     Severity, SignalKind, SpanKind, SpanStatus, TableName, TableSpec,
 };
 pub use model::{
-    Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, Tid, Truncation,
-    role_number, role_of,
+    Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, TargetOs, Tid,
+    Truncation, role_number, role_of,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use strings::{PathId, Paths, PathsBuilder};

@@ -94,11 +94,7 @@ pub fn load_with_options(
     let functions = within(range, jitted);
     let (files, lines) = build_lines(&functions, debug_lines);
     let tables = crate::model::seal(
-        microscope_core::TargetDescription {
-            architecture: microscope_core::Architecture::X86_64,
-            byte_order: microscope_core::ByteOrder::Little,
-            pointer_width: microscope_core::PointerWidth::Bits64,
-        },
+        microscope_core::TargetDescription::X86_64,
         range,
         crate::model::ModuleMetadata {
             symbols: symbols(&functions),

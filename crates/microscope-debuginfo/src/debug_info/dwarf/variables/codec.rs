@@ -600,7 +600,7 @@ pub(super) fn unsigned_value(
 
 fn is_x87_extended(type_info: &BaseType, target: TargetDescription) -> bool {
     type_info.byte_size == 16
-        && type_info.float_layout() == Some(FloatLayout::X87Extended)
+        && type_info.float_layout(target) == Some(FloatLayout::X87Extended)
         && target.architecture == Architecture::X86_64
         && target.byte_order == ByteOrder::Little
 }
@@ -618,7 +618,7 @@ fn decode_float(
     bytes: &[u8],
     target: TargetDescription,
 ) -> std::result::Result<FloatValue, ScalarDecodeError> {
-    let layout = type_info.float_layout();
+    let layout = type_info.float_layout(target);
     let word = || unsigned_value(bytes, target.byte_order).map_err(ScalarDecodeError::Malformed);
     let narrow = |error: &str| ScalarDecodeError::Malformed(error.into());
 

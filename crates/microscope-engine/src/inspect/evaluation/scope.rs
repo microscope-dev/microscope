@@ -344,6 +344,10 @@ impl<P: InspectionOps> TypeSource for Frame<'_, P> {
         self.view.main.image.target().byte_order
     }
 
+    fn target(&self) -> crate::TargetDescription {
+        self.view.main.image.target()
+    }
+
     fn c_base_type(&self, ty: crate::CBaseType) -> Option<crate::BaseType> {
         crate::model::c_base_type(self.view.main.image.target(), ty)
     }

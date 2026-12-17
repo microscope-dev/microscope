@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 
 import { App } from "../src/App";
-import { TimeSeries } from "../src/charts/TimeSeries";
+import { TimeSeries } from "../src/charts/TimeSeriesChart";
 import { createDock, definePanes, DockView } from "../src/dock/Dock";
 import { group, split } from "../src/dock/layout";
 import { dashboardAt } from "../src/links";

@@ -1,5 +1,5 @@
 {
-  description = "microscope Linux debugger development environment";
+  description = "microscope debugger development environment";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -27,40 +27,45 @@
       # The supported Zig release. Fixtures, the std visualizers, and the DW_AT_producer
       # check in build-test-programs.sh all target exactly this version.
       zigVersion = "0.17.1";
-      zig =
-        let package = (import nixpkgs-zig { inherit system; }).zig_0_17;
+      mkZig = targetSystem:
+        let package = (import nixpkgs-zig { system = targetSystem; }).zig_0_17;
         in assert package.version == zigVersion; package;
-      rustWith = targets: pkgs.rust-bin.nightly."2026-07-11".minimal.override {
+      zig = mkZig system;
+      mkRust = targetPkgs: targets: targetPkgs.rust-bin.nightly."2026-07-11".minimal.override {
         extensions = [ "clippy" "miri" "rust-src" "rustfmt" ];
         inherit targets;
       };
-      # wasm32 builds the browser's capture engine (crates/microscope-wasm).
-      rust = rustWith [ "x86_64-unknown-linux-musl" "wasm32-unknown-unknown" ];
-      cargo-nextest = pkgs.cargo-nextest.overrideAttrs (final: _: {
+      rustWith = mkRust pkgs;
+      # wasm32 builds the browser's capture engine (crates/microscope-wasm);
+      # aarch64-apple-darwin allows Linux CI to cross-check portable crates.
+      rust = rustWith [ "x86_64-unknown-linux-musl" "wasm32-unknown-unknown" "aarch64-apple-darwin" ];
+      mkCargoNextest = targetPkgs: targetPkgs.cargo-nextest.overrideAttrs (final: _: {
         version = "0.9.150";
-        src = pkgs.fetchFromGitHub {
+        src = targetPkgs.fetchFromGitHub {
           owner = "nextest-rs";
           repo = "nextest";
           tag = "cargo-nextest-${final.version}";
           hash = "sha256-8smZD0W9pcVEDnOHt5AOMpWkP5TawOGxsDksoKcb4Ys=";
         };
-        cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+        cargoDeps = targetPkgs.rustPlatform.fetchCargoVendor {
           inherit (final) src;
           hash = "sha256-rY+6iJXf7j2Uz1Q7MtbntkBxYCDr+WaP9DUxm6P3hZ4=";
         };
       });
-      goStable = pkgs.go.overrideAttrs (_final: previous: {
+      cargo-nextest = mkCargoNextest pkgs;
+      mkGoStable = targetPkgs: targetPkgs.go.overrideAttrs (_final: previous: {
         version = "1.27.1";
-        src = pkgs.fetchurl {
+        src = targetPkgs.fetchurl {
           url = "https://go.dev/dl/go1.27.1.src.tar.gz";
           hash = "sha256-TkCKuuEm2Ra2FkYnGT8sVPDjyhMS1pO4bbRfhiqyOLE=";
         };
 
 
         patches = builtins.filter
-          (patch: !(pkgs.lib.hasInfix "go_no_vendor_checks" (toString patch)))
+          (patch: !(targetPkgs.lib.hasInfix "go_no_vendor_checks" (toString patch)))
           previous.patches;
       });
+      goStable = mkGoStable pkgs;
 
 
 
@@ -1107,6 +1112,7 @@
         just
         gcc
         mold
+        llvmPackages.bintools
         systemd
         git
         jq
@@ -1260,6 +1266,7 @@
           mold
           clang
           clangLibcxx
+          llvmPackages.bintools
           muslGcc
           muslClang
 
@@ -1293,6 +1300,63 @@
           xvfb
         ];
       };
+      darwinSystem = "aarch64-darwin";
+      darwinPkgs = import nixpkgs {
+        system = darwinSystem;
+        overlays = [ rust-overlay.overlays.default ];
+      };
+      darwinRust = mkRust darwinPkgs [ "wasm32-unknown-unknown" ];
+      darwinCargoNextest = mkCargoNextest darwinPkgs;
+      darwinGoStable = mkGoStable darwinPkgs;
+      darwinZig = mkZig darwinSystem;
+      darwinDuckdb = assert darwinPkgs.duckdb.version == duckdbVersion; darwinPkgs.duckdb;
+
+      darwinCoreEnv = {
+        MACOSX_DEPLOYMENT_TARGET = "14.0";
+        NIX_HARDENING_ENABLE = "";
+        SSL_CERT_FILE = "${darwinPkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        NIX_SSL_CERT_FILE = "${darwinPkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+        DUCKDB_LIB_DIR = "${darwinDuckdb.lib}/lib";
+        DUCKDB_INCLUDE_DIR = "${darwinDuckdb.dev}/include";
+        MICROSCOPE_ADVISORY_DB = "${advisory-db}";
+        MICROSCOPE_ADVISORY_DB_DATE = toString advisory-db.lastModified;
+      };
+
+      darwinCorePackages = with darwinPkgs; [
+        bashInteractive
+        coreutils
+        llvmPackages.bintools
+        rcodesign
+        darwinRust
+        darwinCargoNextest
+        cargo-deny
+        cargo-vet
+        just
+        clang
+        git
+        jq
+        pkg-config
+        nodejs_24
+        pnpm_12
+        python3
+        darwinDuckdb
+      ];
+
+      darwinCore = darwinPkgs.mkShell (darwinCoreEnv // {
+        packages = darwinCorePackages;
+      });
+
+      darwinWeb = darwinPkgs.mkShell (darwinCoreEnv // {
+        packages = darwinCorePackages;
+      });
+
+      darwinDefault = darwinPkgs.mkShell (darwinCoreEnv // {
+        MICROSCOPE_ZIG_VERSION = zigVersion;
+        packages = darwinCorePackages ++ [
+          darwinGoStable
+          darwinZig
+        ];
+      });
     in {
       packages.${system} = {
         bench-corpus = benchCorpus;
@@ -1319,6 +1383,13 @@
             kdePackages.kcachegrind
           ]);
         });
+      };
+
+      devShells.${darwinSystem} = {
+        default = darwinDefault;
+        core = darwinCore;
+        web = darwinWeb;
+        full = darwinDefault;
       };
 
 

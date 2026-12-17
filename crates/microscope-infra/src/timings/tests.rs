@@ -164,3 +164,18 @@ fn a_report_says_whether_it_counted_instructions() {
         }
     }
 }
+
+#[test]
+fn peak_rss_bytes_converts_platform_units() {
+    assert_eq!(max_rss_to_bytes(4096, false), Some(4096 * 1024));
+    assert_eq!(max_rss_to_bytes(4096, true), Some(4096));
+    assert_eq!(max_rss_to_bytes(-1, false), None);
+    assert_eq!(max_rss_to_bytes(-1, true), None);
+
+    let rss = peak_rss_bytes().expect("getrusage reports peak RSS");
+    // Sanity bounds: at least 64 KiB and under 1 TiB (macOS previously multiplied bytes by 1024).
+    assert!(
+        (64 * 1024..1024 * 1024 * 1024 * 1024).contains(&rss),
+        "unexpected peak_rss_bytes: {rss}"
+    );
+}

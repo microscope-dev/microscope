@@ -80,6 +80,12 @@ pub enum Architecture {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    Linux,
+    Macos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ByteOrder {
     Little,
 
@@ -105,6 +111,7 @@ impl PointerWidth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TargetDescription {
     pub architecture: Architecture,
+    pub os: TargetOs,
     pub byte_order: ByteOrder,
     pub pointer_width: PointerWidth,
 }
@@ -112,6 +119,21 @@ pub struct TargetDescription {
 impl TargetDescription {
     pub const X86_64: Self = Self {
         architecture: Architecture::X86_64,
+        os: TargetOs::Linux,
+        byte_order: ByteOrder::Little,
+        pointer_width: PointerWidth::Bits64,
+    };
+
+    pub const AARCH64_LINUX: Self = Self {
+        architecture: Architecture::Aarch64,
+        os: TargetOs::Linux,
+        byte_order: ByteOrder::Little,
+        pointer_width: PointerWidth::Bits64,
+    };
+
+    pub const AARCH64_MACOS: Self = Self {
+        architecture: Architecture::Aarch64,
+        os: TargetOs::Macos,
         byte_order: ByteOrder::Little,
         pointer_width: PointerWidth::Bits64,
     };

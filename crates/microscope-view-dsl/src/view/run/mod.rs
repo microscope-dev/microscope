@@ -190,6 +190,10 @@ impl<M: Machine> TypeSource for ViewMachine<'_, M> {
         self.base.byte_order()
     }
 
+    fn target(&self) -> microscope_core::TargetDescription {
+        self.base.target()
+    }
+
     fn c_base_type(&self, ty: microscope_core::CBaseType) -> Option<microscope_core::BaseType> {
         self.base.c_base_type(ty)
     }

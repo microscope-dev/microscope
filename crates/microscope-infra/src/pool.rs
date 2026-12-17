@@ -27,16 +27,27 @@ static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 
 static SMALL: OnceLock<rayon::ThreadPool> = OnceLock::new();
 
+#[cfg(target_os = "linux")]
 static CLOCKS: Mutex<Vec<nix::time::ClockId>> = Mutex::new(Vec::new());
 
 static MEASURED: Mutex<Measured> = Mutex::new(Measured {
     running: 0,
+    #[cfg(target_os = "linux")]
     cpu: None,
+    #[cfg(not(target_os = "linux"))]
+    accumulated: Duration::ZERO,
+    #[cfg(not(target_os = "linux"))]
+    active_start: None,
 });
 
 struct Measured {
     running: usize,
+    #[cfg(target_os = "linux")]
     cpu: Option<Duration>,
+    #[cfg(not(target_os = "linux"))]
+    accumulated: Duration,
+    #[cfg(not(target_os = "linux"))]
+    active_start: Option<Duration>,
 }
 
 fn measured() -> std::sync::MutexGuard<'static, Measured> {
@@ -45,13 +56,26 @@ fn measured() -> std::sync::MutexGuard<'static, Measured> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(not(target_os = "linux"))]
+fn process_cpu() -> Duration {
+    nix::time::clock_gettime(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
+        .map_or(Duration::ZERO, Duration::from)
+}
+
 struct Running;
 
 impl Running {
     fn start() -> Self {
         let mut measured = measured();
+        #[cfg(not(target_os = "linux"))]
+        if measured.running == 0 {
+            measured.active_start = Some(process_cpu());
+        }
         measured.running += 1;
-        measured.cpu = None;
+        #[cfg(target_os = "linux")]
+        {
+            measured.cpu = None;
+        }
         Self
     }
 }
@@ -61,10 +85,22 @@ impl Drop for Running {
         let mut measured = measured();
         debug_assert!(measured.running > 0, "a pool job ends only after it starts");
         measured.running -= 1;
-        measured.cpu = None;
+        #[cfg(target_os = "linux")]
+        {
+            measured.cpu = None;
+        }
+        #[cfg(not(target_os = "linux"))]
+        if measured.running == 0
+            && let Some(started) = measured.active_start.take()
+        {
+            measured.accumulated = measured
+                .accumulated
+                .saturating_add(process_cpu().saturating_sub(started));
+        }
     }
 }
 
+#[cfg(target_os = "linux")]
 fn register_worker() {
     let tid = nix::unistd::gettid().as_raw();
     // Linux `MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED)`: `(~tid << 3) | 6`.
@@ -76,6 +112,11 @@ fn register_worker() {
     measured().cpu = None;
 }
 
+#[cfg(not(target_os = "linux"))]
+const fn register_worker() {}
+
+#[cfg(target_os = "linux")]
+#[must_use]
 pub fn cpu() -> Duration {
     let mut measured = measured();
     if measured.running == 0
@@ -93,6 +134,16 @@ pub fn cpu() -> Duration {
         .sum();
     measured.cpu = (measured.running == 0).then_some(cpu);
     cpu
+}
+
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn cpu() -> Duration {
+    let measured = measured();
+    let active = measured.active_start.map_or(Duration::ZERO, |started| {
+        process_cpu().saturating_sub(started)
+    });
+    measured.accumulated.saturating_add(active)
 }
 
 pub fn resolve(

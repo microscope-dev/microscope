@@ -266,11 +266,7 @@ fn virtual_step_image() -> Arc<ModuleImage> {
 
     Arc::new(ModuleImage::new(
         PathBuf::from("/test/inline"),
-        crate::TargetDescription {
-            architecture: crate::Architecture::X86_64,
-            byte_order: crate::ByteOrder::Little,
-            pointer_width: crate::PointerWidth::Bits64,
-        },
+        crate::TargetDescription::X86_64,
         AddressRange {
             start: ImageAddress::new(0),
             end: ImageAddress::new(0x100),

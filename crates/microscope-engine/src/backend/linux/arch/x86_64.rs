@@ -876,14 +876,10 @@ fn register_snapshot(
 #[cfg(test)]
 mod xstate_tests {
     use super::*;
-    use crate::{Architecture, ByteOrder, PointerWidth, TargetDescription, ThreadId};
+    use crate::{TargetDescription, ThreadId};
 
     fn dummy_target() -> TargetDescription {
-        TargetDescription {
-            architecture: Architecture::X86_64,
-            pointer_width: PointerWidth::Bits64,
-            byte_order: ByteOrder::Little,
-        }
+        TargetDescription::X86_64
     }
 
     #[test]

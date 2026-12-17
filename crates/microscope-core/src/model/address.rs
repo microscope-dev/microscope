@@ -67,7 +67,7 @@ address_type!(
 );
 
 pub use microscope_primitives::model::{
-    Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, Tid,
+    Architecture, ByteOrder, CodeRole, Pid, PointerWidth, TargetDescription, TargetOs, Tid,
 };
 
 /// Offset added to an [`ImageAddress`] to obtain its [`VirtualAddress`].

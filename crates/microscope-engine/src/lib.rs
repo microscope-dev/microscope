@@ -189,7 +189,7 @@ pub use model::{
     SourceLanguage, SourceLine, SourceLocation, StackFrame, StackFrameId, StackSegment,
     StateMember, StatementFlags, StatementRow, SymbolBinding, SymbolExtent, SymbolExtentProvenance,
     SymbolId, SymbolInfo, SymbolKind, SymbolLocation, SymbolTableSources, TargetDescription,
-    TaskCursor, TaskId, TaskLocation, TaskPage, TaskSnapshot, TaskState, TextCompletion,
+    TargetOs, TaskCursor, TaskId, TaskLocation, TaskPage, TaskSnapshot, TaskState, TextCompletion,
     TextSummary, ThreadActivity, ThreadId, ThreadLabel, ThreadLocal, TlsUnavailableReason,
     TrapAddress, TypeArgument, TypeId, TypeIdentity, TypeInfo, TypeKind, TypeModifier, TypeNode,
     TypeReference, Unfollowed, UnsupportedVariableFeature, UnwindTermination,
@@ -618,11 +618,7 @@ mod shutdown_tests {
         Debugger::start(Arc::new(PathBuf::from("/test")), |channels| {
             let image = crate::ModuleImage::new(
                 PathBuf::from("/test"),
-                crate::TargetDescription {
-                    architecture: crate::Architecture::X86_64,
-                    byte_order: crate::ByteOrder::Little,
-                    pointer_width: crate::PointerWidth::Bits64,
-                },
+                crate::TargetDescription::X86_64,
                 crate::AddressRange {
                     start: crate::ImageAddress::new(0),
                     end: crate::ImageAddress::new(0x100),

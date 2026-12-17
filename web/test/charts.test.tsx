@@ -4,8 +4,8 @@ import { page, userEvent } from "vitest/browser";
 
 import { hairline, nextFrame } from "../src/charts/canvas";
 import { chartColors } from "../src/charts/theme";
-import { TimeSeries } from "../src/charts/TimeSeries";
 import { drawTimeSeries, MARGIN, type Series, type View } from "../src/charts/timeseries";
+import { TimeSeries } from "../src/charts/TimeSeriesChart";
 import { setTheme } from "../src/prefs";
 import { expectBudget, measure, PERF } from "./perf";
 import { expectAccessible, render, settleTransitions } from "./render";

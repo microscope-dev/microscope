@@ -352,11 +352,7 @@ fn image(stack: &Stack) -> ModuleImage {
 
     ModuleImage::new(
         PathBuf::from("/model"),
-        microscope_core::TargetDescription {
-            architecture: microscope_core::Architecture::X86_64,
-            byte_order: microscope_core::ByteOrder::Little,
-            pointer_width: microscope_core::PointerWidth::Bits64,
-        },
+        microscope_core::TargetDescription::X86_64,
         AddressRange {
             start: ImageAddress::new(CODE),
             end: ImageAddress::new(Stack::base(stack.functions.len())),

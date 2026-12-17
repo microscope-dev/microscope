@@ -125,11 +125,14 @@ pub fn all() -> impl Iterator<Item = SyscallId> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::fmt::Write as _;
+    #[cfg(target_os = "linux")]
     use std::path::Path;
 
     use super::*;
 
+    #[cfg(target_os = "linux")]
     const GENERATED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/table.gen.rs");
 
     #[test]
@@ -180,6 +183,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     fn uapi() -> std::path::PathBuf {
         let include = std::env::var("MICROSCOPE_BPF_INCLUDE")
             .expect("MICROSCOPE_BPF_INCLUDE names the kernel headers; run in the dev shell");
@@ -191,6 +195,7 @@ mod tests {
             .to_owned()
     }
 
+    #[cfg(target_os = "linux")]
     fn parse(header: &str) -> Vec<(u32, String)> {
         let mut calls: Vec<(u32, String)> = header
             .lines()
@@ -209,6 +214,7 @@ mod tests {
         calls
     }
 
+    #[cfg(target_os = "linux")]
     fn generate() -> String {
         let headers = uapi().join("asm");
         let mut text = String::from(
@@ -235,6 +241,7 @@ mod tests {
         text
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn tables_match_the_kernel_headers() {
         let expected = generate();

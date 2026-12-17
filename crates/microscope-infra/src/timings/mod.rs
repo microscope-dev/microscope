@@ -82,10 +82,12 @@ thread_local! {
     static THREAD: RefCell<Option<ThreadState>> = const { RefCell::new(None) };
 }
 
+#[cfg(target_os = "linux")]
 struct Instructions {
     counter: Option<perf_event::Counter>,
 }
 
+#[cfg(target_os = "linux")]
 impl Instructions {
     fn open() -> Self {
         let counter = perf_event::Builder::new()
@@ -114,6 +116,25 @@ impl Instructions {
                 None
             }
         }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct Instructions;
+
+#[cfg(not(target_os = "linux"))]
+impl Instructions {
+    fn open() -> Self {
+        note_instructions_unavailable("hardware instruction counters are only supported on Linux");
+        Self
+    }
+
+    #[expect(
+        clippy::unused_self,
+        reason = "matches the Linux perf_event counter interface"
+    )]
+    const fn read(&mut self) -> Option<u64> {
+        None
     }
 }
 
@@ -565,12 +586,19 @@ fn process_cpu_ns() -> u64 {
     clock_ns(nix::time::ClockId::CLOCK_PROCESS_CPUTIME_ID)
 }
 
+fn max_rss_to_bytes(raw: i64, macos_bytes: bool) -> Option<u64> {
+    let value = u64::try_from(raw).ok()?;
+    Some(if macos_bytes {
+        value
+    } else {
+        value.saturating_mul(1024)
+    })
+}
+
 fn peak_rss_bytes() -> Option<u64> {
     let usage = nix::sys::resource::getrusage(nix::sys::resource::UsageWho::RUSAGE_SELF).ok()?;
-
-    u64::try_from(usage.max_rss())
-        .ok()
-        .map(|kib| kib.saturating_mul(1024))
+    // `ru_maxrss` is bytes on macOS and kibibytes on Linux.
+    max_rss_to_bytes(usage.max_rss(), cfg!(target_os = "macos"))
 }
 
 #[cfg(test)]

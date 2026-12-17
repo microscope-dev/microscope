@@ -2,6 +2,7 @@
   "version": 1,
   "jobs": {
     "build": {
+      "labels": ["x86_64-linux"],
       "run": "NEXTEST_PROFILE=ci just lint && NEXTEST_PROFILE=ci just web-test && NEXTEST_PROFILE=ci just miri && NEXTEST_PROFILE=ci just docs && ./scripts/hermetic.sh cargo nextest archive --archive-file target/nextest-archive.tar.zst",
       "on": ["push", "pull_request", "nightly"],
       "kernel": "lts-6.12",
@@ -9,6 +10,7 @@
       "artifacts": ["target/nextest-archive.tar.zst"]
     },
     "verify-lts": {
+      "labels": ["x86_64-linux"],
       "run": "NEXTEST_PROFILE=ci just build-test-programs && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
       "on": ["push", "pull_request"],
       "needs": ["build"],
@@ -16,6 +18,7 @@
       "timeout_minutes": 60
     },
     "verify-latest": {
+      "labels": ["x86_64-linux"],
       "run": "NEXTEST_PROFILE=ci just build-test-programs && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
       "on": ["push", "pull_request"],
       "needs": ["build"],
@@ -24,6 +27,7 @@
       "timeout_minutes": 60
     },
     "nightly-kernels": {
+      "labels": ["x86_64-linux"],
       "run": "NEXTEST_PROFILE=ci just build-test-programs && NEXTEST_PROFILE=ci ./scripts/run-archive.sh --require-bpf \"${CI_ARTIFACTS:-/ci/artifacts}/build/target/nextest-archive.tar.zst\"",
       "on": ["nightly"],
       "needs": ["build"],
@@ -34,23 +38,32 @@
       "timeout_minutes": 90
     },
     "compiler-matrix": {
+      "labels": ["x86_64-linux"],
       "run": "just tool compiler-matrix --profile release",
       "on": ["nightly"],
       "kernel": "lts-6.12",
       "timeout_minutes": 45
     },
     "fuzz": {
+      "labels": ["x86_64-linux"],
       "run": "just fuzz-nightly 30",
       "on": ["nightly"],
       "kernel": "lts-6.12",
       "timeout_minutes": 90
     },
     "stress": {
+      "labels": ["x86_64-linux"],
       "run": "NEXTEST_PROFILE=ci just stress",
       "on": ["nightly"],
       "kernel": "lts-6.12",
       "exclusive": true,
       "timeout_minutes": 360
+    },
+    "macos-check": {
+      "labels": ["aarch64-darwin"],
+      "run": "NEXTEST_PROFILE=ci just check",
+      "on": ["push", "pull_request", "nightly"],
+      "timeout_minutes": 45
     }
   }
 }

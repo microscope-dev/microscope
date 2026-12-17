@@ -257,6 +257,32 @@ fn futex_shows_the_bits_it_does_not_name() {
     );
 }
 
+#[test]
+fn linux_at_fdcwd_formats_independently_of_host_os() {
+    let linux_cwd = event(
+        "openat",
+        &[(-100_i64).cast_unsigned(), 0x7ff0, 0],
+        3,
+        &[(1, b"/etc/hosts\0")],
+    );
+    assert_eq!(
+        line(&linux_cwd),
+        r#"openat(AT_FDCWD, "/etc/hosts", O_RDONLY) = 3"#
+    );
+
+    // Darwin's AT_FDCWD is -2; Linux ABI decoding must not treat -2 as AT_FDCWD.
+    let darwin_cwd = event(
+        "openat",
+        &[(-2_i64).cast_unsigned(), 0x7ff0, 0],
+        -9,
+        &[(1, b"/etc/hosts\0")],
+    );
+    assert_eq!(
+        line(&darwin_cwd),
+        r#"openat(-2, "/etc/hosts", O_RDONLY) = -1 EBADF (Bad file descriptor)"#
+    );
+}
+
 mod properties {
     use proptest::prelude::*;
 

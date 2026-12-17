@@ -587,7 +587,7 @@ fn the_schema_is_the_records_layout() {
 
     assert_eq!(
         schema::layout_fingerprint(),
-        0xe8d7_0cf1_7120_5cd4,
+        0x90a5_5087_c745_8c5a,
         "the layout changed:\n{}",
         schema::schema_text()
     );
@@ -828,7 +828,7 @@ fn the_header_is_checked() {
         ImageError::NotAnImage
     );
     assert!(matches!(
-        header(|header| header.format = 2.into()),
+        header(|header| header.format = (format::FORMAT_VERSION + 1).into()),
         ImageError::Format { .. }
     ));
     assert!(matches!(
@@ -845,6 +845,14 @@ fn the_header_is_checked() {
     );
     assert!(matches!(
         header(|header| header.architecture = 9),
+        ImageError::Malformed(_)
+    ));
+    assert!(matches!(
+        header(|header| header.os = 0),
+        ImageError::Malformed(_)
+    ));
+    assert!(matches!(
+        header(|header| header.os = 9),
         ImageError::Malformed(_)
     ));
     assert!(matches!(
@@ -2503,5 +2511,18 @@ fn a_type_table_finds_the_coroutines_the_graph_holds() {
             expected.get(&id).cloned(),
             "{id:?}"
         );
+    }
+}
+
+#[test]
+fn header_round_trips_target_os() {
+    for target in [
+        microscope_core::TargetDescription::X86_64,
+        microscope_core::TargetDescription::AARCH64_LINUX,
+        microscope_core::TargetDescription::AARCH64_MACOS,
+    ] {
+        let image = Builder::new(target).seal(Limits::default()).unwrap();
+        let reopened = reopen(image.as_bytes()).unwrap();
+        assert_eq!(reopened.target(), target);
     }
 }

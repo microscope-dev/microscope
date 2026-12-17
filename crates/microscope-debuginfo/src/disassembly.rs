@@ -1,6 +1,5 @@
 mod aarch64;
 pub mod static_elf;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod x86_64;
 
 use std::collections::BTreeMap;
@@ -419,11 +418,8 @@ pub fn decoder_for(
     syntax: AssemblySyntax,
 ) -> Result<Box<dyn InstructionDecoder>> {
     match target.architecture {
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         Architecture::X86_64 => Ok(Box::new(x86_64::Decoder::new(syntax))),
         Architecture::Aarch64 => Ok(Box::new(aarch64::Decoder::new())),
-        #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-        architecture => Err(Error::DisassemblyUnsupported(architecture)),
     }
 }
 

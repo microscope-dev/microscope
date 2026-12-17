@@ -1,12 +1,12 @@
 # microscope — Agent Instructions
 
-Linux `x86-64` observability tool combining interactive debugging, core-dump analysis, sampling profiling, and eBPF/ptrace syscall tracing in one binary (`microscope`), plus a SolidJS web UI (`web/`) and DAP server (`microscope dap`).
+Linux `x86-64` and macOS `arm64` observability tool combining interactive debugging, core-dump analysis, sampling profiling, and eBPF/ptrace syscall tracing in one binary (`microscope`), plus a SolidJS web UI (`web/`) and DAP server (`microscope dap`).
 
 Also follow org-wide practices in `../meta/AGENTS.md` (kaizen, high quality bar, no LLM-slop prose, ask before adding dependencies or `unsafe`).
 
 ## Commands
 
-All `just` recipes run inside the pinned Nix dev shell via `scripts/hermetic.sh`. Run standalone commands via `./scripts/dev.sh --command ...`—never use host compilers or toolchains.
+All `just` recipes run inside the pinned Nix dev shell via `scripts/hermetic.sh`. Run standalone commands via `./scripts/dev.sh --command ...`—never use host compilers or toolchains. On macOS, the only permitted host tools are the Apple OS/CLT utilities invoked by absolute path: `/usr/bin/lldb`, `/usr/bin/codesign`, `/usr/bin/security`, `/usr/sbin/spctl`, `/usr/bin/pkgbuild`, `/usr/bin/productbuild`, `/usr/bin/xcrun` (`notarytool`/`stapler`), and read-only oracles `/usr/bin/sample`, `/usr/bin/vmmap`, and `/usr/bin/leaks` (log a warning rather than hard-failing when absent). For ad-hoc macOS code signing, use `./scripts/sign.sh` (wraps Nix `rcodesign` and cross-checks with `/usr/bin/codesign` when present).
 
 | Command | Purpose |
 | --- | --- |

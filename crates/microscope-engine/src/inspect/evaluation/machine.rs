@@ -125,6 +125,10 @@ impl<P: InspectionOps> TypeSource for StopMachine<'_, '_, P> {
         self.frame.byte_order()
     }
 
+    fn target(&self) -> crate::TargetDescription {
+        self.frame.target()
+    }
+
     fn c_base_type(&self, ty: crate::CBaseType) -> Option<crate::BaseType> {
         self.frame.c_base_type(ty)
     }

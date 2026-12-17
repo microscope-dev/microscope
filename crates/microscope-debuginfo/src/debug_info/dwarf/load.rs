@@ -548,7 +548,6 @@ pub(super) fn load_image(
         &coroutines,
     );
 
-    #[cfg(target_arch = "x86_64")]
     let resume_points = if target.architecture == Architecture::X86_64 {
         decode_resume_points(
             &object,
@@ -560,20 +559,14 @@ pub(super) fn load_image(
     } else {
         Vec::new()
     };
-
-    #[cfg(not(target_arch = "x86_64"))]
-    let resume_points = Vec::new();
     drop(statements);
 
-    #[cfg(target_arch = "x86_64")]
     let held = variables::coroutine::held_ranges(
         &ObjectCode(&object),
         &variables.variables,
         &function_metadata.code_instances,
         &resume_points,
     );
-    #[cfg(not(target_arch = "x86_64"))]
-    let held = Vec::new();
     drop(phase);
     symbols.sources.runtime_function_table = runtime_function_table;
     if let Some(table) = &go_table {
@@ -679,11 +672,9 @@ pub(super) fn bind(
     Ok(DebugInfo {
         unwind: Arc::new(DwarfUnwindInfo {
             tables: Arc::clone(image.tables()),
-            #[cfg(target_arch = "x86_64")]
             path: Arc::clone(&binding.path),
             go: std::sync::OnceLock::new(),
             rows: std::sync::Mutex::default(),
-            #[cfg(target_arch = "x86_64")]
             lazy_proved: std::sync::OnceLock::new(),
         }),
         variables: Arc::new(variables::DwarfVariableInfo::new(&image)),

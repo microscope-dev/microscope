@@ -176,9 +176,8 @@ proptest! {
 
 fn target(byte_order: ByteOrder) -> TargetDescription {
     TargetDescription {
-        architecture: Architecture::X86_64,
         byte_order,
-        pointer_width: microscope_core::PointerWidth::Bits64,
+        ..TargetDescription::X86_64
     }
 }
 

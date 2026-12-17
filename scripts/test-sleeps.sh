@@ -6,7 +6,7 @@ set -euo pipefail
 
 pattern='(waitForTimeout|thread::sleep|time::sleep|sleep_until|time\.sleep|asyncio\.sleep|setTimeout|\busleep|\bnanosleep|time\.Sleep|\bsleep)\(|Atomics\.wait\(([^,()]*,){3}|\bsleep [0-9]'
 deadline='deadline|DEADLINE|expired|elapsed\(\)|timeout|TIMEOUT|attempts|tries'
-marker='(//|#)[[:space:]]*sleep-ok:[[:space:]]*(poll|deadline|workload|parked|race)\b'
+marker='(//|#)[[:space:]]*sleep-ok:[[:space:]]*(poll|deadline|workload|parked|race)([^[:alnum:]_]|$)'
 
 failed=0
 while IFS= read -r hit; do

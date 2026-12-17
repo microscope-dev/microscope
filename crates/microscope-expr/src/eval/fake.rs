@@ -985,15 +985,12 @@ impl TypeSource for World {
         ByteOrder::Little
     }
 
+    fn target(&self) -> microscope_core::TargetDescription {
+        microscope_core::TargetDescription::X86_64
+    }
+
     fn c_base_type(&self, ty: microscope_core::CBaseType) -> Option<microscope_core::BaseType> {
-        microscope_core::model::c_base_type(
-            microscope_core::TargetDescription {
-                architecture: microscope_core::Architecture::X86_64,
-                byte_order: ByteOrder::Little,
-                pointer_width: microscope_core::PointerWidth::Bits64,
-            },
-            ty,
-        )
+        microscope_core::model::c_base_type(self.target(), ty)
     }
 
     fn same_type(&self, left: TypeReference, right: TypeReference) -> bool {

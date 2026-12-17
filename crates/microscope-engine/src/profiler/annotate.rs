@@ -449,9 +449,14 @@ fn read_symbol_code<'data, R: object::ReadRef<'data>>(
 fn target_for_object<'data, R: object::ReadRef<'data>>(
     file: &object::File<'data, R>,
 ) -> TargetDescription {
+    let os = match file.format() {
+        object::BinaryFormat::MachO => crate::TargetOs::Macos,
+        _ => crate::TargetOs::Linux,
+    };
     match file.architecture() {
         object::Architecture::Aarch64 => TargetDescription {
             architecture: crate::Architecture::Aarch64,
+            os,
             byte_order: if file.is_little_endian() {
                 crate::ByteOrder::Little
             } else {
@@ -459,7 +464,10 @@ fn target_for_object<'data, R: object::ReadRef<'data>>(
             },
             pointer_width: crate::PointerWidth::Bits64,
         },
-        _ => TargetDescription::X86_64,
+        _ => TargetDescription {
+            os,
+            ..TargetDescription::X86_64
+        },
     }
 }
 

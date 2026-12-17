@@ -401,11 +401,7 @@ async fn serve(
 fn image() -> watch::Receiver<Arc<crate::ModuleImage>> {
     let image = crate::ModuleImage::new(
         PathBuf::from("/test"),
-        crate::TargetDescription {
-            architecture: crate::Architecture::X86_64,
-            byte_order: crate::ByteOrder::Little,
-            pointer_width: crate::PointerWidth::Bits64,
-        },
+        crate::TargetDescription::X86_64,
         crate::AddressRange {
             start: crate::ImageAddress::new(0),
             end: crate::ImageAddress::new(0x100),

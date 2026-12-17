@@ -759,19 +759,12 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
                 || {
                     get_owned_unwind().and_then(|unwind| {
                         unwind_function_start(unwind, pc).or_else(|| {
-                            #[cfg(target_arch = "x86_64")]
-                            {
-                                super::lazy_unwind::prove_function_start_in_object(
-                                    object,
-                                    unwind.eh_frame_index.lookup(),
-                                    unwind.debug_frame_index.lookup(),
-                                    pc,
-                                )
-                            }
-                            #[cfg(not(target_arch = "x86_64"))]
-                            {
-                                None
-                            }
+                            super::lazy_unwind::prove_function_start_in_object(
+                                object,
+                                unwind.eh_frame_index.lookup(),
+                                unwind.debug_frame_index.lookup(),
+                                pc,
+                            )
                         })
                     })
                 },
@@ -782,19 +775,12 @@ fn finish_symbolize<'data, R: object::ReadRef<'data>>(
                         .find_map(|index| index.function_start(pc.get()))
                         .or_else(|| view.proved_function_start(pc))
                         .or_else(|| {
-                            #[cfg(target_arch = "x86_64")]
-                            {
-                                super::lazy_unwind::prove_function_start_in_object(
-                                    object,
-                                    view.eh_frame_index(),
-                                    view.debug_frame_index(),
-                                    pc,
-                                )
-                            }
-                            #[cfg(not(target_arch = "x86_64"))]
-                            {
-                                None
-                            }
+                            super::lazy_unwind::prove_function_start_in_object(
+                                object,
+                                view.eh_frame_index(),
+                                view.debug_frame_index(),
+                                pc,
+                            )
                         })
                 },
             );

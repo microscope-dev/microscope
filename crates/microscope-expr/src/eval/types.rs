@@ -73,6 +73,8 @@ pub trait TypeSource {
 
     fn byte_order(&self) -> microscope_core::ByteOrder;
 
+    fn target(&self) -> microscope_core::TargetDescription;
+
     fn c_base_type(&self, ty: CBaseType) -> Option<BaseType>;
 
     fn same_type(&self, left: TypeReference, right: TypeReference) -> bool {
@@ -126,7 +128,7 @@ pub fn category(types: &dyn TypeSource, ty: &Ty) -> Category {
         Ty::Float(format) => Category::Float(*format),
         Ty::C(c) => types.c_base_type(*c).map_or_else(
             || Category::Opaque(format!("the target's `{}` is unknown", c.name()).into()),
-            |base| base_category(&base),
+            |base| base_category(types, &base),
         ),
         Ty::Bool => Category::Bool,
         Ty::Pointer(pointee) => Category::Pointer(match pointee.as_ref() {
@@ -147,12 +149,12 @@ fn program_category(types: &dyn TypeSource, ty: TypeReference) -> Category {
     };
 
     match &info.kind {
-        TypeKind::Base(base) => base_category(base),
+        TypeKind::Base(base) => base_category(types, base),
         TypeKind::Enumeration {
             representation,
             enumerators,
             ..
-        } => match base_category(representation) {
+        } => match base_category(types, representation) {
             Category::Integer { int, .. } => Category::Integer {
                 int,
                 enumerators: Some(Arc::clone(enumerators)),
@@ -194,7 +196,7 @@ fn program_category(types: &dyn TypeSource, ty: TypeReference) -> Category {
     }
 }
 
-fn base_category(base: &BaseType) -> Category {
+fn base_category(types: &dyn TypeSource, base: &BaseType) -> Category {
     let bits = base
         .bit_size
         .unwrap_or_else(|| base.byte_size.saturating_mul(8));
@@ -215,7 +217,7 @@ fn base_category(base: &BaseType) -> Category {
         BaseTypeEncoding::Boolean => Category::Bool,
         BaseTypeEncoding::Signed | BaseTypeEncoding::SignedCharacter => int(true),
         BaseTypeEncoding::Unsigned | BaseTypeEncoding::UnsignedCharacter => int(false),
-        BaseTypeEncoding::Floating => base.float_layout().map_or_else(
+        BaseTypeEncoding::Floating => base.float_layout(types.target()).map_or_else(
             || {
                 Category::Opaque(
                     format!(

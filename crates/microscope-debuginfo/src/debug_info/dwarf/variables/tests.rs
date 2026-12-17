@@ -11,10 +11,10 @@ use gimli::{Location, Value};
 use crate::debug_info::{EntryParameter, VariableRuntimeError};
 use crate::unwind::DwarfRegister;
 use microscope_core::{
-    Accessibility, Architecture, ArrayDimension, BaseType, BaseTypeEncoding, FloatValue,
-    IntegerValue, NamedTypeRelationship, RecordKind, RecordMember, RecordMemberLayout, ScalarValue,
-    TypeKind, TypeModifier, VariableInvalidReason, VariableUnavailableReason, VariableValueSource,
-    Variant, VariantSelection, VariantSelector, VirtualAddress,
+    Accessibility, ArrayDimension, BaseType, BaseTypeEncoding, FloatValue, IntegerValue,
+    NamedTypeRelationship, RecordKind, RecordMember, RecordMemberLayout, ScalarValue, TypeKind,
+    TypeModifier, VariableInvalidReason, VariableUnavailableReason, VariableValueSource, Variant,
+    VariantSelection, VariantSelector, VirtualAddress,
 };
 
 use super::codec::{decode_address, decode_scalar, extract_bit_field};
@@ -580,9 +580,8 @@ fn scalar_type(encoding: BaseTypeEncoding, byte_size: u64) -> BaseType {
 
 fn target(byte_order: ByteOrder) -> TargetDescription {
     TargetDescription {
-        architecture: Architecture::X86_64,
         byte_order,
-        pointer_width: microscope_core::PointerWidth::Bits64,
+        ..TargetDescription::X86_64
     }
 }
 
@@ -1720,7 +1719,7 @@ fn load_test_object(written: &mut WriteDwarf) -> crate::debug_info::DebugInfo {
         .expect("add the DWARF sections");
     let bytes = elf.write().expect("write the test object");
 
-    crate::debug_info::load_program(
+    crate::debug_info::load_program_static(
         std::path::Path::new("test.o"),
         &bytes,
         &crate::debug_info::DebugFileSearch::default(),

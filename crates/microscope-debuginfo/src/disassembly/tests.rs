@@ -1,19 +1,10 @@
 use super::fake::FakeSource;
 use super::*;
-use microscope_core::{ByteOrder, PointerWidth};
 
 const BASE: u64 = 0x1000;
 
 fn x86(syntax: AssemblySyntax) -> Box<dyn InstructionDecoder> {
-    decoder_for(
-        TargetDescription {
-            architecture: Architecture::X86_64,
-            byte_order: ByteOrder::Little,
-            pointer_width: PointerWidth::Bits64,
-        },
-        syntax,
-    )
-    .expect("x86-64 decoder")
+    decoder_for(TargetDescription::X86_64, syntax).expect("x86-64 decoder")
 }
 
 fn function(source: &mut FakeSource, start: u64, end: u64) -> DisassemblyBlock {

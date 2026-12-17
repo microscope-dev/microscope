@@ -1,10 +1,13 @@
+#[cfg(target_os = "linux")]
 use std::process::Command;
 
 use proptest::prelude::*;
 
+#[cfg(target_os = "linux")]
+use super::extract_build_id;
 use super::{
-    BuildId, ParseBudget, SymbolError, SymbolIndex, demangle_symbol, extract_build_id,
-    is_public_system_path, parse_elf, strip_to_debug_elf,
+    BuildId, ParseBudget, SymbolError, SymbolIndex, demangle_symbol, is_public_system_path,
+    parse_elf, strip_to_debug_elf,
 };
 
 #[test]
@@ -47,6 +50,7 @@ fn demangling_covers_rust_cpp_and_plain() {
     assert_eq!(demangle_symbol("plain_c_function"), "plain_c_function");
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -177,6 +181,7 @@ int main(void) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn zlib_compressed_dwarf_larger_than_one_mebibyte_resolves_lines() {
     use object::{Object as _, ObjectSection as _};
@@ -243,8 +248,10 @@ fn zlib_compressed_dwarf_larger_than_one_mebibyte_resolves_lines() {
     assert_eq!(frames[0].line, 1);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn symtab_only_c_fixture_survives_strip_to_debug_elf() {
+    #[cfg(target_os = "linux")]
     use std::process::Command;
 
     let cc = std::env::var("CC").unwrap_or_else(|_| "cc".to_owned());
@@ -295,9 +302,11 @@ int main(void) { return (int)(symtab_target_fn(10) & 0xff); }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn stripped_go_binary_resolves_main_inside_executable_text() {
     use object::{Object as _, ObjectSection as _};
+    #[cfg(target_os = "linux")]
     use std::process::Command;
 
     let dir = std::env::temp_dir().join(format!("microscope-go-sym-test-{}", std::process::id()));
@@ -392,6 +401,7 @@ func main() { fmt.Println("hello", canary[0]) }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(target_os = "linux")]
 fn elf_with_dwarf(dwarf: &mut gimli::write::DwarfUnit) -> Vec<u8> {
     let mut sections =
         gimli::write::Sections::new(gimli::write::EndianVec::new(gimli::LittleEndian));
@@ -507,6 +517,7 @@ fn abbreviation_tables_cannot_multiply_parse_cost() {
     );
 }
 
+#[cfg(target_os = "linux")]
 fn peak_rss_bytes() -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let kib: u64 = status
@@ -520,6 +531,7 @@ fn peak_rss_bytes() -> u64 {
     kib * 1024
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn many_ranges_under_deep_inlining_cost_memory_per_range_not_per_frame() {
     use gimli::write::{Address, AttributeValue, DwarfUnit, Range, RangeList};

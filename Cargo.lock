@@ -2099,6 +2099,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "mach2"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173eb56ebc9c6be115dcacdefc557bd5f7d3692ea44e98dcfc0bd257c6292ab9"
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2361,6 +2367,7 @@ dependencies = [
  "foldhash 0.2.0",
  "getrandom 0.3.4",
  "iced-x86",
+ "mach2",
  "memchr",
  "microscope-core",
  "microscope-data",

@@ -24,7 +24,5 @@ zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 
 [dev-dependencies]
 microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
-proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }
-
-[target.'cfg(target_os = "linux")'.dev-dependencies]
 object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }
+proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

@@ -87,8 +87,10 @@ impl AlignedBytes {
         Some(aligned)
     }
 
-    /// Maps `file` read-only after verifying it is a regular file owned by the
-    /// current effective UID and not writable by group or others (`0o022`),
+    /// Maps `file` read-only after checking ownership and permissions.
+    ///
+    /// Allows regular files owned by the effective UID or root (such as system
+    /// shared caches) that are not writable by group or others (`0o022`),
     /// preventing another user from mutating or truncating memory behind `&[u8]`.
     #[allow(unsafe_code, reason = "mapping a file is unsafe")]
     pub fn map(file: &std::fs::File, length: usize) -> std::io::Result<Self> {
@@ -97,11 +99,10 @@ impl AlignedBytes {
         use nix::sys::mman::{MapFlags, ProtFlags};
 
         let metadata = file.metadata()?;
+        let uid = metadata.uid();
+        let owner_allowed = uid == nix::unistd::geteuid().as_raw() || uid == 0;
         let others_can_write = metadata.mode() & 0o022 != 0;
-        if !metadata.is_file()
-            || metadata.uid() != nix::unistd::geteuid().as_raw()
-            || others_can_write
-        {
+        if !metadata.is_file() || !owner_allowed || others_can_write {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "only a regular file that no other user can write is mapped",
@@ -292,6 +293,7 @@ pub fn read_input(path: &Path) -> std::io::Result<(Vec<u8>, FileStamp)> {
 /// Opens `path` with `O_PATH` before checking `is_file` and reopening via
 /// `/proc/self/fd`, avoiding both blocking on FIFOs/devices and `stat`-then-`open`
 /// TOCTOU races.
+#[cfg(target_os = "linux")]
 pub fn read_named(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -309,6 +311,71 @@ pub fn read_named(path: &Path) -> std::io::Result<Vec<u8>> {
 
     let opened = format!("/proc/self/fd/{}", file.as_raw_fd());
     Ok(read_input(Path::new(&opened))?.0)
+}
+
+/// Reads a named regular file without blocking on FIFOs or devices.
+///
+/// Opens `path` with `O_NONBLOCK`, verifies `is_file`, and reads a consistent
+/// snapshot from the already-open file descriptor to avoid `stat`-then-`open`
+/// TOCTOU races.
+#[cfg(not(target_os = "linux"))]
+pub fn read_named(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Seek as _, SeekFrom};
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+        .open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file", path.display()),
+        ));
+    }
+
+    let name = || path.display().to_string();
+    for attempt in 0..READ_ATTEMPTS {
+        if attempt > 0 {
+            file.seek(SeekFrom::Start(0))?;
+        }
+        let before = file.metadata()?;
+        let stamp = FileStamp::of(&before);
+        if stamp.length > MAX_INPUT {
+            return Err(ReadError::TooLarge {
+                path: name(),
+                length: stamp.length,
+                limit: MAX_INPUT,
+            }
+            .into());
+        }
+        let length = usize::try_from(stamp.length).map_err(|_| {
+            std::io::Error::from(ReadError::TooLarge {
+                path: name(),
+                length: stamp.length,
+                limit: MAX_INPUT,
+            })
+        })?;
+        let mut bytes = vector(length).ok_or_else(|| {
+            std::io::Error::from(ReadError::Allocation {
+                path: name(),
+                length: stamp.length,
+            })
+        })?;
+        let read = read_fully(&mut file, &mut bytes)?;
+        let mut probe = [0_u8; 1];
+        let grew = file.read(&mut probe)? != 0;
+        let after = FileStamp::of(&file.metadata()?);
+        if read == length && !grew && after == stamp {
+            return Ok(bytes);
+        }
+    }
+
+    Err(ReadError::Changed {
+        path: name(),
+        attempts: READ_ATTEMPTS,
+    }
+    .into())
 }
 
 fn vector(length: usize) -> Option<Vec<u8>> {
@@ -429,4 +496,61 @@ fn read_fully(file: &mut std::fs::File, buffer: &mut [u8]) -> std::io::Result<us
     }
 
     Ok(filled)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn temp_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "microscope-backing-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn read_named_reads_regular_file_and_rejects_directories_and_fifos() {
+        let dir = temp_dir("read-named");
+        let regular = dir.join("sample.bin");
+        std::fs::write(&regular, b"hello backing").unwrap();
+        assert_eq!(read_named(&regular).unwrap(), b"hello backing");
+
+        let dir_err = read_named(&dir).unwrap_err();
+        assert_eq!(dir_err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let fifo = dir.join("pipe");
+        nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let fifo_err = read_named(&fifo).unwrap_err();
+        assert_eq!(fifo_err.kind(), std::io::ErrorKind::InvalidInput);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn aligned_bytes_map_accepts_private_file_and_rejects_group_writable() {
+        let dir = temp_dir("map");
+        let path = dir.join("entry.img");
+        std::fs::write(&path, vec![0xab_u8; 128]).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let file = std::fs::File::open(&path).unwrap();
+        let mapped = AlignedBytes::map(&file, 128).unwrap();
+        assert!(mapped.is_mapped());
+        assert_eq!(mapped.as_bytes(), &[0xab_u8; 128]);
+        drop(mapped);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
+        let err = AlignedBytes::map(&file, 128).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

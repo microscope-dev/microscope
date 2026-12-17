@@ -8,7 +8,6 @@ pub mod code_copies;
 pub mod sample;
 pub mod x86_64;
 
-#[cfg(target_arch = "x86_64")]
 pub use x86_64::{
     ARGUMENTS, CALL_CLOBBERED_REGISTERS, CALLEE_SAVED_REGISTERS, FRAME_POINTER,
     GO_CALL_CLOBBERED_REGISTERS, PROGRAM_COUNTER, STACK_POINTER, interrupted_registers,

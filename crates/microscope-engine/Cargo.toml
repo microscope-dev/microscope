@@ -48,6 +48,9 @@ object = { version = "0.39", default-features = false, features = ["read", "std"
 rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
 tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+mach2 = "0.8"
+
 [dev-dependencies]
 microscope-primitives = { path = "../microscope-primitives", features = ["test-strategies"] }
 proptest = { version = "1.11", default-features = false, features = ["fork", "std", "timeout"] }

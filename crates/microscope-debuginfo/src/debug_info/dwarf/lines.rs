@@ -737,7 +737,6 @@ pub(super) fn refine_proved_prologue_entries(
             return;
         };
 
-        #[cfg(target_arch = "x86_64")]
         if crate::debug_info::x86_64::prove_prologue_prefix(bytes, raw_entry.get()).is_ok() {
             instance.breakpoint_entry = Some(BreakpointEntry {
                 address: candidate,
@@ -786,10 +785,8 @@ pub(super) fn skip_zig_header_lines(
     });
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) struct ObjectCode<'a, 'data>(pub(super) &'a object::File<'data>);
 
-#[cfg(target_arch = "x86_64")]
 impl ObjectCode<'_, '_> {
     pub(super) fn section_bytes(
         &self,
@@ -806,7 +803,6 @@ impl ObjectCode<'_, '_> {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 impl dispatch::DispatchImage for ObjectCode<'_, '_> {
     fn code(&self, address: u64, length: usize) -> Option<&[u8]> {
         let (data, at) = self.section_bytes(address, &[object::SectionKind::Text])?;
@@ -827,7 +823,6 @@ impl dispatch::DispatchImage for ObjectCode<'_, '_> {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
 pub(super) fn decode_resume_points(
     object: &object::File<'_>,
     rows: &StatementsByAddress<'_>,
@@ -1012,8 +1007,14 @@ pub(super) fn target_description<'data, R: object::ReadRef<'data>>(
         other => return Err(DwarfError::UnsupportedArchitecture(other)),
     };
 
+    let os = match object.format() {
+        object::BinaryFormat::MachO => microscope_core::TargetOs::Macos,
+        _ => microscope_core::TargetOs::Linux,
+    };
+
     Ok(TargetDescription {
         architecture,
+        os,
         byte_order: if object.is_little_endian() {
             ByteOrder::Little
         } else {

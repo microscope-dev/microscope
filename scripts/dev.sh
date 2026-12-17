@@ -81,11 +81,19 @@ if [[ "$shell_attr" == "default" || "$shell_attr" == "full" || "$shell_attr" == 
     )
 fi
 
+hash_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$@"
+    else
+        shasum -a 256 "$@"
+    fi
+}
+
 env_hash="$(
     {
         printf '%s\n' "$shell_attr"
-        sha256sum "${hash_inputs[@]}"
-    } | sha256sum | cut -d' ' -f1 | cut -c1-16
+        hash_sha256 "${hash_inputs[@]}"
+    } | hash_sha256 | cut -d' ' -f1 | cut -c1-16
 )"
 
 cache_dir="$repo/target/nix-env"
@@ -93,25 +101,82 @@ mkdir -p "$cache_dir"
 env_file="$cache_dir/${shell_attr}-${env_hash}.env"
 profile="$cache_dir/${shell_attr}-${env_hash}.profile"
 
-if [[ ! -s "$env_file" ]]; then
-    (
-        flock 9
-        if [[ ! -s "$env_file" ]]; then
-            tmp="${env_file}.tmp.$$"
-            nix --extra-experimental-features 'nix-command flakes' print-dev-env \
-                --no-update-lock-file --profile "$profile" "$repo#$shell_attr" > "$tmp"
-            mv "$tmp" "$env_file"
-            # Prune stale cached envs for this shell attribute.
-            for old in "$cache_dir/${shell_attr}-"*.env "$cache_dir/${shell_attr}-"*.profile*; do
-                [[ -e "$old" || -L "$old" ]] || continue
-                case "$old" in
-                    "$env_file"|"$profile"|"$profile"-*) ;;
-                    *) rm -f "$old" ;;
-                esac
-            done
+lock_dir="$cache_dir/.lock.d"
+lock_held=0
+release_lock() {
+    if (( lock_held == 1 )); then
+        rm -rf "$lock_dir"
+        lock_held=0
+    fi
+}
+acquire_lock() {
+    local waited=0
+    while ! mkdir "$lock_dir" 2>/dev/null; do
+        local pid=""
+        if [[ -f "$lock_dir/pid" ]]; then
+            pid="$(cat "$lock_dir/pid" 2>/dev/null || true)"
         fi
-    ) 9>"$cache_dir/.lock"
+        if [[ "$pid" =~ ^[0-9]+$ ]]; then
+            if ! kill -0 "$pid" 2>/dev/null; then
+                rm -rf "$lock_dir"
+                continue
+            fi
+            waited=0
+        else
+            waited=$((waited + 1))
+            # If no PID appears after ~5s, the holder died between mkdir and writing its PID.
+            if (( waited >= 50 )); then
+                rm -rf "$lock_dir"
+                waited=0
+                continue
+            fi
+        fi
+        sleep 0.1
+    done
+    lock_held=1
+    trap release_lock EXIT INT TERM
+    printf '%s\n' "$$" > "$lock_dir/pid"
+}
+
+if [[ ! -s "$env_file" ]]; then
+    acquire_lock
+    if [[ ! -s "$env_file" ]]; then
+        tmp="${env_file}.tmp.$$"
+        nix --extra-experimental-features 'nix-command flakes' print-dev-env \
+            --no-update-lock-file --profile "$profile" "$repo#$shell_attr" > "$tmp"
+        mv "$tmp" "$env_file"
+        # Prune stale cached envs for this shell attribute.
+        for old in "$cache_dir/${shell_attr}-"*.env "$cache_dir/${shell_attr}-"*.profile*; do
+            [[ -e "$old" || -L "$old" ]] || continue
+            case "$old" in
+                "$env_file"|"$profile"|"$profile"-*) ;;
+                *) rm -f "$old" ;;
+            esac
+        done
+    fi
+    release_lock
+    trap - EXIT INT TERM
 fi
+
+# Nix `print-dev-env` emits bash 4+ syntax, which fails under macOS's `/bin/bash` (3.2)
+# when `env -i` strips PATH. Resolve Nix's bash directly from the generated env script.
+resolve_nix_bash() {
+    local candidate
+    candidate="$(sed -n "s/^SHELL='\\(\\/nix\\/store\\/[^']*\\/bin\\/bash\\)'$/\\1/p; s/^declare -x SHELL=\"\\(\\/nix\\/store\\/[^\"]*\\/bin\\/bash\\)\"$/\\1/p" "$1" | head -n 1)"
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    while IFS= read -r candidate; do
+        if [[ -x "$candidate/bin/bash" ]]; then
+            printf '%s\n' "$candidate/bin/bash"
+            return 0
+        fi
+    done < <((grep -oE '/nix/store/[a-z0-9]+-bash(-interactive)?-[^/:;"'\'' ]+' "$1" || true) | awk '/bash-interactive/{print "0 "$0; next} {print "1 "$0}' | sort -u | cut -d' ' -f2-)
+    printf '%s\n' "bash"
+}
+
+nix_bash="$(resolve_nix_bash "$env_file")"
 
 # Build a clean hermetic environment containing only the allowlisted variables,
 # then source the cached Nix dev-env script and exec the target command.
@@ -122,7 +187,7 @@ for name in "${keep[@]}"; do
     fi
 done
 
-exec env "${env_args[@]}" bash --norc -c '
+exec env "${env_args[@]}" "$nix_bash" --norc -c '
     env_file="$1"
     shift
     # Nix print-dev-env saves/restores vars and runs shellHook with bash defaults.
