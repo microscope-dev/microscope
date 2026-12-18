@@ -1,11 +1,12 @@
-use std::fmt;
+//! Linux `waitpid` status decoder and `nix::sys::signal::Signal` conversion.
 
 use nix::errno::Errno;
 use nix::libc;
 use nix::sys::signal::Signal as NixSignal;
 use nix::unistd::Pid;
 
-pub use crate::target::signals::{Signal, SignalPolicies, describe};
+pub use crate::target::events::WaitEvent;
+pub use crate::target::signals::Signal;
 
 impl From<NixSignal> for Signal {
     fn from(signal: NixSignal) -> Self {
@@ -13,91 +14,33 @@ impl From<NixSignal> for Signal {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitEvent {
-    Exited(Pid, i32),
+pub(crate) fn decode_wait_status(pid: Pid, status: i32) -> Result<WaitEvent, Errno> {
+    let tid = super::thread_id(pid);
+    let signal = |number| Signal::new(number).ok_or(Errno::EINVAL);
+    if libc::WIFEXITED(status) {
+        Ok(WaitEvent::Exited(tid, libc::WEXITSTATUS(status)))
+    } else if libc::WIFSIGNALED(status) {
+        Ok(WaitEvent::Signaled(
+            tid,
+            signal(libc::WTERMSIG(status))?,
+            libc::WCOREDUMP(status),
+        ))
+    } else if libc::WIFSTOPPED(status) {
+        let stop = libc::WSTOPSIG(status);
 
-    Signaled(Pid, Signal, bool),
-
-    Stopped(Pid, Signal),
-
-    PtraceEvent(Pid, Signal, i32),
-
-    PtraceSyscall(Pid),
-
-    Continued(Pid),
-}
-
-impl WaitEvent {
-    pub const fn pid(&self) -> Pid {
-        match *self {
-            Self::Exited(pid, _)
-            | Self::Signaled(pid, _, _)
-            | Self::Stopped(pid, _)
-            | Self::PtraceEvent(pid, _, _)
-            | Self::PtraceSyscall(pid)
-            | Self::Continued(pid) => pid,
+        if stop == libc::SIGTRAP | 0x80 {
+            return Ok(WaitEvent::PtraceSyscall(tid));
         }
-    }
 
-    pub fn decode(pid: Pid, status: i32) -> Result<Self, Errno> {
-        let signal = |number| Signal::new(number).ok_or(Errno::EINVAL);
-        if libc::WIFEXITED(status) {
-            Ok(Self::Exited(pid, libc::WEXITSTATUS(status)))
-        } else if libc::WIFSIGNALED(status) {
-            Ok(Self::Signaled(
-                pid,
-                signal(libc::WTERMSIG(status))?,
-                libc::WCOREDUMP(status),
-            ))
-        } else if libc::WIFSTOPPED(status) {
-            let stop = libc::WSTOPSIG(status);
-
-            if stop == libc::SIGTRAP | 0x80 {
-                return Ok(Self::PtraceSyscall(pid));
-            }
-
-            let event = (status >> 16) & 0xff;
-            if event == 0 {
-                Ok(Self::Stopped(pid, signal(stop)?))
-            } else {
-                Ok(Self::PtraceEvent(pid, signal(stop)?, event))
-            }
-        } else if libc::WIFCONTINUED(status) {
-            Ok(Self::Continued(pid))
+        let event = (status >> 16) & 0xff;
+        if event == 0 {
+            Ok(WaitEvent::Stopped(tid, signal(stop)?))
         } else {
-            Err(Errno::EINVAL)
+            Ok(WaitEvent::PtraceEvent(tid, signal(stop)?, event))
         }
-    }
-}
-
-impl fmt::Display for WaitEvent {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            Self::Exited(pid, code) => write!(f, "{pid} exited {code}"),
-            Self::Signaled(pid, signal, core) => {
-                let core = if core { ", core dumped" } else { "" };
-                write!(f, "{pid} killed by {signal}{core}")
-            }
-            Self::Stopped(pid, signal) => write!(f, "{pid} stopped by {signal}"),
-            Self::PtraceEvent(pid, signal, event) => {
-                let name = match event {
-                    libc::PTRACE_EVENT_FORK => "FORK",
-                    libc::PTRACE_EVENT_VFORK => "VFORK",
-                    libc::PTRACE_EVENT_CLONE => "CLONE",
-                    libc::PTRACE_EVENT_EXEC => "EXEC",
-                    libc::PTRACE_EVENT_VFORK_DONE => "VFORK_DONE",
-                    libc::PTRACE_EVENT_EXIT => "EXIT",
-                    libc::PTRACE_EVENT_SECCOMP => "SECCOMP",
-                    libc::PTRACE_EVENT_STOP => "STOP",
-                    _ => {
-                        return write!(f, "{pid} stopped by ptrace event {event} with {signal}");
-                    }
-                };
-                write!(f, "{pid} stopped by PTRACE_EVENT_{name}")
-            }
-            Self::PtraceSyscall(pid) => write!(f, "{pid} stopped at syscall"),
-            Self::Continued(pid) => write!(f, "{pid} continued"),
-        }
+    } else if libc::WIFCONTINUED(status) {
+        Ok(WaitEvent::Continued(tid))
+    } else {
+        Err(Errno::EINVAL)
     }
 }

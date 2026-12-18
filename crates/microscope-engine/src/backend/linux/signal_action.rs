@@ -1,21 +1,24 @@
 //! Delivers SIGUSR1 to open Node's inspector only after an injected `rt_sigaction` probe
 //! confirms Node's handler is installed (default SIGUSR1 terminates the process).
 
-use crate::backend::linux::Registers;
-use crate::backend::linux::arch::SYSCALL_INSTRUCTION;
 use std::time::Duration;
 
 use nix::unistd::Pid;
 
-use super::{InspectionOps, LinuxPtrace, PtraceOps};
-use crate::backend::linux::{Signal, WaitEvent};
+use super::LinuxPtrace;
+use crate::arch::Registers;
+use crate::arch::x86_64::SYSCALL_INSTRUCTION;
+use crate::backend::linux::thread_id;
+use crate::target::events::{PendingSignal, SignalMetadata, TRAP_UNKNOWN, WaitEvent};
+use crate::target::signals::Signal;
+use crate::target::traits::{ControlOps as _, TargetRead as _};
 use crate::{Error, Result};
 
 pub(super) fn open_inspector(
     edge: &LinuxPtrace,
     pid: Pid,
     native_handler: u64,
-    interrupted: &mut Option<crate::backend::linux::PendingSignal>,
+    interrupted: &mut Option<PendingSignal>,
 ) -> Result<bool> {
     let status = crate::backend::linux::proc_status::read_path(format!("/proc/{pid}/status"))?;
     if !unfiltered(&status) {
@@ -65,7 +68,7 @@ fn wait_stopped(
             Ok(status) => return (status, timed_out),
             Err(_) => {
                 timed_out = true;
-                let _ = edge.interrupt(pid);
+                let _ = edge.interrupt(thread_id(pid));
             }
         }
     }
@@ -75,19 +78,20 @@ fn deliver_at_stop(
     edge: &LinuxPtrace,
     pid: Pid,
     native_handler: u64,
-    interrupted: &mut Option<crate::backend::linux::PendingSignal>,
+    interrupted: &mut Option<PendingSignal>,
     wait: &crate::backend::linux::wait_hub::DirectWait,
 ) -> Result<()> {
-    edge.step(pid, Some(Signal::SIGUSR1))?;
+    let tid = thread_id(pid);
+    edge.step(tid, Some(Signal::SIGUSR1))?;
     let (status, _) = wait_stopped(edge, pid, wait);
     if let WaitEvent::Stopped(_, signal) = status {
         let (registers, metadata) = evidence(edge, pid)?;
-        let signal_entry = metadata.code == crate::backend::linux::TRAP_UNKNOWN
-            && registers.program_counter().get() == native_handler;
+        let signal_entry =
+            metadata.code == TRAP_UNKNOWN && registers.program_counter().get() == native_handler;
         if signal == Signal::SIGTRAP && signal_entry {
             return Ok(());
         }
-        *interrupted = Some(crate::backend::linux::PendingSignal {
+        *interrupted = Some(PendingSignal {
             signal,
             code: metadata.code,
             sender: metadata.sender,
@@ -121,13 +125,11 @@ fn has_exited(pid: Pid) -> bool {
             .is_err_and(crate::backend::linux::proc_status::gone)
 }
 
-fn evidence(
-    edge: &LinuxPtrace,
-    pid: Pid,
-) -> Result<(Registers, crate::backend::linux::SignalMetadata)> {
+fn evidence(edge: &LinuxPtrace, pid: Pid) -> Result<(Registers, SignalMetadata)> {
+    let tid = thread_id(pid);
     loop {
-        if let Ok(registers) = edge.registers(pid)
-            && let Ok(metadata) = edge.signal_metadata(pid)
+        if let Ok(registers) = edge.registers(tid)
+            && let Ok(metadata) = edge.signal_metadata(tid)
         {
             return Ok((registers, metadata));
         }
@@ -145,19 +147,20 @@ fn query_stopped(
     edge: &LinuxPtrace,
     pid: Pid,
     signal: Signal,
-    interrupted: &mut Option<crate::backend::linux::PendingSignal>,
+    interrupted: &mut Option<PendingSignal>,
     wait: &crate::backend::linux::wait_hub::DirectWait,
 ) -> Result<u64> {
-    let saved = edge.registers(pid)?;
+    let tid = thread_id(pid);
+    let saved = edge.registers(tid)?;
     let at = saved.program_counter();
-    let code = edge.read_word(pid, at.get())?;
+    let code = edge.read_word(tid, at.get())?;
     let scratch = saved
         .stack_pointer()
         .checked_sub(256)
         .ok_or_else(|| Error::internal("no scratch space below the thread's red zone"))?;
     let mut words = [0; 4];
     for (index, word) in words.iter_mut().enumerate() {
-        *word = edge.read_word(pid, scratch + index as u64 * 8)?;
+        *word = edge.read_word(tid, scratch + index as u64 * 8)?;
     }
     let mut query = saved;
     let signal_number = u64::try_from(signal.number())
@@ -168,17 +171,17 @@ fn query_stopped(
     );
     let mut exited = false;
     let outcome = (|| {
-        edge.write_word(pid, at.get(), with_syscall_instruction(code))?;
-        edge.set_registers(pid, query)?;
-        edge.step(pid, None)?;
+        edge.write_word(tid, at.get(), with_syscall_instruction(code))?;
+        edge.set_registers(tid, query)?;
+        edge.step(tid, None)?;
         let (status, timed_out) = wait_stopped(edge, pid, wait);
         exited = matches!(status, WaitEvent::Exited(..) | WaitEvent::Signaled(..));
-        if status != WaitEvent::Stopped(pid, Signal::SIGTRAP) {
+        if status != WaitEvent::Stopped(tid, Signal::SIGTRAP) {
             match status {
                 WaitEvent::Stopped(_, signal) => {
                     let (_, metadata) = evidence(edge, pid)?;
                     if signal.number() != nix::libc::SIGSYS || metadata.code != 1 {
-                        *interrupted = Some(crate::backend::linux::PendingSignal {
+                        *interrupted = Some(PendingSignal {
                             signal,
                             code: metadata.code,
                             sender: metadata.sender,
@@ -194,7 +197,7 @@ fn query_stopped(
         let (registers, metadata) = evidence(edge, pid)?;
         record!("signal query trap code {}", metadata.code);
         if !matches!(metadata.code, 1 | 2) || !registers.after_syscall_instruction(at) {
-            *interrupted = Some(crate::backend::linux::PendingSignal {
+            *interrupted = Some(PendingSignal {
                 signal: Signal::SIGTRAP,
                 code: metadata.code,
                 sender: metadata.sender,
@@ -212,18 +215,18 @@ fn query_stopped(
                 registers.syscall_result()
             )));
         }
-        edge.read_word(pid, scratch)
+        edge.read_word(tid, scratch)
     })();
     if exited {
         return outcome;
     }
     loop {
-        let restored = edge.registers(pid).and_then(|_| {
+        let restored = edge.registers(tid).and_then(|_| {
             for (index, word) in words.into_iter().enumerate() {
-                edge.write_word(pid, scratch + index as u64 * 8, word)?;
+                edge.write_word(tid, scratch + index as u64 * 8, word)?;
             }
-            edge.write_word(pid, at.get(), code)?;
-            edge.set_registers(pid, saved)
+            edge.write_word(tid, at.get(), code)?;
+            edge.set_registers(tid, saved)
         });
         if restored.is_ok() {
             break;
@@ -234,7 +237,7 @@ fn query_stopped(
             ));
         }
         record!("holding {pid} until the injected signal query is fully restored: {restored:?}");
-        let _ = edge.interrupt(pid);
+        let _ = edge.interrupt(tid);
         std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
     }
     outcome
@@ -310,11 +313,12 @@ mod tests {
             .unwrap();
         assert_eq!(ready, "READY\n");
         let pid = Pid::from_raw(i32::try_from(child.0.id()).unwrap());
+        let tid = crate::backend::linux::thread_id(pid);
         let edge = LinuxPtrace::new();
-        assert!(edge.seize(pid, false).unwrap());
-        edge.interrupt(pid).unwrap();
+        assert!(edge.seize(tid, false).unwrap());
+        edge.interrupt(tid).unwrap();
         assert!(matches!(
-            edge.wait_status(pid).unwrap(),
+            edge.wait_status(tid).unwrap(),
             WaitEvent::PtraceEvent(..)
         ));
         let hub = crate::backend::linux::wait_hub::WaitHub::new().unwrap();
@@ -332,14 +336,14 @@ mod tests {
             &mut pending,
             &wait,
         );
-        let pc = edge.registers(pid).unwrap().program_counter().get();
+        let pc = edge.registers(tid).unwrap().program_counter().get();
         assert_eq!(
             pc, handler,
             "the kernel stops before any handler instruction"
         );
         assert_eq!(
-            edge.signal_metadata(pid).unwrap().code,
-            crate::backend::linux::TRAP_UNKNOWN
+            edge.signal_metadata(tid).unwrap().code,
+            crate::target::events::TRAP_UNKNOWN
         );
         if correct {
             delivered.unwrap();
@@ -348,7 +352,7 @@ mod tests {
             assert!(delivered.is_err());
             let pending = pending.expect("the unexpected trap is preserved");
             assert_eq!(pending.signal, Signal::SIGTRAP);
-            assert_eq!(pending.code, crate::backend::linux::TRAP_UNKNOWN);
+            assert_eq!(pending.code, crate::target::events::TRAP_UNKNOWN);
         }
         drop(wait);
         drop(hub);
@@ -390,25 +394,26 @@ mod tests {
             .unwrap();
         assert_eq!(ready, "READY\n");
         let pid = Pid::from_raw(i32::try_from(child.0.id()).unwrap());
+        let tid = crate::backend::linux::thread_id(pid);
         let edge = LinuxPtrace::new();
-        assert!(edge.seize(pid, false).unwrap());
-        edge.interrupt(pid).unwrap();
+        assert!(edge.seize(tid, false).unwrap());
+        edge.interrupt(tid).unwrap();
         assert!(matches!(
-            edge.wait_status(pid).unwrap(),
+            edge.wait_status(tid).unwrap(),
             WaitEvent::PtraceEvent(..)
         ));
-        let before = edge.registers(pid).unwrap();
-        let code = edge.read_word(pid, before.program_counter().get()).unwrap();
+        let before = edge.registers(tid).unwrap();
+        let code = edge.read_word(tid, before.program_counter().get()).unwrap();
         let mut pending = None;
         let error = open_inspector(&edge, pid, 0, &mut pending).unwrap_err();
         assert!(error.to_string().contains("seccomp"), "{error}");
         assert!(pending.is_none());
-        assert_eq!(registers(edge.registers(pid).unwrap()), registers(before));
+        assert_eq!(registers(edge.registers(tid).unwrap()), registers(before));
         assert_eq!(
-            edge.read_word(pid, before.program_counter().get()).unwrap(),
+            edge.read_word(tid, before.program_counter().get()).unwrap(),
             code
         );
-        assert!(edge.detach(pid, None).unwrap());
+        assert!(edge.detach(tid, None).unwrap());
         child.0.stdin.as_mut().unwrap().write_all(b"x").unwrap();
         assert!(child.0.wait().unwrap().success());
     }
@@ -442,11 +447,13 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(1)); // sleep-ok: poll
             }
+            let tid = crate::backend::linux::thread_id(pid);
+            let proc = crate::backend::linux::process_id(pid);
             let edge = LinuxPtrace::new();
-            assert!(edge.seize(pid, false).unwrap());
-            edge.interrupt(pid).unwrap();
+            assert!(edge.seize(tid, false).unwrap());
+            edge.interrupt(tid).unwrap();
             assert!(matches!(
-                edge.wait_status(pid).unwrap(),
+                edge.wait_status(tid).unwrap(),
                 WaitEvent::PtraceEvent(..)
             ));
             let hub = crate::backend::linux::wait_hub::WaitHub::new().unwrap();
@@ -454,33 +461,33 @@ mod tests {
             let route = hub.edge(hub.register(sender));
             route.start(pid);
             let wait = route.intercept(pid).unwrap();
-            let original = edge.registers(pid).unwrap();
+            let original = edge.registers(tid).unwrap();
             if bad_scratch {
                 let mut registers = original;
                 registers.set_stack_pointer(original.program_counter().get() + 256);
-                edge.set_registers(pid, registers).unwrap();
+                edge.set_registers(tid, registers).unwrap();
             }
-            let before = edge.registers(pid).unwrap();
-            let code = edge.read_word(pid, before.program_counter().get()).unwrap();
+            let before = edge.registers(tid).unwrap();
+            let code = edge.read_word(tid, before.program_counter().get()).unwrap();
             let scratch = (0..4)
                 .map(|at| {
-                    edge.read_word(pid, before.stack_pointer() - 256 + at * 8)
+                    edge.read_word(tid, before.stack_pointer() - 256 + at * 8)
                         .unwrap()
                 })
                 .collect::<Vec<_>>();
             if let Some(signal) = interrupt {
-                edge.kill(pid, signal).unwrap();
+                edge.kill(proc, signal).unwrap();
             }
             let mut pending = None;
             let outcome = query_stopped(&edge, pid, Signal::SIGUSR1, &mut pending, &wait);
-            assert_eq!(registers(edge.registers(pid).unwrap()), registers(before));
+            assert_eq!(registers(edge.registers(tid).unwrap()), registers(before));
             assert_eq!(
-                edge.read_word(pid, before.program_counter().get()).unwrap(),
+                edge.read_word(tid, before.program_counter().get()).unwrap(),
                 code
             );
             for (at, word) in scratch.into_iter().enumerate() {
                 assert_eq!(
-                    edge.read_word(pid, before.stack_pointer() - 256 + at as u64 * 8)
+                    edge.read_word(tid, before.stack_pointer() - 256 + at as u64 * 8)
                         .unwrap(),
                     word
                 );
@@ -506,7 +513,7 @@ mod tests {
                 assert_eq!(outcome.unwrap(), 0);
                 assert!(pending.is_none());
             }
-            edge.set_registers(pid, original).unwrap();
+            edge.set_registers(tid, original).unwrap();
             drop(wait);
             drop(hub);
             drop(child);

@@ -34,9 +34,9 @@ use crate::inspect::frames::{
     RootOrigin, StackRoot, UnwindModule,
 };
 
-use crate::backend::linux::native::InspectionOps;
-use crate::backend::linux::{RuntimeModule, debug_thread_id};
+use crate::control::{RuntimeModule, debug_thread_id};
 use crate::inspect::inspection::variable_context;
+use crate::target::traits::TargetRead;
 
 const DESCRIPTION_LIMITS: InspectionLimits = InspectionLimits {
     variables: 16,
@@ -72,7 +72,7 @@ pub struct SavedVariable<'a> {
     pub member: &'a crate::RecordMember,
 }
 
-pub fn async_stack<'a, P: InspectionOps>(
+pub fn async_stack<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -80,7 +80,7 @@ pub fn async_stack<'a, P: InspectionOps>(
     async_stack_counted(view, process, root, None)
 }
 
-fn async_stack_counted<'a, P: InspectionOps>(
+fn async_stack_counted<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -122,7 +122,7 @@ fn async_stack_counted<'a, P: InspectionOps>(
     }))
 }
 
-pub fn async_backtrace<'a, P: InspectionOps>(
+pub fn async_backtrace<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -135,7 +135,7 @@ pub fn async_backtrace<'a, P: InspectionOps>(
     }))
 }
 
-pub fn resolve_async_frame<'a, P: InspectionOps>(
+pub fn resolve_async_frame<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -160,7 +160,7 @@ pub fn resolve_async_frame<'a, P: InspectionOps>(
     Ok(Some(suspended_frame(view, id, frame, future)))
 }
 
-pub fn describe_awaited<'a, P: InspectionOps>(
+pub fn describe_awaited<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     stop_id: StopId,
@@ -173,12 +173,12 @@ pub fn describe_awaited<'a, P: InspectionOps>(
     }
 }
 
-pub fn task_awaiting<'a, P: InspectionOps>(
+pub fn task_awaiting<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     stop_id: StopId,
     task: crate::TaskId,
-    reader: nix::unistd::Pid,
+    reader: crate::ThreadId,
     usage: &Cell<InspectionUsage>,
 ) -> Option<Arc<str>> {
     let root = crate::inspect::runtimes::task_root(view, process, task, reader).ok()??;
@@ -204,7 +204,7 @@ pub fn task_awaiting<'a, P: InspectionOps>(
     described
 }
 
-fn awaited_summary<'a, P: InspectionOps>(
+fn awaited_summary<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     stop_id: StopId,
@@ -246,7 +246,7 @@ fn awaited_summary<'a, P: InspectionOps>(
     }
 }
 
-pub fn suspended_frame<P: InspectionOps>(
+pub fn suspended_frame<P: TargetRead>(
     view: &TargetView<'_, P>,
     id: StackFrameId,
     frame: StackFrame,
@@ -314,7 +314,7 @@ fn polling_variable(
         })
 }
 
-pub fn splice_driven<'a, P: InspectionOps>(
+pub fn splice_driven<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -431,7 +431,7 @@ pub fn splice_driven<'a, P: InspectionOps>(
     Ok(spliced)
 }
 
-fn driving_root<'a, P: InspectionOps>(
+fn driving_root<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -464,9 +464,9 @@ fn driving_root<'a, P: InspectionOps>(
 
 /// Finds the address of the coroutine object currently being polled by a running
 /// `poll` body by matching outer coroutine frames down the await chain.
-pub fn polled_future<P: InspectionOps>(
+pub fn polled_future<P: TargetRead>(
     view: &TargetView<'_, P>,
-    pid: nix::unistd::Pid,
+    pid: crate::ThreadId,
     coroutine: TypeReference,
     at: Option<StackFrameId>,
 ) -> Option<VirtualAddress> {
@@ -566,7 +566,7 @@ pub fn polled_future<P: InspectionOps>(
     clippy::too_many_arguments,
     reason = "a stack's parts and the body frame"
 )]
-fn captured_future<'a, P: InspectionOps>(
+fn captured_future<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -593,7 +593,7 @@ fn captured_future<'a, P: InspectionOps>(
     Some((module, future, ty))
 }
 
-pub fn driven_futures<'a, P: InspectionOps>(
+pub fn driven_futures<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -700,7 +700,7 @@ pub fn driven_futures<'a, P: InspectionOps>(
 }
 
 #[expect(clippy::too_many_arguments, reason = "a stack's parts and the future")]
-fn bodies_chain<'a, P: InspectionOps>(
+fn bodies_chain<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -762,7 +762,7 @@ fn bodies_chain<'a, P: InspectionOps>(
 }
 
 #[expect(clippy::too_many_arguments, reason = "a stack's parts and the frame")]
-fn driven_chain<'a, P: InspectionOps>(
+fn driven_chain<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -786,7 +786,7 @@ fn driven_chain<'a, P: InspectionOps>(
 }
 
 #[expect(clippy::too_many_arguments, reason = "a stack's parts and the frame")]
-fn driven_root<'a, P: InspectionOps>(
+fn driven_root<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -817,7 +817,7 @@ fn driven_root<'a, P: InspectionOps>(
     Ok((module, object, ty))
 }
 
-fn polled_self<'a, P: InspectionOps>(
+fn polled_self<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -838,7 +838,7 @@ fn polled_self<'a, P: InspectionOps>(
     polled_word(view, process, root, module, storage).map_or(Polled::Typed(Some(ty)), Polled::At)
 }
 
-fn polled_word<'a, P: InspectionOps>(
+fn polled_word<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -865,7 +865,7 @@ fn polled_word<'a, P: InspectionOps>(
 }
 
 #[expect(clippy::too_many_arguments, reason = "a stack's parts and the frame")]
-fn frame_variable<'a, P: InspectionOps>(
+fn frame_variable<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -940,7 +940,7 @@ fn frame_variable<'a, P: InspectionOps>(
     Ok((module, located.storage, ty, declared))
 }
 
-pub fn async_variables<P: InspectionOps>(
+pub fn async_variables<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -1000,7 +1000,7 @@ pub fn async_variables<P: InspectionOps>(
     Ok(variables)
 }
 
-pub fn saved_variables<'a, P: InspectionOps>(
+pub fn saved_variables<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     resolved: &ResolvedFrame,
 ) -> Result<Vec<SavedVariable<'a>>> {
@@ -1020,7 +1020,7 @@ pub fn saved_variables<'a, P: InspectionOps>(
     Ok(saved(coroutine, state, object, ty))
 }
 
-fn suspended_module<'a, P: InspectionOps>(
+fn suspended_module<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     module: &LoadedModule,
     ty: TypeReference,

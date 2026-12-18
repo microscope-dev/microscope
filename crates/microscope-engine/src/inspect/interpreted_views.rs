@@ -5,9 +5,9 @@ use super::presentation::{
     MAX_DEPTH, ModuleScope, drawings, interpreted_scan_key, view_presentation,
 };
 use super::runtimes::BoundRuntime;
-use crate::backend::linux::native::InspectionOps;
 use crate::eval::target::Stop;
 use crate::runtime_model::{InterpretedHandle, InterpretedSlot};
+use crate::target::traits::TargetRead;
 use crate::view::run::Failure;
 use crate::view::{Choice, ViewSet};
 use crate::{Presentation, RuntimeId, TypeInfo, ValueChildren, VariableState};
@@ -19,7 +19,7 @@ pub struct InterpretedView {
     pub bound: Arc<ViewBound>,
 }
 
-impl<P: InspectionOps> StopMachine<'_, '_, P> {
+impl<P: TargetRead> StopMachine<'_, '_, P> {
     pub fn present_interpreted(
         &mut self,
         runtime: &BoundRuntime,

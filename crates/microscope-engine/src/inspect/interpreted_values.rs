@@ -4,7 +4,6 @@ use super::evaluation::{Frame, Place, StopMachine, StopObject};
 use super::frames::FrameScope;
 use super::runtimes::BoundRuntime;
 use crate::InspectionLimits;
-use crate::backend::linux::native::InspectionOps;
 use crate::eval::error::ErrorKind;
 use crate::eval::number::{Exact, Float, FloatFormat};
 use crate::eval::target::{Key, Loaded, LoadedValue, Lookup, Refusal, Rules, Stop};
@@ -13,6 +12,7 @@ use crate::runtime_model::{
     InterpretedFailure, InterpretedHandle, InterpretedKey, InterpretedKind, InterpretedName,
     InterpretedStep, RuntimeStop,
 };
+use crate::target::traits::TargetRead;
 use crate::{Error, InspectedValue, Presentation, RuntimeId, VariableState, VirtualAddress};
 
 fn stop(failure: InterpretedFailure) -> Stop {
@@ -26,7 +26,7 @@ fn stop(failure: InterpretedFailure) -> Stop {
     }
 }
 
-impl<P: InspectionOps> Frame<'_, P> {
+impl<P: TargetRead> Frame<'_, P> {
     pub fn lookup_interpreted(&self, name: &str) -> Result<Option<Lookup<StopObject>>, Refusal> {
         let FrameScope::Interpreted { runtime, frame } = self.resolved().scope else {
             return Ok(None);
@@ -100,7 +100,7 @@ impl<P: InspectionOps> Frame<'_, P> {
     }
 }
 
-impl<P: InspectionOps> StopMachine<'_, '_, P> {
+impl<P: TargetRead> StopMachine<'_, '_, P> {
     fn interpreted<T>(
         &mut self,
         runtime: RuntimeId,

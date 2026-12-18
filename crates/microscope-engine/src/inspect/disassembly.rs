@@ -1,11 +1,11 @@
 use std::collections::BTreeMap;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
-use crate::backend::linux::BreakpointSite;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::BreakpointSite;
 use crate::disassembly::{CodeRead, CodeSource, Engine, decoder_for};
 use crate::protocol::StopId;
+use crate::target::traits::TargetRead;
 use crate::unwind::{RegisterFile, UnwindModule, unwind_module_for};
 use crate::{
     AddressDescription, AddressRange, BoundaryEvidence, DisassembledFunction, Disassembly,
@@ -16,7 +16,7 @@ use crate::{
 use super::memory::read_logical_memory;
 use super::{TargetView, describe_address_in_modules};
 
-pub fn disassemble<P: InspectionOps>(
+pub fn disassemble<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     pid: Pid,
@@ -145,7 +145,7 @@ struct TargetCode<'a, P> {
     registers: RegisterFile,
 }
 
-impl<P: InspectionOps> CodeSource for TargetCode<'_, P> {
+impl<P: TargetRead> CodeSource for TargetCode<'_, P> {
     fn read(&mut self, address: VirtualAddress, size: usize) -> Result<CodeRead> {
         let room = usize::try_from(u64::MAX - address.get()).unwrap_or(usize::MAX);
         let read = read_logical_memory(

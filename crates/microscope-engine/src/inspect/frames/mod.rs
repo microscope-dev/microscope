@@ -2,10 +2,10 @@ use crate::inspect::{ProcessView, TargetView};
 mod unwind;
 pub use unwind::*;
 
-use crate::backend::linux::Registers;
+use crate::arch::Registers;
 use std::collections::BTreeSet;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
 use crate::debug_info::VariableRuntimeError;
 use crate::protocol::{FramePresentation, PresentedFrame, StepKind, StopId, StopReason};
@@ -21,13 +21,13 @@ use crate::{
     VariableUnavailableReason, VirtualAddress,
 };
 
-use crate::backend::linux::debug_thread_id;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::debug_thread_id;
 use crate::inspect::activation::{StackPosition, StackView};
 use crate::inspect::callers::Callers;
 use crate::inspect::memory::PtraceMemory;
+use crate::target::traits::TargetRead;
 
-pub fn presentation_for_stopped_thread<P: InspectionOps>(
+pub fn presentation_for_stopped_thread<P: TargetRead>(
     view: &TargetView<'_, P>,
     pid: Pid,
 ) -> Result<FramePresentation> {
@@ -42,7 +42,7 @@ pub fn presentation_for_stopped_thread<P: InspectionOps>(
     )
 }
 
-pub fn presentation_for_thread<P: InspectionOps>(
+pub fn presentation_for_thread<P: TargetRead>(
     view: &TargetView<'_, P>,
     pid: Pid,
     reason: Option<&StopReason>,
@@ -128,7 +128,7 @@ pub fn presentation_for_thread<P: InspectionOps>(
     make_presentation(instruction, chain.instances.as_ref(), visible)
 }
 
-pub fn stopped_location<P: InspectionOps>(
+pub fn stopped_location<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -163,7 +163,7 @@ pub fn stopped_location<P: InspectionOps>(
     })
 }
 
-pub fn backtrace<P: InspectionOps>(
+pub fn backtrace<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -204,7 +204,7 @@ pub fn backtrace<P: InspectionOps>(
     Ok(trace)
 }
 
-pub fn expand_backtrace<'a, P: InspectionOps>(
+pub fn expand_backtrace<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -237,7 +237,7 @@ pub fn expand_backtrace<'a, P: InspectionOps>(
     Ok(expanded)
 }
 
-pub fn root_presentation<P: InspectionOps>(
+pub fn root_presentation<P: TargetRead>(
     view: &TargetView<'_, P>,
     root: &StackRoot,
 ) -> Result<Option<FramePresentation>> {
@@ -246,7 +246,7 @@ pub fn root_presentation<P: InspectionOps>(
         .transpose()
 }
 
-pub fn physical_stack<'a, P: InspectionOps>(
+pub fn physical_stack<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -273,7 +273,7 @@ pub fn physical_stack<'a, P: InspectionOps>(
     })
 }
 
-pub fn walk_stack<'a, T, P: InspectionOps>(
+pub fn walk_stack<'a, T, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -368,7 +368,7 @@ pub fn walk_stack<'a, T, P: InspectionOps>(
     Ok((native, after_call, walk(&mut provider, initial)))
 }
 
-fn thread_stacks<'a, P: InspectionOps>(
+fn thread_stacks<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     runtimes: &[crate::inspect::runtimes::BoundRuntime],
@@ -389,7 +389,7 @@ fn thread_stacks<'a, P: InspectionOps>(
         .collect()
 }
 
-pub fn resolve_frame<'a, P: InspectionOps>(
+pub fn resolve_frame<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -399,7 +399,7 @@ pub fn resolve_frame<'a, P: InspectionOps>(
     resolve_presented_frame(view, process, root, frame, presentation.as_ref())
 }
 
-pub fn resolve_presented_frame<'a, P: InspectionOps>(
+pub fn resolve_presented_frame<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -465,7 +465,7 @@ pub fn resolve_presented_frame<'a, P: InspectionOps>(
     resolved_in(view, process, root, &stack, &modules, &expanded, frame)
 }
 
-pub fn resolved_in<'a, P: InspectionOps>(
+pub fn resolved_in<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -573,7 +573,7 @@ pub fn resolved_in<'a, P: InspectionOps>(
     })
 }
 
-pub fn below_stack_pointer<'a, P: InspectionOps>(
+pub fn below_stack_pointer<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -597,7 +597,7 @@ pub fn below_stack_pointer<'a, P: InspectionOps>(
     Some(low..stack_pointer)
 }
 
-pub fn frame_cfa<P: InspectionOps>(
+pub fn frame_cfa<P: TargetRead>(
     view: &TargetView<'_, P>,
     pid: Pid,
     modules: &[UnwindModule<'_>],
@@ -630,7 +630,7 @@ pub fn frame_cfa<P: InspectionOps>(
         .map_err(|termination| variable_cfa_error(&termination))
 }
 
-fn outer_frame_location<'a, P: InspectionOps>(
+fn outer_frame_location<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -664,7 +664,7 @@ fn outer_frame_location<'a, P: InspectionOps>(
     })
 }
 
-pub fn stack_view<P: InspectionOps>(view: &TargetView<'_, P>, pid: Pid) -> StackView {
+pub fn stack_view<P: TargetRead>(view: &TargetView<'_, P>, pid: Pid) -> StackView {
     view.process
         .as_ref()
         .and_then(|process| crate::inspect::runtimes::task_stack(view, process, pid))
@@ -674,7 +674,7 @@ pub fn stack_view<P: InspectionOps>(view: &TargetView<'_, P>, pid: Pid) -> Stack
         )
 }
 
-pub fn stack_position<P: InspectionOps>(
+pub fn stack_position<P: TargetRead>(
     view: &TargetView<'_, P>,
     pid: Pid,
     native: &Registers,
@@ -682,7 +682,7 @@ pub fn stack_position<P: InspectionOps>(
     stack_view(view, pid).position(native.stack_pointer())
 }
 
-pub fn resolve_select_frame<P: InspectionOps>(
+pub fn resolve_select_frame<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     context: ExecutionContext,
@@ -695,7 +695,7 @@ pub fn resolve_select_frame<P: InspectionOps>(
         .ok_or(Error::AmbiguousInlineFrame)
 }
 
-pub fn resolve_select_context<P: InspectionOps>(
+pub fn resolve_select_context<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     context: ExecutionContext,

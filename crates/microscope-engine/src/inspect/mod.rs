@@ -9,22 +9,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use nix::unistd::Pid;
-
-use crate::backend::linux::code_copies::Copy as CodeCopy;
-use crate::backend::linux::inspector::Inspectors;
-use crate::backend::linux::native::InspectionOps;
-use crate::backend::linux::signals::SignalPolicies;
-use crate::backend::linux::{
+use crate::control::code_copies::Copy as CodeCopy;
+use crate::control::inspector::Inspectors;
+use crate::control::{
     BreakpointOwner, BreakpointSite, LinuxError, MainProgram, RuntimeModule, backend_error,
-    debug_thread_id, process_id,
 };
 use crate::protocol::{Breakpoint, FramePresentation, StopId, StopReason};
+use crate::target::signals::SignalPolicies;
+use crate::target::traits::TargetRead;
 use crate::unwind::{UnwindModule, unwind_module_for};
 use crate::{
     AddressDescription, BreakpointLocation, CodeInstanceId, Error, ExecutionContext, LoadedModule,
-    LoadedModuleRecord, LoadedModuleSnapshot, ModuleAddress, ModuleId, Result, StackFrameId,
-    StoppedSelection, TrapAddress, TypeReference, VirtualAddress,
+    LoadedModuleRecord, LoadedModuleSnapshot, ModuleAddress, ModuleId, ProcessId, Result,
+    StackFrameId, StoppedSelection, ThreadId as Pid, TrapAddress, TypeReference, VirtualAddress,
 };
 
 pub mod activation;
@@ -72,7 +69,7 @@ impl PublicStop {
             triggering_thread,
             reason,
             presentations,
-            selected: ExecutionContext::Thread(debug_thread_id(triggering_thread)),
+            selected: ExecutionContext::Thread(triggering_thread),
             selected_thread: Some(triggering_thread),
             selected_frames: BTreeMap::new(),
             caches: StopCaches::default(),
@@ -165,7 +162,8 @@ pub static NEVER_INTERRUPTED: NeverInterrupted = NeverInterrupted;
 /// process or core dump is loaded).
 #[derive(Clone, Copy)]
 pub struct ProcessView<'a> {
-    pub tgid: Pid,
+    pub tgid: ProcessId,
+    pub main_thread: Pid,
     pub loaded_module: LoadedModule,
     pub unfollowed_exec: Option<&'a str>,
     pub stop: Option<&'a PublicStop>,
@@ -178,8 +176,8 @@ pub struct ProcessView<'a> {
 }
 
 impl<'a> ProcessView<'a> {
-    pub fn validate_process(&self, requested: crate::protocol::ProcessId) -> Result<()> {
-        if process_id(self.tgid) == requested {
+    pub fn validate_process(&self, requested: ProcessId) -> Result<()> {
+        if self.tgid == requested {
             Ok(())
         } else {
             Err(Error::NotRunning)
@@ -206,19 +204,19 @@ impl<'a> ProcessView<'a> {
     }
 
     pub fn memory_thread(&self) -> Pid {
-        if self.threads.is_stopped(self.tgid) {
-            return self.tgid;
+        if self.threads.is_stopped(self.main_thread) {
+            return self.main_thread;
         }
         self.threads
             .stopped_pids()
             .into_iter()
             .next()
-            .unwrap_or(self.tgid)
+            .unwrap_or(self.main_thread)
     }
 
     pub fn validate_stopped_thread(&self, pid: Pid) -> Result<()> {
         if !self.threads.contains(pid) {
-            return Err(Error::UnknownThread(debug_thread_id(pid)));
+            return Err(Error::UnknownThread(pid));
         }
         if self.threads.is_stopped(pid) {
             Ok(())
@@ -280,7 +278,7 @@ impl<'a> ProcessView<'a> {
 
 /// Transient, zero-allocation borrow of everything needed to inspect a target
 /// (live stopped process or post-mortem core dump).
-pub struct TargetView<'a, P: InspectionOps> {
+pub struct TargetView<'a, P: TargetRead> {
     pub ptrace: &'a P,
     pub main: &'a MainProgram,
     pub modules: &'a BTreeMap<ModuleId, RuntimeModule>,
@@ -293,15 +291,15 @@ pub struct TargetView<'a, P: InspectionOps> {
     pub interrupt: &'a dyn InterruptSource,
 }
 
-impl<P: InspectionOps> Clone for TargetView<'_, P> {
+impl<P: TargetRead> Clone for TargetView<'_, P> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<P: InspectionOps> Copy for TargetView<'_, P> {}
+impl<P: TargetRead> Copy for TargetView<'_, P> {}
 
-impl<'a, P: InspectionOps> TargetView<'a, P> {
+impl<'a, P: TargetRead> TargetView<'a, P> {
     pub fn process(&self) -> Result<&ProcessView<'a>> {
         self.process.as_ref().ok_or(Error::NotRunning)
     }
@@ -386,7 +384,7 @@ impl<'a, P: InspectionOps> TargetView<'a, P> {
         let process = self.process()?;
         let stop = process.stop.ok_or(Error::NotStopped)?;
         Ok(StoppedSelection {
-            process: process_id(process.tgid),
+            process: process.tgid,
             stop: stop.id,
             execution: stop.selected,
             frame: selected_frame(stop),

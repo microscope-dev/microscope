@@ -15,7 +15,7 @@ use crate::{
 
 use crate::inspect::frames::{Expanded, FrameOrigin, FrameSource};
 
-use crate::backend::linux::RuntimeModule;
+use crate::control::RuntimeModule;
 use crate::inspect::interpreted::{Placed, interpreted_frame};
 
 use super::SavedVariable;

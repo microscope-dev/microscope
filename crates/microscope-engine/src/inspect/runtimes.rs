@@ -1,11 +1,11 @@
-use crate::backend::linux::Registers;
-use crate::backend::linux::arch::NATIVE_AUDIT_ARCH;
+use crate::arch::Registers;
+use crate::arch::x86_64::NATIVE_AUDIT_ARCH;
 use crate::inspect::{ProcessView, TargetView};
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
 use crate::protocol::StopId;
 use crate::runtime_model::{
@@ -24,10 +24,10 @@ use super::activation::TaskStack;
 use super::frames::{RootOrigin, StackRoot};
 use super::holdings;
 use super::memory::read_logical_block;
-use crate::backend::linux::native::InspectionOps;
-use crate::backend::linux::signals::Signal;
-use crate::backend::linux::tls::TlsModule;
-use crate::backend::linux::{BreakpointSite, debug_pid, debug_thread_id};
+use crate::control::{BreakpointSite, debug_pid, debug_thread_id};
+use crate::target::signals::Signal;
+use crate::target::tls::TlsModule;
+use crate::target::traits::TargetRead;
 
 pub struct TaskSets {
     sets: Arc<[u64]>,
@@ -94,7 +94,8 @@ static EMPTY_REPORTED_LOCALS: BTreeMap<VirtualAddress, crate::runtime_model::Rep
 
 struct ProcessStop<'a, P> {
     ptrace: &'a P,
-    process: Pid,
+    process: crate::ProcessId,
+    main_thread: Pid,
 
     reader: Pid,
     breakpoints: &'a std::collections::BTreeMap<VirtualAddress, BreakpointSite>,
@@ -125,7 +126,7 @@ fn unique_target(
     (host == thread && rest.get(1).is_none_or(|(host, _)| *host != thread)).then_some(target)
 }
 
-impl<P: InspectionOps> ProcessStop<'_, P> {
+impl<P: TargetRead> ProcessStop<'_, P> {
     fn thread_identities(&self) -> Arc<[(ThreadId, crate::runtime_model::TargetThreadId)]> {
         Arc::clone(self.identities.get_or_init(|| {
             let read = || {
@@ -157,12 +158,12 @@ fn blocked_futex(registers: &Registers) -> Option<u64> {
     // EINTR, ERESTARTSYS, ERESTARTNOINTR, ERESTARTNOHAND, ERESTART_RESTARTBLOCK.
     const INTERRUPTED: [i64; 5] = [-4, -512, -513, -514, -516];
     let [address, ..] = registers.syscall_arguments(NATIVE_AUDIT_ARCH);
-    (registers.syscall_number() == nix::libc::SYS_futex.cast_unsigned()
+    (registers.syscall_number() == crate::target::events::LINUX_X86_64_SYS_FUTEX
         && INTERRUPTED.contains(&registers.syscall_result().cast_signed()))
     .then_some(address)
 }
 
-impl<P: InspectionOps> RuntimeStop for ProcessStop<'_, P> {
+impl<P: TargetRead> RuntimeStop for ProcessStop<'_, P> {
     fn target_thread_id(&self, thread: ThreadId) -> Option<crate::runtime_model::TargetThreadId> {
         if self.threads.binary_search(&thread).is_err() {
             return None;
@@ -264,12 +265,12 @@ impl<P: InspectionOps> RuntimeStop for ProcessStop<'_, P> {
     }
 
     fn main_thread(&self) -> Option<ThreadId> {
-        let main = debug_thread_id(self.process);
+        let main = self.main_thread;
         self.threads.binary_search(&main).is_ok().then_some(main)
     }
 }
 
-pub fn runtimes<'a, P: InspectionOps>(
+pub fn runtimes<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
 ) -> Vec<BoundRuntime> {
@@ -290,7 +291,7 @@ pub fn runtimes<'a, P: InspectionOps>(
         .collect()
 }
 
-pub fn unbound_runtimes<'a, P: InspectionOps>(
+pub fn unbound_runtimes<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
 ) -> Vec<Arc<str>> {
@@ -300,7 +301,7 @@ pub fn unbound_runtimes<'a, P: InspectionOps>(
         .collect()
 }
 
-pub fn loaded_images<'a, P: InspectionOps>(
+pub fn loaded_images<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
 ) -> impl Iterator<Item = (LoadedModule, &'a Arc<ModuleImage>)> {
@@ -312,7 +313,7 @@ pub fn loaded_images<'a, P: InspectionOps>(
     )
 }
 
-pub fn module_holding<'a, P: InspectionOps>(
+pub fn module_holding<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     address: VirtualAddress,
@@ -326,7 +327,7 @@ pub fn module_holding<'a, P: InspectionOps>(
     })
 }
 
-pub fn bind_runtimes<P: InspectionOps>(
+pub fn bind_runtimes<P: TargetRead>(
     view: &TargetView<'_, P>,
     image: &Arc<ModuleImage>,
 ) -> Vec<std::result::Result<Arc<dyn RuntimeModel>, runtime_model::Unbound>> {
@@ -337,7 +338,7 @@ pub fn bind_runtimes<P: InspectionOps>(
         .clone()
 }
 
-pub fn runtime_process_code<'a, P: InspectionOps>(
+pub fn runtime_process_code<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     runtimes: &[BoundRuntime],
@@ -363,7 +364,7 @@ pub fn runtime_process_code<'a, P: InspectionOps>(
         .collect()
 }
 
-fn image_range<'a, P: InspectionOps>(
+fn image_range<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     module: &LoadedModule,
@@ -381,7 +382,7 @@ fn image_range<'a, P: InspectionOps>(
     (start <= last).then_some((module.image, AddressRange { start, end }))
 }
 
-pub fn with_runtime_stop<'a, T, P: InspectionOps>(
+pub fn with_runtime_stop<'a, T, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     runtime: &BoundRuntime,
@@ -391,7 +392,7 @@ pub fn with_runtime_stop<'a, T, P: InspectionOps>(
     with_counted_runtime_stop(view, process, runtime, reader, None, read)
 }
 
-fn with_counted_runtime_stop<'a, T, P: InspectionOps>(
+fn with_counted_runtime_stop<'a, T, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     runtime: &BoundRuntime,
@@ -402,7 +403,7 @@ fn with_counted_runtime_stop<'a, T, P: InspectionOps>(
     with_process_stop(view, process, &runtime.module, reader, usage, read)
 }
 
-pub fn with_module_stop<'a, T, P: InspectionOps>(
+pub fn with_module_stop<'a, T, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     module: &LoadedModule,
@@ -412,7 +413,7 @@ pub fn with_module_stop<'a, T, P: InspectionOps>(
     with_process_stop(view, process, module, reader, None, read)
 }
 
-pub fn with_process_stop<'a, T, P: InspectionOps>(
+pub fn with_process_stop<'a, T, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     module: &LoadedModule,
@@ -423,6 +424,7 @@ pub fn with_process_stop<'a, T, P: InspectionOps>(
     read(&ProcessStop {
         ptrace: view.ptrace,
         process: process.tgid,
+        main_thread: process.main_thread,
         reader,
         breakpoints: process.breakpoints,
         bias: module.load_bias,
@@ -449,7 +451,7 @@ pub fn with_process_stop<'a, T, P: InspectionOps>(
     })
 }
 
-pub fn task_sets<'a, P: InspectionOps>(
+pub fn task_sets<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
 ) -> Arc<[Arc<str>]> {
@@ -471,7 +473,7 @@ pub fn task_sets<'a, P: InspectionOps>(
     gaps
 }
 
-fn find_task_sets<'a, P: InspectionOps>(
+fn find_task_sets<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     reader: Pid,
@@ -583,7 +585,7 @@ fn find_task_sets<'a, P: InspectionOps>(
 }
 
 #[expect(clippy::too_many_arguments)]
-fn collect_held_sets<'a, P: InspectionOps>(
+fn collect_held_sets<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     reader: Pid,
@@ -621,7 +623,7 @@ pub fn task_ref(process: &ProcessView<'_>, task: TaskId) -> TaskRef {
     }
 }
 
-pub fn tasks<P: InspectionOps>(
+pub fn tasks<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     from: Option<TaskCursor>,
@@ -719,7 +721,7 @@ pub fn tasks<P: InspectionOps>(
     })
 }
 
-fn task_snapshot<'a, P: InspectionOps>(
+fn task_snapshot<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     runtime: &BoundRuntime,
@@ -774,7 +776,7 @@ fn task_snapshot<'a, P: InspectionOps>(
     }
 }
 
-fn task_location<'a, P: InspectionOps>(
+fn task_location<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     code: CodeAddress,
@@ -819,7 +821,7 @@ fn task_location<'a, P: InspectionOps>(
     }
 }
 
-fn recorded_location<'a, P: InspectionOps>(
+fn recorded_location<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     module: &LoadedModule,
@@ -854,7 +856,7 @@ fn recorded_location<'a, P: InspectionOps>(
     }
 }
 
-pub fn thread_activity<'a, P: InspectionOps>(
+pub fn thread_activity<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     pid: Pid,
@@ -875,7 +877,7 @@ pub fn thread_activity<'a, P: InspectionOps>(
     activity
 }
 
-pub fn current_task<'a, P: InspectionOps>(
+pub fn current_task<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     pid: Pid,
@@ -911,7 +913,7 @@ pub fn current_task<'a, P: InspectionOps>(
     found
 }
 
-pub fn thread_labels<'a, P: InspectionOps>(
+pub fn thread_labels<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     pid: Pid,
@@ -931,7 +933,7 @@ pub fn thread_labels<'a, P: InspectionOps>(
         .unwrap_or_else(|| Arc::from([]))
 }
 
-fn read_thread_labels<'a, P: InspectionOps>(
+fn read_thread_labels<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
 ) -> BTreeMap<Pid, Arc<[ThreadLabel]>> {
@@ -1004,7 +1006,7 @@ fn read_thread_labels<'a, P: InspectionOps>(
         .collect()
 }
 
-fn read_thread_activity<'a, P: InspectionOps>(
+fn read_thread_activity<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     pid: Pid,
@@ -1051,7 +1053,7 @@ fn read_thread_activity<'a, P: InspectionOps>(
     found
 }
 
-pub fn task_stack<'a, P: InspectionOps>(
+pub fn task_stack<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     pid: Pid,
@@ -1079,7 +1081,7 @@ pub fn task_stack<'a, P: InspectionOps>(
         })
 }
 
-pub fn task_stack_bounds<'a, P: InspectionOps>(
+pub fn task_stack_bounds<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     task: TaskId,
@@ -1098,7 +1100,7 @@ pub fn task_stack_bounds<'a, P: InspectionOps>(
     })
 }
 
-pub fn defers<P: InspectionOps>(view: &TargetView<'_, P>, signal: Signal) -> bool {
+pub fn defers<P: TargetRead>(view: &TargetView<'_, P>, signal: Signal) -> bool {
     view.process.as_ref().is_some_and(|process| {
         loaded_images(view, process)
             .flat_map(|(_, image)| bind_runtimes(view, image))
@@ -1113,7 +1115,7 @@ pub fn defers<P: InspectionOps>(view: &TargetView<'_, P>, signal: Signal) -> boo
     })
 }
 
-pub fn stack_root<P: InspectionOps>(
+pub fn stack_root<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     context: ExecutionContext,
@@ -1132,7 +1134,7 @@ pub fn stack_root<P: InspectionOps>(
     task_root(view, process, task, reader)?.ok_or(Error::UnknownTask(task))
 }
 
-pub fn task_root<'a, P: InspectionOps>(
+pub fn task_root<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     task: TaskId,
@@ -1185,7 +1187,7 @@ pub fn task_root<'a, P: InspectionOps>(
     }))
 }
 
-pub fn context_thread<P: InspectionOps>(
+pub fn context_thread<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     context: ExecutionContext,
@@ -1208,8 +1210,8 @@ mod identity_tests {
         pairs: Vec<(Pid, TargetThreadId)>,
     }
 
-    impl InspectionOps for Edge {
-        fn target_thread_ids(&self, _: Pid, _: &[Pid]) -> Vec<(Pid, TargetThreadId)> {
+    impl TargetRead for Edge {
+        fn target_thread_ids(&self, _: crate::ProcessId, _: &[Pid]) -> Vec<(Pid, TargetThreadId)> {
             self.reads.set(self.reads.get() + 1);
             self.pairs.clone()
         }
@@ -1228,8 +1230,9 @@ mod identity_tests {
     ) -> ProcessStop<'a, Edge> {
         ProcessStop {
             ptrace: edge,
-            process: Pid::from_raw(5000),
-            reader: Pid::from_raw(5000),
+            process: crate::ProcessId::new(5000),
+            main_thread: Pid::new(5000),
+            reader: Pid::new(5000),
             breakpoints: sites,
             bias: crate::LoadBias::default(),
             tls: None,
@@ -1254,8 +1257,8 @@ mod identity_tests {
         let edge = Edge {
             reads: Cell::new(0),
             pairs: vec![
-                (Pid::from_raw(5000), target),
-                (Pid::from_raw(7), TargetThreadId::new(8).unwrap()),
+                (Pid::new(5000), target),
+                (Pid::new(7), TargetThreadId::new(8).unwrap()),
             ],
         };
         let sites = std::collections::BTreeMap::new();
@@ -1288,7 +1291,7 @@ mod identity_tests {
         let other = crate::runtime_model::TargetThreadId::new(8).unwrap();
         let mut edge = Edge {
             reads: Cell::new(0),
-            pairs: vec![(Pid::from_raw(5000), target), (Pid::from_raw(9), other)],
+            pairs: vec![(Pid::new(5000), target), (Pid::new(9), other)],
         };
         let sites = std::collections::BTreeMap::new();
         let memory = crate::runtime_model::StopMemory::default();
@@ -1296,7 +1299,7 @@ mod identity_tests {
             stop(&edge, &sites, Some(&memory)).target_thread_id(host),
             Some(target)
         );
-        edge.pairs = vec![(Pid::from_raw(5000), target), (Pid::from_raw(7), other)];
+        edge.pairs = vec![(Pid::new(5000), target), (Pid::new(7), other)];
         assert_eq!(
             stop(&edge, &sites, Some(&memory)).target_thread_id(ThreadId::new(7)),
             Some(other)
@@ -1310,8 +1313,8 @@ mod identity_tests {
         let edge = Edge {
             reads: Cell::new(0),
             pairs: vec![
-                (Pid::from_raw(5000), TargetThreadId::new(7).unwrap()),
-                (Pid::from_raw(5000), TargetThreadId::new(8).unwrap()),
+                (Pid::new(5000), TargetThreadId::new(7).unwrap()),
+                (Pid::new(5000), TargetThreadId::new(8).unwrap()),
             ],
         };
         let sites = std::collections::BTreeMap::new();

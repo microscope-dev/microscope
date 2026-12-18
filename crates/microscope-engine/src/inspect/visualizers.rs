@@ -16,9 +16,9 @@ use super::evaluation::{Place, StopMachine};
 use super::interpreted::InterpretedChildren;
 use super::memory::read_logical_block;
 use super::presentation::{ModuleScope, view_place};
-use crate::backend::linux::native::InspectionOps;
+use crate::target::traits::TargetRead;
 
-pub fn visualizer_inputs<P: InspectionOps>(
+pub fn visualizer_inputs<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &VisualizerReference,
     limits: InspectionLimits,
@@ -66,7 +66,7 @@ pub fn visualizer_inputs<P: InspectionOps>(
     })
 }
 
-fn drawing_bytes<P: InspectionOps>(
+fn drawing_bytes<P: TargetRead>(
     view: &TargetView<'_, P>,
     address: u64,
     length: u64,
@@ -88,7 +88,7 @@ fn drawing_bytes<P: InspectionOps>(
     read_block(view, address, length).map_err(|error| Arc::from(error.to_string()))
 }
 
-fn read_block<P: InspectionOps>(
+fn read_block<P: TargetRead>(
     view: &TargetView<'_, P>,
     address: u64,
     length: u64,
@@ -113,7 +113,7 @@ fn read_block<P: InspectionOps>(
     }
 }
 
-pub fn numbers<P: InspectionOps>(
+pub fn numbers<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &ValueChildrenReference,
     most_bytes: u64,
@@ -172,7 +172,7 @@ fn interpreted_children_of(reference: &ValueChildrenReference) -> Option<&Interp
         .downcast_ref::<InterpretedChildren>()
 }
 
-fn array_numbers<P: InspectionOps>(
+fn array_numbers<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &ValueChildrenReference,
     array: &InterpretedArray,
@@ -203,7 +203,7 @@ fn array_numbers<P: InspectionOps>(
     }))
 }
 
-fn contiguous<P: InspectionOps>(
+fn contiguous<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &ValueChildrenReference,
 ) -> Result<Option<(u64, u64, TypeReference, u64)>> {
@@ -276,10 +276,7 @@ fn contiguous<P: InspectionOps>(
     Ok(Some((address.get(), reference.total, element, stride)))
 }
 
-fn number_kind<P: InspectionOps>(
-    view: &TargetView<'_, P>,
-    ty: TypeReference,
-) -> Option<NumberKind> {
+fn number_kind<P: TargetRead>(view: &TargetView<'_, P>, ty: TypeReference) -> Option<NumberKind> {
     let types = types(view, ty.image)?;
     let (_, info) = representation(&types, ty).ok()?;
     let TypeKind::Base(base) = &info.kind else {
@@ -305,7 +302,7 @@ fn number_kind<P: InspectionOps>(
     })
 }
 
-fn types<'a, P: InspectionOps>(
+fn types<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     image: crate::ModuleImageId,
 ) -> Option<ModuleScope<'a, P>> {
@@ -319,7 +316,7 @@ fn types<'a, P: InspectionOps>(
     })
 }
 
-pub fn renderers<P: InspectionOps>(view: &TargetView<'_, P>) -> Arc<[Arc<Renderer>]> {
+pub fn renderers<P: TargetRead>(view: &TargetView<'_, P>) -> Arc<[Arc<Renderer>]> {
     let built_in = crate::view::ViewSet::built_in();
     let embedded: Vec<Arc<crate::view::ViewSet>> = view
         .modules

@@ -19,8 +19,8 @@ use crate::{
 
 use super::frames::{FrameRegisters, PhysicalFrame, PhysicalStack, StackRoot, unwind_module_for};
 use super::inspection::LinuxVariableRuntime;
-use crate::backend::linux::RuntimeModule;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::RuntimeModule;
+use crate::target::traits::TargetRead;
 use crate::unwind::DEFAULT_MAX_FRAMES;
 
 const MAX_ENTRY_VALUE_DEPTH: usize = 16;
@@ -34,7 +34,7 @@ pub struct FrameAt {
     pub depth: usize,
 }
 
-pub struct Callers<'a, P: InspectionOps> {
+pub struct Callers<'a, P: TargetRead> {
     view: TargetView<'a, P>,
     process: ProcessView<'a>,
     root: StackRoot,
@@ -46,7 +46,7 @@ const fn unavailable(reason: EntryValueUnavailableReason) -> VariableRuntimeErro
     VariableRuntimeError::Unavailable(VariableUnavailableReason::EntryValue(reason))
 }
 
-impl<'a, P: InspectionOps> Callers<'a, P> {
+impl<'a, P: TargetRead> Callers<'a, P> {
     pub fn new(view: TargetView<'a, P>, process: ProcessView<'a>, root: StackRoot) -> Rc<Self> {
         Rc::new(Self {
             view,
@@ -407,14 +407,14 @@ struct Entry<'a> {
     tail_calls: TailCallChain,
 }
 
-struct Chain<'c, 'r, 'a, P: InspectionOps> {
+struct Chain<'c, 'r, 'a, P: TargetRead> {
     callee: &'a RuntimeModule,
     caller: &'a RuntimeModule,
     site: CallSiteId,
     caller_runtime: &'c mut LinuxVariableRuntime<'r, P>,
 }
 
-impl<P: InspectionOps> Chain<'_, '_, '_, P> {
+impl<P: TargetRead> Chain<'_, '_, '_, P> {
     fn value(
         &mut self,
         links: &[CallSiteId],
@@ -453,7 +453,7 @@ impl<P: InspectionOps> Chain<'_, '_, '_, P> {
 
 /// `VariableRuntime` for an intermediate tail-called frame whose registers, CFA,
 /// and stack memory were overwritten; only nested `entry_value` resolution works.
-struct TailCallFrame<'f, 'c, 'r, 'a, P: InspectionOps> {
+struct TailCallFrame<'f, 'c, 'r, 'a, P: TargetRead> {
     chain: &'f mut Chain<'c, 'r, 'a, P>,
     links: &'f [CallSiteId],
 }
@@ -462,7 +462,7 @@ const fn discarded() -> VariableRuntimeError {
     unavailable(EntryValueUnavailableReason::DiscardedState)
 }
 
-impl<P: InspectionOps> VariableRuntime for TailCallFrame<'_, '_, '_, '_, P> {
+impl<P: TargetRead> VariableRuntime for TailCallFrame<'_, '_, '_, '_, P> {
     fn register(
         &mut self,
         _register: crate::unwind::DwarfRegister,

@@ -13,6 +13,7 @@ pub enum TargetErrno {
     EFAULT,
     EINVAL,
     ECHILD,
+    ENOSPC,
     Other(i32),
 }
 
@@ -28,6 +29,7 @@ impl TargetErrno {
             Self::EFAULT => 14,
             Self::EINVAL => 22,
             Self::ECHILD => 10,
+            Self::ENOSPC => 28,
             Self::Other(code) => code,
         }
     }
@@ -44,6 +46,7 @@ impl fmt::Display for TargetErrno {
             Self::EFAULT => f.write_str("EFAULT: Bad address"),
             Self::EINVAL => f.write_str("EINVAL: Invalid argument"),
             Self::ECHILD => f.write_str("ECHILD: No child processes"),
+            Self::ENOSPC => f.write_str("ENOSPC: No space left on device"),
             Self::Other(code) => write!(f, "OS error {code}"),
         }
     }

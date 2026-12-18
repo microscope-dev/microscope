@@ -20,9 +20,9 @@ use crate::{
 
 use crate::inspect::evaluation::{Place, StopMachine, StopPlace, StopStep, ViewBound};
 
-use crate::backend::linux::RuntimeModule;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::RuntimeModule;
 use crate::inspect::frames::StackRoot;
+use crate::target::traits::TargetRead;
 
 pub const MAX_DEPTH: u8 = 4;
 
@@ -32,7 +32,7 @@ mod render;
 mod views;
 pub use views::*;
 
-pub fn view_choice<P: InspectionOps>(
+pub fn view_choice<P: TargetRead>(
     view: &TargetView<'_, P>,
     ty: TypeReference,
 ) -> Arc<Choice<StopStep>> {
@@ -69,10 +69,7 @@ pub fn view_choice<P: InspectionOps>(
     choice
 }
 
-pub fn explain_type<P: InspectionOps>(
-    view: &TargetView<'_, P>,
-    name: &str,
-) -> Vec<crate::TypeViews> {
+pub fn explain_type<P: TargetRead>(view: &TargetView<'_, P>, name: &str) -> Vec<crate::TypeViews> {
     let mut found = Vec::new();
     for module in view.modules.values() {
         let mut seen = Vec::<TypeReference>::new();
@@ -92,7 +89,7 @@ pub fn explain_type<P: InspectionOps>(
     found
 }
 
-pub fn check_views<P: InspectionOps>(view: &TargetView<'_, P>) -> crate::ViewCheck {
+pub fn check_views<P: TargetRead>(view: &TargetView<'_, P>) -> crate::ViewCheck {
     let built_in = ViewSet::built_in();
     let mut types = Vec::new();
     let mut used = std::collections::BTreeSet::new();
@@ -178,7 +175,7 @@ pub fn check_views<P: InspectionOps>(view: &TargetView<'_, P>) -> crate::ViewChe
     }
 }
 
-fn type_views<P: InspectionOps>(
+fn type_views<P: TargetRead>(
     view: &TargetView<'_, P>,
     module: &RuntimeModule,
     reference: TypeReference,
@@ -192,7 +189,7 @@ fn type_views<P: InspectionOps>(
     })
 }
 
-pub fn explain_view<P: InspectionOps>(
+pub fn explain_view<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -221,7 +218,7 @@ pub fn explain_view<P: InspectionOps>(
     })
 }
 
-pub fn record_kernels<P: InspectionOps>(
+pub fn record_kernels<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -259,7 +256,7 @@ pub fn record_kernels<P: InspectionOps>(
     Ok(recordings.take().iter().map(ToString::to_string).collect())
 }
 
-fn view_subject<P: InspectionOps>(
+fn view_subject<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -283,7 +280,7 @@ fn view_subject<P: InspectionOps>(
     }
 }
 
-pub fn view_index<P: InspectionOps>(
+pub fn view_index<P: TargetRead>(
     view: &TargetView<'_, P>,
     from: TypeReference,
 ) -> Option<Planned<StopStep>> {
@@ -301,7 +298,7 @@ pub fn view_index<P: InspectionOps>(
     })
 }
 
-pub fn view_deref<P: InspectionOps>(
+pub fn view_deref<P: TargetRead>(
     view: &TargetView<'_, P>,
     from: TypeReference,
 ) -> Option<Planned<StopStep>> {
@@ -319,7 +316,7 @@ pub fn view_deref<P: InspectionOps>(
     })
 }
 
-pub fn view_entry<P: InspectionOps>(
+pub fn view_entry<P: TargetRead>(
     view: &TargetView<'_, P>,
     from: TypeReference,
 ) -> Option<Planned<StopStep>> {
@@ -337,7 +334,7 @@ pub fn view_entry<P: InspectionOps>(
     })
 }
 
-pub fn view_children<P: InspectionOps>(
+pub fn view_children<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &ValueChildrenReference,
     view_children_spec: &ViewChildren,
@@ -536,7 +533,7 @@ pub fn view_place(reference: &ValueChildrenReference) -> Result<(Arc<ViewBound>,
     Ok((bound.ok_or_else(no_view)?, viewed.place()))
 }
 
-fn value_child<P: InspectionOps>(
+fn value_child<P: TargetRead>(
     child: Child,
     this: &Viewed,
     machine: &mut StopMachine<'_, '_, P>,
@@ -667,7 +664,7 @@ struct Sum {
 }
 
 impl Sum {
-    fn of<P: InspectionOps>(
+    fn of<P: TargetRead>(
         language: Option<crate::SourceLanguage>,
         name: &str,
         members: &[ValueChild],

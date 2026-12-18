@@ -16,9 +16,11 @@ use nix::libc;
 use nix::unistd::Pid;
 use tokio::sync::mpsc;
 
+use super::WAITER_THREAD_NAME;
 use super::signals::WaitEvent;
-use super::{ControllerMessage, WAITER_THREAD_NAME};
 use crate::Result;
+use crate::backend::ControllerMessage;
+use crate::target::traits::WaiterDriver;
 
 const MIN_POLL: Duration = Duration::from_micros(20);
 
@@ -213,6 +215,17 @@ impl HubEdge {
     }
 }
 
+impl WaiterDriver for HubEdge {
+    fn failed(&self) -> bool {
+        Self::failed(self)
+    }
+
+    fn stop_and_join(self: Box<Self>, serve: &mut dyn FnMut()) -> Result<()> {
+        Self::stop_and_join(&self, serve);
+        Ok(())
+    }
+}
+
 pub(super) struct DirectWait {
     edge: HubEdge,
     pid: Pid,
@@ -330,7 +343,9 @@ impl Shared {
 
 impl Routes {
     fn route(&mut self, status: WaitEvent) {
-        let pid = status.pid();
+        let Ok(pid) = super::linux_tid(status.pid()) else {
+            return;
+        };
         if let Some(sender) = self.direct.get(&pid)
             && sender.send(status).is_ok()
         {
@@ -446,8 +461,9 @@ mod tests {
         };
         let wait = edge.intercept(pid).unwrap();
         assert!(edge.intercept(pid).is_none());
-        let first = WaitEvent::Stopped(pid, super::super::Signal::SIGUSR1);
-        let second = WaitEvent::Stopped(pid, super::super::Signal::SIGTRAP);
+        let tid = super::super::thread_id(pid);
+        let first = WaitEvent::Stopped(tid, crate::target::signals::Signal::SIGUSR1);
+        let second = WaitEvent::Stopped(tid, crate::target::signals::Signal::SIGTRAP);
         edge.shared.lock().route(first);
         assert_eq!(
             wait.receiver.recv_timeout(Duration::from_secs(1)).unwrap(),

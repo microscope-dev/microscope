@@ -4,13 +4,13 @@ use std::collections::BTreeSet;
 use super::frames::{Expanded, FrameOrigin, FrameSource, PhysicalStack, StackRoot};
 use super::runtimes::{BoundRuntime, ProcessCode};
 
-use crate::backend::linux::native::InspectionOps;
 use crate::error::{Error, Result};
 use crate::runtime_model::{CodeFrame, DescribedFrame};
+use crate::target::traits::TargetRead;
 use crate::unwind::{UnwindModule, unwind_module_for};
 use crate::{FrameKind, ImageAddress, ModuleId, RuntimeId, StackFrame};
 
-pub fn describe_code_frames<'a, P: InspectionOps>(
+pub fn describe_code_frames<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -18,7 +18,7 @@ pub fn describe_code_frames<'a, P: InspectionOps>(
     modules: &[UnwindModule<'_>],
     expanded: &mut Expanded,
 ) -> Result<()> {
-    let Some(thread) = root.thread().map(crate::backend::linux::debug_thread_id) else {
+    let Some(thread) = root.thread().map(crate::control::debug_thread_id) else {
         return Ok(());
     };
 

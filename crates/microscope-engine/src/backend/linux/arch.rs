@@ -5,10 +5,7 @@ use nix::libc;
 
 #[cfg(test)]
 pub use crate::arch::x86_64::GENERAL_REGISTER_COUNT;
-pub use crate::arch::x86_64::{
-    BREAKPOINT_OPCODE, FLOATING_REGISTERS_SIZE, NATIVE_AUDIT_ARCH, PROGRAM_COUNTER,
-    SYSCALL_INSTRUCTION, XSTATE_MAX_SIZE, is_program_counter,
-};
+pub use crate::arch::x86_64::{FLOATING_REGISTERS_SIZE, XSTATE_MAX_SIZE};
 pub use crate::arch::{FloatingRegisters, Registers};
 
 pub const fn registers_from_native(native: libc::user_regs_struct) -> Registers {
@@ -76,41 +73,4 @@ pub fn registers_to_native(registers: &Registers) -> Option<libc::user_regs_stru
         fs: raw.fs,
         gs: raw.gs,
     })
-}
-
-pub fn caller_variable_register(
-    registers: &crate::unwind::RegisterFile,
-    dwarf: crate::unwind::DwarfRegister,
-) -> Result<crate::debug_info::VariableRegister, crate::debug_info::VariableRuntimeError> {
-    crate::arch::x86_64::caller_variable_register(registers, dwarf)
-}
-
-pub fn floating_variable_register(
-    registers: &FloatingRegisters,
-    dwarf: crate::unwind::DwarfRegister,
-) -> crate::debug_info::VariableRegister {
-    match registers {
-        FloatingRegisters::X86_64(fp) => crate::arch::x86_64::floating_variable_register(fp, dwarf),
-        FloatingRegisters::Aarch64(fp) => {
-            crate::arch::aarch64::floating_variable_register(fp, dwarf).unwrap_or_else(|| {
-                crate::debug_info::VariableRegister {
-                    descriptor: crate::RegisterDescriptor {
-                        id: crate::RegisterId::new(u32::from(dwarf.number())),
-                        name: format!("r{}", dwarf.number()).into(),
-                        bits: 64,
-                        role: None,
-                    },
-                    bytes: std::sync::Arc::from([0_u8; 8]),
-                }
-            })
-        }
-    }
-}
-
-pub const fn is_floating_register(dwarf: crate::unwind::DwarfRegister) -> bool {
-    crate::arch::x86_64::is_floating_register(dwarf)
-}
-
-pub const fn stack_after_return(entry_stack: u64) -> u64 {
-    crate::arch::x86_64::stack_after_return(entry_stack)
 }

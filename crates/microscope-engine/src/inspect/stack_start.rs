@@ -4,10 +4,10 @@
 //! Reads glibc's `__libc_stack_end` (or `thread_pointer` / TCB for worker threads) or musl's
 //! `pthread` / `auxv` fields, cross-checked against `/proc/<pid>/auxv` and the thread pointer.
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
-use crate::backend::linux::native::InspectionOps;
-use crate::backend::linux::tls::CLibrary;
+use crate::target::tls::CLibrary;
+use crate::target::traits::TargetRead;
 
 use super::{ProcessView, TargetView};
 
@@ -15,7 +15,7 @@ const MUSL_TID: u64 = 0x30;
 const MUSL_STACK: u64 = 0x58;
 const MUSL_AUXV: u64 = 8;
 
-pub fn unseen_stack_start<P: InspectionOps>(
+pub fn unseen_stack_start<P: TargetRead>(
     view: &TargetView<'_, P>,
     process: &ProcessView<'_>,
     pid: Pid,
@@ -24,7 +24,7 @@ pub fn unseen_stack_start<P: InspectionOps>(
         return musl_stack_start(view, process, pid);
     }
 
-    if pid == process.tgid {
+    if pid == process.main_thread {
         let end = symbol_address(view, process, "__libc_stack_end")?;
         return view.ptrace.read_word(pid, end).ok().filter(|&end| end != 0);
     }
@@ -47,15 +47,15 @@ pub fn unseen_stack_start<P: InspectionOps>(
             thread_pointer.checked_add_signed(i64::from(offset.cast_signed()))?,
         )
         .ok()?;
-    (low(tid)? == pid.as_raw().cast_unsigned()).then_some(thread_pointer)
+    (u64::from(low(tid)?) == pid.get()).then_some(thread_pointer)
 }
 
-fn musl_stack_start<P: InspectionOps>(
+fn musl_stack_start<P: TargetRead>(
     view: &TargetView<'_, P>,
     process: &ProcessView<'_>,
     pid: Pid,
 ) -> Option<u64> {
-    if pid == process.tgid {
+    if pid == process.main_thread {
         let libc = symbol_address(view, process, "__libc")?;
         let auxv = view
             .ptrace
@@ -79,7 +79,7 @@ fn musl_stack_start<P: InspectionOps>(
         .ptrace
         .read_word(pid, thread_pointer.checked_add(MUSL_TID)?)
         .ok()?;
-    if low(tid)? != pid.as_raw().cast_unsigned() {
+    if u64::from(low(tid)?) != pid.get() {
         return None;
     }
     view.ptrace
@@ -88,13 +88,13 @@ fn musl_stack_start<P: InspectionOps>(
         .filter(|&stack| stack != 0)
 }
 
-fn own_thread_pointer<P: InspectionOps>(view: &TargetView<'_, P>, pid: Pid) -> Option<u64> {
+fn own_thread_pointer<P: TargetRead>(view: &TargetView<'_, P>, pid: Pid) -> Option<u64> {
     let thread_pointer = view.ptrace.registers(pid).ok()?.thread_pointer();
     (thread_pointer != 0 && view.ptrace.read_word(pid, thread_pointer).ok()? == thread_pointer)
         .then_some(thread_pointer)
 }
 
-fn symbol_address<P: InspectionOps>(
+fn symbol_address<P: TargetRead>(
     view: &TargetView<'_, P>,
     process: &ProcessView<'_>,
     name: &str,

@@ -1,9 +1,13 @@
 //! OS-neutral stop event constants, signal metadata, Linux `siginfo_t` decoding,
 //! and syscall-entry/exit info structures shared across debugger and core-dump code.
 
+use std::fmt;
+
+use crate::ThreadId;
 use crate::arch::Registers;
 use crate::syscalls::table::X32_SYSCALL_BIT;
 use crate::syscalls::{Abi, SyscallId};
+use crate::target::signals::Signal;
 
 /// Linux x86-64 `AUDIT_ARCH_X86_64` value (`0xc000_003e`).
 pub const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
@@ -27,6 +31,7 @@ pub const SI_KERNEL: i32 = 128;
 pub const TRAP_BRKPT: i32 = 1;
 pub const TRAP_TRACE: i32 = 2;
 pub const TRAP_HWBKPT: i32 = 4;
+pub const TRAP_HARDWARE_BREAKPOINT: i32 = TRAP_HWBKPT;
 pub const TRAP_UNKNOWN: i32 = 5;
 
 /// Linux x86-64 `SYS_exit` (60) and `SYS_futex` (202) syscall numbers used when
@@ -162,4 +167,87 @@ pub const fn siginfo_names_sender(code: i32) -> bool {
 #[must_use]
 pub const fn siginfo_has_fault_address(number: i32, code: i32) -> bool {
     matches!(number, 4 | 5 | 7 | 8 | 11) && code > 0 && code != SI_KERNEL
+}
+
+#[derive(Clone, Copy)]
+pub struct PendingSignal {
+    pub signal: Signal,
+    pub code: i32,
+    pub sender: Option<i32>,
+    pub fault_address: Option<u64>,
+}
+
+impl fmt::Debug for PendingSignal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct HexAddress(Option<u64>);
+        impl fmt::Debug for HexAddress {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                match self.0 {
+                    Some(address) => write!(f, "Some({address:#x})"),
+                    None => f.write_str("None"),
+                }
+            }
+        }
+        f.debug_struct("PendingSignal")
+            .field("signal", &self.signal)
+            .field("code", &self.code)
+            .field("sender", &self.sender)
+            .field("fault_address", &HexAddress(self.fault_address))
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitEvent {
+    Exited(ThreadId, i32),
+    Signaled(ThreadId, Signal, bool),
+    Stopped(ThreadId, Signal),
+    PtraceEvent(ThreadId, Signal, i32),
+    PtraceSyscall(ThreadId),
+    Continued(ThreadId),
+}
+
+impl WaitEvent {
+    #[must_use]
+    pub const fn pid(&self) -> ThreadId {
+        match *self {
+            Self::Exited(tid, _)
+            | Self::Signaled(tid, _, _)
+            | Self::Stopped(tid, _)
+            | Self::PtraceEvent(tid, _, _)
+            | Self::PtraceSyscall(tid)
+            | Self::Continued(tid) => tid,
+        }
+    }
+}
+
+impl fmt::Display for WaitEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Exited(tid, code) => write!(f, "{tid} exited {code}"),
+            Self::Signaled(tid, signal, core) => {
+                let core = if core { ", core dumped" } else { "" };
+                write!(f, "{tid} killed by {signal}{core}")
+            }
+            Self::Stopped(tid, signal) => write!(f, "{tid} stopped by {signal}"),
+            Self::PtraceEvent(tid, signal, event) => {
+                let name = match event {
+                    EVENT_FORK => "FORK",
+                    EVENT_VFORK => "VFORK",
+                    EVENT_CLONE => "CLONE",
+                    EVENT_EXEC => "EXEC",
+                    EVENT_VFORK_DONE => "VFORK_DONE",
+                    EVENT_EXIT => "EXIT",
+                    EVENT_SECCOMP => "SECCOMP",
+                    EVENT_STOP => "STOP",
+                    _ => {
+                        return write!(f, "{tid} stopped by ptrace event {event} with {signal}");
+                    }
+                };
+                write!(f, "{tid} stopped by PTRACE_EVENT_{name}")
+            }
+            Self::PtraceSyscall(tid) => write!(f, "{tid} stopped at syscall"),
+            Self::Continued(tid) => write!(f, "{tid} continued"),
+        }
+    }
 }

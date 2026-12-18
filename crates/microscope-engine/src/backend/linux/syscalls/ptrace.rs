@@ -784,14 +784,15 @@ impl Tracer<'_> {
     }
 
     fn handle(&mut self, event: WaitEvent) -> Result<(), Errno> {
+        let tid = |pid: crate::ThreadId| u32::try_from(pid.get()).unwrap_or(0);
         match event {
             WaitEvent::Exited(pid, code) => {
-                self.ended(pid.as_raw().cast_unsigned(), ProcessEnd::Exited(code));
+                self.ended(tid(pid), ProcessEnd::Exited(code));
                 Ok(())
             }
             WaitEvent::Signaled(pid, signal, core) => {
                 self.ended(
-                    pid.as_raw().cast_unsigned(),
+                    tid(pid),
                     ProcessEnd::Killed {
                         signal: signal.number(),
                         core,
@@ -799,11 +800,9 @@ impl Tracer<'_> {
                 );
                 Ok(())
             }
-            WaitEvent::PtraceSyscall(pid) => self.syscall_stop(pid.as_raw().cast_unsigned(), false),
-            WaitEvent::PtraceEvent(pid, signal, event) => {
-                self.event(pid.as_raw().cast_unsigned(), signal, event)
-            }
-            WaitEvent::Stopped(pid, signal) => self.signal(pid.as_raw().cast_unsigned(), signal),
+            WaitEvent::PtraceSyscall(pid) => self.syscall_stop(tid(pid), false),
+            WaitEvent::PtraceEvent(pid, signal, event) => self.event(tid(pid), signal, event),
+            WaitEvent::Stopped(pid, signal) => self.signal(tid(pid), signal),
             WaitEvent::Continued(_) => Ok(()),
         }
     }

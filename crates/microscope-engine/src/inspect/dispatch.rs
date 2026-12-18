@@ -3,16 +3,16 @@
 use std::sync::Arc;
 
 use crate::Error;
-use crate::backend::linux::native::InspectionOps;
-use crate::backend::linux::signals::Signal;
 use crate::protocol::InspectRequest;
+use crate::target::signals::Signal;
+use crate::target::traits::TargetRead;
 
 use super::{
     TargetView, disassembly, evaluation, frames, inspection, interpreted, memory, presentation,
     runtimes, step_targets, visualizers,
 };
 
-impl<P: InspectionOps> TargetView<'_, P> {
+impl<P: TargetRead> TargetView<'_, P> {
     /// Serves a read-only [`InspectRequest`].
     ///
     /// Returns `Some(request)` when evaluation yielded early due to

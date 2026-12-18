@@ -1,6 +1,7 @@
-use crate::backend::linux::Registers;
+//! Live Linux `ptrace` implementation of the 4 narrow target traits
+//! (`TargetRead`, `ControlOps`, `ProcessDiscovery`, `RuntimeEnvOps`).
+
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::fs;
 use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
@@ -8,7 +9,7 @@ use std::process::Command as ProcessCommand;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::{self, Thread, ThreadId};
+use std::thread::{self, JoinHandle, Thread, ThreadId as OsThreadId};
 use std::time::{Duration, Instant};
 
 use nix::errno::Errno;
@@ -19,32 +20,32 @@ use nix::sys::signal::{self, Signal as NixSignal};
 use nix::unistd::Pid;
 use tokio::sync::mpsc;
 
-use crate::backend::linux::tls::{self, TlsModule};
+use crate::arch::{FloatingRegisters, Registers};
 use crate::backend::{ControllerMessage, FileIdentity};
+use crate::control::{LinuxError, allocate_stop_id, backend_error};
 use crate::debug_info::DebugInfo;
+use crate::inspect::memory::MemoryAccessError;
 use crate::protocol::{LaunchOptions, StopId};
-use crate::{Error, Result, VirtualAddress};
+use crate::target::errno::TargetErrno;
+use crate::target::events::{PendingSignal, SignalMetadata, SyscallInfo, WaitEvent};
+use crate::target::signals::Signal;
+use crate::target::tls::{CLibrary, TlsModule};
+use crate::target::traits::{
+    AgentFiles, ControlOps, ModuleMapping, ProcessDiscovery, ProcessMappings, ProcessProgram,
+    RuntimeEnvOps, TargetRead, Waiter, WaiterDriver,
+};
+use crate::{Error, ProcessId, Result, ThreadId, VirtualAddress};
 
-use super::memory::{MemoryAccessError, install_site, lift_site, reinstall_site, remove_site};
+use super::modules::{identify_mapped_module, load_bias, process_mappings_in, read_maps};
 #[path = "signal_action.rs"]
 mod signal_action;
-use super::modules::{
-    ModuleMapping, ProcessMappings, identify_mapped_module, load_bias, process_mappings_in,
-    read_maps,
-};
+use super::tls;
+use super::{WAITER_THREAD_NAME, errno_from_nix, linux_pid, linux_tid, process_id, thread_id};
 
-use super::FloatingRegisters;
-use super::signals::{Signal, WaitEvent};
-use super::trap::Lift;
-use super::{
-    BreakpointOwner, BreakpointSite, LinuxError, SignalMetadata, WAITER_THREAD_NAME, Waiter,
-    WaiterThread, allocate_stop_id, backend_error,
-};
+pub use crate::target::events::decode_siginfo;
 
-pub struct ProcessProgram {
-    pub path: PathBuf,
-    pub identity: FileIdentity,
-    pub c_library: tls::CLibrary,
+fn sys_err(error: Errno) -> Error {
+    backend_error(LinuxError::System(errno_from_nix(error)))
 }
 
 pub fn process_program(pid: Pid) -> Result<ProcessProgram> {
@@ -67,318 +68,19 @@ pub fn process_program(pid: Pid) -> Result<ProcessProgram> {
         crate::image::backing::read_input(&link).map_err(|error| unreadable(error.to_string()))?;
 
     Ok(ProcessProgram {
-        c_library: tls::CLibrary::of_executable(&data),
+        c_library: CLibrary::of_executable(&data),
         identity: FileIdentity { inode: stamp.inode },
         path,
     })
 }
 
-pub trait InspectionOps {
-    fn target_thread_id(
-        &self,
-        _process: Pid,
-        _thread: Pid,
-    ) -> Option<crate::runtime_model::TargetThreadId> {
-        None
-    }
-
-    fn target_thread_ids(
-        &self,
-        process: Pid,
-        threads: &[Pid],
-    ) -> Vec<(Pid, crate::runtime_model::TargetThreadId)> {
-        threads
-            .iter()
-            .filter_map(|&thread| Some((thread, self.target_thread_id(process, thread)?)))
-            .collect()
-    }
-
-    fn read_word(&self, pid: Pid, address: u64) -> Result<u64>;
-
-    fn read_memory_word(
-        &self,
-        pid: Pid,
-        address: u64,
-    ) -> std::result::Result<u64, MemoryAccessError> {
-        self.read_word(pid, address)
-            .map_err(MemoryAccessError::Fatal)
-    }
-
-    fn read_block(&self, _pid: Pid, _address: u64, _size: usize) -> Option<Vec<u8>> {
-        None
-    }
-
-    fn registers(&self, pid: Pid) -> Result<Registers>;
-
-    fn auxv(&self, _pid: Pid) -> Option<Vec<(u64, u64)>> {
-        None
-    }
-
-    fn memory_written(&self, _address: u64) -> bool {
-        true
-    }
-
-    fn floating_registers(&self, _pid: Pid) -> Result<FloatingRegisters> {
-        Err(backend_error(LinuxError::UnsupportedFloatingRegisters))
-    }
-
-    fn optional_floating_registers(&self, pid: Pid) -> Option<FloatingRegisters> {
-        self.floating_registers(pid).ok()
-    }
-
-    fn tls_address(
-        &self,
-        _thread: Pid,
-        _module: TlsModule,
-        _offset: u64,
-    ) -> std::result::Result<VirtualAddress, Arc<str>> {
-        Err("thread-local storage lookup is unsupported by this target".into())
-    }
-}
-
-/// Low-level `ptrace` control, register/memory writes, debug registers, and software breakpoints.
-pub trait PtraceOps: InspectionOps {
-    fn seize(&self, pid: Pid, exit_kill: bool) -> Result<bool>;
-
-    fn interrupt(&self, pid: Pid) -> Result<bool>;
-
-    fn detach(&self, pid: Pid, signal: Option<Signal>) -> Result<bool>;
-
-    fn kill(&self, pid: Pid, signal: Signal) -> Result<()>;
-
-    fn reap(&self, pid: Pid) -> Result<()>;
-
-    fn wait_status(&self, pid: Pid) -> std::result::Result<WaitEvent, Errno>;
-
-    fn poll_status(&self, _pid: Pid) -> Option<WaitEvent> {
-        None
-    }
-
-    fn write_word(&self, pid: Pid, address: u64, value: u64) -> Result<()>;
-
-    fn continue_execution(&self, pid: Pid, signal: Option<Signal>) -> Result<()>;
-
-    fn continue_during_shutdown(&self, pid: Pid) -> Result<()>;
-
-    fn step(&self, pid: Pid, signal: Option<Signal>) -> Result<()>;
-
-    fn continue_to_syscall(&self, pid: Pid, signal: Option<Signal>) -> Result<()>;
-
-    fn syscall_info(
-        &self,
-        pid: Pid,
-    ) -> std::result::Result<super::syscalls::info::SyscallInfo, Errno>;
-    fn set_registers(&self, pid: Pid, registers: Registers) -> Result<()>;
-
-    fn set_options(&self, pid: Pid, exit_kill: bool) -> Result<()>;
-
-    fn event_message(&self, pid: Pid) -> Result<libc::c_long>;
-
-    fn signal_metadata(&self, pid: Pid) -> std::result::Result<SignalMetadata, Errno>;
-
-    fn request_stop(&self, process: Pid, thread: Pid) -> Result<()>;
-
-    fn queued_signal(&self, _pid: Pid, _signal: Signal) -> Result<bool> {
-        Ok(false)
-    }
-
-    fn executable(&self, pid: Pid, address: VirtualAddress) -> Result<bool>;
-
-    fn read_debug_register(&self, pid: Pid, index: usize) -> std::result::Result<u64, Errno>;
-
-    fn write_debug_register(
-        &self,
-        pid: Pid,
-        index: usize,
-        value: u64,
-    ) -> std::result::Result<(), Errno>;
-
-    fn install_breakpoint(
-        &self,
-        pid: Pid,
-        sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
-        address: VirtualAddress,
-        owner: BreakpointOwner,
-    ) -> Result<()> {
-        install_site(
-            sites,
-            address,
-            owner,
-            |word| self.read_word(pid, word),
-            |word, value| self.write_word(pid, word, value),
-        )
-    }
-
-    fn lift_breakpoint(
-        &self,
-        pid: Pid,
-        sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
-        address: VirtualAddress,
-        lift: Lift,
-    ) -> Result<()> {
-        lift_site(
-            sites,
-            address,
-            lift,
-            |word| self.read_word(pid, word),
-            |word, value| self.write_word(pid, word, value),
-        )
-    }
-
-    fn reinstall_breakpoint(
-        &self,
-        pid: Pid,
-        sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
-        address: VirtualAddress,
-    ) -> Result<()> {
-        reinstall_site(
-            sites,
-            address,
-            |word| self.read_word(pid, word),
-            |word, value| self.write_word(pid, word, value),
-        )
-    }
-
-    fn remove_breakpoint(
-        &self,
-        pid: Pid,
-        sites: &mut BTreeMap<VirtualAddress, BreakpointSite>,
-        address: VirtualAddress,
-    ) -> Result<BreakpointSite> {
-        remove_site(
-            sites,
-            address,
-            |word| self.read_word(pid, word),
-            |word, value| self.write_word(pid, word, value),
-        )
-    }
-}
-
-/// Process spawning, `/proc` thread and mapping discovery, and debuginfo module loading.
-pub trait ProcessDiscovery {
-    fn spawn(&self, executable: &Path, options: LaunchOptions) -> Result<Pid>;
-
-    fn spawn_waiter(
-        &self,
-        process: Pid,
-        messages: mpsc::Sender<ControllerMessage>,
-    ) -> Result<Waiter>;
-
-    fn process_threads(&self, process: Pid) -> Result<Vec<Pid>>;
-
-    fn traced_children(&self, process: Pid, thread: Pid) -> Vec<Pid>;
-
-    fn thread_name(&self, _process: Pid, _thread: Pid) -> Option<Arc<str>> {
-        None
-    }
-
-    fn thread_group_id(&self, pid: Pid) -> Result<Pid>;
-
-    fn process_start_time(&self, process: Pid) -> Option<u64>;
-
-    fn tracer_process(&self) -> i32;
-
-    fn allocate_stop_id(&self) -> Result<StopId>;
-
-    fn identify_module(&self, mapping: &ModuleMapping) -> Option<(PathBuf, crate::LoadBias)>;
-
-    fn load_modules(
-        &self,
-        modules: &[(PathBuf, crate::ModuleImageId)],
-        search: &crate::debug_info::DebugFileSearch,
-    ) -> Vec<Result<DebugInfo>>;
-    fn load_bias(
-        &self,
-        pid: Pid,
-        executable: &Path,
-        image_base: u64,
-        identity: FileIdentity,
-    ) -> Result<crate::LoadBias>;
-    fn module_mappings(&self, _pid: Pid) -> Result<ProcessMappings> {
-        Ok(ProcessMappings::default())
-    }
-
-    fn process_program(&self, _pid: Pid) -> Result<ProcessProgram> {
-        Err(backend_error(LinuxError::UnsupportedExec(
-            "the inferior replaced its program, which this tracer cannot read".to_owned(),
-        )))
-    }
-}
-
-/// Managed-runtime launch environment and live inspector/agent hooks.
-pub trait RuntimeEnvOps {
-    fn agent_files(
-        &self,
-        _pid: Pid,
-        _library: &[u8],
-    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
-        Err("this target does not support runtime agent files".into())
-    }
-
-    fn python_launch(
-        &self,
-        executable: &Path,
-        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
-        follows: bool,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        let _ = (executable, environment, follows);
-        Ok(None)
-    }
-
-    fn node_launch(
-        &self,
-        executable: &Path,
-        environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
-        follows: bool,
-        tracer: u32,
-    ) -> std::result::Result<Option<super::node_launch::NodeLaunch>, Arc<str>> {
-        let _ = (executable, environment, follows, tracer);
-        Ok(None)
-    }
-
-    fn open_inspector_signal(
-        &self,
-        pid: Pid,
-        native_handler: u64,
-        interrupted: &mut Option<super::PendingSignal>,
-    ) -> std::result::Result<bool, Arc<str>> {
-        let _ = (pid, native_handler, interrupted);
-        Err("model gap: this target cannot prove and activate Node's native signal handler".into())
-    }
-
-    fn loopback_listeners(
-        &self,
-        pid: Pid,
-    ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
-        let _ = pid;
-        Err("this target has no sockets".into())
-    }
-
-    fn python_join(
-        &self,
-        executable: &Path,
-        pid: Pid,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        let _ = (executable, pid);
-        Ok(None)
-    }
-}
-
-/// Composite capability bound for live traced targets (`LinuxPtrace` and `FakeTrace`).
-pub trait LiveTraceOps: InspectionOps + PtraceOps + ProcessDiscovery + RuntimeEnvOps {}
-impl<T: InspectionOps + PtraceOps + ProcessDiscovery + RuntimeEnvOps + ?Sized> LiveTraceOps for T {}
-
-pub use LiveTraceOps as LinuxTraceOps;
-
 /// Live `ptrace` handle pinned to the OS thread that created it (`!Send` plus runtime checks)
 /// because Linux rejects `ptrace` calls from any thread other than the tracee's tracer.
 pub struct LinuxPtrace {
-    owner: ThreadId,
+    owner: OsThreadId,
     not_send: PhantomData<Rc<()>>,
-
     waiter: RefCell<Option<Thread>>,
-
-    hub: Option<super::tracer::HubMembership>,
+    pub(super) hub: Option<super::tracer::HubMembership>,
 }
 
 impl LinuxPtrace {
@@ -424,77 +126,77 @@ impl LinuxPtrace {
     }
 }
 
-impl InspectionOps for LinuxPtrace {
+impl TargetRead for LinuxPtrace {
     fn target_thread_id(
         &self,
-        process: Pid,
-        thread: Pid,
+        process: ProcessId,
+        thread: ThreadId,
     ) -> Option<crate::runtime_model::TargetThreadId> {
         super::proc_status::target_thread_id(
-            u32::try_from(process.as_raw()).ok()?,
-            u32::try_from(thread.as_raw()).ok()?,
+            u32::try_from(process.get()).ok()?,
+            u32::try_from(thread.get()).ok()?,
         )
     }
 
     fn target_thread_ids(
         &self,
-        process: Pid,
-        threads: &[Pid],
-    ) -> Vec<(Pid, crate::runtime_model::TargetThreadId)> {
-        let Ok(process) = u32::try_from(process.as_raw()) else {
+        process: ProcessId,
+        threads: &[ThreadId],
+    ) -> Vec<(ThreadId, crate::runtime_model::TargetThreadId)> {
+        let Ok(process) = u32::try_from(process.get()) else {
             return Vec::new();
         };
         let threads = threads
             .iter()
-            .filter_map(|thread| u32::try_from(thread.as_raw()).ok())
+            .filter_map(|thread| u32::try_from(thread.get()).ok())
             .collect::<Vec<_>>();
         super::proc_status::target_thread_ids(process, &threads)
             .into_iter()
-            .filter_map(|(thread, target)| {
-                Some((Pid::from_raw(i32::try_from(thread).ok()?), target))
-            })
+            .map(|(thread, target)| (ThreadId::new(u64::from(thread)), target))
             .collect()
     }
 
-    fn read_word(&self, pid: Pid, address: u64) -> Result<u64> {
+    fn read_word(&self, thread: ThreadId, address: u64) -> Result<u64> {
         self.assert_owner_thread();
-        let value = ptrace::read(pid, address as ptrace::AddressType)
-            .map_err(|error| backend_error(LinuxError::System(error)))?;
+        let pid = linux_tid(thread)?;
+        let value = ptrace::read(pid, address as ptrace::AddressType).map_err(sys_err)?;
         Ok(u64::from_ne_bytes(value.to_ne_bytes()))
     }
 
     fn read_memory_word(
         &self,
-        pid: Pid,
+        thread: ThreadId,
         address: u64,
     ) -> std::result::Result<u64, MemoryAccessError> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread).map_err(MemoryAccessError::Fatal)?;
         match ptrace::read(pid, address as ptrace::AddressType) {
             Ok(value) => Ok(u64::from_ne_bytes(value.to_ne_bytes())),
             Err(Errno::EFAULT | Errno::EIO) => Err(MemoryAccessError::Inaccessible),
-            Err(error) => Err(MemoryAccessError::Fatal(backend_error(LinuxError::System(
-                error,
-            )))),
+            Err(error) => Err(MemoryAccessError::Fatal(sys_err(error))),
         }
     }
 
-    fn read_block(&self, pid: Pid, address: u64, size: usize) -> Option<Vec<u8>> {
+    fn read_block(&self, thread: ThreadId, address: u64, size: usize) -> Option<Vec<u8>> {
         use std::os::unix::fs::FileExt as _;
         self.assert_owner_thread();
+        let pid = linux_tid(thread).ok()?;
         let file = std::fs::File::open(format!("/proc/{pid}/mem")).ok()?;
         let mut bytes = vec![0; size];
         file.read_exact_at(&mut bytes, address).ok()?;
         Some(bytes)
     }
 
-    fn registers(&self, pid: Pid) -> Result<Registers> {
+    fn registers(&self, thread: ThreadId) -> Result<Registers> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         ptrace::getregs(pid)
             .map(super::arch::registers_from_native)
-            .map_err(|error| backend_error(LinuxError::System(error)))
+            .map_err(sys_err)
     }
 
-    fn auxv(&self, pid: Pid) -> Option<Vec<(u64, u64)>> {
+    fn auxv(&self, thread: ThreadId) -> Option<Vec<(u64, u64)>> {
+        let pid = linux_tid(thread).ok()?;
         let bytes = fs::read(format!("/proc/{pid}/auxv")).ok()?;
         let (words, _) = bytes.as_chunks::<8>();
         Some(
@@ -508,37 +210,39 @@ impl InspectionOps for LinuxPtrace {
         )
     }
 
-    fn floating_registers(&self, pid: Pid) -> Result<FloatingRegisters> {
+    fn floating_registers(&self, thread: ThreadId) -> Result<FloatingRegisters> {
         self.assert_owner_thread();
-        super::sys::floating_registers(pid)
-            .map_err(|error| backend_error(LinuxError::System(error)))
+        let pid = linux_tid(thread)?;
+        super::sys::floating_registers(pid).map_err(sys_err)
     }
 
     fn tls_address(
         &self,
-        thread: Pid,
+        thread: ThreadId,
         module: TlsModule,
         offset: u64,
     ) -> std::result::Result<VirtualAddress, Arc<str>> {
         self.assert_owner_thread();
-
-        tls::tls_address(&tls::LiveProcess { pid: thread }, thread, module, offset)
+        let pid = linux_tid(thread).map_err(|e| Arc::<str>::from(e.to_string()))?;
+        tls::tls_address(&tls::LiveProcess { pid }, pid, module, offset)
     }
 }
 
-impl PtraceOps for LinuxPtrace {
-    fn seize(&self, pid: Pid, exit_kill: bool) -> Result<bool> {
+impl ControlOps for LinuxPtrace {
+    fn seize(&self, thread: ThreadId, exit_kill: bool) -> Result<bool> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         match ptrace::seize(pid, trace_options(exit_kill)) {
             Ok(()) => Ok(true),
             Err(Errno::ESRCH) => Ok(false),
             Err(Errno::EPERM) if thread_has_exited(pid) => Ok(false),
-            Err(error) => Err(backend_error(LinuxError::System(error))),
+            Err(error) => Err(sys_err(error)),
         }
     }
 
-    fn interrupt(&self, pid: Pid) -> Result<bool> {
+    fn interrupt(&self, thread: ThreadId) -> Result<bool> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         let interrupted = interrupt_outcome(pid, ptrace::interrupt(pid))?;
         if interrupted {
             self.wake_waiter();
@@ -547,133 +251,145 @@ impl PtraceOps for LinuxPtrace {
         Ok(interrupted)
     }
 
-    fn detach(&self, pid: Pid, signal: Option<Signal>) -> Result<bool> {
+    fn detach(&self, thread: ThreadId, signal: Option<Signal>) -> Result<bool> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         match ptrace_with_signal(ptrace::Request::PTRACE_DETACH, pid, signal) {
             Ok(()) => Ok(true),
             Err(Errno::ESRCH) => Ok(false),
-            Err(error) => Err(backend_error(LinuxError::System(error))),
+            Err(error) => Err(sys_err(error)),
         }
     }
 
-    fn kill(&self, pid: Pid, signal: Signal) -> Result<()> {
+    fn kill(&self, process: ProcessId, signal: Signal) -> Result<()> {
         self.assert_owner_thread();
-        let signal = NixSignal::try_from(signal.number())
-            .map_err(|error| backend_error(LinuxError::System(error)))?;
+        let pid = linux_pid(process)?;
+        let signal = NixSignal::try_from(signal.number()).map_err(sys_err)?;
         let result = signal::kill(pid, signal);
         self.wake_waiter();
 
         match result {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            Err(error) => Err(backend_error(LinuxError::System(error))),
+            Err(error) => Err(sys_err(error)),
         }
     }
 
-    fn reap(&self, pid: Pid) -> Result<()> {
+    fn reap(&self, process: ProcessId) -> Result<()> {
         self.assert_owner_thread();
-        wait_for(pid, libc::__WALL)
-            .map(|_| ())
-            .map_err(|error| backend_error(LinuxError::System(error)))
+        let pid = linux_pid(process)?;
+        wait_for(pid, libc::__WALL).map(|_| ()).map_err(sys_err)
     }
 
-    fn poll_status(&self, pid: Pid) -> Option<WaitEvent> {
+    fn poll_status(&self, thread: ThreadId) -> Option<WaitEvent> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread).ok()?;
         wait_for(pid, libc::__WALL | libc::WNOHANG).ok().flatten()
     }
 
-    fn wait_status(&self, pid: Pid) -> std::result::Result<WaitEvent, Errno> {
+    fn wait_status(&self, thread: ThreadId) -> std::result::Result<WaitEvent, TargetErrno> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread).map_err(|_| TargetErrno::EINVAL)?;
         loop {
             match wait_for(pid, libc::__WALL) {
                 Ok(Some(status)) => return Ok(status),
                 Ok(None) | Err(Errno::EINTR) => {}
-                Err(error) => return Err(error),
+                Err(error) => return Err(errno_from_nix(error)),
             }
         }
     }
 
-    fn write_word(&self, pid: Pid, address: u64, value: u64) -> Result<()> {
+    fn write_word(&self, thread: ThreadId, address: u64, value: u64) -> Result<()> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         let value = libc::c_long::from_ne_bytes(value.to_ne_bytes());
-        ptrace::write(pid, address as ptrace::AddressType, value)
-            .map_err(|error| backend_error(LinuxError::System(error)))
+        ptrace::write(pid, address as ptrace::AddressType, value).map_err(sys_err)
     }
 
-    fn continue_execution(&self, pid: Pid, signal: Option<Signal>) -> Result<()> {
+    fn continue_execution(&self, thread: ThreadId, signal: Option<Signal>) -> Result<()> {
         self.assert_owner_thread();
-        ptrace_with_signal(ptrace::Request::PTRACE_CONT, pid, signal)
-            .map_err(|error| backend_error(LinuxError::System(error)))?;
+        let pid = linux_tid(thread)?;
+        ptrace_with_signal(ptrace::Request::PTRACE_CONT, pid, signal).map_err(sys_err)?;
         self.wake_waiter();
         Ok(())
     }
 
-    fn continue_during_shutdown(&self, pid: Pid) -> Result<()> {
+    fn continue_during_shutdown(&self, thread: ThreadId) -> Result<()> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         let result = ptrace_with_signal(ptrace::Request::PTRACE_CONT, pid, Some(Signal::SIGKILL));
         self.wake_waiter();
 
         match result {
             Ok(()) | Err(Errno::ESRCH) => Ok(()),
-            Err(error) => Err(backend_error(LinuxError::System(error))),
+            Err(error) => Err(sys_err(error)),
         }
     }
 
-    fn step(&self, pid: Pid, signal: Option<Signal>) -> Result<()> {
+    fn step(&self, thread: ThreadId, signal: Option<Signal>) -> Result<()> {
         self.assert_owner_thread();
-        ptrace_with_signal(ptrace::Request::PTRACE_SINGLESTEP, pid, signal)
-            .map_err(|error| backend_error(LinuxError::System(error)))?;
+        let pid = linux_tid(thread)?;
+        ptrace_with_signal(ptrace::Request::PTRACE_SINGLESTEP, pid, signal).map_err(sys_err)?;
         self.wake_waiter();
         Ok(())
     }
 
-    fn continue_to_syscall(&self, pid: Pid, signal: Option<Signal>) -> Result<()> {
+    fn continue_to_syscall(&self, thread: ThreadId, signal: Option<Signal>) -> Result<()> {
         self.assert_owner_thread();
-        ptrace_with_signal(ptrace::Request::PTRACE_SYSCALL, pid, signal)
-            .map_err(|error| backend_error(LinuxError::System(error)))?;
+        let pid = linux_tid(thread)?;
+        ptrace_with_signal(ptrace::Request::PTRACE_SYSCALL, pid, signal).map_err(sys_err)?;
         self.wake_waiter();
         Ok(())
     }
 
-    fn syscall_info(
-        &self,
-        pid: Pid,
-    ) -> std::result::Result<super::syscalls::info::SyscallInfo, Errno> {
+    fn syscall_info(&self, thread: ThreadId) -> std::result::Result<SyscallInfo, TargetErrno> {
         self.assert_owner_thread();
-        super::syscalls::info::syscall_info(pid)
+        let pid = linux_tid(thread).map_err(|_| TargetErrno::EINVAL)?;
+        super::syscalls::info::syscall_info(pid).map_err(errno_from_nix)
     }
 
-    fn set_registers(&self, pid: Pid, registers: Registers) -> Result<()> {
+    fn set_registers(&self, thread: ThreadId, registers: Registers) -> Result<()> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         let native = super::arch::registers_to_native(&registers)
             .ok_or_else(|| backend_error(LinuxError::UnsupportedRegisterWrite))?;
-        ptrace::setregs(pid, native).map_err(|error| backend_error(LinuxError::System(error)))
+        ptrace::setregs(pid, native).map_err(sys_err)
     }
 
-    fn set_options(&self, pid: Pid, exit_kill: bool) -> Result<()> {
+    fn set_options(&self, thread: ThreadId, exit_kill: bool) -> Result<()> {
         self.assert_owner_thread();
-        ptrace::setoptions(pid, trace_options(exit_kill))
-            .map_err(|error| backend_error(LinuxError::System(error)))
+        let pid = linux_tid(thread)?;
+        ptrace::setoptions(pid, trace_options(exit_kill)).map_err(sys_err)
     }
 
-    fn event_message(&self, pid: Pid) -> Result<libc::c_long> {
+    fn event_message(&self, thread: ThreadId) -> Result<i64> {
         self.assert_owner_thread();
-        ptrace::getevent(pid).map_err(|error| backend_error(LinuxError::System(error)))
+        let pid = linux_tid(thread)?;
+        ptrace::getevent(pid).map(i64::from).map_err(sys_err)
     }
 
-    fn signal_metadata(&self, pid: Pid) -> std::result::Result<SignalMetadata, Errno> {
+    fn signal_metadata(
+        &self,
+        thread: ThreadId,
+    ) -> std::result::Result<SignalMetadata, TargetErrno> {
         self.assert_owner_thread();
-        super::sys::siginfo(pid).map(|bytes| decode_siginfo(&bytes).1)
+        let pid = linux_tid(thread).map_err(|_| TargetErrno::EINVAL)?;
+        super::sys::siginfo(pid)
+            .map(|bytes| decode_siginfo(&bytes).1)
+            .map_err(errno_from_nix)
     }
 
-    fn request_stop(&self, process: Pid, thread: Pid) -> Result<()> {
+    fn request_stop(&self, process: ProcessId, thread: ThreadId) -> Result<()> {
         self.assert_owner_thread();
+        let process = linux_pid(process)?;
+        let thread = linux_tid(thread)?;
         tgkill(process, thread, Signal::SIGSTOP)?;
         self.wake_waiter();
         Ok(())
     }
 
-    fn queued_signal(&self, pid: Pid, signal: Signal) -> Result<bool> {
+    fn queued_signal(&self, thread: ThreadId, signal: Signal) -> Result<bool> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         let status = match super::proc_status::read_path(format!("/proc/{pid}/status")) {
             Ok(status) => status,
             Err(error) if super::proc_status::gone(&error) => return Ok(false),
@@ -689,64 +405,74 @@ impl PtraceOps for LinuxPtrace {
         })
     }
 
-    fn executable(&self, pid: Pid, address: VirtualAddress) -> Result<bool> {
+    fn executable(&self, thread: ThreadId, address: VirtualAddress) -> Result<bool> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         let maps = read_maps(pid)?;
         Ok(maps_executable(&maps, address))
     }
 
-    fn read_debug_register(&self, pid: Pid, index: usize) -> std::result::Result<u64, Errno> {
+    fn read_debug_register(
+        &self,
+        thread: ThreadId,
+        index: usize,
+    ) -> std::result::Result<u64, TargetErrno> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread).map_err(|_| TargetErrno::EINVAL)?;
         ptrace::read_user(pid, debug_register_offset(index))
             .map(|value| u64::from_ne_bytes(value.to_ne_bytes()))
+            .map_err(errno_from_nix)
     }
 
     fn write_debug_register(
         &self,
-        pid: Pid,
+        thread: ThreadId,
         index: usize,
         value: u64,
-    ) -> std::result::Result<(), Errno> {
+    ) -> std::result::Result<(), TargetErrno> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread).map_err(|_| TargetErrno::EINVAL)?;
         ptrace::write_user(
             pid,
             debug_register_offset(index),
             libc::c_long::from_ne_bytes(value.to_ne_bytes()),
         )
+        .map_err(errno_from_nix)
     }
 }
 
 impl ProcessDiscovery for LinuxPtrace {
     fn spawn_waiter(
         &self,
-        process: Pid,
+        process: ProcessId,
         messages: mpsc::Sender<ControllerMessage>,
     ) -> Result<Waiter> {
         self.assert_owner_thread();
+        let process = linux_pid(process)?;
         if let Some(hub) = &self.hub {
             hub.edge().start(process);
-            return Ok(Waiter {
-                thread: None,
-                hub: Some(hub.edge().clone()),
-            });
+            return Ok(Waiter::new(Box::new(hub.edge().clone())));
         }
 
-        let waiter = spawn_waiter(messages)?;
-        *self.waiter.borrow_mut() = waiter
-            .thread
-            .as_ref()
-            .map(|thread| thread.handle.thread().clone());
-
-        Ok(waiter)
+        let waiter = spawn_waiter_thread(messages)?;
+        *self.waiter.borrow_mut() = Some(waiter.handle.thread().clone());
+        Ok(Waiter::new(Box::new(waiter)))
     }
 
-    fn process_threads(&self, process: Pid) -> Result<Vec<Pid>> {
+    fn process_threads(&self, process: ProcessId) -> Result<Vec<ThreadId>> {
         self.assert_owner_thread();
-        process_threads(process)
+        let process = linux_pid(process)?;
+        Ok(process_threads(process)?
+            .into_iter()
+            .map(thread_id)
+            .collect())
     }
 
-    fn traced_children(&self, process: Pid, thread: Pid) -> Vec<Pid> {
+    fn traced_children(&self, process: ProcessId, thread: ThreadId) -> Vec<ThreadId> {
         self.assert_owner_thread();
+        let (Ok(process), Ok(thread)) = (linux_pid(process), linux_tid(thread)) else {
+            return Vec::new();
+        };
 
         let tracer = nix::unistd::gettid();
         let Ok(children) = fs::read_to_string(format!("/proc/{process}/task/{thread}/children"))
@@ -758,22 +484,27 @@ impl ProcessDiscovery for LinuxPtrace {
             .split_whitespace()
             .filter_map(|child| child.parse().ok().map(Pid::from_raw))
             .filter(|&child| tracer_of(child) == Some(tracer))
+            .map(thread_id)
             .collect()
     }
 
-    fn thread_name(&self, process: Pid, thread: Pid) -> Option<Arc<str>> {
+    fn thread_name(&self, process: ProcessId, thread: ThreadId) -> Option<Arc<str>> {
+        let process = linux_pid(process).ok()?;
+        let thread = linux_tid(thread).ok()?;
         let name = fs::read_to_string(format!("/proc/{process}/task/{thread}/comm")).ok()?;
         let name = name.strip_suffix('\n').unwrap_or(&name);
         (!name.is_empty()).then(|| Arc::from(name))
     }
 
-    fn thread_group_id(&self, pid: Pid) -> Result<Pid> {
+    fn thread_group_id(&self, thread: ThreadId) -> Result<ProcessId> {
         self.assert_owner_thread();
-        thread_group_id(pid)
+        let pid = linux_tid(thread)?;
+        Ok(process_id(thread_group_id(pid)?))
     }
 
-    fn process_start_time(&self, process: Pid) -> Option<u64> {
-        crate::backend::process_start_time(process.as_raw())
+    fn process_start_time(&self, process: ProcessId) -> Option<u64> {
+        let raw = i32::try_from(process.get()).ok()?;
+        crate::backend::process_start_time(raw)
     }
 
     fn tracer_process(&self) -> i32 {
@@ -798,22 +529,25 @@ impl ProcessDiscovery for LinuxPtrace {
 
     fn load_bias(
         &self,
-        pid: Pid,
+        process: ProcessId,
         executable: &Path,
         image_base: u64,
         identity: FileIdentity,
     ) -> Result<crate::LoadBias> {
         self.assert_owner_thread();
+        let pid = linux_pid(process)?;
         load_bias(pid, executable, image_base, identity)
     }
 
-    fn process_program(&self, pid: Pid) -> Result<ProcessProgram> {
+    fn process_program(&self, process: ProcessId) -> Result<ProcessProgram> {
         self.assert_owner_thread();
+        let pid = linux_pid(process)?;
         process_program(pid)
     }
 
-    fn module_mappings(&self, pid: Pid) -> Result<ProcessMappings> {
+    fn module_mappings(&self, thread: ThreadId) -> Result<ProcessMappings> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread)?;
         let mut mappings = process_mappings_in(&read_maps(pid)?)?;
         in_process_root(pid, &mut mappings.files);
         in_process_root(pid, &mut mappings.headers);
@@ -821,7 +555,7 @@ impl ProcessDiscovery for LinuxPtrace {
         Ok(mappings)
     }
 
-    fn spawn(&self, executable: &Path, options: LaunchOptions) -> Result<Pid> {
+    fn spawn(&self, executable: &Path, options: LaunchOptions) -> Result<ProcessId> {
         self.assert_owner_thread();
         let mut command = ProcessCommand::new(executable);
         command.args(options.arguments);
@@ -851,19 +585,22 @@ impl ProcessDiscovery for LinuxPtrace {
         trace_child(&mut command);
         let child = command.spawn()?;
 
-        Ok(Pid::from_raw(
-            i32::try_from(child.id()).map_err(|_| Error::AddressOverflow)?,
-        ))
+        Ok(ProcessId::new(u64::from(child.id())))
+    }
+    #[cfg(debug_assertions)]
+    fn inject_waiter_panic(&self) {
+        super::wait_hub::inject_panic();
     }
 }
 
 impl RuntimeEnvOps for LinuxPtrace {
     fn agent_files(
         &self,
-        pid: Pid,
+        process: ProcessId,
         library: &[u8],
-    ) -> std::result::Result<Box<dyn super::agent_files::AgentFiles>, Arc<str>> {
+    ) -> std::result::Result<Box<dyn AgentFiles>, Arc<str>> {
         self.assert_owner_thread();
+        let pid = linux_pid(process).map_err(|e| Arc::<str>::from(e.to_string()))?;
         super::agent_files::create(pid, library)
     }
 
@@ -872,8 +609,8 @@ impl RuntimeEnvOps for LinuxPtrace {
         executable: &Path,
         environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
         follows: bool,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        super::python_launch::PythonLaunch::prepare(executable, environment, follows)
+    ) -> std::result::Result<Option<crate::control::python_launch::PythonLaunch>, Arc<str>> {
+        crate::control::python_launch::PythonLaunch::prepare(executable, environment, follows)
     }
 
     fn node_launch(
@@ -882,24 +619,25 @@ impl RuntimeEnvOps for LinuxPtrace {
         environment: &mut Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
         follows: bool,
         tracer: u32,
-    ) -> std::result::Result<Option<super::node_launch::NodeLaunch>, Arc<str>> {
-        super::node_launch::NodeLaunch::prepare(executable, environment, follows, tracer)
+    ) -> std::result::Result<Option<crate::control::node_launch::NodeLaunch>, Arc<str>> {
+        crate::control::node_launch::NodeLaunch::prepare(executable, environment, follows, tracer)
     }
 
     fn loopback_listeners(
         &self,
-        pid: Pid,
+        process: ProcessId,
     ) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
-        super::inspector::loopback_listeners(pid)
+        crate::control::inspector::loopback_listeners(process)
     }
 
     fn open_inspector_signal(
         &self,
-        pid: Pid,
+        thread: ThreadId,
         native_handler: u64,
-        interrupted: &mut Option<super::PendingSignal>,
+        interrupted: &mut Option<PendingSignal>,
     ) -> std::result::Result<bool, Arc<str>> {
         self.assert_owner_thread();
+        let pid = linux_tid(thread).map_err(|e| Arc::<str>::from(e.to_string()))?;
         signal_action::open_inspector(self, pid, native_handler, interrupted)
             .map_err(|error| error.to_string().into())
     }
@@ -907,18 +645,10 @@ impl RuntimeEnvOps for LinuxPtrace {
     fn python_join(
         &self,
         executable: &Path,
-        pid: Pid,
-    ) -> std::result::Result<Option<super::python_launch::PythonLaunch>, Arc<str>> {
-        super::python_launch::PythonLaunch::join(executable, pid)
+        process: ProcessId,
+    ) -> std::result::Result<Option<crate::control::python_launch::PythonLaunch>, Arc<str>> {
+        crate::control::python_launch::PythonLaunch::join(executable, process)
     }
-}
-
-pub fn is_vanished_tracee(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Backend(error)
-            if matches!(error.downcast_ref::<LinuxError>(), Some(LinuxError::System(Errno::ESRCH)))
-    )
 }
 
 pub fn maps_executable(maps: &str, address: VirtualAddress) -> bool {
@@ -955,10 +685,31 @@ fn debug_register_offset(index: usize) -> ptrace::AddressType {
 }
 
 const WAITER_MIN_POLL: Duration = Duration::from_micros(20);
-
 const WAITER_MAX_POLL: Duration = Duration::from_millis(5);
 
-fn spawn_waiter(messages: mpsc::Sender<ControllerMessage>) -> Result<Waiter> {
+struct WaiterThread {
+    stop: Arc<AtomicBool>,
+    handle: JoinHandle<()>,
+}
+
+impl WaiterDriver for WaiterThread {
+    fn failed(&self) -> bool {
+        false
+    }
+
+    fn stop_and_join(self: Box<Self>, serve: &mut dyn FnMut()) -> Result<()> {
+        self.stop.store(true, Ordering::Release);
+        self.handle.thread().unpark();
+        while !self.handle.is_finished() {
+            serve();
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        self.handle.join().map_err(|_| Error::BackendThreadPanicked)
+    }
+}
+
+fn spawn_waiter_thread(messages: mpsc::Sender<ControllerMessage>) -> Result<WaiterThread> {
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = Arc::clone(&stop);
     let handle = thread::Builder::new()
@@ -997,10 +748,7 @@ fn spawn_waiter(messages: mpsc::Sender<ControllerMessage>) -> Result<Waiter> {
             record!("exited");
         })?;
 
-    Ok(Waiter {
-        thread: Some(WaiterThread { stop, handle }),
-        hub: None,
-    })
+    Ok(WaiterThread { stop, handle })
 }
 
 fn trace_child(command: &mut ProcessCommand) {
@@ -1022,8 +770,7 @@ pub fn disable_address_randomization() {
 }
 
 fn tgkill(process: Pid, thread: Pid, signal: Signal) -> Result<()> {
-    super::sys::tgkill(process, thread, signal.number())
-        .map_err(|error| backend_error(LinuxError::System(error)))
+    super::sys::tgkill(process, thread, signal.number()).map_err(sys_err)
 }
 
 pub fn pidfd_open(process: Pid) -> std::result::Result<std::os::fd::OwnedFd, Errno> {
@@ -1042,8 +789,6 @@ pub fn pidfd_send_signal(
 pub const fn errno(error: rustix::io::Errno) -> Errno {
     Errno::from_raw(error.raw_os_error())
 }
-
-pub use crate::target::events::decode_siginfo;
 
 pub fn wait_for(pid: Pid, options: libc::c_int) -> std::result::Result<Option<WaitEvent>, Errno> {
     let options = rustix::process::WaitOptions::from_bits_retain(options.cast_unsigned());
@@ -1064,7 +809,7 @@ pub fn wait_for(pid: Pid, options: libc::c_int) -> std::result::Result<Option<Wa
                 super::reaped::REAPED.leave(pid.cast_unsigned(), status.as_raw());
             }
 
-            WaitEvent::decode(Pid::from_raw(pid), status.as_raw())
+            super::signals::decode_wait_status(Pid::from_raw(pid), status.as_raw())
         }
         Err(error) => Err(errno(error)),
     };
@@ -1112,7 +857,7 @@ pub fn interrupt_outcome(pid: Pid, result: nix::Result<()>) -> Result<bool> {
         Ok(()) => Ok(true),
         Err(Errno::ESRCH) => Ok(false),
         Err(Errno::EIO) if thread_has_exited(pid) => Ok(false),
-        Err(error) => Err(backend_error(LinuxError::System(error))),
+        Err(error) => Err(sys_err(error)),
     }
 }
 
@@ -1170,5 +915,72 @@ fn in_process_root(pid: Pid, files: &mut [ModuleMapping]) {
         if same(&rooted) {
             mapping.path = rooted;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_signals_are_read_from_the_threads_unblocked_pending_set() {
+        let status = |pending: &str, blocked: &str| {
+            format!(
+                "Name:\tworker\nShdPnd:\t0000000000020010\nSigPnd:\t{pending}\nSigBlk:\t{blocked}\n"
+            )
+            .into_bytes()
+        };
+
+        let trap = |status: &[u8]| queued_in_status(status, Signal::SIGTRAP).expect("valid masks");
+        assert!(trap(&status("0000000000000010", "0000000000000000")));
+        assert!(trap(&status("0000000000010110", "0000000000000100")));
+        assert!(
+            !trap(&status("0000000000000010", "0000000000000010")),
+            "a blocked trap cannot be dequeued by resuming"
+        );
+        assert!(
+            !trap(&status("0000000000000000", "0000000000000000")),
+            "a process-wide trap is not the thread's own"
+        );
+        assert_eq!(
+            queued_in_status(b"SigPnd:\tnot-hex\n", Signal::SIGTRAP),
+            None
+        );
+        assert_eq!(queued_in_status(b"", Signal::SIGTRAP), None);
+    }
+
+    #[test]
+    fn pending_signals_with_unreadable_blocking_masks_are_not_classified() {
+        let status = b"SigPnd: 0000000000000010\nSigBlk: invalid\n";
+        assert_eq!(
+            queued_in_status(status, Signal::SIGTRAP),
+            None,
+            "a malformed blocking mask cannot prove the trap is unblocked"
+        );
+    }
+
+    #[test]
+    fn an_interrupt_refused_with_eio_means_gone_only_for_a_thread_that_exited() {
+        let mut exited = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn a process");
+        let pid = Pid::from_raw(i32::try_from(exited.id()).expect("pid fits i32"));
+        let stat = format!("/proc/{pid}/stat");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+
+        while !std::fs::read_to_string(&stat).is_ok_and(|stat| {
+            stat.rsplit_once(')')
+                .and_then(|(_, fields)| fields.split_whitespace().next())
+                == Some("Z")
+        }) {
+            assert!(std::time::Instant::now() < deadline, "{pid} did not exit");
+            std::thread::yield_now();
+        }
+
+        let gone = interrupt_outcome(pid, Err(Errno::EIO));
+        exited.wait().expect("reap the process");
+        assert!(!gone.expect("an exited thread is gone"));
+
+        assert!(interrupt_outcome(nix::unistd::gettid(), Err(Errno::EIO)).is_err());
     }
 }

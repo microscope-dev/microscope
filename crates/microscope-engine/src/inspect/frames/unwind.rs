@@ -1,8 +1,8 @@
-use crate::backend::linux::Registers;
+use crate::arch::Registers;
 use crate::inspect::{ProcessView, TargetView};
 use std::sync::Arc;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
 use crate::debug_info::{TailJump, VariableRuntimeError};
 use crate::model::FrameMetadata;
@@ -22,9 +22,9 @@ use crate::{
     VirtualAddress,
 };
 
-use crate::backend::linux::debug_thread_id;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::debug_thread_id;
 use crate::inspect::memory::PtraceMemory;
+use crate::target::traits::TargetRead;
 
 pub fn is_loop_body(image: &ModuleImage, instance: CodeInstanceId) -> bool {
     image
@@ -946,7 +946,7 @@ pub struct DwarfCallerProvider<'a> {
     pub runtime_code: Vec<crate::inspect::runtimes::ProcessCode>,
 }
 
-pub fn caller_provider<'a, P: InspectionOps>(
+pub fn caller_provider<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     runtimes: &[crate::inspect::runtimes::BoundRuntime],

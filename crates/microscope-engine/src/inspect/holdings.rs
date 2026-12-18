@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::RuntimeId;
+use crate::ThreadId as Pid;
 use crate::runtime_model::HeldIdentity;
-use nix::unistd::Pid;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sighting {
@@ -106,7 +106,11 @@ mod tests {
         );
         (live, sightings)
             .prop_map(|(live, sightings)| {
-                let threads = live.iter().copied().map(Pid::from_raw).collect::<Vec<_>>();
+                let threads = live
+                    .iter()
+                    .copied()
+                    .map(|id| Pid::new(u64::from(id.unsigned_abs())))
+                    .collect::<Vec<_>>();
                 let mut seen = Vec::<Sighting>::new();
                 for (thread, runtime, holding) in sightings {
                     if threads.is_empty() {

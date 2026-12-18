@@ -11,8 +11,9 @@ use std::time::Instant;
 
 use super::follow::{Group, GroupSetup};
 use super::wait_hub::{HubEdge, MemberKey, WaitHub};
-use super::{ControllerMessage, SessionLease};
 use crate::Result;
+use crate::backend::ControllerMessage;
+use crate::control::SessionLease;
 
 pub(super) trait Hosted {
     fn next_message(&self) -> Option<ControllerMessage>;

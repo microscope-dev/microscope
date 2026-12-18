@@ -5,8 +5,8 @@ use std::sync::Arc;
 use super::evaluation::StopMachine;
 use super::frames::{FrameRegisters, FrameScope, ResolvedFrame, RootOrigin, StackRoot};
 use super::runtimes::BoundRuntime;
-use crate::backend::linux::debug_thread_id;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::debug_thread_id;
+use crate::target::traits::TargetRead;
 
 use crate::eval::types::UNIDENTIFIED;
 use crate::inspection::InspectionBudget;
@@ -66,7 +66,7 @@ impl Placement {
 pub type InterpretedCache =
     std::cell::RefCell<BTreeMap<RuntimeId, Option<Arc<Partial<InterpretedStacks>>>>>;
 
-fn interpreted<'a, P: InspectionOps>(
+fn interpreted<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     runtime: &BoundRuntime,
@@ -97,7 +97,7 @@ fn interpreted<'a, P: InspectionOps>(
     found
 }
 
-pub fn interprets_on<'a, P: InspectionOps>(
+pub fn interprets_on<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -114,7 +114,7 @@ pub fn interprets_on<'a, P: InspectionOps>(
         })
 }
 
-pub fn placement<'a, P: InspectionOps>(
+pub fn placement<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -140,7 +140,7 @@ pub fn placement<'a, P: InspectionOps>(
     placement
 }
 
-fn place_interpreted<'a, P: InspectionOps>(
+fn place_interpreted<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -383,7 +383,7 @@ struct Origin {
     language: SourceLanguage,
 }
 
-pub fn bound_runtime<'a, P: InspectionOps>(
+pub fn bound_runtime<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     id: RuntimeId,
@@ -400,7 +400,7 @@ pub fn bound_runtime<'a, P: InspectionOps>(
     clippy::too_many_arguments,
     reason = "the stop, the frame, and what the runtime names it"
 )]
-pub fn interpreted_variables<'a, P: InspectionOps>(
+pub fn interpreted_variables<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     stop: StopId,
@@ -464,7 +464,7 @@ pub fn interpreted_variables<'a, P: InspectionOps>(
     Ok(variables)
 }
 
-pub fn interpreted_children<'a, P: InspectionOps>(
+pub fn interpreted_children<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -860,17 +860,17 @@ fn header(language: SourceLanguage) -> String {
     }
 }
 
-pub fn interpreted_frame_at<P: InspectionOps>(
+pub fn interpreted_frame_at<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: crate::protocol::StopId,
-    pid: nix::unistd::Pid,
+    pid: crate::ThreadId,
     frame: StackFrameId,
 ) -> Option<(RuntimeId, VirtualAddress)> {
     let process = view.process.as_ref()?;
     let root = crate::inspect::runtimes::stack_root(
         view,
         stop_id,
-        crate::ExecutionContext::Thread(crate::backend::linux::debug_thread_id(pid)),
+        crate::ExecutionContext::Thread(crate::control::debug_thread_id(pid)),
     )
     .ok()?;
     if !interprets_on(view, process, &root)
@@ -895,7 +895,7 @@ pub fn interpreted_frame_at<P: InspectionOps>(
     }
 }
 
-pub fn selects_interpreted<P: InspectionOps>(
+pub fn selects_interpreted<P: TargetRead>(
     view: &TargetView<'_, P>,
     selection: &crate::StoppedSelection,
 ) -> bool {

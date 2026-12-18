@@ -4,6 +4,8 @@
 //! breakpoints onto child members, and coordinates group-wide stop and resume
 //! barriers across member [`Debugger`] instances.
 
+pub(crate) mod following;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

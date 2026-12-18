@@ -1,7 +1,7 @@
 use crate::inspect::{ProcessView, TargetView};
 use std::sync::Arc;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
 use crate::disassembly::{AssemblySyntax, ControlFlow, InstructionReferenceKind, RawDecode};
 use crate::protocol::{StepTarget, StopId};
@@ -12,11 +12,11 @@ use super::frames::{
 };
 
 use super::memory::read_logical_memory;
-use crate::backend::linux::native::InspectionOps;
+use crate::target::traits::TargetRead;
 
 const MOST_LINE_BYTES: u64 = 64 * 1024;
 
-pub fn step_targets<P: InspectionOps>(
+pub fn step_targets<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     pid: Pid,
@@ -116,7 +116,7 @@ pub fn step_targets<P: InspectionOps>(
     Ok(targets.into())
 }
 
-fn callee_name<'a, P: InspectionOps>(
+fn callee_name<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     modules: &[super::frames::UnwindModule<'_>],
@@ -135,7 +135,7 @@ fn callee_name<'a, P: InspectionOps>(
     Some(name.strip_suffix("@plt").unwrap_or(&name).into())
 }
 
-fn locate<P: InspectionOps>(
+fn locate<P: TargetRead>(
     view: &TargetView<'_, P>,
     process: &ProcessView<'_>,
     address: VirtualAddress,

@@ -9,23 +9,11 @@ use nix::sys::uio::{RemoteIoVec, process_vm_readv};
 use nix::unistd::Pid;
 use object::{Object, ObjectSymbol, SymbolKind};
 
-use super::{mapped_module_load_bias, module_mappings};
+use super::modules::{mapped_module_load_bias, module_mappings};
 use crate::arch::Registers;
-pub use crate::target::tls::{CLibrary, DESCRIPTOR_SIZE, ProcessServices, TlsModule};
+pub use crate::target::tls::{DESCRIPTOR_SIZE, ProcessServices, TlsModule};
 use crate::target::tls::{glibc, read_word};
 use crate::{ImageAddress, LoadBias, ThreadId, VirtualAddress};
-
-pub fn target_thread_id(
-    services: &dyn ProcessServices,
-    thread: Pid,
-    descriptor: u64,
-) -> Option<crate::runtime_model::TargetThreadId> {
-    crate::target::tls::target_thread_id(
-        services,
-        ThreadId::new(u64::from(thread.as_raw().unsigned_abs())),
-        descriptor,
-    )
-}
 
 pub fn tls_address(
     services: &dyn ProcessServices,

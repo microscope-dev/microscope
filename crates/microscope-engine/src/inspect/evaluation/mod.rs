@@ -21,7 +21,7 @@ use crate::{
 use crate::inspect::frames::{ResolvedFrame, StackRoot};
 use crate::inspect::inspection::validate_inspection_limits;
 
-use crate::backend::linux::native::InspectionOps;
+use crate::target::traits::TargetRead;
 
 mod machine;
 mod scope;
@@ -209,7 +209,7 @@ pub fn failure(failure: Failure) -> Error {
     }
 }
 
-pub fn evaluate<P: InspectionOps>(
+pub fn evaluate<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -232,7 +232,7 @@ pub fn evaluate<P: InspectionOps>(
     }
 }
 
-pub fn run_expression<P: InspectionOps>(
+pub fn run_expression<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -293,7 +293,7 @@ pub fn run_expression<P: InspectionOps>(
     })
 }
 
-pub fn expression_type<P: InspectionOps>(
+pub fn expression_type<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -323,7 +323,7 @@ pub fn expression_type<P: InspectionOps>(
     Ok(type_info(&scope, program.result()))
 }
 
-pub fn frame_for<'a, P: InspectionOps>(
+pub fn frame_for<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     stop_id: StopId,

@@ -1,0 +1,282 @@
+//! Reads `[vdso]` from target memory (since it has no on-disk file) for symbols and `.eh_frame` unwinding.
+
+use std::ops::Range;
+use std::path::PathBuf;
+
+use crate::ThreadId as Pid;
+
+use crate::{LoadBias, MemoryReadCompletion, VirtualAddress};
+
+pub(super) use crate::core_file::vdso::{
+    MemoryImage, MemoryImageError, VDSO_NAME, read_memory_image,
+};
+
+use super::Controller;
+use super::memory::read_logical_memory;
+use crate::target::traits::TargetRead;
+
+type ObservedModule = (PathBuf, LoadBias);
+
+fn registered_vdso<P: TargetRead>(ctrl: &Controller<P>, start: u64) -> Option<LoadBias> {
+    ctrl.modules.loaded.values().find_map(|module| {
+        let placed = module.image.path().as_os_str() == VDSO_NAME
+            && module
+                .loaded
+                .load_bias
+                .load(module.image.address_range().start)
+                == Some(VirtualAddress::new(start));
+        placed.then_some(module.loaded.load_bias)
+    })
+}
+pub(super) fn observe_vdso<P: TargetRead>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    mapping: Option<&Range<u64>>,
+) -> Option<(ObservedModule, Option<Vec<u8>>)> {
+    let mapping = mapping?;
+    let module = |load_bias| (PathBuf::from(VDSO_NAME), load_bias);
+
+    if let Some(load_bias) = registered_vdso(ctrl, mapping.start) {
+        return Some((module(load_bias), None));
+    }
+
+    let read = read_vdso(ctrl, pid, mapping);
+
+    #[cfg(debug_assertions)]
+    if let Err(error) = &read {
+        record!("the vDSO at {:#x} is unusable: {error}", mapping.start);
+    }
+
+    read.ok()
+        .map(|image| (module(image.load_bias), Some(image.data)))
+}
+fn read_vdso<P: TargetRead>(
+    ctrl: &Controller<P>,
+    pid: Pid,
+    mapping: &Range<u64>,
+) -> Result<MemoryImage, MemoryImageError> {
+    let Some(inferior) = ctrl.session.inferior() else {
+        return Err(MemoryImageError::Unreadable(mapping.start));
+    };
+
+    read_memory_image(
+        mapping.start,
+        mapping.end,
+        |address, buffer| match read_logical_memory(
+            &ctrl.ptrace,
+            pid,
+            &inferior.traps.breakpoints,
+            VirtualAddress::new(address),
+            buffer.len(),
+        ) {
+            Ok(read) if read.completion == MemoryReadCompletion::Complete => {
+                buffer.copy_from_slice(&read.bytes);
+                true
+            }
+            _ => false,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_file::elf::elf_build_id;
+    use crate::process_atlas::maps::vdso_mapping;
+    use object::read::elf::FileHeader as _;
+    use object::{LittleEndian, Object as _, ObjectSegment as _, elf};
+
+    const SECTION_HEADER_SIZE: u64 = size_of::<elf::SectionHeader64<LittleEndian>>() as u64;
+
+    #[test]
+    fn the_vdso_is_found_by_its_name_alone() {
+        let maps = concat!(
+            "7ffff7fbd000-7ffff7fc1000 r--p 00000000 00:00 0                          [vvar]\n",
+            "7ffff7fc1000-7ffff7fc3000 r--p 00000000 00:00 0                          [vvar_vclock]\n",
+            "7ffff7fc3000-7ffff7fc4000 r-xp 00000000 00:00 0                          [vdso]\n",
+            "7ffff7fc4000-7ffff7fc5000 r--p 00000000 00:00 0                          [vdso]\n",
+            "7ffff7fc5000-7ffff7fc6000 r--p 00000000 00:01 7 /opt/[vdso]\n",
+            "7ffff7fd0000-7ffff7fd1000 r-xp 00000000 00:00 0                          [vdso]\n",
+        );
+        assert_eq!(vdso_mapping(maps), Some(0x7fff_f7fc_3000..0x7fff_f7fc_5000));
+        assert_eq!(
+            vdso_mapping("1000-2000 r-xp 00000000 00:00 0 [stack]\n"),
+            None
+        );
+    }
+
+    fn own_vdso() -> (Range<u64>, Vec<u8>) {
+        use std::os::unix::fs::FileExt as _;
+
+        let maps = std::fs::read_to_string("/proc/self/maps").expect("read maps");
+        let mapping = vdso_mapping(&maps).expect("this process maps a vDSO");
+        let mut memory = vec![0; usize::try_from(mapping.end - mapping.start).unwrap()];
+        std::fs::File::open("/proc/self/mem")
+            .expect("open memory")
+            .read_exact_at(&mut memory, mapping.start)
+            .expect("read the vDSO");
+        (mapping, memory)
+    }
+
+    fn reader(memory: &[u8], base: u64, readable: usize) -> impl FnMut(u64, &mut [u8]) -> bool {
+        move |address, buffer| {
+            let start = usize::try_from(address - base).unwrap();
+            memory[..readable]
+                .get(start..start + buffer.len())
+                .map(|bytes| buffer.copy_from_slice(bytes))
+                .is_some()
+        }
+    }
+
+    fn put(bytes: &mut [u8], offset: usize, value: &[u8]) {
+        bytes[offset..offset + value.len()].copy_from_slice(value);
+    }
+
+    const E_TYPE: usize = 16;
+    const E_PHOFF: usize = 32;
+    const E_SHOFF: usize = 40;
+    const E_PHENTSIZE: usize = 54;
+    const E_PHNUM: usize = 56;
+    const E_SHNUM: usize = 60;
+    const P_OFFSET: usize = 8;
+    const P_VADDR: usize = 16;
+
+    #[test]
+    fn a_vdso_reads_as_the_file_the_kernel_copied_into_memory() {
+        let (mapping, memory) = own_vdso();
+        let image = read_memory_image(
+            mapping.start,
+            mapping.end,
+            reader(&memory, mapping.start, memory.len()),
+        )
+        .expect("the vDSO is an image");
+
+        assert_eq!(image.load_bias.get(), mapping.start);
+        assert_eq!(image.data, memory[..image.data.len()]);
+
+        let header = elf::FileHeader64::<LittleEndian>::parse(image.data.as_slice()).unwrap();
+        let sections = header.e_shoff.get(LittleEndian)
+            + u64::from(header.e_shnum.get(LittleEndian)) * SECTION_HEADER_SIZE;
+        assert_eq!(image.data.len() as u64, sections);
+        let object = object::File::parse(image.data.as_slice()).expect("a complete file");
+        let loadable = object
+            .segments()
+            .map(|segment| segment.file_range().0 + segment.file_range().1)
+            .max()
+            .unwrap();
+        assert!(loadable < sections, "{loadable:#x} {sections:#x}");
+        assert!(object.section_by_name(".eh_frame").is_some());
+
+        let build_id = object.build_id().unwrap();
+        assert!(build_id.is_some());
+        assert_eq!(elf_build_id(image.data.as_slice()), build_id);
+    }
+
+    type Edit = fn(&mut Vec<u8>, usize, usize, u64);
+
+    #[test]
+    fn memory_that_is_no_whole_image_is_refused_for_its_reason() {
+        use MemoryImageError::{Malformed, Unreadable};
+
+        let (mapping, memory) = own_vdso();
+        let program_headers = usize::try_from(u64::from_le_bytes(
+            memory[E_PHOFF..E_PHOFF + 8].try_into().unwrap(),
+        ))
+        .unwrap();
+        let load = (0..usize::from(u16::from_le_bytes(
+            memory[E_PHNUM..E_PHNUM + 2].try_into().unwrap(),
+        )))
+            .map(|index| program_headers + index * size_of::<elf::ProgramHeader64<LittleEndian>>())
+            .find(|&header| memory[header..header + 4] == elf::PT_LOAD.to_le_bytes())
+            .expect("a loadable segment");
+        let other = (0..2)
+            .map(|index| program_headers + index * size_of::<elf::ProgramHeader64<LittleEndian>>())
+            .find(|&header| header != load)
+            .unwrap();
+
+        let cases: [(&str, Edit, MemoryImageError); 8] = [
+            (
+                "not ELF",
+                |bytes, _, _, _| bytes[0] = 0,
+                Malformed("no 64-bit ELF header"),
+            ),
+            (
+                "an executable",
+                |bytes, _, _, _| put(bytes, E_TYPE, &elf::ET_EXEC.to_le_bytes()),
+                Malformed("the image is not a shared object"),
+            ),
+            (
+                "short program headers",
+                |bytes, _, _, _| put(bytes, E_PHENTSIZE, &32_u16.to_le_bytes()),
+                Malformed("the program headers are malformed"),
+            ),
+            (
+                "extended section numbering",
+                |bytes, _, _, _| put(bytes, E_SHNUM, &0_u16.to_le_bytes()),
+                Malformed("the section headers are malformed"),
+            ),
+            (
+                "an unmapped header",
+                |bytes, load, _, _| put(bytes, load + P_OFFSET, &0x1000_u64.to_le_bytes()),
+                Malformed("no loadable segment maps the ELF header"),
+            ),
+            (
+                "segments placed apart from their contents",
+                |bytes, load, other, _| {
+                    let size = size_of::<elf::ProgramHeader64<LittleEndian>>();
+                    let copy = bytes[load..load + size].to_vec();
+                    put(bytes, other, &copy);
+                    put(bytes, other + P_OFFSET, &0x100_u64.to_le_bytes());
+                },
+                Malformed("the image is not laid out as its file"),
+            ),
+            (
+                "linked above its address",
+                |bytes, load, _, start| put(bytes, load + P_VADDR, &(start + 0x1000).to_le_bytes()),
+                Malformed("the image is linked above its address"),
+            ),
+            (
+                "headers past its memory",
+                |bytes, _, _, _| put(bytes, E_SHOFF, &0x10_0000_u64.to_le_bytes()),
+                Malformed("the image extends past its memory"),
+            ),
+        ];
+
+        for (name, edit, expected) in cases {
+            let mut edited = memory.clone();
+            edit(&mut edited, load, other, mapping.start);
+            let result = read_memory_image(
+                mapping.start,
+                mapping.end,
+                reader(&edited, mapping.start, edited.len()),
+            );
+            assert_eq!(result.unwrap_err(), expected, "{name}");
+        }
+
+        let image = read_memory_image(
+            mapping.start,
+            mapping.end,
+            reader(&memory, mapping.start, memory.len()),
+        )
+        .unwrap();
+        let size = image.data.len();
+        assert_eq!(
+            read_memory_image(
+                mapping.start,
+                mapping.start + size as u64 - 1,
+                reader(&memory, mapping.start, memory.len()),
+            )
+            .unwrap_err(),
+            Malformed("the image extends past its memory")
+        );
+        assert_eq!(
+            read_memory_image(
+                mapping.start,
+                mapping.end,
+                reader(&memory, mapping.start, size - 1),
+            )
+            .unwrap_err(),
+            Unreadable(mapping.start)
+        );
+    }
+}

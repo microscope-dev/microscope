@@ -1,17 +1,17 @@
-//! Logical memory reads over [`InspectionOps`] that keep software breakpoints transparent.
+//! Logical memory reads over [`TargetRead`] that keep software breakpoints transparent.
 //!
 //! Reads unmask installed `0xcc` traps with their saved original bytes.
 
 use std::collections::BTreeMap;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
-use crate::backend::linux::native::InspectionOps;
-use crate::backend::linux::trap::Trap;
-use crate::backend::linux::{
+use crate::control::trap::Trap;
+use crate::control::{
     BreakpointSite, LinuxError, MAX_LOGICAL_MEMORY_READ, MAX_PUBLIC_MEMORY_READ, backend_error,
 };
 use crate::protocol::{ProcessId, StopId};
+use crate::target::traits::TargetRead;
 use crate::unwind::MemoryReader;
 use crate::{
     Error, MemoryRead, MemoryReadCompletion, MemoryReadUnavailableReason, Result, VirtualAddress,
@@ -19,7 +19,7 @@ use crate::{
 
 use super::TargetView;
 
-pub fn read_memory<P: InspectionOps>(
+pub fn read_memory<P: TargetRead>(
     view: &TargetView<'_, P>,
     requested_process: ProcessId,
     stop_id: StopId,
@@ -57,7 +57,7 @@ pub fn read_memory<P: InspectionOps>(
 }
 
 pub struct PtraceMemory<'a> {
-    pub ptrace: &'a dyn InspectionOps,
+    pub ptrace: &'a dyn TargetRead,
     pub pid: Pid,
 }
 
@@ -79,7 +79,7 @@ pub enum MemoryAccessError {
 }
 
 pub fn read_logical_memory(
-    ptrace: &impl InspectionOps,
+    ptrace: &impl TargetRead,
     pid: Pid,
     breakpoints: &BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,
@@ -91,7 +91,7 @@ pub fn read_logical_memory(
 }
 
 pub fn read_logical_block(
-    ptrace: &impl InspectionOps,
+    ptrace: &impl TargetRead,
     pid: Pid,
     breakpoints: &BTreeMap<VirtualAddress, BreakpointSite>,
     address: VirtualAddress,

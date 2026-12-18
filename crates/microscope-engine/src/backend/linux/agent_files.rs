@@ -18,14 +18,8 @@ use nix::sys::stat::{FileStat, Mode, fstat, fstatat, mkdirat};
 use nix::sys::statvfs::{FsFlags, fstatvfs};
 use nix::unistd::{Pid, UnlinkatFlags, unlinkat};
 
-pub(super) trait AgentFiles: std::fmt::Debug + Send {
-    fn library(&self) -> Result<&str, Arc<str>>;
-    fn script(&mut self, generation: u64, source: &str) -> Result<String, Arc<str>>;
-    fn anchor(&mut self, thread: Pid) -> Result<(), Arc<str>>;
-    fn acknowledge(&mut self, generation: u64) -> Result<(), Arc<str>>;
-    fn close(&mut self) -> Result<(), Arc<str>>;
-    fn close_after_target_exit(&mut self) -> Result<(), Arc<str>>;
-}
+use crate::ThreadId;
+pub(super) use crate::target::traits::AgentFiles;
 
 #[derive(Debug)]
 struct Files {
@@ -313,9 +307,13 @@ impl AgentFiles for Files {
         Ok(path)
     }
 
-    fn anchor(&mut self, thread: Pid) -> Result<(), Arc<str>> {
-        let process =
-            open(format!("/proc/{thread}").as_str(), DIRECTORY, Mode::empty()).map_err(problem)?;
+    fn anchor(&mut self, thread: ThreadId) -> Result<(), Arc<str>> {
+        let process = open(
+            format!("/proc/{}", thread.get()).as_str(),
+            DIRECTORY,
+            Mode::empty(),
+        )
+        .map_err(problem)?;
         let previous = std::mem::replace(&mut self.process, process);
         let validated = self.validate();
         if validated.is_err() {
@@ -727,9 +725,9 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(files.library().is_err(), "validation needs a live thread");
-        assert!(files.anchor(Pid::from_raw(-1)).is_err());
+        assert!(files.anchor(crate::ThreadId::new(0)).is_err());
         files
-            .anchor(Pid::this())
+            .anchor(crate::backend::linux::thread_id(Pid::this()))
             .expect("another thread of the target");
         files
             .script(1, "source")

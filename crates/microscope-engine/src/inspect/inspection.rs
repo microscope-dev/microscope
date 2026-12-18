@@ -2,7 +2,7 @@ use crate::inspect::{ProcessView, TargetView};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
 use std::rc::Rc;
 
@@ -23,16 +23,13 @@ use super::callers::{Callers, FrameAt};
 use super::evaluation::StopMachine;
 use super::frames::{FrameRegisters, FrameScope, ResolvedFrame, StackRoot};
 use super::memory::read_logical_memory;
-use crate::backend::linux::Registers;
-use crate::backend::linux::arch::{
-    FloatingRegisters, caller_variable_register, floating_variable_register, is_floating_register,
-};
-use crate::backend::linux::native::InspectionOps;
+use crate::arch::{FloatingRegisters, Registers};
+use crate::target::traits::TargetRead;
 
-use crate::backend::linux::tls::TlsModule;
-use crate::backend::linux::{BreakpointSite, MAX_VALUE_CHILD_PAGE_LIMIT, RuntimeModule};
+use crate::control::{BreakpointSite, MAX_VALUE_CHILD_PAGE_LIMIT, RuntimeModule};
+use crate::target::tls::TlsModule;
 
-pub fn registers<P: InspectionOps>(
+pub fn registers<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -90,7 +87,7 @@ pub fn registers<P: InspectionOps>(
     ))
 }
 
-pub fn frame_scope<'a, P: InspectionOps>(
+pub fn frame_scope<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     frame: &ResolvedFrame,
 ) -> Option<(&'a RuntimeModule, ImageAddress, Option<CodeInstanceId>)> {
@@ -106,7 +103,7 @@ pub fn frame_scope<'a, P: InspectionOps>(
     Some((view.modules.get(&module)?, address, selected))
 }
 
-pub fn frame_runtime<'a, P: InspectionOps>(
+pub fn frame_runtime<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -138,7 +135,7 @@ pub fn frame_runtime<'a, P: InspectionOps>(
     clippy::too_many_lines,
     reason = "orchestrates native, async, interpreted, and returned variables in one pass"
 )]
-pub fn variables<P: InspectionOps>(
+pub fn variables<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     root: &StackRoot,
@@ -263,7 +260,7 @@ pub fn variables<P: InspectionOps>(
     })
 }
 
-fn capability_module<'a, P: InspectionOps>(
+fn capability_module<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     stop_id: StopId,
     context: crate::ExecutionContext,
@@ -283,7 +280,7 @@ fn capability_module<'a, P: InspectionOps>(
     Ok((process, root, module))
 }
 
-fn loaded_global_named<P: InspectionOps>(
+fn loaded_global_named<P: TargetRead>(
     view: &TargetView<'_, P>,
     name: &str,
 ) -> Result<GlobalVariableReference> {
@@ -310,7 +307,7 @@ fn loaded_global_named<P: InspectionOps>(
     }
 }
 
-pub fn inspect_loaded_global<'a, P: InspectionOps>(
+pub fn inspect_loaded_global<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     root: &StackRoot,
@@ -346,7 +343,7 @@ pub fn inspect_loaded_global<'a, P: InspectionOps>(
     Ok(variable)
 }
 
-pub fn range_page<P: InspectionOps>(
+pub fn range_page<P: TargetRead>(
     view: &TargetView<'_, P>,
     stop_id: StopId,
     inspected: &InspectedValue,
@@ -441,7 +438,7 @@ pub fn range_page<P: InspectionOps>(
     )
 }
 
-pub fn dereference<P: InspectionOps>(
+pub fn dereference<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &crate::DereferenceReference,
     limits: crate::InspectionLimits,
@@ -472,7 +469,7 @@ pub fn dereference<P: InspectionOps>(
     Ok(value)
 }
 
-pub fn value_children<P: InspectionOps>(
+pub fn value_children<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &crate::ValueChildrenReference,
     query: &crate::ValueChildQuery,
@@ -483,7 +480,7 @@ pub fn value_children<P: InspectionOps>(
     value_children_with_budget(view, reference, query, &mut budget)
 }
 
-pub fn value_children_with_budget<P: InspectionOps>(
+pub fn value_children_with_budget<P: TargetRead>(
     view: &TargetView<'_, P>,
     reference: &crate::ValueChildrenReference,
     query: &crate::ValueChildQuery,
@@ -548,7 +545,7 @@ pub fn value_children_with_budget<P: InspectionOps>(
     Ok(page)
 }
 
-pub fn globals<P: InspectionOps>(
+pub fn globals<P: TargetRead>(
     view: &TargetView<'_, P>,
     query: &GlobalVariableQuery,
 ) -> Result<GlobalVariablePage> {
@@ -643,7 +640,7 @@ pub fn global_context_address(
         .map(|(_, address)| address)
 }
 
-pub struct LinuxVariableRuntime<'a, P: InspectionOps> {
+pub struct LinuxVariableRuntime<'a, P: TargetRead> {
     pub ptrace: &'a P,
 
     pub pid: Pid,
@@ -664,7 +661,7 @@ pub struct LinuxVariableRuntime<'a, P: InspectionOps> {
     pub below_stack_pointer: Option<std::ops::Range<u64>>,
 }
 
-impl<P: InspectionOps> VariableRuntime for LinuxVariableRuntime<'_, P> {
+impl<P: TargetRead> VariableRuntime for LinuxVariableRuntime<'_, P> {
     fn function_at(&self, address: VirtualAddress) -> Option<Arc<str>> {
         self.callers.as_ref()?.function_at(address)
     }
@@ -676,7 +673,11 @@ impl<P: InspectionOps> VariableRuntime for LinuxVariableRuntime<'_, P> {
         let native = match self.registers {
             FrameRegisters::Thread(native) => native,
             FrameRegisters::Caller(registers) => {
-                return caller_variable_register(registers, register);
+                return crate::arch::caller_variable_register(
+                    self.ptrace.target().architecture,
+                    registers,
+                    register,
+                );
             }
             FrameRegisters::Discarded => {
                 return Err(VariableUnavailableReason::CallFrameUnavailable(
@@ -690,11 +691,12 @@ impl<P: InspectionOps> VariableRuntime for LinuxVariableRuntime<'_, P> {
             return Ok(value);
         }
 
-        if is_floating_register(register) {
+        let arch = native.architecture();
+        if FloatingRegisters::is_floating_register(arch, register) {
             let floating = self.floating.get_or_insert_with(|| {
                 self.ptrace
                     .floating_registers(self.pid)
-                    .map_err(|error| Arc::from(error.to_string()))
+                    .map_err(|error| Arc::<str>::from(error.to_string()))
             });
             return floating
                 .as_ref()
@@ -705,7 +707,15 @@ impl<P: InspectionOps> VariableRuntime for LinuxVariableRuntime<'_, P> {
                         ),
                     )
                 })
-                .map(|floating| floating_variable_register(floating, register));
+                .and_then(|floating| {
+                    floating.variable_register(register).ok_or_else(|| {
+                        VariableRuntimeError::Unavailable(
+                            VariableUnavailableReason::RegisterUnavailable(
+                                format!("floating-point register {register}").into(),
+                            ),
+                        )
+                    })
+                });
         }
 
         Err(VariableRuntimeError::Unavailable(

@@ -19,22 +19,26 @@ use crate::debug_info::DebugInfo;
 use crate::protocol::{ControlRequest, DebuggerEvent, InspectRequest, Request};
 use crate::{Error, ProcessId, Result};
 
+pub use crate::core_file::{PostMortemSession, fuzz_core_dump, open_core};
+pub use crate::group::following::{Capacity, GroupNotice, Joined, Started, program_runtime};
+pub use crate::inspect::async_frames::resume_address;
 pub use linux::ControllerJoin;
-pub use linux::PostMortemSession;
 pub use linux::RunningTls;
 pub use linux::bpf;
 pub use linux::perf;
-pub use linux::program_runtime;
 pub(crate) use linux::reaped;
-pub use linux::resume_address;
 pub use linux::syscalls as syscall_engines;
 pub use linux::trace_on_exec;
 pub use linux::{
-    Asleep, Capacity, GroupBackend, GroupNotice, Joined, Started, ThreadFiles, fuzz_core_dump,
-    open_core, process_exited, process_start_time, processes_named, running_thread_pointers,
-    spawn_controller, spawn_group, target_thread_id, target_thread_ids, thread_start_time,
-    watchpoint_capabilities,
+    Asleep, GroupBackend, ThreadFiles, process_exited, process_start_time, processes_named,
+    running_thread_pointers, spawn_controller, spawn_group, target_thread_id, target_thread_ids,
+    thread_start_time,
 };
+
+#[must_use]
+pub fn watchpoint_capabilities() -> crate::protocol::WatchpointCapabilities {
+    crate::target::capability::PlatformCapabilities::host().watchpoint_capabilities()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileIdentity {
@@ -77,7 +81,7 @@ pub struct Executable {
 
     pub kept: Option<KeptModules>,
 
-    c_library: crate::target::tls::CLibrary,
+    pub(crate) c_library: crate::target::tls::CLibrary,
 }
 
 /// Cross-run cache of parsed `DebugInfo` keyed by path and `FileStamp` so restarts and
@@ -283,10 +287,10 @@ fn read_executable_source(
 
 pub enum ControllerMessage {
     Request(Request),
-    Wait(linux::WaitEvent),
+    Wait(crate::target::events::WaitEvent),
     AgentTimeout,
 
-    Inspector(linux::InspectorMessage),
+    Inspector(crate::control::InspectorMessage),
 }
 
 impl ControllerMessage {
@@ -386,15 +390,15 @@ impl From<broadcast::Sender<DebuggerEvent>> for EventSender {
 }
 
 pub fn signal_named(name: &str) -> Option<u64> {
-    linux::Signal::named(name).map(linux::Signal::code)
+    crate::target::signals::Signal::named(name).map(crate::target::signals::Signal::code)
 }
 
 pub fn signal_name(code: u64) -> Option<String> {
-    linux::Signal::from_code(code).map(linux::Signal::name)
+    crate::target::signals::Signal::from_code(code).map(crate::target::signals::Signal::name)
 }
 
 pub fn signal_codes() -> impl Iterator<Item = u64> {
-    linux::Signal::all().map(linux::Signal::code)
+    crate::target::signals::Signal::all().map(crate::target::signals::Signal::code)
 }
 
 pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -676,6 +680,108 @@ pub fn open_regular_path(path: &Path) -> std::io::Result<(std::fs::File, PathBuf
     let read_path = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
     let canonical = fs::read_link(&read_path)?;
     Ok((file, canonical, read_path))
+}
+
+#[must_use]
+pub fn page_size() -> usize {
+    rustix::param::page_size()
+}
+
+#[must_use]
+pub fn current_thread_id() -> u32 {
+    rustix::thread::gettid()
+        .as_raw_nonzero()
+        .get()
+        .unsigned_abs()
+}
+
+pub fn open_nonblock_read(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(path)
+}
+
+pub fn open_nonblock_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+        .open(path)
+}
+
+pub fn mkfifo_0600(path: &Path) -> std::io::Result<()> {
+    nix::unistd::mkfifo(
+        path,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
+    )
+    .map_err(std::io::Error::from)
+}
+
+pub fn open_fifo_rdwr_nonblock_nofollow(path: &Path) -> std::io::Result<std::os::fd::OwnedFd> {
+    use nix::fcntl::{OFlag, open};
+    use nix::sys::stat::Mode;
+
+    open(
+        path,
+        OFlag::O_RDWR | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC | OFlag::O_NOFOLLOW,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)
+}
+
+pub fn validate_private_dir(path: &Path) -> std::io::Result<bool> {
+    use nix::fcntl::{OFlag, open};
+    use nix::sys::stat::{Mode, fstat};
+
+    let fd = open(
+        path,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(std::io::Error::from)?;
+    let stat = fstat(&fd).map_err(std::io::Error::from)?;
+    Ok(stat.st_uid == rustix::process::geteuid().as_raw() && stat.st_mode & 0o777 == 0o700)
+}
+
+pub fn process_environ(pid: ProcessId) -> std::io::Result<Vec<u8>> {
+    std::fs::read(format!("/proc/{}/environ", pid.get()))
+}
+
+pub fn process_cmdline(pid: ProcessId) -> std::io::Result<Vec<u8>> {
+    std::fs::read(format!("/proc/{}/cmdline", pid.get()))
+}
+
+pub fn loopback_listeners(
+    pid: ProcessId,
+) -> std::result::Result<Vec<std::net::SocketAddr>, Arc<str>> {
+    use std::collections::BTreeSet;
+
+    let problem = |error: std::io::Error| -> Arc<str> {
+        format!("cannot read the process's sockets: {error}").into()
+    };
+    let mut inodes = BTreeSet::new();
+    for entry in std::fs::read_dir(format!("/proc/{}/fd", pid.get())).map_err(problem)? {
+        let Ok(target) = std::fs::read_link(entry.map_err(problem)?.path()) else {
+            continue;
+        };
+        if let Some(inode) = target
+            .to_str()
+            .and_then(|target| target.strip_prefix("socket:["))
+            .and_then(|target| target.strip_suffix(']'))
+            .and_then(|inode| inode.parse::<u64>().ok())
+        {
+            inodes.insert(inode);
+        }
+    }
+
+    let table = std::fs::read_to_string(format!("/proc/{}/net/tcp", pid.get())).map_err(problem)?;
+    Ok(crate::control::inspector::protocol::listeners(
+        &table, &inodes,
+    ))
 }
 
 #[cfg(test)]

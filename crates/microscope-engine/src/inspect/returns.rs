@@ -1,7 +1,7 @@
 use crate::inspect::{ProcessView, TargetView};
 use std::sync::Arc;
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
 use crate::debug_info::ReturnedValue;
 use crate::inspection::InspectionBudget;
@@ -12,8 +12,8 @@ use super::activation::Activation;
 use super::callers::FrameAt;
 use super::frames::{FrameRegisters, StackRoot};
 use super::inspection::{LinuxVariableRuntime, variable_context};
-use crate::backend::linux::RuntimeModule;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::RuntimeModule;
+use crate::target::traits::TargetRead;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Returning {
@@ -31,7 +31,7 @@ pub struct Returned {
     values: Arc<[ReturnedValue]>,
 }
 
-pub fn read_returned<P: InspectionOps>(
+pub fn read_returned<P: TargetRead>(
     view: &TargetView<'_, P>,
     pid: Pid,
     returning: Returning,
@@ -90,7 +90,7 @@ pub fn read_returned<P: InspectionOps>(
     }
 }
 
-pub fn returned_variables<P: InspectionOps>(
+pub fn returned_variables<P: TargetRead>(
     view: &TargetView<'_, P>,
     returned: &Returned,
     stop_id: StopId,
@@ -150,7 +150,7 @@ pub fn returned_variables<P: InspectionOps>(
     Ok(variables)
 }
 
-fn thread_runtime<'a, P: InspectionOps>(
+fn thread_runtime<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     process: &ProcessView<'a>,
     module: &'a RuntimeModule,

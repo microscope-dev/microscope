@@ -18,8 +18,8 @@ use crate::inspect::frames::FrameRegisters;
 use crate::inspect::inspection::{global_context_address, variable_context};
 use crate::inspect::interpreted_values::interpreted_key;
 
-use crate::backend::linux::RuntimeModule;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::RuntimeModule;
+use crate::target::traits::TargetRead;
 
 use super::{
     Frame, ObjectRef, Place, StopObject, StopPlace, StopStep, plan_in, refusal, tuple_members,
@@ -28,7 +28,7 @@ use super::{
 
 /// Periodically checks `run_control_waiting` when `interruptible` so long
 /// evaluations yield to incoming resume/stop requests.
-pub struct StopMachine<'a, 'b, P: InspectionOps> {
+pub struct StopMachine<'a, 'b, P: TargetRead> {
     pub frame: &'b Frame<'a, P>,
     pub budget: &'b mut InspectionBudget,
 
@@ -41,7 +41,7 @@ pub struct StopMachine<'a, 'b, P: InspectionOps> {
 
 pub const INTERRUPT_INTERVAL: u32 = 64;
 
-impl<'a, 'b, P: InspectionOps> StopMachine<'a, 'b, P> {
+impl<'a, 'b, P: TargetRead> StopMachine<'a, 'b, P> {
     pub const fn new(
         frame: &'b Frame<'a, P>,
         budget: &'b mut InspectionBudget,
@@ -112,7 +112,7 @@ impl<'a, 'b, P: InspectionOps> StopMachine<'a, 'b, P> {
     }
 }
 
-impl<P: InspectionOps> TypeSource for StopMachine<'_, '_, P> {
+impl<P: TargetRead> TypeSource for StopMachine<'_, '_, P> {
     fn type_info(&self, ty: TypeReference) -> Option<&TypeInfo> {
         self.frame.type_info(ty)
     }
@@ -138,7 +138,7 @@ impl<P: InspectionOps> TypeSource for StopMachine<'_, '_, P> {
     }
 }
 
-impl<P: InspectionOps> Machine for StopMachine<'_, '_, P> {
+impl<P: TargetRead> Machine for StopMachine<'_, '_, P> {
     type Object = StopObject;
     type Step = StopStep;
     type Place = Place;

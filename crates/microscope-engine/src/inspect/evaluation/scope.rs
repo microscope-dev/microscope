@@ -20,13 +20,13 @@ use crate::{
 use crate::inspect::frames::{FrameRegisters, FrameScope, ResolvedFrame, StackRoot};
 use crate::inspect::inspection::LinuxVariableRuntime;
 
-use crate::backend::linux::Registers;
-use crate::backend::linux::RuntimeModule;
-use crate::backend::linux::native::InspectionOps;
+use crate::arch::Registers;
+use crate::control::RuntimeModule;
+use crate::target::traits::TargetRead;
 
 use super::{ObjectRef, ProcessView, StopObject, StopStep, TargetView, plan_interpreted};
 
-pub struct Frame<'a, P: InspectionOps> {
+pub struct Frame<'a, P: TargetRead> {
     pub view: TargetView<'a, P>,
     pub(super) process: ProcessView<'a>,
     pub(super) root: &'a StackRoot,
@@ -53,7 +53,7 @@ pub fn call_values(reason: &crate::StopReason) -> Option<crate::eval::target::Ca
     })
 }
 
-impl<'a, P: InspectionOps> Frame<'a, P> {
+impl<'a, P: TargetRead> Frame<'a, P> {
     pub const fn process(&self) -> &ProcessView<'a> {
         &self.process
     }
@@ -153,7 +153,7 @@ impl<'a, P: InspectionOps> Frame<'a, P> {
     }
 }
 
-impl<P: InspectionOps> Frame<'_, P> {
+impl<P: TargetRead> Frame<'_, P> {
     fn lookup_saved(&self, name: &str) -> std::result::Result<Option<Lookup<StopObject>>, Refusal> {
         let (object, ty) = match (self.resolved.scope, self.resolved.frame.as_ref()) {
             (FrameScope::Suspended { object, ty, .. }, _) => (object, ty),
@@ -331,7 +331,7 @@ pub(super) fn object(module: &RuntimeModule, key: ObjectKey, local: bool) -> Loo
     }
 }
 
-impl<P: InspectionOps> TypeSource for Frame<'_, P> {
+impl<P: TargetRead> TypeSource for Frame<'_, P> {
     fn type_info(&self, ty: TypeReference) -> Option<&TypeInfo> {
         self.view.module_of(ty)?.image.type_info(ty)
     }
@@ -464,7 +464,7 @@ pub(super) fn refusal(error: &Error) -> Refusal {
     Refusal::new(kind, error.to_string())
 }
 
-pub(super) fn type_module<'a, P: InspectionOps>(
+pub(super) fn type_module<'a, P: TargetRead>(
     view: &TargetView<'a, P>,
     ty: TypeReference,
 ) -> std::result::Result<&'a RuntimeModule, Refusal> {
@@ -472,7 +472,7 @@ pub(super) fn type_module<'a, P: InspectionOps>(
         .ok_or_else(|| Refusal::new(ErrorKind::Unsupported, "the type's module is not loaded"))
 }
 
-pub fn plan_in<P: InspectionOps>(
+pub fn plan_in<P: TargetRead>(
     view: &TargetView<'_, P>,
     from: TypeReference,
     step: StepKind<'_>,
@@ -574,7 +574,7 @@ pub fn lookup_type_in(module: &RuntimeModule, query: &TypeQuery) -> TypeLookup {
     }
 }
 
-impl<P: InspectionOps> Scope for Frame<'_, P> {
+impl<P: TargetRead> Scope for Frame<'_, P> {
     type Object = StopObject;
     type Step = StopStep;
 

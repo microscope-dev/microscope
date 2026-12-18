@@ -22,8 +22,8 @@ use crate::inspect::evaluation::{
     StopObject, StopPlace, StopStep, ViewBound, lookup_type_in, plan_in,
 };
 
-use crate::backend::linux::RuntimeModule;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::RuntimeModule;
+use crate::target::traits::TargetRead;
 
 pub const MAX_DEPTH: u8 = 4;
 
@@ -113,11 +113,6 @@ impl Views {
 
     pub fn evict_image(&mut self, image: crate::ModuleImageId) {
         self.embedded.get_mut().remove(&image);
-    }
-
-    #[cfg(test)]
-    pub fn cached_choice_keys(&self) -> Vec<(crate::ModuleId, TypeReference)> {
-        self.choices.borrow().keys().copied().collect()
     }
 
     pub fn forget_scans(&self) {
@@ -226,12 +221,12 @@ impl StopPlace {
     }
 }
 
-pub struct ModuleScope<'a, P: InspectionOps> {
+pub struct ModuleScope<'a, P: TargetRead> {
     pub view: TargetView<'a, P>,
     pub module: &'a RuntimeModule,
 }
 
-impl<P: InspectionOps> TypeSource for ModuleScope<'_, P> {
+impl<P: TargetRead> TypeSource for ModuleScope<'_, P> {
     fn type_info(&self, ty: TypeReference) -> Option<&TypeInfo> {
         self.view.module_of(ty)?.image.type_info(ty)
     }
@@ -257,7 +252,7 @@ impl<P: InspectionOps> TypeSource for ModuleScope<'_, P> {
     }
 }
 
-impl<P: InspectionOps> Scope for ModuleScope<'_, P> {
+impl<P: TargetRead> Scope for ModuleScope<'_, P> {
     type Object = StopObject;
     type Step = StopStep;
 
@@ -339,7 +334,7 @@ impl<P: InspectionOps> Scope for ModuleScope<'_, P> {
     }
 }
 
-pub(super) fn element_type<P: InspectionOps>(
+pub(super) fn element_type<P: TargetRead>(
     view: &TargetView<'_, P>,
     shape: &BoundShape<StopStep>,
     depth: u8,
@@ -391,7 +386,7 @@ pub(super) fn presented_type(shape: &BoundShape<StopStep>) -> Option<TypeReferen
     }
 }
 
-pub(super) fn entry_type<P: InspectionOps>(
+pub(super) fn entry_type<P: TargetRead>(
     view: &TargetView<'_, P>,
     shape: &BoundShape<StopStep>,
     depth: u8,

@@ -2,7 +2,7 @@
 //! rather than raw addresses, so step-over and step-out comparisons remain valid even if
 //! the runtime reallocates the stack or migrates the task to another OS thread.
 
-use nix::unistd::Pid;
+use crate::ThreadId as Pid;
 
 use crate::{TaskId, VirtualAddress};
 
@@ -149,8 +149,8 @@ mod tests {
 
     #[test]
     fn activations_compare_only_on_their_own_stack() {
-        let stack = StackView::thread(Pid::from_raw(1));
-        let other = StackView::thread(Pid::from_raw(2));
+        let stack = StackView::thread(Pid::new(1));
+        let other = StackView::thread(Pid::new(2));
         let outer = stack.activation(VirtualAddress::new(0x1000));
         let inner = stack.activation(VirtualAddress::new(0x0f00));
         assert!(inner.is_callee_of(outer));
@@ -180,7 +180,7 @@ mod tests {
             number: 7,
         };
 
-        let thread = Pid::from_raw(1);
+        let thread = Pid::new(1);
         let before = StackView::task(
             thread,
             TaskStack {
@@ -191,7 +191,7 @@ mod tests {
         );
 
         let after = StackView::task(
-            Pid::from_raw(2),
+            Pid::new(2),
             TaskStack {
                 task,
                 low: 0x5_0000,

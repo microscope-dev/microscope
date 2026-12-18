@@ -17,8 +17,8 @@ use crate::{
 
 use crate::inspect::evaluation::{Place, StopMachine, StopPlace, ViewBound};
 
-use crate::backend::linux::RuntimeModule;
-use crate::backend::linux::native::InspectionOps;
+use crate::control::RuntimeModule;
+use crate::target::traits::TargetRead;
 
 const MAX_SUM_CHILDREN: u32 = 64;
 
@@ -28,7 +28,7 @@ use super::{
     typedef_chain, view_presentation, view_stop,
 };
 
-impl<'a, P: InspectionOps> StopMachine<'a, '_, P> {
+impl<'a, P: TargetRead> StopMachine<'a, '_, P> {
     pub fn presented(
         &mut self,
         mut value: InspectedValue,
