@@ -1,8 +1,8 @@
 # microscope
 
-Microscope is an all-in-one observability tool for Linux `x86-64`.
+Microscope is an all-in-one observability tool for Linux `x86-64` and macOS Apple Silicon (`arm64`).
 
-It combines interactive debugging, core-dump analysis, sampling profiling, and syscall tracing in a single binary. You can use it from the terminal or your editor over DAP. More observability techniques are coming soon!
+It combines interactive debugging, core-dump analysis, sampling profiling, and syscall tracing in a single binary. You can use it from the terminal, the built-in web UI (`microscope web`), or your editor over DAP. More observability techniques are coming soon!
 
 ## Goals
 
@@ -13,8 +13,10 @@ It combines interactive debugging, core-dump analysis, sampling profiling, and s
 
 ## Support
 
-- **Platform:** Linux `x86-64`. Kernel 5.15+ with BTF is required for eBPF profiling and non-stopping syscall tracing; `ptrace` is available as an unprivileged fallback on local dev machines only (ptrace is not safe in production).
-- **Interfaces:** CLI REPL and Debug Adapter Protocol (`microscope dap`) for VS Code and Neovim.
+- **Platforms:**
+  - **Linux `x86-64`:** Kernel 5.15+ with BTF is required for eBPF profiling and non-stopping syscall tracing; `ptrace` is available as an unprivileged fallback on local dev machines only (`ptrace` is not safe in production).
+  - **macOS Apple Silicon (`arm64`):** macOS 26 and 27 (officially supported) and macOS 15 (best-effort). Uses native Mach debugging, Mach-O / `.dSYM` / `dyld_shared_cache` debug info, suspend-and-copy profiling, and stub-breakpoint syscall tracing (local development; see [docs/macos.md](docs/macos.md) for signing and entitlement details).
+- **Interfaces:** CLI REPL, built-in web UI (`microscope web`), and Debug Adapter Protocol (`microscope dap`) for VS Code and Neovim.
 - **Languages and runtimes:** C, C++, Rust (with Tokio), Go, Zig (0.17), Python (CPython), and JavaScript/TypeScript (Node.js/V8), plus DWARF support for Odin, Fortran, D, Nim, and Ada.
 
 ## License
@@ -36,7 +38,13 @@ Development uses a pinned Nix shell (`./scripts/dev.sh`) and [`just`](https://gi
 cargo build --release --bin microscope
 ```
 
-This builds `./target/release/microscope`. To build a static `musl` binary instead:
+This builds `./target/release/microscope`. On macOS, sign a plain `cargo build` binary with `./scripts/sign.sh --debugger ./target/release/microscope` for PID attach and Mach debugging, or build a standalone signed release binary (static DuckDB, embedded web UI, Apple system dylibs only):
+
+```sh
+just build-release-macos
+```
+
+On Linux, to build a static `musl` binary instead:
 
 ```sh
 just build-static release
