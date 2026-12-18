@@ -8,7 +8,7 @@ use super::{
 };
 
 #[expect(clippy::too_many_arguments)]
-pub(super) fn load_unwind_info(
+pub(in crate::debug_info) fn load_unwind_info(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
     target: TargetDescription,
@@ -613,7 +613,7 @@ where
 }
 
 impl crate::image::unwind::Unwind {
-    pub(super) fn function_ranges(&self) -> Vec<AddressRange<ImageAddress>> {
+    pub(in crate::debug_info) fn function_ranges(&self) -> Vec<AddressRange<ImageAddress>> {
         self.eh_frame_index
             .entries
             .iter()

@@ -367,7 +367,7 @@ pub(super) fn die_reference(
             offset: offset.0,
         })),
         gimli::AttributeValue::DebugInfoRef(offset) => units
-            .containing(offset, units.is_supplementary(unit_index))
+            .containing_from(unit_index, offset, units.is_supplementary(unit_index))
             .map(Some)
             .ok_or(DwarfError::ReferenceOutsideUnits(offset.0)),
         gimli::AttributeValue::DebugInfoRefSup(offset) => {
@@ -490,6 +490,7 @@ pub(super) fn entry_source_location<'data>(
     }))
 }
 
+#[cfg(test)]
 pub(super) fn load_lines<'data>(
     dwarf: &DwarfSet<'data>,
     unit: &gimli::Unit<Reader<'data>>,
@@ -498,7 +499,7 @@ pub(super) fn load_lines<'data>(
     files: &mut Files,
     tables: &mut LineTables,
 ) -> std::result::Result<(), DwarfError> {
-    load_lines_filtered(dwarf, unit, program, code, None, files, tables)
+    load_lines_remapped(dwarf, unit, program, code, None, None, files, tables)
 }
 
 pub(super) fn load_lines_filtered<'data>(
@@ -507,6 +508,20 @@ pub(super) fn load_lines_filtered<'data>(
     program: Option<&LineProgram<'data>>,
     code: &CodeRanges,
     pcs: Option<&[ImageAddress]>,
+    files: &mut Files,
+    tables: &mut LineTables,
+) -> std::result::Result<(), DwarfError> {
+    load_lines_remapped(dwarf, unit, program, code, pcs, None, files, tables)
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(super) fn load_lines_remapped<'data>(
+    dwarf: &DwarfSet<'data>,
+    unit: &gimli::Unit<Reader<'data>>,
+    program: Option<&LineProgram<'data>>,
+    code: &CodeRanges,
+    pcs: Option<&[ImageAddress]>,
+    remap: Option<&super::debug_map::AddressRemap>,
     files: &mut Files,
     tables: &mut LineTables,
 ) -> std::result::Result<(), DwarfError> {
@@ -520,10 +535,14 @@ pub(super) fn load_lines_filtered<'data>(
 
     let program = program.clone();
 
+    if let Some(remap) = remap {
+        return load_lines_with_remap(dwarf, unit, program, code, pcs, remap, files, tables);
+    }
+
     let mut rows = program.rows();
+    let mut file_ids = HashMap::new();
     let mut sequence = Vec::new();
     let mut keep = None;
-    let mut file_ids = HashMap::new();
 
     while let Some((_, row)) = rows.next_row()? {
         let kept = *keep.get_or_insert_with(|| {
@@ -565,6 +584,140 @@ pub(super) fn load_lines_filtered<'data>(
 
         sequence.clear();
         keep = None;
+    }
+
+    Ok(())
+}
+
+#[expect(clippy::too_many_arguments)]
+fn load_lines_with_remap<'data>(
+    dwarf: &DwarfSet<'data>,
+    unit: &gimli::Unit<Reader<'data>>,
+    program: LineProgram<'data>,
+    code: &CodeRanges,
+    pcs: Option<&[ImageAddress]>,
+    remap: &super::debug_map::AddressRemap,
+    files: &mut Files,
+    tables: &mut LineTables,
+) -> std::result::Result<(), DwarfError> {
+    let mut rows = program.rows();
+    let mut file_ids = HashMap::new();
+    let mut chunk: Vec<(u64, gimli::LineRow)> = Vec::new();
+    let mut last_delta: Option<u64> = None;
+
+    let flush = |chunk: &mut Vec<(u64, gimli::LineRow)>,
+                 header: &gimli::LineProgramHeader<Reader<'data>>,
+                 files: &mut Files,
+                 tables: &mut LineTables,
+                 file_ids: &mut HashMap<u64, microscope_core::SourceFileId>|
+     -> std::result::Result<(), DwarfError> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let matches_pcs = pcs.is_none_or(|pcs| {
+            let mut seq_start = u64::MAX;
+            let mut seq_end = 0u64;
+            for &(addr, _) in chunk.iter() {
+                seq_start = seq_start.min(addr);
+                seq_end = seq_end.max(addr);
+            }
+            any_pc_in_range_slice(pcs, seq_start, seq_end)
+        });
+        if matches_pcs {
+            add_sequence_mapped(dwarf, unit, header, chunk, files, tables, file_ids)?;
+        }
+        chunk.clear();
+        Ok(())
+    };
+
+    while let Some((_, row)) = rows.next_row()? {
+        let row = *row;
+        let obj_addr = row.address();
+        let mapped = remap
+            .map_line_address(obj_addr, row.end_sequence())
+            .filter(|&linked| {
+                row.end_sequence() || code.contains_address(ImageAddress::new(linked))
+            });
+        if let Some(linked) = mapped {
+            let delta = linked.wrapping_sub(obj_addr);
+            if last_delta.is_some_and(|prev| prev != delta) {
+                flush(&mut chunk, rows.header(), files, tables, &mut file_ids)?;
+            }
+            last_delta = Some(delta);
+            chunk.push((linked, row));
+            if row.end_sequence() {
+                flush(&mut chunk, rows.header(), files, tables, &mut file_ids)?;
+                last_delta = None;
+            }
+        } else {
+            flush(&mut chunk, rows.header(), files, tables, &mut file_ids)?;
+            last_delta = None;
+        }
+    }
+    flush(&mut chunk, rows.header(), files, tables, &mut file_ids)
+}
+
+fn add_sequence_mapped(
+    dwarf: &DwarfSet<'_>,
+    unit: &gimli::Unit<Reader<'_>>,
+    header: &gimli::LineProgramHeader<Reader<'_>>,
+    sequence: &[(u64, gimli::LineRow)],
+    files: &mut Files,
+    tables: &mut LineTables,
+    file_ids: &mut HashMap<u64, microscope_core::SourceFileId>,
+) -> std::result::Result<(), DwarfError> {
+    tables.begin_sequence()?;
+    let mut open: Option<(u64, u32, bool)> = None;
+
+    for &(address, row) in sequence {
+        let line = row.line().map_or(0, std::num::NonZeroU64::get);
+
+        let file = match row.file(header) {
+            Some(file) if line != 0 => Some(if let Some(&id) = file_ids.get(&row.file_index()) {
+                id
+            } else {
+                let id = files.intern(source_path(dwarf, unit, header, file)?);
+                file_ids.insert(row.file_index(), id);
+                id
+            }),
+            _ => None,
+        };
+
+        let decoded = Row {
+            address,
+            file,
+            line: if file.is_some() { line } else { 0 },
+            column: match row.column() {
+                ColumnType::LeftEdge => 0,
+                ColumnType::Column(column) => column.get(),
+            },
+            operation_index: row.op_index(),
+            discriminator: row.discriminator(),
+            isa: row.isa(),
+            statement: row.is_stmt(),
+            prologue_end: row.prologue_end(),
+            epilogue_begin: row.epilogue_begin(),
+            end_sequence: row.end_sequence(),
+        };
+
+        let at = tables.push_row(&decoded)?;
+
+        if decoded.end_sequence || decoded.location().is_none() {
+            close_line_range(&mut open, address, tables)?;
+            continue;
+        }
+
+        if let Some((start, _, true)) = open
+            && start == address
+            && !row.is_stmt()
+        {
+            continue;
+        }
+
+        let statement = row.is_stmt()
+            || open.is_some_and(|(start, _, statement)| start == address && statement);
+        close_line_range(&mut open, address, tables)?;
+        open = Some((address, at, statement));
     }
 
     Ok(())
@@ -998,7 +1151,7 @@ pub fn code_bytes<'data>(
         .get(offset..offset.checked_add(length)?)
 }
 
-pub(super) fn target_description<'data, R: object::ReadRef<'data>>(
+pub(in crate::debug_info) fn target_description<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
 ) -> std::result::Result<TargetDescription, DwarfError> {
     let architecture = match object.architecture() {

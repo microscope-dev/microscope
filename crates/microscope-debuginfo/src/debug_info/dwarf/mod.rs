@@ -33,7 +33,7 @@ use microscope_core::{
 };
 
 #[derive(Debug, thiserror::Error)]
-enum DwarfError {
+pub(in crate::debug_info) enum DwarfError {
     #[error("failed to read debug information: {0}")]
     Io(#[from] std::io::Error),
 
@@ -307,6 +307,10 @@ struct Units<'data> {
     supplementary_programs: Vec<Option<Arc<LineProgram<'data>>>>,
 
     inherited_languages: Vec<Option<gimli::DwLang>>,
+
+    /// Optional per-unit object group index when units come from independent
+    /// Mach-O `N_OSO` `.o` files (keeps `DW_FORM_ref_addr` within the same `.o`).
+    unit_groups: Vec<usize>,
 }
 
 /// Lazy raw-DIE cursor that skips unread attributes on advance.
@@ -645,7 +649,17 @@ impl<'data> Units<'data> {
             first_supplementary,
             supplementary_programs: Vec::new(),
             inherited_languages: Vec::new(),
+            unit_groups: Vec::new(),
         }
+    }
+
+    fn with_groups(mut self, unit_groups: Vec<usize>) -> Self {
+        self.unit_groups = unit_groups;
+        self
+    }
+
+    fn group_of(&self, unit_index: usize) -> Option<usize> {
+        self.unit_groups.get(unit_index).copied()
     }
 
     #[expect(
@@ -664,7 +678,7 @@ impl<'data> Units<'data> {
         for (referrer, references) in outward.iter().enumerate() {
             for &reference in references {
                 let target = match reference {
-                    Outward::Own(offset) => self.containing(offset, false),
+                    Outward::Own(offset) => self.containing_from(referrer, offset, false),
                     Outward::Supplementary(offset) => self.containing(offset, true),
                 };
 
@@ -765,6 +779,30 @@ impl<'data> Units<'data> {
         })
     }
 
+    fn containing_from(
+        &self,
+        from_unit: usize,
+        offset: gimli::DebugInfoOffset,
+        supplementary: bool,
+    ) -> Option<DieKey> {
+        if supplementary || self.unit_groups.is_empty() {
+            return self.containing(offset, supplementary);
+        }
+        let group = self.group_of(from_unit)?;
+        for (index, unit) in self.units.iter().enumerate() {
+            if self.group_of(index) != Some(group) {
+                continue;
+            }
+            if let Some(within) = offset.to_unit_offset(&unit.header) {
+                return Some(DieKey {
+                    unit: index,
+                    offset: within.0,
+                });
+            }
+        }
+        None
+    }
+
     fn unit(&self, index: usize) -> std::result::Result<&gimli::Unit<Reader<'data>>, DwarfError> {
         self.units
             .get(index)
@@ -817,7 +855,9 @@ impl<'data> Units<'data> {
         for (unit, references) in outward.iter().enumerate() {
             for &reference in references {
                 let target = match reference {
-                    Outward::Own(offset) => self.containing(offset, self.is_supplementary(unit)),
+                    Outward::Own(offset) => {
+                        self.containing_from(unit, offset, self.is_supplementary(unit))
+                    }
                     Outward::Supplementary(offset) => self.containing(offset, true),
                 };
 
@@ -979,6 +1019,7 @@ fn die_code_ranges<'data>(
 
 mod budget;
 use budget::LoadLimits;
+pub(in crate::debug_info) mod debug_map;
 mod lazy_unwind;
 mod split;
 pub(in crate::debug_info) use split::DwarfSet;
@@ -998,6 +1039,10 @@ pub(super) fn fuzz_load(data: &[u8]) {
         microscope_core::ModuleImageId::new(1),
         &super::DebugFileSearch::default(),
     );
+}
+
+pub(in crate::debug_info) fn fuzz_debug_map(data: &[u8]) {
+    debug_map::fuzz_debug_map(data);
 }
 
 struct DwarfUnwindInfo {
@@ -1391,21 +1436,22 @@ use functions::{
     load_function_metadata_with_mode, own_name,
 };
 pub use lines::code_bytes;
-#[cfg(test)]
-use lines::first_distinct_source_statement;
+pub(in crate::debug_info) use lines::target_description;
 use lines::{
     Futures, ObjectCode, collect_targeted_unit_dies, containing_instance, decode_resume_points,
-    definition_of, die_reference, die_reference_with_signatures, future_of, load_lines,
-    load_lines_filtered, raw_function, raw_function_with_ranges, refine_proved_prologue_entries,
-    skip_zig_header_lines, source_path, str_attribute, string_attribute, target_description, text,
-    unit_language,
+    definition_of, die_reference, die_reference_with_signatures, future_of, load_lines_filtered,
+    load_lines_remapped, raw_function, raw_function_with_ranges, refine_proved_prologue_entries,
+    skip_zig_header_lines, source_path, str_attribute, string_attribute, text, unit_language,
 };
-pub(in crate::debug_info) use load::no_variables;
+#[cfg(test)]
+use lines::{first_distinct_source_statement, load_lines};
 use load::{
-    Sections, bind, cache_and_map, cache_key_for, first_error, is_type_unit, load_sections,
+    Sections, cache_and_map, cache_key_for, first_error, is_type_unit, load_sections,
     read_debug_info, split_units, unit_end, unit_failure,
 };
-use unwind::{FrameRow, load_unwind_info};
+pub(in crate::debug_info) use load::{bind, image_address_range, no_variables};
+use unwind::FrameRow;
+pub(in crate::debug_info) use unwind::load_unwind_info;
 #[cfg(test)]
 use unwind::{
     RuleContext, UnwindSections, evaluate_unwind_expression, fde_index, restored_returns,

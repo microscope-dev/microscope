@@ -9,6 +9,7 @@ pub mod coroutines;
 
 mod dispatch;
 mod dwarf;
+pub mod dyld_cache;
 pub mod elf;
 pub mod elf_file;
 pub mod gdb_jit;
@@ -20,6 +21,7 @@ pub mod js_source_map;
 pub mod lsda;
 pub mod macho;
 pub mod perf_map;
+pub mod pread_file;
 mod roles;
 pub mod runtime_code;
 mod separate;
@@ -51,6 +53,16 @@ pub fn fuzz_js_source_map(data: &[u8]) {
 #[doc(hidden)]
 pub fn fuzz_macho_signature(data: &[u8]) {
     macho::fuzz_signature(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_debug_map(data: &[u8]) {
+    dwarf::fuzz_debug_map(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_dyld_cache(data: &[u8]) {
+    dyld_cache::fuzz_dyld_cache(data);
 }
 
 use std::path::Path;
