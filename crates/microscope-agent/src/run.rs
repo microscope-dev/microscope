@@ -1,6 +1,7 @@
+#[cfg(target_os = "linux")]
+use std::os::fd::AsFd as _;
 use std::{
     fmt::Write as _,
-    os::fd::AsFd as _,
     path::{Path, PathBuf},
     process::ExitCode,
     sync::{Arc, Condvar, Mutex, PoisonError},
@@ -9,6 +10,7 @@ use std::{
 };
 
 use anyhow::{Context as _, Result};
+#[cfg(target_os = "linux")]
 use nix::{
     poll::{PollFd, PollFlags, PollTimeout, poll},
     sys::{
@@ -32,16 +34,22 @@ use super::{
 
 const CONFIG_CHECK: Duration = Duration::from_secs(30);
 
+#[cfg(target_os = "linux")]
 pub struct Signals {
     fd: SignalFd,
 }
 
+#[cfg(not(target_os = "linux"))]
+pub struct Signals;
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wake {
     Stop,
     Reload,
 }
 
+#[cfg(target_os = "linux")]
 impl Signals {
     pub fn block() -> Result<Self> {
         let mut set = SigSet::empty();
@@ -74,6 +82,20 @@ impl Signals {
             };
         }
         wake
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Signals {
+    pub fn block() -> Result<Self> {
+        anyhow::bail!("fleet agent is not supported on this OS: requires Linux signalfd and eBPF")
+    }
+
+    #[must_use]
+    #[expect(clippy::unused_self, reason = "matches Linux Signals::wait signature")]
+    pub fn wait(&self, timeout: Duration) -> Option<Wake> {
+        thread::sleep(timeout);
+        None
     }
 }
 
@@ -990,7 +1012,7 @@ pub fn run_cluster(path: Option<&Path>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, target_os = "linux"))]
 fn die_with_test_parent() -> Result<()> {
     const PARENT: &str = "MICROSCOPE_TEST_DIE_WITH_PARENT";
     let Some(parent) = std::env::var(PARENT).ok() else {
@@ -1006,6 +1028,15 @@ fn die_with_test_parent() -> Result<()> {
         now == Some(parent),
         "the process {parent} that {PARENT} names is no longer this agent's parent"
     );
+    Ok(())
+}
+
+#[cfg(all(debug_assertions, not(target_os = "linux")))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches Linux die_with_test_parent signature"
+)]
+const fn die_with_test_parent() -> Result<()> {
     Ok(())
 }
 
