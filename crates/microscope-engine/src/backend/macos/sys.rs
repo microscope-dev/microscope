@@ -1,54 +1,51 @@
 //! Sole `unsafe` FFI module for the macOS arm64 backend.
 //!
-//! All Darwin `libSystem` / Mach syscalls live here behind safe Rust wrappers so
-//! the rest of `backend::macos` remains `#![deny(unsafe_code)]`.
+//! All Darwin-specific Mach, `libproc`, `sysctl`, `csops`, `ptrace`, and
+//! `kqueue` syscalls live here behind safe Rust wrappers and RAII port guards,
+//! keeping the rest of `backend::macos` `#![deny(unsafe_code)]`.
 
-#![allow(unsafe_code)]
+#![allow(unsafe_code, dead_code)]
 
-use std::ffi::{CString, c_char, c_int, c_long, c_short, c_uint, c_void};
+use std::collections::BTreeMap;
+use std::ffi::{c_char, c_int, c_uint, c_void};
 use std::io;
-use std::net::SocketAddr;
-use std::ops::Range;
-use std::os::fd::{AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
+
+#[allow(unused_imports)]
+pub use super::posix::{
+    access_executable, connect_nonblocking_socket, effective_uid, hostname, kill_process,
+    kqueue_create, kqueue_poll_exit, kqueue_watch_exit, mkfifo_0600, page_size, poll_single,
+    poll_two, process_cpu, set_nonblocking, socket_error, sparse_file_holes, waitpid_status,
+};
+#[allow(unused_imports)]
+pub use super::types::{
+    ARM_DEBUG_STATE64_COUNT, ARM_DEBUG_STATE64_FLAVOR, ARM_NEON_STATE64_BYTES,
+    ARM_NEON_STATE64_COUNT, ARM_NEON_STATE64_FLAVOR, ArmDebugState64, EXC_MASK_ARITHMETIC,
+    EXC_MASK_BAD_ACCESS, EXC_MASK_BAD_INSTRUCTION, EXC_MASK_BREAKPOINT, EXC_MASK_CRASH,
+    EXC_MASK_SOFTWARE, KERN_INVALID_TASK, KERN_SUCCESS, KernError, MACH_RCV_TIMED_OUT,
+    ProcessSummary, ProcessTaskStats, TaskEventsInfo, ThreadBasicInfo, VM_PROT_COPY,
+    VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
+};
+use super::types::{
+    c_bytes_to_string, parse_listening_tcp_port, parse_proc_taskinfo, parse_procargs2,
+};
+use super::wire::{
+    ARM_THREAD_STATE64_BYTES, ARM_THREAD_STATE64_COUNT, ARM_THREAD_STATE64_FLAVOR, ArmThreadState64,
+};
 
 pub const O_NONBLOCK: c_int = 0x4;
 pub const O_NOFOLLOW: c_int = 0x100;
 pub const O_DIRECTORY: c_int = 0x10_0000;
 pub const O_CLOEXEC: c_int = 0x100_0000;
-
-const F_GETFL: c_int = 3;
-const F_SETFL: c_int = 4;
-
-const SEEK_HOLE: c_int = 3;
-const SEEK_DATA: c_int = 4;
-
-const SC_PAGESIZE: c_int = 29;
-const X_OK: c_int = 1;
+pub const ESRCH: c_int = 3;
 
 const CLOCK_MONOTONIC: c_int = 6;
 const CLOCK_THREAD_CPUTIME_ID: c_int = 16;
-
-const POLLIN: c_short = 0x1;
-const POLLOUT: c_short = 0x4;
-
-const AF_INET: c_int = 2;
-const AF_INET6: c_int = 30;
-const SOCK_STREAM: c_int = 1;
-const SOL_SOCKET: c_int = 0xffff;
-const SO_ERROR: c_int = 0x1007;
-
-const EINTR: c_int = 4;
-const EINPROGRESS: c_int = 36;
-pub const ESRCH: c_int = 3;
-
-const RUSAGE_SELF: c_int = 0;
-
 const CTL_KERN: c_int = 1;
 const KERN_PROCARGS2: c_int = 49;
-
 const PROC_ALL_PIDS: c_uint = 1;
 const PROC_PIDLISTFDS: c_int = 1;
 const PROC_PIDTBSDINFO: c_int = 3;
@@ -58,36 +55,32 @@ const PROC_PIDTHREADINFO: c_int = 5;
 const PROC_PIDLISTTHREADS: c_int = 6;
 const PROC_PIDFDSOCKETINFO: c_int = 3;
 const PROX_FDTYPE_SOCKET: u32 = 2;
-const SOCKINFO_TCP: i32 = 2;
-const IPPROTO_TCP: i32 = 6;
-const TSI_S_LISTEN: i32 = 1;
 const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct PollFd {
-    fd: c_int,
-    events: c_short,
-    revents: c_short,
-}
+const THREAD_BASIC_INFO: u32 = 3;
+const THREAD_BASIC_INFO_COUNT: u32 = 10;
+const THREAD_IDENTIFIER_INFO: u32 = 4;
+const THREAD_IDENTIFIER_INFO_COUNT: u32 = 6;
+const THREAD_EXTENDED_INFO: u32 = 5;
+const THREAD_EXTENDED_INFO_COUNT: u32 = 28;
+const TASK_EVENTS_INFO: u32 = 2;
+const TASK_EVENTS_INFO_COUNT: u32 = 8;
+const TASK_DYLD_INFO: u32 = 17;
+const TASK_DYLD_INFO_COUNT: u32 = 5;
+const MATTR_CACHE: i32 = 1;
+const MATTR_VAL_CACHE_FLUSH: i32 = 6;
+const VM_REGION_SUBMAP_SHORT_INFO_COUNT_64: u32 = 12;
+const CS_OPS_STATUS: c_uint = 0;
+const CS_OPS_ENTITLEMENTS_BLOB: c_uint = 7;
+const PT_DETACH: c_int = 11;
+const PT_THUPDATE: c_int = 13;
+const PT_ATTACHEXC: c_int = 14;
+const MACH_SEND_MSG: u32 = 0x0000_0001;
+const MACH_RCV_MSG: u32 = 0x0000_0002;
+const MACH_RCV_TIMEOUT: u32 = 0x0000_0100;
+const SIGSEGV: c_int = 11;
+const SA_SIGINFO: c_int = 0x0040;
 
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct TimeVal {
-    tv_sec: i64,
-    tv_usec: i32,
-    _pad: i32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct Rusage {
-    ru_utime: TimeVal,
-    ru_stime: TimeVal,
-    _rest: [u64; 14],
-}
-
-/// Binary layout of `struct proc_bsdinfo` on macOS arm64 (136 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct ProcBsdInfo {
@@ -116,39 +109,26 @@ struct ProcBsdInfo {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "matches POSIX sockaddr_in layout"
-)]
-struct SockAddrIn {
-    sin_len: u8,
-    sin_family: u8,
-    sin_port: u16,
-    sin_addr: u32,
-    sin_zero: [u8; 8],
+#[derive(Clone, Copy, Default)]
+struct ProcFdInfo {
+    proc_fd: i32,
+    proc_fdtype: u32,
 }
+
+#[repr(C, align(8))]
+struct AlignedBytes<const N: usize>([u8; N]);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[expect(
-    clippy::struct_field_names,
-    reason = "matches POSIX sockaddr_in6 layout"
-)]
-struct SockAddrIn6 {
-    sin6_len: u8,
-    sin6_family: u8,
-    sin6_port: u16,
-    sin6_flowinfo: u32,
-    sin6_addr: [u8; 16],
-    sin6_scope_id: u32,
+struct SigAction {
+    handler: usize,
+    mask: u32,
+    flags: c_int,
 }
 
 unsafe extern "C" {
     fn clock_gettime_nsec_np(clock_id: c_int) -> u64;
-    fn sysconf(name: c_int) -> c_long;
-    fn gethostname(name: *mut c_char, namelen: usize) -> c_int;
-    fn geteuid() -> u32;
+    fn pthread_self() -> usize;
     fn pthread_threadid_np(thread: *mut c_void, thread_id: *mut u64) -> c_int;
     fn sysctlbyname(
         name: *const c_char,
@@ -186,58 +166,50 @@ unsafe extern "C" {
         buffersize: c_int,
     ) -> c_int;
     fn proc_pidpath(pid: c_int, buffer: *mut c_void, buffersize: u32) -> c_int;
-    fn mkfifo(path: *const c_char, mode: u16) -> c_int;
-    fn access(path: *const c_char, mode: c_int) -> c_int;
-    fn lseek(fd: c_int, offset: i64, whence: c_int) -> i64;
-    fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
-    fn poll(fds: *mut PollFd, nfds: c_uint, timeout: c_int) -> c_int;
-    fn socket(domain: c_int, r#type: c_int, protocol: c_int) -> c_int;
-    fn connect(fd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
-    fn getsockopt(
-        fd: c_int,
-        level: c_int,
-        option_name: c_int,
-        option_value: *mut c_void,
-        option_len: *mut u32,
-    ) -> c_int;
-    fn getrusage(who: c_int, usage: *mut Rusage) -> c_int;
+    fn sigaction(sig: c_int, act: *const SigAction, oact: *mut SigAction) -> c_int;
+    fn task_suspend2(target_task: u32, suspend_token: *mut u32) -> i32;
+    fn task_resume2(suspend_token: u32) -> i32;
+    fn csops(pid: c_int, ops: c_uint, useraddr: *mut c_void, usersize: usize) -> c_int;
+    fn ptrace(request: c_int, pid: c_int, addr: *mut c_void, data: c_int) -> c_int;
+    fn mach_vm_machine_attribute(
+        target_task: u32,
+        address: u64,
+        size: u64,
+        attribute: i32,
+        value: *mut i32,
+    ) -> i32;
+    fn task_set_state(target_task: u32, flavor: i32, new_state: *const u32, cnt: u32) -> i32;
+    fn task_get_exception_ports(
+        task: u32,
+        mask: u32,
+        masks: *mut u32,
+        cnt: *mut u32,
+        old_handlers: *mut u32,
+        old_behaviors: *mut i32,
+        old_flavors: *mut i32,
+    ) -> i32;
+    fn task_set_exception_ports(
+        task: u32,
+        mask: u32,
+        new_port: u32,
+        behavior: i32,
+        new_flavor: i32,
+    ) -> i32;
+    fn thread_info(target_act: u32, flavor: u32, info_out: *mut i32, info_cnt: *mut u32) -> i32;
+    fn mach_ports_register(target_task: u32, init_port_set: *const u32, cnt: u32) -> i32;
+    fn mach_port_names(
+        task: u32,
+        names: *mut *mut u32,
+        names_cnt: *mut u32,
+        types: *mut *mut u32,
+        types_cnt: *mut u32,
+    ) -> i32;
+    fn mach_port_get_refs(task: u32, name: u32, right: u32, refs: *mut u32) -> i32;
 }
 
-/// Basic process metadata from `proc_pidinfo(PROC_PIDTBSDINFO)` + `proc_pidpath`.
-#[derive(Debug, Clone)]
-pub struct ProcessSummary {
-    pub pid: u32,
-    pub ppid: u32,
-    pub uid: u32,
-    pub name: String,
-    pub path: Option<PathBuf>,
-    pub start_time_us: u64,
-}
-
-/// Process resource counters from `proc_pidinfo(PROC_PIDTASKINFO)`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ProcessTaskStats {
-    pub rss_bytes: u64,
-    pub total_cpu_ns: u64,
-    pub threads: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-struct ProcFdInfo {
-    proc_fd: i32,
-    proc_fdtype: u32,
-}
-
-fn c_path(path: &Path) -> io::Result<CString> {
-    CString::new(path.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL byte"))
-}
-
-fn c_bytes_to_string(bytes: &[u8]) -> String {
-    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
-    String::from_utf8_lossy(bytes.get(..end).unwrap_or_default()).into_owned()
-}
+// ===========================================================================
+// Darwin clocks, sysctl, and libproc queries
+// ===========================================================================
 
 #[must_use]
 pub fn monotonic_ns() -> u64 {
@@ -246,25 +218,15 @@ pub fn monotonic_ns() -> u64 {
 }
 
 #[must_use]
-pub fn page_size() -> usize {
-    // SAFETY: `sysconf(_SC_PAGESIZE)` has no preconditions.
-    let value = unsafe { sysconf(SC_PAGESIZE) };
-    usize::try_from(value)
-        .ok()
-        .filter(|&v| v > 0)
-        .unwrap_or(16384)
-}
-
-#[must_use]
-pub fn effective_uid() -> u32 {
-    // SAFETY: `geteuid` has no preconditions and never fails.
-    unsafe { geteuid() }
+pub fn thread_cpu() -> Duration {
+    // SAFETY: `clock_gettime_nsec_np` is thread-safe.
+    Duration::from_nanos(unsafe { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) })
 }
 
 #[must_use]
 pub fn current_thread_id() -> u32 {
     let mut tid = 0_u64;
-    // SAFETY: Passing NULL queries the current thread's 64-bit Darwin thread ID.
+    // SAFETY: Passing NULL queries the current thread's Darwin thread ID.
     let _ = unsafe { pthread_threadid_np(std::ptr::null_mut(), &raw mut tid) };
     #[expect(
         clippy::cast_possible_truncation,
@@ -276,25 +238,13 @@ pub fn current_thread_id() -> u32 {
 }
 
 #[must_use]
-pub fn hostname() -> Option<String> {
-    let mut buf = [0_u8; 256];
-    // SAFETY: `buf` is valid for writes of `buf.len()` bytes.
-    let rc = unsafe { gethostname(buf.as_mut_ptr().cast::<c_char>(), buf.len()) };
-    if rc != 0 {
-        return None;
-    }
-    let name = c_bytes_to_string(&buf);
-    (!name.is_empty()).then_some(name)
-}
-
-#[must_use]
 pub fn os_product_version() -> Option<String> {
-    let key = CString::new("kern.osproductversion").ok()?;
-    let mut len = 0_usize;
-    // SAFETY: Passing NULL queries required buffer length for `kern.osproductversion`.
+    let name = c"kern.osproductversion";
+    let mut len: usize = 0;
+    // SAFETY: Queries size of `kern.osproductversion`.
     if unsafe {
         sysctlbyname(
-            key.as_ptr(),
+            name.as_ptr(),
             std::ptr::null_mut(),
             &raw mut len,
             std::ptr::null(),
@@ -306,10 +256,10 @@ pub fn os_product_version() -> Option<String> {
         return None;
     }
     let mut buf = vec![0_u8; len];
-    // SAFETY: `buf` has capacity `len` as reported by the previous `sysctlbyname`.
+    // SAFETY: `buf` has capacity `len`.
     if unsafe {
         sysctlbyname(
-            key.as_ptr(),
+            name.as_ptr(),
             buf.as_mut_ptr().cast::<c_void>(),
             &raw mut len,
             std::ptr::null(),
@@ -319,8 +269,8 @@ pub fn os_product_version() -> Option<String> {
     {
         return None;
     }
-    let version = c_bytes_to_string(buf.get(..len).unwrap_or(&buf));
-    (!version.is_empty()).then_some(version)
+    let text = c_bytes_to_string(&buf);
+    (!text.is_empty()).then_some(text)
 }
 
 #[must_use]
@@ -328,22 +278,20 @@ pub fn process_path(pid: u32) -> Option<PathBuf> {
     let raw = c_int::try_from(pid).ok()?;
     let mut buf = vec![0_u8; PROC_PIDPATHINFO_MAXSIZE];
     let cap = u32::try_from(buf.len()).ok()?;
-    // SAFETY: `buf` is valid for writes of `cap` bytes.
+    // SAFETY: `buf` has capacity `PROC_PIDPATHINFO_MAXSIZE`.
     let n = unsafe { proc_pidpath(raw, buf.as_mut_ptr().cast::<c_void>(), cap) };
     if n <= 0 {
         return None;
     }
-    let len = usize::try_from(n).ok()?;
-    let slice = buf.get(..len)?;
-    let path = std::ffi::OsStr::from_bytes(slice);
-    (!path.is_empty()).then(|| PathBuf::from(path))
+    let len = usize::try_from(n).ok()?.min(buf.len());
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(buf.get(..len)?)))
 }
 
-fn bsd_info(pid: u32) -> Option<ProcBsdInfo> {
+fn proc_bsdinfo(pid: u32) -> Option<ProcBsdInfo> {
     let raw = c_int::try_from(pid).ok()?;
     let mut info = ProcBsdInfo::default();
     let size = c_int::try_from(size_of::<ProcBsdInfo>()).ok()?;
-    // SAFETY: `info` is `#[repr(C)]` matching `struct proc_bsdinfo` (136 bytes).
+    // SAFETY: `info` matches `struct proc_bsdinfo` (136 bytes).
     let n = unsafe {
         proc_pidinfo(
             raw,
@@ -353,47 +301,49 @@ fn bsd_info(pid: u32) -> Option<ProcBsdInfo> {
             size,
         )
     };
-    (n == size).then_some(info)
+    (usize::try_from(n).ok()? >= size_of::<ProcBsdInfo>()).then_some(info)
 }
 
 #[must_use]
 pub fn process_start_time(pid: i32) -> Option<u64> {
-    let pid = u32::try_from(pid).ok()?;
-    let info = bsd_info(pid)?;
-    info.pbi_start_tvsec
-        .checked_mul(1_000_000)?
-        .checked_add(info.pbi_start_tvusec)
+    let info = proc_bsdinfo(u32::try_from(pid).ok()?)?;
+    Some(
+        info.pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec),
+    )
 }
 
 #[must_use]
 pub fn process_exited(pid: u32) -> bool {
-    bsd_info(pid).is_none()
+    proc_bsdinfo(pid).is_none()
 }
 
 #[must_use]
 pub fn list_all_pids() -> Vec<u32> {
-    // SAFETY: Passing NULL queries the current byte count needed for PIDs.
-    let bytes = unsafe { proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
-    if bytes <= 0 {
+    // SAFETY: Size query for `proc_listpids`.
+    let needed = unsafe { proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
         return Vec::new();
     }
-    let count = usize::try_from(bytes)
-        .unwrap_or(0)
-        .div_ceil(size_of::<c_int>())
-        .saturating_add(64);
-    let mut pids = vec![0_i32; count];
-    let cap = c_int::try_from(pids.len().saturating_mul(size_of::<c_int>())).unwrap_or(c_int::MAX);
-    // SAFETY: `pids` is valid for writes of `cap` bytes.
+    let count = (usize::try_from(needed).unwrap_or(0) / size_of::<c_int>()).saturating_add(32);
+    let mut raw = vec![0_i32; count];
+    let bytes = c_int::try_from(raw.len().saturating_mul(size_of::<c_int>())).unwrap_or(0);
+    // SAFETY: `raw` has capacity `bytes`.
     let actual =
-        unsafe { proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast::<c_void>(), cap) };
+        unsafe { proc_listpids(PROC_ALL_PIDS, 0, raw.as_mut_ptr().cast::<c_void>(), bytes) };
     if actual <= 0 {
         return Vec::new();
     }
     let used = usize::try_from(actual).unwrap_or(0) / size_of::<c_int>();
-    pids.into_iter()
+    let mut pids: Vec<u32> = raw
+        .into_iter()
         .take(used)
-        .filter_map(|p| u32::try_from(p).ok().filter(|&p| p > 0))
-        .collect()
+        .filter_map(|p| u32::try_from(p).ok().filter(|&v| v > 0))
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
 }
 
 #[must_use]
@@ -401,35 +351,30 @@ pub fn list_user_processes() -> Vec<ProcessSummary> {
     let uid = effective_uid();
     let mut out = Vec::new();
     for pid in list_all_pids() {
-        let Some(info) = bsd_info(pid) else {
+        let Some(info) = proc_bsdinfo(pid) else {
             continue;
         };
-        if info.pbi_uid != uid {
+        if info.pbi_ruid != uid && info.pbi_uid != uid {
             continue;
         }
-        let name = {
-            let full = c_bytes_to_string(&info.pbi_name);
-            if full.is_empty() {
-                c_bytes_to_string(&info.pbi_comm)
-            } else {
-                full
-            }
+        let n = c_bytes_to_string(&info.pbi_name);
+        let name = if n.is_empty() {
+            c_bytes_to_string(&info.pbi_comm)
+        } else {
+            n
         };
-        let path = process_path(pid);
-        let start_time_us = info
-            .pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(info.pbi_start_tvusec);
         out.push(ProcessSummary {
-            pid: info.pbi_pid,
+            pid,
             ppid: info.pbi_ppid,
-            uid: info.pbi_uid,
+            uid: info.pbi_ruid,
             name,
-            path,
-            start_time_us,
+            path: process_path(pid),
+            start_time_us: info
+                .pbi_start_tvsec
+                .saturating_mul(1_000_000)
+                .saturating_add(info.pbi_start_tvusec),
         });
     }
-    out.sort_by_key(|p| p.pid);
     out
 }
 
@@ -441,9 +386,8 @@ pub fn process_threads(pid: u32) -> Vec<u64> {
     let mut cap = 64_usize;
     loop {
         let mut tids = vec![0_u64; cap];
-        let bytes =
-            c_int::try_from(tids.len().saturating_mul(size_of::<u64>())).unwrap_or(c_int::MAX);
-        // SAFETY: `tids` is valid for writes of `bytes` bytes.
+        let bytes = c_int::try_from(tids.len().saturating_mul(size_of::<u64>())).unwrap_or(0);
+        // SAFETY: `tids` has capacity `bytes`.
         let n = unsafe {
             proc_pidinfo(
                 raw,
@@ -466,13 +410,12 @@ pub fn process_threads(pid: u32) -> Vec<u64> {
     }
 }
 
-/// Reads resident memory, CPU time, and thread count for `pid` via `PROC_PIDTASKINFO`.
 #[must_use]
 pub fn process_task_stats(pid: u32) -> Option<ProcessTaskStats> {
     let raw = c_int::try_from(pid).ok()?;
     let mut buf = [0_u8; 96];
     let size = c_int::try_from(buf.len()).ok()?;
-    // SAFETY: `buf` is 96 bytes matching `sizeof(struct proc_taskinfo)` on Darwin arm64.
+    // SAFETY: `buf` matches `sizeof(struct proc_taskinfo)` (96 bytes).
     let n = unsafe {
         proc_pidinfo(
             raw,
@@ -482,35 +425,17 @@ pub fn process_task_stats(pid: u32) -> Option<ProcessTaskStats> {
             size,
         )
     };
-    if usize::try_from(n).ok()? < buf.len() {
-        return None;
-    }
-    let u64_at = |off: usize| -> Option<u64> {
-        let bytes: [u8; 8] = buf.get(off..off + 8)?.try_into().ok()?;
-        Some(u64::from_ne_bytes(bytes))
-    };
-    let thread_bytes: [u8; 4] = buf.get(84..88)?.try_into().ok()?;
-    let rss_bytes = u64_at(8)?;
-    let total_user = u64_at(16)?;
-    let total_system = u64_at(24)?;
-    let threads = u32::try_from(i32::from_ne_bytes(thread_bytes))
-        .unwrap_or(1)
-        .max(1);
-    Some(ProcessTaskStats {
-        rss_bytes,
-        total_cpu_ns: total_user.saturating_add(total_system),
-        threads,
-    })
+    (usize::try_from(n).ok()? >= buf.len())
+        .then(|| parse_proc_taskinfo(&buf))
+        .flatten()
 }
 
-/// Returns all local TCP listening ports owned by `pid` via `PROC_PIDLISTFDS`
-/// and `PROC_PIDFDSOCKETINFO`.
 #[must_use]
 pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
     let Ok(raw) = c_int::try_from(pid) else {
         return Vec::new();
     };
-    // SAFETY: Passing NULL queries the byte size required for `PROC_PIDLISTFDS`.
+    // SAFETY: Size query for `PROC_PIDLISTFDS`.
     let needed = unsafe { proc_pidinfo(raw, PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if needed <= 0 {
         return Vec::new();
@@ -531,9 +456,7 @@ pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
     if actual <= 0 {
         return Vec::new();
     }
-    let used = usize::try_from(actual).unwrap_or(0) / size_of::<ProcFdInfo>();
-    fds.truncate(used);
-
+    fds.truncate(usize::try_from(actual).unwrap_or(0) / size_of::<ProcFdInfo>());
     let mut ports = Vec::new();
     let mut sock_buf = [0_u8; 792];
     let sock_size = c_int::try_from(sock_buf.len()).unwrap_or(0);
@@ -541,7 +464,7 @@ pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
         if entry.proc_fdtype != PROX_FDTYPE_SOCKET {
             continue;
         }
-        // SAFETY: `sock_buf` is 792 bytes matching `sizeof(struct socket_fdinfo)` on Darwin arm64.
+        // SAFETY: `sock_buf` matches `sizeof(struct socket_fdinfo)` (792 bytes).
         let n = unsafe {
             proc_pidfdinfo(
                 raw,
@@ -551,24 +474,10 @@ pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
                 sock_size,
             )
         };
-        if usize::try_from(n).unwrap_or(0) < sock_buf.len() {
-            continue;
-        }
-        let read_i32 = |off: usize| -> Option<i32> {
-            let bytes: [u8; 4] = sock_buf.get(off..off + 4)?.try_into().ok()?;
-            Some(i32::from_ne_bytes(bytes))
-        };
-        if read_i32(180) != Some(IPPROTO_TCP)
-            || read_i32(256) != Some(SOCKINFO_TCP)
-            || read_i32(344) != Some(TSI_S_LISTEN)
+        if usize::try_from(n).unwrap_or(0) >= sock_buf.len()
+            && let Some(port) = parse_listening_tcp_port(&sock_buf)
         {
-            continue;
-        }
-        if let Some(raw_port) = read_i32(268) {
-            let port = u16::from_be(u16::try_from(raw_port & 0xffff).unwrap_or(0));
-            if port > 0 {
-                ports.push(port);
-            }
+            ports.push(port);
         }
     }
     ports.sort_unstable();
@@ -576,14 +485,12 @@ pub fn list_listening_tcp_ports(pid: u32) -> Vec<u16> {
     ports
 }
 
-/// Reads the raw `KERN_PROCARGS2` buffer for `pid` and splits it into
-/// `(nul_separated_cmdline, nul_separated_environ)`.
 pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let raw = c_int::try_from(pid)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid pid"))?;
     let mib = [CTL_KERN, KERN_PROCARGS2, raw];
     let mut size = 0_usize;
-    // SAFETY: Queries required buffer size for `KERN_PROCARGS2`.
+    // SAFETY: Queries size for `KERN_PROCARGS2`.
     if unsafe {
         sysctl(
             mib.as_ptr(),
@@ -618,261 +525,6 @@ pub fn process_args_and_env(pid: u32) -> io::Result<(Vec<u8>, Vec<u8>)> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed KERN_PROCARGS2"))
 }
 
-fn parse_procargs2(buf: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let argc_bytes: [u8; 4] = buf.get(..4)?.try_into().ok()?;
-    let argc = usize::try_from(i32::from_ne_bytes(argc_bytes)).ok()?;
-    let mut pos = 4_usize;
-    // Skip exec_path (NUL-terminated) and trailing NUL padding bytes.
-    while *buf.get(pos)? != 0 {
-        pos += 1;
-    }
-    while buf.get(pos) == Some(&0) {
-        pos += 1;
-    }
-    let mut cmdline = Vec::new();
-    for _ in 0..argc {
-        let start = pos;
-        while pos < buf.len() && buf.get(pos) != Some(&0) {
-            pos += 1;
-        }
-        cmdline.extend_from_slice(buf.get(start..pos)?);
-        cmdline.push(0);
-        if pos < buf.len() {
-            pos += 1;
-        }
-    }
-    let mut environ = Vec::new();
-    while pos < buf.len() {
-        let start = pos;
-        while pos < buf.len() && buf.get(pos) != Some(&0) {
-            pos += 1;
-        }
-        if pos > start {
-            environ.extend_from_slice(buf.get(start..pos)?);
-            environ.push(0);
-        }
-        if pos < buf.len() {
-            pos += 1;
-        }
-    }
-    Some((cmdline, environ))
-}
-
-pub fn mkfifo_0600(path: &Path) -> io::Result<()> {
-    let c = c_path(path)?;
-    // SAFETY: `c` is a valid NUL-terminated path.
-    if unsafe { mkfifo(c.as_ptr(), 0o600) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-pub fn access_executable(path: &Path) -> bool {
-    let Ok(c) = c_path(path) else {
-        return false;
-    };
-    // SAFETY: `c` is a valid NUL-terminated path.
-    unsafe { access(c.as_ptr(), X_OK) == 0 }
-}
-
-pub fn sparse_file_holes(file: &std::fs::File, len: u64) -> Vec<Range<u64>> {
-    let fd = file.as_raw_fd();
-    let seek = |offset: u64, whence: c_int| -> Option<u64> {
-        let offset = i64::try_from(offset).ok()?;
-        // SAFETY: `fd` is borrowed from a live `std::fs::File`.
-        let found = unsafe { lseek(fd, offset, whence) };
-        u64::try_from(found).ok()
-    };
-    let mut holes = Vec::new();
-    let mut offset = 0;
-    while offset < len {
-        let Some(hole) = seek(offset, SEEK_HOLE).filter(|hole| *hole < len) else {
-            break;
-        };
-        let data = seek(hole, SEEK_DATA).unwrap_or(len).min(len);
-        if data <= hole {
-            break;
-        }
-        holes.push(hole..data);
-        offset = data;
-    }
-    holes
-}
-
-pub fn set_nonblocking(fd: RawFd) -> io::Result<()> {
-    // SAFETY: `fcntl(F_GETFL)` / `fcntl(F_SETFL)` on a valid descriptor; Darwin arm64 variadic signature is exact.
-    let flags = unsafe { fcntl(fd, F_GETFL) };
-    if flags < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `fcntl(F_SETFL)` updates the file status flags on a valid open descriptor.
-    if unsafe { fcntl(fd, F_SETFL, flags | O_NONBLOCK) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-pub fn poll_single(
-    fd: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    timeout: Duration,
-) -> io::Result<bool> {
-    let mut events: c_short = 0;
-    if readable {
-        events |= POLLIN;
-    }
-    if writable {
-        events |= POLLOUT;
-    }
-    let ms = c_int::try_from(timeout.as_millis()).unwrap_or(c_int::MAX);
-    let mut pfd = [PollFd {
-        fd: fd.as_raw_fd(),
-        events,
-        revents: 0,
-    }];
-    loop {
-        // SAFETY: `pfd` points to 1 initialized `PollFd` with a valid borrowed descriptor.
-        let rc = unsafe { poll(pfd.as_mut_ptr(), 1, ms) };
-        if rc >= 0 {
-            return Ok(pfd[0].revents != 0);
-        }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(EINTR) {
-            return Err(err);
-        }
-    }
-}
-
-pub fn poll_two(
-    socket: BorrowedFd<'_>,
-    readable: bool,
-    writable: bool,
-    wake: BorrowedFd<'_>,
-) -> io::Result<(bool, bool)> {
-    let mut events: c_short = 0;
-    if readable {
-        events |= POLLIN;
-    }
-    if writable {
-        events |= POLLOUT;
-    }
-    let mut pfds = [
-        PollFd {
-            fd: socket.as_raw_fd(),
-            events,
-            revents: 0,
-        },
-        PollFd {
-            fd: wake.as_raw_fd(),
-            events: POLLIN,
-            revents: 0,
-        },
-    ];
-    loop {
-        // SAFETY: `pfds` points to 2 initialized `PollFd` entries with valid borrowed descriptors.
-        let rc = unsafe { poll(pfds.as_mut_ptr(), 2, -1) };
-        if rc >= 0 {
-            return Ok((pfds[0].revents != 0, pfds[1].revents != 0));
-        }
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(EINTR) {
-            return Err(err);
-        }
-    }
-}
-
-pub fn connect_nonblocking_socket(address: SocketAddr) -> io::Result<OwnedFd> {
-    let domain = if address.is_ipv4() { AF_INET } else { AF_INET6 };
-    // SAFETY: Standard POSIX `socket(2)` call.
-    let raw = unsafe { socket(domain, SOCK_STREAM, 0) };
-    if raw < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: `raw` is a newly created owned socket descriptor.
-    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-    set_nonblocking(fd.as_raw_fd())?;
-    let rc = match address {
-        SocketAddr::V4(v4) => {
-            let sa = SockAddrIn {
-                sin_len: 16,
-                sin_family: u8::try_from(AF_INET).unwrap_or(2),
-                sin_port: v4.port().to_be(),
-                sin_addr: u32::from_ne_bytes(v4.ip().octets()),
-                sin_zero: [0; 8],
-            };
-            // SAFETY: `sa` is initialized `sockaddr_in` of length 16.
-            unsafe { connect(fd.as_raw_fd(), (&raw const sa).cast::<c_void>(), 16) }
-        }
-        SocketAddr::V6(v6) => {
-            let sa = SockAddrIn6 {
-                sin6_len: 28,
-                sin6_family: u8::try_from(AF_INET6).unwrap_or(30),
-                sin6_port: v6.port().to_be(),
-                sin6_flowinfo: v6.flowinfo(),
-                sin6_addr: v6.ip().octets(),
-                sin6_scope_id: v6.scope_id(),
-            };
-            // SAFETY: `sa` is initialized `sockaddr_in6` of length 28.
-            unsafe { connect(fd.as_raw_fd(), (&raw const sa).cast::<c_void>(), 28) }
-        }
-    };
-    if rc == 0 {
-        return Ok(fd);
-    }
-    let err = io::Error::last_os_error();
-    if err.raw_os_error() == Some(EINPROGRESS) {
-        Ok(fd)
-    } else {
-        Err(err)
-    }
-}
-
-pub fn socket_error(fd: BorrowedFd<'_>) -> io::Result<Option<io::Error>> {
-    let mut err_code: c_int = 0;
-    let mut len: u32 = u32::try_from(size_of::<c_int>()).unwrap_or(4);
-    // SAFETY: `err_code` and `len` are valid initialized out-params for `SO_ERROR`.
-    if unsafe {
-        getsockopt(
-            fd.as_raw_fd(),
-            SOL_SOCKET,
-            SO_ERROR,
-            (&raw mut err_code).cast::<c_void>(),
-            &raw mut len,
-        )
-    } != 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    if err_code == 0 {
-        Ok(None)
-    } else {
-        Ok(Some(io::Error::from_raw_os_error(err_code)))
-    }
-}
-
-#[must_use]
-pub fn process_cpu() -> Duration {
-    let mut usage = Rusage::default();
-    // SAFETY: `usage` matches `struct rusage` (144 bytes) on macOS arm64.
-    if unsafe { getrusage(RUSAGE_SELF, &raw mut usage) } != 0 {
-        return Duration::ZERO;
-    }
-    let to_dur = |tv: TimeVal| {
-        let secs = u64::try_from(tv.tv_sec).unwrap_or(0);
-        let micros = u32::try_from(tv.tv_usec).unwrap_or(0);
-        Duration::new(secs, micros.saturating_mul(1000))
-    };
-    to_dur(usage.ru_utime).saturating_add(to_dur(usage.ru_stime))
-}
-
-#[must_use]
-pub fn thread_cpu() -> Duration {
-    // SAFETY: `clock_gettime_nsec_np` is a thread-safe libSystem clock query.
-    Duration::from_nanos(unsafe { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) })
-}
-
 #[cfg(test)]
 #[must_use]
 pub fn has_thread_named(pid: u32, needle: &str) -> bool {
@@ -881,9 +533,8 @@ pub fn has_thread_named(pid: u32, needle: &str) -> bool {
     };
     for tid in process_threads(pid) {
         let mut raw = [0_u8; 112];
-        // SAFETY: `raw` is 112 bytes matching `sizeof(struct proc_threadinfo)` on macOS arm64;
-        // `pth_name` lives at bytes 48..112.
-        let rc = unsafe {
+        // SAFETY: `raw` matches `sizeof(struct proc_threadinfo)` (112 bytes); `pth_name` is 48..112.
+        if unsafe {
             proc_pidinfo(
                 raw_pid,
                 PROC_PIDTHREADINFO,
@@ -891,23 +542,15 @@ pub fn has_thread_named(pid: u32, needle: &str) -> bool {
                 raw.as_mut_ptr().cast::<c_void>(),
                 112,
             )
-        };
-        if rc == 112 {
-            let name_bytes = &raw[48..112];
-            let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(64);
-            if let Ok(name) = std::str::from_utf8(&name_bytes[..end])
-                && name == needle
-            {
-                return true;
-            }
+        } == 112
+            && c_bytes_to_string(&raw[48..112]) == needle
+        {
+            return true;
         }
     }
     false
 }
 
-/// Reads memory from the current process via `mach_vm_read_overwrite`, or
-/// reports `ESRCH` if `pid` has already exited (Phase 4/5 extends this to
-/// arbitrary traced tasks via `MacosTask`).
 pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> io::Result<usize> {
     if process_exited(pid) {
         return Err(io::Error::from_raw_os_error(ESRCH));
@@ -922,9 +565,7 @@ pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> io::Res
         return Ok(0);
     }
     let mut out_size: mach2::vm_types::mach_vm_size_t = 0;
-    // SAFETY: `mach_vm_read_overwrite` safely copies from our own task's virtual address
-    // `address` into `buffer`, returning `KERN_INVALID_ADDRESS` on unmapped pages instead
-    // of faulting.
+    // SAFETY: Safely reads from our own task port into `buffer`.
     let kr = unsafe {
         mach2::vm::mach_vm_read_overwrite(
             mach2::traps::mach_task_self(),
@@ -934,40 +575,915 @@ pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> io::Res
             &raw mut out_size,
         )
     };
-    if kr == mach2::kern_return::KERN_SUCCESS {
+    if kr == KERN_SUCCESS {
         Ok(usize::try_from(out_size)
             .unwrap_or(buffer.len())
             .min(buffer.len()))
     } else {
-        Err(io::Error::from_raw_os_error(14)) // EFAULT
+        Err(io::Error::from_raw_os_error(14))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+// ===========================================================================
+// Mach RAII port guards, task/thread/VM/exception/ptrace/kqueue wrappers
+// ===========================================================================
 
-    #[test]
-    fn darwin_host_queries_work() {
-        let t1 = monotonic_ns();
-        let t2 = monotonic_ns();
-        assert!(t1 > 0 && t2 >= t1);
-        assert!(page_size() >= 4096);
-        assert!(os_product_version().is_some());
-        assert!(hostname().is_some());
-        assert!(current_thread_id() > 0);
-        let me = std::process::id();
-        assert!(process_path(me).is_some());
-        assert!(process_start_time(i32::try_from(me).unwrap()).is_some());
-        assert!(!process_exited(me));
-        assert!(!process_threads(me).is_empty());
-        assert!(list_user_processes().iter().any(|p| p.pid == me));
+/// Non-`Clone` RAII wrapper owning one Mach send-right user reference.
+#[derive(Debug)]
+pub struct SendRight(u32);
+
+impl SendRight {
+    #[must_use]
+    pub const fn from_raw(port: u32) -> Option<Self> {
+        if port == 0 || port == u32::MAX {
+            None
+        } else {
+            Some(Self(port))
+        }
     }
 
-    #[test]
-    fn darwin_procargs2_parses_self_cmdline_and_env() {
-        let (cmd, env) = process_args_and_env(std::process::id()).expect("procargs2");
-        assert!(!cmd.is_empty());
-        assert!(!env.is_empty());
+    #[must_use]
+    pub const fn as_raw(&self) -> u32 {
+        self.0
+    }
+
+    #[must_use]
+    pub fn into_raw(self) -> u32 {
+        let port = self.0;
+        std::mem::forget(self);
+        port
+    }
+
+    pub fn try_clone(&self) -> Result<Self, KernError> {
+        // SAFETY: Increments send-right uref on a live port.
+        let kr = unsafe {
+            mach2::mach_port::mach_port_mod_refs(
+                mach2::traps::mach_task_self(),
+                self.0,
+                mach2::port::MACH_PORT_RIGHT_SEND,
+                1,
+            )
+        };
+        if kr == KERN_SUCCESS {
+            Ok(Self(self.0))
+        } else {
+            Err(KernError(kr))
+        }
+    }
+}
+
+impl Drop for SendRight {
+    fn drop(&mut self) {
+        if self.0 != 0 && self.0 != u32::MAX {
+            // SAFETY: Releases the single send-right uref owned by this guard.
+            let _ = unsafe {
+                mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), self.0)
+            };
+        }
+    }
+}
+
+/// Non-`Clone` RAII wrapper owning a Mach receive right.
+#[derive(Debug)]
+pub struct ReceiveRight(u32);
+
+impl ReceiveRight {
+    pub fn allocate() -> Result<Self, KernError> {
+        let mut name: u32 = 0;
+        // SAFETY: Allocates a fresh receive right in our task's IPC space.
+        let kr = unsafe {
+            mach2::mach_port::mach_port_allocate(
+                mach2::traps::mach_task_self(),
+                mach2::port::MACH_PORT_RIGHT_RECEIVE,
+                &raw mut name,
+            )
+        };
+        if kr == KERN_SUCCESS {
+            Ok(Self(name))
+        } else {
+            Err(KernError(kr))
+        }
+    }
+
+    #[must_use]
+    pub const fn as_raw(&self) -> u32 {
+        self.0
+    }
+
+    pub fn make_send_right(&self) -> Result<SendRight, KernError> {
+        // SAFETY: Inserts one send right for our owned receive port.
+        let kr = unsafe {
+            mach2::mach_port::mach_port_insert_right(
+                mach2::traps::mach_task_self(),
+                self.0,
+                self.0,
+                mach2::message::MACH_MSG_TYPE_MAKE_SEND,
+            )
+        };
+        if kr == KERN_SUCCESS {
+            Ok(SendRight(self.0))
+        } else {
+            Err(KernError(kr))
+        }
+    }
+}
+
+impl Drop for ReceiveRight {
+    fn drop(&mut self) {
+        if self.0 != 0 && self.0 != u32::MAX {
+            // SAFETY: Destroys our owned receive right.
+            let _ = unsafe {
+                mach2::mach_port::mach_port_mod_refs(
+                    mach2::traps::mach_task_self(),
+                    self.0,
+                    mach2::port::MACH_PORT_RIGHT_RECEIVE,
+                    -1,
+                )
+            };
+        }
+    }
+}
+
+/// Non-`Clone` RAII wrapper owning a Mach send-once reply port right.
+#[derive(Debug)]
+pub struct SendOnceRight(u32);
+
+impl SendOnceRight {
+    #[must_use]
+    pub const fn from_raw(port: u32) -> Option<Self> {
+        if port == 0 || port == u32::MAX {
+            None
+        } else {
+            Some(Self(port))
+        }
+    }
+
+    #[must_use]
+    pub const fn as_raw(&self) -> u32 {
+        self.0
+    }
+
+    #[must_use]
+    pub fn into_raw(self) -> u32 {
+        let port = self.0;
+        std::mem::forget(self);
+        port
+    }
+}
+
+impl Drop for SendOnceRight {
+    fn drop(&mut self) {
+        if self.0 != 0 && self.0 != u32::MAX {
+            // SAFETY: Releases an unconsumed send-once right.
+            let _ = unsafe {
+                mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), self.0)
+            };
+        }
+    }
+}
+
+/// RAII token returned by `task_suspend2`; automatically calls `task_resume2` on drop.
+#[derive(Debug)]
+pub struct SuspendToken {
+    _task: SendRight,
+    token: u32,
+}
+
+impl Drop for SuspendToken {
+    fn drop(&mut self) {
+        if self.token != 0 {
+            // SAFETY: Resumes the task and deallocates the suspension token right.
+            let _ = unsafe { task_resume2(self.token) };
+            // SAFETY: `self.token` is an owned send right returned by `task_suspend2`.
+            let _ = unsafe {
+                mach2::mach_port::mach_port_deallocate(mach2::traps::mach_task_self(), self.token)
+            };
+            self.token = 0;
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct SavedExceptionPorts {
+    pub masks: Vec<u32>,
+    pub ports: Vec<Option<SendRight>>,
+    pub behaviors: Vec<i32>,
+    pub flavors: Vec<i32>,
+}
+
+#[must_use]
+pub fn snapshot_mach_ports() -> BTreeMap<u32, u32> {
+    let (mut names_ptr, mut names_cnt) = (std::ptr::null_mut::<u32>(), 0_u32);
+    let (mut types_ptr, mut types_cnt) = (std::ptr::null_mut::<u32>(), 0_u32);
+    // SAFETY: `mach_task_self()` returns our own task port name.
+    let self_task = unsafe { mach2::traps::mach_task_self() };
+    // SAFETY: Queries port names in our own IPC space.
+    if unsafe {
+        mach_port_names(
+            self_task,
+            &raw mut names_ptr,
+            &raw mut names_cnt,
+            &raw mut types_ptr,
+            &raw mut types_cnt,
+        )
+    } != KERN_SUCCESS
+    {
+        return BTreeMap::new();
+    }
+    let mut map = BTreeMap::new();
+    let count = usize::try_from(names_cnt).unwrap_or(0);
+    if !names_ptr.is_null() && count > 0 {
+        // SAFETY: `names_ptr` holds `count` valid `u32` port names.
+        for &name in unsafe { std::slice::from_raw_parts(names_ptr, count) } {
+            let (mut s, mut r) = (0_u32, 0_u32);
+            // SAFETY: Queries send refcount for `name`.
+            let _ = unsafe {
+                mach_port_get_refs(
+                    self_task,
+                    name,
+                    mach2::port::MACH_PORT_RIGHT_SEND,
+                    &raw mut s,
+                )
+            };
+            // SAFETY: Queries receive refcount for `name`.
+            let _ = unsafe {
+                mach_port_get_refs(
+                    self_task,
+                    name,
+                    mach2::port::MACH_PORT_RIGHT_RECEIVE,
+                    &raw mut r,
+                )
+            };
+            map.insert(name, s.saturating_add(r));
+        }
+        // SAFETY: Deallocates kernel-allocated `names_ptr`.
+        let _ = unsafe {
+            mach2::vm::mach_vm_deallocate(
+                self_task,
+                names_ptr as u64,
+                (count * size_of::<u32>()) as u64,
+            )
+        };
+    }
+    if !types_ptr.is_null() && types_cnt > 0 {
+        let tc = usize::try_from(types_cnt).unwrap_or(0);
+        // SAFETY: Deallocates kernel-allocated `types_ptr`.
+        let _ = unsafe {
+            mach2::vm::mach_vm_deallocate(
+                self_task,
+                types_ptr as u64,
+                (tc * size_of::<u32>()) as u64,
+            )
+        };
+    }
+    map
+}
+
+pub fn task_for_pid(pid: u32) -> Result<SendRight, KernError> {
+    let raw = c_int::try_from(pid).map_err(|_| KernError(KERN_INVALID_TASK))?;
+    let mut port: u32 = 0;
+    // SAFETY: Acquires a Mach task control send right for `pid`.
+    let kr =
+        unsafe { mach2::traps::task_for_pid(mach2::traps::mach_task_self(), raw, &raw mut port) };
+    if kr == KERN_SUCCESS {
+        SendRight::from_raw(port).ok_or(KernError(KERN_INVALID_TASK))
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+#[must_use]
+pub fn csops_status(pid: u32) -> Option<u32> {
+    let raw = c_int::try_from(pid).ok()?;
+    let mut flags: u32 = 0;
+    // SAFETY: `flags` is 4 bytes matching `CS_OPS_STATUS`.
+    (unsafe { csops(raw, CS_OPS_STATUS, (&raw mut flags).cast::<c_void>(), 4) } == 0)
+        .then_some(flags)
+}
+
+#[must_use]
+pub fn csops_entitlements(pid: u32) -> Option<String> {
+    let raw = c_int::try_from(pid).ok()?;
+    let mut buf = vec![0_u8; 64 * 1024];
+    // SAFETY: `buf` is a writable 64 KiB buffer for `CS_OPS_ENTITLEMENTS_BLOB`.
+    if unsafe {
+        csops(
+            raw,
+            CS_OPS_ENTITLEMENTS_BLOB,
+            buf.as_mut_ptr().cast::<c_void>(),
+            buf.len(),
+        )
+    } != 0
+    {
+        return None;
+    }
+    let len = usize::try_from(u32::from_be_bytes(buf.get(4..8)?.try_into().ok()?)).ok()?;
+    Some(String::from_utf8_lossy(buf.get(8..len.min(buf.len()))?).into_owned())
+}
+
+pub fn suspend_task(task: &SendRight) -> Result<SuspendToken, KernError> {
+    let owned = task.try_clone()?;
+    let mut token: u32 = 0;
+    // SAFETY: Suspends `task` with a `SIGKILL`-safe token.
+    let kr = unsafe { task_suspend2(owned.as_raw(), &raw mut token) };
+    if kr == KERN_SUCCESS {
+        Ok(SuspendToken {
+            _task: owned,
+            token,
+        })
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn task_threads(task: &SendRight) -> Result<Vec<SendRight>, KernError> {
+    let (mut list, mut count) = (std::ptr::null_mut::<u32>(), 0_u32);
+    // SAFETY: Queries all thread send rights for `task`.
+    let kr = unsafe { mach2::task::task_threads(task.as_raw(), &raw mut list, &raw mut count) };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    let n = usize::try_from(count).unwrap_or(0);
+    let mut out = Vec::with_capacity(n);
+    if !list.is_null() && n > 0 {
+        // SAFETY: `list` contains `n` newly-acquired thread send rights.
+        for &port in unsafe { std::slice::from_raw_parts(list, n) } {
+            if let Some(right) = SendRight::from_raw(port) {
+                out.push(right);
+            }
+        }
+        // SAFETY: Deallocates `list` returned by `task_threads`.
+        let _ = unsafe {
+            mach2::vm::mach_vm_deallocate(
+                mach2::traps::mach_task_self(),
+                list as u64,
+                (n * size_of::<u32>()) as u64,
+            )
+        };
+    }
+    Ok(out)
+}
+
+pub fn task_dyld_info(task: &SendRight) -> Result<(u64, u64, u32), KernError> {
+    let (mut buf, mut count) = ([0_u32; 5], TASK_DYLD_INFO_COUNT);
+    // SAFETY: `buf` matches `struct task_dyld_info` (20 bytes).
+    let kr = unsafe {
+        mach2::task::task_info(
+            task.as_raw(),
+            TASK_DYLD_INFO,
+            buf.as_mut_ptr().cast::<i32>(),
+            &raw mut count,
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    Ok((
+        u64::from(buf[0]) | (u64::from(buf[1]) << 32),
+        u64::from(buf[2]) | (u64::from(buf[3]) << 32),
+        buf[4],
+    ))
+}
+
+pub fn task_events_info(task: &SendRight) -> Result<TaskEventsInfo, KernError> {
+    let (mut buf, mut count) = ([0_i32; 8], TASK_EVENTS_INFO_COUNT);
+    // SAFETY: `buf` matches `struct task_events_info` (32 bytes).
+    let kr = unsafe {
+        mach2::task::task_info(
+            task.as_raw(),
+            TASK_EVENTS_INFO,
+            buf.as_mut_ptr(),
+            &raw mut count,
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    Ok(TaskEventsInfo {
+        faults: buf[0],
+        pageins: buf[1],
+        cow_faults: buf[2],
+        messages_sent: buf[3],
+        messages_received: buf[4],
+        syscalls_mach: buf[5],
+        syscalls_unix: buf[6],
+        csw: buf[7],
+    })
+}
+
+pub fn get_exception_ports(task: &SendRight, mask: u32) -> Result<SavedExceptionPorts, KernError> {
+    const MAX: usize = 32;
+    let (mut masks, mut ports, mut behaviors, mut flavors) =
+        ([0_u32; MAX], [0_u32; MAX], [0_i32; MAX], [0_i32; MAX]);
+    let mut count = 32_u32;
+    // SAFETY: Output arrays each have length `MAX`.
+    let kr = unsafe {
+        task_get_exception_ports(
+            task.as_raw(),
+            mask,
+            masks.as_mut_ptr(),
+            &raw mut count,
+            ports.as_mut_ptr(),
+            behaviors.as_mut_ptr(),
+            flavors.as_mut_ptr(),
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    let n = usize::try_from(count).unwrap_or(0).min(MAX);
+    Ok(SavedExceptionPorts {
+        masks: masks.get(..n).unwrap_or_default().to_vec(),
+        ports: ports
+            .get(..n)
+            .unwrap_or_default()
+            .iter()
+            .map(|&p| SendRight::from_raw(p))
+            .collect(),
+        behaviors: behaviors.get(..n).unwrap_or_default().to_vec(),
+        flavors: flavors.get(..n).unwrap_or_default().to_vec(),
+    })
+}
+
+pub fn set_exception_ports(
+    task: &SendRight,
+    mask: u32,
+    port: Option<&SendRight>,
+    behavior: u32,
+    flavor: i32,
+) -> Result<(), KernError> {
+    // SAFETY: Installs `port` (or clears when 0) for `mask` on `task`.
+    let kr = unsafe {
+        task_set_exception_ports(
+            task.as_raw(),
+            mask,
+            port.map_or(0, SendRight::as_raw),
+            behavior.cast_signed(),
+            flavor,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn task_set_debug_state64(task: &SendRight, state: &ArmDebugState64) -> Result<(), KernError> {
+    // SAFETY: `ArmDebugState64` matches `arm_debug_state64_t` (520 bytes).
+    let kr = unsafe {
+        task_set_state(
+            task.as_raw(),
+            ARM_DEBUG_STATE64_FLAVOR,
+            (&raw const *state).cast::<u32>(),
+            ARM_DEBUG_STATE64_COUNT,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn mach_vm_read(task: &SendRight, address: u64, out: &mut [u8]) -> Result<usize, KernError> {
+    if out.is_empty() {
+        return Ok(0);
+    }
+    let mut read_len: u64 = 0;
+    // SAFETY: Safely copies from `task`'s VM into `out`.
+    let kr = unsafe {
+        mach2::vm::mach_vm_read_overwrite(
+            task.as_raw(),
+            address,
+            out.len() as u64,
+            out.as_mut_ptr() as u64,
+            &raw mut read_len,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(usize::try_from(read_len)
+            .unwrap_or(out.len())
+            .min(out.len()))
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn mach_vm_write(task: &SendRight, address: u64, data: &[u8]) -> Result<(), KernError> {
+    if data.is_empty() {
+        return Ok(());
+    }
+    let cnt = u32::try_from(data.len()).map_err(|_| KernError(4))?;
+    // SAFETY: `data` is readable for `cnt` bytes.
+    let kr =
+        unsafe { mach2::vm::mach_vm_write(task.as_raw(), address, data.as_ptr() as usize, cnt) };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn mach_vm_protect(
+    task: &SendRight,
+    address: u64,
+    size: u64,
+    set_maximum: bool,
+    protection: i32,
+) -> Result<(), KernError> {
+    // SAFETY: Updates page protection on `task`.
+    let kr = unsafe {
+        mach2::vm::mach_vm_protect(
+            task.as_raw(),
+            address,
+            size,
+            i32::from(set_maximum),
+            protection,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn mach_vm_cache_flush(task: &SendRight, address: u64, size: u64) -> Result<(), KernError> {
+    let mut val = MATTR_VAL_CACHE_FLUSH;
+    // SAFETY: Flushes instruction/data cache in `task`.
+    let kr = unsafe {
+        mach_vm_machine_attribute(task.as_raw(), address, size, MATTR_CACHE, &raw mut val)
+    };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn mach_vm_regions(task: &SendRight) -> Result<Vec<VmRegionInfo>, KernError> {
+    let mut regions = Vec::new();
+    let (mut address, mut depth, mut info) = (0_u64, 1_u32, [0_i32; 12]);
+    loop {
+        let (mut size, mut count) = (0_u64, VM_REGION_SUBMAP_SHORT_INFO_COUNT_64);
+        // SAFETY: `info` matches `vm_region_submap_short_info_data_64_t` (48 bytes).
+        let kr = unsafe {
+            mach2::vm::mach_vm_region_recurse(
+                task.as_raw(),
+                &raw mut address,
+                &raw mut size,
+                &raw mut depth,
+                info.as_mut_ptr(),
+                &raw mut count,
+            )
+        };
+        if kr != KERN_SUCCESS {
+            return if regions.is_empty() && kr == KERN_INVALID_TASK {
+                Err(KernError(kr))
+            } else {
+                Ok(regions)
+            };
+        }
+        if (info[11] & 0xff) != 0 {
+            depth = depth.saturating_add(1);
+            continue;
+        }
+        regions.push(VmRegionInfo {
+            address,
+            size,
+            protection: info[0],
+            max_protection: info[1],
+        });
+        let Some(next) = address.checked_add(size).filter(|&n| n > address) else {
+            return Ok(regions);
+        };
+        address = next;
+    }
+}
+
+pub fn thread_get_state64(thread: &SendRight) -> Result<ArmThreadState64, KernError> {
+    let mut raw = AlignedBytes([0_u8; ARM_THREAD_STATE64_BYTES]);
+    let mut count = ARM_THREAD_STATE64_COUNT;
+    // SAFETY: `raw` is 8-byte aligned and matches `arm_thread_state64_t` (272 bytes).
+    let kr = unsafe {
+        mach2::thread_act::thread_get_state(
+            thread.as_raw(),
+            ARM_THREAD_STATE64_FLAVOR,
+            (&raw mut raw).cast::<u32>(),
+            &raw mut count,
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    ArmThreadState64::decode(&raw.0).map_err(|_| KernError(4))
+}
+
+pub fn thread_set_state64(thread: &SendRight, state: &ArmThreadState64) -> Result<(), KernError> {
+    let mut raw = AlignedBytes(state.encode());
+    // SAFETY: `raw` is 8-byte aligned and matches `arm_thread_state64_t` (272 bytes).
+    let kr = unsafe {
+        mach2::thread_act::thread_set_state(
+            thread.as_raw(),
+            ARM_THREAD_STATE64_FLAVOR,
+            (&raw mut raw).cast::<u32>(),
+            ARM_THREAD_STATE64_COUNT,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn thread_get_neon_state64(
+    thread: &SendRight,
+) -> Result<[u8; ARM_NEON_STATE64_BYTES], KernError> {
+    let mut raw = AlignedBytes([0_u8; ARM_NEON_STATE64_BYTES]);
+    let mut count = ARM_NEON_STATE64_COUNT;
+    // SAFETY: `raw` is 8-byte aligned and matches `arm_neon_state64_t` (528 bytes).
+    let kr = unsafe {
+        mach2::thread_act::thread_get_state(
+            thread.as_raw(),
+            ARM_NEON_STATE64_FLAVOR,
+            (&raw mut raw).cast::<u32>(),
+            &raw mut count,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(raw.0)
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn thread_get_debug_state64(thread: &SendRight) -> Result<ArmDebugState64, KernError> {
+    let (mut state, mut count) = (ArmDebugState64::default(), ARM_DEBUG_STATE64_COUNT);
+    // SAFETY: `ArmDebugState64` matches `arm_debug_state64_t` (520 bytes).
+    let kr = unsafe {
+        mach2::thread_act::thread_get_state(
+            thread.as_raw(),
+            ARM_DEBUG_STATE64_FLAVOR,
+            (&raw mut state).cast::<u32>(),
+            &raw mut count,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(state)
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn thread_set_debug_state64(
+    thread: &SendRight,
+    state: &ArmDebugState64,
+) -> Result<(), KernError> {
+    let mut copy = *state;
+    // SAFETY: `ArmDebugState64` matches `arm_debug_state64_t` (520 bytes).
+    let kr = unsafe {
+        mach2::thread_act::thread_set_state(
+            thread.as_raw(),
+            ARM_DEBUG_STATE64_FLAVOR,
+            (&raw mut copy).cast::<u32>(),
+            ARM_DEBUG_STATE64_COUNT,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn thread_identifier_info(thread: &SendRight) -> Result<(u64, u64), KernError> {
+    let (mut buf, mut count) = ([0_u32; 6], THREAD_IDENTIFIER_INFO_COUNT);
+    // SAFETY: `buf` matches `struct thread_identifier_info` (24 bytes).
+    let kr = unsafe {
+        thread_info(
+            thread.as_raw(),
+            THREAD_IDENTIFIER_INFO,
+            buf.as_mut_ptr().cast::<i32>(),
+            &raw mut count,
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    Ok((
+        u64::from(buf[0]) | (u64::from(buf[1]) << 32),
+        u64::from(buf[2]) | (u64::from(buf[3]) << 32),
+    ))
+}
+
+pub fn thread_basic_info(thread: &SendRight) -> Result<ThreadBasicInfo, KernError> {
+    let (mut buf, mut count) = ([0_i32; 10], THREAD_BASIC_INFO_COUNT);
+    // SAFETY: `buf` matches `struct thread_basic_info` (40 bytes).
+    let kr = unsafe {
+        thread_info(
+            thread.as_raw(),
+            THREAD_BASIC_INFO,
+            buf.as_mut_ptr(),
+            &raw mut count,
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    let to_us = |s: i32, u: i32| {
+        u64::try_from(s)
+            .unwrap_or(0)
+            .saturating_mul(1_000_000)
+            .saturating_add(u64::try_from(u).unwrap_or(0))
+    };
+    Ok(ThreadBasicInfo {
+        user_time_us: to_us(buf[0], buf[1]),
+        system_time_us: to_us(buf[2], buf[3]),
+        cpu_usage: buf[4],
+        run_state: buf[6],
+        flags: buf[7],
+        suspend_count: buf[8],
+    })
+}
+
+#[must_use]
+pub fn thread_extended_name(thread: &SendRight) -> Option<String> {
+    let mut buf = AlignedBytes([0_u8; 112]);
+    let mut count = THREAD_EXTENDED_INFO_COUNT;
+    // SAFETY: `buf` is 8-byte aligned and matches `struct thread_extended_info` (112 bytes).
+    if unsafe {
+        thread_info(
+            thread.as_raw(),
+            THREAD_EXTENDED_INFO,
+            (&raw mut buf).cast::<i32>(),
+            &raw mut count,
+        )
+    } != KERN_SUCCESS
+    {
+        return None;
+    }
+    let name = c_bytes_to_string(buf.0.get(48..112)?);
+    (!name.is_empty()).then_some(name)
+}
+
+pub fn mach_ports_register_self(ports: &[u32]) -> Result<(), KernError> {
+    let cnt = u32::try_from(ports.len()).map_err(|_| KernError(4))?;
+    let ptr = if ports.is_empty() {
+        std::ptr::null()
+    } else {
+        ports.as_ptr()
+    };
+    // SAFETY: Registers `ports` as inherited `mach_ports_lookup` table for spawned children.
+    let kr = unsafe { mach_ports_register(mach2::traps::mach_task_self(), ptr, cnt) };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+pub fn mach_msg_recv(
+    port: &ReceiveRight,
+    buf: &mut [u8],
+    timeout_ms: Option<u32>,
+) -> Result<usize, KernError> {
+    let options = if timeout_ms.is_some() {
+        MACH_RCV_MSG | MACH_RCV_TIMEOUT
+    } else {
+        MACH_RCV_MSG
+    };
+    let mut scratch = AlignedBytes([0_u8; 2048]);
+    let cap = buf.len().min(scratch.0.len());
+    let rcv_size = u32::try_from(cap).map_err(|_| KernError(4))?;
+    // SAFETY: `scratch` is 8-byte aligned with capacity `rcv_size` bytes.
+    let kr = unsafe {
+        mach2::message::mach_msg(
+            (&raw mut scratch).cast::<mach2::message::mach_msg_header_t>(),
+            options.cast_signed(),
+            0,
+            rcv_size,
+            port.as_raw(),
+            timeout_ms.unwrap_or(0),
+            0,
+        )
+    };
+    if kr != KERN_SUCCESS {
+        return Err(KernError(kr));
+    }
+    let msg_size = scratch
+        .0
+        .get(4..8)
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .map_or(0, |b| usize::try_from(u32::from_le_bytes(b)).unwrap_or(0))
+        .min(cap);
+    if let (Some(dst), Some(src)) = (buf.get_mut(..msg_size), scratch.0.get(..msg_size)) {
+        dst.copy_from_slice(src);
+    }
+    Ok(msg_size)
+}
+
+pub fn mach_msg_send(msg: &[u8]) -> Result<(), KernError> {
+    let mut scratch = AlignedBytes([0_u8; 2048]);
+    let dst = scratch.0.get_mut(..msg.len()).ok_or(KernError(4))?;
+    dst.copy_from_slice(msg);
+    let send_size = u32::try_from(msg.len()).map_err(|_| KernError(4))?;
+    // SAFETY: `scratch` is 8-byte aligned and contains `send_size` encoded Mach message bytes.
+    let kr = unsafe {
+        mach2::message::mach_msg(
+            (&raw mut scratch).cast::<mach2::message::mach_msg_header_t>(),
+            MACH_SEND_MSG.cast_signed(),
+            send_size,
+            0,
+            0,
+            0,
+            0,
+        )
+    };
+    if kr == KERN_SUCCESS {
+        Ok(())
+    } else {
+        Err(KernError(kr))
+    }
+}
+
+static ATTACHING_THREAD: AtomicUsize = AtomicUsize::new(0);
+static PREV_SIGSEGV_HANDLER: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn ptrace_deny_attach_sigsegv_handler(sig: c_int, info: *mut c_void, uctx: *mut c_void) {
+    // SAFETY: Async-signal-safe atomic load + `pthread_self()`.
+    let me = unsafe { pthread_self() };
+    if ATTACHING_THREAD.load(Ordering::Acquire) == me && me != 0 {
+        return;
+    }
+    let prev = PREV_SIGSEGV_HANDLER.load(Ordering::Acquire);
+    if prev != 0 && prev != 1 {
+        // SAFETY: Re-invokes previous handler for unrelated faults.
+        let func: extern "C" fn(c_int, *mut c_void, *mut c_void) =
+            unsafe { std::mem::transmute(prev) };
+        func(sig, info, uctx);
+    } else {
+        let dfl = SigAction {
+            handler: 0,
+            mask: 0,
+            flags: 0,
+        };
+        // SAFETY: Restores default SIGSEGV disposition.
+        unsafe {
+            let _ = sigaction(SIGSEGV, &raw const dfl, std::ptr::null_mut());
+        }
+    }
+}
+
+pub fn ptrace_attachexc(pid: i32) -> io::Result<()> {
+    static GUARD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = GUARD_LOCK.lock().ok();
+    let mut prev = SigAction {
+        handler: 0,
+        mask: 0,
+        flags: 0,
+    };
+    let next = SigAction {
+        handler: ptrace_deny_attach_sigsegv_handler as *const () as usize,
+        mask: 0,
+        flags: SA_SIGINFO,
+    };
+    // SAFETY: Temporarily guards only the calling thread during `ptrace(PT_ATTACHEXC)`.
+    let installed = unsafe { sigaction(SIGSEGV, &raw const next, &raw mut prev) } == 0;
+    if installed {
+        PREV_SIGSEGV_HANDLER.store(prev.handler, Ordering::Release);
+        // SAFETY: `pthread_self()` returns the current thread identifier.
+        let self_tid = unsafe { pthread_self() };
+        ATTACHING_THREAD.store(self_tid, Ordering::Release);
+    }
+    // SAFETY: Attaches BSD ptrace with Mach exception delivery to `pid`.
+    let rc = unsafe { ptrace(PT_ATTACHEXC, pid, std::ptr::null_mut(), 0) };
+    let err = (rc != 0).then(io::Error::last_os_error);
+    if installed {
+        ATTACHING_THREAD.store(0, Ordering::Release);
+        // SAFETY: Restores previous `SIGSEGV` action.
+        unsafe {
+            let _ = sigaction(SIGSEGV, &raw const prev, std::ptr::null_mut());
+        }
+    }
+    err.map_or(Ok(()), Err)
+}
+
+pub fn ptrace_detach(pid: i32, sig: i32) -> io::Result<()> {
+    // SAFETY: Detaches BSD ptrace from `pid`.
+    if unsafe { ptrace(PT_DETACH, pid, std::ptr::null_mut(), sig) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+pub fn ptrace_thupdate(pid: i32, thread_port: u32, sig: i32) -> io::Result<()> {
+    // SAFETY: Sets signal delivery for `thread_port` in `pid`.
+    if unsafe { ptrace(PT_THUPDATE, pid, thread_port as usize as *mut c_void, sig) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }

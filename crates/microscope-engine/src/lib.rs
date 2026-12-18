@@ -349,6 +349,11 @@ pub fn fuzz_compact_unwind(data: &[u8]) {
     debug_info::fuzz_compact_unwind(data);
 }
 
+#[doc(hidden)]
+pub fn fuzz_mach_exception(data: &[u8]) {
+    backend::fuzz_mach_exception(data);
+}
+
 fn execution_end(event: DebuggerEvent, execution: ExecutionId) -> Option<Result<StopReason>> {
     match event {
         DebuggerEvent::InferiorStopped {

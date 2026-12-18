@@ -16,6 +16,11 @@ pub mod linux;
 #[doc(hidden)]
 pub mod macos;
 
+#[cfg(not(target_os = "macos"))]
+#[doc(hidden)]
+#[path = "macos/wire.rs"]
+pub mod macos_wire;
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) mod reaped;
 
@@ -31,6 +36,11 @@ use tokio::sync::{broadcast, mpsc};
 use crate::debug_info::DebugInfo;
 use crate::protocol::{ControlRequest, DebuggerEvent, InspectRequest, Request};
 use crate::{Error, ProcessId, Result};
+
+#[cfg(target_os = "macos")]
+pub use macos::wire::fuzz_mach_exception;
+#[cfg(not(target_os = "macos"))]
+pub use macos_wire::fuzz_mach_exception;
 
 pub use crate::core_file::{PostMortemSession, fuzz_core_dump, open_core};
 pub use crate::group::following::{Capacity, GroupNotice, Joined, Started, program_runtime};

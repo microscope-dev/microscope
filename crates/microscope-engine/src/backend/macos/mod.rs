@@ -7,12 +7,17 @@
 pub mod bpf;
 mod debug;
 pub mod perf;
+pub(crate) mod posix;
 pub(crate) mod sys;
+#[cfg(test)]
+mod sys_tests;
 pub mod syscalls;
+pub mod types;
+pub mod wire;
 
 use std::fs;
 use std::io::{self, Read as _, Write as _};
-use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -357,8 +362,8 @@ pub struct WakeSignal {
 impl WakeSignal {
     pub fn new() -> io::Result<Self> {
         let (reader, writer) = io::pipe()?;
-        sys::set_nonblocking(reader.as_raw_fd())?;
-        sys::set_nonblocking(writer.as_raw_fd())?;
+        sys::set_nonblocking(reader.as_fd())?;
+        sys::set_nonblocking(writer.as_fd())?;
         Ok(Self { reader, writer })
     }
 

@@ -419,9 +419,250 @@ pub const fn encode_watchpoint(
     Some((aligned, wcr))
 }
 
+/// Evaluates an `AArch64` 4-bit condition code (`cond & 0xf`) against the NZCV
+/// flags in `cpsr` (bits 31..=28: N=31, Z=30, C=29, V=28).
+#[must_use]
+pub const fn cond_holds(cond: u8, cpsr: u32) -> bool {
+    let n = (cpsr >> 31) & 1 != 0;
+    let z = (cpsr >> 30) & 1 != 0;
+    let c = (cpsr >> 29) & 1 != 0;
+    let v = (cpsr >> 28) & 1 != 0;
+    let base = match (cond >> 1) & 0x7 {
+        0b000 => z,
+        0b001 => c,
+        0b010 => n,
+        0b011 => v,
+        0b100 => c && !z,
+        0b101 => n == v,
+        0b110 => (n == v) && !z,
+        _ => true,
+    };
+    if (cond & 1) == 1 && (cond & 0xe) != 0xe {
+        !base
+    } else {
+        base
+    }
+}
+
+/// Scans an `AArch64` instruction window starting at `pc` to detect an
+/// exclusive-monitor atomic sequence (`ldxr`/`ldaxr`/`ldxp` .. `stxr`/`stlxr`/`stxp`).
+///
+/// Hardware single-stepping (`MDSCR_EL1.SS`) clears the CPU's exclusive
+/// monitor on every debug exception, causing `stxr` retry loops to livelock.
+/// When `words[0]` is a `LoadExclusive`, this returns the address of the first
+/// instruction after the matching `StoreExclusive` (and after its trailing
+/// retry branch `cbnz`/`b.ne` back to `pc`, if present) so the caller can
+/// step over the atomic block with a temporary breakpoint instead.
+#[must_use]
+pub fn find_exclusive_sequence_end(pc: u64, words: &[u32]) -> Option<u64> {
+    use microscope_debuginfo::aarch64::Insn;
+
+    let first = *words.first()?;
+    if !matches!(Insn::decode(first), Insn::LoadExclusive { .. }) {
+        return None;
+    }
+
+    let limit = words.len().min(32);
+    for (idx, &word) in words.iter().enumerate().take(limit).skip(1) {
+        let insn = Insn::decode(word);
+        match insn {
+            Insn::StoreExclusive { .. } => {
+                let mut end_idx = idx + 1;
+                // Skip a trailing backward retry branch (`cbnz ws, ldxr` or `b.ne ldxr`)
+                // so a temporary breakpoint lands cleanly outside the LL/SC loop.
+                if let Some(&next_word) = words.get(end_idx) {
+                    let branch_pc = pc.wrapping_add((end_idx as u64) * 4);
+                    let backward_to_loop = match Insn::decode(next_word) {
+                        Insn::Cbnz { offset, .. }
+                        | Insn::Cbz { offset, .. }
+                        | Insn::BCond { offset, .. } => {
+                            let target = branch_pc.wrapping_add_signed(offset);
+                            target >= pc && target <= branch_pc
+                        }
+                        _ => false,
+                    };
+                    if backward_to_loop {
+                        end_idx += 1;
+                    }
+                }
+                return Some(pc.wrapping_add((end_idx as u64) * 4));
+            }
+            Insn::ClearExclusive
+            | Insn::Ret { .. }
+            | Insn::Retaa
+            | Insn::Retab
+            | Insn::B { .. }
+            | Insn::Bl { .. }
+            | Insn::Br { .. }
+            | Insn::Blr { .. }
+            | Insn::Svc { .. } => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Emulates simple `AArch64` instructions used in syscall stubs and trap
+/// handlers (`movz`, `movn`, `b`, `b.cond`, `ret`, `nop`) directly on `regs`.
+///
+/// Returns `true` if `insn` was emulated and `regs.pc` updated.
+pub fn emulate_simple_insn(
+    insn: microscope_debuginfo::aarch64::Insn,
+    regs: &mut Registers,
+) -> bool {
+    use microscope_debuginfo::aarch64::Insn;
+
+    match insn {
+        Insn::Nop => {
+            regs.pc = regs.pc.wrapping_add(4);
+            true
+        }
+        Insn::Movz { sf, rd, imm, shift } => {
+            let mut val = u64::from(imm) << shift;
+            if !sf {
+                val &= 0xffff_ffff;
+            }
+            if let Some(slot) = regs.x.get_mut(usize::from(rd)) {
+                *slot = val;
+            }
+            regs.pc = regs.pc.wrapping_add(4);
+            true
+        }
+        Insn::Movn { sf, rd, imm, shift } => {
+            let mut val = !(u64::from(imm) << shift);
+            if !sf {
+                val &= 0xffff_ffff;
+            }
+            if let Some(slot) = regs.x.get_mut(usize::from(rd)) {
+                *slot = val;
+            }
+            regs.pc = regs.pc.wrapping_add(4);
+            true
+        }
+        Insn::B { offset } => {
+            regs.pc = regs.pc.wrapping_add_signed(offset);
+            true
+        }
+        Insn::BCond { cond, offset } => {
+            if cond_holds(cond, regs.cpsr) {
+                regs.pc = regs.pc.wrapping_add_signed(offset);
+            } else {
+                regs.pc = regs.pc.wrapping_add(4);
+            }
+            true
+        }
+        Insn::Ret { rn } => {
+            let target = match rn {
+                0..=28 => regs.x.get(usize::from(rn)).copied().unwrap_or(0),
+                29 => regs.fp,
+                30 => regs.lr,
+                _ => 0,
+            };
+            regs.pc = target;
+            true
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cond_holds_matches_all_16_arm64_condition_codes() {
+        let cpsr = |n: bool, z: bool, c: bool, v: bool| -> u32 {
+            (u32::from(n) << 31)
+                | (u32::from(z) << 30)
+                | (u32::from(c) << 29)
+                | (u32::from(v) << 28)
+        };
+        for bits in 0_u8..16 {
+            let (n, z, c, v) = (
+                (bits & 8) != 0,
+                (bits & 4) != 0,
+                (bits & 2) != 0,
+                (bits & 1) != 0,
+            );
+            let flags = cpsr(n, z, c, v);
+            assert_eq!(cond_holds(0x0, flags), z); // EQ
+            assert_eq!(cond_holds(0x1, flags), !z); // NE
+            assert_eq!(cond_holds(0x2, flags), c); // CS / HS
+            assert_eq!(cond_holds(0x3, flags), !c); // CC / LO
+            assert_eq!(cond_holds(0x4, flags), n); // MI
+            assert_eq!(cond_holds(0x5, flags), !n); // PL
+            assert_eq!(cond_holds(0x6, flags), v); // VS
+            assert_eq!(cond_holds(0x7, flags), !v); // VC
+            assert_eq!(cond_holds(0x8, flags), c && !z); // HI
+            assert_eq!(cond_holds(0x9, flags), !c || z); // LS
+            assert_eq!(cond_holds(0xa, flags), n == v); // GE
+            assert_eq!(cond_holds(0xb, flags), n != v); // LT
+            assert_eq!(cond_holds(0xc, flags), !z && (n == v)); // GT
+            assert_eq!(cond_holds(0xd, flags), z || (n != v)); // LE
+            assert!(cond_holds(0xe, flags)); // AL
+            assert!(cond_holds(0xf, flags)); // NV/AL
+        }
+    }
+
+    #[test]
+    fn exclusive_sequence_scan_steps_past_ldxr_stxr_retry_loop() {
+        // ldxr x8, [x0]; add x8, x8, #1; stxr w9, x8, [x0]; cbnz w9, #-12; ret
+        let words = [
+            0xc85f_7c08_u32, // ldxr x8, [x0]
+            0x9100_0508_u32, // add x8, x8, #1
+            0xc809_7c08_u32, // stxr w9, x8, [x0]
+            0x35ff_ffa9_u32, // cbnz w9, #-12
+            0xd65f_03c0_u32, // ret
+        ];
+        assert_eq!(find_exclusive_sequence_end(0x1000, &words), Some(0x1010));
+        // Non-exclusive instruction returns None.
+        assert_eq!(find_exclusive_sequence_end(0x1000, &words[1..]), None);
+    }
+
+    #[test]
+    fn emulate_simple_insn_handles_syscall_stub_ops() {
+        use microscope_debuginfo::aarch64::Insn;
+        let mut regs = Registers {
+            pc: 0x1000,
+            lr: 0x2000,
+            cpsr: 1 << 29, // C = 1 (BSD syscall error carry)
+            ..Registers::default()
+        };
+        assert!(emulate_simple_insn(
+            Insn::Movz {
+                sf: true,
+                rd: 16,
+                imm: 5,
+                shift: 0,
+            },
+            &mut regs
+        ));
+        assert_eq!(regs.x[16], 5);
+        assert_eq!(regs.pc, 0x1004);
+
+        // b.cc +16 when C=1 -> not taken -> pc += 4
+        assert!(emulate_simple_insn(
+            Insn::BCond {
+                cond: 0x3,
+                offset: 16
+            },
+            &mut regs
+        ));
+        assert_eq!(regs.pc, 0x1008);
+
+        // b.cs +16 when C=1 -> taken -> pc += 16
+        assert!(emulate_simple_insn(
+            Insn::BCond {
+                cond: 0x2,
+                offset: 16
+            },
+            &mut regs
+        ));
+        assert_eq!(regs.pc, 0x1018);
+
+        assert!(emulate_simple_insn(Insn::Ret { rn: 30 }, &mut regs));
+        assert_eq!(regs.pc, 0x2000);
+    }
 
     #[test]
     fn watchpoint_encoder_packs_bas_and_lsc() {

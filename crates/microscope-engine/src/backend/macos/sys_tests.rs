@@ -1,0 +1,126 @@
+//! Unit tests and Apple SDK 14.4 C header layout verification for `backend::macos::sys`.
+
+use std::fmt::Write as _;
+use std::process::Command;
+
+use super::sys::{self, ArmDebugState64, ReceiveRight, SendRight};
+use super::wire::{
+    ARM_THREAD_STATE64_BYTES, ARM_THREAD_STATE64_COUNT, ARM_THREAD_STATE64_FLAVOR, NDR_RECORD,
+};
+
+#[test]
+fn darwin_host_queries_work() {
+    let t1 = sys::monotonic_ns();
+    let t2 = sys::monotonic_ns();
+    assert!(t1 > 0 && t2 >= t1);
+    assert!(sys::page_size() >= 4096);
+    assert!(sys::os_product_version().is_some());
+    assert!(sys::hostname().is_some());
+    assert!(sys::current_thread_id() > 0);
+    let me = std::process::id();
+    assert!(sys::process_path(me).is_some());
+    assert!(sys::process_start_time(i32::try_from(me).unwrap()).is_some());
+    assert!(!sys::process_exited(me));
+    assert!(!sys::process_threads(me).is_empty());
+    assert!(sys::list_user_processes().iter().any(|p| p.pid == me));
+    assert!(sys::csops_status(me).is_some());
+}
+
+#[test]
+fn darwin_procargs2_parses_self_cmdline_and_env() {
+    let (cmd, env) = sys::process_args_and_env(std::process::id()).expect("procargs2");
+    assert!(!cmd.is_empty());
+    assert!(!env.is_empty());
+}
+
+#[test]
+fn mach_port_raii_guards_leak_zero_ports_and_urefs() {
+    let before = sys::snapshot_mach_ports();
+    {
+        let recv = ReceiveRight::allocate().expect("allocate receive right");
+        let send1 = recv.make_send_right().expect("make send right");
+        let send2 = send1.try_clone().expect("clone send right");
+        assert_eq!(send1.as_raw(), recv.as_raw());
+        assert_eq!(send2.as_raw(), recv.as_raw());
+        let during = sys::snapshot_mach_ports();
+        assert!(during.contains_key(&recv.as_raw()));
+        drop(send2);
+        drop(send1);
+        drop(recv);
+    }
+    let after = sys::snapshot_mach_ports();
+    assert_eq!(
+        before, after,
+        "RAII Mach port guards must leave mach_port_names identical"
+    );
+}
+
+#[test]
+fn mach_self_task_queries_and_sdk_14_4_layouts_match() {
+    let me = std::process::id();
+    let task: SendRight = sys::task_for_pid(me).expect("task_for_pid(self)");
+    let threads = sys::task_threads(&task).expect("task_threads");
+    assert!(!threads.is_empty());
+    let (tid, handle) = sys::thread_identifier_info(&threads[0]).expect("thread_identifier_info");
+    assert!(tid > 0 && handle > 0);
+    let basic = sys::thread_basic_info(&threads[0]).expect("thread_basic_info");
+    assert!(basic.run_state >= 0);
+    let (dyld_addr, dyld_size, _) = sys::task_dyld_info(&task).expect("task_dyld_info");
+    assert!(dyld_addr > 0 && dyld_size > 0);
+    let regions = sys::mach_vm_regions(&task).expect("mach_vm_regions");
+    assert!(!regions.is_empty());
+
+    // Compile a C probe against the pinned Nix Apple SDK headers to verify every
+    // struct size, offset, and constant used by `sys.rs` and `wire.rs`.
+    let dir = std::env::temp_dir().join(format!("microscope-sdk-layout-{me}"));
+    let _ = std::fs::create_dir_all(&dir);
+    let bin = dir.join("probe");
+    let src = r#"
+#include <stdio.h>
+#include <stddef.h>
+#include <mach/mach.h>
+#include <mach/ndr.h>
+#include <mach/thread_status.h>
+int main(void) {
+    printf("%d,%u,%zu,%zu,%zu,%zu,%02x%02x%02x%02x%02x%02x%02x%02x\n",
+        ARM_THREAD_STATE64, ARM_THREAD_STATE64_COUNT, sizeof(arm_thread_state64_t),
+        sizeof(arm_debug_state64_t), sizeof(arm_neon_state64_t),
+        offsetof(arm_debug_state64_t, __mdscr_el1),
+        ((unsigned char*)&NDR_record)[0], ((unsigned char*)&NDR_record)[1],
+        ((unsigned char*)&NDR_record)[2], ((unsigned char*)&NDR_record)[3],
+        ((unsigned char*)&NDR_record)[4], ((unsigned char*)&NDR_record)[5],
+        ((unsigned char*)&NDR_record)[6], ((unsigned char*)&NDR_record)[7]);
+    return 0;
+}
+"#;
+    let c_path = dir.join("probe.c");
+    std::fs::write(&c_path, src).expect("write C probe");
+    if let Ok(status) = Command::new("clang")
+        .args([c_path.to_str().unwrap(), "-o", bin.to_str().unwrap()])
+        .status()
+        && status.success()
+    {
+        let out = Command::new(&bin).output().expect("run probe");
+        assert!(out.status.success());
+        let line = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        let mut expected_ndr = String::with_capacity(16);
+        for byte in NDR_RECORD {
+            let _ = write!(expected_ndr, "{byte:02x}");
+        }
+        let expected = format!(
+            "{},{},{},{},{},{},{}",
+            ARM_THREAD_STATE64_FLAVOR,
+            ARM_THREAD_STATE64_COUNT,
+            ARM_THREAD_STATE64_BYTES,
+            size_of::<ArmDebugState64>(),
+            sys::ARM_NEON_STATE64_BYTES,
+            std::mem::offset_of!(ArmDebugState64, mdscr_el1),
+            expected_ndr,
+        );
+        assert_eq!(
+            line, expected,
+            "Apple SDK 14.4 struct/constant layout mismatch"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

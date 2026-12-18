@@ -42,11 +42,14 @@ tungstenite = { version = "0.29", default-features = false, features = ["handsha
 twox-hash = { version = "2.1", default-features = false, features = ["std", "xxhash3_64", "xxhash3_128"] }
 zerocopy = { version = "0.8", features = ["alloc", "derive"] }
 
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", features = ["event", "feature", "fs", "hostname", "net", "poll", "process", "resource", "signal", "term", "time"] }
+rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 aya = "0.14"
 aya-obj = "0.3"
-nix = { version = "0.31", features = ["feature", "fs", "net", "personality", "poll", "ptrace", "process", "resource", "sched", "signal", "term", "time", "uio"] }
-rustix = { version = "1.1", features = ["event", "net", "param", "process", "thread"] }
+nix = { version = "0.31", features = ["personality", "ptrace", "sched", "uio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mach2 = "0.8"

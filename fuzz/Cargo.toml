@@ -154,3 +154,10 @@ path = "fuzz_targets/dyld_cache.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "mach-exception"
+path = "fuzz_targets/mach_exception.rs"
+test = false
+doc = false
+bench = false
