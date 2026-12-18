@@ -347,3 +347,30 @@ fn shebang_env_bypass_resolves_interpreter_directly() {
     assert_eq!(args[1], "arg1");
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dyld_snapshot_reads_main_executable_under_minimal_environment() {
+    let dir = temp_dir("minimal-env");
+    let bin = compile_c(&dir, "min_env_app", "int main(void) { return 0; }\n");
+    let mut cmd = Command::new(&bin);
+    cmd.env_clear().env("PATH", "/usr/bin:/bin");
+    let handoff_port = ReceiveRight::allocate().expect("allocate handoff port");
+    let mut launched = MacosTask::spawn_command_with_preload(cmd, &bin, &handoff_port, &[], true)
+        .expect("spawn_command_with_preload under minimal env");
+    let snap = read_dyld_snapshot(&launched.task, false).expect("read_dyld_snapshot");
+    let has_main = snap.images.iter().any(|img| {
+        img.path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "min_env_app")
+    });
+    let _ = launched.task.release_preload();
+    let status = launched.child.wait().expect("wait child");
+    assert!(status.success(), "child exited with {status:?}");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        has_main,
+        "main executable must be present in dyld snapshot even when its stack path is near a page boundary; got {:?}",
+        snap.images
+    );
+}

@@ -122,13 +122,25 @@ fn detect_target<M: Modules + ?Sized>(
     registers: &RegisterFile,
     chain: &[u64],
 ) -> TargetDescription {
-    if let Some(pc) = registers.get(super::aarch64::PC)
-        && let Some((index, _)) = modules.module_at(VirtualAddress::new(pc))
-    {
-        let target = modules.module(index).image.target();
-        if target.architecture == Architecture::Aarch64 {
-            return target;
+    if let Some(pc) = registers.get(super::aarch64::PC) {
+        if let Some((index, _)) = modules.module_at(VirtualAddress::new(pc)) {
+            let target = modules.module(index).image.target();
+            if target.architecture == Architecture::Aarch64 {
+                return target;
+            }
         }
+        for &addr in chain {
+            if let Some((index, _)) = modules.module_at(VirtualAddress::new(addr)) {
+                let target = modules.module(index).image.target();
+                if target.architecture == Architecture::Aarch64 {
+                    return target;
+                }
+            }
+        }
+        // DWARF register 32 (`aarch64::PC`) is never present in x86-64 user
+        // register samples, whereas register 16 (`x86_64::PROGRAM_COUNTER`)
+        // collides with AArch64 `x16`. Never fall through to the x86-64 branch.
+        return TargetDescription::AARCH64_MACOS;
     }
     if let Some(pc) = registers.get(super::x86_64::PROGRAM_COUNTER)
         && let Some((index, _)) = modules.module_at(VirtualAddress::new(pc))
@@ -142,11 +154,6 @@ fn detect_target<M: Modules + ?Sized>(
         if let Some((index, _)) = modules.module_at(VirtualAddress::new(addr)) {
             return modules.module(index).image.target();
         }
-    }
-    if registers.get(super::aarch64::PC).is_some()
-        && registers.get(super::x86_64::PROGRAM_COUNTER).is_none()
-    {
-        return TargetDescription::AARCH64_MACOS;
     }
     TargetDescription::X86_64
 }
@@ -1086,5 +1093,66 @@ mod tests {
         );
         assert_eq!(frames[1].role, CodeRole::SignalTrampoline);
         assert_eq!(frames[3].role, CodeRole::Outermost);
+    }
+
+    #[test]
+    fn detect_target_does_not_confuse_aarch64_x16_with_x86_64_rip() {
+        use std::path::PathBuf;
+
+        use microscope_core::AddressRange;
+
+        use crate::unwind::{UnwindStep, aarch64};
+
+        struct StubUnwind;
+        impl crate::debug_info::UnwindInfo for StubUnwind {
+            fn cfa(
+                &self,
+                address: ImageAddress,
+                _registers: &RegisterFile,
+                _memory: &mut dyn MemoryReader,
+            ) -> Result<VirtualAddress, UnwindTermination> {
+                Err(UnwindTermination::NoUnwindInfo {
+                    address: VirtualAddress::new(address.get()),
+                })
+            }
+
+            fn unwind(
+                &self,
+                address: ImageAddress,
+                _registers: &RegisterFile,
+                _memory: &mut dyn MemoryReader,
+            ) -> Result<UnwindStep, UnwindTermination> {
+                Err(UnwindTermination::NoUnwindInfo {
+                    address: VirtualAddress::new(address.get()),
+                })
+            }
+        }
+
+        let x86_stub = crate::ModuleImage::new(
+            PathBuf::from("/usr/lib/system/libcorecrypto.dylib"),
+            TargetDescription::X86_64,
+            AddressRange {
+                start: ImageAddress::new(0x1_8080_0000),
+                end: ImageAddress::new(0x1_8090_0000),
+            },
+            crate::model::ModuleMetadata::default(),
+        );
+        let unwind = StubUnwind;
+        let modules = [UnwindModule {
+            loaded: LoadedModule {
+                id: ModuleId::new(1),
+                image: ModuleImageId::new(1),
+                load_bias: microscope_core::LoadBias::default(),
+                window: None,
+            },
+            image: &x86_stub,
+            unwind: &unwind,
+        }];
+        let regs = RegisterFile::new([
+            (DwarfRegister::new(16), 0x1_8089_4944), // AArch64 x16, collides with x86_64::RIP
+            (aarch64::PC, 0x1_0400_1234),            // Unmapped / unloaded AArch64 PC
+        ]);
+        let target = detect_target(&modules[..], &regs, &[]);
+        assert_eq!(target, TargetDescription::AARCH64_MACOS);
     }
 }

@@ -1131,7 +1131,7 @@ pub fn mach_vm_regions(task: &SendRight) -> Result<Vec<VmRegionInfo>, KernError>
                 Ok(regions)
             };
         }
-        if (info[11] & 0xff) != 0 {
+        if info[8] != 0 && depth < 16 {
             depth = depth.saturating_add(1);
             continue;
         }

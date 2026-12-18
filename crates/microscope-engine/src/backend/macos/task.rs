@@ -529,12 +529,61 @@ impl MacosTask {
     }
 
     pub fn read_memory(&self, address: u64, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let guard = self
             .task
             .read()
             .map_err(|_| io::Error::other("task port lock poisoned"))?;
-        sys::mach_vm_read(&guard, address, buf)
-            .map_err(|e| io::Error::other(format!("mach_vm_read_overwrite({address:#x}): {e}")))
+        match sys::mach_vm_read(&guard, address, buf) {
+            Ok(n) => Ok(n),
+            Err(first_err) => {
+                // `mach_vm_read_overwrite` is all-or-nothing when a read crosses
+                // into an unmapped page (e.g., reading `dyld` image 0's path near
+                // the top of the initial stack under a minimal environment, or
+                // reading C strings / stack copies near a guard page). Fall back
+                // to page-clamped reads so callers observe partial-read semantics
+                // matching Linux `process_vm_readv`.
+                let page_size = sys::page_size().max(4096) as u64;
+                let offset_in_page = address % page_size;
+                let first_chunk = usize::try_from(page_size - offset_in_page)
+                    .unwrap_or(buf.len())
+                    .min(buf.len());
+                if first_chunk >= buf.len() {
+                    return Err(io::Error::other(format!(
+                        "mach_vm_read_overwrite({address:#x}): {first_err}"
+                    )));
+                }
+                let mut total = 0_usize;
+                let mut addr = address;
+                let mut chunk_len = first_chunk;
+                while total < buf.len() {
+                    let end = (total + chunk_len).min(buf.len());
+                    let Some(slice) = buf.get_mut(total..end) else {
+                        break;
+                    };
+                    match sys::mach_vm_read(&guard, addr, slice) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            total += n;
+                            addr = addr.saturating_add(n as u64);
+                            if n < slice.len() {
+                                break;
+                            }
+                            chunk_len = usize::try_from(page_size).unwrap_or(4096);
+                        }
+                    }
+                }
+                if total > 0 {
+                    Ok(total)
+                } else {
+                    Err(io::Error::other(format!(
+                        "mach_vm_read_overwrite({address:#x}): {first_err}"
+                    )))
+                }
+            }
+        }
     }
 
     pub fn read_memory_exact(&self, address: u64, buf: &mut [u8]) -> io::Result<()> {
