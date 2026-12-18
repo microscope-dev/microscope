@@ -1,3 +1,12 @@
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::decimal_bitwise_operands,
+    clippy::field_reassign_with_default,
+    clippy::match_wildcard_for_single_variants,
+    clippy::similar_names,
+    clippy::too_many_lines
+)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

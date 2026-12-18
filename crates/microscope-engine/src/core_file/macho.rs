@@ -1164,6 +1164,7 @@ pub(super) mod writer {
     }
 
     impl MachoCoreBuilder {
+        #[allow(clippy::too_many_lines)]
         pub(crate) fn build(&self) -> Vec<u8> {
             let mut thread_cmds: Vec<Vec<u8>> = Vec::new();
             for thread in &self.threads {
