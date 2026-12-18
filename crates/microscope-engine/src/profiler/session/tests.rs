@@ -523,9 +523,11 @@ fn attached_events_are_only_held_on_linux() {
         &prod
     ));
 
-    let mut plain = RecordOptions::default();
-    plain.kernel_stacks = false;
-    plain.walk = Walk::Never;
+    let plain = RecordOptions {
+        kernel_stacks: false,
+        walk: Walk::Never,
+        ..RecordOptions::default()
+    };
     assert!(!super::should_hold_attached_events_for(
         crate::TargetOs::Linux,
         &plain

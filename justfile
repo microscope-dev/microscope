@@ -402,7 +402,8 @@ lint:
     ./scripts/arch-hygiene.sh
     cargo fmt --check
     if [[ "$(uname -s)" == Darwin ]]; then
-        cargo clippy --workspace --lib --bins -- -D warnings
+        cargo clippy --workspace --exclude microscope --all-targets -- -D warnings
+        cargo clippy -p microscope --lib --bins -- -D warnings
     else
         cargo clippy --all-targets --all-features -- -D warnings
     fi
