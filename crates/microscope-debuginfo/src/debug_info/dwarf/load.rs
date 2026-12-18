@@ -1,3 +1,5 @@
+use rayon::iter::IndexedParallelIterator as _;
+
 use super::{
     AddressRange, Arc, Architecture, Binding, CodeRanges, Cow, DebugInfo, DieKey, DwarfError,
     DwarfSections, DwarfSet, DwarfUnwindInfo, EmbeddedSymbolTable, EndianSlice, Files, HashMap,
@@ -5,8 +7,8 @@ use super::{
     LoadLimits, ModuleImage, ModuleMetadata, Object, ObjectCode, ObjectSegment, ParallelIterator,
     Path, Reader, RunTimeEndian, Supplementary, TargetDescription, TypeSignatures, UnitCatalog,
     Units, code_bytes, decode_resume_points, describe_unit, describe_unit_offset, die_code_ranges,
-    link_bodies_by_name, load_function_metadata, load_lines, load_unwind_info, parse_object,
-    profile_cache_key, refine_proved_prologue_entries, skip_zig_header_lines, split,
+    link_bodies_by_name, load_function_metadata, load_lines_remapped, load_unwind_info,
+    parse_object, profile_cache_key, refine_proved_prologue_entries, skip_zig_header_lines, split,
     string_attribute, target_description, text, unit_dwarf, variables,
 };
 
@@ -32,10 +34,18 @@ pub(super) fn cache_key_for(
     }
 
     let dwarf_data = separate.map_or(data, |file| file.data.as_slice());
-    let split = object::File::parse(dwarf_data)
-        .ok()
-        .and_then(|object| split::fingerprint(&object, path));
+    let parsed = parse_object(dwarf_data).ok();
+    let split = parsed
+        .as_ref()
+        .and_then(|object| split::fingerprint(object, path));
     inputs.extend(split.as_deref());
+
+    let oso = if separate.is_none() {
+        parsed.as_ref().and_then(super::debug_map::fingerprint)
+    } else {
+        None
+    };
+    inputs.extend(oso.as_deref());
 
     crate::cache::Key::of_with_extensions(&inputs, extensions)
 }
@@ -217,13 +227,13 @@ pub(super) fn load_image(
     let object = parse_object(data)?;
     let target = target_description(&object)?;
     let debug_object = match &separate {
-        Separate::Used(file) => Some(object::File::parse(file.data.as_slice())?),
+        Separate::Used(file) => Some(parse_object(file.data.as_slice())?),
         Separate::None | Separate::Unusable(..) => None,
     };
 
     let dwarf_object = debug_object.as_ref().unwrap_or(&object);
     let supplementary_object = supplementary
-        .map(|file| object::File::parse(file.data.as_slice()))
+        .map(|file| parse_object(file.data.as_slice()))
         .transpose()?;
 
     let phase = microscope_infra::span!("sections");
@@ -312,8 +322,37 @@ pub(super) fn load_image(
         .iter()
         .filter_map(|(index, bytes)| Some((*index, split::sections(bytes)?)))
         .collect();
-    let (dwarf, units) = split::with_split_units(dwarf, units, &dwo_sections, endian);
-    let units = Units::load(&dwarf, units)?;
+
+    let loaded_debug_map = if matches!(dwarf_use, DwarfUse::Read)
+        && !matches!(separate, Separate::Used(_))
+        && units.is_empty()
+        && object.format() == object::BinaryFormat::MachO
+    {
+        super::debug_map::parse(&object).map(|map| super::debug_map::load_objects(&map, limits))
+    } else {
+        None
+    };
+    let debug_map_warnings: Option<Arc<str>> = loaded_debug_map.as_ref().and_then(|loaded| {
+        let first = loaded.warnings.first()?;
+        let msg = if loaded.warnings.len() == 1 {
+            first.clone()
+        } else {
+            format!(
+                "{first} (and {} more object files)",
+                loaded.warnings.len() - 1
+            )
+        };
+        Some(msg.into())
+    });
+
+    let (dwarf, units, unit_groups) = if let Some(loaded) = &loaded_debug_map {
+        input = input.saturating_add(loaded.input_bytes);
+        split::with_object_units(dwarf, &loaded.objects, endian)
+    } else {
+        let (dwarf, units) = split::with_split_units(dwarf, units, &dwo_sections, endian);
+        (dwarf, units, Vec::new())
+    };
+    let units = Units::load(&dwarf, units)?.with_groups(unit_groups);
     let catalog = UnitCatalog {
         type_signatures: type_signature_index(&units)?,
         units,
@@ -340,16 +379,23 @@ pub(super) fn load_image(
             catalog
                 .units
                 .par_iter()
-                .filter(|unit| !is_type_unit(unit))
-                .map(|unit| {
+                .enumerate()
+                .filter(|(_, unit)| !is_type_unit(unit))
+                .map(|(unit_index, unit)| {
                     let mut files = Files::default();
                     let mut tables = LineTables::default();
                     let program = catalog.units.line_program(unit);
-                    load_lines(
+                    let remap = loaded_debug_map.as_ref().and_then(|loaded| {
+                        let group = catalog.units.group_of(unit_index)?;
+                        loaded.objects.get(group).map(|obj| &obj.remap)
+                    });
+                    load_lines_remapped(
                         &dwarf,
                         unit,
                         program,
                         &catalog.code,
+                        None,
+                        remap,
                         &mut files,
                         &mut tables,
                     )
@@ -629,20 +675,33 @@ pub(super) fn load_image(
                 DwarfUse::Unusable(reason) => {
                     microscope_core::DebugInformation::Unusable { reason }
                 }
-                DwarfUse::Read => match (split_units(&dwarf, &catalog)?, &locals_left_out) {
-                    (Some(split), Some(locals)) => microscope_core::DebugInformation::Incomplete {
-                        reason: format!("{locals}; and {split}").into(),
-                    },
-                    (Some(reason), None) => {
+                DwarfUse::Read => match (
+                    split_units(&dwarf, &catalog)?,
+                    &locals_left_out,
+                    &debug_map_warnings,
+                ) {
+                    (Some(split), Some(locals), _) => {
+                        microscope_core::DebugInformation::Incomplete {
+                            reason: format!("{locals}; and {split}").into(),
+                        }
+                    }
+                    (Some(reason), None, _) => {
                         microscope_core::DebugInformation::Incomplete { reason }
                     }
-                    (None, Some(reason)) => microscope_core::DebugInformation::Incomplete {
-                        reason: Arc::clone(reason),
-                    },
-                    (None, None) if catalog.units.is_empty() => {
+                    (None, Some(locals), Some(oso)) => {
+                        microscope_core::DebugInformation::Incomplete {
+                            reason: format!("{locals}; and {oso}").into(),
+                        }
+                    }
+                    (None, Some(reason), None) | (None, None, Some(reason)) => {
+                        microscope_core::DebugInformation::Incomplete {
+                            reason: Arc::clone(reason),
+                        }
+                    }
+                    (None, None, None) if catalog.units.is_empty() => {
                         microscope_core::DebugInformation::Absent
                     }
-                    (None, None) => microscope_core::DebugInformation::Loaded,
+                    (None, None, None) => microscope_core::DebugInformation::Loaded,
                 },
             },
             locals_left_out,
@@ -661,7 +720,7 @@ pub(super) fn load_image(
     })
 }
 
-pub(super) fn bind(
+pub(in crate::debug_info) fn bind(
     binding: &Binding,
     tables: Arc<crate::image::Image>,
     unkept: Option<crate::cache::Unkept>,
@@ -935,13 +994,16 @@ pub(super) fn is_type_unit(unit: &gimli::Unit<Reader<'_>>) -> bool {
     )
 }
 
-pub(super) fn image_address_range(
+pub(in crate::debug_info) fn image_address_range(
     object: &object::File<'_>,
 ) -> std::result::Result<AddressRange<ImageAddress>, DwarfError> {
     let mut start = u64::MAX;
     let mut end = 0;
 
     for segment in object.segments() {
+        if crate::debug_info::macho::is_pagezero_segment(&segment) {
+            continue;
+        }
         start = start.min(segment.address());
         end = end.max(
             segment

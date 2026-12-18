@@ -249,11 +249,13 @@ fn symbolize_source_with_cache(
         supplementary,
         exec_ranges,
         has_debug_info,
+        has_debug_map,
     } = source.probe(path, search).map_err(Error::debug_info)?;
 
-    // Runtime binaries (CPython, asyncio, V8, Go) require full role assignment
-    // and gopclntab completion; use the full loader so roles match identically.
-    if is_runtime {
+    // Runtime binaries (CPython, asyncio, V8, Go) and Mach-O N_OSO debug-map
+    // builds require the full loader so roles, gopclntab completion, and
+    // parallel `.o`/`.rlib` DWARF loading match `ModuleImage::locate`.
+    if is_runtime || has_debug_map {
         let data = source.read_all().map_err(Error::debug_info)?;
         let info = super::load_bytes(path, &data, ModuleImageId::new(0), search)?;
         let incomplete = match info.image.debug_information() {

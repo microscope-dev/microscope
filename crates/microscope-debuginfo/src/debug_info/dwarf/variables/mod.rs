@@ -203,13 +203,15 @@ fn unit_producer(
     super::string_attribute(dwarf, unit, root, gimli::DW_AT_producer)
 }
 
-fn system_v_returns<'data>(
+#[expect(clippy::too_many_arguments)]
+fn abi_returns<'data>(
     dwarf: &DwarfSet<'data>,
     units: &Units<'data>,
     unit_index: usize,
     unit: &gimli::Unit<Reader<'data>>,
     entry: &gimli::DebuggingInformationEntry<Reader<'data>>,
     language: SourceLanguage,
+    architecture: microscope_core::Architecture,
     types: &mut TypeArenaBuilder<'_, 'data>,
 ) -> Option<returns::ReturnConvention> {
     let chain = origin_chain(units, unit_index, entry).unwrap_or_default();
@@ -229,14 +231,16 @@ fn system_v_returns<'data>(
                     gimli::DW_CC_nocall,
                 ))
         });
-    Some(returns::ReturnConvention::SystemV(Box::new(
-        returns::SystemV {
-            name,
-            ty: types.variable_type(type_unit, Some(type_value)),
-            language,
-            rewritten,
-        },
-    )))
+    let info = Box::new(returns::SystemV {
+        name,
+        ty: types.variable_type(type_unit, Some(type_value)),
+        language,
+        rewritten,
+    });
+    match architecture {
+        microscope_core::Architecture::X86_64 => Some(returns::ReturnConvention::SystemV(info)),
+        microscope_core::Architecture::Aarch64 => Some(returns::ReturnConvention::Aapcs64(info)),
+    }
 }
 
 fn declared_file<'data>(

@@ -18,6 +18,7 @@
 
 mod extract;
 mod index;
+mod macho;
 mod parse;
 mod shard;
 #[cfg(test)]
@@ -39,7 +40,7 @@ pub use index::{
     INDEX_MAGIC, INDEX_VERSION, LineSpan, ResolvedFrame, ResolvedFrameRef, SymbolFunction,
     SymbolIndex, SymbolSpan,
 };
-pub use parse::parse_elf;
+pub use parse::{parse_elf, parse_object};
 
 const CPP_RECURSION_LIMIT: u32 = 96;
 const MIN_BUILD_ID_HEX_LEN: usize = 4;
@@ -205,43 +206,39 @@ pub enum SymbolError {
 }
 
 pub fn extract_build_id(bytes: &[u8]) -> Result<BuildId, SymbolError> {
-    let file = object::File::parse(bytes).map_err(|e| SymbolError::NotElf(e.to_string()))?;
-    if !matches!(file, object::File::Elf32(_) | object::File::Elf64(_)) {
-        return Err(SymbolError::NotElf("expected ELF32 or ELF64".to_owned()));
+    let slice = macho::extract_object_slice(bytes)?;
+    let file = object::File::parse(slice).map_err(|e| SymbolError::NotElf(e.to_string()))?;
+    if !macho::is_supported_object(&file) {
+        return Err(SymbolError::NotElf(
+            "expected ELF32, ELF64, Mach-O32, or Mach-O64".to_owned(),
+        ));
     }
-    let raw = file
-        .build_id()
-        .map_err(|e| SymbolError::NotElf(e.to_string()))?
-        .ok_or(SymbolError::MissingBuildId)?;
-    BuildId::from_bytes(raw)
+    macho::extract_build_id_from_file(&file)
 }
 
 #[must_use]
 pub fn has_dwarf_sections(bytes: &[u8]) -> bool {
-    let Ok(file) = object::File::parse(bytes) else {
+    let Ok(slice) = macho::extract_object_slice(bytes) else {
         return false;
     };
-    if !matches!(file, object::File::Elf32(_) | object::File::Elf64(_)) {
+    let Ok(file) = object::File::parse(slice) else {
         return false;
-    }
-    file.section_by_name(".debug_info")
-        .or_else(|| file.section_by_name(".zdebug_info"))
-        .is_some_and(|s| s.size() > 0)
+    };
+    macho::is_supported_object(&file) && macho::has_dwarf_in_file(&file)
 }
 
 #[must_use]
 pub fn has_debug_or_symtab(bytes: &[u8]) -> bool {
-    let Ok(file) = object::File::parse(bytes) else {
+    let Ok(slice) = macho::extract_object_slice(bytes) else {
         return false;
     };
-    if !matches!(file, object::File::Elf32(_) | object::File::Elf64(_)) {
+    let Ok(file) = object::File::parse(slice) else {
+        return false;
+    };
+    if !macho::is_supported_object(&file) {
         return false;
     }
-    let has_dwarf = file
-        .section_by_name(".debug_info")
-        .or_else(|| file.section_by_name(".zdebug_info"))
-        .is_some_and(|s| s.size() > 0);
-    if has_dwarf {
+    if macho::has_dwarf_in_file(&file) {
         return true;
     }
     if file
@@ -252,6 +249,7 @@ pub fn has_debug_or_symtab(bytes: &[u8]) -> bool {
     }
     file.section_by_name(".gopclntab")
         .or_else(|| file.section_by_name(".data.rel.ro.gopclntab"))
+        .or_else(|| file.section_by_name("__gopclntab"))
         .is_some_and(|s| s.size() > 0)
 }
 
@@ -290,6 +288,31 @@ const MAX_ELF_TABLE_ENTRIES: usize = 4096;
 pub fn read_elf_build_id_from_file(path: &Path) -> io::Result<Option<BuildId>> {
     let mut file = File::open(path)?;
     read_elf_build_id_from_reader(&mut file)
+}
+
+/// Extracts the build ID from either an ELF file (`NT_GNU_BUILD_ID`) or a thin
+/// or fat Mach-O file (`LC_UUID`) by reading only headers and notes/load commands.
+pub fn read_object_build_id_from_file(path: &Path) -> io::Result<Option<BuildId>> {
+    let mut file = File::open(path)?;
+    read_object_build_id_from_reader(&mut file)
+}
+
+/// Streaming build-ID extractor supporting both ELF (`NT_GNU_BUILD_ID`) and
+/// thin/fat Mach-O (`LC_UUID`).
+pub fn read_object_build_id_from_reader<R: io::Read + io::Seek>(
+    reader: &mut R,
+) -> io::Result<Option<BuildId>> {
+    reader.seek(SeekFrom::Start(0))?;
+    let mut magic = [0_u8; 4];
+    let n = read_prefix(reader, &mut magic)?;
+    if n < 4 {
+        return Ok(None);
+    }
+    if magic == [0x7f, b'E', b'L', b'F'] {
+        reader.seek(SeekFrom::Start(0))?;
+        return read_elf_build_id_from_reader(reader);
+    }
+    macho::read_macho_uuid_from_reader(reader)
 }
 
 /// Extracts the GNU build ID by seeking only to ELF headers and `PT_NOTE`/`SHT_NOTE` regions.
@@ -490,17 +513,20 @@ const fn align_up_note(value: usize, align: usize) -> Option<usize> {
 
 #[must_use]
 pub fn demangle_symbol_cow(raw: &str) -> std::borrow::Cow<'_, str> {
-    if (raw.starts_with("_ZN")
-        || raw.starts_with("_R")
-        || raw.starts_with("ZN")
-        || raw.starts_with("__ZN"))
-        && let Ok(demangled) = rustc_demangle::try_demangle(raw)
+    let normalized = raw
+        .strip_prefix('_')
+        .filter(|rest| rest.starts_with("_Z") || rest.starts_with("_R"))
+        .unwrap_or(raw);
+    if (normalized.starts_with("_ZN")
+        || normalized.starts_with("_R")
+        || normalized.starts_with("ZN"))
+        && let Ok(demangled) = rustc_demangle::try_demangle(normalized)
     {
         return std::borrow::Cow::Owned(format!("{demangled:#}"));
     }
-    if raw.starts_with("_Z")
+    if normalized.starts_with("_Z")
         && let Ok(sym) = cpp_demangle::Symbol::new_with_options(
-            raw,
+            normalized,
             &cpp_demangle::ParseOptions::default().recursion_limit(CPP_RECURSION_LIMIT),
         )
         && let Ok(demangled) = sym.demangle_with_options(
@@ -541,8 +567,10 @@ pub fn zstd_decompress_bounded(bytes: &[u8], max_bytes: usize) -> Result<Vec<u8>
 
 pub fn fuzz_symbol_input(data: &[u8]) {
     let _ = extract_build_id(data);
+    let _ = has_dwarf_sections(data);
     let _ = has_debug_or_symtab(data);
-    if let Ok((index, _meta)) = parse_elf(data, &ParseBudget::FUZZ) {
+    let _ = read_object_build_id_from_reader(&mut io::Cursor::new(data));
+    if let Ok((index, _meta)) = parse_object(data, &ParseBudget::FUZZ) {
         let encoded = index.encode();
         if let Ok(decoded) = SymbolIndex::decode(&encoded, &ParseBudget::FUZZ) {
             assert_eq!(index.build_id(), decoded.build_id());

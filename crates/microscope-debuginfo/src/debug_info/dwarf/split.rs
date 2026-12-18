@@ -251,3 +251,48 @@ pub(super) fn with_split_units<'data>(
     split.sort_unstable_by_key(|(range, _)| range.start);
     (DwarfSet { main, split }, units)
 }
+
+/// Builds a [`DwarfSet`] and unit list from Mach-O `N_OSO` relocated `.o`
+/// objects, returning `(dwarf_set, units, unit_to_object_index)`.
+pub(super) fn with_object_units<'data>(
+    main: gimli::Dwarf<Reader<'data>>,
+    objects: &'data [super::debug_map::LoadedObject],
+    endian: RunTimeEndian,
+) -> (DwarfSet<'data>, Vec<gimli::Unit<Reader<'data>>>, Vec<usize>) {
+    let loaded: Vec<_> = objects
+        .par_iter()
+        .enumerate()
+        .filter_map(|(obj_idx, loaded_obj)| {
+            let mut dwarf = loaded_obj
+                .sections
+                .borrow(|section| EndianSlice::new(section, endian));
+            dwarf.populate_abbreviations_cache(gimli::AbbreviationsCacheStrategy::Duplicates);
+            let mut obj_units = Vec::new();
+            let mut headers = dwarf.units();
+            while let Ok(Some(header)) = headers.next() {
+                if let Ok(unit) = dwarf.unit(header) {
+                    obj_units.push(unit);
+                }
+            }
+            if obj_units.is_empty() {
+                return None;
+            }
+            let info = dwarf.debug_info.reader().slice().as_ptr_range();
+            let range = info.start as usize..info.end as usize;
+            Some((obj_idx, range, dwarf, obj_units))
+        })
+        .collect();
+
+    let mut split = Vec::with_capacity(loaded.len());
+    let mut units = Vec::new();
+    let mut unit_groups = Vec::new();
+    for (obj_idx, range, dwarf, obj_units) in loaded {
+        for unit in obj_units {
+            units.push(unit);
+            unit_groups.push(obj_idx);
+        }
+        split.push((range, dwarf));
+    }
+    split.sort_unstable_by_key(|(range, _)| range.start);
+    (DwarfSet { main, split }, units, unit_groups)
+}

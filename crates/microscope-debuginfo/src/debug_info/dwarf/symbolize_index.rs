@@ -60,6 +60,7 @@ pub(super) struct HeaderProbe {
     pub(super) supplementary: super::Supplementary,
     pub(super) exec_ranges: Vec<microscope_core::AddressRange<ImageAddress>>,
     pub(super) has_debug_info: bool,
+    pub(super) has_debug_map: bool,
 }
 
 fn probe_object<'data, R: object::ReadRef<'data>>(
@@ -83,6 +84,7 @@ fn probe_object<'data, R: object::ReadRef<'data>>(
             supplementary: super::Supplementary::None,
             exec_ranges: Vec::new(),
             has_debug_info: false,
+            has_debug_map: false,
         });
     }
     let super::super::separate::Search {
@@ -92,11 +94,16 @@ fn probe_object<'data, R: object::ReadRef<'data>>(
     let supplementary = separate.as_ref().map_or_else(
         || search.supplementary(path, object),
         |file| {
-            object::File::parse(file.data.as_slice()).map_or(super::Supplementary::None, |debug| {
+            super::parse_object(file.data.as_slice()).map_or(super::Supplementary::None, |debug| {
                 search.supplementary(&file.path, &debug)
             })
         },
     );
+    let has_debug_info = super::super::separate::has_dwarf(object);
+    let has_debug_map = !has_debug_info
+        && separate.is_none()
+        && object.format() == object::BinaryFormat::MachO
+        && super::debug_map::parse(object).is_some();
     Ok(HeaderProbe {
         is_runtime: false,
         endian,
@@ -104,7 +111,8 @@ fn probe_object<'data, R: object::ReadRef<'data>>(
         rejected,
         supplementary,
         exec_ranges: super::super::elf::executable_ranges(object),
-        has_debug_info: object.section_by_name(".debug_info").is_some(),
+        has_debug_info,
+        has_debug_map,
     })
 }
 

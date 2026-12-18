@@ -15,20 +15,28 @@ enum Scheme {
 }
 
 fn demangle_with_scheme(name: &str) -> Option<(String, Scheme)> {
-    if let Ok(demangled) = rustc_demangle::try_demangle(name) {
+    // Mach-O prepends a single leading `'_'` to C/C++/Rust/D symbols (`__Z...`,
+    // `__R...`, `__D...`). Strip that single prefix when a mangled scheme
+    // prefix immediately follows so Mach-O symbols demangle identically to ELF.
+    let candidate = name
+        .strip_prefix('_')
+        .filter(|rest| rest.starts_with("_Z") || rest.starts_with("_R") || rest.starts_with("_D"))
+        .unwrap_or(name);
+
+    if let Ok(demangled) = rustc_demangle::try_demangle(candidate) {
         return Some((format!("{demangled:#}"), Scheme::Rust));
     }
 
-    if name.starts_with("_D") {
-        return dlang::qualified_name(name).map(|name| (name, Scheme::D));
+    if candidate.starts_with("_D") {
+        return dlang::qualified_name(candidate).map(|name| (name, Scheme::D));
     }
 
-    if !name.starts_with("_Z") {
+    if !candidate.starts_with("_Z") {
         return None;
     }
 
     let symbol = cpp_demangle::Symbol::new_with_options(
-        name,
+        candidate,
         &cpp_demangle::ParseOptions::default().recursion_limit(CPP_RECURSION_LIMIT),
     )
     .ok()?;
@@ -578,9 +586,30 @@ mod tests {
             ("_start", None),
             ("_Z", None),
             ("_ZZZZZZZZ", None),
+            // Mach-O leading-'_' prefixed symbols
+            (
+                "__RNvCsdHzz05DFzbQ_5crash9crash_now",
+                Some("crash::crash_now"),
+            ),
+            (
+                "__ZN4core3fmt5write17h0123456789abcdefE",
+                Some("core::fmt::write"),
+            ),
+            ("__ZNSt6thread6detachEv", Some("std::thread::detach()")),
+            (
+                "__Z3bazi.constprop.0",
+                Some("baz(int) [clone .constprop.0]"),
+            ),
+            ("__Dmain", Some("D main")),
+            ("__Z", None),
         ] {
             assert_eq!(demangle(mangled).as_deref(), expected, "{mangled}");
         }
+        assert!(spells("__ZNSt6thread6detachEv", "std::thread::detach"));
+        assert!(spells(
+            "__RNvCsdHzz05DFzbQ_5crash9crash_now",
+            "crash::crash_now"
+        ));
     }
 
     #[test]

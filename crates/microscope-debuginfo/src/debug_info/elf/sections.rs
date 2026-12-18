@@ -68,6 +68,9 @@ pub fn has_thread_local_storage(object: &object::File<'_>) -> bool {
     match object {
         object::File::Elf32(file) => any_tls(file),
         object::File::Elf64(file) => any_tls(file),
+        object::File::MachO32(_) | object::File::MachO64(_) => {
+            crate::debug_info::macho::has_thread_local_storage(object)
+        }
         _ => false,
     }
 }
@@ -77,26 +80,46 @@ pub fn load_sections(object: &object::File<'_>) -> Vec<SectionInfo> {
     let mut sections = object
         .sections()
         .filter_map(|section| {
-            let SectionFlags::Elf { sh_flags } = section.flags() else {
-                return None;
+            let (executable, writable) = match section.flags() {
+                SectionFlags::Elf { sh_flags } => {
+                    if sh_flags & u64::from(elf::SHF_ALLOC) == 0
+                        || section.kind() == object::SectionKind::UninitializedTls
+                    {
+                        return None;
+                    }
+                    (
+                        sh_flags & u64::from(elf::SHF_EXECINSTR) != 0,
+                        sh_flags & u64::from(elf::SHF_WRITE) != 0,
+                    )
+                }
+                SectionFlags::MachO { flags } => {
+                    if matches!(
+                        section.kind(),
+                        SectionKind::Debug
+                            | SectionKind::Metadata
+                            | SectionKind::UninitializedTls
+                            | SectionKind::Tls
+                    ) || section
+                        .segment_name_bytes()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|seg| seg == b"__PAGEZERO" || seg == b"__DWARF")
+                    {
+                        return None;
+                    }
+                    (
+                        crate::debug_info::macho::is_code_section_flags(flags)
+                            || section.kind() == SectionKind::Text,
+                        crate::debug_info::macho::is_section_writable(object, &section),
+                    )
+                }
+                _ => return None,
             };
-
-            if sh_flags & u64::from(elf::SHF_ALLOC) == 0
-                || section.kind() == object::SectionKind::UninitializedTls
-            {
-                return None;
-            }
 
             let start = section.address();
             let end = start.checked_add(section.size())?;
             let name = String::from_utf8_lossy(section.name_bytes().ok()?).into_owned();
-            (start < end).then_some((
-                start,
-                end,
-                name,
-                sh_flags & u64::from(elf::SHF_EXECINSTR) != 0,
-                sh_flags & u64::from(elf::SHF_WRITE) != 0,
-            ))
+            (start < end).then_some((start, end, name, executable, writable))
         })
         .collect::<Vec<_>>();
     sections.sort();
@@ -134,7 +157,7 @@ pub(in crate::debug_info) fn executable_ranges<'data, R: object::ReadRef<'data>>
         })
     };
 
-    let sections = image_sections(object, is_code)
+    let sections = image_sections(object, SectionFilter::Code)
         .into_iter()
         .filter_map(|section| range(section.start, section.end - section.start))
         .collect::<Vec<_>>();
@@ -144,11 +167,19 @@ pub(in crate::debug_info) fn executable_ranges<'data, R: object::ReadRef<'data>>
 
     object
         .segments()
-        .filter(|segment| {
-            matches!(segment.flags(), SegmentFlags::Elf { p_flags } if p_flags & elf::PF_X != 0)
+        .filter(|segment| match segment.flags() {
+            SegmentFlags::Elf { p_flags } => p_flags & elf::PF_X != 0,
+            SegmentFlags::MachO { initprot, .. } => initprot & object::macho::VM_PROT_EXECUTE != 0,
+            _ => false,
         })
         .filter_map(|segment| range(segment.address(), segment.size()))
         .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SectionFilter {
+    Code,
+    Storage,
 }
 
 pub(super) const fn is_code(flags: u64) -> bool {
@@ -162,23 +193,50 @@ pub(super) const fn holds_storage(flags: u64) -> bool {
 
 pub(super) fn image_sections<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
-    accept: fn(u64) -> bool,
+    filter: SectionFilter,
 ) -> Vec<ImageSection<'data>> {
     object
         .sections()
-        .filter_map(|section| image_section(&section, accept))
+        .filter_map(|section| image_section(&section, filter))
         .collect()
 }
 
 pub(super) fn image_section<'data>(
     section: &impl ObjectSection<'data>,
-    accept: fn(u64) -> bool,
+    filter: SectionFilter,
 ) -> Option<ImageSection<'data>> {
-    let SectionFlags::Elf { sh_flags } = section.flags() else {
-        return None;
+    let accepted = match section.flags() {
+        SectionFlags::Elf { sh_flags } => match filter {
+            SectionFilter::Code => is_code(sh_flags),
+            SectionFilter::Storage => holds_storage(sh_flags),
+        },
+        SectionFlags::MachO { flags } => match filter {
+            SectionFilter::Code => {
+                crate::debug_info::macho::is_code_section_flags(flags)
+                    || section.kind() == SectionKind::Text
+            }
+            SectionFilter::Storage => {
+                !crate::debug_info::macho::is_tls_section_flags(flags)
+                    && !matches!(
+                        section.kind(),
+                        SectionKind::Debug
+                            | SectionKind::Metadata
+                            | SectionKind::UninitializedTls
+                            | SectionKind::Tls
+                    )
+                    && section
+                        .segment_name_bytes()
+                        .ok()
+                        .flatten()
+                        .is_none_or(|seg| {
+                            seg != b"__PAGEZERO" && seg != b"__DWARF" && seg != b"__LINKEDIT"
+                        })
+            }
+        },
+        _ => return None,
     };
 
-    if !accept(sh_flags) {
+    if !accepted {
         return None;
     }
 
@@ -188,6 +246,54 @@ pub(super) fn image_section<'data>(
         start,
         end: start.checked_add(section.size())?,
     })
+}
+
+pub(super) fn classify_symbol<'data, S: ObjectSymbol<'data>>(
+    symbol: &S,
+) -> Option<(SymbolKind, SymbolBinding, bool)> {
+    match symbol.flags() {
+        SymbolFlags::Elf { st_info, .. } => {
+            let kind = match st_info & 0xf {
+                elf::STT_FUNC => SymbolKind::Function,
+                elf::STT_GNU_IFUNC => SymbolKind::IndirectFunction,
+                elf::STT_OBJECT | elf::STT_COMMON => SymbolKind::Data,
+                elf::STT_NOTYPE => SymbolKind::Unknown,
+                _ => return None,
+            };
+            let binding = match st_info >> 4 {
+                elf::STB_GLOBAL | elf::STB_GNU_UNIQUE => SymbolBinding::Global,
+                elf::STB_WEAK => SymbolBinding::Weak,
+                elf::STB_LOCAL => SymbolBinding::Local,
+                _ => return None,
+            };
+            Some((kind, binding, false))
+        }
+        SymbolFlags::MachO { .. } => {
+            let kind = match symbol.kind() {
+                object::SymbolKind::Text => SymbolKind::Function,
+                object::SymbolKind::Data => SymbolKind::Data,
+                object::SymbolKind::Unknown => SymbolKind::Unknown,
+                _ => return None,
+            };
+            let binding = if symbol.is_weak() {
+                SymbolBinding::Weak
+            } else if symbol.scope() == object::SymbolScope::Dynamic {
+                SymbolBinding::Global
+            } else {
+                SymbolBinding::Local
+            };
+            Some((kind, binding, true))
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn normalize_symbol_name(name: &[u8], is_macho: bool) -> &[u8] {
+    if is_macho {
+        crate::debug_info::macho::strip_leading_underscore(name)
+    } else {
+        name
+    }
 }
 
 pub(super) fn decompress(compressed: &[u8], limit: usize) -> Result<Vec<u8>, Arc<str>> {
@@ -238,28 +344,14 @@ pub(super) fn collect<'data, R: object::ReadRef<'data>, S>(
             continue;
         };
 
-        let SymbolFlags::Elf { st_info, .. } = symbol.flags() else {
+        let Some((kind, binding, is_macho)) = classify_symbol(&symbol) else {
             continue;
         };
 
-        let kind = match st_info & 0xf {
-            elf::STT_FUNC => SymbolKind::Function,
-            elf::STT_GNU_IFUNC => SymbolKind::IndirectFunction,
-            elf::STT_OBJECT | elf::STT_COMMON => SymbolKind::Data,
-            elf::STT_NOTYPE => SymbolKind::Unknown,
-            _ => continue,
-        };
-
-        let binding = match st_info >> 4 {
-            elf::STB_GLOBAL | elf::STB_GNU_UNIQUE => SymbolBinding::Global,
-            elf::STB_WEAK => SymbolBinding::Weak,
-            elf::STB_LOCAL => SymbolBinding::Local,
-            _ => continue,
-        };
-
-        let Ok(name) = symbol.name_bytes() else {
+        let Ok(raw_name) = symbol.name_bytes() else {
             continue;
         };
+        let name = normalize_symbol_name(raw_name, is_macho);
 
         if name.is_empty() {
             continue;
@@ -271,29 +363,30 @@ pub(super) fn collect<'data, R: object::ReadRef<'data>, S>(
         let code_section = names_code
             .then_some(defining.as_ref())
             .flatten()
-            .and_then(|section| image_section(section, is_code))
+            .and_then(|section| image_section(section, SectionFilter::Code))
             .filter(|section| image_sections.code.contains(section))
             .map(|section| (section.start, section.end));
         let storage_section = (kind == SymbolKind::Data)
             .then_some(defining.as_ref())
             .flatten()
-            .and_then(|section| image_section(section, holds_storage))
+            .and_then(|section| image_section(section, SectionFilter::Storage))
             .filter(|section| image_sections.storage.contains(section))
             .map(|section| (section.start, section.end));
+        let symbol_exported = exported || (is_macho && binding == SymbolBinding::Global);
 
         let entry = raw
             .entry((Box::from(name), symbol.address()))
             .or_insert_with(|| RawSymbol {
                 kind,
                 binding,
-                exported,
+                exported: symbol_exported,
                 size: symbol.size(),
                 code_section,
                 storage_section,
                 unversioned: false,
                 versions: Vec::new(),
             });
-        entry.exported |= exported;
+        entry.exported |= symbol_exported;
 
         entry.unversioned |= !exported;
     }

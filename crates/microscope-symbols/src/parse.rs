@@ -14,7 +14,7 @@ use object::{
 use rayon::prelude::*;
 
 use super::index::{IndexBuilder, InlineFrame, LineSpan, NO_INDEX, SymbolSpan, SymtabSpan};
-use super::{BuildId, ParseBudget, SymbolError, SymbolIndex, SymbolMetadata, demangle_symbol_cow};
+use super::{ParseBudget, SymbolError, SymbolIndex, SymbolMetadata, demangle_symbol_cow, macho};
 
 const SMALL_DECOMPRESS_CLAIM: u64 = 1024 * 1024;
 const GO120_MAGIC: u32 = 0xffff_fff1;
@@ -99,12 +99,36 @@ pub fn parse_elf(
     if !matches!(file, object::File::Elf32(_) | object::File::Elf64(_)) {
         return Err(SymbolError::NotElf("expected ELF32 or ELF64".to_owned()));
     }
+    parse_parsed_object(&file, budget)
+}
 
-    let raw_build_id = file
-        .build_id()
-        .map_err(|e| SymbolError::NotElf(e.to_string()))?
-        .ok_or(SymbolError::MissingBuildId)?;
-    let build_id = BuildId::from_bytes(raw_build_id)?;
+/// Parses either an ELF (`ELF32`/`ELF64`) or Mach-O (`MH_EXECUTE`, `MH_DYLIB`,
+/// `MH_DSYM`, or universal fat32/fat64) object under `budget`.
+pub fn parse_object(
+    bytes: &[u8],
+    budget: &ParseBudget,
+) -> Result<(SymbolIndex, SymbolMetadata), SymbolError> {
+    if bytes.len() > budget.max_input_bytes {
+        return Err(SymbolError::BudgetExceeded(
+            "object file exceeds max input bytes".to_owned(),
+        ));
+    }
+
+    let slice = macho::extract_object_slice(bytes)?;
+    let file = object::File::parse(slice).map_err(|e| SymbolError::NotElf(e.to_string()))?;
+    if !macho::is_supported_object(&file) {
+        return Err(SymbolError::NotElf(
+            "expected ELF32, ELF64, Mach-O32, or Mach-O64".to_owned(),
+        ));
+    }
+    parse_parsed_object(&file, budget)
+}
+
+fn parse_parsed_object(
+    file: &object::File<'_>,
+    budget: &ParseBudget,
+) -> Result<(SymbolIndex, SymbolMetadata), SymbolError> {
+    let build_id = macho::extract_build_id_from_file(file)?;
     let arch = arch_name(file.architecture()).to_owned();
 
     let started = Instant::now();
@@ -112,12 +136,12 @@ pub fn parse_elf(
     let mut decompressed_used = 0_u64;
 
     let mut raw_symtab: Vec<(u64, u64, u32)> = Vec::new();
-    let has_symtab = collect_elf_symbols(&file, &mut builder, &mut raw_symtab, budget)?;
+    let has_symtab = collect_object_symbols(file, &mut builder, &mut raw_symtab, budget)?;
 
     let mut line_spans = Vec::new();
     let mut dwarf_ranges = DwarfRanges::default();
     let has_dwarf = collect_dwarf(
-        &file,
+        file,
         &mut builder,
         &mut dwarf_ranges,
         &mut line_spans,
@@ -127,7 +151,7 @@ pub fn parse_elf(
     )?;
 
     let has_gopclntab = collect_gopclntab(
-        &file,
+        file,
         &mut builder,
         &mut raw_symtab,
         &mut decompressed_used,
@@ -190,15 +214,16 @@ fn is_executable_section(section: &object::Section<'_, '_>) -> bool {
     matches!(
         section.flags(),
         SectionFlags::Elf { sh_flags } if sh_flags & u64::from(elf::SHF_EXECINSTR) != 0
-    )
+    ) || macho::is_macho_executable_section(section.flags())
 }
 
-fn collect_elf_symbols(
+fn collect_object_symbols(
     file: &object::File<'_>,
     builder: &mut IndexBuilder,
     out: &mut Vec<(u64, u64, u32)>,
     budget: &ParseBudget,
 ) -> Result<bool, SymbolError> {
+    let is_macho = macho::is_macho(file);
     let mut section_bounds: BTreeMap<usize, (u64, u64)> = BTreeMap::new();
     for section in file.sections() {
         if is_executable_section(&section) {
@@ -211,7 +236,7 @@ fn collect_elf_symbols(
     }
 
     let mut had_static = false;
-    let mut raw_entries: Vec<(u64, u64, u8, String)> = Vec::new();
+    let mut raw_entries: Vec<(u64, u64, u64, u8, String)> = Vec::new();
     let mut raw_name_bytes = 0_usize;
     for (priority, sym) in file
         .symbols()
@@ -241,7 +266,12 @@ fn collect_elf_symbols(
             had_static = true;
         }
         let size = sym.size();
-        let demangled = demangle_symbol_cow(name);
+        let clean = if is_macho {
+            macho::strip_macho_leading_underscore(name)
+        } else {
+            name
+        };
+        let demangled = demangle_symbol_cow(clean);
         let name_str: &str = if demangled.len() > 65_536 {
             let mut end = 65_536;
             while !demangled.is_char_boundary(end) {
@@ -257,24 +287,26 @@ fn collect_elf_symbols(
         if raw_name_bytes > budget.max_string_bytes.saturating_mul(2) {
             break;
         }
-        raw_entries.push((addr, size, priority, name_str.to_owned()));
+        raw_entries.push((addr, size, sec_end, priority, name_str.to_owned()));
         if raw_entries.len() >= budget.max_spans {
             break;
         }
     }
 
-    raw_entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)).then(b.1.cmp(&a.1)));
+    raw_entries.sort_by(|a, b| a.0.cmp(&b.0).then(a.3.cmp(&b.3)).then(b.1.cmp(&a.1)));
 
     for i in 0..raw_entries.len() {
-        let (addr, size, _, ref name) = raw_entries[i];
+        let (addr, size, sec_end, _, ref name) = raw_entries[i];
         let next_addr = raw_entries
             .get(i + 1)
             .map(|e| e.0)
-            .filter(|&next| next > addr);
+            .filter(|&next| next > addr && next <= sec_end);
         let end = if size > 0 {
             addr.saturating_add(size)
         } else if let Some(next) = next_addr {
             next
+        } else if is_macho {
+            sec_end
         } else {
             addr.saturating_add(1)
         };
@@ -294,11 +326,7 @@ fn read_section_budgeted<'data>(
     used: &mut u64,
     budget: &ParseBudget,
 ) -> Result<Cow<'data, [u8]>, SymbolError> {
-    let section = file.section_by_name(name).or_else(|| {
-        name.strip_prefix(".debug_")
-            .and_then(|rest| file.section_by_name(&format!(".zdebug_{rest}")))
-    });
-    let Some(section) = section else {
+    let Some(section) = macho::find_section(file, name) else {
         return Ok(Cow::Borrowed(&[]));
     };
     let data = section
@@ -905,7 +933,7 @@ fn find_go_moduledata_text(
             matches!(
                 sec.flags(),
                 SectionFlags::Elf { sh_flags } if sh_flags & writable == writable
-            )
+            ) || macho::is_macho_writable_section(sec)
         })
         .filter_map(|sec| Some((sec.address(), sec.data().ok()?)))
         .collect();
@@ -971,6 +999,8 @@ pub fn resolve_gopclntab_text_start(file: &object::File<'_>) -> Option<u64> {
         ".gopclntab"
     } else if file.section_by_name(".data.rel.ro.gopclntab").is_some() {
         ".data.rel.ro.gopclntab"
+    } else if file.section_by_name("__gopclntab").is_some() {
+        "__gopclntab"
     } else {
         return None;
     };
@@ -1057,6 +1087,7 @@ pub fn resolve_gopclntab_text_start(file: &object::File<'_>) -> Option<u64> {
         })
         .or_else(|| {
             file.section_by_name(".text")
+                .or_else(|| file.section_by_name("__text"))
                 .filter(is_executable_section)
                 .map(|s| s.address())
                 .filter(|&b| fits_exec(b))
@@ -1078,6 +1109,8 @@ fn collect_gopclntab(
         ".gopclntab"
     } else if file.section_by_name(".data.rel.ro.gopclntab").is_some() {
         ".data.rel.ro.gopclntab"
+    } else if file.section_by_name("__gopclntab").is_some() {
+        "__gopclntab"
     } else {
         return Ok(false);
     };
@@ -1167,7 +1200,12 @@ fn collect_gopclntab(
         })
         .or_else(|| {
             file.symbols()
-                .find(|sym| sym.name_bytes().ok() == Some(b"runtime.text"))
+                .find(|sym| {
+                    matches!(
+                        sym.name_bytes().ok(),
+                        Some(b"runtime.text" | b"_runtime.text")
+                    )
+                })
                 .map(|sym| sym.address())
                 .filter(|&b| fits_exec(b))
         })
@@ -1176,6 +1214,7 @@ fn collect_gopclntab(
         })
         .or_else(|| {
             file.section_by_name(".text")
+                .or_else(|| file.section_by_name("__text"))
                 .filter(is_executable_section)
                 .map(|sec| sec.address())
                 .filter(|&b| fits_exec(b))

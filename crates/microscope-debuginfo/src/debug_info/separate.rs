@@ -139,7 +139,8 @@ impl DebugFileSearch {
             return Search::default();
         }
 
-        let build_id = object.build_id().ok().flatten().filter(|id| id.len() > 1);
+        let build_id_owned = super::macho::object_build_id(object).filter(|id| id.len() > 1);
+        let build_id = build_id_owned.as_deref();
         let describes = |data: &[u8]| mismatch(object, data, build_id, None).is_none();
         let rejected = std::cell::RefCell::new(None);
 
@@ -175,9 +176,9 @@ impl DebugFileSearch {
         }
 
         let describes = |data: &[u8]| {
-            object::File::parse(data)
+            parse_debug_object(data)
                 .ok()
-                .and_then(|file| file.build_id().ok().flatten().map(<[u8]>::to_vec))
+                .and_then(|file| super::macho::object_build_id(&file))
                 .as_deref()
                 == Some(build_id)
         };
@@ -193,6 +194,12 @@ impl DebugFileSearch {
         build_id: Option<&[u8]>,
         consider: impl Fn(&Path, Option<u32>) -> Option<DebugFile>,
     ) -> Option<DebugFile> {
+        if object.format() == object::BinaryFormat::MachO
+            && let Some(found) = self.find_dsym(path, build_id, &consider)
+        {
+            return Some(found);
+        }
+
         if let Some(id) = build_id {
             let hex = hex(id);
             let found = self.directories.iter().find_map(|directory| {
@@ -233,6 +240,75 @@ impl DebugFileSearch {
                         return Some(file);
                     }
                 }
+            }
+        }
+
+        None
+    }
+
+    fn find_dsym(
+        &self,
+        path: &Path,
+        build_id: Option<&[u8]>,
+        consider: &impl Fn(&Path, Option<u32>) -> Option<DebugFile>,
+    ) -> Option<DebugFile> {
+        let file_name = path.file_name()?;
+        let mut dsym_bundle = file_name.to_os_string();
+        dsym_bundle.push(".dSYM");
+
+        let mut candidates = Vec::new();
+        if let Some(parent) = path.parent() {
+            candidates.push(
+                parent
+                    .join(&dsym_bundle)
+                    .join("Contents/Resources/DWARF")
+                    .join(file_name),
+            );
+        }
+
+        // Check beside enclosing `.app` or `.framework` bundles.
+        for ancestor in path.ancestors().skip(1) {
+            let Some(ext) = ancestor.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if matches!(ext, "app" | "framework")
+                && let (Some(bundle_name), Some(bundle_parent)) =
+                    (ancestor.file_name(), ancestor.parent())
+            {
+                let mut bundle_dsym = bundle_name.to_os_string();
+                bundle_dsym.push(".dSYM");
+                candidates.push(
+                    bundle_parent
+                        .join(bundle_dsym)
+                        .join("Contents/Resources/DWARF")
+                        .join(file_name),
+                );
+            }
+        }
+
+        for directory in &self.directories {
+            candidates.push(
+                directory
+                    .join(&dsym_bundle)
+                    .join("Contents/Resources/DWARF")
+                    .join(file_name),
+            );
+            if let Some(id) = build_id {
+                candidates.push(
+                    directory
+                        .join(format!("{}.dSYM", hex(id)))
+                        .join("Contents/Resources/DWARF")
+                        .join(file_name),
+                );
+            }
+        }
+
+        for candidate in candidates {
+            if candidate == path {
+                continue;
+            }
+            if let Some(file) = consider(&candidate, None) {
+                return Some(file);
             }
         }
 
@@ -530,6 +606,15 @@ fn read_if(path: &Path, describes: impl Fn(&[u8]) -> bool) -> Option<DebugFile> 
     })
 }
 
+fn parse_debug_object(data: &[u8]) -> Result<object::File<'_>, String> {
+    let slice = if super::macho::is_macho_magic(data) {
+        super::macho::extract_macho_slice(data).map_err(|error| error.to_string())?
+    } else {
+        data
+    };
+    object::File::parse(slice).map_err(|_| "it is not an ELF or Mach-O file".to_owned())
+}
+
 fn mismatch<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
     data: &[u8],
@@ -546,20 +631,21 @@ fn mismatch<'data, R: object::ReadRef<'data>>(
         }
     }
 
-    let Ok(debug) = object::File::parse(data) else {
-        return Some("it is not an ELF file".to_owned());
+    let debug = match parse_debug_object(data) {
+        Ok(debug) => debug,
+        Err(reason) => return Some(reason),
     };
 
     if debug.architecture() != object.architecture() {
         return Some("it describes another architecture's code".to_owned());
     }
 
-    let actual = debug.build_id().ok().flatten();
+    let actual = super::macho::object_build_id(&debug);
 
     match build_id {
-        Some(id) if checksum.is_none() && actual != Some(id) => Some(format!(
+        Some(id) if checksum.is_none() && actual.as_deref() != Some(id) => Some(format!(
             "its build-id is {}, not the module's {}, so it is from another build",
-            actual.map_or_else(|| "missing".to_owned(), hex),
+            actual.as_deref().map_or_else(|| "missing".to_owned(), hex),
             hex(id)
         )),
         _ => None,
@@ -661,7 +747,7 @@ fn supplementary_file_of<'data, R: object::ReadRef<'data>>(
     data: &[u8],
     link: &SupplementaryLink,
 ) -> bool {
-    let Ok(candidate) = object::File::parse(data) else {
+    let Ok(candidate) = parse_debug_object(data) else {
         return false;
     };
 
@@ -669,12 +755,12 @@ fn supplementary_file_of<'data, R: object::ReadRef<'data>>(
         return false;
     }
 
-    let build_id = candidate.build_id().ok().flatten();
+    let build_id = super::macho::object_build_id(&candidate);
     if !link.standard {
-        return build_id == Some(link.id.as_slice());
+        return build_id.as_deref() == Some(link.id.as_slice());
     }
 
-    build_id == Some(link.id.as_slice())
+    build_id.as_deref() == Some(link.id.as_slice())
         || debug_sup(&candidate)
             .ok()
             .flatten()
@@ -682,11 +768,18 @@ fn supplementary_file_of<'data, R: object::ReadRef<'data>>(
 }
 
 pub fn has_dwarf<'data, R: object::ReadRef<'data>>(object: &object::File<'data, R>) -> bool {
-    object
-        .section_by_name(".debug_info")
-        .is_some_and(|section| {
+    [
+        ".debug_info",
+        "__debug_info",
+        ".zdebug_info",
+        "__zdebug_info",
+    ]
+    .into_iter()
+    .any(|name| {
+        object.section_by_name(name).is_some_and(|section| {
             section.kind() != object::SectionKind::UninitializedData && section.size() > 0
         })
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {

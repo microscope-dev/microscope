@@ -3,11 +3,11 @@ use super::{
     DwarfSet, Files, Function, HashMap, HashMapExt, ImageAddress, IntoParallelRefMutIterator,
     Locals, Metadata, MetadataAbsence, Names, Paged, ParallelIterator, PoisonError, Reader,
     RustScope, Scope, SourceLanguage, SourceLocation, TypeArenaBuilder, TypeId, TypeResolution,
-    Units, VariableKind, WalkContext, Walked, copy_data_object_value, copy_name,
+    Units, VariableKind, WalkContext, Walked, abi_returns, copy_data_object_value, copy_name,
     copy_optional_location, data_object_scope_ranges, debug_info_offset, declaration_with_origins,
     declared_file, dedup, die, die_code_ranges, die_reference, fused_block_ranges, identity,
     is_type_scope, origin_chain, returns, row, source_language, strict_flag, string_with_origins,
-    system_v_returns, type_with_origins, types, unit_at, unit_dwarf, unit_producer, visibility,
+    type_with_origins, types, unit_at, unit_dwarf, unit_producer, visibility,
 };
 
 #[expect(
@@ -60,28 +60,32 @@ pub(super) fn walk_unit<'data>(
     let ada = source_language(unit_language, None) == SourceLanguage::Ada;
     let rust = unit_language == Some(gimli::DW_LANG_Rust);
 
-    let go_registers = go
-        && target.architecture == microscope_core::Architecture::X86_64
-        && unit_producer(dwarf, unit)?.is_some_and(|producer| {
+    let go_registers =
+        go && matches!(
+            target.architecture,
+            microscope_core::Architecture::X86_64 | microscope_core::Architecture::Aarch64
+        ) && unit_producer(dwarf, unit)?.is_some_and(|producer| {
             producer
                 .split_once(';')
                 .is_some_and(|(_, flags)| flags.split_whitespace().any(|flag| flag == "regabi"))
         });
 
     let language = source_language(unit_language, types.produced_language(unit_index));
-    let system_v = target.architecture == microscope_core::Architecture::X86_64
-        && matches!(
-            language,
-            SourceLanguage::C
-                | SourceLanguage::Cpp
-                | SourceLanguage::Rust
-                | SourceLanguage::Zig
-                | SourceLanguage::Nim
-                | SourceLanguage::Odin
-                | SourceLanguage::Fortran
-                | SourceLanguage::D
-                | SourceLanguage::Ada
-        );
+    let native_abi = matches!(
+        target.architecture,
+        microscope_core::Architecture::X86_64 | microscope_core::Architecture::Aarch64
+    ) && matches!(
+        language,
+        SourceLanguage::C
+            | SourceLanguage::Cpp
+            | SourceLanguage::Rust
+            | SourceLanguage::Zig
+            | SourceLanguage::Nim
+            | SourceLanguage::Odin
+            | SourceLanguage::Fortran
+            | SourceLanguage::D
+            | SourceLanguage::Ada
+    );
     let fused_blocks = if go {
         fused_block_ranges(dwarf, unit, &catalog.code)?
     } else {
@@ -207,8 +211,17 @@ pub(super) fn walk_unit<'data>(
                     captures: Ok(Vec::new()),
                     returns: if go_registers && defined {
                         Some(returns::ReturnConvention::GoRegisters)
-                    } else if system_v && defined {
-                        system_v_returns(dwarf, units, unit_index, unit, entry, language, types)
+                    } else if native_abi && defined {
+                        abi_returns(
+                            dwarf,
+                            units,
+                            unit_index,
+                            unit,
+                            entry,
+                            language,
+                            target.architecture,
+                            types,
+                        )
                     } else {
                         None
                     },
@@ -732,7 +745,11 @@ pub(super) fn remap_catalog(
             }
         }
 
-        if let Some(returns::ReturnConvention::SystemV(convention)) = &mut function.returns {
+        if let Some(
+            returns::ReturnConvention::SystemV(convention)
+            | returns::ReturnConvention::Aapcs64(convention),
+        ) = &mut function.returns
+        {
             remap.resolution(&mut convention.ty);
         }
     }

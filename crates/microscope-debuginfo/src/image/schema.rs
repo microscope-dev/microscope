@@ -183,6 +183,7 @@ pub(super) const SCHEMA: &[TableSchema] = &[
     intervals(TableKind::ProvedFunctions),
     record_schema!(TableKind::ExtensionEntries, ExtensionEntryRecord => [tag, offset, length]),
     bytes(TableKind::ExtensionBytes),
+    bytes(TableKind::CompactUnwind),
 ];
 
 const fn keyed(kind: TableKind) -> TableSchema {

@@ -1408,7 +1408,7 @@ fn indexed_fde_lookups_match_a_walk_of_real_sections() {
             &[],
         )
         .expect("CFI");
-        let sections = UnwindSections::of(&unwind);
+        let sections = UnwindSections::of(&unwind, target.architecture);
         check_fde_index(
             &sections.eh_frame(),
             &sections.bases,
@@ -1431,7 +1431,7 @@ fn indexed_fde_lookups_match_a_walk_of_real_sections() {
         )
         .expect("load the fixture");
         let view = crate::image::unwind::UnwindView::new(info.image.tables());
-        let kept = UnwindSections::in_image(view);
+        let kept = UnwindSections::in_image(view, info.image.target().architecture);
         check_fde_index(&kept.eh_frame(), &kept.bases, view.eh_frame_index(), &[]);
         check_fde_index(
             &kept.debug_frame(),

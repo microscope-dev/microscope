@@ -6,9 +6,11 @@ use super::{
     TargetDescription, UnwindContext, UnwindExpression, UnwindInfo, UnwindSection, UnwindStep,
     UnwindTermination, Value, VirtualAddress, code_bytes, lazy_unwind,
 };
+use microscope_core::TargetOs;
+use object::ObjectSegment as _;
 
 #[expect(clippy::too_many_arguments)]
-pub(super) fn load_unwind_info(
+pub(in crate::debug_info) fn load_unwind_info(
     object: &object::File<'_>,
     debug_object: Option<&object::File<'_>>,
     target: TargetDescription,
@@ -18,32 +20,59 @@ pub(super) fn load_unwind_info(
     defer_large_undescribed: bool,
     extensions: &[Arc<dyn crate::extension::ImageExtension>],
 ) -> std::result::Result<crate::image::unwind::Unwind, DwarfError> {
-    let data_in = |object: &object::File<'_>, name| -> std::result::Result<Arc<[u8]>, DwarfError> {
-        Ok(crate::debug_info::compressed::read_one(object.section_by_name(name), most)?.into())
-    };
+    let data_in =
+        |object: &object::File<'_>, name: &str| -> std::result::Result<Arc<[u8]>, DwarfError> {
+            Ok(crate::debug_info::compressed::read_one(object.section_by_name(name), most)?.into())
+        };
 
     let section_data = |name| data_in(object, name);
+    let any_section_data =
+        |obj: &object::File<'_>, names: &[&str]| -> std::result::Result<Arc<[u8]>, DwarfError> {
+            for &name in names {
+                let bytes = data_in(obj, name)?;
+                if !bytes.is_empty() {
+                    return Ok(bytes);
+                }
+            }
+            Ok(Arc::from([]))
+        };
 
-    let debug_frame = match section_data(".debug_frame")? {
+    let debug_frame = match any_section_data(object, &[".debug_frame", "__debug_frame"])? {
         frame if frame.is_empty() => match debug_object {
-            Some(debug_object) => data_in(debug_object, ".debug_frame")?,
+            Some(debug_object) => {
+                any_section_data(debug_object, &[".debug_frame", "__debug_frame"])?
+            }
             None => frame,
         },
         frame => frame,
     };
+
+    let eh_frame = any_section_data(object, &[".eh_frame", "__eh_frame"])?;
+    let compact_unwind = section_data("__unwind_info")?;
 
     let address = |name| {
         object
             .section_by_name(name)
             .map(|section| section.address())
     };
+    let text_base = if object.format() == object::BinaryFormat::MachO {
+        object
+            .segments()
+            .find(|segment| segment.name() == Ok(Some("__TEXT")))
+            .map(|segment| segment.address())
+            .or_else(|| address("__text"))
+            .or_else(|| address(".text"))
+    } else {
+        address(".text")
+    };
 
     let mut unwind = crate::image::unwind::Unwind {
-        eh_frame: section_data(".eh_frame")?,
+        eh_frame,
         debug_frame,
+        compact_unwind,
         bases: crate::image::unwind::Bases {
-            eh_frame: address(".eh_frame"),
-            text: address(".text"),
+            eh_frame: address(".eh_frame").or_else(|| address("__eh_frame")),
+            text: text_base,
             got: address(".got"),
         },
         big_endian: target.byte_order == ByteOrder::Big,
@@ -53,7 +82,7 @@ pub(super) fn load_unwind_info(
         ..Default::default()
     };
 
-    let sections = UnwindSections::of(&unwind);
+    let sections = UnwindSections::of(&unwind, target.architecture);
     let indexes = (
         fde_index(&sections.eh_frame(), &sections.bases),
         fde_index(&sections.debug_frame(), &sections.bases),
@@ -75,7 +104,7 @@ pub(super) fn load_unwind_info(
             .filter(|section| section.kind() == object::SectionKind::Text)
             .filter_map(|section| Some((section.address(), section.data().ok()?)))
             .collect();
-        let sections = UnwindSections::of(&unwind);
+        let sections = UnwindSections::of(&unwind, target.architecture);
         let mut restored = restored_returns(&sections.eh_frame(), &sections.bases, &code);
         restored.extend(restored_returns(
             &sections.debug_frame(),
@@ -496,26 +525,35 @@ pub(super) struct UnwindSections<'data> {
     pub(super) debug_frame: &'data [u8],
     pub(super) endian: RunTimeEndian,
     pub(super) address_size: u8,
+    pub(super) architecture: Architecture,
     pub(super) bases: BaseAddresses,
 }
 
 impl<'data> UnwindSections<'data> {
-    pub(super) fn of(unwind: &'data crate::image::unwind::Unwind) -> Self {
+    pub(super) fn of(
+        unwind: &'data crate::image::unwind::Unwind,
+        architecture: Architecture,
+    ) -> Self {
         Self::new(
             &unwind.eh_frame,
             &unwind.debug_frame,
             unwind.big_endian,
             unwind.address_size,
+            architecture,
             unwind.bases,
         )
     }
 
-    pub(super) fn in_image(view: crate::image::unwind::UnwindView<'data>) -> Self {
+    pub(super) fn in_image(
+        view: crate::image::unwind::UnwindView<'data>,
+        architecture: Architecture,
+    ) -> Self {
         Self::new(
             view.eh_frame(),
             view.debug_frame(),
             view.big_endian(),
             view.address_size(),
+            architecture,
             crate::image::unwind::Bases {
                 eh_frame: view.eh_frame_base(),
                 text: view.text_base(),
@@ -529,6 +567,7 @@ impl<'data> UnwindSections<'data> {
         debug_frame: &'data [u8],
         big_endian: bool,
         address_size: u8,
+        architecture: Architecture,
         bases: crate::image::unwind::Bases,
     ) -> Self {
         let mut gimli_bases = BaseAddresses::default();
@@ -553,6 +592,7 @@ impl<'data> UnwindSections<'data> {
                 RunTimeEndian::Little
             },
             address_size,
+            architecture,
             bases: gimli_bases,
         }
     }
@@ -560,12 +600,18 @@ impl<'data> UnwindSections<'data> {
     pub(super) fn eh_frame(&self) -> EhFrame<Reader<'data>> {
         let mut section = EhFrame::new(self.eh_frame, self.endian);
         section.set_address_size(self.address_size);
+        if self.architecture == Architecture::Aarch64 {
+            section.set_vendor(gimli::Vendor::AArch64);
+        }
         section
     }
 
     pub(super) fn debug_frame(&self) -> DebugFrame<Reader<'data>> {
         let mut section = DebugFrame::new(self.debug_frame, self.endian);
         section.set_address_size(self.address_size);
+        if self.architecture == Architecture::Aarch64 {
+            section.set_vendor(gimli::Vendor::AArch64);
+        }
         section
     }
 }
@@ -613,8 +659,9 @@ where
 }
 
 impl crate::image::unwind::Unwind {
-    pub(super) fn function_ranges(&self) -> Vec<AddressRange<ImageAddress>> {
-        self.eh_frame_index
+    pub(in crate::debug_info) fn function_ranges(&self) -> Vec<AddressRange<ImageAddress>> {
+        let mut ranges: Vec<AddressRange<ImageAddress>> = self
+            .eh_frame_index
             .entries
             .iter()
             .chain(&self.debug_frame_index.entries)
@@ -622,7 +669,14 @@ impl crate::image::unwind::Unwind {
                 start: ImageAddress::new(fde.start.get()),
                 end: ImageAddress::new(fde.end.get()),
             })
-            .collect()
+            .collect();
+        if !self.compact_unwind.is_empty() {
+            ranges.extend(crate::unwind::compact::function_ranges(
+                &self.compact_unwind,
+                self.bases.text.unwrap_or(0),
+            ));
+        }
+        ranges
     }
 }
 
@@ -642,6 +696,7 @@ impl DwarfUnwindInfo {
                 Some(crate::debug_info::gopclntab::GoUnwind::new(
                     Arc::new(table),
                     view.frame_saves().collect(),
+                    self.tables.target().architecture,
                 ))
             })
             .as_ref()
@@ -688,10 +743,11 @@ impl DwarfUnwindInfo {
         &self,
         address: ImageAddress,
     ) -> &'static [DwarfRegister] {
+        let arch = self.tables.target().architecture;
         if self.view().is_go_code(address) || self.go().is_some_and(|go| go.is_go(address)) {
-            &crate::unwind::GO_CALL_CLOBBERED_REGISTERS
+            crate::unwind::go_call_clobbered_registers(arch)
         } else {
-            &crate::unwind::CALL_CLOBBERED_REGISTERS
+            crate::unwind::call_clobbered_registers(arch)
         }
     }
 }
@@ -703,8 +759,29 @@ impl UnwindInfo for DwarfUnwindInfo {
         registers: &RegisterFile,
         memory: &mut dyn MemoryReader,
     ) -> std::result::Result<VirtualAddress, UnwindTermination> {
+        let target = self.tables.target();
         let view = self.view();
-        let sections = UnwindSections::in_image(view);
+        if target.architecture == Architecture::Aarch64
+            && target.os == TargetOs::Macos
+            && !view.compact_unwind().is_empty()
+        {
+            match crate::unwind::compact::unwind_arm64(
+                view.compact_unwind(),
+                view.text_base().unwrap_or(0),
+                address,
+                target,
+                registers,
+                self.call_clobbered_registers(address),
+                memory,
+                |_| None,
+            ) {
+                crate::unwind::compact::CompactUnwindResult::Unwound(step) => return Ok(step.cfa),
+                crate::unwind::compact::CompactUnwindResult::Error(err) => return Err(err),
+                crate::unwind::compact::CompactUnwindResult::UseDwarf { .. }
+                | crate::unwind::compact::CompactUnwindResult::NoEntry => {}
+            }
+        }
+        let sections = UnwindSections::in_image(view, target.architecture);
         let result = cfa_from_section(
             &sections.eh_frame(),
             view.eh_frame_index(),
@@ -729,14 +806,16 @@ impl UnwindInfo for DwarfUnwindInfo {
             return result;
         }
 
-        if let Some(pushed) = view.stub_pushes(address) {
-            return stub_cfa(pushed, registers);
-        }
+        if target.architecture == Architecture::X86_64 {
+            if let Some(pushed) = view.stub_pushes(address) {
+                return stub_cfa(pushed, registers);
+            }
 
-        if let Some(frame) =
-            proved_frame(view, address).or_else(|| self.lazy_proved_frame(view, address))
-        {
-            return crate::debug_info::x86_64::frames::frame_cfa(frame, registers);
+            if let Some(frame) =
+                proved_frame(view, address).or_else(|| self.lazy_proved_frame(view, address))
+            {
+                return crate::debug_info::x86_64::frames::frame_cfa(frame, registers);
+            }
         }
 
         self.go()
@@ -744,17 +823,39 @@ impl UnwindInfo for DwarfUnwindInfo {
             .unwrap_or(result)
     }
 
-    /// Unwinds one frame using a five-tier fallback: `.eh_frame`, `.debug_frame`,
-    /// stub push rules, statically proved `x86_64` frames, and Go `.gopclntab`.
+    /// Unwinds one frame using Mach-O `__unwind_info` (on `AArch64` macOS),
+    /// `.eh_frame`, `.debug_frame`, stub push rules, statically proved `x86_64`
+    /// frames, and Go `.gopclntab`.
     fn unwind(
         &self,
         address: ImageAddress,
         registers: &RegisterFile,
         memory: &mut dyn MemoryReader,
     ) -> std::result::Result<UnwindStep, UnwindTermination> {
+        let target = self.tables.target();
         let view = self.view();
-        let sections = UnwindSections::in_image(view);
         let clobbered = self.call_clobbered_registers(address);
+        if target.architecture == Architecture::Aarch64
+            && target.os == TargetOs::Macos
+            && !view.compact_unwind().is_empty()
+        {
+            match crate::unwind::compact::unwind_arm64(
+                view.compact_unwind(),
+                view.text_base().unwrap_or(0),
+                address,
+                target,
+                registers,
+                clobbered,
+                memory,
+                |_| None,
+            ) {
+                crate::unwind::compact::CompactUnwindResult::Unwound(step) => return Ok(*step),
+                crate::unwind::compact::CompactUnwindResult::Error(err) => return Err(err),
+                crate::unwind::compact::CompactUnwindResult::UseDwarf { .. }
+                | crate::unwind::compact::CompactUnwindResult::NoEntry => {}
+            }
+        }
+        let sections = UnwindSections::in_image(view, target.architecture);
         let restored = || view.restored(address);
         let eh_frame = sections.eh_frame();
         let result = self
@@ -762,7 +863,14 @@ impl UnwindInfo for DwarfUnwindInfo {
                 frame_row(&eh_frame, view.eh_frame_index(), &sections.bases, address)
             })
             .and_then(|row| {
-                unwind_by_row(&eh_frame, &row, registers, (clobbered, &restored), memory)
+                unwind_by_row(
+                    &eh_frame,
+                    &row,
+                    target,
+                    registers,
+                    (clobbered, &restored),
+                    memory,
+                )
             });
         let result = if matches!(result, Err(UnwindTermination::NoUnwindInfo { .. })) {
             let debug_frame = sections.debug_frame();
@@ -778,6 +886,7 @@ impl UnwindInfo for DwarfUnwindInfo {
                 unwind_by_row(
                     &debug_frame,
                     &row,
+                    target,
                     registers,
                     (clobbered, &restored),
                     memory,
@@ -788,7 +897,9 @@ impl UnwindInfo for DwarfUnwindInfo {
         };
 
         let result = match result {
-            Err(UnwindTermination::NoUnwindInfo { .. }) => {
+            Err(UnwindTermination::NoUnwindInfo { .. })
+                if target.architecture == Architecture::X86_64 =>
+            {
                 view.stub_pushes(address).map_or(result, |pushed| {
                     unwind_stub(pushed, registers, clobbered, memory)
                 })
@@ -797,11 +908,15 @@ impl UnwindInfo for DwarfUnwindInfo {
         };
 
         let result = match result {
-            Err(UnwindTermination::NoUnwindInfo { .. }) => proved_frame(view, address)
-                .or_else(|| self.lazy_proved_frame(view, address))
-                .map_or(result, |frame| {
-                    crate::debug_info::x86_64::frames::frame_caller(frame, registers, memory)
-                }),
+            Err(UnwindTermination::NoUnwindInfo { .. })
+                if target.architecture == Architecture::X86_64 =>
+            {
+                proved_frame(view, address)
+                    .or_else(|| self.lazy_proved_frame(view, address))
+                    .map_or(result, |frame| {
+                        crate::debug_info::x86_64::frames::frame_caller(frame, registers, memory)
+                    })
+            }
             result => result,
         };
 
@@ -825,36 +940,45 @@ impl UnwindInfo for DwarfUnwindInfo {
     fn frame_pointer_rule(&self, address: ImageAddress) -> FramePointerRule {
         self.go()
             .and_then(|go| go.frame_pointer_rule(address))
-            .unwrap_or_else(|| crate::unwind::frame_pointer_rule(self, address))
+            .unwrap_or_else(|| {
+                crate::unwind::frame_pointer_rule_for(self.tables.target(), self, address)
+            })
     }
 
     fn task_register(&self, address: ImageAddress) -> Option<DwarfRegister> {
-        const R14: DwarfRegister = DwarfRegister::new(14);
+        let reg = match self.tables.target().architecture {
+            Architecture::X86_64 => DwarfRegister::new(14),
+            Architecture::Aarch64 => crate::unwind::aarch64::GO_TASK_REGISTER,
+        };
         self.go()
             .is_some_and(|go| go.compiled(address))
-            .then_some(R14)
+            .then_some(reg)
     }
 
     fn lsda(&self, address: ImageAddress) -> Option<crate::debug_info::lsda::Lsda> {
         let view = self.view();
-        let sections = UnwindSections::in_image(view);
-        let offset = view.eh_frame_index().lookup(address.get()).ok()?;
-        let fde = sections
-            .eh_frame()
-            .fde_from_offset(
+        let sections = UnwindSections::in_image(view, self.tables.target().architecture);
+        if let Ok(offset) = view.eh_frame_index().lookup(address.get())
+            && let Ok(fde) = sections.eh_frame().fde_from_offset(
                 &sections.bases,
                 gimli::EhFrameOffset(offset),
                 EhFrame::cie_from_offset,
             )
-            .ok()?;
-
-        match fde.lsda()? {
-            gimli::Pointer::Direct(lsda) => Some(crate::debug_info::lsda::Lsda {
+            && let Some(gimli::Pointer::Direct(lsda)) = fde.lsda()
+        {
+            return Some(crate::debug_info::lsda::Lsda {
                 address: ImageAddress::new(lsda),
                 function_start: ImageAddress::new(fde.initial_address()),
-            }),
-            gimli::Pointer::Indirect(_) => None,
+            });
         }
+        if !view.compact_unwind().is_empty() {
+            return crate::unwind::compact::lookup_lsda(
+                view.compact_unwind(),
+                view.text_base().unwrap_or(0),
+                address,
+            );
+        }
+        None
     }
 }
 
@@ -962,12 +1086,20 @@ where
     S: UnwindSection<Reader<'data>>,
 {
     let row = frame_row(section, index, bases, address)?;
-    unwind_by_row(section, &row, registers, (clobbered, &|| restored), memory)
+    unwind_by_row(
+        section,
+        &row,
+        TargetDescription::X86_64,
+        registers,
+        (clobbered, &|| restored),
+        memory,
+    )
 }
 
 pub(super) fn unwind_by_row<'data, S>(
     section: &S,
     row: &FrameRow,
+    target: TargetDescription,
     registers: &RegisterFile,
     (clobbered, restored): (&[DwarfRegister], &dyn Fn() -> u32),
     memory: &mut dyn MemoryReader,
@@ -1005,11 +1137,12 @@ where
         encoding: row.encoding,
     };
 
+    let callee_saved = crate::unwind::callee_saved_registers(target.architecture);
     for &(register, ref rule) in &row.rules {
         let register = DwarfRegister::from(register);
         match rules.apply(&mut caller, memory, register, rule) {
             Err(UnwindTermination::MemoryReadFailed { .. }) if register != return_register => {
-                let proved = crate::unwind::CALLEE_SAVED_REGISTERS
+                let proved = callee_saved
                     .iter()
                     .position(|saved| *saved == register)
                     .is_some_and(|index| restored() & (1 << index) != 0);
@@ -1021,12 +1154,15 @@ where
         }
     }
 
-    caller.set(crate::unwind::STACK_POINTER, cfa.get());
+    caller.set(crate::unwind::stack_pointer(target.architecture), cfa.get());
 
     let Some(return_address) = caller.get(return_register) else {
         return Err(UnwindTermination::Complete);
     };
-    caller.set(crate::unwind::PROGRAM_COUNTER, return_address);
+    caller.set(
+        crate::unwind::program_counter(target.architecture),
+        crate::unwind::strip_code_address(target, return_address),
+    );
 
     Ok(UnwindStep {
         registers: caller,
@@ -1278,6 +1414,10 @@ impl<'data, S: UnwindSection<Reader<'data>>> RuleContext<'_, S> {
                 Evaluated::Address(value) | Evaluated::Value(value) => value,
             },
             RegisterRule::Architectural => {
+                if register == crate::unwind::aarch64::RA_SIGN_STATE {
+                    caller.set(register, 1);
+                    return Ok(());
+                }
                 return Err(UnwindTermination::UnsupportedUnwindInfo {
                     feature: "architectural register rule".into(),
                 });

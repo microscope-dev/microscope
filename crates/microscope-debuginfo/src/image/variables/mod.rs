@@ -92,6 +92,8 @@ pub enum ReturnConvention {
     GoRegisters,
 
     SystemV(Box<SystemV>),
+
+    Aapcs64(Box<SystemV>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,6 +336,8 @@ pub mod returns {
     pub const GO_REGISTERS: u8 = 1;
 
     pub const SYSTEM_V: u8 = 2;
+
+    pub const AAPCS64: u8 = 3;
 }
 
 #[repr(C)]
@@ -890,10 +894,14 @@ fn encode_function(
     match &function.returns {
         None => {}
         Some(ReturnConvention::GoRegisters) => record.returns = returns::GO_REGISTERS,
-        Some(ReturnConvention::SystemV(convention)) => {
+        Some(ReturnConvention::SystemV(convention) | ReturnConvention::Aapcs64(convention)) => {
             let (ty, malformed) = resolution(strings, &convention.ty)?;
             let (language, other) = language_code(convention.language).ok_or(TooMany)?;
-            record.returns = returns::SYSTEM_V;
+            record.returns = if matches!(function.returns, Some(ReturnConvention::Aapcs64(_))) {
+                returns::AAPCS64
+            } else {
+                returns::SYSTEM_V
+            };
             record.returned_name = text(strings, &convention.name)?;
             record.returned_type = ty;
             record.language = language;

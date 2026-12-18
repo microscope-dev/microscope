@@ -1416,7 +1416,7 @@ mod tests {
         );
         assert!(
             crate::debug_info::check_architecture_for(
-                crate::TargetDescription::AARCH64,
+                crate::TargetDescription::AARCH64_MACOS,
                 crate::Architecture::X86_64,
             )
             .is_err()

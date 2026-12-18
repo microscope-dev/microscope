@@ -9,6 +9,7 @@ use microscope_core::{
 
 pub mod aarch64;
 pub mod code_copies;
+pub mod compact;
 pub mod sample;
 pub mod x86_64;
 
@@ -62,6 +63,20 @@ pub const fn go_call_clobbered_registers(arch: Architecture) -> &'static [DwarfR
     match arch {
         Architecture::X86_64 => &x86_64::GO_CALL_CLOBBERED_REGISTERS,
         Architecture::Aarch64 => &aarch64::GO_CALL_CLOBBERED_REGISTERS,
+    }
+}
+
+/// Strips pointer-authentication (PAC) / top-byte-ignore (TBI) bits from a code
+/// address according to the target's virtual address width.
+///
+/// Apple Silicon user-space pointers have 47 addressable VA bits; Linux `AArch64`
+/// user-space pointers have 48 addressable VA bits.
+#[must_use]
+pub const fn strip_code_address(target: TargetDescription, address: u64) -> u64 {
+    match (target.architecture, target.os) {
+        (Architecture::Aarch64, TargetOs::Macos) => address & 0x0000_7fff_ffff_ffff,
+        (Architecture::Aarch64, TargetOs::Linux) => address & 0x0000_ffff_ffff_ffff,
+        _ => address,
     }
 }
 
@@ -165,8 +180,18 @@ pub fn frame_pointer_rule<U: UnwindInfo + ?Sized>(
     unwind: &U,
     address: ImageAddress,
 ) -> FramePointerRule {
-    const FRAME: u64 = 0x4000_0000_0000_0000;
-    const STACK: u64 = 0x2000_0000_0000_0000;
+    frame_pointer_rule_for(TargetDescription::X86_64, unwind, address)
+}
+
+/// Architecture-aware check of whether CFI/compact-unwind preserves the standard
+/// frame-pointer chain at `address`.
+pub fn frame_pointer_rule_for<U: UnwindInfo + ?Sized>(
+    target: TargetDescription,
+    unwind: &U,
+    address: ImageAddress,
+) -> FramePointerRule {
+    const FRAME: u64 = 0x0000_4000_0000_0000;
+    const STACK: u64 = 0x0000_2000_0000_0000;
 
     struct Named;
 
@@ -176,14 +201,19 @@ pub fn frame_pointer_rule<U: UnwindInfo + ?Sized>(
         }
     }
 
-    let registers = RegisterFile::new([(FRAME_POINTER, FRAME), (STACK_POINTER, STACK)]);
+    let arch = target.architecture;
+    let fp_reg = frame_pointer(arch);
+    let sp_reg = stack_pointer(arch);
+    let pc_reg = program_counter(arch);
+    let registers = RegisterFile::new([(fp_reg, FRAME), (sp_reg, STACK)]);
+    let expected_caller = strip_code_address(target, !(FRAME + 8));
     match unwind.unwind(address, &registers, &mut Named) {
-        Ok(step) => match step.registers.get(PROGRAM_COUNTER) {
+        Ok(step) => match step.registers.get(pc_reg) {
             None => FramePointerRule::Outermost,
             Some(caller)
                 if step.cfa.get() == FRAME + 16
-                    && caller == !(FRAME + 8)
-                    && step.registers.get(FRAME_POINTER) == Some(!FRAME) =>
+                    && caller == expected_caller
+                    && step.registers.get(fp_reg) == Some(!FRAME) =>
             {
                 FramePointerRule::Kept
             }

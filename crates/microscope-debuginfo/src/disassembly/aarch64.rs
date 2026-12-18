@@ -4,8 +4,10 @@ use std::sync::Arc;
 
 use super::{
     ControlFlow, InstructionReferenceKind, InstructionToken, InstructionTokenKind, RawDecode,
+    RawIndirect,
 };
-use crate::unwind::RegisterFile;
+use crate::aarch64::Insn;
+use crate::unwind::{DwarfRegister, RegisterFile};
 use microscope_core::ByteOrder;
 
 const A64_LEN: usize = 4;
@@ -38,7 +40,7 @@ impl super::InstructionDecoder for Decoder {
         &mut self,
         address: u64,
         bytes: &[u8],
-        _registers: Option<&RegisterFile>,
+        registers: Option<&RegisterFile>,
     ) -> RawDecode {
         let Some(word_bytes) = bytes
             .get(..A64_LEN)
@@ -47,7 +49,9 @@ impl super::InstructionDecoder for Decoder {
             return RawDecode::Incomplete;
         };
         let word = u32::from_le_bytes(word_bytes);
-        let (mnemonic, operands, flow, references) = decode_a64(address, word);
+        let insn = Insn::decode(word);
+        let (mnemonic, operands, flow, references) = decode_a64(address, word, insn);
+        let indirect = indirect_target(insn, registers);
         let mut tokens = Vec::with_capacity(4);
         tokens.push(tok(InstructionTokenKind::Mnemonic, mnemonic));
         if !operands.is_empty() {
@@ -59,9 +63,30 @@ impl super::InstructionDecoder for Decoder {
             tokens,
             flow,
             references,
-            indirect: None,
+            indirect,
         }
     }
+}
+
+fn indirect_target(insn: Insn, registers: Option<&RegisterFile>) -> Option<RawIndirect> {
+    let reg = insn.indirect_target_reg()?;
+    let Some(registers) = registers else {
+        return Some(RawIndirect::NeedsRegisters);
+    };
+    let value = if reg == 31 {
+        0
+    } else {
+        let Some(raw) = registers.get(DwarfRegister::new(u16::from(reg))) else {
+            return Some(RawIndirect::NeedsRegisters);
+        };
+        raw
+    };
+    let value = if insn.is_pac_branch() {
+        value & 0x0000_7fff_ffff_ffff
+    } else {
+        value
+    };
+    Some(RawIndirect::Value(value))
 }
 
 fn tok(kind: InstructionTokenKind, text: impl Into<Arc<str>>) -> InstructionToken {
@@ -191,7 +216,7 @@ fn sysreg_name(op0: u32, op1: u32, crn: u32, crm: u32, op2: u32) -> String {
     clippy::too_many_lines,
     reason = "decodes the main AArch64 fixed-width instruction groups in one flat dispatcher"
 )]
-fn decode_a64(address: u64, w: u32) -> Decoded {
+fn decode_a64(address: u64, w: u32, insn: Insn) -> Decoded {
     let rd = w & 0x1f;
     let rn = (w >> 5) & 0x1f;
     let rm = (w >> 16) & 0x1f;
@@ -204,6 +229,217 @@ fn decode_a64(address: u64, w: u32) -> Decoded {
             Vec::<(InstructionReferenceKind, u64)>::new(),
         )
     };
+
+    match insn {
+        Insn::Ret { rn } => {
+            let ops = if rn == 30 {
+                String::new()
+            } else {
+                reg_x(u32::from(rn), false).into()
+            };
+            return ("ret".into(), ops, ControlFlow::Return, Vec::new());
+        }
+        Insn::Retaa => {
+            return (
+                "retaa".into(),
+                String::new(),
+                ControlFlow::Return,
+                Vec::new(),
+            );
+        }
+        Insn::Retab => {
+            return (
+                "retab".into(),
+                String::new(),
+                ControlFlow::Return,
+                Vec::new(),
+            );
+        }
+        Insn::Br { rn } => {
+            return (
+                "br".into(),
+                reg_x(u32::from(rn), false).into(),
+                ControlFlow::IndirectJump,
+                Vec::new(),
+            );
+        }
+        Insn::Blr { rn } => {
+            return (
+                "blr".into(),
+                reg_x(u32::from(rn), false).into(),
+                ControlFlow::IndirectCall,
+                Vec::new(),
+            );
+        }
+        Insn::Braa { rn, rm } => {
+            let (mn, ops) = rm.map_or_else(
+                || ("braaz", reg_x(u32::from(rn), false).into()),
+                |m| {
+                    (
+                        "braa",
+                        format!(
+                            "{}, {}",
+                            reg_x(u32::from(rn), false),
+                            reg_x(u32::from(m), true)
+                        ),
+                    )
+                },
+            );
+            return (mn.into(), ops, ControlFlow::IndirectJump, Vec::new());
+        }
+        Insn::Brab { rn, rm } => {
+            let (mn, ops) = rm.map_or_else(
+                || ("brabz", reg_x(u32::from(rn), false).into()),
+                |m| {
+                    (
+                        "brab",
+                        format!(
+                            "{}, {}",
+                            reg_x(u32::from(rn), false),
+                            reg_x(u32::from(m), true)
+                        ),
+                    )
+                },
+            );
+            return (mn.into(), ops, ControlFlow::IndirectJump, Vec::new());
+        }
+        Insn::Blraa { rn, rm } => {
+            let (mn, ops) = rm.map_or_else(
+                || ("blraaz", reg_x(u32::from(rn), false).into()),
+                |m| {
+                    (
+                        "blraa",
+                        format!(
+                            "{}, {}",
+                            reg_x(u32::from(rn), false),
+                            reg_x(u32::from(m), true)
+                        ),
+                    )
+                },
+            );
+            return (mn.into(), ops, ControlFlow::IndirectCall, Vec::new());
+        }
+        Insn::Blrab { rn, rm } => {
+            let (mn, ops) = rm.map_or_else(
+                || ("blrabz", reg_x(u32::from(rn), false).into()),
+                |m| {
+                    (
+                        "blrab",
+                        format!(
+                            "{}, {}",
+                            reg_x(u32::from(rn), false),
+                            reg_x(u32::from(m), true)
+                        ),
+                    )
+                },
+            );
+            return (mn.into(), ops, ControlFlow::IndirectCall, Vec::new());
+        }
+        Insn::Brk { imm } => {
+            return (
+                "brk".into(),
+                format!("#{imm:#x}"),
+                ControlFlow::Interrupt,
+                Vec::new(),
+            );
+        }
+        Insn::Svc { imm } => {
+            return (
+                "svc".into(),
+                format!("#{imm:#x}"),
+                ControlFlow::Interrupt,
+                Vec::new(),
+            );
+        }
+        Insn::B { offset } => {
+            let target = branch_target(address, offset);
+            return (
+                "b".into(),
+                format!("{target:#x}"),
+                ControlFlow::Jump,
+                vec![(InstructionReferenceKind::BranchTarget, target)],
+            );
+        }
+        Insn::Bl { offset } => {
+            let target = branch_target(address, offset);
+            return (
+                "bl".into(),
+                format!("{target:#x}"),
+                ControlFlow::Call,
+                vec![(InstructionReferenceKind::BranchTarget, target)],
+            );
+        }
+        Insn::BCond { cond, offset } => {
+            let target = branch_target(address, offset);
+            return (
+                format!("b.{}", cond_name(u32::from(cond))),
+                format!("{target:#x}"),
+                ControlFlow::ConditionalJump,
+                vec![(InstructionReferenceKind::BranchTarget, target)],
+            );
+        }
+        Insn::Cbz { sf, rt, offset } => {
+            let target = branch_target(address, offset);
+            return (
+                "cbz".into(),
+                format!("{}, {target:#x}", reg(sf, u32::from(rt), false)),
+                ControlFlow::ConditionalJump,
+                vec![(InstructionReferenceKind::BranchTarget, target)],
+            );
+        }
+        Insn::Cbnz { sf, rt, offset } => {
+            let target = branch_target(address, offset);
+            return (
+                "cbnz".into(),
+                format!("{}, {target:#x}", reg(sf, u32::from(rt), false)),
+                ControlFlow::ConditionalJump,
+                vec![(InstructionReferenceKind::BranchTarget, target)],
+            );
+        }
+        Insn::Tbz { rt, bit, offset } => {
+            let target = branch_target(address, offset);
+            return (
+                "tbz".into(),
+                format!(
+                    "{}, #{bit}, {target:#x}",
+                    reg(bit >= 32, u32::from(rt), false)
+                ),
+                ControlFlow::ConditionalJump,
+                vec![(InstructionReferenceKind::BranchTarget, target)],
+            );
+        }
+        Insn::Tbnz { rt, bit, offset } => {
+            let target = branch_target(address, offset);
+            return (
+                "tbnz".into(),
+                format!(
+                    "{}, #{bit}, {target:#x}",
+                    reg(bit >= 32, u32::from(rt), false)
+                ),
+                ControlFlow::ConditionalJump,
+                vec![(InstructionReferenceKind::BranchTarget, target)],
+            );
+        }
+        Insn::Adr { rd, offset } => {
+            let target = address.wrapping_add_signed(offset);
+            return (
+                "adr".into(),
+                format!("{}, {target:#x}", reg_x(u32::from(rd), false)),
+                ControlFlow::Sequential,
+                vec![(InstructionReferenceKind::MemoryOperand, target)],
+            );
+        }
+        Insn::Adrp { rd, offset } => {
+            let target = (address & !0xfff).wrapping_add_signed(offset);
+            return (
+                "adrp".into(),
+                format!("{}, {target:#x}", reg_x(u32::from(rd), false)),
+                ControlFlow::Sequential,
+                vec![(InstructionReferenceKind::MemoryOperand, target)],
+            );
+        }
+        _ => {}
+    }
 
     // Permanently undefined (UDF)
     if (w & 0xffff_0000) == 0 {
@@ -283,125 +519,6 @@ fn decode_a64(address: u64, w: u32) -> Decoded {
         } else {
             seq("msr", format!("{sr}, {}", reg_x(rd, false)))
         };
-    }
-
-    // RET / BR / BLR / BRK / SVC
-    if (w & 0xffff_fc1f) == 0xd65f_0000 {
-        let ops = if rn == 30 {
-            String::new()
-        } else {
-            reg_x(rn, false).into()
-        };
-        return ("ret".into(), ops, ControlFlow::Return, Vec::new());
-    }
-    if (w & 0xffff_fc1f) == 0xd61f_0000 {
-        return (
-            "br".into(),
-            reg_x(rn, false).into(),
-            ControlFlow::IndirectJump,
-            Vec::new(),
-        );
-    }
-    if (w & 0xffff_fc1f) == 0xd63f_0000 {
-        return (
-            "blr".into(),
-            reg_x(rn, false).into(),
-            ControlFlow::IndirectCall,
-            Vec::new(),
-        );
-    }
-    if (w & 0xffe0_001f) == 0xd420_0000 {
-        let imm16 = (w >> 5) & 0xffff;
-        return (
-            "brk".into(),
-            format!("#{imm16:#x}"),
-            ControlFlow::Interrupt,
-            Vec::new(),
-        );
-    }
-    if (w & 0xffe0_001f) == 0xd400_0001 {
-        let imm16 = (w >> 5) & 0xffff;
-        return (
-            "svc".into(),
-            format!("#{imm16:#x}"),
-            ControlFlow::Interrupt,
-            Vec::new(),
-        );
-    }
-
-    // Unconditional branch immediate: B / BL
-    if (w & 0x7c00_0000) == 0x1400_0000 {
-        let is_bl = (w >> 31) != 0;
-        let target = branch_target(address, sign_extend(w & 0x03ff_ffff, 26) * 4);
-        let mn = if is_bl { "bl" } else { "b" };
-        let flow = if is_bl {
-            ControlFlow::Call
-        } else {
-            ControlFlow::Jump
-        };
-        return (
-            mn.into(),
-            format!("{target:#x}"),
-            flow,
-            vec![(InstructionReferenceKind::BranchTarget, target)],
-        );
-    }
-
-    // Conditional branch immediate: B.<cond>
-    if (w & 0xff00_0010) == 0x5400_0000 {
-        let target = branch_target(address, sign_extend((w >> 5) & 0x7ffff, 19) * 4);
-        return (
-            format!("b.{}", cond_name(w & 0xf)),
-            format!("{target:#x}"),
-            ControlFlow::ConditionalJump,
-            vec![(InstructionReferenceKind::BranchTarget, target)],
-        );
-    }
-
-    // Compare & branch: CBZ / CBNZ
-    if (w & 0x7e00_0000) == 0x3400_0000 {
-        let nz = ((w >> 24) & 1) != 0;
-        let target = branch_target(address, sign_extend((w >> 5) & 0x7ffff, 19) * 4);
-        let mn = if nz { "cbnz" } else { "cbz" };
-        return (
-            mn.into(),
-            format!("{}, {target:#x}", reg(sf, rd, false)),
-            ControlFlow::ConditionalJump,
-            vec![(InstructionReferenceKind::BranchTarget, target)],
-        );
-    }
-
-    // Test & branch: TBZ / TBNZ
-    if (w & 0x7e00_0000) == 0x3600_0000 {
-        let nz = ((w >> 24) & 1) != 0;
-        let bit = (((w >> 31) & 1) << 5) | ((w >> 19) & 0x1f);
-        let target = branch_target(address, sign_extend((w >> 5) & 0x3fff, 14) * 4);
-        let mn = if nz { "tbnz" } else { "tbz" };
-        return (
-            mn.into(),
-            format!("{}, #{bit}, {target:#x}", reg(bit >= 32, rd, false)),
-            ControlFlow::ConditionalJump,
-            vec![(InstructionReferenceKind::BranchTarget, target)],
-        );
-    }
-
-    // PC-relative: ADR / ADRP
-    if (w & 0x1f00_0000) == 0x1000_0000 {
-        let is_adrp = (w >> 31) != 0;
-        let immlo = (w >> 29) & 0x3;
-        let immhi = (w >> 5) & 0x7ffff;
-        let imm = sign_extend((immhi << 2) | immlo, 21);
-        let (mn, target) = if is_adrp {
-            ("adrp", (address & !0xfff).wrapping_add_signed(imm << 12))
-        } else {
-            ("adr", address.wrapping_add_signed(imm))
-        };
-        return (
-            mn.into(),
-            format!("{}, {target:#x}", reg_x(rd, false)),
-            ControlFlow::Sequential,
-            vec![(InstructionReferenceKind::MemoryOperand, target)],
-        );
     }
 
     // Add/subtract immediate
@@ -1303,36 +1420,4 @@ fn decode_a64(address: u64, w: u32) -> Decoded {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn disas(word: u32) -> String {
-        let (mn, ops, _, _) = decode_a64(0x1000, word);
-        if ops.is_empty() {
-            mn
-        } else {
-            format!("{mn} {ops}")
-        }
-    }
-
-    #[test]
-    fn decodes_neon_simd_and_scalar_extensions() {
-        assert_eq!(disas(0xd503_245f), "bti c");
-        assert_eq!(disas(0x385f_f4f3), "ldrb w19, [x7], #-1");
-        assert_eq!(disas(0x4e01_0e40), "dup v0.16b, w18");
-        assert_eq!(disas(0xad7e_08e1), "ldp q1, q2, [x7, #-64]");
-        assert_eq!(disas(0x6e20_8c21), "cmeq v1.16b, v1.16b, v0.16b");
-        assert_eq!(disas(0x4ea2_1c21), "orr v1.16b, v1.16b, v2.16b");
-        assert_eq!(disas(0x6e25_a4a5), "umaxp v5.16b, v5.16b, v5.16b");
-        assert_eq!(disas(0x9e66_00b4), "fmov x20, d5");
-        assert_eq!(disas(0x9240_1c20), "and x0, x1, #0xff");
-        assert_eq!(disas(0xd344_fc20), "lsr x0, x1, #4");
-        assert_eq!(disas(0xd37d_f020), "lsl x0, x1, #3");
-        assert_eq!(disas(0x1a9f_17e0), "cset w0, eq");
-        assert_eq!(disas(0x9b02_7c20), "mul x0, x1, x2");
-        assert_eq!(disas(0xc8df_fc20), "ldar x0, [x1]");
-        assert_eq!(disas(0xc89f_fc20), "stlr x0, [x1]");
-        assert_eq!(disas(0xc8e0_fc41), "casal x0, x1, [x2]");
-        assert_eq!(disas(0x0000_0000), "udf #0x0");
-    }
-}
+mod tests;

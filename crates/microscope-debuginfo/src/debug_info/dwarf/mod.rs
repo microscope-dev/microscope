@@ -33,18 +33,21 @@ use microscope_core::{
 };
 
 #[derive(Debug, thiserror::Error)]
-enum DwarfError {
+pub(in crate::debug_info) enum DwarfError {
     #[error("failed to read debug information: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("malformed ELF file: {0}")]
+    #[error("malformed object file: {0}")]
     Object(#[from] object::Error),
 
     #[error(transparent)]
     Section(#[from] super::compressed::SectionError),
 
-    #[error("not an ELF file")]
+    #[error("not an ELF or Mach-O file")]
     NotElf,
+
+    #[error("{0}")]
+    MachoSlice(#[from] super::macho::MachoSliceError),
 
     #[error(
         "the file is truncated: its ELF headers describe {described} bytes, but it has {length}"
@@ -174,25 +177,43 @@ fn describe_unit_offset(header: &gimli::UnitHeader<Reader<'_>>) -> String {
 }
 
 fn parse_object(data: &[u8]) -> std::result::Result<object::File<'_>, DwarfError> {
-    parse_object_ref(data, data.len() as u64)
+    let head_len = data.len().min(64);
+    let head = data.get(..head_len).ok_or(DwarfError::NotElf)?;
+    if head.starts_with(&object::elf::ELFMAG) {
+        let length = data.len() as u64;
+        return object::File::parse(data).map_err(|error| match elf_headers_end(head) {
+            Some(described) if described > length => DwarfError::Truncated { described, length },
+            _ => DwarfError::Object(error),
+        });
+    }
+    if super::macho::is_macho_magic(head) {
+        let slice = super::macho::extract_macho_slice(data)?;
+        return object::File::parse(slice).map_err(DwarfError::Object);
+    }
+    Err(DwarfError::NotElf)
 }
 
 fn parse_object_ref<'data, R: object::ReadRef<'data>>(
     data: R,
     length: u64,
-) -> std::result::Result<object::File<'data, R>, DwarfError> {
+) -> std::result::Result<object::File<'data, super::macho::SliceRef<R>>, DwarfError> {
     let head_len = length.min(64);
     let head = data
         .read_bytes_at(0, head_len)
         .map_err(|()| DwarfError::NotElf)?;
-    if !head.starts_with(&object::elf::ELFMAG) {
-        return Err(DwarfError::NotElf);
+    if head.starts_with(&object::elf::ELFMAG) {
+        let slice = super::macho::SliceRef::new(data, 0, length);
+        return object::File::parse(slice).map_err(|error| match elf_headers_end(head) {
+            Some(described) if described > length => DwarfError::Truncated { described, length },
+            _ => DwarfError::Object(error),
+        });
     }
-
-    object::File::parse(data).map_err(|error| match elf_headers_end(head) {
-        Some(described) if described > length => DwarfError::Truncated { described, length },
-        _ => DwarfError::Object(error),
-    })
+    if super::macho::is_macho_magic(head) {
+        let (offset, size) = super::macho::extract_macho_slice_range(data, length)?;
+        let slice = super::macho::SliceRef::new(data, offset, size);
+        return object::File::parse(slice).map_err(DwarfError::Object);
+    }
+    Err(DwarfError::NotElf)
 }
 
 fn elf_headers_end(data: &[u8]) -> Option<u64> {
@@ -254,7 +275,9 @@ fn has_debug_relocations<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
 ) -> bool {
     object.sections().any(|section| {
-        section.name().is_ok_and(|name| name.starts_with(".debug_"))
+        section
+            .name()
+            .is_ok_and(|name| name.starts_with(".debug_") || name.starts_with("__debug_"))
             && section.relocations().next().is_some()
     })
 }
@@ -284,6 +307,10 @@ struct Units<'data> {
     supplementary_programs: Vec<Option<Arc<LineProgram<'data>>>>,
 
     inherited_languages: Vec<Option<gimli::DwLang>>,
+
+    /// Optional per-unit object group index when units come from independent
+    /// Mach-O `N_OSO` `.o` files (keeps `DW_FORM_ref_addr` within the same `.o`).
+    unit_groups: Vec<usize>,
 }
 
 /// Lazy raw-DIE cursor that skips unread attributes on advance.
@@ -622,7 +649,17 @@ impl<'data> Units<'data> {
             first_supplementary,
             supplementary_programs: Vec::new(),
             inherited_languages: Vec::new(),
+            unit_groups: Vec::new(),
         }
+    }
+
+    fn with_groups(mut self, unit_groups: Vec<usize>) -> Self {
+        self.unit_groups = unit_groups;
+        self
+    }
+
+    fn group_of(&self, unit_index: usize) -> Option<usize> {
+        self.unit_groups.get(unit_index).copied()
     }
 
     #[expect(
@@ -641,7 +678,7 @@ impl<'data> Units<'data> {
         for (referrer, references) in outward.iter().enumerate() {
             for &reference in references {
                 let target = match reference {
-                    Outward::Own(offset) => self.containing(offset, false),
+                    Outward::Own(offset) => self.containing_from(referrer, offset, false),
                     Outward::Supplementary(offset) => self.containing(offset, true),
                 };
 
@@ -742,6 +779,30 @@ impl<'data> Units<'data> {
         })
     }
 
+    fn containing_from(
+        &self,
+        from_unit: usize,
+        offset: gimli::DebugInfoOffset,
+        supplementary: bool,
+    ) -> Option<DieKey> {
+        if supplementary || self.unit_groups.is_empty() {
+            return self.containing(offset, supplementary);
+        }
+        let group = self.group_of(from_unit)?;
+        for (index, unit) in self.units.iter().enumerate() {
+            if self.group_of(index) != Some(group) {
+                continue;
+            }
+            if let Some(within) = offset.to_unit_offset(&unit.header) {
+                return Some(DieKey {
+                    unit: index,
+                    offset: within.0,
+                });
+            }
+        }
+        None
+    }
+
     fn unit(&self, index: usize) -> std::result::Result<&gimli::Unit<Reader<'data>>, DwarfError> {
         self.units
             .get(index)
@@ -794,7 +855,9 @@ impl<'data> Units<'data> {
         for (unit, references) in outward.iter().enumerate() {
             for &reference in references {
                 let target = match reference {
-                    Outward::Own(offset) => self.containing(offset, self.is_supplementary(unit)),
+                    Outward::Own(offset) => {
+                        self.containing_from(unit, offset, self.is_supplementary(unit))
+                    }
                     Outward::Supplementary(offset) => self.containing(offset, true),
                 };
 
@@ -956,6 +1019,7 @@ fn die_code_ranges<'data>(
 
 mod budget;
 use budget::LoadLimits;
+pub(in crate::debug_info) mod debug_map;
 mod lazy_unwind;
 mod split;
 pub(in crate::debug_info) use split::DwarfSet;
@@ -975,6 +1039,10 @@ pub(super) fn fuzz_load(data: &[u8]) {
         microscope_core::ModuleImageId::new(1),
         &super::DebugFileSearch::default(),
     );
+}
+
+pub(in crate::debug_info) fn fuzz_debug_map(data: &[u8]) {
+    debug_map::fuzz_debug_map(data);
 }
 
 struct DwarfUnwindInfo {
@@ -1178,6 +1246,7 @@ fn load_bytes_on_pool(
     .map_err(|error| match error {
         DwarfError::Object(_)
         | DwarfError::NotElf
+        | DwarfError::MachoSlice(_)
         | DwarfError::Truncated { .. }
         | DwarfError::Relocatable
         | DwarfError::CoreDump
@@ -1254,7 +1323,7 @@ fn load_debug_info_kind(
         separate.as_ref().map_or_else(
             || search.supplementary(path, &object),
             |file| {
-                object::File::parse(file.data.as_slice()).map_or(Supplementary::None, |debug| {
+                parse_object(file.data.as_slice()).map_or(Supplementary::None, |debug| {
                     search.supplementary(&file.path, &debug)
                 })
             },
@@ -1367,21 +1436,22 @@ use functions::{
     load_function_metadata_with_mode, own_name,
 };
 pub use lines::code_bytes;
-#[cfg(test)]
-use lines::first_distinct_source_statement;
+pub(in crate::debug_info) use lines::target_description;
 use lines::{
     Futures, ObjectCode, collect_targeted_unit_dies, containing_instance, decode_resume_points,
-    definition_of, die_reference, die_reference_with_signatures, future_of, load_lines,
-    load_lines_filtered, raw_function, raw_function_with_ranges, refine_proved_prologue_entries,
-    skip_zig_header_lines, source_path, str_attribute, string_attribute, target_description, text,
-    unit_language,
+    definition_of, die_reference, die_reference_with_signatures, future_of, load_lines_filtered,
+    load_lines_remapped, raw_function, raw_function_with_ranges, refine_proved_prologue_entries,
+    skip_zig_header_lines, source_path, str_attribute, string_attribute, text, unit_language,
 };
-pub(in crate::debug_info) use load::no_variables;
+#[cfg(test)]
+use lines::{first_distinct_source_statement, load_lines};
 use load::{
-    Sections, bind, cache_and_map, cache_key_for, first_error, is_type_unit, load_sections,
+    Sections, cache_and_map, cache_key_for, first_error, is_type_unit, load_sections,
     read_debug_info, split_units, unit_end, unit_failure,
 };
-use unwind::{FrameRow, load_unwind_info};
+pub(in crate::debug_info) use load::{bind, image_address_range, no_variables};
+use unwind::FrameRow;
+pub(in crate::debug_info) use unwind::load_unwind_info;
 #[cfg(test)]
 use unwind::{
     RuleContext, UnwindSections, evaluate_unwind_expression, fde_index, restored_returns,

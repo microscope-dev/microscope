@@ -749,8 +749,10 @@ fn absorb_walked(
                 }
             }
 
-            if let Some(super::returns::ReturnConvention::SystemV(convention)) =
-                &mut function.returns
+            if let Some(
+                super::returns::ReturnConvention::SystemV(convention)
+                | super::returns::ReturnConvention::Aapcs64(convention),
+            ) = &mut function.returns
             {
                 types.resolution(&mut convention.ty);
             }

@@ -9,6 +9,7 @@ pub mod coroutines;
 
 mod dispatch;
 mod dwarf;
+pub mod dyld_cache;
 pub mod elf;
 pub mod elf_file;
 pub mod gdb_jit;
@@ -18,7 +19,9 @@ pub mod jitdump;
 pub mod js_source_map;
 
 pub mod lsda;
+pub mod macho;
 pub mod perf_map;
+pub mod pread_file;
 mod roles;
 pub mod runtime_code;
 mod separate;
@@ -45,6 +48,31 @@ pub fn fuzz_gopclntab(data: &[u8]) {
 #[doc(hidden)]
 pub fn fuzz_js_source_map(data: &[u8]) {
     js_source_map::fuzz(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_macho_image(data: &[u8]) {
+    macho::fuzz_image(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_macho_signature(data: &[u8]) {
+    macho::fuzz_signature(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_debug_map(data: &[u8]) {
+    dwarf::fuzz_debug_map(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_dyld_cache(data: &[u8]) {
+    dyld_cache::fuzz_dyld_cache(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_compact_unwind(data: &[u8]) {
+    crate::unwind::compact::fuzz_compact_unwind(data);
 }
 
 use std::path::Path;
@@ -499,6 +527,25 @@ mod tests {
 
             let image = &load.as_ref().expect("run `just build-test-programs`").image;
             assert_eq!((image.path(), image.id()), (path.as_path(), *id));
+        }
+    }
+
+    #[test]
+    fn macho_fuzz_entrypoints_handle_arbitrary_inputs() {
+        let samples: &[&[u8]] = &[
+            &[],
+            &[0xcf, 0xfa, 0xed, 0xfe],
+            &[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 1],
+            &[0xfa, 0xde, 0x0c, 0xc0, 0, 0, 0, 12, 0, 0, 0, 0],
+            b"dyld_v1   arm64e\0\0\0\0\0\0\0\0",
+            &[0xff; 128],
+        ];
+        for &sample in samples {
+            super::fuzz_macho_image(sample);
+            super::fuzz_macho_signature(sample);
+            super::fuzz_debug_map(sample);
+            super::fuzz_compact_unwind(sample);
+            super::fuzz_dyld_cache(sample);
         }
     }
 }

@@ -900,3 +900,344 @@ fn public_system_paths_reject_traversal_and_nul() {
     assert!(!is_public_system_path("/nix/store/../secret/app"));
     assert!(!is_public_system_path("/usr/lib/libc.so\0/srv/app"));
 }
+
+/// Builds a minimal valid 64-bit Mach-O binary (`MH_EXECUTE` or `MH_DSYM`) with
+/// `LC_UUID`, `__TEXT,__text` (pure instructions), and a symtab containing
+/// `(name, offset_in_text)` entries so Mach-O tests run identically on Linux and macOS.
+fn build_synthetic_macho64(
+    cputype: u32,
+    filetype: u32,
+    uuid: [u8; 16],
+    text_addr: u64,
+    text_size: u64,
+    symbols: &[(&str, u64)],
+) -> Vec<u8> {
+    use object::macho;
+
+    // Layout:
+    //   0..32: mach_header_64
+    //   32..:  LC_UUID (24 bytes)
+    //          LC_SEGMENT_64 "__TEXT" (72 + 80 = 152 bytes) with 1 section "__text"
+    //          LC_SYMTAB (24 bytes)
+    //   aligned to 8: text bytes, nlist_64 table, string table
+    let header_size = 32_usize;
+    let uuid_cmd_size = 24_usize;
+    let seg_cmd_size = 72_usize + 80_usize;
+    let symtab_cmd_size = 24_usize;
+    let sizeofcmds = uuid_cmd_size + seg_cmd_size + symtab_cmd_size;
+    let text_off = (header_size + sizeofcmds + 7) & !7;
+    let symoff = (text_off + usize::try_from(text_size).unwrap() + 7) & !7;
+
+    let mut strtab = vec![0_u8];
+    let mut name_offsets = Vec::with_capacity(symbols.len());
+    for &(name, _) in symbols {
+        name_offsets.push(u32::try_from(strtab.len()).unwrap());
+        strtab.extend_from_slice(name.as_bytes());
+        strtab.push(0);
+    }
+    let stroff = symoff + symbols.len() * 16;
+    let total_size = stroff + strtab.len();
+
+    let mut buf = vec![0_u8; total_size];
+    let put_u32 = |buf: &mut [u8], at: usize, v: u32| {
+        buf[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    };
+    let put_u64 = |buf: &mut [u8], at: usize, v: u64| {
+        buf[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    };
+    let put_name16 = |buf: &mut [u8], at: usize, s: &str| {
+        let bytes = s.as_bytes();
+        buf[at..at + bytes.len()].copy_from_slice(bytes);
+    };
+
+    // mach_header_64
+    put_u32(&mut buf, 0, macho::MH_MAGIC_64);
+    put_u32(&mut buf, 4, cputype);
+    put_u32(&mut buf, 8, 0); // cpusubtype
+    put_u32(&mut buf, 12, filetype);
+    put_u32(&mut buf, 16, 3); // ncmds
+    put_u32(&mut buf, 20, u32::try_from(sizeofcmds).unwrap());
+    put_u32(&mut buf, 24, 0); // flags
+    put_u32(&mut buf, 28, 0); // reserved
+
+    // LC_UUID
+    let mut pos = header_size;
+    put_u32(&mut buf, pos, macho::LC_UUID);
+    put_u32(&mut buf, pos + 4, u32::try_from(uuid_cmd_size).unwrap());
+    buf[pos + 8..pos + 24].copy_from_slice(&uuid);
+    pos += uuid_cmd_size;
+
+    // LC_SEGMENT_64 "__TEXT" + section_64 "__text"
+    put_u32(&mut buf, pos, macho::LC_SEGMENT_64);
+    put_u32(&mut buf, pos + 4, u32::try_from(seg_cmd_size).unwrap());
+    put_name16(&mut buf, pos + 8, "__TEXT");
+    put_u64(&mut buf, pos + 24, text_addr); // vmaddr
+    put_u64(&mut buf, pos + 32, text_size + text_off as u64); // vmsize
+    put_u64(&mut buf, pos + 40, 0); // fileoff
+    put_u64(&mut buf, pos + 48, (text_off as u64) + text_size); // filesize
+    put_u32(&mut buf, pos + 56, 5); // maxprot (r-x)
+    put_u32(&mut buf, pos + 60, 5); // initprot (r-x)
+    put_u32(&mut buf, pos + 64, 1); // nsects
+    put_u32(&mut buf, pos + 68, 0); // flags
+
+    let sec = pos + 72;
+    put_name16(&mut buf, sec, "__text");
+    put_name16(&mut buf, sec + 16, "__TEXT");
+    put_u64(&mut buf, sec + 32, text_addr + text_off as u64); // addr
+    put_u64(&mut buf, sec + 40, text_size); // size
+    put_u32(&mut buf, sec + 48, u32::try_from(text_off).unwrap()); // offset
+    put_u32(&mut buf, sec + 52, 2); // align (2^2 = 4)
+    put_u32(
+        &mut buf,
+        sec + 64,
+        macho::S_ATTR_PURE_INSTRUCTIONS | macho::S_ATTR_SOME_INSTRUCTIONS,
+    );
+    pos += seg_cmd_size;
+
+    // LC_SYMTAB
+    put_u32(&mut buf, pos, macho::LC_SYMTAB);
+    put_u32(&mut buf, pos + 4, u32::try_from(symtab_cmd_size).unwrap());
+    put_u32(&mut buf, pos + 8, u32::try_from(symoff).unwrap());
+    put_u32(&mut buf, pos + 12, u32::try_from(symbols.len()).unwrap());
+    put_u32(&mut buf, pos + 16, u32::try_from(stroff).unwrap());
+    put_u32(&mut buf, pos + 20, u32::try_from(strtab.len()).unwrap());
+
+    // nlist_64 entries
+    for (idx, (&(_, off), &strx)) in symbols.iter().zip(name_offsets.iter()).enumerate() {
+        let at = symoff + idx * 16;
+        put_u32(&mut buf, at, strx);
+        buf[at + 4] = macho::N_SECT | macho::N_EXT; // n_type
+        buf[at + 5] = 1; // n_sect (1-indexed: __text)
+        // n_desc = 0
+        put_u64(&mut buf, at + 8, text_addr + text_off as u64 + off);
+    }
+
+    buf[stroff..].copy_from_slice(&strtab);
+    buf
+}
+
+fn wrap_fat32(slices: &[(u32, &[u8])]) -> Vec<u8> {
+    use object::macho;
+    let header_len = 8 + slices.len() * 20;
+    let mut out = vec![0_u8; header_len];
+    out[0..4].copy_from_slice(&macho::FAT_MAGIC.to_be_bytes());
+    out[4..8].copy_from_slice(&u32::try_from(slices.len()).unwrap().to_be_bytes());
+    for (idx, &(cputype, data)) in slices.iter().enumerate() {
+        while !out.len().is_multiple_of(16) {
+            out.push(0);
+        }
+        let off = u32::try_from(out.len()).unwrap();
+        let size = u32::try_from(data.len()).unwrap();
+        out.extend_from_slice(data);
+        let at = 8 + idx * 20;
+        out[at..at + 4].copy_from_slice(&cputype.to_be_bytes());
+        out[at + 4..at + 8].copy_from_slice(&0_u32.to_be_bytes());
+        out[at + 8..at + 12].copy_from_slice(&off.to_be_bytes());
+        out[at + 12..at + 16].copy_from_slice(&size.to_be_bytes());
+        out[at + 16..at + 20].copy_from_slice(&4_u32.to_be_bytes());
+    }
+    out
+}
+
+#[test]
+fn demangling_handles_macho_leading_underscore_prefixes() {
+    assert_eq!(
+        demangle_symbol("__RNvCsdHzz05DFzbQ_5crash9crash_now"),
+        "crash::crash_now"
+    );
+    assert_eq!(
+        demangle_symbol("__ZNSt6thread6detachEv"),
+        "std::thread::detach()"
+    );
+    assert_eq!(demangle_symbol("_plain_c"), "_plain_c");
+}
+
+#[test]
+fn parse_object_handles_synthetic_arm64_macho_dsym_and_fat_slices() {
+    use object::macho;
+
+    let arm64_uuid = [
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+        0x00,
+    ];
+    let x86_uuid = [0xaa; 16];
+
+    let arm64_exe = build_synthetic_macho64(
+        macho::CPU_TYPE_ARM64,
+        macho::MH_EXECUTE,
+        arm64_uuid,
+        0x1_0000_0000,
+        0x100,
+        &[
+            ("_main", 0x00),
+            ("__ZNSt6thread6detachEv", 0x40),
+            ("__RNvCsdHzz05DFzbQ_5crash9crash_now", 0x80),
+        ],
+    );
+    let arm64_dsym = build_synthetic_macho64(
+        macho::CPU_TYPE_ARM64,
+        macho::MH_DSYM,
+        arm64_uuid,
+        0x1_0000_0000,
+        0x100,
+        &[("_helper_sym", 0x00)],
+    );
+    let x86_exe = build_synthetic_macho64(
+        macho::CPU_TYPE_X86_64,
+        macho::MH_EXECUTE,
+        x86_uuid,
+        0x1_0000_0000,
+        0x80,
+        &[("_x86_only", 0x00)],
+    );
+    let fat = wrap_fat32(&[
+        (macho::CPU_TYPE_X86_64, &x86_exe),
+        (macho::CPU_TYPE_ARM64, &arm64_exe),
+    ]);
+
+    // parse_elf stays ELF-only for backward compatibility.
+    assert!(matches!(
+        parse_elf(&arm64_exe, &ParseBudget::SERVER),
+        Err(SymbolError::NotElf(_))
+    ));
+
+    let expected_bid = BuildId::from_bytes(&arm64_uuid).unwrap();
+    assert_eq!(super::extract_build_id(&arm64_exe).unwrap(), expected_bid);
+    assert_eq!(super::extract_build_id(&arm64_dsym).unwrap(), expected_bid);
+    assert_eq!(super::extract_build_id(&fat).unwrap(), expected_bid);
+
+    // Streaming reader handles thin Mach-O and fat arm64 Mach-O.
+    assert_eq!(
+        super::read_object_build_id_from_reader(&mut std::io::Cursor::new(&arm64_exe)).unwrap(),
+        Some(expected_bid.clone())
+    );
+    assert_eq!(
+        super::read_object_build_id_from_reader(&mut std::io::Cursor::new(&fat)).unwrap(),
+        Some(expected_bid.clone())
+    );
+    assert!(super::has_debug_or_symtab(&arm64_exe));
+    assert!(super::has_debug_or_symtab(&fat));
+    assert!(!super::has_dwarf_sections(&arm64_exe));
+
+    // parse_object indexes symbols with Mach-O leading '_' stripped and demangled.
+    let (index, meta) = super::parse_object(&fat, &ParseBudget::SERVER).unwrap();
+    assert_eq!(meta.build_id, expected_bid);
+    assert_eq!(meta.arch, "aarch64");
+    assert!(meta.has_symtab);
+    assert!(index.contains_function("main"));
+    assert!(index.contains_function("std::thread::detach()"));
+    assert!(index.contains_function("crash::crash_now"));
+    assert!(!index.contains_function("x86_only"));
+
+    // Round-trip through SymbolIndex binary encoding under ParseBudget::SERVER.
+    let encoded = index.encode();
+    let decoded = SymbolIndex::decode(&encoded, &ParseBudget::SERVER).unwrap();
+    assert_eq!(decoded.build_id(), &expected_bid);
+    assert!(decoded.contains_function("main"));
+
+    // MH_DSYM also parses cleanly.
+    let (dsym_idx, dsym_meta) = super::parse_object(&arm64_dsym, &ParseBudget::SERVER).unwrap();
+    assert_eq!(dsym_meta.build_id, expected_bid);
+    assert!(dsym_idx.contains_function("helper_sym"));
+
+    // Fuzz entrypoint stays safe on Mach-O and truncated fat inputs.
+    super::fuzz_symbol_input(&fat);
+    super::fuzz_symbol_input(&fat[..24]);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn compiled_macos_arm64_binary_and_dsym_parse_via_parse_object() {
+    use std::process::Command;
+
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-sym-macos-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let src = dir.join("fixture.c");
+    let bin = dir.join("fixture");
+    let dsym = dir.join("fixture.dSYM");
+    std::fs::write(
+        &src,
+        r"
+static inline __attribute__((always_inline)) int inner_work(volatile int *p) {
+    int sum = 0;
+    for (int i = 0; i < 64; i++) {
+        sum += (*p) + i;
+    }
+    return sum;
+}
+
+__attribute__((noinline)) int outer_work(volatile int *p) {
+    return inner_work(p) + 1;
+}
+
+int main(void) {
+    volatile int x = 7;
+    return outer_work(&x) & 1;
+}
+",
+    )
+    .unwrap();
+
+    let obj = dir.join("fixture.o");
+    let status = Command::new("clang")
+        .args(["-O2", "-g", "-c", "-o"])
+        .arg(&obj)
+        .arg(&src)
+        .status()
+        .unwrap();
+    assert!(status.success(), "clang -c failed");
+
+    let status = Command::new("clang")
+        .arg("-o")
+        .arg(&bin)
+        .arg(&obj)
+        .status()
+        .unwrap();
+    assert!(status.success(), "clang link failed");
+
+    let status = Command::new("dsymutil")
+        .arg(&bin)
+        .arg("-o")
+        .arg(&dsym)
+        .status()
+        .unwrap();
+    assert!(status.success(), "dsymutil failed");
+
+    let dsym_dwarf = dsym.join("Contents/Resources/DWARF/fixture");
+    let bin_bytes = std::fs::read(&bin).unwrap();
+    let dsym_bytes = std::fs::read(&dsym_dwarf).unwrap();
+
+    let bin_bid = super::extract_build_id(&bin_bytes).unwrap();
+    let dsym_bid = super::extract_build_id(&dsym_bytes).unwrap();
+    assert_eq!(bin_bid, dsym_bid);
+    assert_eq!(
+        super::read_object_build_id_from_file(&bin).unwrap(),
+        Some(bin_bid.clone())
+    );
+    assert_eq!(
+        super::read_object_build_id_from_file(&dsym_dwarf).unwrap(),
+        Some(dsym_bid)
+    );
+
+    assert!(super::has_debug_or_symtab(&bin_bytes));
+    assert!(super::has_dwarf_sections(&dsym_bytes));
+
+    let (bin_index, bin_meta) = super::parse_object(&bin_bytes, &ParseBudget::SERVER).unwrap();
+    assert_eq!(bin_meta.build_id, bin_bid);
+    assert_eq!(bin_meta.arch, "aarch64");
+    assert!(bin_index.contains_function("outer_work"));
+
+    let (dsym_index, dsym_meta) = super::parse_object(&dsym_bytes, &ParseBudget::SERVER).unwrap();
+    assert_eq!(dsym_meta.build_id, bin_bid);
+    assert!(dsym_meta.has_dwarf);
+    assert!(dsym_index.contains_function("outer_work"));
+    assert!(dsym_index.contains_function("inner_work"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
