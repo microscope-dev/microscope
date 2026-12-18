@@ -17,6 +17,7 @@
 #[cfg(test)]
 extern crate microscope_infra as microscope;
 
+pub mod aarch64;
 pub mod cache;
 pub mod debug_info;
 pub mod disassembly;
