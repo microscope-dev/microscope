@@ -6,12 +6,18 @@
 
 pub mod bpf;
 mod debug;
+pub(crate) mod dyld;
 pub mod perf;
 pub(crate) mod posix;
 pub(crate) mod sys;
 #[cfg(test)]
 mod sys_tests;
 pub mod syscalls;
+pub(crate) mod task;
+#[cfg(test)]
+mod task_tests;
+pub(crate) mod threads;
+pub(crate) mod tls;
 pub mod types;
 pub mod wire;
 

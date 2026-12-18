@@ -271,7 +271,7 @@ pub(super) fn classify_symbol<'data, S: ObjectSymbol<'data>>(
         SymbolFlags::MachO { .. } => {
             let kind = match symbol.kind() {
                 object::SymbolKind::Text => SymbolKind::Function,
-                object::SymbolKind::Data => SymbolKind::Data,
+                object::SymbolKind::Data | object::SymbolKind::Tls => SymbolKind::Data,
                 object::SymbolKind::Unknown => SymbolKind::Unknown,
                 _ => return None,
             };

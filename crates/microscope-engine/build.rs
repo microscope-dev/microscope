@@ -4,12 +4,64 @@ use std::path::{Path, PathBuf};
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
-        let manifest =
-            PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
-        let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
-        bpf_programs(&manifest, &out);
+    let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets it"));
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets it"));
+    match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("linux") => bpf_programs(&manifest, &out),
+        Ok("macos") => macos_preload(&manifest, &out),
+        _ => {}
     }
+}
+
+fn macos_preload(manifest: &Path, out: &Path) {
+    let source = manifest.join("src/backend/macos/preload.c");
+    println!("cargo::rerun-if-changed={}", source.display());
+    let contents = std::fs::read(&source).expect("read preload.c");
+
+    let mut digest = std::hash::DefaultHasher::new();
+    digest.write(&contents);
+    let inputs = format!("{:016x}", digest.finish());
+
+    let dylib = out.join("libmicroscope_preload.dylib");
+    let stamp = out.join("macos-preload-inputs");
+    if std::fs::read_to_string(&stamp).is_ok_and(|built| built == inputs) && dylib.exists() {
+        return;
+    }
+
+    if stamp.exists() {
+        std::fs::remove_file(&stamp).expect("remove preload stamp");
+    }
+
+    let status = std::process::Command::new("clang")
+        .args([
+            "-dynamiclib",
+            "-arch",
+            "arm64",
+            "-mmacosx-version-min=14.0",
+            "-O2",
+            "-Wall",
+            "-Werror",
+            "-install_name",
+            "@loader_path/libmicroscope_preload.dylib",
+        ])
+        .arg(&source)
+        .arg("-o")
+        .arg(&dylib)
+        .status()
+        .expect("invoke clang for libmicroscope_preload.dylib");
+    assert!(status.success(), "compiling preload.c failed");
+
+    let signed = std::process::Command::new("rcodesign")
+        .arg("sign")
+        .arg(&dylib)
+        .status()
+        .expect("invoke rcodesign for libmicroscope_preload.dylib");
+    assert!(
+        signed.success(),
+        "ad-hoc signing libmicroscope_preload.dylib failed"
+    );
+
+    std::fs::write(&stamp, inputs).expect("write preload stamp");
 }
 
 fn bpf_programs(manifest: &Path, out: &Path) {

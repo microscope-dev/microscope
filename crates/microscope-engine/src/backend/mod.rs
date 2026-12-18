@@ -217,6 +217,12 @@ fn script_interpreter(program: &Path) -> Result<PathBuf> {
     let mut current = program.to_owned();
 
     for _ in 0..=MAX_INTERPRETERS {
+        if HOST_OS == crate::TargetOs::Macos
+            && let Some((resolved, _)) = resolve_shebang_env_command(&current, &[])
+        {
+            current = resolved;
+            continue;
+        }
         let Some(interpreter) = interpreter_line(&current)? else {
             return Ok(current);
         };
@@ -264,6 +270,59 @@ fn interpreter_line(path: &Path) -> Result<Option<PathBuf>> {
         .find(|word| !word.is_empty());
 
     Ok(word.map(|word| PathBuf::from(std::ffi::OsStr::from_bytes(word))))
+}
+
+/// Resolves `#!/usr/bin/env [-S] <program> [args...]` scripts directly to the
+/// target interpreter on `PATH` so macOS SIP's `/usr/bin/env` does not strip
+/// `DYLD_INSERT_LIBRARIES`.
+pub(crate) fn resolve_shebang_env_command(
+    script: &Path,
+    user_args: &[std::ffi::OsString],
+) -> Option<(PathBuf, Vec<std::ffi::OsString>)> {
+    use std::ffi::OsString;
+    use std::io::Read as _;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    if !fs::metadata(script).ok()?.is_file() {
+        return None;
+    }
+    let mut head = Vec::with_capacity(256);
+    fs::File::open(script)
+        .ok()?
+        .take(256)
+        .read_to_end(&mut head)
+        .ok()?;
+    let line = head.strip_prefix(b"#!")?;
+    let line = line.split(|&b| b == b'\n').next().unwrap_or_default();
+    let mut words = line
+        .split(|&b| matches!(b, b' ' | b'\t' | b'\r'))
+        .filter(|w| !w.is_empty());
+    let first = words.next()?;
+    if first != b"/usr/bin/env" {
+        return None;
+    }
+
+    let mut prog: Option<PathBuf> = None;
+    let mut extra_args: Vec<OsString> = Vec::new();
+    for word in words {
+        if prog.is_none() {
+            if word == b"-S" || word == b"--split-string" || word == b"-i" || word == b"-" {
+                continue;
+            }
+            if word.starts_with(b"-") || word.contains(&b'=') {
+                continue;
+            }
+            prog = Some(PathBuf::from(std::ffi::OsStr::from_bytes(word)));
+        } else {
+            extra_args.push(std::ffi::OsStr::from_bytes(word).to_os_string());
+        }
+    }
+    let prog = prog?;
+    let resolved = program_file(&prog).ok()?.into_owned();
+    let mut args = extra_args;
+    args.push(script.as_os_str().to_os_string());
+    args.extend(user_args.iter().map(OsString::from));
+    Some((resolved, args))
 }
 
 fn program_file(path: &Path) -> Result<std::borrow::Cow<'_, Path>> {

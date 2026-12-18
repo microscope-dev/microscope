@@ -1,0 +1,349 @@
+//! Live macOS unit tests for [`MacosTask`], embedded preload handoff,
+//! `dyld_all_image_infos`, page-batched code patching, Mach-O TLV resolution,
+//! Section 2 refusal diagnostics, and zero Mach port leaks.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::protocol::LaunchOptions;
+
+use super::dyld::read_dyld_snapshot;
+use super::sys::{self, ReceiveRight};
+use super::task::{MacosTask, classify_binary_refusal, classify_pid_refusal};
+use super::threads::{list_threads, read_registers};
+use super::tls::resolve_macho_tlv;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-task-test-{}-{tag}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn compile_c(dir: &Path, name: &str, src: &str) -> PathBuf {
+    let c_path = dir.join(format!("{name}.c"));
+    let bin = dir.join(name);
+    fs::write(&c_path, src).expect("write C fixture");
+    let status = Command::new("clang")
+        .args(["-arch", "arm64", "-O0", "-g"])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .expect("run clang");
+    assert!(status.success(), "clang failed for {name}");
+    bin
+}
+
+#[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end live preload handoff test"
+)]
+fn preload_handoff_grants_full_task_control_and_leaks_zero_ports() {
+    let dir = temp_dir("handoff");
+    let bin = compile_c(
+        &dir,
+        "hello",
+        r"
+#include <stdint.h>
+volatile uint64_t g_magic = 0x1122334455667788ULL;
+__attribute__((noinline)) int add_one(int x) { return x + 1; }
+int main(void) {
+    return (add_one(41) == 42 && g_magic == 0xdeadbeefcafebabeULL) ? 0 : 7;
+}
+",
+    );
+
+    // Load debuginfo before snapshotting Mach ports so one-time rayon pool
+    // thread creation does not pollute MacosTask port-leak accounting.
+    let info = crate::debug_info::load_module(
+        &bin,
+        crate::ModuleImageId::new(1),
+        &crate::debug_info::DebugFileSearch::default(),
+    )
+    .expect("load Mach-O debuginfo");
+
+    let before_ports = sys::snapshot_mach_ports();
+    {
+        let handoff_port = ReceiveRight::allocate().expect("allocate handoff port");
+        let super::task::PreloadSpawn {
+            mut child,
+            task,
+            other_handoffs,
+        } = MacosTask::spawn_with_preload(
+            &bin,
+            &LaunchOptions::default(),
+            &handoff_port,
+            &[],
+            true,
+        )
+        .expect("spawn with embedded preload");
+        assert!(other_handoffs.is_empty());
+
+        // Child is paused inside libmicroscope_preload.dylib constructor before main().
+        let threads = list_threads(&task).expect("list threads");
+        assert_eq!(threads.len(), 1);
+        assert_ne!(threads[0].thread_id, 0);
+        assert_ne!(threads[0].tsd_base, 0);
+
+        let regs = read_registers(&threads[0].port).expect("read arm64 registers");
+        assert_ne!(regs.program_counter().get(), 0);
+        assert_ne!(regs.stack_pointer(), 0);
+
+        // dyld snapshot hides libmicroscope_preload.dylib by default, shows it if requested.
+        let hidden = read_dyld_snapshot(&task, false).expect("dyld snapshot (hidden)");
+        let shown = read_dyld_snapshot(&task, true).expect("dyld snapshot (shown)");
+        assert!(
+            !hidden.images.iter().any(|img| img
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("libmicroscope_preload.dylib"))),
+            "preload dylib must be hidden from user module lists"
+        );
+        assert!(
+            shown.images.iter().any(|img| img
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("libmicroscope_preload.dylib"))),
+            "preload dylib must be loaded in the target"
+        );
+        assert!(
+            hidden.notifier_address.is_some(),
+            "dyld_image_notifier present"
+        );
+
+        // Locate main binary load address and verify memory read/write + 16 KiB code patch.
+        let main_img = hidden
+            .images
+            .iter()
+            .find(|img| img.path.file_name() == bin.file_name())
+            .expect("main executable in dyld snapshot");
+        let magic_bytes = task
+            .read_u32(main_img.load_address)
+            .expect("read MH_MAGIC_64");
+        assert_eq!(magic_bytes, 0xfeed_facf);
+
+        let slide = main_img
+            .load_address
+            .wrapping_sub(info.image.address_range().start.get());
+
+        let g_magic_sym = info
+            .image
+            .symbols_named("g_magic")
+            .next()
+            .expect("g_magic symbol");
+        let g_magic_va = g_magic_sym.address().get().wrapping_add(slide);
+        assert_eq!(
+            task.read_u64(g_magic_va).expect("read g_magic"),
+            0x1122_3344_5566_7788
+        );
+        task.write_memory(g_magic_va, &0xdead_beef_cafe_babe_u64.to_le_bytes())
+            .expect("write g_magic");
+        assert_eq!(
+            task.read_u64(g_magic_va).expect("re-read g_magic"),
+            0xdead_beef_cafe_babe
+        );
+
+        // Verify page-batched icache-flushed patch_instructions on add_one (patch -> restore).
+        let add_one_sym = info
+            .image
+            .symbols_named("add_one")
+            .next()
+            .expect("add_one symbol");
+        let add_one_va = add_one_sym.address().get().wrapping_add(slide);
+        let orig_insn = task
+            .read_u32(add_one_va)
+            .expect("read orig insn")
+            .to_le_bytes();
+        let brk_insn = crate::arch::aarch64::BREAKPOINT_OPCODE_BYTES;
+        task.patch_instructions(&[(add_one_va, &brk_insn)])
+            .expect("patch brk #0");
+        assert_eq!(
+            task.read_u32(add_one_va).expect("read brk"),
+            u32::from_le_bytes(brk_insn)
+        );
+        task.patch_instructions(&[(add_one_va, &orig_insn)])
+            .expect("restore orig insn");
+        assert_eq!(
+            task.read_u32(add_one_va).expect("read restored"),
+            u32::from_le_bytes(orig_insn)
+        );
+
+        // Release preload barrier -> child runs main() and exits 0 (proving g_magic write + restored code).
+        task.release_preload().expect("release preload");
+        let status = child.wait().expect("wait for child");
+        assert!(status.success(), "child exited with {status}");
+    }
+    let after_ports = sys::snapshot_mach_ports();
+    assert_eq!(
+        before_ports, after_ports,
+        "MacosTask preload handoff leaked Mach port rights or urefs"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn macho_tlv_resolution_matches_live_thread_local_address() {
+    let dir = temp_dir("tlv");
+    let bin = compile_c(
+        &dir,
+        "tlv_probe",
+        r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <unistd.h>
+_Thread_local uint64_t g_tls_val = 0x13572468ace01234ULL;
+_Thread_local uint64_t g_tls_second = 0x9988776655443322ULL;
+int main(void) {
+    g_tls_val += 1;
+    g_tls_second += 2;
+    printf("%p %p\n", (void*)&g_tls_val, (void*)&g_tls_second);
+    fflush(stdout);
+    usleep(500000);
+    return 0;
+}
+"#,
+    );
+
+    let handoff_port = ReceiveRight::allocate().expect("allocate handoff port");
+    let super::task::PreloadSpawn {
+        mut child, task, ..
+    } = MacosTask::spawn_with_preload(&bin, &LaunchOptions::default(), &handoff_port, &[], true)
+        .expect("spawn tlv_probe");
+
+    let hidden = read_dyld_snapshot(&task, false).expect("dyld snapshot");
+    let main_img = hidden
+        .images
+        .iter()
+        .find(|img| img.path.file_name() == bin.file_name())
+        .expect("main image");
+    let info = crate::debug_info::load_module(
+        &bin,
+        crate::ModuleImageId::new(1),
+        &crate::debug_info::DebugFileSearch::default(),
+    )
+    .expect("load tlv_probe debuginfo");
+    let slide = main_img
+        .load_address
+        .wrapping_sub(info.image.address_range().start.get());
+    let first_sym = info
+        .image
+        .symbols_named("g_tls_val")
+        .next()
+        .expect("g_tls_val TLV descriptor symbol");
+    let first_va = first_sym.address().get().wrapping_add(slide);
+
+    let second_sym = info
+        .image
+        .symbols_named("g_tls_second")
+        .next()
+        .expect("g_tls_second TLV descriptor symbol");
+    let second_va = second_sym.address().get().wrapping_add(slide);
+
+    // Let main() initialize both TLVs and sleep briefly.
+    task.release_preload().expect("release");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+
+    let suspended = task.suspend().expect("suspend tlv_probe");
+    let threads = list_threads(&task).expect("list threads");
+    let resolved_first =
+        resolve_macho_tlv(&task, threads[0].tsd_base, first_va).expect("resolve Mach-O TLV 1");
+    let live_first = task
+        .read_u64(resolved_first.get())
+        .expect("read live TLV 1 value");
+    assert_eq!(live_first, 0x1357_2468_ace0_1235);
+
+    let resolved_second =
+        resolve_macho_tlv(&task, threads[0].tsd_base, second_va).expect("resolve Mach-O TLV 2");
+    let live_second = task
+        .read_u64(resolved_second.get())
+        .expect("read live TLV 2 value");
+    assert_eq!(live_second, 0x9988_7766_5544_3324);
+    drop(suspended);
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refusal_diagnostics_classify_apple_platform_and_hardened_binaries() {
+    // 1. Apple platform binary (/bin/sleep) on disk and live PID.
+    let bin_refusal = classify_binary_refusal(std::path::Path::new("/bin/sleep"))
+        .expect("/bin/sleep must be refused");
+    assert!(
+        bin_refusal.contains("CS_PLATFORM_BINARY"),
+        "expected CS_PLATFORM_BINARY in: {bin_refusal}"
+    );
+    let mut sleep_child = Command::new("/bin/sleep")
+        .arg("5")
+        .spawn()
+        .expect("spawn /bin/sleep");
+    let pid_refusal = classify_pid_refusal(sleep_child.id());
+    assert!(
+        pid_refusal.contains("CS_PLATFORM_BINARY")
+            && pid_refusal.contains("System Integrity Protection"),
+        "unexpected /bin/sleep PID refusal: {pid_refusal}"
+    );
+    let _ = sleep_child.kill();
+    let _ = sleep_child.wait();
+
+    // 2. Hardened ad-hoc binary without get-task-allow.
+    let dir = temp_dir("hardened");
+    let bin = compile_c(&dir, "hardened_bin", "int main(void) { return 0; }\n");
+    let status = Command::new("rcodesign")
+        .args(["sign", "--code-signature-flags", "runtime"])
+        .arg(&bin)
+        .status()
+        .expect("rcodesign hardened");
+    assert!(status.success(), "rcodesign runtime sign failed");
+    let hardened_refusal = classify_binary_refusal(&bin).expect("hardened binary must be refused");
+    assert!(
+        hardened_refusal.contains("hardened runtime")
+            && hardened_refusal.contains("get-task-allow"),
+        "unexpected hardened refusal: {hardened_refusal}"
+    );
+
+    // 3. Plain ad-hoc binary PID refusal message contains the exact 4-bullet Section 2 remediation.
+    let plain_bin = compile_c(
+        &dir,
+        "plain_bin",
+        "#include <unistd.h>\nint main(void) { sleep(5); return 0; }\n",
+    );
+    let mut plain_child = Command::new(&plain_bin).spawn().expect("spawn plain_bin");
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let plain_refusal = classify_pid_refusal(plain_child.id());
+    assert!(
+        plain_refusal.contains("Target is ad-hoc signed without get-task-allow")
+            && plain_refusal.contains("sudo microscope debug --pid"),
+        "unexpected plain refusal: {plain_refusal}"
+    );
+    let _ = plain_child.kill();
+    let _ = plain_child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shebang_env_bypass_resolves_interpreter_directly() {
+    let dir = temp_dir("shebang");
+    let script = dir.join("run.sh");
+    fs::write(&script, "#!/usr/bin/env sh\necho hi\n").expect("write script");
+    let (interp, args) =
+        crate::backend::resolve_shebang_env_command(&script, &[std::ffi::OsString::from("arg1")])
+            .expect("resolve #!/usr/bin/env sh");
+    assert_eq!(interp.file_name().and_then(|n| n.to_str()), Some("sh"));
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0], script.as_os_str());
+    assert_eq!(args[1], "arg1");
+    let _ = fs::remove_dir_all(&dir);
+}
