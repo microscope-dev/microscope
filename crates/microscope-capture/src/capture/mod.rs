@@ -610,7 +610,9 @@ impl Capture {
                 }
             }
 
-            if call.abi > 2 || CallOutcome::from_number(call.outcome).is_none() {
+            if microscope_syscalls::Abi::from_code(call.abi).is_none()
+                || CallOutcome::from_number(call.outcome).is_none()
+            {
                 return Err("a call has an unknown ABI or outcome".into());
             }
         }
@@ -644,7 +646,9 @@ impl Capture {
             index(stat.process, self.processes.len(), "statistics' process")?;
             index(stat.thread, self.threads.len(), "statistics' thread")?;
             let end = u64::from(stat.errnos) + u64::from(stat.errno_count);
-            if end > self.syscall_errnos.len() as u64 || stat.abi > 2 {
+            if end > self.syscall_errnos.len() as u64
+                || microscope_syscalls::Abi::from_code(stat.abi).is_none()
+            {
                 return Err("statistics refer to missing errnos or an unknown ABI".into());
             }
         }

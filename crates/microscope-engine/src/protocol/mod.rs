@@ -685,10 +685,7 @@ pub struct FramePresentation {
     pub hidden_inline_frames: u32,
 }
 
-numeric_id!(
-    ProcessId,
-    "Identifies an inferior process; local attach accepts an operating-system process ID."
-);
+pub use microscope_core::ProcessId;
 
 #[derive(Debug, Default)]
 pub struct LaunchOptions {

@@ -13,7 +13,7 @@ use super::table;
 pub struct CallSet {
     calls: BTreeSet<SyscallId>,
 
-    bits: [Vec<u64>; 3],
+    bits: [Vec<u64>; Abi::COUNT],
 }
 
 impl CallSet {
@@ -26,7 +26,7 @@ impl CallSet {
     pub const fn none() -> Self {
         Self {
             calls: BTreeSet::new(),
-            bits: [Vec::new(), Vec::new(), Vec::new()],
+            bits: [const { Vec::new() }; Abi::COUNT],
         }
     }
 
@@ -41,7 +41,7 @@ impl CallSet {
     }
 
     fn index(&mut self) {
-        let mut bits: [Vec<u64>; 3] = Default::default();
+        let mut bits: [Vec<u64>; Abi::COUNT] = Default::default();
 
         for id in &self.calls {
             let words = id.abi.of_mut(&mut bits);

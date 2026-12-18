@@ -968,7 +968,7 @@ static SPECS: LazyLock<BTreeMap<&'static str, Spec>> = LazyLock::new(|| {
         .collect()
 });
 
-static BY_CALL: LazyLock<[Vec<Known>; 3]> = LazyLock::new(|| {
+static BY_CALL: LazyLock<[Vec<Known>; Abi::COUNT]> = LazyLock::new(|| {
     Abi::ALL.map(|abi| {
         super::table::calls(abi)
             .iter()

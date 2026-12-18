@@ -278,6 +278,10 @@ impl StackFrameId {
 }
 
 numeric_id!(
+    ProcessId,
+    "Identifies an inferior process; local attach accepts an operating-system process ID."
+);
+numeric_id!(
     ThreadId,
     "Identifies a thread within a debug session by its platform value."
 );

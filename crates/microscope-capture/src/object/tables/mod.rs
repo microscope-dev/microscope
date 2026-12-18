@@ -503,18 +503,9 @@ impl ChunkMerger {
     }
 }
 
-const fn abi_of(code: u8) -> Option<Abi> {
-    match code {
-        0 => Some(Abi::X86_64),
-        1 => Some(Abi::X86_32),
-        2 => Some(Abi::X32),
-        _ => None,
-    }
-}
-
 #[must_use]
 pub fn syscall_arg_count(abi: u8, number: u32) -> usize {
-    abi_of(abi)
+    Abi::from_code(abi)
         .and_then(|abi| specs::spec(SyscallId::new(abi, number)))
         .map_or(6, |spec| spec.args.len().min(6))
 }

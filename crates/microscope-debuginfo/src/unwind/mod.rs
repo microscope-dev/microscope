@@ -2,8 +2,12 @@ use std::collections::HashSet;
 
 use crate::ModuleImage;
 use crate::debug_info::UnwindInfo;
-use microscope_core::{ImageAddress, LoadedModule, UnwindTermination, VirtualAddress};
+use microscope_core::{
+    Architecture, ImageAddress, LoadedModule, TargetDescription, TargetOs, UnwindTermination,
+    VirtualAddress,
+};
 
+pub mod aarch64;
 pub mod code_copies;
 pub mod sample;
 pub mod x86_64;
@@ -12,6 +16,78 @@ pub use x86_64::{
     ARGUMENTS, CALL_CLOBBERED_REGISTERS, CALLEE_SAVED_REGISTERS, FRAME_POINTER,
     GO_CALL_CLOBBERED_REGISTERS, PROGRAM_COUNTER, STACK_POINTER, interrupted_registers,
 };
+
+#[must_use]
+pub const fn program_counter(arch: Architecture) -> DwarfRegister {
+    match arch {
+        Architecture::X86_64 => x86_64::PROGRAM_COUNTER,
+        Architecture::Aarch64 => aarch64::PROGRAM_COUNTER,
+    }
+}
+
+#[must_use]
+pub const fn stack_pointer(arch: Architecture) -> DwarfRegister {
+    match arch {
+        Architecture::X86_64 => x86_64::STACK_POINTER,
+        Architecture::Aarch64 => aarch64::STACK_POINTER,
+    }
+}
+
+#[must_use]
+pub const fn frame_pointer(arch: Architecture) -> DwarfRegister {
+    match arch {
+        Architecture::X86_64 => x86_64::FRAME_POINTER,
+        Architecture::Aarch64 => aarch64::FRAME_POINTER,
+    }
+}
+
+#[must_use]
+pub const fn call_clobbered_registers(arch: Architecture) -> &'static [DwarfRegister] {
+    match arch {
+        Architecture::X86_64 => &x86_64::CALL_CLOBBERED_REGISTERS,
+        Architecture::Aarch64 => &aarch64::CALL_CLOBBERED_REGISTERS,
+    }
+}
+
+#[must_use]
+pub const fn callee_saved_registers(arch: Architecture) -> &'static [DwarfRegister] {
+    match arch {
+        Architecture::X86_64 => &x86_64::CALLEE_SAVED_REGISTERS,
+        Architecture::Aarch64 => &aarch64::CALLEE_SAVED_REGISTERS,
+    }
+}
+
+#[must_use]
+pub const fn go_call_clobbered_registers(arch: Architecture) -> &'static [DwarfRegister] {
+    match arch {
+        Architecture::X86_64 => &x86_64::GO_CALL_CLOBBERED_REGISTERS,
+        Architecture::Aarch64 => &aarch64::GO_CALL_CLOBBERED_REGISTERS,
+    }
+}
+
+/// Recovers interrupted thread registers from a signal trampoline frame for the
+/// given target architecture and OS.
+pub fn interrupted_registers_for(
+    target: TargetDescription,
+    registers: &RegisterFile,
+    memory: &mut dyn MemoryReader,
+) -> Result<RegisterFile, VirtualAddress> {
+    match (target.architecture, target.os) {
+        (Architecture::X86_64, TargetOs::Linux) => {
+            let sp = registers
+                .get(x86_64::STACK_POINTER)
+                .ok_or_else(|| VirtualAddress::new(0))?;
+            x86_64::interrupted_registers(sp, memory)
+        }
+        (Architecture::Aarch64, TargetOs::Macos) => {
+            let uc = registers
+                .get(aarch64::X20)
+                .ok_or_else(|| VirtualAddress::new(0))?;
+            aarch64::darwin_interrupted_registers(uc, memory)
+        }
+        _ => Err(VirtualAddress::new(0)),
+    }
+}
 
 pub const DEFAULT_MAX_FRAMES: usize = 256;
 

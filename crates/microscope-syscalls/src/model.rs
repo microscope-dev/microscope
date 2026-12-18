@@ -18,12 +18,32 @@ pub enum Abi {
 impl Abi {
     pub const ALL: [Self; 3] = [Self::X86_64, Self::X86_32, Self::X32];
 
+    pub const COUNT: usize = Self::ALL.len();
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::X86_64 => 0,
+            Self::X86_32 => 1,
+            Self::X32 => 2,
+        }
+    }
+
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::X86_64),
+            1 => Some(Self::X86_32),
+            2 => Some(Self::X32),
+            _ => None,
+        }
+    }
+
     #[must_use]
     pub const fn from_index(index: u8) -> Self {
-        match index {
-            1 => Self::X86_32,
-            2 => Self::X32,
-            _ => Self::X86_64,
+        match Self::from_code(index) {
+            Some(abi) => abi,
+            None => Self::X86_64,
         }
     }
 
@@ -41,7 +61,7 @@ impl Abi {
         Self::ALL.into_iter().find(|abi| abi.suffix() == suffix)
     }
 
-    pub(super) const fn of<T>(self, table: &[T; 3]) -> &T {
+    pub(super) const fn of<T>(self, table: &[T; Self::COUNT]) -> &T {
         match self {
             Self::X86_64 => &table[0],
             Self::X86_32 => &table[1],
@@ -49,7 +69,7 @@ impl Abi {
         }
     }
 
-    pub(super) const fn of_mut<T>(self, table: &mut [T; 3]) -> &mut T {
+    pub(super) const fn of_mut<T>(self, table: &mut [T; Self::COUNT]) -> &mut T {
         match self {
             Self::X86_64 => &mut table[0],
             Self::X86_32 => &mut table[1],
