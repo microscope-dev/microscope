@@ -746,6 +746,10 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "compiles real C fixture with clang+dsymutil and compares N_OSO vs .dSYM parity"
+    )]
     fn n_oso_debug_map_and_dsym_yield_identical_functions_lines_and_variables() {
         use std::process::Command;
 

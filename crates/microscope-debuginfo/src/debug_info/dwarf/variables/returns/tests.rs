@@ -116,7 +116,7 @@ fn field(name: &str, ty: u32, offset: u64) -> RecordMember {
 }
 
 fn build_arm64_info(
-    types: Vec<TypeNode>,
+    types: &[TypeNode],
     functions: Vec<Function>,
     objects: Vec<DataObject>,
 ) -> DwarfVariableInfo {
@@ -127,7 +127,7 @@ fn build_arm64_info(
         &mut builder,
         &mut strings,
         &crate::image::types::Types {
-            nodes: &types,
+            nodes: types,
             classes: &classes,
         },
     )
@@ -180,6 +180,10 @@ fn ret_bytes(located: &Located) -> &[u8] {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "verifies scalar, HFA, mixed small struct, and indirect AAPCS64 return rules together"
+)]
 fn aapcs64_returns_scalars_hfa_mixed_small_and_indirect() {
     let i64_ty = base_node(0, "int64_t", BaseTypeEncoding::Signed, 8);
     let f64_ty = base_node(1, "double", BaseTypeEncoding::Floating, 8);
@@ -241,7 +245,7 @@ fn aapcs64_returns_scalars_hfa_mixed_small_and_indirect() {
     };
 
     let info = build_arm64_info(
-        vec![i64_ty, f64_ty, hfa_ty, mixed_ty, big_ty],
+        &[i64_ty, f64_ty, hfa_ty, mixed_ty, big_ty],
         vec![
             make_fn(0x1000, 0),
             make_fn(0x1100, 1),
@@ -363,7 +367,7 @@ fn arm64_go_registers_assign_x0_to_x15_and_v0_to_v15() {
         returns: Some(ReturnConvention::GoRegisters),
     };
     let info = build_arm64_info(
-        vec![i64_ty, f64_ty],
+        &[i64_ty, f64_ty],
         vec![func],
         vec![
             make_res(0, "~r0", 0),

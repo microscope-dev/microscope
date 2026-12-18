@@ -396,6 +396,19 @@ pub(crate) fn fuzz_signature(data: &[u8]) {
     let _ = parse_superblob(data);
 }
 
+/// Fuzz entrypoint exercising Mach-O / universal fat slice extraction,
+/// code-signature parsing, and full `USCOPEIM` debug-info loading.
+pub(crate) fn fuzz_image(data: &[u8]) {
+    let _ = extract_macho_slice(data);
+    let _ = parse_code_signature(data);
+    let _ = super::dwarf::load_bytes(
+        std::path::Path::new("fuzz.macho"),
+        data,
+        microscope_core::ModuleImageId::new(1),
+        &super::DebugFileSearch::default(),
+    );
+}
+
 /// Returns sorted, deduplicated function start addresses decoded from Mach-O
 /// `LC_FUNCTION_STARTS` (relative to the `__TEXT` segment `vmaddr`).
 #[must_use]
@@ -687,10 +700,10 @@ mod tests {
         entitlements_xml: Option<&str>,
     ) -> Vec<u8> {
         let mut cd = vec![0_u8; 44];
-        let ident_off = cd.len() as u32;
+        let ident_off = u32::try_from(cd.len()).unwrap();
         cd.extend_from_slice(ident.as_bytes());
         cd.push(0);
-        let cd_len = cd.len() as u32;
+        let cd_len = u32::try_from(cd.len()).unwrap();
         cd[0..4].copy_from_slice(&CSMAGIC_CODEDIRECTORY.to_be_bytes());
         cd[4..8].copy_from_slice(&cd_len.to_be_bytes());
         cd[8..12].copy_from_slice(&version.to_be_bytes());
@@ -702,7 +715,7 @@ mod tests {
         if let Some(xml) = entitlements_xml {
             let mut ent = Vec::with_capacity(8 + xml.len());
             ent.extend_from_slice(&CSMAGIC_EMBEDDED_ENTITLEMENTS.to_be_bytes());
-            ent.extend_from_slice(&((8 + xml.len()) as u32).to_be_bytes());
+            ent.extend_from_slice(&u32::try_from(8 + xml.len()).unwrap().to_be_bytes());
             ent.extend_from_slice(xml.as_bytes());
             blobs.push((5, ent));
         }
@@ -711,13 +724,13 @@ mod tests {
         let total_len = header_size + blobs.iter().map(|(_, b)| b.len()).sum::<usize>();
         let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(&CSMAGIC_EMBEDDED_SIGNATURE.to_be_bytes());
-        out.extend_from_slice(&(total_len as u32).to_be_bytes());
-        out.extend_from_slice(&(blobs.len() as u32).to_be_bytes());
+        out.extend_from_slice(&u32::try_from(total_len).unwrap().to_be_bytes());
+        out.extend_from_slice(&u32::try_from(blobs.len()).unwrap().to_be_bytes());
 
         let mut cursor = header_size;
         for (slot, blob) in &blobs {
             out.extend_from_slice(&slot.to_be_bytes());
-            out.extend_from_slice(&(cursor as u32).to_be_bytes());
+            out.extend_from_slice(&u32::try_from(cursor).unwrap().to_be_bytes());
             cursor += blob.len();
         }
         for (_, blob) in blobs {
@@ -791,18 +804,20 @@ mod tests {
         fat32.extend_from_slice(&macho::FAT_MAGIC.to_be_bytes());
         fat32.extend_from_slice(&2_u32.to_be_bytes());
         let x86_off = 4096_u32;
-        let arm_off = 4096_u32 + ((thin_x86.len() as u32 + 4095) & !4095);
+        let x86_len = u32::try_from(thin_x86.len()).unwrap();
+        let arm_len = u32::try_from(thin_arm64.len()).unwrap();
+        let arm_off = 4096_u32 + ((x86_len + 4095) & !4095);
         // Arch 0: x86_64
         fat32.extend_from_slice(&macho::CPU_TYPE_X86_64.to_be_bytes());
         fat32.extend_from_slice(&macho::CPU_SUBTYPE_X86_64_ALL.to_be_bytes());
         fat32.extend_from_slice(&x86_off.to_be_bytes());
-        fat32.extend_from_slice(&(thin_x86.len() as u32).to_be_bytes());
+        fat32.extend_from_slice(&x86_len.to_be_bytes());
         fat32.extend_from_slice(&12_u32.to_be_bytes());
         // Arch 1: arm64
         fat32.extend_from_slice(&macho::CPU_TYPE_ARM64.to_be_bytes());
         fat32.extend_from_slice(&macho::CPU_SUBTYPE_ARM64_ALL.to_be_bytes());
         fat32.extend_from_slice(&arm_off.to_be_bytes());
-        fat32.extend_from_slice(&(thin_arm64.len() as u32).to_be_bytes());
+        fat32.extend_from_slice(&arm_len.to_be_bytes());
         fat32.extend_from_slice(&12_u32.to_be_bytes());
         fat32.resize(x86_off as usize, 0);
         fat32.extend_from_slice(&thin_x86);

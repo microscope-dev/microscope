@@ -275,7 +275,11 @@ impl Walked {
     }
 }
 
-#[expect(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "CFI stack walk handles outermost, stack switches, signal trampolines, and caller steps in one loop"
+)]
 fn walk_cfi<M: Modules + ?Sized>(
     modules: &M,
     rules: &mut FrameRules,
@@ -927,6 +931,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "sets up mock Mach-O image, Darwin ucontext/mcontext memory, and verifies full 4-frame unwind"
+    )]
     fn darwin_arm64_sigtramp_recovers_interrupted_frame() {
         use crate::unwind::{UnwindStep, aarch64};
         use microscope_core::{

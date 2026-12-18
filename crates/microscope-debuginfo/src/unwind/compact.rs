@@ -1003,7 +1003,7 @@ mod tests {
         // Second-level regular page header (8 bytes)
         out.extend_from_slice(&UNWIND_SECOND_LEVEL_REGULAR.to_le_bytes());
         out.extend_from_slice(&8_u16.to_le_bytes());
-        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&u16::try_from(entries.len()).unwrap().to_le_bytes());
         for &(func_off, encoding) in entries {
             out.extend_from_slice(&func_off.to_le_bytes());
             out.extend_from_slice(&encoding.to_le_bytes());
@@ -1012,6 +1012,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "tests all four ARM64 compact-unwind modes and callee-saved register slots"
+    )]
     fn decodes_all_four_arm64_modes_and_callee_saved_pairs() {
         let base = 0x1_0000_0000_u64;
         // 0x100: frameless stack=32 (2 * 16 -> 0x0200_2000)
@@ -1138,6 +1142,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::similar_names,
+        reason = "caller_sp and caller_fp are distinct register names"
+    )]
     fn adjusts_frame_unwind_across_prologue_body_and_epilogue_instructions() {
         let base = 0x1_0000_0000_u64;
         let func = base + 0x100;

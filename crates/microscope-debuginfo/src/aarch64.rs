@@ -748,6 +748,10 @@ mod tests {
     use super::*;
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "exhaustive llvm-mc verified instruction decode table"
+    )]
     fn decodes_llvm_mc_verified_instruction_vectors() {
         let cases: &[(u32, Insn)] = &[
             // Branches & calls
@@ -1117,7 +1121,7 @@ mod tests {
             ];
 
             for (cond, &want) in expected.iter().enumerate() {
-                let got = Insn::eval_cond(cond as u8, nzcv);
+                let got = Insn::eval_cond(u8::try_from(cond).unwrap(), nzcv);
                 assert_eq!(
                     got, want,
                     "cond={cond:#x} flags={flags:#06b} (N={n} Z={z} C={c} V={v})"

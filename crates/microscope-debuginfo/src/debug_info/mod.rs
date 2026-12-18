@@ -51,6 +51,11 @@ pub fn fuzz_js_source_map(data: &[u8]) {
 }
 
 #[doc(hidden)]
+pub fn fuzz_macho_image(data: &[u8]) {
+    macho::fuzz_image(data);
+}
+
+#[doc(hidden)]
 pub fn fuzz_macho_signature(data: &[u8]) {
     macho::fuzz_signature(data);
 }
@@ -515,6 +520,25 @@ mod tests {
 
             let image = &load.as_ref().expect("run `just build-test-programs`").image;
             assert_eq!((image.path(), image.id()), (path.as_path(), *id));
+        }
+    }
+
+    #[test]
+    fn macho_fuzz_entrypoints_handle_arbitrary_inputs() {
+        let samples: &[&[u8]] = &[
+            &[],
+            &[0xcf, 0xfa, 0xed, 0xfe],
+            &[0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 1],
+            &[0xfa, 0xde, 0x0c, 0xc0, 0, 0, 0, 12, 0, 0, 0, 0],
+            b"dyld_v1   arm64e\0\0\0\0\0\0\0\0",
+            &[0xff; 128],
+        ];
+        for &sample in samples {
+            super::fuzz_macho_image(sample);
+            super::fuzz_macho_signature(sample);
+            super::fuzz_debug_map(sample);
+            super::fuzz_compact_unwind(sample);
+            super::fuzz_dyld_cache(sample);
         }
     }
 }
