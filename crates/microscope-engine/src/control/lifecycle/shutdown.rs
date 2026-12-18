@@ -156,6 +156,7 @@ pub(crate) fn handle_exec_event<P: LiveTraceOps>(ctrl: &mut Controller<P>, pid: 
         .map(|registers| registers.stack_pointer());
 
     inferior.tracked.remove(&pid);
+    inferior.main_thread = pid;
     inferior.threads.insert(pid, survivor);
     inferior.traps.breakpoints.clear();
     inferior.traps.former_sites.clear();

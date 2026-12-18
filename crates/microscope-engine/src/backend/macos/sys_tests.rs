@@ -22,7 +22,7 @@ fn darwin_host_queries_work() {
     assert!(sys::process_start_time(i32::try_from(me).unwrap()).is_some());
     assert!(!sys::process_exited(me));
     assert!(!sys::process_threads(me).is_empty());
-    assert!(sys::list_user_processes().iter().any(|p| p.pid == me));
+    assert!(super::list_user_processes().iter().any(|p| p.pid == me));
     assert!(sys::csops_status(me).is_some());
 }
 

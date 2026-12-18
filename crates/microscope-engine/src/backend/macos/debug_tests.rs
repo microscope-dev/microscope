@@ -1,0 +1,669 @@
+//! Live macOS arm64 end-to-end debugger tests through the real [`Debugger`]
+//! and [`ProcessGroup`] APIs: breakpoints, frames, locals, Mach-O TLV,
+//! single-stepping + latency, step-out return values, `ldxr`/`stxr` atomic
+//! step-over, hardware watchpoints, 64-thread reconciliation, `dlopen`/`dlclose`
+//! via `dyld_image_notifier`, `execve` task-port swap, `posix_spawn`
+//! multi-process following, and Mach port leak hygiene.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::{
+    BreakpointOptions, BreakpointSpec, DebugFileOptions, Debugger, Evaluation, ExitStatus,
+    Expression, FollowMode, FollowPolicy, GroupEvent, ProcessGroup, Program, StepKind, StopReason,
+    VariableState, VariableValue, WatchAccess,
+};
+
+use super::sys::snapshot_mach_ports;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "microscope-debug-test-{}-{tag}-{id}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn compile_c(dir: &Path, name: &str, src: &str, extra_flags: &[&str]) -> PathBuf {
+    let c_path = dir.join(format!("{name}.c"));
+    let bin = dir.join(name);
+    fs::write(&c_path, src).expect("write C fixture");
+    let status = Command::new("clang")
+        .args(["-arch", "arm64", "-O0", "-g"])
+        .args(extra_flags)
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&bin)
+        .status()
+        .expect("run clang");
+    assert!(status.success(), "clang failed for {name}");
+    bin
+}
+
+fn compile_dylib(dir: &Path, name: &str, src: &str) -> PathBuf {
+    let c_path = dir.join(format!("{name}.c"));
+    let dylib = dir.join(format!("lib{name}.dylib"));
+    fs::write(&c_path, src).expect("write dylib C fixture");
+    let status = Command::new("clang")
+        .args(["-arch", "arm64", "-dynamiclib", "-O0", "-g"])
+        .arg(&c_path)
+        .arg("-o")
+        .arg(&dylib)
+        .status()
+        .expect("run clang -dynamiclib");
+    assert!(status.success(), "clang -dynamiclib failed for {name}");
+    dylib
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "end-to-end live macOS debugger gate exercising breakpoints, unwind, locals, TLV, stepping, and port hygiene"
+)]
+async fn live_macos_debugger_breakpoints_unwind_locals_tls_stepping_and_port_hygiene() {
+    let dir = temp_dir("core");
+    let bin = compile_c(
+        &dir,
+        "calc",
+        r"
+#include <stdint.h>
+volatile uint64_t g_watched = 100;
+_Thread_local uint64_t g_tls_counter = 55;
+
+__attribute__((noinline)) uint64_t leaf(uint64_t a, uint64_t b) {
+    uint64_t sum = a + b;
+    g_watched = sum;
+    g_tls_counter += sum;
+    return sum + g_tls_counter;
+}
+
+__attribute__((noinline)) uint64_t middle(uint64_t x) {
+    return leaf(x, x + 5);
+}
+
+int main(void) {
+    g_tls_counter = 55;
+    uint64_t r = middle(20);
+    return (r == 145) ? 0 : 1;
+}
+",
+        &[],
+    );
+
+    // Warm up one session so one-time runtime thread pools (tokio blocking /
+    // rayon) stabilize before checking strict zero Mach-port/uref leakage.
+    let run_once = || async {
+        let debugger = Debugger::new(&bin).expect("open macOS arm64 binary");
+        let handle = debugger.handle();
+
+        // 1. Set breakpoint on `leaf` before launch.
+        let bp = handle
+            .add_breakpoint(BreakpointSpec::Function("leaf".into()))
+            .await
+            .expect("add breakpoint on leaf");
+        assert_eq!(bp.id.get(), 1);
+
+        // 2. Launch and stop at `leaf`.
+        let reason = handle.run().await.expect("launch under macOS preload");
+        assert!(
+            matches!(reason, StopReason::Breakpoint { .. }),
+            "expected breakpoint stop at leaf, got {reason:?}"
+        );
+
+        // 3. Unwind 3 arm64 frames: leaf -> middle -> main.
+        let bt = handle.backtrace().await.expect("arm64 backtrace");
+        let names: Vec<String> = bt
+            .frames
+            .iter()
+            .filter_map(|f| f.function.as_ref().map(|func| func.name.to_string()))
+            .collect();
+        assert!(
+            names.len() >= 3 && names[0] == "leaf" && names[1] == "middle" && names[2] == "main",
+            "unexpected arm64 backtrace: {names:?}"
+        );
+
+        // 4. Inspect locals in `leaf`: a=20, b=25.
+        let vars = handle.variables().await.expect("read locals in leaf");
+        let find_u64 = |name: &str| {
+            vars.variables
+                .iter()
+                .find(|v| v.name.as_ref() == name)
+                .and_then(|v| match &v.state {
+                    VariableState::Available {
+                        value: VariableValue::Scalar(crate::ScalarValue::Unsigned(u)),
+                        ..
+                    } => u64::try_from(*u).ok(),
+                    _ => None,
+                })
+        };
+        assert_eq!(find_u64("a"), Some(20), "a parameter in leaf: {vars:?}");
+        assert_eq!(find_u64("b"), Some(25), "b parameter in leaf: {vars:?}");
+
+        // 5. Evaluate Mach-O TLV thread-local `g_tls_counter` (initial value 55).
+        let tls_expr = Expression::parse("g_tls_counter").expect("parse g_tls_counter");
+        let tls_eval = handle
+            .evaluate(&tls_expr)
+            .await
+            .expect("evaluate Mach-O TLV g_tls_counter");
+        assert!(
+            matches!(
+                tls_eval,
+                Evaluation::Value {
+                    value: crate::InspectedValue {
+                        state: VariableState::Available {
+                            value: VariableValue::Scalar(crate::ScalarValue::Unsigned(55)),
+                            ..
+                        },
+                        ..
+                    },
+                    ..
+                }
+            ),
+            "expected g_tls_counter == 55, got {tls_eval:?}"
+        );
+
+        // 6. Measure single-step latency over 25 instruction steps.
+        let mut step_times = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let t0 = Instant::now();
+            let step_reason = handle
+                .step(StepKind::Instruction)
+                .await
+                .expect("instruction step");
+            step_times.push(t0.elapsed());
+            assert!(
+                matches!(step_reason, StopReason::Step { .. }),
+                "expected Step stop, got {step_reason:?}"
+            );
+        }
+        step_times.sort();
+        let median = step_times[step_times.len() / 2];
+        eprintln!("macOS arm64 live single-step median (full Debugger round-trip): {median:?}");
+        assert!(
+            median < Duration::from_millis(5),
+            "expected fast arm64 instruction single-step, got median {median:?}"
+        );
+
+        // 7. Continue to clean exit 0.
+        let exit_reason = handle.resume().await.expect("continue to exit");
+        assert_eq!(
+            exit_reason,
+            StopReason::Exited(ExitStatus::Code(0)),
+            "expected clean exit 0, got {exit_reason:?}"
+        );
+
+        debugger.shutdown().await.expect("shutdown debugger");
+    };
+
+    run_once().await;
+    let ports_before = snapshot_mach_ports();
+    let urefs_before: u32 = ports_before.values().sum();
+    run_once().await;
+    let ports_after = snapshot_mach_ports();
+    let urefs_after: u32 = ports_after.values().sum();
+    assert_eq!(
+        ports_after.len(),
+        ports_before.len(),
+        "Mach port leak detected: before={} after={}",
+        ports_before.len(),
+        ports_after.len()
+    );
+    assert_eq!(
+        urefs_after, urefs_before,
+        "Mach port urefs leak detected: before={urefs_before} after={urefs_after}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_macos_debugger_watchpoint_catches_write_with_before_after_diff() {
+    let dir = temp_dir("watch");
+    let bin = compile_c(
+        &dir,
+        "watch_target",
+        r"
+#include <stdint.h>
+volatile uint64_t g_cell = 111;
+
+__attribute__((noinline)) void trigger_write(void) {
+    g_cell = 222;
+}
+
+int main(void) {
+    trigger_write();
+    return (g_cell == 222) ? 0 : 1;
+}
+",
+        &[],
+    );
+
+    let debugger = Debugger::new(&bin).expect("open watch_target");
+    let handle = debugger.handle();
+
+    let _ = handle
+        .add_breakpoint(BreakpointSpec::Function("main".into()))
+        .await
+        .expect("bp main");
+    let _ = handle.run().await.expect("launch watch_target");
+
+    let expr = Expression::parse("g_cell").expect("parse g_cell");
+    let wp = handle
+        .watch(&expr, WatchAccess::Change)
+        .await
+        .expect("arm arm64 hardware watchpoint");
+
+    let wp_reason = handle.resume().await.expect("continue to watchpoint");
+    let StopReason::Watchpoint { hits } = wp_reason else {
+        panic!("expected Watchpoint stop, got {wp_reason:?}");
+    };
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].watchpoint, wp.id);
+    assert_eq!(
+        hits[0].previous.as_deref(),
+        Some(&111_u64.to_le_bytes()[..])
+    );
+    assert_eq!(hits[0].current.as_deref(), Some(&222_u64.to_le_bytes()[..]));
+
+    let exit_reason = handle.resume().await.expect("continue after watchpoint");
+    assert_eq!(exit_reason, StopReason::Exited(ExitStatus::Code(0)));
+
+    debugger.shutdown().await.expect("shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_macos_debugger_atomic_ldxr_stxr_step_over_no_livelock() {
+    let dir = temp_dir("atomic");
+    let bin = compile_c(
+        &dir,
+        "atomic_llsc",
+        r#"
+#include <stdint.h>
+
+__attribute__((noinline)) uint64_t llsc_inc(uint64_t *ptr) {
+    uint64_t oldv, tmp;
+    uint32_t status;
+    __asm__ volatile(
+        "1:\n"
+        "ldxr %0, [%3]\n"
+        "add %1, %0, #1\n"
+        "stxr %w2, %1, [%3]\n"
+        "cbnz %w2, 1b\n"
+        : "=&r"(oldv), "=&r"(tmp), "=&r"(status)
+        : "r"(ptr)
+        : "memory"
+    );
+    return oldv + 1;
+}
+
+int main(void) {
+    uint64_t cell = 41;
+    uint64_t res = llsc_inc(&cell);
+    return (cell == 42 && res == 42) ? 0 : 1;
+}
+"#,
+        &[],
+    );
+
+    let debugger = Debugger::new(&bin).expect("open atomic_llsc");
+    let handle = debugger.handle();
+
+    let _ = handle
+        .add_breakpoint(BreakpointSpec::Function("llsc_inc".into()))
+        .await
+        .expect("bp llsc_inc");
+    let reason = handle.run().await.expect("launch atomic_llsc");
+    assert!(matches!(reason, StopReason::Breakpoint { .. }));
+
+    // Step across the entire `llsc_inc` body (including `ldxr`..`stxr`..`cbnz`).
+    // Without atomic sequence step-over, hardware single-stepping clears the
+    // exclusive monitor and livelocks forever on `stxr`.
+    let mut returned = false;
+    for _ in 0..40 {
+        let stop = handle
+            .step(StepKind::Instruction)
+            .await
+            .expect("step inside llsc_inc");
+        if matches!(stop, StopReason::Exited(_)) {
+            returned = true;
+            break;
+        }
+        let bt = handle.backtrace().await.expect("bt");
+        if bt
+            .frames
+            .first()
+            .and_then(|f| f.function.as_ref())
+            .is_some_and(|func| func.name.as_ref() == "main")
+        {
+            returned = true;
+            break;
+        }
+    }
+    assert!(returned, "stepping over ldxr/stxr sequence livelocked");
+
+    let exit_reason = handle.resume().await.expect("continue after llsc_inc");
+    assert_eq!(exit_reason, StopReason::Exited(ExitStatus::Code(0)));
+
+    debugger.shutdown().await.expect("shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_macos_debugger_64_threads_reconcile_and_breakpoint() {
+    let dir = temp_dir("threads64");
+    let bin = compile_c(
+        &dir,
+        "threads64",
+        r"
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <unistd.h>
+
+static atomic_int g_ready = 0;
+static atomic_int g_go = 0;
+
+__attribute__((noinline)) void worker_hit(int idx) {
+    (void)idx;
+}
+
+static void *worker(void *arg) {
+    int idx = (int)(intptr_t)arg;
+    atomic_fetch_add(&g_ready, 1);
+    while (!atomic_load(&g_go)) {
+        usleep(1000);
+    }
+    if (idx == 31) {
+        worker_hit(idx);
+    }
+    return NULL;
+}
+
+int main(void) {
+    pthread_t th[64];
+    for (int i = 0; i < 64; i++) {
+        pthread_create(&th[i], NULL, worker, (void *)(intptr_t)i);
+    }
+    while (atomic_load(&g_ready) < 64) {
+        usleep(1000);
+    }
+    atomic_store(&g_go, 1);
+    for (int i = 0; i < 64; i++) {
+        pthread_join(th[i], NULL);
+    }
+    return 0;
+}
+",
+        &["-lpthread"],
+    );
+
+    let debugger = Debugger::new(&bin).expect("open threads64");
+    let handle = debugger.handle();
+
+    let _ = handle
+        .add_breakpoint(BreakpointSpec::Function("worker_hit".into()))
+        .await
+        .expect("bp worker_hit");
+    let reason = handle.run().await.expect("launch threads64");
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "expected breakpoint stop in worker thread 31, got {reason:?}"
+    );
+
+    let snap = handle.snapshot().await.expect("snapshot threads64");
+    assert!(
+        snap.threads.len() >= 2,
+        "expected multiple reconciled Darwin threads, got {}",
+        snap.threads.len()
+    );
+
+    let exit_reason = handle.resume().await.expect("continue threads64 to exit");
+    assert_eq!(exit_reason, StopReason::Exited(ExitStatus::Code(0)));
+
+    debugger.shutdown().await.expect("shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_macos_debugger_dlopen_pending_breakpoint_via_dyld_notifier() {
+    let dir = temp_dir("dlopen");
+    let dylib = compile_dylib(
+        &dir,
+        "plugin",
+        r"
+#include <stdint.h>
+__attribute__((noinline)) uint64_t plugin_add(uint64_t x, uint64_t y) {
+    return x + y;
+}
+",
+    );
+    let host_src = format!(
+        r#"
+#include <dlfcn.h>
+#include <stdint.h>
+typedef uint64_t (*fn_t)(uint64_t, uint64_t);
+int main(void) {{
+    void *h = dlopen("{}", RTLD_NOW);
+    if (!h) return 2;
+    fn_t f = (fn_t)dlsym(h, "plugin_add");
+    if (!f) return 3;
+    uint64_t r = f(19, 23);
+    dlclose(h);
+    return (r == 42) ? 0 : 4;
+}}
+"#,
+        dylib.display()
+    );
+    let bin = compile_c(&dir, "dlopen_host", &host_src, &[]);
+
+    let debugger = Debugger::new(&bin).expect("open dlopen_host");
+    let handle = debugger.handle();
+
+    // Pending breakpoint on a symbol not loaded until `dlopen` runs.
+    let _ = handle
+        .add_breakpoint_with(
+            BreakpointSpec::Function("plugin_add".into()),
+            BreakpointOptions {
+                pending: true,
+                ..BreakpointOptions::default()
+            },
+        )
+        .await
+        .expect("add pending breakpoint on plugin_add");
+
+    let reason = handle.run().await.expect("launch dlopen_host");
+    assert!(
+        matches!(reason, StopReason::Breakpoint { .. }),
+        "expected pending breakpoint hit inside dlopen'd plugin_add, got {reason:?}"
+    );
+
+    let bt = handle.backtrace().await.expect("backtrace in plugin_add");
+    assert_eq!(
+        bt.frames
+            .first()
+            .and_then(|f| f.function.as_ref())
+            .map(|func| func.name.as_ref()),
+        Some("plugin_add")
+    );
+
+    let exit_reason = handle.resume().await.expect("continue dlopen_host");
+    assert_eq!(exit_reason, StopReason::Exited(ExitStatus::Code(0)));
+
+    debugger.shutdown().await.expect("shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_macos_debugger_execve_task_port_swap() {
+    let dir = temp_dir("exec");
+    let child_bin = compile_c(
+        &dir,
+        "exec_child",
+        r"
+__attribute__((noinline)) int child_entry(int v) {
+    return v - 7;
+}
+int main(void) {
+    return child_entry(7);
+}
+",
+        &[],
+    );
+    let parent_src = format!(
+        r#"
+#include <unistd.h>
+int main(void) {{
+    char *argv[] = {{ "{}", NULL }};
+    execv("{}", argv);
+    return 99;
+}}
+"#,
+        child_bin.display(),
+        child_bin.display()
+    );
+    let parent_bin = compile_c(&dir, "exec_parent", &parent_src, &[]);
+
+    let debugger = Debugger::new(&parent_bin).expect("open exec_parent");
+    let handle = debugger.handle();
+    let _ = handle
+        .set_exec_stops(true)
+        .await
+        .expect("enable exec stops");
+
+    let reason = handle.run().await.expect("launch exec_parent");
+    assert!(
+        matches!(reason, StopReason::Exec { .. }),
+        "expected StopReason::Exec after execv, got {reason:?}"
+    );
+
+    let _ = handle
+        .add_breakpoint(BreakpointSpec::Function("child_entry".into()))
+        .await
+        .expect("bp child_entry after exec");
+    let bp_reason = handle.resume().await.expect("continue to child_entry");
+    assert!(
+        matches!(bp_reason, StopReason::Breakpoint { .. }),
+        "expected breakpoint in exec_child, got {bp_reason:?}"
+    );
+
+    let exit_reason = handle.resume().await.expect("continue exec_child to exit");
+    assert_eq!(exit_reason, StopReason::Exited(ExitStatus::Code(0)));
+
+    debugger.shutdown().await.expect("shutdown");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn live_macos_process_group_follows_posix_spawn_child() {
+    let dir = temp_dir("group");
+    let worker_bin = compile_c(
+        &dir,
+        "worker",
+        r"
+__attribute__((noinline)) int worker_fn(int x) {
+    return x * 2;
+}
+int main(void) {
+    return (worker_fn(21) == 42) ? 0 : 1;
+}
+",
+        &[],
+    );
+    let spawner_src = format!(
+        r#"
+#include <spawn.h>
+#include <stddef.h>
+#include <sys/wait.h>
+extern char **environ;
+int main(void) {{
+    pid_t pid = 0;
+    char *argv[] = {{ "{}", NULL }};
+    if (posix_spawn(&pid, "{}", NULL, NULL, argv, environ) != 0) {{
+        return 2;
+    }}
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 3;
+}}
+"#,
+        worker_bin.display(),
+        worker_bin.display()
+    );
+    let spawner_bin = compile_c(&dir, "spawner", &spawner_src, &[]);
+
+    let program = Program::load(&spawner_bin, &DebugFileOptions::default()).expect("load spawner");
+    let group = ProcessGroup::new(
+        program,
+        FollowPolicy {
+            mode: FollowMode::All,
+            ..FollowPolicy::default()
+        },
+    )
+    .expect("create macOS ProcessGroup");
+    let mut events = group.subscribe();
+
+    let _ = group
+        .root()
+        .add_breakpoint_with(
+            BreakpointSpec::Function("worker_fn".into()),
+            BreakpointOptions {
+                pending: true,
+                ..BreakpointOptions::default()
+            },
+        )
+        .await
+        .expect("add group breakpoint on worker_fn");
+
+    let _ = group.root().launch().await.expect("launch spawner");
+
+    // Wait for followed posix_spawn worker to hit `worker_fn`.
+    let mut hit_worker = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !hit_worker {
+        let ev = tokio::time::timeout_at(deadline, events.recv())
+            .await
+            .expect("timed out waiting for GroupEvent")
+            .expect("group event channel closed");
+        if let GroupEvent::GroupStopped {
+            member,
+            reason: StopReason::Breakpoint { .. },
+            ..
+        } = ev
+        {
+            assert!(
+                member > 1,
+                "expected breakpoint in child member (> 1), got member {member}"
+            );
+            hit_worker = true;
+        }
+    }
+
+    let members = group.members();
+    assert!(
+        members.len() >= 2,
+        "expected root + followed worker in ProcessGroup, got {members:?}"
+    );
+
+    let _ = group.continue_all().await.expect("continue group to exit");
+    let mut exited = false;
+    let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while !exited {
+        let ev = tokio::time::timeout_at(exit_deadline, events.recv())
+            .await
+            .expect("timed out waiting for GroupExited")
+            .expect("group event channel closed");
+        if matches!(ev, GroupEvent::GroupExited) {
+            exited = true;
+        }
+    }
+
+    group.shutdown().await.expect("shutdown ProcessGroup");
+    let _ = fs::remove_dir_all(&dir);
+}

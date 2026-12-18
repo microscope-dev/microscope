@@ -21,16 +21,16 @@ fn ensure_loader_breakpoint<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result
         return Ok(());
     }
 
-    let Some(address) = ctrl
-        .modules
-        .loaded
-        .values()
-        .filter(|module| module.loaded.id != ctrl.modules.main.id)
-        .find_map(|module| {
-            let symbol = module.image.symbol_named(LOADER_HOOK).ok()?;
-            module.loaded.virtual_address(symbol.address()).ok()
-        })
-    else {
+    let Some(address) = ctrl.ptrace.loader_hook_address(inferior.tgid).or_else(|| {
+        ctrl.modules
+            .loaded
+            .values()
+            .filter(|module| module.loaded.id != ctrl.modules.main.id)
+            .find_map(|module| {
+                let symbol = module.image.symbol_named(LOADER_HOOK).ok()?;
+                module.loaded.virtual_address(symbol.address()).ok()
+            })
+    }) else {
         return Ok(());
     };
 
@@ -58,16 +58,24 @@ pub(super) fn queue_module_refresh<P: LiveTraceOps>(ctrl: &mut Controller<P>) ->
 }
 pub(crate) fn refresh_libraries<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<()> {
     let phase = crate::span!("modules");
-    let lost_locations = super::modules::refresh_modules(ctrl)?;
+    let refresh = super::modules::refresh_modules(ctrl)?;
     drop(phase);
     ensure_loader_breakpoint(ctrl)?;
     super::language_exceptions::sync_runtime_hooks(ctrl)?;
     super::stack_watches::sync_stack_movers(ctrl)?;
     super::interpreted_watches::sync_interpreted_movers(ctrl)?;
-    super::indirect::learn_from_got(ctrl, None);
-    super::indirect::sync_resolvers(ctrl)?;
     super::inspector::sync_inspector_hooks(ctrl)?;
-    let locations_changed = reresolve_breakpoints(ctrl, lost_locations)?;
+    let has_pending_indirect = ctrl
+        .session
+        .inferior()
+        .is_some_and(|inferior| !inferior.steps.indirect.planted().is_empty());
+    let locations_changed = if refresh.changed || has_pending_indirect {
+        super::indirect::learn_from_got(ctrl, None);
+        super::indirect::sync_resolvers(ctrl)?;
+        reresolve_breakpoints(ctrl, refresh.lost_locations)?
+    } else {
+        false
+    };
     super::runtime_agents::arm_new_agents(ctrl);
     let arming_changed = super::managed::sync_runtime_arming(ctrl);
 

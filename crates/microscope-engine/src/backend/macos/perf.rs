@@ -517,7 +517,17 @@ pub const fn is_hardware_fallback_error(_error: &io::Error) -> bool {
 }
 
 pub fn read_memory(pid: u32, address: u64, buffer: &mut [u8]) -> io::Result<usize> {
-    super::sys::read_process_memory(pid, address, buffer)
+    if pid == std::process::id() {
+        return super::sys::mach_vm_read(&super::sys::self_task_send_right(), address, buffer)
+            .map_err(|_| std::io::Error::from_raw_os_error(14));
+    }
+    if super::sys::process_exited(pid) {
+        return Err(std::io::Error::from_raw_os_error(super::sys::ESRCH));
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        super::LIVE_PROFILE_UNAVAILABLE,
+    ))
 }
 
 pub fn read_memory_each(_pid: u32, reads: &mut [(crate::VirtualAddress, &mut [u8])]) -> Vec<bool> {

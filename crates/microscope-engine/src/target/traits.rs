@@ -371,6 +371,12 @@ pub trait ProcessDiscovery {
         Ok(ProcessMappings::default())
     }
 
+    /// Optional dynamic-loader notification hook address (e.g., `dyld_image_notifier`
+    /// on macOS) used instead of symbol lookup for `_dl_debug_state`.
+    fn loader_hook_address(&self, _process: ProcessId) -> Option<VirtualAddress> {
+        None
+    }
+
     fn process_program(&self, _process: ProcessId) -> Result<ProcessProgram> {
         Err(backend_error(LinuxError::UnsupportedExec(
             "the inferior replaced its program, which this tracer cannot read".to_owned(),

@@ -11,11 +11,15 @@
  */
 
 #include <mach/mach.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <sys/ptrace.h>
 #include <unistd.h>
 
 #define MICROSCOPE_MSG_ID_PRELOAD_HANDOFF 0x4d530001u
+#define MICROSCOPE_MSG_ID_PRELOAD_GO_AHEAD_STOP 0x4d530003u
 
 struct microscope_preload_handoff_msg {
     mach_msg_header_t header;
@@ -37,8 +41,29 @@ _Static_assert(offsetof(struct microscope_preload_handoff_msg, pid) == 40,
 _Static_assert(offsetof(struct microscope_preload_handoff_msg, ppid) == 44,
                "handoff ppid offset must match wire.rs");
 
+static int should_self_trace(void) {
+    const char *env = getenv("MICROSCOPE_PRELOAD_TRACE_PPID");
+    if (env == NULL || *env == '\0') {
+        return 0;
+    }
+    uint64_t val = 0;
+    for (const char *p = env; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') {
+            return 0;
+        }
+        val = val * 10u + (uint64_t)(*p - '0');
+    }
+    return val > 0 && (pid_t)val == getppid();
+}
+
 __attribute__((constructor, visibility("hidden")))
 static void microscope_preload_handoff(void) {
+    int trace_me = should_self_trace();
+    if (trace_me) {
+        (void)ptrace(PT_TRACE_ME, 0, (caddr_t)0, 0);
+        (void)ptrace(PT_SIGEXC, 0, (caddr_t)0, 0);
+    }
+
     mach_port_t self = mach_task_self();
     mach_port_array_t ports = NULL;
     mach_msg_type_number_t count = 0;
@@ -83,15 +108,25 @@ static void microscope_preload_handoff(void) {
     msg.pid = (uint32_t)getpid();
     msg.ppid = (uint32_t)getppid();
 
+    int stop_after = 0;
     kern_return_t kr = mach_msg(&msg.header, MACH_SEND_MSG, sizeof(msg), 0,
                                 MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE,
                                 MACH_PORT_NULL);
     if (kr == KERN_SUCCESS) {
         struct microscope_go_ahead_reply reply;
-        (void)mach_msg(&reply.header, MACH_RCV_MSG, 0, sizeof(reply),
-                       reply_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL);
+        if (mach_msg(&reply.header, MACH_RCV_MSG, 0, sizeof(reply),
+                     reply_port, MACH_MSG_TIMEOUT_NONE, MACH_PORT_NULL) ==
+            KERN_SUCCESS) {
+            stop_after =
+                ((uint32_t)reply.header.msgh_id ==
+                 MICROSCOPE_MSG_ID_PRELOAD_GO_AHEAD_STOP);
+        }
     }
 
     (void)mach_port_destruct(self, reply_port, 0, 0);
     (void)mach_port_deallocate(self, parent_port);
+
+    if (trace_me && stop_after) {
+        (void)kill(getpid(), SIGSTOP);
+    }
 }

@@ -46,6 +46,7 @@ pub const MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY_REPLY: i32 = 2507;
 /// Custom Mach message IDs for `libmicroscope_preload.dylib` task-port handoff.
 pub const MSG_ID_PRELOAD_HANDOFF: i32 = 0x4d53_0001;
 pub const MSG_ID_PRELOAD_GO_AHEAD: i32 = 0x4d53_0002;
+pub const MSG_ID_PRELOAD_GO_AHEAD_STOP: i32 = 0x4d53_0003;
 
 /// Default little-endian `NDR_record` verified against Apple SDK 14.4 (`<mach/ndr.h>`).
 pub const NDR_RECORD: [u8; 8] = [0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00];
@@ -210,16 +211,15 @@ pub fn decode_exception(bytes: &[u8]) -> Result<DecodedException, WireError> {
     let task_port = read_u32_le(bytes, 40)?;
     // Skip 8-byte NDR_record at 52..60.
     let exception = read_i32_le(bytes, 60)?;
-    let code_u32_count = read_u32_le(bytes, 64)?;
-    // `MACH_EXCEPTION_CODES` encodes each 64-bit subcode as two `u32` words;
-    // cap to 8 words (4 x i64) to guard against malformed inputs.
-    if code_u32_count > 8 {
-        return Err(WireError::InvalidCodeCount(code_u32_count));
+    let code_i64_count = read_u32_le(bytes, 64)?;
+    // `mach_exc.defs`: `type mach_exception_data_t = array[*:2] of int64_t;`
+    // `codeCnt` counts 64-bit subcodes (0..=2), each 8 bytes starting at offset 68.
+    if code_i64_count > 2 {
+        return Err(WireError::InvalidCodeCount(code_i64_count));
     }
-    let code_bytes = usize::try_from(code_u32_count)
-        .map_err(|_| WireError::InvalidCodeCount(code_u32_count))?
-        .checked_mul(4)
-        .ok_or(WireError::Truncated)?;
+    let code_count =
+        usize::try_from(code_i64_count).map_err(|_| WireError::InvalidCodeCount(code_i64_count))?;
+    let code_bytes = code_count.checked_mul(8).ok_or(WireError::Truncated)?;
     let after_codes = 68_usize
         .checked_add(code_bytes)
         .ok_or(WireError::Truncated)?;
@@ -228,19 +228,12 @@ pub fn decode_exception(bytes: &[u8]) -> Result<DecodedException, WireError> {
     }
 
     let mut code = [0_i64; 2];
-    let code_count = if code_u32_count >= 4 {
+    if code_count >= 1 {
         code[0] = read_i64_le(bytes, 68)?;
+    }
+    if code_count >= 2 {
         code[1] = read_i64_le(bytes, 76)?;
-        2
-    } else if code_u32_count >= 2 {
-        code[0] = read_i64_le(bytes, 68)?;
-        1
-    } else if code_u32_count == 1 {
-        code[0] = i64::from(read_i32_le(bytes, 68)?);
-        1
-    } else {
-        0
-    };
+    }
 
     let inline_state = if msg_id == MSG_ID_EXCEPTION_RAISE_STATE_IDENTITY {
         let flavor = read_i32_le(bytes, after_codes)?;
@@ -341,6 +334,17 @@ pub fn decode_preload_handoff(bytes: &[u8]) -> Result<PreloadHandoff, WireError>
 /// Encodes the 24-byte `go_ahead` reply releasing a child blocked in `libmicroscope_preload.dylib`.
 #[must_use]
 pub fn encode_preload_go_ahead(reply_port: u32) -> [u8; MACH_MSG_HEADER_SIZE] {
+    encode_preload_reply(reply_port, MSG_ID_PRELOAD_GO_AHEAD)
+}
+
+/// Encodes the 24-byte `go_ahead` reply instructing `libmicroscope_preload.dylib`
+/// to raise `SIGSTOP` immediately after unblocking (initial launch barrier).
+#[must_use]
+pub fn encode_preload_go_ahead_stop(reply_port: u32) -> [u8; MACH_MSG_HEADER_SIZE] {
+    encode_preload_reply(reply_port, MSG_ID_PRELOAD_GO_AHEAD_STOP)
+}
+
+fn encode_preload_reply(reply_port: u32, msg_id: i32) -> [u8; MACH_MSG_HEADER_SIZE] {
     let mut out = [0_u8; MACH_MSG_HEADER_SIZE];
     write_u32_le(&mut out, 0, MACH_MSG_TYPE_MOVE_SEND_ONCE);
     write_u32_le(
@@ -351,7 +355,7 @@ pub fn encode_preload_go_ahead(reply_port: u32) -> [u8; MACH_MSG_HEADER_SIZE] {
     write_u32_le(&mut out, 8, reply_port);
     write_u32_le(&mut out, 12, 0);
     write_u32_le(&mut out, 16, 0);
-    write_i32_le(&mut out, 20, MSG_ID_PRELOAD_GO_AHEAD);
+    write_i32_le(&mut out, 20, msg_id);
     out
 }
 
@@ -428,7 +432,7 @@ mod tests {
         write_u32_le(&mut buf, 40, task_port);
         buf[52..60].copy_from_slice(&NDR_RECORD);
         write_i32_le(&mut buf, 60, exception);
-        write_u32_le(&mut buf, 64, 4);
+        write_u32_le(&mut buf, 64, 2);
         write_u64_le(&mut buf, 68, code0.cast_unsigned());
         write_u64_le(&mut buf, 76, code1.cast_unsigned());
         buf

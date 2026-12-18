@@ -169,6 +169,9 @@ unsafe extern "C" {
     fn sigaction(sig: c_int, act: *const SigAction, oact: *mut SigAction) -> c_int;
     fn task_suspend2(target_task: u32, suspend_token: *mut u32) -> i32;
     fn task_resume2(suspend_token: u32) -> i32;
+    fn pid_for_task(target_task: u32, pid: *mut c_int) -> i32;
+    fn thread_suspend(target_act: u32) -> i32;
+    fn thread_resume(target_act: u32) -> i32;
     fn csops(pid: c_int, ops: c_uint, useraddr: *mut c_void, usersize: usize) -> c_int;
     fn ptrace(request: c_int, pid: c_int, addr: *mut c_void, data: c_int) -> c_int;
     fn mach_vm_machine_attribute(
@@ -347,35 +350,25 @@ pub fn list_all_pids() -> Vec<u32> {
 }
 
 #[must_use]
-pub fn list_user_processes() -> Vec<ProcessSummary> {
-    let uid = effective_uid();
-    let mut out = Vec::new();
-    for pid in list_all_pids() {
-        let Some(info) = proc_bsdinfo(pid) else {
-            continue;
-        };
-        if info.pbi_ruid != uid && info.pbi_uid != uid {
-            continue;
-        }
-        let n = c_bytes_to_string(&info.pbi_name);
-        let name = if n.is_empty() {
-            c_bytes_to_string(&info.pbi_comm)
-        } else {
-            n
-        };
-        out.push(ProcessSummary {
-            pid,
-            ppid: info.pbi_ppid,
-            uid: info.pbi_ruid,
-            name,
-            path: process_path(pid),
-            start_time_us: info
-                .pbi_start_tvsec
-                .saturating_mul(1_000_000)
-                .saturating_add(info.pbi_start_tvusec),
-        });
-    }
-    out
+pub fn proc_bsd_summary(pid: u32) -> Option<ProcessSummary> {
+    let info = proc_bsdinfo(pid)?;
+    let n = c_bytes_to_string(&info.pbi_name);
+    let name = if n.is_empty() {
+        c_bytes_to_string(&info.pbi_comm)
+    } else {
+        n
+    };
+    Some(ProcessSummary {
+        pid,
+        ppid: info.pbi_ppid,
+        uid: info.pbi_ruid,
+        name,
+        path: process_path(pid),
+        start_time_us: info
+            .pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec),
+    })
 }
 
 #[must_use]
@@ -551,36 +544,51 @@ pub fn has_thread_named(pid: u32, needle: &str) -> bool {
     false
 }
 
-pub fn read_process_memory(pid: u32, address: u64, buffer: &mut [u8]) -> io::Result<usize> {
-    if process_exited(pid) {
-        return Err(io::Error::from_raw_os_error(ESRCH));
-    }
-    if pid != std::process::id() {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            super::LIVE_PROFILE_UNAVAILABLE,
-        ));
-    }
-    if buffer.is_empty() {
-        return Ok(0);
-    }
-    let mut out_size: mach2::vm_types::mach_vm_size_t = 0;
-    // SAFETY: Safely reads from our own task port into `buffer`.
-    let kr = unsafe {
-        mach2::vm::mach_vm_read_overwrite(
-            mach2::traps::mach_task_self(),
-            address,
-            buffer.len() as u64,
-            buffer.as_mut_ptr() as u64,
-            &raw mut out_size,
-        )
+pub fn self_task_send_right() -> SendRight {
+    // SAFETY: `mach_task_self()` is always valid; we increment its uref so `SendRight::drop` is balanced.
+    let raw = unsafe { mach2::traps::mach_task_self() };
+    // SAFETY: Increments send-right uref on `mach_task_self()`.
+    let _ = unsafe {
+        mach2::mach_port::mach_port_mod_refs(raw, raw, mach2::port::MACH_PORT_RIGHT_SEND, 1)
     };
+    SendRight(raw)
+}
+
+pub fn pid_for_task_port(task: &SendRight) -> Result<u32, KernError> {
+    let mut pid: c_int = 0;
+    // SAFETY: Queries BSD PID associated with `task`.
+    let kr = unsafe { pid_for_task(task.as_raw(), &raw mut pid) };
     if kr == KERN_SUCCESS {
-        Ok(usize::try_from(out_size)
-            .unwrap_or(buffer.len())
-            .min(buffer.len()))
+        u32::try_from(pid).map_err(|_| KernError(4))
     } else {
-        Err(io::Error::from_raw_os_error(14))
+        Err(KernError(kr))
+    }
+}
+
+/// RAII guard for a transient `thread_suspend` (used only while a single sibling
+/// steps over a lifted breakpoint); guarantees `thread_resume` on drop/panic.
+#[derive(Debug)]
+pub struct ThreadSuspendGuard {
+    thread: SendRight,
+}
+
+impl ThreadSuspendGuard {
+    pub fn suspend(thread: &SendRight) -> Result<Self, KernError> {
+        let owned = thread.try_clone()?;
+        // SAFETY: Increments suspend count on `owned` by 1; paired in `Drop`.
+        let kr = unsafe { thread_suspend(owned.as_raw()) };
+        if kr == KERN_SUCCESS {
+            Ok(Self { thread: owned })
+        } else {
+            Err(KernError(kr))
+        }
+    }
+}
+
+impl Drop for ThreadSuspendGuard {
+    fn drop(&mut self) {
+        // SAFETY: Pairs the `thread_suspend` call from `Self::suspend`.
+        let _ = unsafe { thread_resume(self.thread.as_raw()) };
     }
 }
 

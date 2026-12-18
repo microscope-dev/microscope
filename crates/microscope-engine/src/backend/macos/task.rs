@@ -26,7 +26,10 @@ use super::sys::{
     self, KernError, MACH_RCV_TIMED_OUT, ReceiveRight, SendOnceRight, SendRight, SuspendToken,
     VM_PROT_COPY, VM_PROT_EXECUTE, VM_PROT_READ, VM_PROT_WRITE, VmRegionInfo,
 };
-use super::wire::{DecodedMessage, PreloadHandoff, decode_message, encode_preload_go_ahead};
+use super::wire::{
+    DecodedMessage, PreloadHandoff, decode_message, encode_preload_go_ahead,
+    encode_preload_go_ahead_stop,
+};
 
 const PRELOAD_DYLIB_BYTES: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/libmicroscope_preload.dylib"));
@@ -396,13 +399,27 @@ impl MacosTask {
     /// Releases the target from `libmicroscope_preload.dylib`'s constructor
     /// barrier by replying with `MSG_ID_PRELOAD_GO_AHEAD`. Idempotent.
     pub fn release_preload(&self) -> Result<()> {
+        self.release_preload_inner(false)
+    }
+
+    /// Releases the target from `libmicroscope_preload.dylib`'s constructor
+    /// barrier and asks it to raise `SIGSTOP` immediately (initial launch stop).
+    pub fn release_preload_with_stop(&self) -> Result<()> {
+        self.release_preload_inner(true)
+    }
+
+    fn release_preload_inner(&self, stop_after: bool) -> Result<()> {
         let reply = self
             .preload_reply
             .lock()
             .map_err(|_| Error::internal("preload reply lock poisoned"))?
             .take();
         if let Some(reply_port) = reply {
-            let msg = encode_preload_go_ahead(reply_port.as_raw());
+            let msg = if stop_after {
+                encode_preload_go_ahead_stop(reply_port.as_raw())
+            } else {
+                encode_preload_go_ahead(reply_port.as_raw())
+            };
             let kr = sys::mach_msg_send(&msg);
             // `MACH_MSG_TYPE_MOVE_SEND_ONCE` consumes the send-once right on success.
             if kr.is_ok() {
@@ -418,6 +435,23 @@ impl MacosTask {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Atomically swaps in a new Mach task port and preload reply barrier from
+    /// an `execve(2)` handoff for the same PID.
+    pub fn swap_exec_handoff(
+        &self,
+        new_port: SendRight,
+        new_reply: Option<SendOnceRight>,
+    ) -> Result<()> {
+        self.swap_task_port(new_port)?;
+        let mut guard = self
+            .preload_reply
+            .lock()
+            .map_err(|_| Error::internal("preload reply lock poisoned"))?;
+        *guard = new_reply;
+        drop(guard);
         Ok(())
     }
 

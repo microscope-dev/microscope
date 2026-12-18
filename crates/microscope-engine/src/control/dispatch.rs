@@ -610,6 +610,12 @@ impl<P: LiveTraceOps> Controller<P> {
         let pid = status.pid();
         let inferior = self.session.inferior().ok_or(Error::NotRunning)?;
         if !inferior.threads.contains_key(&pid) {
+            if matches!(
+                status,
+                WaitEvent::PtraceEvent(_, _, crate::target::events::EVENT_EXEC)
+            ) {
+                return lifecycle::handle_exec_event(self, pid);
+            }
             if lifecycle::absorb_untracked_wait(self, &status) {
                 return Ok(());
             }

@@ -6,7 +6,13 @@
 
 pub mod bpf;
 mod debug;
+mod debug_handler;
+mod debug_modules;
+#[cfg(test)]
+mod debug_tests;
 pub(crate) mod dyld;
+pub(crate) mod exceptions;
+mod group;
 pub mod perf;
 pub(crate) mod posix;
 pub(crate) mod sys;
@@ -38,9 +44,19 @@ use crate::group::following as group_following;
 use crate::{Error, ModuleImage, NameMatch, NamedProcess, ProcessId, Result};
 
 pub use sys::{
-    ProcessSummary, ProcessTaskStats, hostname, list_listening_tcp_ports, list_user_processes,
-    os_product_version, process_task_stats,
+    ProcessSummary, ProcessTaskStats, hostname, list_listening_tcp_ports, os_product_version,
+    process_task_stats,
 };
+
+#[must_use]
+pub fn list_user_processes() -> Vec<ProcessSummary> {
+    let uid = sys::effective_uid();
+    sys::list_all_pids()
+        .into_iter()
+        .filter_map(sys::proc_bsd_summary)
+        .filter(|p| p.uid == uid)
+        .collect()
+}
 
 pub const LIVE_DEBUG_UNAVAILABLE: &str =
     "live macOS debugging is not yet enabled in this build (lands in Phase 4)";
@@ -74,7 +90,7 @@ pub fn spawn_controller(
     debug_info: DebugInfo,
     channels: ControllerChannels,
 ) -> Result<(watch::Receiver<Arc<ModuleImage>>, ControllerJoin)> {
-    let backend = debug::MacosDebugBackend::open()?;
+    let backend = debug::MacosDebugBackend::open();
     let program = watch::Sender::new(Arc::clone(&debug_info.image));
     let current = program.subscribe();
     let handle = std::thread::Builder::new()
@@ -108,13 +124,12 @@ pub fn spawn_group(
     debug_info: DebugInfo,
     channels: ControllerChannels,
     policy: crate::FollowPolicy,
-    _capacity: group_following::Capacity,
+    capacity: group_following::Capacity,
 ) -> Result<(
     watch::Receiver<Arc<ModuleImage>>,
     ControllerJoin,
     GroupBackend,
 )> {
-    let backend = debug::MacosDebugBackend::open()?;
     let program = watch::Sender::new(Arc::clone(&debug_info.image));
     let current = program.subscribe();
     let follows = policy.mode != crate::FollowMode::None;
@@ -122,7 +137,18 @@ pub fn spawn_group(
         policy,
         launched: Some(executable.identity.inode),
     }));
-    let (_tx, notices) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, notices) = tokio::sync::mpsc::unbounded_channel();
+    let hub = if follows {
+        Some(group::MacosGroupHub::new(
+            Arc::clone(&following),
+            tx,
+            capacity,
+            executable.debug_files.clone(),
+        )?)
+    } else {
+        None
+    };
+    let backend = debug::MacosDebugBackend::open_with_group(hub);
     let handle = std::thread::Builder::new()
         .name("microscope-macos-group".into())
         .spawn(move || {
@@ -145,10 +171,15 @@ pub fn spawn_group(
                     },
                 );
             }
-            while let Some(message) = controller.next_message(true) {
-                if !controller.handle_message(message) {
-                    break;
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                while let Some(message) = controller.next_message(true) {
+                    if !controller.handle_message(message) {
+                        break;
+                    }
                 }
+            }));
+            if run.is_err() {
+                controller.release_after_panic();
             }
         })
         .map_err(|error| Error::internal(format!("failed to spawn group thread: {error}")))?;
@@ -186,7 +217,7 @@ pub fn thread_start_time(process: crate::model::Pid, _thread: crate::model::Tid)
 pub fn processes_named(name: &str) -> Result<Vec<NamedProcess>> {
     let own = std::process::id();
     let mut found = Vec::new();
-    for proc in sys::list_user_processes() {
+    for proc in list_user_processes() {
         if proc.pid == own {
             continue;
         }

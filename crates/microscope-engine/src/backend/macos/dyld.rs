@@ -19,8 +19,50 @@ const OFF_INFO_ARRAY: u64 = 8;
 const OFF_NOTIFICATION: u64 = 16;
 const OFF_DYLD_LOAD_ADDR: u64 = 32;
 const OFF_SHARED_CACHE_SLIDE: u64 = 152;
+const OFF_CHANGE_TIMESTAMP: u64 = 184;
+const DYLD_HEADER_BYTES: usize = 192;
 const DYLD_IMAGE_INFO_SIZE: usize = 24;
 const MAX_DYLD_IMAGES: usize = 8192;
+
+/// Cheap fingerprint of `dyld_all_image_infos` read in one 192-byte VM read (~2 µs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DyldHeaderKey {
+    pub all_image_info_addr: u64,
+    pub info_array_count: u32,
+    pub info_array_ptr: u64,
+    pub change_timestamp: u64,
+}
+
+/// Reads only the `dyld_all_image_infos` header fingerprint for fast cache validation.
+pub fn read_dyld_header_key(task: &MacosTask) -> Result<Option<DyldHeaderKey>> {
+    let (all_image_info_addr, _size, _format) = task
+        .with_port(sys::task_dyld_info)?
+        .map_err(|e| Error::internal(format!("task_info(TASK_DYLD_INFO) failed: {e}")))?;
+    if all_image_info_addr == 0 {
+        return Ok(None);
+    }
+    let mut header = [0_u8; DYLD_HEADER_BYTES];
+    let read_len = task
+        .read_memory(all_image_info_addr, &mut header)
+        .map_err(|e| {
+            Error::internal(format!(
+                "failed to read dyld_all_image_infos at {all_image_info_addr:#x}: {e}"
+            ))
+        })?;
+    let info_array_count = read_u32(&header, OFF_INFO_ARRAY_COUNT).unwrap_or(0);
+    let info_array_ptr = read_u64(&header, OFF_INFO_ARRAY).unwrap_or(0);
+    let change_timestamp = if read_len >= DYLD_HEADER_BYTES {
+        read_u64(&header, OFF_CHANGE_TIMESTAMP).unwrap_or(0)
+    } else {
+        0
+    };
+    Ok(Some(DyldHeaderKey {
+        all_image_info_addr,
+        info_array_count,
+        info_array_ptr,
+        change_timestamp,
+    }))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DyldImage {
@@ -54,7 +96,7 @@ pub fn read_dyld_snapshot(task: &MacosTask, include_preload: bool) -> Result<Dyl
         });
     }
 
-    let mut header = [0_u8; 168];
+    let mut header = [0_u8; DYLD_HEADER_BYTES];
     let read_len = task
         .read_memory(all_image_info_addr, &mut header)
         .map_err(|e| {

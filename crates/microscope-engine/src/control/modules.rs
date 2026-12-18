@@ -118,7 +118,13 @@ pub fn reset_runtime_modules<P: TargetRead>(ctrl: &mut Controller<P>) {
     }
 }
 
-pub fn refresh_modules<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool> {
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ModuleRefresh {
+    pub(crate) changed: bool,
+    pub(crate) lost_locations: bool,
+}
+
+pub fn refresh_modules<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<ModuleRefresh> {
     let inferior = ctrl.session.inferior().ok_or(Error::NotRunning)?;
 
     let tid = inferior.memory_thread();
@@ -152,6 +158,7 @@ pub fn refresh_modules<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool
         .map(|(id, _)| *id)
         .collect::<Vec<_>>();
 
+    let mut changed = lost_locations || !unloaded.is_empty();
     for id in unloaded {
         unregister_module(ctrl, id);
     }
@@ -175,6 +182,8 @@ pub fn refresh_modules<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool
                 continue;
             }
         };
+
+        changed = true;
 
         let loaded = LoadedModule {
             id: module_id,
@@ -208,11 +217,17 @@ pub fn refresh_modules<P: LiveTraceOps>(ctrl: &mut Controller<P>) -> Result<bool
         .loaded
         .get_mut(&main_loaded.id)
         .ok_or_else(|| Error::internal("the main module is registered"))?;
+    if main.loaded != main_loaded {
+        changed = true;
+    }
     main.loaded = main_loaded;
     locate_tls_modules(ctrl, &link_maps);
     let file_code: Vec<Range<u64>> = mappings.file_code.values().flatten().cloned().collect();
     super::code_copies::observe_code_copies(ctrl, tid, &anonymous_code, &file_code);
-    Ok(lost_locations)
+    Ok(ModuleRefresh {
+        changed,
+        lost_locations,
+    })
 }
 
 fn observe_files<P: LiveTraceOps>(

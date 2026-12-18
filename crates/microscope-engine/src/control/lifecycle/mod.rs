@@ -28,6 +28,7 @@ use super::{
 use crate::target::traits::{LiveTraceOps, is_vanished_tracee};
 
 mod shutdown;
+pub(crate) use shutdown::handle_exec_event;
 pub(crate) use shutdown::{
     absorb_untracked_wait, begin_shutdown, detach_inferior, detach_inferior_reporting,
     drain_queued_traps, drain_requested_stops, fail_inferior, handle_orphan_wait,
@@ -36,7 +37,7 @@ pub(crate) use shutdown::{
 };
 #[cfg(test)]
 pub(crate) use shutdown::{detach_when_stopped, handle_detach_wait};
-use shutdown::{end_vfork_window_of, handle_exec_event, handle_vfork_done, handle_vfork_event};
+use shutdown::{end_vfork_window_of, handle_vfork_done, handle_vfork_event};
 
 const MAX_ATTACH_RESCANS: u32 = 128;
 
