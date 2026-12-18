@@ -40,6 +40,7 @@ pub use index::{
     INDEX_MAGIC, INDEX_VERSION, LineSpan, ResolvedFrame, ResolvedFrameRef, SymbolFunction,
     SymbolIndex, SymbolSpan,
 };
+pub use macho::has_unpacked_debug_map as has_macho_unpacked_debug_map;
 pub use parse::{parse_elf, parse_object};
 
 const CPP_RECURSION_LIMIT: u32 = 96;

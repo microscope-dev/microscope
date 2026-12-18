@@ -8,7 +8,8 @@ use anyhow::{Context as _, Result, bail};
 use microscope_cloud_wire::sha256_hex;
 use microscope_cloud_wire::wire::Server;
 use microscope_data::symbols::{
-    BuildId, extract_build_id, has_debug_or_symtab, has_dwarf_sections, strip_to_debug_elf,
+    BuildId, extract_build_id, has_debug_or_symtab, has_dwarf_sections,
+    has_macho_unpacked_debug_map, read_object_build_id_from_file, strip_to_debug_elf,
 };
 use microscope_engine::credentials;
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,7 @@ struct PreparedSymbol {
     path: PathBuf,
     build_id: BuildId,
     has_dwarf: bool,
+    unpacked_debug_map: bool,
     payload: Vec<u8>,
 }
 
@@ -304,7 +306,7 @@ pub fn upload(paths: &[PathBuf], options: &SymbolOptions) -> Result<SymbolsUploa
 
     let discovered = discover_symbol_paths(paths)?;
     if discovered.is_empty() {
-        bail!("no ELF files with GNU build IDs and debug/symbol tables found");
+        bail!("no ELF or Mach-O files with build IDs / LC_UUID and debug/symbol tables found");
     }
 
     let ca_file = super::cloud::ca_file();
@@ -329,6 +331,14 @@ pub fn upload(paths: &[PathBuf], options: &SymbolOptions) -> Result<SymbolsUploa
 
     for item in discovered.into_values() {
         let prepared = prepare_discovered_symbol(&item, !options.whole)?;
+        if prepared.unpacked_debug_map && !options.quiet {
+            eprintln!(
+                "warning: {} has unpacked N_OSO debug-map references without embedded DWARF or a sibling .dSYM; \
+                 build with `split-debuginfo = \"packed\"` or run `dsymutil {}` and upload the .dSYM for full line/inline info",
+                item.path.display(),
+                item.path.display(),
+            );
+        }
         let next_bytes = prepared.payload.len();
         if !batch.is_empty()
             && (batch.len() >= MAX_CHECK_BATCH
@@ -350,7 +360,7 @@ fn prepare_discovered_symbol(item: &DiscoveredPath, strip: bool) -> Result<Prepa
         .with_context(|| format!("failed to read {} during upload", item.path.display()))?;
     let build_id = extract_build_id(&raw).with_context(|| {
         format!(
-            "{} no longer contains a valid GNU build ID",
+            "{} no longer contains a valid GNU build ID or Mach-O LC_UUID",
             item.path.display()
         )
     })?;
@@ -369,7 +379,9 @@ fn prepare_discovered_symbol(item: &DiscoveredPath, strip: bool) -> Result<Prepa
         );
     }
     let has_dwarf = has_dwarf_sections(&raw);
-    let payload = if strip {
+    let unpacked_debug_map = has_macho_unpacked_debug_map(&raw);
+    let is_elf = raw.starts_with(b"\x7fELF");
+    let payload = if strip && is_elf {
         strip_to_debug_elf(&raw).with_context(|| {
             format!(
                 "failed to strip executable sections from {}; pass --no-strip to upload the unstripped binary",
@@ -383,6 +395,7 @@ fn prepare_discovered_symbol(item: &DiscoveredPath, strip: bool) -> Result<Prepa
         path: item.path.clone(),
         build_id,
         has_dwarf,
+        unpacked_debug_map,
         payload,
     })
 }
@@ -391,12 +404,23 @@ fn discover_symbol_paths(paths: &[PathBuf]) -> Result<BTreeMap<String, Discovere
     let mut files = Vec::new();
     for path in paths {
         collect_files(path, &mut files)?;
+        // If the caller named a Mach-O binary directly and a sibling `<bin>.dSYM`
+        // bundle exists beside it, include its DWARF payloads automatically so
+        // the richer `.dSYM` wins deduplication by matching `LC_UUID`.
+        let mut dsym_os = path.as_os_str().to_os_string();
+        dsym_os.push(".dSYM");
+        let sibling_dsym = PathBuf::from(dsym_os);
+        if sibling_dsym.is_dir() {
+            let dwarf_dir = sibling_dsym.join("Contents/Resources/DWARF");
+            if dwarf_dir.is_dir() {
+                collect_files(&dwarf_dir, &mut files)?;
+            }
+        }
     }
 
     let mut by_build_id: BTreeMap<String, DiscoveredPath> = BTreeMap::new();
     for path in files {
-        let Ok(Some(build_id)) = microscope_data::symbols::read_elf_build_id_from_file(&path)
-        else {
+        let Ok(Some(build_id)) = read_object_build_id_from_file(&path) else {
             continue;
         };
         let Ok(raw) = fs::read(&path) else {
@@ -501,5 +525,43 @@ mod tests {
         .expect("modified non-ELF file must return an error");
         assert!(err2.to_string().contains("GNU build ID"), "{err2:#}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discover_symbol_paths_finds_macho_and_prefers_sibling_dsym() {
+        let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join("build/test-programs/macho");
+        let dsym_bin = fixture_dir.join("clang-c-o0-dsym");
+        if !dsym_bin.is_file() {
+            return;
+        }
+
+        let discovered = discover_symbol_paths(&[dsym_bin]).expect("discover Mach-O + dSYM");
+        assert_eq!(discovered.len(), 1);
+        let item = discovered.values().next().expect("discovered item");
+        assert!(item.has_dwarf, "sibling .dSYM DWARF payload must win");
+        assert!(
+            item.path.to_string_lossy().contains(".dSYM"),
+            "expected .dSYM payload path, got {}",
+            item.path.display()
+        );
+
+        let prepared = prepare_discovered_symbol(item, true).expect("prepare Mach-O dSYM");
+        assert!(prepared.has_dwarf);
+        assert!(!prepared.unpacked_debug_map);
+        assert!(!prepared.payload.is_empty());
+
+        // Unpacked N_OSO-only binary without sibling .dSYM should be flagged.
+        let oso_bin = fixture_dir.join("clang-c-o0");
+        if oso_bin.is_file() {
+            let oso_discovered =
+                discover_symbol_paths(&[oso_bin]).expect("discover unpacked N_OSO Mach-O");
+            let oso_item = oso_discovered.values().next().expect("oso item");
+            let oso_prepared =
+                prepare_discovered_symbol(oso_item, true).expect("prepare unpacked N_OSO");
+            assert!(!oso_prepared.has_dwarf);
+            assert!(oso_prepared.unpacked_debug_map);
+        }
     }
 }

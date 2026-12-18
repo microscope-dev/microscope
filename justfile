@@ -3,7 +3,7 @@ set script-interpreter := ["scripts/hermetic.sh", "bash", "--norc", "-euo", "pip
 set positional-arguments := true
 
 max_test_threads := "32"
-decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse"
+decoding_fuzz_targets := "elf-symbols dwarf-load gopclntab js-source-map image core-dump perf-records capture chunk telemetry-ingest sql-parse macho-image macho-signature debug-map compact-unwind dyld-cache"
 js_files := "web/src web/test web/e2e web/*.ts web/*.json editors/vscode views/visualizers"
 dev_enroll_key := "mse_nvuwg4tponrw64dffvsgk5rnmvxhe33mnrwwk3tufvvwk6jb2nwhedoh"
 miri_seeds := "0..8"

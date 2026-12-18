@@ -20,6 +20,7 @@ tokio = { version = "1.52", features = ["io-util", "rt"] }
 microscope = { path = ".." }
 microscope-cli = { path = "../crates/microscope-cli" }
 microscope-data = { path = "../crates/microscope-data" }
+microscope-telemetry = { path = "../crates/microscope-telemetry" }
 
 [[bin]]
 name = "capture"
@@ -115,6 +116,41 @@ bench = false
 [[bin]]
 name = "telemetry-ingest"
 path = "fuzz_targets/telemetry_ingest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macho-image"
+path = "fuzz_targets/macho_image.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "macho-signature"
+path = "fuzz_targets/macho_signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "debug-map"
+path = "fuzz_targets/debug_map.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compact-unwind"
+path = "fuzz_targets/compact_unwind.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dyld-cache"
+path = "fuzz_targets/dyld_cache.rs"
 test = false
 doc = false
 bench = false

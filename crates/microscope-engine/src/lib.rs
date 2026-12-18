@@ -324,6 +324,31 @@ pub fn fuzz_js_source_map(data: &[u8]) {
     debug_info::fuzz_js_source_map(data);
 }
 
+#[doc(hidden)]
+pub fn fuzz_macho_image(data: &[u8]) {
+    debug_info::fuzz_macho_image(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_macho_signature(data: &[u8]) {
+    debug_info::fuzz_macho_signature(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_debug_map(data: &[u8]) {
+    debug_info::fuzz_debug_map(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_dyld_cache(data: &[u8]) {
+    debug_info::fuzz_dyld_cache(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_compact_unwind(data: &[u8]) {
+    debug_info::fuzz_compact_unwind(data);
+}
+
 fn execution_end(event: DebuggerEvent, execution: ExecutionId) -> Option<Result<StopReason>> {
     match event {
         DebuggerEvent::InferiorStopped {

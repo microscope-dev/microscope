@@ -994,7 +994,10 @@ fn files_that_are_no_program_to_debug_say_what_they_are() {
     fs::write(&aarch64, foreign).expect("write a foreign program");
 
     for (program, reason) in [
-        (text.display().to_string(), "not an ELF file".to_owned()),
+        (
+            text.display().to_string(),
+            "not an ELF or Mach-O file".to_owned(),
+        ),
         (
             truncated.display().to_string(),
             format!(

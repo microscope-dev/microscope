@@ -103,6 +103,34 @@ pub fn has_dwarf_in_file(file: &object::File<'_>) -> bool {
         .is_some_and(|s| s.size() > 0)
 }
 
+/// Returns `true` if `bytes` is a Mach-O binary with no embedded DWARF sections
+/// whose symbol table contains `N_OSO` (`0x66`) debug-map object references.
+#[must_use]
+pub fn has_unpacked_debug_map(bytes: &[u8]) -> bool {
+    use object::macho::N_OSO;
+    use object::read::macho::{MachOFile64, Nlist as _};
+
+    let Ok(slice) = extract_object_slice(bytes) else {
+        return false;
+    };
+    let Ok(file) = object::File::parse(slice) else {
+        return false;
+    };
+    if !is_macho(&file) || has_dwarf_in_file(&file) {
+        return false;
+    }
+    let Ok(macho64) = MachOFile64::<Endianness>::parse(slice) else {
+        return false;
+    };
+    let endian = macho64.endian();
+    let table = macho64.macho_symbol_table();
+    (0..table.len()).any(|idx| {
+        table
+            .symbol(object::SymbolIndex(idx))
+            .is_ok_and(|sym| sym.n_type() == N_OSO && sym.n_strx(endian) != 0)
+    })
+}
+
 pub const fn is_macho_executable_section(flags: SectionFlags) -> bool {
     matches!(
         flags,

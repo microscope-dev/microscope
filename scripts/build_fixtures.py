@@ -1561,8 +1561,12 @@ def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     STAMPS.mkdir(parents=True, exist_ok=True)
     if sys.argv[1:]:
+        if sys.argv[1:] == ["macho"]:
+            from build_macho_fixtures import build_macho_fixtures
+            build_macho_fixtures()
+            return 0
         if sys.argv[1:] != ["tokio"]:
-            print(f"usage: {sys.argv[0]} [tokio]", file=sys.stderr)
+            print(f"usage: {sys.argv[0]} [tokio|macho]", file=sys.stderr)
             return 2
         with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_JOBS) as pool:
             run_parallel(pool, [
@@ -1572,14 +1576,23 @@ def main() -> int:
             build_tokio_fixtures(pool)
         return 0
 
+    if platform.system() == "Darwin":
+        from build_macho_fixtures import build_macho_fixtures
+        build_macho_fixtures()
+        return 0
+
     sig = suite_signature()
     if suite_is_current(sig):
         log("cached", OUT)
+        from build_macho_fixtures import build_macho_fixtures
+        build_macho_fixtures()
         return 0
     build_all()
     gc_stale_outputs()
     write_atomic(SUITE_OUTPUTS, "".join(f"{p}\n" for p in sorted(STATE.declared)))
     write_atomic(SUITE_STAMP, sig)
+    from build_macho_fixtures import build_macho_fixtures
+    build_macho_fixtures()
     return 0
 
 

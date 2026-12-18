@@ -2222,6 +2222,7 @@ dependencies = [
  "microscope",
  "microscope-cli",
  "microscope-data",
+ "microscope-telemetry",
  "serde",
  "serde_json",
  "thiserror",
