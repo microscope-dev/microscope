@@ -18,6 +18,7 @@ pub mod jitdump;
 pub mod js_source_map;
 
 pub mod lsda;
+pub mod macho;
 pub mod perf_map;
 mod roles;
 pub mod runtime_code;
@@ -45,6 +46,11 @@ pub fn fuzz_gopclntab(data: &[u8]) {
 #[doc(hidden)]
 pub fn fuzz_js_source_map(data: &[u8]) {
     js_source_map::fuzz(data);
+}
+
+#[doc(hidden)]
+pub fn fuzz_macho_signature(data: &[u8]) {
+    macho::fuzz_signature(data);
 }
 
 use std::path::Path;

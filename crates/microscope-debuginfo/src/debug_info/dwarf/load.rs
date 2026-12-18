@@ -217,13 +217,13 @@ pub(super) fn load_image(
     let object = parse_object(data)?;
     let target = target_description(&object)?;
     let debug_object = match &separate {
-        Separate::Used(file) => Some(object::File::parse(file.data.as_slice())?),
+        Separate::Used(file) => Some(parse_object(file.data.as_slice())?),
         Separate::None | Separate::Unusable(..) => None,
     };
 
     let dwarf_object = debug_object.as_ref().unwrap_or(&object);
     let supplementary_object = supplementary
-        .map(|file| object::File::parse(file.data.as_slice()))
+        .map(|file| parse_object(file.data.as_slice()))
         .transpose()?;
 
     let phase = microscope_infra::span!("sections");
@@ -942,6 +942,9 @@ pub(super) fn image_address_range(
     let mut end = 0;
 
     for segment in object.segments() {
+        if crate::debug_info::macho::is_pagezero_segment(&segment) {
+            continue;
+        }
         start = start.min(segment.address());
         end = end.max(
             segment

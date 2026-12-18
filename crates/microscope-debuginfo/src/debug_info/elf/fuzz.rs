@@ -16,8 +16,8 @@ pub(in crate::debug_info) fn fuzz(data: &[u8]) {
     };
 
     let table = load_symbols(&object, None, &unwind);
-    let sections = image_sections(&object, is_code);
-    let storage_sections = image_sections(&object, holds_storage);
+    let sections = image_sections(&object, SectionFilter::Code);
+    let storage_sections = image_sections(&object, SectionFilter::Storage);
 
     for (index, symbol) in table.symbols.iter().enumerate() {
         assert_eq!(

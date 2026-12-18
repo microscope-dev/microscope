@@ -37,14 +37,17 @@ enum DwarfError {
     #[error("failed to read debug information: {0}")]
     Io(#[from] std::io::Error),
 
-    #[error("malformed ELF file: {0}")]
+    #[error("malformed object file: {0}")]
     Object(#[from] object::Error),
 
     #[error(transparent)]
     Section(#[from] super::compressed::SectionError),
 
-    #[error("not an ELF file")]
+    #[error("not an ELF or Mach-O file")]
     NotElf,
+
+    #[error("{0}")]
+    MachoSlice(#[from] super::macho::MachoSliceError),
 
     #[error(
         "the file is truncated: its ELF headers describe {described} bytes, but it has {length}"
@@ -174,25 +177,43 @@ fn describe_unit_offset(header: &gimli::UnitHeader<Reader<'_>>) -> String {
 }
 
 fn parse_object(data: &[u8]) -> std::result::Result<object::File<'_>, DwarfError> {
-    parse_object_ref(data, data.len() as u64)
+    let head_len = data.len().min(64);
+    let head = data.get(..head_len).ok_or(DwarfError::NotElf)?;
+    if head.starts_with(&object::elf::ELFMAG) {
+        let length = data.len() as u64;
+        return object::File::parse(data).map_err(|error| match elf_headers_end(head) {
+            Some(described) if described > length => DwarfError::Truncated { described, length },
+            _ => DwarfError::Object(error),
+        });
+    }
+    if super::macho::is_macho_magic(head) {
+        let slice = super::macho::extract_macho_slice(data)?;
+        return object::File::parse(slice).map_err(DwarfError::Object);
+    }
+    Err(DwarfError::NotElf)
 }
 
 fn parse_object_ref<'data, R: object::ReadRef<'data>>(
     data: R,
     length: u64,
-) -> std::result::Result<object::File<'data, R>, DwarfError> {
+) -> std::result::Result<object::File<'data, super::macho::SliceRef<R>>, DwarfError> {
     let head_len = length.min(64);
     let head = data
         .read_bytes_at(0, head_len)
         .map_err(|()| DwarfError::NotElf)?;
-    if !head.starts_with(&object::elf::ELFMAG) {
-        return Err(DwarfError::NotElf);
+    if head.starts_with(&object::elf::ELFMAG) {
+        let slice = super::macho::SliceRef::new(data, 0, length);
+        return object::File::parse(slice).map_err(|error| match elf_headers_end(head) {
+            Some(described) if described > length => DwarfError::Truncated { described, length },
+            _ => DwarfError::Object(error),
+        });
     }
-
-    object::File::parse(data).map_err(|error| match elf_headers_end(head) {
-        Some(described) if described > length => DwarfError::Truncated { described, length },
-        _ => DwarfError::Object(error),
-    })
+    if super::macho::is_macho_magic(head) {
+        let (offset, size) = super::macho::extract_macho_slice_range(data, length)?;
+        let slice = super::macho::SliceRef::new(data, offset, size);
+        return object::File::parse(slice).map_err(DwarfError::Object);
+    }
+    Err(DwarfError::NotElf)
 }
 
 fn elf_headers_end(data: &[u8]) -> Option<u64> {
@@ -254,7 +275,9 @@ fn has_debug_relocations<'data, R: object::ReadRef<'data>>(
     object: &object::File<'data, R>,
 ) -> bool {
     object.sections().any(|section| {
-        section.name().is_ok_and(|name| name.starts_with(".debug_"))
+        section
+            .name()
+            .is_ok_and(|name| name.starts_with(".debug_") || name.starts_with("__debug_"))
             && section.relocations().next().is_some()
     })
 }
@@ -1178,6 +1201,7 @@ fn load_bytes_on_pool(
     .map_err(|error| match error {
         DwarfError::Object(_)
         | DwarfError::NotElf
+        | DwarfError::MachoSlice(_)
         | DwarfError::Truncated { .. }
         | DwarfError::Relocatable
         | DwarfError::CoreDump
@@ -1254,7 +1278,7 @@ fn load_debug_info_kind(
         separate.as_ref().map_or_else(
             || search.supplementary(path, &object),
             |file| {
-                object::File::parse(file.data.as_slice()).map_or(Supplementary::None, |debug| {
+                parse_object(file.data.as_slice()).map_or(Supplementary::None, |debug| {
                     search.supplementary(&file.path, &debug)
                 })
             },

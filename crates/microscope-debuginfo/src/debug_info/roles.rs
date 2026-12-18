@@ -244,9 +244,19 @@ fn go_loop_parent(name: &str) -> Option<&str> {
         .then_some(parent)
 }
 
-const ROLES: [(&str, CodeRole); 4] = [
+const ROLES: [(&str, CodeRole); 14] = [
     ("_start", CodeRole::Outermost),
+    ("start", CodeRole::Outermost),
+    ("_dyld_start", CodeRole::Outermost),
+    ("dyld_start", CodeRole::Outermost),
+    ("_pthread_start", CodeRole::Outermost),
+    ("pthread_start", CodeRole::Outermost),
+    ("thread_start", CodeRole::Outermost),
+    ("_pthread_wqthread", CodeRole::Outermost),
+    ("pthread_wqthread", CodeRole::Outermost),
     ("__restore_rt", CodeRole::SignalTrampoline),
+    ("_sigtramp", CodeRole::SignalTrampoline),
+    ("sigtramp", CodeRole::SignalTrampoline),
     ("__rust_try", CodeRole::RuntimeInternal),
     ("py::jit:executor", CodeRole::Interpreter),
 ];
@@ -362,6 +372,17 @@ mod tests {
         }
 
         assert_eq!(symbol_role("__restore_rt.cold"), CodeRole::SignalTrampoline);
+        assert_eq!(symbol_role("_sigtramp"), CodeRole::SignalTrampoline);
+        assert_eq!(symbol_role("sigtramp"), CodeRole::SignalTrampoline);
+        for outermost in [
+            "start",
+            "_dyld_start",
+            "_pthread_start",
+            "thread_start",
+            "_pthread_wqthread",
+        ] {
+            assert_eq!(symbol_role(outermost), CodeRole::Outermost, "{outermost}");
+        }
     }
 
     #[test]
